@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from hmac import compare_digest
 from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, update
 from sqlmodel import Session, select
@@ -36,6 +36,7 @@ from .. import pretrip as pretrip_mod
 from .. import promo_ride
 from .. import quality as quality_mod
 from .. import taxi as taxi_mod
+from .. import taxi_accept_attempt as accept_attempts
 from .. import workday as workday_mod
 
 router = APIRouter(tags=["instant"])
@@ -881,6 +882,13 @@ class AcceptIn(BaseModel):
 def accept(order_id: int, body: AcceptIn | None = None,
            user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Водитель принимает оффер. Гонка двух accept → второму 409 (row-lock + условный UPDATE)."""
+    return _accept_driver_offer(order_id, body, user, session)
+
+
+def _accept_driver_offer(
+    order_id: int, body: AcceptIn | None, user: User, session: Session, *,
+    attempt: accept_attempts.AttemptKey | None = None,
+):
     existing = session.get(InstantOrder, order_id)
     if not existing:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -923,7 +931,7 @@ def accept(order_id: int, body: AcceptIn | None = None,
     if isv.driver_pause_until(session, user.id) is not None:
         raise herr(403, *isv.driver_pause_message())
     order = isv.transition(session, order_id, isv.Actor.driver, S.accepted, user.id,
-                           idempotent=False, expected_offer=expected_offer)
+                           idempotent=False, expected_offer=expected_offer, accept_attempt=attempt)
     return isv.order_payload(session, order, user)
 
 
@@ -940,6 +948,21 @@ def accept_bound_offer(
 ):
     # A rolled-back handler does not know this path and cannot silently ignore the revision.
     return accept(order_id, AcceptIn(**body.model_dump()), user, session)
+
+
+@router.post("/instant/orders/{order_id}/accept/v2")
+def accept_recorded_offer(
+    order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: BoundDriverAcceptIn,
+    user: Annotated[User, Depends(current_user)],
+    session: Annotated[Session, Depends(get_session)],
+    response: Response,
+):
+    """Accept an exact offer and record its outcome before returning or notifying."""
+    response.headers["Cache-Control"] = "no-store"
+    key = accept_attempts.offer_attempt(
+        app_settings.jwt_secret.encode(), user.id, order_id, body.offer_expires_at, body.offer_revision,
+    )
+    return _accept_driver_offer(order_id, AcceptIn(**body.model_dump()), user, session, attempt=key)
 
 
 class DeclineIn(BaseModel):

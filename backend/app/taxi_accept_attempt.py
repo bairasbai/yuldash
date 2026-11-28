@@ -45,6 +45,13 @@ class AttemptKey:
         return hmac.digest(secret, b"taxi-driver-accept-attempt\x00" + payload, "sha256")
 
 
+def offer_attempt(secret: bytes, driver_id: int, order_id: int, deadline: str, revision: str) -> AttemptKey:
+    """One database slot per exact offer for its current driver, not per HTTP request."""
+    payload = json.dumps([driver_id, order_id, deadline, revision], ensure_ascii=True, separators=(",", ":")).encode()
+    digest = hmac.digest(secret, b"taxi-driver-accept-slot-v2\x00" + payload, "sha256")
+    return AttemptKey(driver_id, order_id, str(UUID(bytes=digest[:16], version=4)), deadline, revision)
+
+
 _TABLE = TaxiAcceptAttempt.__table__
 _C = _TABLE.c
 
