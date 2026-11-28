@@ -3,10 +3,12 @@
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
+from pathlib import Path as FilePath
 import re
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Response
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import delete
@@ -145,6 +147,38 @@ def _recipient_state(session: Session, driver: User, runtime: BankRuntime | None
         state=state, version=record.version if record else None, can_revoke=has_recipient,
         updated_at=record.updated_at.replace(tzinfo=timezone.utc) if record else None,
     )
+
+
+_WIDGET_ROOT = FilePath(__file__).resolve().parent.parent
+_WIDGET_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
+
+
+def _widget_file(runtime: BankRuntime | None, name: str, media_type: str) -> FileResponse:
+    if runtime is None or not runtime.test_mode or settings.is_prod:
+        raise _not_found()
+    return FileResponse(_WIDGET_ROOT / name, headers=_WIDGET_HEADERS, media_type=media_type)
+
+
+@router.get("/widget-page", include_in_schema=False)
+def recipient_widget_page(runtime: Runtime):
+    return _widget_file(runtime, "rideshare_recipient_widget.html", "text/html")
+
+
+@router.get("/widget-assets/{asset}", include_in_schema=False)
+def recipient_widget_asset(asset: Literal["page.js", "page.css"], runtime: Runtime):
+    if asset == "page.js":
+        return _widget_file(runtime, "rideshare_recipient_widget.js", "text/javascript")
+    return _widget_file(runtime, "rideshare_recipient_widget.css", "text/css")
 
 
 @router.get("", response_model=RecipientState)

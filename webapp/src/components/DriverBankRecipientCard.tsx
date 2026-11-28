@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import {
-  confirmDriverBankRecipient, readDriverBankRecipient, readDriverBankRecipientReceipt, revokeDriverBankRecipient,
+  cancelDriverBankWidget, confirmDriverBankRecipient, driverBankWidgetUrl, readDriverBankRecipient,
+  readDriverBankRecipientProgress, revokeDriverBankRecipient,
   startDriverBankRecipient, type DriverBankRecipient, type DriverBankRecipientSetup, type RecipientRequestOwner,
 } from "../api/driverBankRecipient";
 import { useLang } from "../i18n/lang";
@@ -13,9 +14,11 @@ type SetupOwner = NonNullable<ReturnType<typeof currentRecipientSetupOwner>>;
 type Notice = "load-error" | "action-unknown" | "ready" | "confirmed" | "revoked";
 
 export function DriverBankRecipientCard({ userId, generation }: RecipientRequestOwner) {
-  const { appText } = useLang();
+  const { appText, lang } = useLang();
   const [recipient, setRecipient] = useState<DriverBankRecipient>();
   const [setup, setSetup] = useState<DriverBankRecipientSetup | null>(null);
+  const [captureReady, setCaptureReady] = useState(false);
+  const [widgetLink, setWidgetLink] = useState<{ setupId: string; url: string } | null>(null);
   const [notice, setNotice] = useState<Notice>("ready");
   const [revokeVersion, setRevokeVersion] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
@@ -48,9 +51,12 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
     if (signal.aborted || !recipientSetupOwnerActive(owner)) return;
     const stored = readRecipientSetup(owner);
     let receiptVersion: string | null = null;
+    let captured = false;
     if (stored) {
       try {
-        receiptVersion = (await readDriverBankRecipientReceipt(owner, stored, signal))?.version ?? null;
+        const progress = await readDriverBankRecipientProgress(owner, stored, signal);
+        receiptVersion = progress.confirmation?.version ?? null;
+        captured = progress.capture_ready;
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 404) throw error;
         rejectedSetup = true;
@@ -63,6 +69,8 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
     if (stored && !pending) clearRecipientSetup(owner, stored);
     setRecipient(current);
     setSetup(pending);
+    setCaptureReady(pending !== null && captured);
+    setWidgetLink((link) => link?.setupId === pending?.setup_id && !captured && current.state !== "disabled" ? link : null);
     const confirmed = receiptVersion ?? confirmedVersion;
     if (confirmed !== null && confirmed === current.version) setNotice("confirmed");
     else if (revokedVersion !== null && revokedVersion === current.version && !current.can_revoke) setNotice("revoked");
@@ -85,19 +93,22 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
     if (!recipient || recipient.state === "disabled") return;
     setNotice("ready");
     void run(async (owner, signal) => {
-      const next = await startDriverBankRecipient(owner, recipient.version, signal);
+      const launch = await startDriverBankRecipient(owner, recipient.version, signal);
       if (signal.aborted || !recipientSetupOwnerActive(owner)) return;
-      if (next.version !== recipient.version) throw new Error("Recipient version changed");
-      keepRecipientSetup(owner, next);
-      setSetup(next);
+      if (launch.setup.version !== recipient.version) throw new Error("Recipient version changed");
+      const theme = typeof document === "undefined" ? undefined : document.documentElement.dataset.theme;
+      const url = driverBankWidgetUrl(launch, lang, theme);
+      keepRecipientSetup(owner, launch.setup);
+      setWidgetLink({ setupId: launch.setup.setup_id, url });
+      await sync(owner, signal);
     });
   }
 
   function confirm() {
-    if (!setup || recipient?.state === "disabled") return;
+    if (!setup || recipient?.state === "disabled" || (setup.flow === "widget" && !captureReady)) return;
     void run(async (owner, signal) => {
       const saved = readRecipientSetup(owner);
-      if (saved?.setup_id !== setup.setup_id || Date.parse(saved.expires_at) <= Date.now()) {
+      if (saved?.setup_id !== setup.setup_id || saved.flow !== setup.flow || Date.parse(saved.expires_at) <= Date.now()) {
         await sync(owner, signal);
         return;
       }
@@ -111,6 +122,24 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
         return;
       }
       await sync(owner, signal, "ready", false, version);
+    });
+  }
+
+  function cancelWidget() {
+    if (setup?.flow !== "widget") return;
+    const pending = setup;
+    void run(async (owner, signal) => {
+      try {
+        await cancelDriverBankWidget(owner, pending, signal);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 404) {
+          await sync(owner, signal, "action-unknown");
+          return;
+        }
+      }
+      if (signal.aborted || !recipientSetupOwnerActive(owner)) return;
+      clearRecipientSetup(owner, pending);
+      await sync(owner, signal);
     });
   }
 
@@ -163,7 +192,19 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
             ? appText("Заменить тестовый реквизит", "Һынау реквизитын алмаштырырға")
             : appText("Подключить тестовый реквизит", "Һынау реквизитын тоташтырырға")}
         </button>}
-      {enabled && setup && !revokeVersion && <>
+      {enabled && setup?.flow === "widget" && !captureReady && !revokeVersion && <>
+        {!busy && !failed && widgetLink?.setupId === setup.setup_id
+          ? <a className="btn-primary" href={widgetLink.url} target="_blank" rel="noopener noreferrer">
+            {appText("Открыть окно реквизита", "Реквизит тәҙрәһен асырға")}
+          </a>
+          : <button type="button" className="btn-primary" disabled={busy || failed} onClick={begin}>
+            {appText("Получить ссылку на окно", "Тәҙрә һылтанмаһын алырға")}
+          </button>}
+        {!failed && <button type="button" className="btn-ghost" onClick={refresh} disabled={busy}>
+          {appText("Проверить статус", "Торошон тикшерергә")}
+        </button>}
+      </>}
+      {enabled && setup && (setup.flow !== "widget" || captureReady) && !revokeVersion && <>
         <p className="act-card__text">{appText(
           "Подтверди использование этого тестового реквизита для выплат попутки.",
           "Попутка түләүҙәре өсөн ошо һынау реквизитын ҡулланыуҙы раҫла.",
@@ -172,6 +213,10 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
           {appText("Подтвердить реквизит", "Реквизитты раҫларға")}
         </button>
       </>}
+      {setup?.flow === "widget" && !revokeVersion &&
+        <button type="button" className="btn-ghost" disabled={busy} onClick={cancelWidget}>
+          {appText("Отменить подключение", "Тоташтырыуҙы кире алырға")}
+        </button>}
       {recipient?.can_revoke && recipient.version && !revokeVersion &&
         <button type="button" className="btn-ghost" disabled={busy || failed}
           onClick={() => setRevokeVersion(recipient.version)}>

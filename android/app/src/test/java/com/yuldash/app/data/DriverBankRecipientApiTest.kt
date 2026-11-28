@@ -1,5 +1,6 @@
 package com.yuldash.app.data
 
+import java.net.URI
 import java.time.Instant
 import java.util.Base64
 import org.json.JSONObject
@@ -28,6 +29,25 @@ class DriverBankRecipientApiTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             valid.toJson().put("setup_id", "../revoke").toDriverBankRecipientSetup()
+        }
+    }
+
+    @Test fun widgetTicketStaysInFragmentOfTheCurrentApiAndOutOfStoredSetup() {
+        val setup = DriverBankRecipientSetup(id, null, time, viaWidget = true)
+        val ticket = "g".repeat(160)
+        val launch = DriverBankWidgetLaunch(setup, ticket)
+        val uri = URI(driverBankWidgetUrl("http://10.0.2.2:18094/api/v1", launch, "ba", true, allowLocalHttp = true))
+        assertEquals("10.0.2.2", uri.host)
+        assertEquals("/api/v1/driver/bank-recipient/widget-page", uri.path)
+        assertNull(uri.query)
+        assertEquals("id=$id&ticket=$ticket&lang=ba&theme=dark", uri.fragment)
+        assertEquals(setup, setup.toJson().toDriverBankRecipientSetup())
+        assertFalse(setup.toJson().toString().contains(ticket))
+        assertThrows(IllegalArgumentException::class.java) {
+            driverBankWidgetUrl("http://10.0.2.2:18094", launch, "ru", false, allowLocalHttp = false)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            driverBankWidgetUrl("https://example.com?next=http://localhost", launch, "ru", false, allowLocalHttp = true)
         }
     }
 
