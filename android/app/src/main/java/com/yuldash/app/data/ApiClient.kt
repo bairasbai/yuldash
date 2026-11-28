@@ -3067,6 +3067,21 @@ object ApiClient {
             },
         )
 
+    internal suspend fun getDriverAcceptStatus(
+        generation: Long,
+        driverId: Int,
+        orderId: Int,
+        offerExpiresAt: String,
+    ): DriverAcceptStatus = lookupDriverAcceptStatus(
+        orderId = orderId,
+        offerExpiresAt = offerExpiresAt,
+        sameOwner = { isCurrentSession(generation) && driverId > 0 && myUserId() == driverId },
+        read = { id, exactDeadline ->
+            val path = "/instant/driver/accept-status/v1?order_id=$id&offer_expires_at=${enc(exactDeadline)}"
+            readDriverCurrentOrderSnapshot(path, generation).mapCatching { it.getString("state") }
+        },
+    )
+
     private suspend fun readDriverCurrentOrderSnapshot(path: String, generation: Long): Result<JSONObject> =
         call("GET", path, null, auth = true, expectedGeneration = generation, retryOnNetwork = false,
             singleAttemptMutation = true, freshRead = true, withoutAuthReplay = true, mutationTimeoutMs = 5_000L)
