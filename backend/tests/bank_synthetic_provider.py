@@ -6,6 +6,24 @@ import httpx
 from sqlmodel import Session
 
 from app.rideshare_bank_models import RideshareBankOperation
+from app.rideshare_bank_provider import YooKassaSafeDeal
+
+
+_TEST_SHOP_ID = "synthetic-shop"
+_TEST_PAYMENT_ID = "synthetic-test-shop-marker"
+
+
+def synthetic_shop_provider(client):
+    return YooKassaSafeDeal(client, shop_id=_TEST_SHOP_ID, secret_key="synthetic-secret", test_mode=True,
+                           test_shop_payment_id=_TEST_PAYMENT_ID)
+
+
+def synthetic_shop_response(request):
+    if request.method != "GET" or request.url.path != f"/v3/payments/{_TEST_PAYMENT_ID}":
+        return None
+    return httpx.Response(200, json={
+        "id": _TEST_PAYMENT_ID, "test": True, "recipient": {"account_id": _TEST_SHOP_ID},
+    })
 
 
 class SyntheticBank:
@@ -23,6 +41,9 @@ class SyntheticBank:
 
     def handle(self, request):
         assert request.url.host == "api.yookassa.ru"
+        marker = synthetic_shop_response(request)
+        if marker is not None:
+            return marker
         resource, *path = request.url.path.removeprefix("/v3/").split("/")
         if request.method == "GET":
             if not path:

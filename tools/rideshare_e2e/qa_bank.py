@@ -19,7 +19,7 @@ from app.models import AppSettingChange, DriverPaySettings, UserRole
 from app.owner_switches import PAID_SWITCH, login_settings
 from app.rideshare_bank_booking import BankRuntime
 from app.rideshare_bank_models import RideshareBankCheckout, RideshareBankOperation, RideshareBankRecipient
-from app.rideshare_bank_provider import BankResource, YooKassaSafeDeal
+from app.rideshare_bank_provider import BankResource
 from app.rideshare_bank_queue import run_bank_queue
 from app.rideshare_bank_recipient import save_bank_recipient
 from app.routers.rideshare_bank import receipt_bank_runtime
@@ -43,7 +43,7 @@ def mount_synthetic_bank(app, engine, control_key: str) -> None:
     test_sources = Path(__file__).resolve().parents[2] / "backend" / "tests"
     sys.path.insert(0, str(test_sources))
     try:
-        from bank_synthetic_provider import SyntheticBank
+        from bank_synthetic_provider import SyntheticBank, synthetic_shop_provider
     finally:
         sys.path.pop(0)
 
@@ -108,7 +108,7 @@ def mount_synthetic_bank(app, engine, control_key: str) -> None:
                 checkout.next_bank_check_at = None
                 session.commit()
             with httpx.Client(transport=httpx.MockTransport(bank.handle), trust_env=False) as client:
-                provider = YooKassaSafeDeal(client, shop_id="synthetic", secret_key="synthetic", test_mode=True)
+                provider = synthetic_shop_provider(client)
                 work = run_bank_queue(engine, runtime=runtime, provider=provider, limit=1, checkout_id=checkout_id)
         return {"state": work[0].state if work else None}
 

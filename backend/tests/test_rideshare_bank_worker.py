@@ -11,7 +11,9 @@ import httpx
 import pytest
 from sqlmodel import Session, select
 
+from app import db
 from app import rideshare_bank_queue as queue
+from app import rideshare_bank_runtime as runtime
 from app import rideshare_bank_worker as worker
 from app.config import Settings
 from app.db import engine
@@ -213,8 +215,8 @@ def test_worker_with_incomplete_configuration_opens_no_transport_or_database(mon
         pytest.fail("Unconfigured reconciliation tried to open a resource")
 
     monkeypatch.setattr(worker.httpx, "Client", forbidden)
-    monkeypatch.setattr(worker, "run_bank_reconciliation", forbidden)
-    monkeypatch.setattr(worker, "engine", SimpleNamespace(dispose=forbidden))
+    monkeypatch.setattr(queue, "run_bank_reconciliation", forbidden)
+    monkeypatch.setattr(db, "engine", SimpleNamespace(dispose=forbidden))
     worker.main()
 
 
@@ -234,10 +236,10 @@ def test_worker_releases_transport_and_engine_on_exception(monkeypatch):
         raise RuntimeError("Synthetic failure")
 
     config = SimpleNamespace(runtime="runtime", provider=lambda client: "provider")
-    monkeypatch.setattr(worker, "configure_rideshare_bank", lambda settings: config)
+    monkeypatch.setattr(runtime, "configure_rideshare_bank", lambda settings: config)
     monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: Transport())
-    monkeypatch.setattr(worker, "run_bank_reconciliation", fail)
-    monkeypatch.setattr(worker, "engine", SimpleNamespace(dispose=lambda: events.append("disposed")))
+    monkeypatch.setattr(queue, "run_bank_reconciliation", fail)
+    monkeypatch.setattr(db, "engine", SimpleNamespace(dispose=lambda: events.append("disposed")))
     with pytest.raises(RuntimeError, match="Synthetic failure"):
         worker.main()
     assert events == ["opened", "closed", "disposed"]
