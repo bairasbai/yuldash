@@ -41,6 +41,7 @@ from .models import (
 from .services import (member_since, pick_lang, sms_lang_of,
     blocked_user_ids, haversine_km, may_send_family_sms, push_bilingual, send_push,
                        passenger_rating, send_text)
+from . import taxi_accept_attempt as accept_attempts
 from .timeutil import utcnow
 
 PRESENCE_KEY = "presence"                    # Redis GEO-множество координат водителей «на линии»
@@ -2662,17 +2663,38 @@ def _accept_write_clock(session: Session):
     return func.timezone("UTC", func.clock_timestamp())
 
 
+def _verify_accept_attempt(
+    key: accept_attempts.AttemptKey, order: InstantOrder, expected_offer: tuple, user_id: int,
+) -> None:
+    try:
+        key.binding(settings.jwt_secret.encode())
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise accept_offer_changed() from exc
+    if (key.order_id != order.id or key.driver_id != user_id or order.offer_expires_at is None
+            or key.deadline != order.offer_expires_at.isoformat()
+            or not hmac.compare_digest(key.revision, accept_offer_revision(expected_offer))):
+        raise accept_offer_changed()
+
+
 def transition(session: Session, order_id: int, actor: Actor, target: S,
                user_id: int, idempotent: bool = True, *,
                passenger_closed: bool = False,
-               expected_offer: tuple | None = None) -> InstantOrder:
+               expected_offer: tuple | None = None,
+               accept_attempt: accept_attempts.AttemptKey | None = None) -> InstantOrder:
     """Один переход состояния заказа. Гонки безопасны на любой БД:
     — row-lock (`with_for_update`, паттерн из bookings.py) для Postgres в проде;
     — атомарный условный UPDATE `WHERE status = <ожидаемый>` — корректно и на SQLite
       (тесты), где FOR UPDATE игнорируется: проигравший гонку получает rowcount 0 → 409.
 
     accept НЕ идемпотентен (idempotent=False): два одновременных accept → второму 409.
-    Остальные переходы идемпотентны (двойной тап не ломает)."""
+    Остальные переходы идемпотентны (двойной тап не ломает).
+
+    При наличии accept_attempt назначение и запись результата сохраняются вместе.
+    Ни один публичный роут пока не передаёт этот аргумент."""
+    if accept_attempt is not None and (
+        target != S.accepted or actor != Actor.driver or idempotent or expected_offer is None
+    ):
+        raise ValueError("attempt evidence requires a guarded driver acceptance")
     order = session.exec(
         select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
         .execution_options(populate_existing=True)
@@ -2694,6 +2716,9 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     _guard_actor(order, actor, user_id, target)
     if target == S.accepted and expected_offer is None:
         expected_offer = capture_offer_for_accept(order)
+
+    if accept_attempt is not None:
+        _verify_accept_attempt(accept_attempt, order, expected_offer, user_id)
 
     now = utcnow()
     values = {"status": target, f"{target.value}_at": now}
@@ -2731,11 +2756,19 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         # Pickup work can cross the deadline without changing the offer snapshot.
         if order.offer_expires_at is not None:
             write = write.where(InstantOrder.offer_expires_at > _accept_write_clock(session))
-    result = session.execute(write.values(**values))
-    if target == S.accepted and result.rowcount != 1:
+    try:
+        result = session.execute(write.values(**values))
+        if target == S.accepted and result.rowcount != 1:
+            raise accept_offer_changed()
+        if accept_attempt is not None and not accept_attempts.stage(
+            session, accept_attempt, settings.jwt_secret.encode(), accept_attempts.Outcome.committed,
+        ):
+            # A retirement that owns the same slot must defeat this update.
+            raise accept_offer_changed()
+        session.commit()
+    except Exception:
         session.rollback()
-        raise accept_offer_changed()
-    session.commit()
+        raise
     if result.rowcount == 0:
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
     if target == S.accepted:

@@ -54,8 +54,9 @@ def stage(session: Session, key: AttemptKey, secret: bytes, outcome: Outcome) ->
 
     A staged committed outcome must be rolled back unless the exact guarded
     assignment also succeeds in this transaction. A False return is never
-    permission to continue a write. Acquire the slot in the same order for
-    both routes, before taking other write locks.
+    permission to continue a write. In the assignment/retirement protocol,
+    both writers must serialize on the parent order before taking this slot.
+    Never turn a staged write into externally visible evidence before commit.
     """
     dialect = session.get_bind().dialect.name
     if dialect not in ("sqlite", "postgresql"):
