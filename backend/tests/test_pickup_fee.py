@@ -9,8 +9,12 @@
 - комиссию: с компенсации бензина её не берём (решение Александра, 2026-08-23);
 - пересчёты: смена адреса не стирает подачу — водитель к пассажиру уже съездил.
 """
+from contextlib import closing
+from datetime import timedelta
+
 import fakeredis
 import pytest
+from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app import debt as debt_mod
@@ -531,3 +535,71 @@ def test_changing_destination_keeps_the_pickup_line(client, user_factory, fake_r
 
     assert changed["pickup_fee_kop"] == fee_kop
     assert changed["price_estimate"] == changed["ride_price"] + fee_kop // 100
+
+
+def test_pickup_price_disclosure_survives_failure_after_accept_commit(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    driver = _driver_at(client, user_factory, _north_of(ORIG, 9.0), "CrashPickupDriver")
+    rider = user_factory("CrashPickupRider")
+    order = client.post("/instant/orders", headers=rider["auth"], json=_order_body()).json()
+    oid = order["id"]
+    with Session(engine) as editor:
+        saved = editor.get(InstantOrder, oid)
+        saved.pickup_fee_kop = 0
+        saved.pickup_km = 0.0
+        saved.pickup_pending = True
+        saved.price_estimate = saved.ride_price
+        editor.commit()
+
+    writes = []
+
+    def fail_after_commit(_session, order, phase):
+        writes.append((order.id, phase.value))
+        raise ConnectionError("interruption after assignment commit")
+
+    monkeypatch.setattr(isv, "_notify_transition", fail_after_commit)
+    with pytest.raises(ConnectionError, match="interruption after assignment commit"):
+        client.post(f"/instant/orders/{oid}/accept", headers=driver["auth"])
+    assert writes == [(oid, "accepted")]
+    with Session(engine) as reader:
+        saved = reader.get(InstantOrder, oid)
+        assert saved.status.value == "accepted" and saved.driver_id == driver["id"]
+        assert saved.price_estimate == saved.ride_price + saved.pickup_fee_kop // 100
+        assert saved.pickup_fee_kop > 0
+        accepted_at = saved.accepted_at
+        extra_rub = saved.pickup_fee_kop // 100
+        notices = reader.exec(select(Notification).where(
+            Notification.user_id == rider["id"], Notification.ref_kind == "instant",
+            Notification.ref_id == oid, Notification.title_ru == "Машина едет издалека",
+        )).all()
+        assert len(notices) == 1
+        assert f"{extra_rub} ₽" in notices[0].body_ru
+        assert f"{extra_rub} һум" in notices[0].body_ba
+        assert "после назначения водителя" in notices[0].body_ru
+        assert "водитель тәғәйенләнгәндән һуң" in notices[0].body_ba.lower()
+
+    # A rider returning after the window sees the true current fee if the driver
+    # has arrived; the durable text above does not imply a fresh free window.
+    with Session(engine) as editor:
+        row = editor.get(InstantOrder, oid)
+        row.status = isv.S.arriving
+        row.waiting_started_at = accepted_at
+        editor.commit()
+    edge = accepted_at + timedelta(minutes=settings.cancel_free_minutes)
+    monkeypatch.setattr(isv, "utcnow", lambda: edge)
+    inside = client.get(f"/instant/orders/{oid}", headers=rider["auth"])
+    assert inside.status_code == 200
+    assert inside.json()["cancel_fee_now_kop"] == 0
+    monkeypatch.setattr(isv, "utcnow", lambda: edge + timedelta(seconds=1))
+    with closing(TestClient(client.app)) as reopened:
+        after = reopened.get(f"/instant/orders/{oid}", headers=rider["auth"])
+        assert after.status_code == 200
+        assert after.json()["cancel_fee_now_kop"] > 0
+        assert after.json()["pickup_fee_kop"] == extra_rub * 100
+        inbox = reopened.get("/notifications", headers=rider["auth"])
+        assert inbox.status_code == 200
+        pickup_items = [item for item in inbox.json()["items"] if item["title_ru"] == "Машина едет издалека"]
+        assert len(pickup_items) == 1 and pickup_items[0]["ref_id"] == oid
+        assert "после назначения водителя" in pickup_items[0]["body_ru"]
+    assert writes == [(oid, "accepted")]

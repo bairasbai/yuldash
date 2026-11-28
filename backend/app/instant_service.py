@@ -36,7 +36,7 @@ from .livepos import livepos_get
 from . import promo_ride
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
-    InstantOrderStatus as S, OfferDecline, Tariff, TripShare, TrustedContact, User,
+    InstantOrderStatus as S, Notification, OfferDecline, Tariff, TripShare, TrustedContact, User,
 )
 from .services import (member_since, pick_lang, sms_lang_of,
     blocked_user_ids, haversine_km, may_send_family_sms, push_bilingual, send_push,
@@ -2581,29 +2581,26 @@ def _settle_pickup_fee(session: Session, order: InstantOrder, driver_id: int) ->
     }
 
 
-def _notify_pickup_fee(session: Session, order: InstantOrder, before_kop: int) -> None:
-    """Сказать пассажиру, что к цене добавилась дорога водителя. Молча дорожать нельзя.
-
-    Пуш уходит ТОЛЬКО когда сумма реально появилась после accept. Человек в этот момент ещё
-    внутри бесплатной отмены (`cancel_free_minutes`) — об этом в тексте и говорим, иначе
-    «стало дороже» читается как «обманули», а не как «вот факты, решай».
-    """
-    from .services import push_notification   # локальный импорт: в шапке был бы цикл
-    added_kop = int(order.pickup_fee_kop or 0) - int(before_kop or 0)
+def _pickup_fee_notice(order: InstantOrder, settlement: dict) -> Notification | None:
+    """Durable disclosure; the free period is anchored to assignment, not to delivery."""
+    added_kop = int(settlement.get("pickup_fee_kop") or 0) - int(order.pickup_fee_kop or 0)
     if added_kop <= 0 or not order.passenger_id:
-        return
+        return None
     added = added_kop // 100
-    km = int(round(float(order.pickup_km or 0.0)))
-    push_notification(
-        session, order.passenger_id, "ride",
-        "Машина едет издалека", "Машина алыҫтан килә",
-        f"До тебя примерно {km} км, поэтому к цене добавилось {added} ₽ — эти деньги "
-        f"водителю за дорогу. Итого {order.price_estimate} ₽. Передумал — первые "
-        f"{settings.cancel_free_minutes} мин отмена бесплатна.",
-        f"Һиңә тиклем яҡынса {km} км, шуға хаҡҡа {added} һум өҫтәлде — был аҡса юл өсөн "
-        f"водителгә. Барлығы {order.price_estimate} һум. Уйың үҙгәрһә — тәүге "
-        f"{settings.cancel_free_minutes} минутта кире алыу бушлай.",
-        ref_kind="instant", ref_id=order.id,
+    km = int(round(float(settlement["pickup_km"])))
+    total = settlement["price_estimate"]
+    duration = settings.cancel_free_minutes
+    total_ru = "До скидки" if order.promo_discount_kop else "Итого"
+    total_ba = "Ташламаға тиклем" if order.promo_discount_kop else "Барлығы"
+    return Notification(
+        user_id=order.passenger_id, type="ride", ref_kind="instant", ref_id=order.id,
+        title_ru="Машина едет издалека", title_ba="Машина алыҫтан килә",
+        body_ru=(f"До тебя примерно {km} км, поэтому к цене добавилось {added} ₽ — эти деньги "
+                 f"водителю за дорогу. {total_ru}: {total} ₽. В первые {duration} мин после назначения водителя "
+                 "отмена бесплатна. Текущая стоимость отмены указана в заказе."),
+        body_ba=(f"Һиңә тиклем яҡынса {km} км, шуға хаҡҡа {added} һум өҫтәлде — был аҡса юл өсөн "
+                 f"водителгә. {total_ba}: {total} һум. Водитель тәғәйенләнгәндән һуң тәүге {duration} минутта "
+                 "заказды бушлай кире алып була. Кире алыуҙың хәҙерге хаҡы заказда күрһәтелгән."),
     )
 
 
@@ -2722,10 +2719,13 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
 
     now = utcnow()
     values = {"status": target, f"{target.value}_at": now}
-    pickup_fee_before = int(getattr(order, "pickup_fee_kop", 0) or 0)
+    pickup_notice = None
+    push_pickup_notice = False
+    settlement = {}
     if target == S.accepted:
         values.update(driver_id=user_id, current_offer_driver_id=None, offer_expires_at=None)
-        values.update(_settle_pickup_fee(session, order, user_id))
+        settlement = _settle_pickup_fee(session, order, user_id)
+        values.update(settlement)
     if target == S.arriving:
         # «Я на месте»: подача завершена → пошло ожидание (5 мин бесплатно, дальше платно).
         values["waiting_started_at"] = now
@@ -2765,6 +2765,15 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         ):
             # A retirement that owns the same slot must defeat this update.
             raise accept_offer_changed()
+        if target == S.accepted:
+            pickup_notice = _pickup_fee_notice(order, settlement)
+        if pickup_notice is not None:
+            from .services import _is_quiet_hour, _notify_storm
+
+            # The durable price disclosure must survive a crash, even when push is muted.
+            push_pickup_notice = (not _is_quiet_hour(now) and
+                                  not _notify_storm(session, order.passenger_id, "instant", order_id))
+            session.add(pickup_notice)
         session.commit()
     except Exception:
         session.rollback()
@@ -2775,9 +2784,12 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         _cleanup_tried(order_id)
     fresh = session.get(InstantOrder, order_id)
     _notify_transition(session, fresh, target)
-    if target == S.accepted:
-        # После «Водитель найден», а не вместо: сначала главная новость, потом деньги.
-        _notify_pickup_fee(session, fresh, pickup_fee_before)
+    if pickup_notice is not None and push_pickup_notice:
+        # The notification-center row is already committed. The push is best effort.
+        push_bilingual(
+            session, pickup_notice.user_id, pickup_notice.title_ru, pickup_notice.title_ba,
+            pickup_notice.body_ru, pickup_notice.body_ba, data={"type": "instant", "id": str(order_id)},
+        )
     return fresh
 
 
