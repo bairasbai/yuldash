@@ -4,12 +4,12 @@
 Приватность: координаты не логируем; телефоны сторон — только после accept.
 """
 import json
-from datetime import datetime, timedelta, timezone
-from typing import Literal, Optional
+from datetime import UTC, datetime, timedelta, timezone
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
@@ -746,6 +746,52 @@ def current_driver_order(
         conflict.headers = {"Cache-Control": "no-store"}
         raise conflict
     return CurrentDriverOrderOut(order_id=ids[0] if ids else None)
+
+
+class DriverAcceptStatusOut(BaseModel):
+    state: Literal["pending", "assigned", "finished", "unknown"]
+
+
+@router.get("/instant/driver/accept-status/v1", response_model=DriverAcceptStatusOut)
+def driver_accept_status(
+    response: Response,
+    order_id: Annotated[int, Query(gt=0, le=2**31 - 1)],
+    offer_expires_at: Annotated[str, Query(min_length=1, max_length=40)],
+    user: Annotated[User, Depends(current_user)],
+    session: Annotated[Session, Depends(get_session)],
+) -> DriverAcceptStatusOut:
+    """Observe a previously displayed offer without advancing dispatch."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        expiry = datetime.fromisoformat(offer_expires_at)
+        if expiry.tzinfo is not None:
+            expiry = expiry.astimezone(UTC).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        return DriverAcceptStatusOut(state="unknown")
+
+    row = session.exec(
+        select(InstantOrder.status, InstantOrder.driver_id).where(
+            InstantOrder.id == order_id,
+            or_(
+                InstantOrder.driver_id == user.id,
+                (InstantOrder.status == S.offered)
+                & (InstantOrder.current_offer_driver_id == user.id)
+                & (InstantOrder.offer_expires_at == expiry),
+            ),
+        )
+    ).first()
+    if row is None:
+        # No proof of what happened to this request; also indistinguishable from a foreign order.
+        return DriverAcceptStatusOut(state="unknown")
+    status, assigned_driver = row
+    if assigned_driver == user.id:
+        if status in _ASSIGNED_ACTIVE:
+            return DriverAcceptStatusOut(state="assigned")
+        if status in (S.done, S.cancelled):
+            return DriverAcceptStatusOut(state="finished")
+        return DriverAcceptStatusOut(state="unknown")
+    # This offer still exists, even if the deadline has passed. Only the matcher may expire it.
+    return DriverAcceptStatusOut(state="pending")
 
 
 @router.get("/instant/driver/offer")
