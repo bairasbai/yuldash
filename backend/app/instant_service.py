@@ -13,8 +13,10 @@
 (reconcile при чтении заказа/поллинге оффера). Для честного фонового таймаута — arq-воркер
 на том же Redis (см. docs) — не обязателен для работы, вынесен как следующий шаг.
 """
-import re
+import hashlib
+import hmac
 import json
+import re
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import NamedTuple, Optional
@@ -2640,6 +2642,13 @@ def capture_offer_for_accept(order: InstantOrder) -> tuple:
     return tuple(getattr(order, name) for name in _ACCEPT_OFFER_FIELDS)
 
 
+def accept_offer_revision(snapshot: tuple) -> str:
+    """Opaque validator for exactly the persisted offer and terms; not an authorization token."""
+    values = [value.isoformat() if isinstance(value, datetime) else value for value in snapshot]
+    content = json.dumps(values, separators=(",", ":"), ensure_ascii=True).encode()
+    return hmac.new(settings.jwt_secret.encode(), b"taxi-accept-offer-v1\x00" + content, hashlib.sha256).hexdigest()
+
+
 def accept_offer_changed():
     return herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде", code="taxi_offer_changed")
 
@@ -4032,6 +4041,9 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "searching_at": order.searching_at.isoformat() if order.searching_at else None,
         "driver_id": order.driver_id,
         "offer_expires_at": order.offer_expires_at.isoformat() if order.offer_expires_at else None,
+        **({"accept_offer_revision": accept_offer_revision(capture_offer_for_accept(order))}
+           if order.status == S.offered and order.current_offer_driver_id == viewer.id
+           and order.offer_expires_at is not None else {}),
         "cancel_by": order.cancel_by,
         "cancel_reason": order.cancel_reason,
         # B8-8: отмена после открытия телефона/чата — клиент показывает пассажиру мягкий

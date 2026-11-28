@@ -117,3 +117,49 @@ def test_nonempty_unparseable_deadline_cannot_fall_back_to_legacy(client, user_f
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "taxi_offer_changed"
     assert _state(oid) == previous
+
+
+def test_waypoint_edit_before_accept_invalidates_terms_even_when_deadline_stays(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    driver, passenger, order = _offered_order(client, user_factory, fake_redis)
+    oid = order["id"]
+    path = f"/instant/orders/{oid}"
+
+    def read_driver_offer():
+        r = client.get("/instant/driver/offer", headers=driver["auth"])
+        assert r.status_code == 200, r.text
+        return r.json()["offer"]
+
+    old = read_driver_offer()
+    assert old["id"] == oid
+    assert "accept_offer_revision" not in order  # passenger create response
+    revision = old.get("accept_offer_revision", "0" * 64)
+    old_choice = {"offer_expires_at": old["offer_expires_at"], "offer_revision": revision}
+    monkeypatch.setattr(isv, "destination_quote", lambda *_a, **_kw: {
+        "ok": True, "price": 130, "distance_km": 40, "eta_min": 55,
+    })
+    edit = client.post(f"{path}/waypoints", headers=passenger["auth"], json={
+        "waypoints": [{"lat": 52.65, "lng": 58.4, "text": "Test stop"}],
+    })
+    assert edit.status_code == 200, edit.text
+    new = read_driver_offer()
+    assert (new["id"], new["offer_expires_at"]) == (old["id"], old["offer_expires_at"])
+    assert new["price_estimate"] != old["price_estimate"]
+
+    reject = client.post(f"{path}/accept", headers=driver["auth"], json=old_choice)
+    assert reject.status_code == 409, reject.text
+    assert reject.json()["detail"]["code"] == "taxi_offer_changed"
+    assert _state(oid)[:3] == (S.offered, None, driver["id"])
+    assert len(revision) == 64 and revision != new["accept_offer_revision"]
+    assert read_driver_offer()["accept_offer_revision"] == new["accept_offer_revision"]
+
+    valid = {"offer_expires_at": new["offer_expires_at"], "offer_revision": new["accept_offer_revision"]}
+    missing_deadline = client.post(f"{path}/accept", headers=driver["auth"], json={
+        "offer_revision": new["accept_offer_revision"],
+    })
+    assert missing_deadline.status_code == 409
+    applied = client.post(f"{path}/accept", headers=driver["auth"], json=valid)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["price_estimate"] == new["price_estimate"]
+    assert "accept_offer_revision" not in applied.json()

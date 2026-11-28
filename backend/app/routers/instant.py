@@ -5,6 +5,7 @@
 """
 import json
 from datetime import UTC, datetime, timedelta, timezone
+from hmac import compare_digest
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -873,6 +874,7 @@ def add_alternative(order_id: int, body: AlternativeIn, user: User = Depends(cur
 class AcceptIn(BaseModel):
     # Legacy Android sends {}, legacy PWA sends no body. New clients name the shown offer.
     offer_expires_at: str | None = Field(default=None, min_length=1, max_length=40)
+    offer_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 @router.post("/instant/orders/{order_id}/accept")
@@ -893,6 +895,11 @@ def accept(order_id: int, body: AcceptIn | None = None,
                 or existing.offer_expires_at != shown_expiry):
             raise isv.accept_offer_changed()
     expected_offer = isv.capture_offer_for_accept(existing)
+    if body is not None and body.offer_revision is not None and (
+        body.offer_expires_at is None
+        or not compare_digest(body.offer_revision, isv.accept_offer_revision(expected_offer))
+    ):
+        raise isv.accept_offer_changed()
     # Гейты водителя: (a) флаг/город по точке подачи + (b) заявка таксиста + долг.
     _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng)
     # Анти-дубль назначения: нельзя взять ВТОРОЙ заказ при активном первом. Matcher мог
