@@ -302,25 +302,33 @@ def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
     приложение — и подбор замирал до его возвращения."""
     now = utcnow()
     stale_before = now - timedelta(minutes=settings.order_offer_stale_min)
+    # Read scalar snapshots. Commits for earlier rows must not refresh the identity
+    # of a later offer, which the batch selected by its old deadline.
     rows = session.exec(
-        select(InstantOrder).where(
+        select(
+            InstantOrder.id, InstantOrder.current_offer_driver_id, InstantOrder.offered_at,
+            InstantOrder.offer_expires_at, InstantOrder.search_round,
+        ).where(
             InstantOrder.status == S.offered,
             InstantOrder.offer_expires_at != None,      # noqa: E711
             InstantOrder.offer_expires_at < now,
         ).limit(200)
     ).all()
     moved = []
-    for o in rows:
-        if o.offered_at and o.offered_at > stale_before:
+    for row in rows:
+        offer = isv.OfferSnapshot(*row)
+        if offer.offered_at and offer.offered_at > stale_before:
             continue                                    # только что предложили — пусть подумает
         if dry_run:
-            moved.append(o.id)
+            moved.append(offer.order_id)
             continue
         try:
-            isv.advance_after_no_accept(session, o, notify=False)
-            moved.append(o.id)
+            _, advanced = isv.advance_offer_snapshot(session, offer, notify=False)
+            if advanced:
+                moved.append(offer.order_id)
         except Exception as e:  # noqa: BLE001
-            log.warning(f"[TAXI-WORKER] сдвиг оффера #{o.id}: {type(e).__name__}: {e}")
+            session.rollback()
+            log.warning(f"[TAXI-WORKER] сдвиг оффера #{offer.order_id}: {type(e).__name__}: {e}")
     return moved
 
 

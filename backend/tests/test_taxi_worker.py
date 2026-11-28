@@ -367,6 +367,59 @@ def test_stale_offer_moves_on(client, user_factory):
     assert _get(oid).status != S.offered
 
 
+@pytest.mark.usefixtures("fake_redis")
+@pytest.mark.parametrize("first", ["worker", "lazy"])
+@pytest.mark.parametrize("same_driver", [False, True])
+def test_expiring_same_offer_twice_preserves_replacement(client, user_factory, monkeypatch, first, same_driver):
+    now = utcnow()
+    pax = user_factory("ExpiryPassenger")
+    old = user_factory("ExpiryOld", role=M.UserRole.driver)
+    next_driver = old if same_driver else user_factory("ExpiryNext", role=M.UserRole.driver)
+    extra = user_factory("ExpiryExtra", role=M.UserRole.driver)
+    oid = _order(
+        pax["id"], status=S.offered, current_offer_driver_id=old["id"], search_round=3,
+        offered_at=now - timedelta(minutes=10), offer_expires_at=now - timedelta(minutes=9),
+    )
+    drivers = iter([next_driver["id"], extra["id"]])
+    notices = []
+    monkeypatch.setattr(tw.isv, "utcnow", lambda: now)
+    monkeypatch.setattr(tw, "utcnow", lambda: now)
+    monkeypatch.setattr(tw.isv, "candidates", lambda *_a, **_kw: [next(drivers)])
+    monkeypatch.setattr(tw.isv, "_push_offer", lambda _s, order, did: notices.append((order.id, did)))
+
+    with Session(engine, expire_on_commit=False) as stale, Session(engine) as fresh:
+        if first == "worker":
+            old_snapshot = stale.get(M.InstantOrder, oid)
+            stale.commit()
+            assert tw.advance_stale_offers(fresh) == [oid]
+            tw.isv.reconcile_offer(stale, old_snapshot)
+        else:
+            # Pause the worker after its qualifying read, before it processes the batch.
+            original_exec = stale.exec
+
+            def after_scan(*args, **kwargs):
+                picked = original_exec(*args, **kwargs).all()
+                monkeypatch.setattr(stale, "exec", original_exec)
+                stale.commit()
+                tw.isv.reconcile_offer(fresh, fresh.get(M.InstantOrder, oid))
+
+                class Snapshot:
+                    def all(self):
+                        return picked
+
+                return Snapshot()
+
+            monkeypatch.setattr(stale, "exec", after_scan)
+            assert tw.advance_stale_offers(stale) == []
+
+    current = _get(oid)
+    assert current.status == S.offered
+    assert current.current_offer_driver_id == next_driver["id"]
+    assert current.offer_expires_at == now + timedelta(seconds=tw.settings.instant_offer_ttl_sec)
+    assert current.search_round == 4
+    assert notices == [(oid, next_driver["id"])]
+
+
 # ============================ Общий прогон ============================
 def test_run_once_is_safe_on_empty_and_dry_run(client, user_factory):
     """Полный прогон не падает на пустых данных, а --dry-run ничего не меняет."""

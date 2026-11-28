@@ -17,7 +17,7 @@ import re
 import json
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -3350,22 +3350,47 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True) -
     return try_offer_next(session, session.get(InstantOrder, order_id), notify)
 
 
-def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
-    """Оффер отклонён/протух → назад в searching → следующий кандидат.
+class OfferSnapshot(NamedTuple):
+    """Only this delivery of an offer may be released, not the next one on the ride."""
 
-    Условие `status = offered` — то же CAS, что в `start_matching`: без него протухший оффер
-    из фоновой пачки воскрешал заказ, который водитель уже принял (заказ отбирался у него
-    посреди подачи) или который пассажир уже отменил."""
+    order_id: int
+    driver_id: int | None
+    offered_at: datetime | None
+    expires_at: datetime | None
+    search_round: int
+
+    @classmethod
+    def from_order(cls, order: InstantOrder) -> "OfferSnapshot":
+        return cls(
+            order.id, order.current_offer_driver_id, order.offered_at,
+            order.offer_expires_at, order.search_round,
+        )
+
+
+def advance_offer_snapshot(
+    session: Session, offer: OfferSnapshot, notify: bool = True,
+) -> tuple[InstantOrder, bool]:
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status == S.offered)
+        .where(
+            InstantOrder.id == offer.order_id,
+            InstantOrder.status == S.offered,
+            InstantOrder.current_offer_driver_id == offer.driver_id,
+            InstantOrder.offered_at == offer.offered_at,
+            InstantOrder.offer_expires_at == offer.expires_at,
+            InstantOrder.search_round == offer.search_round,
+        )
         .values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
     )
     session.commit()
-    order = session.get(InstantOrder, order.id)
-    if result.rowcount == 0:
-        return order        # заказ уже не в оффере (принят/отменён/закрыт) — не трогаем
-    return try_offer_next(session, order, notify)
+    order = session.get(InstantOrder, offer.order_id, populate_existing=True)
+    if result.rowcount != 1:
+        return order, False
+    return try_offer_next(session, order, notify), True
+
+
+def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+    return advance_offer_snapshot(session, OfferSnapshot.from_order(order), notify)[0]
 
 
 def reconcile_offer(session: Session, order: InstantOrder) -> InstantOrder:
@@ -3384,6 +3409,7 @@ def decline_offer(session: Session, order_id: int, driver_id: int, reason: str =
     if order.status != S.offered or order.current_offer_driver_id != driver_id:
         # оффер уже не актуален (принят/протух/отдан другому) — не ошибка
         return order
+    offer = OfferSnapshot.from_order(order)
     if reason:
         # Журнал причин (разбор №2). Пишем ДО перехода, но отдельным try: сорвавшаяся запись
         # статистики не должна мешать водителю отказаться — отказ важнее аналитики.
@@ -3392,7 +3418,7 @@ def decline_offer(session: Session, order_id: int, driver_id: int, reason: str =
             session.commit()
         except Exception:  # noqa: BLE001
             session.rollback()
-    return advance_after_no_accept(session, order)
+    return advance_offer_snapshot(session, offer)[0]
 
 
 # ============================ Push / приватность ============================
