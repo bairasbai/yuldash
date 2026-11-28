@@ -34,8 +34,8 @@ check(
   "запоздалый poll старого заказа не меняет новый active"
 );
 check(
-  screen.includes("canRestoreDriverOrder(activeIdRef.current, saved)"),
-  "запоздалое восстановление сохранённого заказа не меняет новый active"
+  screen.includes("if (activeIdRef.current !== null || acceptInFlight.current) return;"),
+  "запоздалое серверное восстановление не меняет новый active"
 );
 check(
   screen.includes('"Пассажир отменил заказ. Ищем следующий."') &&
@@ -49,7 +49,7 @@ check(
 check(
   // Ранний выход из эффекта опроса: одной строкой или блоком со сбросом причины блокировки —
   // важно, что при сбросе active тот же эффект перезапускается и снова опрашивает предложения.
-  /if \(!online \|\| active\) \{?\s*(setOfferBlocked\(null\);\s*)?return;/.test(screen) &&
+  /if \(!online \|\| active \|\| recovery\?\.state !== "none"\) \{?\s*(setOfferBlocked\(null\);\s*)?return;/.test(screen) &&
     screen.includes("setCurrentActive(null)"),
   "после сброса active существующий poll снова запрашивает предложения"
 );

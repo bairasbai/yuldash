@@ -261,6 +261,8 @@ import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Redeem
 import androidx.compose.material.icons.filled.Storefront
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.DriverCurrentOrder
+import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BoardingResult
 import com.yuldash.app.data.applyBoardingResult
@@ -1395,6 +1397,35 @@ internal fun DriverCabinetScreen(
     val ctx = LocalContext.current
     val rateScope = rememberCoroutineScope()
     val meetingSession by ApiClient.sessionChanges.collectAsState()
+    var taxiRecovery by remember(meetingSession) { mutableStateOf<DriverCurrentOrder<InstantOrderDto>?>(null) }
+    var taxiRecoveryAttempt by remember(meetingSession) { mutableIntStateOf(0) }
+    var taxiResumeId by remember(meetingSession) { mutableStateOf<Int?>(null) }
+    val openTaxiTrip by rememberUpdatedState(onInstantTrip)
+    LaunchedEffect(meetingSession, taxiRecoveryAttempt) {
+        val driverId = ApiClient.myUserId()
+        val found = if (driverId == null) DriverCurrentOrder.Unavailable
+            else ApiClient.getDriverCurrentOrder(meetingSession, driverId)
+        if (!isActive || !ApiClient.isCurrentSession(meetingSession)) return@LaunchedEffect
+        taxiRecovery = found
+        if (found is DriverCurrentOrder.Active && taxiResumeId == found.order.id) {
+            openTaxiTrip(found.order.id)
+        }
+    }
+    val recoveryPanel: (@Composable () -> Unit)? =
+        if (taxiRecovery != DriverCurrentOrder.None &&
+            (taxiOn || taxiRecovery is DriverCurrentOrder.Active)
+        ) {
+            {
+                DriverTripRecoveryPanel(
+                    result = taxiRecovery,
+                    onCheck = { id ->
+                        taxiResumeId = id
+                        taxiRecovery = null
+                        taxiRecoveryAttempt++
+                    },
+                )
+            }
+        } else null
     val returnRide = if (onReturnRide != null) rememberRideReturnActions(onReturnRide) else null
     val meetingAnswers = remember(meetingSession) { DriverMeetingAnswerState { meetingSession == ApiClient.queueSessionGeneration() } }
     val meetingAnswerFailed = appText("Не получилось отправить ответ. Повтори попытку.", "Яуапты ебәреп булманы. Ҡабатлап ҡара.")
@@ -1815,6 +1846,7 @@ internal fun DriverCabinetScreen(
             onPretrip = onPretrip,
             pretripNeeded = pretripNeeded,
             taxiOn = taxiOn, onOpenTrip = onOpenTrip, focusRiding = focusRiding, onFocusRidingDone = onFocusRidingDone,
+            taxiRecoveryPanel = recoveryPanel,
             onOpenCompletedTrip = onOpenCompletedTrip,
         )
         }
@@ -1832,6 +1864,8 @@ internal fun DriverCabinetScreen(
     val taxiAllowed = taxiOn && (!taxiAppLoaded || taxiApp?.status == "approved")
     InstantDriverOnlineController(
         online = online && taxiAllowed,
+        offersAllowed = taxiRecovery == DriverCurrentOrder.None,
+        recoveryPanel = recoveryPanel,
         workday = workday,
         zone = zone,
         onGoOffline = { goOffline() },
@@ -2973,6 +3007,7 @@ internal fun DriverCabinetContent(
     onOpenTrip: (Int) -> Unit = {},  // «Едут с тобой»: открыть экран поездки этой брони (id брони)
     focusRiding: Boolean = false, onFocusRidingDone: () -> Unit = {},
     onOpenCompletedTrip: (Int) -> Unit = {},
+    taxiRecoveryPanel: (@Composable () -> Unit)? = null,
 ) {
     // Счётчики архива: рейсов сделано = завершённые; пассажиров отвезено = сумма занятых мест по завершённым.
     // RS-02 А: занятое считаем из серверного seatsBooked (правда живых броней), а не «всего − остаток».
@@ -3016,6 +3051,7 @@ internal fun DriverCabinetContent(
             Text(appText("Маршруты и проверка", "Маршруттар һәм тикшереү"), color = CanonGreen, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
             Text(appText("Публикуй поездки, проходи проверку и поднимай маршрут выше.", "Сәфәр баҫтыр, тикшереү үт һәм маршрутты өҫкә күтәр."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp)
         }
+        taxiRecoveryPanel?.let { panel -> item(key = "taxi-recovery") { panel() } }
         driverPaySettings?.let { settings -> item(key = "rideshare-pay-settings") { settings() } }
         // Долг по комиссии за такси (Модель А «на доверии»): баннер только если есть что платить/подтверждать.
         if (debt != null && (debt.unpaidKop > 0 || debt.pendingKop > 0)) {

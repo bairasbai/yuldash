@@ -5666,6 +5666,8 @@ internal fun InstantDriverOnlineController(
     onGoOffline: () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
     onOpenTrip: (Int) -> Unit,
+    offersAllowed: Boolean = true,
+    recoveryPanel: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
@@ -5708,14 +5710,15 @@ internal fun InstantDriverOnlineController(
     // Поллинг входящего оффера (пока нет активного на экране) — только пока экран перед глазами.
     // Со свёрнутым приложением офферы ловит фоновый сервис линии и показывает полноэкранное
     // уведомление: это водителю полезнее, чем обновлённый экран, которого он не видит.
-    RepeatWhileVisible(online) {
-        if (!online) { offer = null; return@RepeatWhileVisible }
+    RepeatWhileVisible(online && offersAllowed) {
+        if (!online || !offersAllowed) { offer = null; return@RepeatWhileVisible }
         while (isActive) {
             if (offer == null) {
                 // Спрашиваем СОСТОЯНИЕ, а не только оффер: в том же ответе приходит
                 // причина, почему заказов не будет. Без неё полоса-объяснение молчит
                 // и экран снова обещает заказ, которого не дождаться.
                 val состояние = ApiClient.getDriverOfferState().getOrNull()
+                if (!isActive) return@RepeatWhileVisible
                 offerBlocked = состояние?.blocked
                 val incoming = состояние?.offer
                 if (incoming != null && incoming.status == "offered" &&
@@ -5744,7 +5747,7 @@ internal fun InstantDriverOnlineController(
         }
     }
 
-    val current = offer
+    val current = offer.takeIf { offersAllowed }
     if (online && current == null) {
         InstantDriverWaitingScreen(
             locationFix = locationFix,
@@ -5757,6 +5760,7 @@ internal fun InstantDriverOnlineController(
             blockedReason = offerBlocked,
             onGoOffline = onGoOffline,
             mapContent = mapContent,
+            recoveryPanel = recoveryPanel,
         )
     }
     // Вопрос «почему не взял» рисуем ДО оверлея: сиблинги в Box накладываются по порядку, и
@@ -5765,7 +5769,7 @@ internal fun InstantDriverOnlineController(
     InstantDeclineReasonPanel(
         // Новый оффер на экране → вопрос про прошлый молча уходит: время водителя дороже статистики.
         // Ушёл с линии — тем более: с выключенным тумблером отчитываться уже не перед кем.
-        orderId = declineAskFor.takeIf { current == null && online },
+        orderId = declineAskFor.takeIf { current == null && online && offersAllowed },
         onPick = { id, code ->
             declineAskFor = null
             // Причина досылается ВТОРЫМ запросом: сам отказ уже прошёл, заказ ушёл следующему.
@@ -5846,6 +5850,7 @@ internal fun InstantDriverWaitingScreen(
     onGoOffline: () -> Unit,
     initialStop: TaxiSheetStop = TaxiSheetStop.Peek,
     mapContent: (@Composable (Modifier) -> Unit)? = null,
+    recoveryPanel: (@Composable () -> Unit)? = null,
 ) {
     var stop by remember { mutableStateOf(initialStop) }
     var recenterTick by remember { mutableIntStateOf(0) }
@@ -5873,6 +5878,7 @@ internal fun InstantDriverWaitingScreen(
         },
         halfBodyFraction = 0.43f,
         header = {
+            recoveryPanel?.invoke()
             AnimatedContent(
                 targetState = stop == TaxiSheetStop.Peek,
                 transitionSpec = {

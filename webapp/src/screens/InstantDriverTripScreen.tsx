@@ -18,7 +18,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, isAccountSession } from "../api/client";
+import { readDriverCurrentOrder, type DriverCurrentOrder } from "../api/driverCurrentOrder";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { commissionLabel } from "../utils/commissionLabel";
 import {
@@ -77,7 +78,6 @@ import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
 import { serverMs } from "../utils/serverTime";
 import { track } from "../analytics";
 import {
-  canRestoreDriverOrder,
   clearStoredDriverOrder,
   isCurrentDriverOrderPoll,
   isReleasedDriverOrderStatus,
@@ -214,6 +214,9 @@ export default function InstantDriverTripScreen() {
   const [acceptNote, setAcceptNote] = useState("");
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
+  const [recovery, setRecovery] = useState<DriverCurrentOrder | null>(null);
+  const recoveryRead = useRef<AbortController | null>(null);
+  const offerReady = useRef(false);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
   const [endedNote, setEndedNote] = useState("");
   /** Действие по активной поездке не прошло — сказать словами, а не ждать поллинга. */
@@ -251,17 +254,6 @@ export default function InstantDriverTripScreen() {
         return fetchDriverStatus(signal).then((st) => {
           setDriver(st);
           setBoot("ready");
-          // Восстановление активной поездки (id в localStorage — у водителя нет /mine).
-          const saved = Number(localStorage.getItem(ACTIVE_KEY) || 0);
-          if (saved) {
-            fetchInstantOrder(saved)
-              .then((o) => {
-                if (!canRestoreDriverOrder(activeIdRef.current, saved)) return;
-                if (["accepted", "arriving", "onboard"].includes(o.status)) setCurrentActive(o);
-                else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
-              })
-              .catch(() => clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved));
-          }
         });
       })
       .catch((e) => {
@@ -270,13 +262,44 @@ export default function InstantDriverTripScreen() {
         if (e instanceof ApiError && e.status === 404) setBoot("need-approval");
         else setBoot("error");
       });
-  }, [setCurrentActive]);
+  }, []);
 
   useEffect(() => {
     const ac = new AbortController();
     load(ac.signal);
     return () => ac.abort();
   }, [load]);
+
+  // Назначенную поездку можно открыть и вне линии, не дожидаясь статуса заявки.
+  const lookupAssignment = useCallback(async (openId?: number) => {
+    recoveryRead.current?.abort();
+    const read = new AbortController();
+    recoveryRead.current = read;
+    offerReady.current = false;
+    setRecovery(null);
+    setOffer(null);
+    setOfferBlocked(null);
+    const owner = getAccountSession();
+    const found: DriverCurrentOrder = owner
+      ? await readDriverCurrentOrder(owner, read.signal)
+      : { state: "unavailable" };
+    if (read.signal.aborted || recoveryRead.current !== read ||
+        (owner && !isAccountSession(owner))) return;
+    if (activeIdRef.current !== null || acceptInFlight.current) return;
+    offerReady.current = found.state === "none";
+    setRecovery(found);
+    if (found.state === "active" && openId === found.order.id) {
+      setCurrentActive(found.order);
+      // После завершения восстановленной поездки можно снова ждать офферы.
+      offerReady.current = true;
+      setRecovery({ state: "none" });
+    }
+  }, [setCurrentActive]);
+
+  useEffect(() => {
+    void lookupAssignment();
+    return () => recoveryRead.current?.abort();
+  }, [lookupAssignment]);
 
   // Готовность на сегодня, смена и зона — отдельными запросами: их отсутствие не должно ломать экран.
   useEffect(() => {
@@ -358,7 +381,7 @@ export default function InstantDriverTripScreen() {
 
   // ---------------- Опрос оффера (пока на линии и нет активной поездки) ----------------
   useEffect(() => {
-    if (!online || active) {
+    if (!online || active || recovery?.state !== "none") {
       setOfferBlocked(null);
       return;
     }
@@ -366,7 +389,7 @@ export default function InstantDriverTripScreen() {
     const tick = () => {
       fetchDriverOffer()
         .then((r) => {
-          if (!alive || acceptInFlight.current || activeIdRef.current !== null) return;
+          if (!alive || !offerReady.current || acceptInFlight.current || activeIdRef.current !== null) return;
           setOfferBlocked(r.blocked ?? null);
           setOffer((prev) => {
             const next = r.offer && serverMs(r.offer.offer_expires_at) > Date.now() ? r.offer : null;
@@ -382,7 +405,7 @@ export default function InstantDriverTripScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [online, active]);
+  }, [online, active, recovery?.state]);
 
   // ---------------- Спрос рядом: раз в минуту, пока на линии без поездки ----------------
   useEffect(() => {
@@ -474,7 +497,7 @@ export default function InstantDriverTripScreen() {
   }
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return "closed";
+    if (!offer || !offerReady.current || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return "closed";
     acceptInFlight.current = true;
     setAcceptNote("");
     setEndedNote("");
@@ -527,7 +550,7 @@ export default function InstantDriverTripScreen() {
   }
 
   async function skip() {
-    if (!offer || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return;
+    if (!offer || !offerReady.current || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return;
     const id = offer.id;
     setAcceptNote("");
     setOffer(null);
@@ -639,6 +662,48 @@ export default function InstantDriverTripScreen() {
   }
 
   // ---------------- Рендер ----------------
+  // Активная поездка перекрывает всё.
+  if (active) {
+    return (
+      <DriverTrip
+        order={active}
+        pos={pos}
+        note={tripNote}
+        busy={tripBusy}
+        onAdvance={advance}
+        onCancel={() => void cancelActive("driver_cancel")}
+        onNoShow={() => void cancelActive("no_show")}
+        onRefresh={refreshActive}
+        onChat={() => navigate(`/taxi-chat/${active.id}`)}
+        onReturnToLine={releaseActive}
+        onShiftFinished={shiftFinished}
+      />
+    );
+  }
+
+  if (recovery?.state !== "none") {
+    const canResume = recovery?.state === "active";
+    const title = canResume ? appText("Активная поездка", "Әүҙем сәфәр")
+      : recovery?.state === "conflict"
+        ? appText("Найдено несколько активных поездок", "Бер нисә әүҙем сәфәр табылды")
+        : recovery ? appText("Не удалось проверить активную поездку", "Әүҙем сәфәрҙе тикшереп булманы")
+          : appText("Проверяем активную поездку", "Әүҙем сәфәрҙе тикшерәбеҙ");
+    return (
+      <>
+        <SubHeader title={appText("Такси Юлдаш", "Юлдаш такси")} onBack={() => navigate(-1)} />
+        <div className="state" role="status">
+          <h2>{title}</h2>
+          {recovery && (
+            <button type="button" className="btn-primary"
+              onClick={() => void lookupAssignment(recovery.state === "active" ? recovery.order.id : undefined)}>
+              {canResume ? appText("Вернуться в поездку", "Сәфәргә ҡайтыу") : appText("Повторить", "Ҡабатлау")}
+            </button>
+          )}
+        </div>
+      </>
+    );
+  }
+
   if (boot === "loading") {
     return (
       <>
@@ -684,25 +749,6 @@ export default function InstantDriverTripScreen() {
     );
   }
 
-  // Активная поездка перекрывает всё.
-  if (active) {
-    return (
-      <DriverTrip
-        order={active}
-        pos={pos}
-        note={tripNote}
-        busy={tripBusy}
-        onAdvance={advance}
-        onCancel={() => void cancelActive("driver_cancel")}
-        onNoShow={() => void cancelActive("no_show")}
-        onRefresh={refreshActive}
-        onChat={() => navigate(`/taxi-chat/${active.id}`)}
-        onReturnToLine={releaseActive}
-        onShiftFinished={shiftFinished}
-      />
-    );
-  }
-
   // На линии без поездки — полноэкранная карта со шторкой (InstantDriverWaitingScreen).
   if (online) {
     return (
@@ -729,7 +775,7 @@ export default function InstantDriverTripScreen() {
           }
         />
         {/* Оффер — поверх всего: маршрут первым слоем решения, шторка с деньгами и кнопками. */}
-        {offer && (
+        {offerReady.current && offer && (
           <OfferOverlay
             order={offer}
             accepting={accepting}
