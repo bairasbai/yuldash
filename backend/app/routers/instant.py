@@ -796,6 +796,27 @@ def driver_accept_status(
     return DriverAcceptStatusOut(state="pending")
 
 
+class DriverAcceptOutcomeOut(BaseModel):
+    state: Literal["committed", "retired", "unknown"]
+
+
+@router.get("/instant/driver/accept-status/v2", response_model=DriverAcceptOutcomeOut)
+def driver_accept_outcome(
+    response: Response,
+    order_id: Annotated[int, Query(gt=0, le=2**31 - 1)],
+    offer_expires_at: Annotated[str, Query(min_length=1, max_length=40)],
+    offer_revision: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    user: Annotated[User, Depends(current_user)],
+    session: Annotated[Session, Depends(get_session)],
+) -> DriverAcceptOutcomeOut:
+    """Read only exact v2 evidence, not the current assignment or the live offer."""
+    response.headers["Cache-Control"] = "no-store"
+    secret = app_settings.jwt_secret.encode()
+    key = accept_attempts.offer_attempt(secret, user.id, order_id, offer_expires_at, offer_revision)
+    outcome = accept_attempts.read(session, key, secret)
+    return DriverAcceptOutcomeOut(state=outcome.value if outcome is not None else "unknown")
+
+
 @router.get("/instant/driver/offer")
 def driver_offer(user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Активный оффер для водителя (поллинг-фолбэк к пушу). Протухший — сам двигается дальше.

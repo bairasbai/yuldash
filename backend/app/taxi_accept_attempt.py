@@ -1,8 +1,8 @@
-"""Atomic outcome slot for the future attempt-aware Accept and retirement routes.
+"""Atomic outcome slot for the attempt-aware Taxi Accept protocol.
 
 This module neither accepts nor retires a live offer by itself. The caller owns
-the SQL transaction and all admission and side-effect checks. No route calls it
-yet; do not attach one without bounding attempt lifetime and retention together.
+the SQL transaction and all admission and side-effect checks. Before adding
+retirement or cleanup, bound attempt lifetime and retention together.
 """
 
 import hmac

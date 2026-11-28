@@ -14,7 +14,7 @@ from app.config import settings
 from app.db import engine
 from app.models import InstantOrder
 from app.models import InstantOrderStatus as S
-from app.taxi_accept_attempt import Outcome, offer_attempt, read
+from app.taxi_accept_attempt import Outcome, offer_attempt, read, stage
 from app.taxi_accept_attempt_models import TaxiAcceptAttempt
 
 fake_redis = test_instant.fake_redis
@@ -53,6 +53,7 @@ def test_v2_commit_survives_interrupted_reply_and_duplicate_does_not_write(
     with closing(TestClient(client.app)) as reopened:
         current = reopened.get("/instant/driver/current-order", headers=driver["auth"])
         assert current.json() == {"order_id": oid}
+        assert _outcome(reopened, driver["auth"], oid, body).json() == {"state": "committed"}
         assert reopened.post(endpoint, headers=driver["auth"], json=body).status_code == 409
     assert events == [(oid, S.accepted)]
     with Session(engine) as reader:
@@ -82,3 +83,55 @@ def test_v1_remains_compatible_without_claiming_v2_evidence(client, offered):
     assert response.status_code == 200, response.text
     with Session(engine) as reader:
         assert read(reader, key, settings.jwt_secret.encode()) is None
+
+
+def _outcome(client, auth, oid, body):
+    return client.get("/instant/driver/accept-status/v2", headers=auth, params={"order_id": oid, **body})
+
+
+def test_exact_read_is_private_and_survives_detachment(client, offered):
+    driver, rider, oid, body, _key = offered
+    auth = driver["auth"]
+    assert _outcome(client, {}, oid, body).status_code == 401
+    assert _outcome(client, auth, oid, body).json() == {"state": "unknown"}
+    assert client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body).status_code == 200
+    recorded = _outcome(client, auth, oid, body)
+    assert recorded.headers["cache-control"] == "no-store"
+    assert recorded.json() == {"state": "committed"}
+    other = _outcome(client, rider["auth"], oid, body)
+    missing = _outcome(client, auth, 2**31 - 1, body)
+    changed = _outcome(client, auth, oid, {**body, "offer_revision": "a" * 64})
+    deadline = _outcome(client, auth, oid, {**body, "offer_expires_at": body["offer_expires_at"] + "Z"})
+    assert all(r.status_code == 200 and r.headers["cache-control"] == "no-store"
+               and r.json() == {"state": "unknown"} for r in (other, missing, changed, deadline))
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        order.status = S.searching
+        order.driver_id = None
+        session.add(order)
+        session.commit()
+    assert _outcome(client, auth, oid, body).json() == {"state": "committed"}
+    assert client.get("/instant/driver/current-order", headers=auth).json() == {"order_id": None}
+
+
+def test_old_client_can_assign_without_new_evidence(client, offered):
+    driver, _rider, oid, body, _key = offered
+    auth = driver["auth"]
+    assert client.post(f"/instant/orders/{oid}/accept/v1", headers=auth, json=body).status_code == 200
+    assert _outcome(client, auth, oid, body).json() == {"state": "unknown"}
+    assert client.get("/instant/driver/current-order", headers=auth).json() == {"order_id": oid}
+
+
+def test_seeded_retirement_shares_the_exact_http_slot_and_read_does_not_clear_it(client, offered):
+    # Storage-level setup only: no endpoint is allowed to retire a live offer yet.
+    driver, _rider, oid, body, key = offered
+    auth = driver["auth"]
+    with Session(engine) as session:
+        assert stage(session, key, settings.jwt_secret.encode(), Outcome.retired)
+        session.commit()
+    assert _outcome(client, auth, oid, body).json() == {"state": "retired"}
+    assert client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body).status_code == 409
+    assert _outcome(client, auth, oid, body).json() == {"state": "retired"}
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert (order.status, order.driver_id) == (S.offered, None)
