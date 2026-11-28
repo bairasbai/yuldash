@@ -3131,6 +3131,25 @@ object ApiClient {
             )
         }
 
+    /** One exact displayed offer, without network retry, automatic token replay or legacy fallback. */
+    internal suspend fun acceptShownDriverOffer(
+        generation: Long,
+        driverId: Int,
+        offer: InstantOrderDto,
+    ): DriverAcceptResult = submitShownDriverOffer(
+        orderId = offer.id,
+        offerExpiresAt = offer.offerExpiresAt,
+        revision = offer.acceptOfferRevision,
+        driverId = driverId,
+        sameOwner = { isCurrentSession(generation) && driverId > 0 && myUserId() == driverId },
+        submit = { id, deadline, revision ->
+            val body = JSONObject().put("offer_expires_at", deadline).put("offer_revision", revision)
+            call("POST", "/instant/orders/$id/accept", body, auth = true, expectedGeneration = generation,
+                retryOnNetwork = false, singleAttemptMutation = true, withoutAuthReplay = true,
+                mutationTimeoutMs = 8_000L).mapCatching { it.toInstantOrderDto() }
+        },
+    )
+
     /** Водитель принимает оффер. Гонка/протух → 409 (ApiException) — экран покажет «оффер ушёл». */
     suspend fun instantAccept(id: Int): Result<InstantOrderDto> =
         call("POST", "/instant/orders/$id/accept", JSONObject(), auth = true).map { it.toInstantOrderDto() }
@@ -6008,6 +6027,7 @@ data class InstantOrderDto(
     // Остановки по пути и признак «сейчас стоим на остановке» (тикает ожидание).
     val stops: List<TaxiStop> = emptyList(),
     val standing: Boolean = false,
+    val acceptOfferRevision: String? = null,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100
@@ -6086,6 +6106,7 @@ private fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     driverId = if (isNull("driver_id")) null else optInt("driver_id"),
     passengerId = if (isNull("passenger_id")) null else optInt("passenger_id"),
     offerExpiresAt = if (isNull("offer_expires_at")) null else optString("offer_expires_at").ifBlank { null },
+    acceptOfferRevision = opt("accept_offer_revision") as? String,
     cancelBy = optString("cancel_by"),
     reassigns = optInt("reassigns"),
     passengerCanClose = optBoolean("passenger_can_close"),
