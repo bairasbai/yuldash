@@ -564,19 +564,27 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         assertTrue(OfflineTripSnapshots.allowsLive(11))
     }
+    private fun assertCompletedActionsSucceeded(w: Window) {
+        awaitUi { posts(w).size == 6 &&
+            compose.onAllNodes(text(w, "Готово")).fetchSemanticsNodes().isNotEmpty() }
+        // The POST is recorded before its response updates the lazy action card.
+        val sentThanks = "Рәхмәт передано"
+        scroll(w, hasText("Сказать «Рәхмәт»") or hasText(sentThanks))
+        awaitUi { compose.onAllNodes(text(w, sentThanks)).fetchSemanticsNodes().isNotEmpty() }
+        node(w, sentThanks).assertExists()
+        scroll(w, hasTestTag("rideshareLostItem"))
+        awaitUi { compose.onAllNodes(text(w, "Чат поездки снова открыт")).fetchSemanticsNodes().isNotEmpty() }
+        node(w, "Чат поездки снова открыт").assertExists()
+        assertEquals(6, posts(w).size)
+    }
+
     @Test fun currentCompletedAcceptsSuccessfulRatingThanksAndLostHttp() {
         open(Chain.COMPLETED)
         val actions = prepareCompleted(a)
         val history = requireNotNull(actualHistory(11))
         successFor = 11
         compose.runOnIdle { actions.forEach { it() } }
-        awaitUi { posts(a).size == 6 &&
-            compose.onAllNodes(text(a, "Готово")).fetchSemanticsNodes().isNotEmpty() }
-        scroll(a, hasText("Рәхмәт передано"))
-        node(a, "Рәхмәт передано").assertExists()
-        scroll(a, hasTestTag("rideshareLostItem"))
-        awaitUi { compose.onAllNodes(text(a, "Чат поездки снова открыт")).fetchSemanticsNodes().isNotEmpty() }
-        node(a, "Чат поездки снова открыт").assertExists()
+        assertCompletedActionsSucceeded(a)
         assertSame(history, actualHistory(11))
         assertTrue(OfflineTripSnapshots.allowsHistory(history))
     }
@@ -594,13 +602,7 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         rememberOtherWindow()
         successFor = 11
         compose.runOnIdle { actions.forEach { it() } }
-        awaitUi { posts(a).size == 6 &&
-            compose.onAllNodes(text(a, "Готово")).fetchSemanticsNodes().isNotEmpty() }
-        scroll(a, hasText("Рәхмәт передано"))
-        node(a, "Рәхмәт передано").assertExists()
-        scroll(a, hasTestTag("rideshareLostItem"))
-        awaitUi { compose.onAllNodes(text(a, "Чат поездки снова открыт")).fetchSemanticsNodes().isNotEmpty() }
-        node(a, "Чат поездки снова открыт").assertExists()
+        assertCompletedActionsSucceeded(a)
         assertSame(history, actualHistory(11))
         assertTrue(OfflineTripSnapshots.allowsHistory(history))
         positiveOtherWindow()

@@ -43,6 +43,19 @@ try{
   assert.equal((await storedActions()).length,1);const reloaded=await f.load();await reloaded.flushOutbox();
   assert.equal(f.messages.size,1);assert.equal(f.http.at(-1).key,key);assert.equal((await storedActions()).length,0);
  });
+ await check('manual flush leaves other chats and driver commands pending and keeps the original key',async f=>{
+  const generation=f.api.getSessionGeneration();
+  await f.api.enqueue(42,'driver_status','arriving','driver-stage');
+  await f.api.enqueue(17,'message','other chat','message-17');
+  await f.api.enqueue(42,'message','same chat','message-42');
+  assert.equal(f.api.outboxCount(42,'message'),1);
+  assert.equal(await f.api.flushOutbox({bookingId:42,generation:'obsolete'}),false);
+  assert.equal(f.http.length,0);
+  assert.equal(await f.api.flushOutbox({bookingId:42,generation}),true);
+  assert.deepEqual(f.http,[{key:'message-42',text:'same chat'}]);
+  assert.equal(f.api.outboxCount(42,'message'),0);
+  assert.deepEqual((await storedActions()).map(row=>row.id).sort(),['driver-stage','message-17']);
+ });
  await check('late acknowledgment captured by A cannot remove account B intent',async f=>{
   const generation=f.api.getSessionGeneration(),key='same-key';await f.api.enqueue(42,'message','A',key);
   await f.api.setSession('fixture-B','fixture-refresh-B');await f.api.enqueue(42,'message','B',key);await f.api.acknowledgeMessage(42,key,generation);

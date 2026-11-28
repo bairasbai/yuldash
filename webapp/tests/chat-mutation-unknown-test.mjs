@@ -19,7 +19,7 @@ const mocks = lang => ({
     export const editMessage=(booking,id,value)=>{const h=globalThis.__chatMutationUnknown;h.edits.push({booking,id,value});return h.edit(value);};
     export const deleteMessage=(booking,id,scope)=>{const h=globalThis.__chatMutationUnknown;h.deletes.push({booking,id,scope});return h.remove(scope);};`,
   "/utils/useChatReceipts": `const view={items:new Map(),unread:null,refresh(){}};export const useChatReceipts=()=>view;`,
-  "/utils/outbox": `export const acknowledgeMessage=async()=>{},createOutboxId=()=> 'unused',enqueue=async()=>{},isPermanentRejection=()=>false,outboxCount=()=>0,subscribeOutbox=()=>()=>{},watchOutbox=()=>()=>{};`,
+  "/utils/outbox": `export const acknowledgeMessage=async()=>{},createOutboxId=()=> 'unused',enqueue=async()=>{},isPermanentRejection=()=>false,outboxCount=()=>0,flushOutbox=async()=>false,subscribeOutbox=()=>()=>{},watchOutbox=()=>()=>{};`,
 });
 function reset() { Object.assign(h, { initial: { ...original }, server: { ...original }, edits: [], deletes: [], edit: async () => {}, remove: async () => {} }); }
 const menu = (s, lang) => all(s.tree).find(n => n.type === "button" && n.props["aria-label"] === (lang === "ru" ? "Действия с сообщением" : "Хәбәр менән эштәр"));

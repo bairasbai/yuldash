@@ -33,6 +33,36 @@ async function check(name, test) {
   catch (error) { failed++; console.error(`FAIL ${name}\n${error.message}`); }
 }
 
+await check('manual chat retry waiting for the outbox lock stops at an account switch', async ({ api, calls }) => {
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const release = deferred();
+  let waiting = false, oldFlush;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
+    request: async (name, execute) => {
+      if (name.startsWith('yuldash-outbox:')) { waiting = true; await release.promise; }
+      return execute();
+    },
+  }}});
+  try {
+    await api.setSession('A', 'refresh-A');
+    await api.enqueue(42, 'message', 'old owner', 'old-key');
+    oldFlush = api.flushOutbox({ bookingId: 42, generation: api.getSessionGeneration() });
+    await until(() => waiting);
+    assert.equal(calls.length, 0);
+    await api.setSession('B', 'refresh-B');
+    await api.enqueue(42, 'message', 'new owner', 'new-key');
+    release.resolve();
+    assert.equal(await oldFlush, false);
+    assert.equal(calls.length, 0);
+    assert.equal(api.outboxCount(42, 'message'), 1);
+  } finally {
+    release.resolve();
+    await oldFlush?.catch(() => {});
+    if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
 await check('late flush of A cannot overwrite B queue or send A second action as B', async ({ api, store, calls }) => {
   // The actual API client turns a late A response into ApiError409 after setSession B.
   const pending = deferred();

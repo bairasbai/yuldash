@@ -41,7 +41,7 @@ const mocks = lang => ({
     export const deleteMessage=(booking,id,scope)=>{const h=globalThis.__chatHistoryLive;h.deletes.push([booking,id,scope]);return h.remove(id,scope);};`,
   "/utils/useChatReceipts": `const view={items:new Map(),unread:null,refresh(){}};export const useChatReceipts=()=>view;`,
   "/utils/outbox": `export const acknowledgeMessage=async(...args)=>{globalThis.__chatHistoryLive.acknowledgements.push(args);},createOutboxId=()=> 'history-live-intent',
-    enqueue=async(...args)=>{globalThis.__chatHistoryLive.enqueues.push(args);},isPermanentRejection=()=>false,outboxCount=()=>0,
+    enqueue=async(...args)=>{globalThis.__chatHistoryLive.enqueues.push(args);},isPermanentRejection=()=>false,outboxCount=()=>0,flushOutbox=async()=>0,
     subscribeOutbox=()=>()=>{},watchOutbox=(fn,onReceipt)=>{globalThis.__chatHistoryLive.flush=fn;globalThis.__chatHistoryLive.hiddenReceipt=onReceipt;return()=>{};};`,
 });
 const bodies = s => all(s.tree).filter(n => n.type === "ChatMessageBody").map(n => n.props.text);

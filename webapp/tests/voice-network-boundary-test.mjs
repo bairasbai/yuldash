@@ -39,7 +39,7 @@ for (const [, clause, path] of screenSource.matchAll(/import\s+([\s\S]*?)\s+from
   parentMocks[path] = 'export default function Stub(){return null;}\n' + names.map(name => `export function ${name}(){return null;}`).join('\n');
 }
 parentMocks['../utils/outbox'] = `const h=globalThis.__voiceBoundary;export const createOutboxId=()=> 'voice-intent-'+(++h.keys);
-export const outboxCount=()=>0,watchOutbox=()=>()=>{},subscribeOutbox=()=>()=>{};
+export const outboxCount=()=>0,flushOutbox=async()=>false,watchOutbox=()=>()=>{},subscribeOutbox=()=>()=>{};
 export const acknowledgeMessage=async()=>{},enqueue=async()=>{h.voiceQueueAttempts++;},isPermanentRejection=()=>false;`;
 parentMocks['../utils/tripChat.js'] = `export const NO_MARK=0,getSeen=()=>0,setSeen=()=>0,isNearBottom=()=>true,newestId=()=>0,unreadCount=()=>0,viewportBox=()=>({});`;
 parentMocks['../utils/useChatReceipts'] = `const view={items:new Map(),unread:null,refresh(){}};export const useChatReceipts=()=>view;`;
