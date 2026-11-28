@@ -9,13 +9,16 @@ import hmac
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
 from uuid import UUID
 
+from sqlalchemy import DateTime, func, literal
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select
 
+from .models import InstantOrder
 from .taxi_accept_attempt_models import TaxiAcceptAttempt
 
 
@@ -96,3 +99,46 @@ def read(session: Session, key: AttemptKey, secret: bytes) -> Outcome | None:
     if row is None or not hmac.compare_digest(binding, row.binding):
         return None
     return Outcome(row.state)
+
+
+def retire_expired(session: Session, key: AttemptKey, secret: bytes, proof: str) -> Outcome | None:
+    """Freeze a disclosed, expired offer; never close an offer still within its time window."""
+    if not valid_offer_proof(key, secret, proof):
+        return None
+    try:
+        deadline = datetime.fromisoformat(key.deadline)
+        window_end = deadline + timedelta(hours=24)
+    except (ValueError, OverflowError):
+        return None
+    if deadline.tzinfo is not None or deadline.isoformat() != key.deadline:
+        return None
+
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        # Accept uses this same lock before touching the evidence slot.
+        locked = session.exec(select(InstantOrder.id).where(InstantOrder.id == key.order_id)
+                              .with_for_update()).first()
+        if locked is None:
+            return None
+        clock = func.timezone("UTC", func.clock_timestamp())
+        eligible = ((clock > literal(deadline, type_=DateTime()))
+                    & (clock <= literal(window_end, type_=DateTime())))
+        insert = pg_insert
+    elif dialect == "sqlite":
+        # One write statement checks the clock, parent and slot in SQLite's writer transaction.
+        # SQLite rounds timestamps to milliseconds: wait past an extra two milliseconds.
+        clock = func.julianday("now")
+        eligible = ((clock > func.julianday(key.deadline, "+0.002 seconds"))
+                    & (clock <= func.julianday(window_end.isoformat())))
+        insert = sqlite_insert
+    else:
+        raise NotImplementedError("unsupported Taxi Accept attempt database")
+    values = select(
+        literal(key.driver_id), InstantOrder.id, literal(key.attempt_id),
+        literal(key.binding(secret)), literal(Outcome.retired.value),
+    ).where(InstantOrder.id == key.order_id, eligible)
+    stmt = insert(_TABLE).from_select(
+        ["driver_id", "order_id", "attempt_id", "binding", "state"], values,
+    ).on_conflict_do_nothing(index_elements=(_C.driver_id, _C.order_id, _C.attempt_id))
+    session.execute(stmt)
+    return read(session, key, secret)

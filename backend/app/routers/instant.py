@@ -995,6 +995,26 @@ def accept_recorded_offer(
     return _accept_driver_offer(order_id, AcceptIn(**body.model_dump()), user, session, attempt=key)
 
 
+class RetireDriverAcceptIn(BoundDriverAcceptIn):
+    offer_proof: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/instant/orders/{order_id}/accept-retirement/v2", response_model=DriverAcceptOutcomeOut)
+def retire_driver_accept(
+    order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: RetireDriverAcceptIn,
+    user: Annotated[User, Depends(current_user)],
+    session: Annotated[Session, Depends(get_session)],
+    response: Response,
+) -> DriverAcceptOutcomeOut:
+    """Retire only a proven, expired offer; unresolved callers must not retry Accept."""
+    response.headers["Cache-Control"] = "no-store"
+    secret = app_settings.jwt_secret.encode()
+    key = accept_attempts.offer_attempt(secret, user.id, order_id, body.offer_expires_at, body.offer_revision)
+    outcome = accept_attempts.retire_expired(session, key, secret, body.offer_proof)
+    session.commit()
+    return DriverAcceptOutcomeOut(state=outcome.value if outcome is not None else "unknown")
+
+
 class DeclineIn(BaseModel):
     """Почему водитель не взял заказ (опц.: старый клиент тела не шлёт).
 

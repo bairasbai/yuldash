@@ -1,0 +1,84 @@
+"""Proven, expired v2 attempts can be sealed without declining the offer."""
+
+from datetime import timedelta
+
+import test_instant
+import test_taxi_accept_v2
+from sqlmodel import Session
+from test_taxi_accept_v2 import _outcome
+
+from app import instant_service as isv
+from app.config import settings
+from app.db import engine
+from app.models import InstantOrder
+from app.models import InstantOrderStatus as S
+from app.taxi_accept_attempt import offer_attempt, offer_proof
+from app.timeutil import utcnow
+
+fake_redis = test_instant.fake_redis
+offered = test_taxi_accept_v2.offered
+
+
+def _retire(client, oid, auth, body, proof):
+    result = client.post(f"/instant/orders/{oid}/accept-retirement/v2",
+                         headers=auth, json={**body, "offer_proof": proof})
+    assert result.status_code == 200, result.text
+    assert result.headers["cache-control"] == "no-store"
+    return result.json()
+
+
+def test_no_retirement_of_live_offer_and_committed_result_is_not_overwritten(client, offered):
+    driver, rider, oid, body, key = offered
+    auth = driver["auth"]
+    proof = offer_proof(key, settings.jwt_secret.encode())
+    assert _retire(client, oid, rider["auth"], body, proof) == {"state": "unknown"}
+    assert _retire(client, oid, auth, body, proof) == {"state": "unknown"}
+    assert _outcome(client, auth, oid, body).json() == {"state": "unknown"}
+    r = client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body)
+    assert r.status_code == 200, r.text
+    assert _retire(client, oid, auth, body, proof) == {"state": "committed"}
+
+
+def test_expired_attempt_seals_without_touching_dispatch_or_fresh_same_order(client, offered):
+    driver, rider, oid, _body, _key = offered
+    auth = driver["auth"]
+    secret = settings.jwt_secret.encode()
+    # Test-only snapshot and proof for A as it looked before it expired.
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        order.offer_expires_at = utcnow() - timedelta(seconds=2)
+        session.commit()
+        deadline = order.offer_expires_at.isoformat()
+        revision = isv.accept_offer_revision(isv.capture_offer_for_accept(order))
+        round_a = order.search_round
+    body = {"offer_expires_at": deadline, "offer_revision": revision}
+    proof = offer_proof(offer_attempt(secret, driver["id"], oid, deadline, revision), secret)
+    assert _retire(client, oid, auth, body, "0" * 64) == {"state": "unknown"}
+    assert _retire(client, oid, rider["auth"], body, proof) == {"state": "unknown"}
+    assert _retire(client, oid, auth, body, proof) == {"state": "retired"}
+    assert _retire(client, oid, auth, body, proof) == {"state": "retired"}
+    assert _outcome(client, auth, oid, body).json() == {"state": "retired"}
+    assert client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body).status_code == 409
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert (order.status, order.driver_id, order.search_round, order.offer_expires_at.isoformat()) == (
+            S.offered, None, round_a, deadline,
+        )
+        order.offer_expires_at = utcnow() + timedelta(seconds=30)
+        order.to_text = "Новое предложение"
+        session.commit()
+    b = client.get("/instant/driver/offer", headers=auth).json()["offer"]
+    body_b = {"offer_expires_at": b["offer_expires_at"], "offer_revision": b["accept_offer_revision"]}
+    assert client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body_b).status_code == 200
+    assert _outcome(client, auth, oid, body).json() == {"state": "retired"}
+
+
+def test_no_new_retirement_record_after_bounded_window(client, offered):
+    driver, _rider, oid, body, _key = offered
+    auth = driver["auth"]
+    secret = settings.jwt_secret.encode()
+    body = {**body, "offer_expires_at": (utcnow() - timedelta(hours=25)).isoformat()}
+    proof = offer_proof(offer_attempt(secret, driver["id"], oid, body["offer_expires_at"],
+                                     body["offer_revision"]), secret)
+    assert _retire(client, oid, auth, body, proof) == {"state": "unknown"}
+    assert _outcome(client, auth, oid, body).json() == {"state": "unknown"}
