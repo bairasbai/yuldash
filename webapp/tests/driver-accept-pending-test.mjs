@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { build } from "esbuild";
+import { IDBFactory } from "fake-indexeddb";
+import { fileURLToPath } from "node:url";
+
+globalThis.indexedDB = new IDBFactory();
+const bundle = await build({
+  stdin: {
+    contents: "export * from './src/utils/sessionRecord'; export * from './src/utils/driverAcceptPending';",
+    resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts",
+  },
+  bundle: true, write: false, platform: "node", format: "esm",
+});
+const importTab = name => import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text + "\n// " + name).toString("base64"));
+const [first, second] = await Promise.all([importTab("first tab"), importTab("second tab")]);
+const A = { generation: "A", access: "synthetic-a", refresh: "refresh-a" };
+const B = { generation: "B", access: "synthetic-b", refresh: "refresh-b" };
+await first.initializeSessionRecord("guest", () => A);
+const deadline = "2026-11-28T13:00:21.654321+03:00";
+const one = { attempt: "00000000-0000-4000-8000-000000000001", orderId: 42, deadline, offerRevision: "a".repeat(64) };
+const two = { ...one, attempt: "00000000-0000-4000-8000-000000000002", offerRevision: "b".repeat(64) };
+const wins = await Promise.all([
+  first.reserveDriverAccept("A", { ...one, unnecessary: "not part of the saved record" }),
+  second.reserveDriverAccept("A", two),
+]);
+assert.equal(wins.filter(Boolean).length, 1);
+const winner = wins[0] ? one : two;
+const loser = wins[0] ? two : one;
+assert.deepEqual(await second.readDriverAcceptPending("A"), winner);
+const reopened = await importTab("reopened browser context");
+assert.deepEqual(await reopened.readDriverAcceptPending("A"), winner);
+assert.equal(await reopened.releaseDriverAccept("A", loser.attempt), false);
+console.log("✓ two tabs reserve exactly one attempt; reopen sees the exact deadline and only minimal fields");
+
+await second.replaceSessionRecord("A", { ...A, access: "renewed-a" }, () => {});
+assert.deepEqual(await first.readDriverAcceptPending("A"), winner);
+assert.equal(await first.releaseDriverAccept("A", winner.attempt), true);
+assert.equal(await second.reserveDriverAccept("A", loser), true);
+assert.equal(await first.releaseDriverAccept("A", winner.attempt), false);
+assert.deepEqual(await second.readDriverAcceptPending("A"), loser);
+console.log("✓ refresh keeps the pending record; a late old result cannot clear a later attempt");
+
+await second.replaceSessionRecord("A", B, () => {});
+await assert.rejects(first.readDriverAcceptPending("A"));
+await assert.rejects(first.releaseDriverAccept("A", loser.attempt));
+await assert.rejects(first.reserveDriverAccept("A", one));
+assert.equal(await second.readDriverAcceptPending("B"), null);
+assert.equal(await second.reserveDriverAccept("B", one), true);
+await second.replaceSessionRecord("B", { generation: "guest", access: null, refresh: null }, () => {});
+await assert.rejects(first.readDriverAcceptPending("B"));
+await assert.rejects(first.reserveDriverAccept("guest", one));
+console.log("✓ account switch and logout retire the pending record and stale handles");
+
+const C = { generation: "C", access: "synthetic-c", refresh: "refresh-c" };
+await first.replaceSessionRecord("guest", C, () => {});
+await assert.rejects(first.reserveDriverAccept("C", { ...one, offerRevision: "bad" }));
+assert.equal(await first.readDriverAcceptPending("C"), null);
+console.log("✓ invalid input fails before the record can be installed");
+
+const native = readFileSync(new URL("../../android/app/src/main/java/com/yuldash/app/data/DriverAcceptPendingStore.kt", import.meta.url), "utf8");
+const api = readFileSync(new URL("../../android/app/src/main/java/com/yuldash/app/data/ApiClient.kt", import.meta.url), "utf8");
+assert.match(native, /putString\(DRIVER_ACCEPT_PENDING_KEY, value\.toString\(\)\)\.commit\(\)/);
+assert.match(native, /getString\("scope"\) == scope/);
+assert.match(native, /pending\(\)\?\.attempt != attempt/);
+const access = api.slice(api.indexOf("internal fun <T : Any> driverAcceptPendingStorage("), api.indexOf("private fun sameSession("));
+assert.match(access, /synchronized\(sessionLock\)/);
+assert.match(access, /isCurrentSession\(generation\)[^\n]*myUserId\(\) != driverId/);
+assert.match(access, /secureAuthPrefs\?\.takeIf \{ it === prefs \}/);
+assert.match(api, /editor\.remove\(DRIVER_ACCEPT_PENDING_KEY\)/);
+console.log("✓ Android source persists under the current encrypted login and erases on new sign-in");

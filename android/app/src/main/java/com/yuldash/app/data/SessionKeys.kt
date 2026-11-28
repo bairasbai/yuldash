@@ -100,6 +100,7 @@ internal object SessionKeys {
      * а не в `CLEARED_BY_FILE`: поштучно её удалять не нужно, сброс забирает ящик целиком.
      */
     val CLEARED_BY_STORE: Map<String, List<String>> = mapOf(
+        "yuldash_secure" to listOf(DRIVER_ACCEPT_PENDING_KEY), // AuthStorePolicy clears this login store
         SNAPSHOT_META_PREFS to listOf(SNAPSHOT_BARRIERS_KEY), // хэши запретов; снимать только после подтверждённой очистки payload
         SNAPSHOT_SECURE_PREFS to emptyList(), // динамические owner/scope namespace очищает владелец snapshot repository
         "yuldash_trippass_v2" to listOf(OfflineMigration.JOURNAL, TripPassDeletion.KEY),

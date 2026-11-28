@@ -130,6 +130,16 @@ object ApiClient {
         if (bookingChatReceiptOwner(owner.generation) != owner) return@synchronized null
         secureAuthPrefs?.let(action)
     }
+    internal fun <T : Any> driverAcceptPendingStorage(
+        generation: Long, driverId: Int, action: (android.content.SharedPreferences, String) -> T,
+    ): T? = synchronized(sessionLock) {
+        if (!isCurrentSession(generation) || driverId <= 0 || myUserId() != driverId) return@synchronized null
+        val secure = secureAuthPrefs?.takeIf { it === prefs } ?: return@synchronized null
+        val scope = secure.getString(SNAPSHOT_AUTH_SCOPE, null)?.takeIf { it.isNotBlank() }
+            ?: return@synchronized null
+        action(secure, scope)
+    }
+
     private fun sameSession(generation: Long) = sessionGeneration == generation
     internal fun isCurrentSession(generation: Long): Boolean = sameSession(generation) && !token.isNullOrBlank()
     /** Only short publication actions; never put the export file I/O under this monitor. */
@@ -803,6 +813,7 @@ object ApiClient {
         val saved = AuthStorePolicy.writeSession(plain, AuthStorePolicy.Selection(selected, source)) { editor ->
             write(editor)
             editor.remove(SosRetryIntent.PREF_KEY)
+            editor.remove(DRIVER_ACCEPT_PENDING_KEY)
         }
         if (saved) sosRetryIntent = SosRetryIntent(selected).also { appCtx?.let(com.yuldash.app.SearchHistory::clearForNewSession) }
         return OfflineTripSnapshotHooks.authWriteResult(saved)

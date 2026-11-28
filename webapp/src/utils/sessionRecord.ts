@@ -14,6 +14,7 @@ export interface SessionRecord extends SessionCredentials {
 const CURRENT = "current";
 const REVISION = "revision";
 const WEB_PUSH = "web-push";
+const DRIVER_ACCEPT = "taxi-driver-accept-pending";
 export const SESSION_LOGOUT_TOKEN = /^[0-9a-f]{64}\.[0-9a-f]{64}$/;
 
 function savedRevision(value: unknown): number {
@@ -56,6 +57,7 @@ async function transaction<T>(
         auth.put(row.revision, REVISION);
       };
       const revoke = (generation: string, ticket?: string) => {
+        auth.delete(DRIVER_ACCEPT);
         tx.objectStore(TRIP_STORE).put({ revoked: true }, generation);
         if (ticket) auth.put({ generation, ticket }, ["logout", generation]);
       };
@@ -168,6 +170,57 @@ export async function listPendingSessionLogouts(): Promise<PendingSessionLogout[
 
 export async function acknowledgeSessionLogout(generation: string): Promise<void> {
   await credentialRequest("readwrite", store => store.delete(["logout", generation]));
+}
+
+export interface DriverAcceptPending {
+  attempt: string;
+  orderId: number;
+  deadline: string;
+  offerRevision: string;
+}
+
+export async function editDriverAcceptPending<T>(
+  generation: string,
+  isValid: (value: unknown) => value is DriverAcceptPending,
+  edit: (current: DriverAcceptPending | null) => { result: T; next?: DriverAcceptPending | null },
+): Promise<T> {
+  const db = await openTripDatabase();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction([AUTH_STORE, TRIP_STORE], "readwrite", { durability: "strict" });
+      const auth = tx.objectStore(AUTH_STORE);
+      let result: T;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(tx.error ?? new Error("Pending taxi Accept unavailable"));
+      const request = auth.get(CURRENT);
+      request.onsuccess = () => {
+        try {
+          const current = parse(request.result);
+          if (!current?.access || current.generation !== generation) { tx.abort(); return; }
+          const scope = tx.objectStore(TRIP_STORE).get(generation);
+          scope.onsuccess = () => {
+            if (scope.result?.revoked === true) { tx.abort(); return; }
+            const saved = auth.get(DRIVER_ACCEPT);
+            saved.onsuccess = () => {
+              try {
+                const row = saved.result;
+                if (row !== undefined && (row?.generation !== generation || !isValid(row.intent))) {
+                  tx.abort();
+                  return;
+                }
+                const change = edit(row?.intent ?? null);
+                result = change.result;
+                if (change.next === null) auth.delete(DRIVER_ACCEPT);
+                else if (change.next !== undefined) auth.put({ generation, intent: change.next }, DRIVER_ACCEPT);
+              } catch { tx.abort(); }
+            };
+          };
+        } catch { tx.abort(); }
+      };
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export interface WebPushBinding {
