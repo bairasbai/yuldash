@@ -39,6 +39,12 @@ def _referencing_columns(table: str) -> set[tuple[str, str]]:
         for col in tbl.columns:
             for fk in col.foreign_keys:
                 if fk.column.table.name == table:
+                    # The outcome receipt is private, ephemeral child data. Deleting its
+                    # old order must remove it, not keep the order alive indefinitely.
+                    if (tname, col.name, table, fk.ondelete) == (
+                        "taxiacceptattempt", "order_id", "instantorder", "CASCADE",
+                    ):
+                        continue
                     found.add((tname, col.name))
     return found
 

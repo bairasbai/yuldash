@@ -1,0 +1,79 @@
+"""Atomic outcome slot for the future attempt-aware Accept and retirement routes.
+
+This module neither accepts nor retires a live offer by itself. The caller owns
+the SQL transaction and all admission and side-effect checks. No route calls it
+yet; do not attach one without bounding attempt lifetime and retention together.
+"""
+
+import hmac
+import json
+import re
+from dataclasses import dataclass
+from enum import StrEnum
+from uuid import UUID
+
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlmodel import Session, select
+
+from .taxi_accept_attempt_models import TaxiAcceptAttempt
+
+
+class Outcome(StrEnum):
+    committed = "committed"
+    retired = "retired"
+
+
+@dataclass(frozen=True)
+class AttemptKey:
+    driver_id: int
+    order_id: int
+    attempt_id: str
+    deadline: str
+    revision: str
+
+    def binding(self, secret: bytes) -> bytes:
+        if not all(type(value) is int and 0 < value <= 2**31 - 1 for value in (self.driver_id, self.order_id)):
+            raise ValueError("invalid identifier")
+        parsed = UUID(self.attempt_id)
+        if parsed.version != 4 or str(parsed) != self.attempt_id:
+            raise ValueError("invalid attempt")
+        if not 1 <= len(self.deadline) <= 40 or not re.fullmatch(r"[0-9a-f]{64}", self.revision):
+            raise ValueError("invalid offer binding")
+        value = [self.driver_id, self.order_id, self.attempt_id, self.deadline, self.revision]
+        payload = json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode()
+        return hmac.digest(secret, b"taxi-driver-accept-attempt\x00" + payload, "sha256")
+
+
+_TABLE = TaxiAcceptAttempt.__table__
+_C = _TABLE.c
+
+
+def stage(session: Session, key: AttemptKey, secret: bytes, outcome: Outcome) -> bool:
+    """First transaction claims the slot. Commit/rollback is the caller's job.
+
+    A staged committed outcome must be rolled back unless the exact guarded
+    assignment also succeeds in this transaction. A False return is never
+    permission to continue a write. Acquire the slot in the same order for
+    both routes, before taking other write locks.
+    """
+    dialect = session.get_bind().dialect.name
+    if dialect not in ("sqlite", "postgresql"):
+        raise NotImplementedError("unsupported Taxi Accept attempt database")
+    insert = pg_insert if dialect == "postgresql" else sqlite_insert
+    stmt = insert(_TABLE).values(
+        driver_id=key.driver_id, order_id=key.order_id, attempt_id=key.attempt_id,
+        binding=key.binding(secret), state=outcome.value,
+    ).on_conflict_do_nothing(index_elements=(_C.driver_id, _C.order_id, _C.attempt_id)).returning(_C.attempt_id)
+    return session.execute(stmt).scalar_one_or_none() == key.attempt_id
+
+
+def read(session: Session, key: AttemptKey, secret: bytes) -> Outcome | None:
+    """Missing/mismatched evidence is unknown, not rejection or retirement."""
+    binding = key.binding(secret)
+    row = session.exec(select(_C.binding, _C.state).where(
+        _C.driver_id == key.driver_id, _C.order_id == key.order_id, _C.attempt_id == key.attempt_id,
+    )).first()
+    if row is None or not hmac.compare_digest(binding, row.binding):
+        return None
+    return Outcome(row.state)
