@@ -2,16 +2,19 @@ package com.yuldash.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Живой полноэкранный рендер водительского оффера A + доверие C на настоящей MapKit-карте. */
 @RunWith(AndroidJUnit4::class)
@@ -27,7 +30,7 @@ class TaxiIncomingOfferInstrumentedTest {
                 InstantOfferOverlay(
                     order = previewOffer(),
                     onAccept = {},
-                    onDecline = {},
+                    onExpire = {},
                     onSkipTap = {},
                 )
             }
@@ -41,6 +44,35 @@ class TaxiIncomingOfferInstrumentedTest {
         composeRule.onNodeWithText("Принять").assertIsDisplayed()
         composeRule.waitForIdle()
         holdIfRequested()
+    }
+
+    @Test
+    fun expiredOfferWaitsForAcceptAndThenOnlyDismisses() {
+        val accepting = mutableStateOf(true)
+        val expired = AtomicInteger()
+        val skipped = AtomicInteger()
+        val offer = previewOffer().copy(offerExpiresAt = "2000-01-01T00:00:00Z")
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                InstantOfferOverlay(
+                    order = offer,
+                    accepting = accepting.value,
+                    mapContent = {},
+                    onAccept = {},
+                    onExpire = { expired.incrementAndGet() },
+                    onSkipTap = { skipped.incrementAndGet() },
+                )
+            }
+        }
+        composeRule.runOnIdle {
+            assertEquals(0, expired.get())
+            accepting.value = false
+        }
+        composeRule.waitUntil(5_000L) { expired.get() == 1 }
+        composeRule.runOnIdle {
+            assertEquals(1, expired.get())
+            assertEquals(0, skipped.get())
+        }
     }
 
     private fun holdIfRequested() {

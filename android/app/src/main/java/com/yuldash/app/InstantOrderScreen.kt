@@ -5718,14 +5718,9 @@ internal fun InstantDriverOnlineController(
                 val состояние = ApiClient.getDriverOfferState().getOrNull()
                 offerBlocked = состояние?.blocked
                 val incoming = состояние?.offer
-                if (incoming != null && incoming.status == "offered") {
-                    if (instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L) {
-                        offer = incoming
-                    } else {
-                        // Битый или уже истёкший дедлайн не показываем и не даём принять.
-                        ApiClient.instantDecline(incoming.id)
-                    }
-                }
+                if (incoming != null && incoming.status == "offered" &&
+                    instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L
+                ) offer = incoming
             }
             delay(4_000)
         }
@@ -5785,9 +5780,8 @@ internal fun InstantDriverOnlineController(
             accepting = accepting,
             mapContent = mapContent,
             onAccept = {
-                if (accepting) return@InstantOfferOverlay
+                if (accepting || offer?.id != current.id) return@InstantOfferOverlay
                 if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
-                    scope.launch { ApiClient.instantDecline(current.id) }
                     offer = null
                     return@InstantOfferOverlay
                 }
@@ -5811,16 +5805,16 @@ internal fun InstantDriverOnlineController(
                     accepting = false
                 }
             },
-            // Дедлайн оффера истёк — отказ без вопросов: водитель ничего не решал, спрашивать нечего.
-            onDecline = {
-                if (accepting) return@InstantOfferOverlay
-                scope.launch { ApiClient.instantDecline(current.id) }
-                offer = null
+            // Таймер закрывает карточку, но не выражает решение водителя.
+            onExpire = {
+                if (!accepting && offer?.id == current.id) offer = null
             },
             // Водитель сам нажал «Пропустить». Сначала ОТКАЗ — заказ мгновенно уходит следующему
             // и не ждёт, пока водитель за рулём выберет причину. Вопрос — уже вдогонку.
             onSkipTap = {
-                if (accepting) return@InstantOfferOverlay
+                if (accepting || offer?.id != current.id ||
+                    instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L
+                ) return@InstantOfferOverlay
                 val declinedId = current.id
                 scope.launch { ApiClient.instantDecline(declinedId) }
                 offer = null
@@ -6379,10 +6373,8 @@ private fun InstantDeclineReasonPanel(
 
 // ------------------------------ Полноэкранный входящий оффер ------------------------------
 /**
- * @param onDecline отказ БЕЗ участия водителя: серверный дедлайн истёк или пришёл битым.
- * @param onSkipTap водитель сам нажал «Пропустить». Отделено от [onDecline] специально: спросить
- *   «почему не взял?» осмысленно только у того, кто действительно решал, а не у того, кто просто
- *   не успел ответить. Не задан → кнопка работает как раньше, через [onDecline].
+ * @param onExpire закрывает карточку без сетевого отказа.
+ * @param onSkipTap явный отказ водителя до дедлайна.
  */
 @Composable
 internal fun InstantOfferOverlay(
@@ -6390,8 +6382,8 @@ internal fun InstantOfferOverlay(
     accepting: Boolean = false,
     mapContent: (@Composable (Modifier) -> Unit)? = null,
     onAccept: () -> Unit,
-    onDecline: () -> Unit,
-    onSkipTap: (() -> Unit)? = null,
+    onExpire: () -> Unit,
+    onSkipTap: () -> Unit,
 ) {
     // Водитель за рулём смотрит на дорогу, а не в телефон: у оффера в приложении не было
     // ни звука, ни вибрации — заказ можно было просто не заметить (аудит P1-10).
@@ -6406,10 +6398,10 @@ internal fun InstantOfferOverlay(
     val secondsLeft = instantOfferSecondsLeft(order.offerExpiresAt, nowMillis)
     val canAccept = remainingMillis > 0L
     var expiryHandled by remember(order.id, order.offerExpiresAt) { mutableStateOf(false) }
-    LaunchedEffect(canAccept, order.id, order.offerExpiresAt) {
-        if (!canAccept && !expiryHandled) {
+    LaunchedEffect(canAccept, accepting, order.id, order.offerExpiresAt) {
+        if (!canAccept && !accepting && !expiryHandled) {
             expiryHandled = true
-            onDecline() // серверный дедлайн истёк (или был некорректным) — безопасно пропускаем
+            onExpire()
         }
     }
     val timerProgress = (remainingMillis.toDouble() / initialWindowMillis.toDouble())
@@ -6518,10 +6510,14 @@ internal fun InstantOfferOverlay(
                 ) {
                     AppButton(
                         text = appText("Пропустить", "Үткәреп ебәреү"),
-                        onClick = { if (onSkipTap != null) onSkipTap() else onDecline() },
+                        onClick = {
+                            if (instantOfferRemainingMillis(order.offerExpiresAt, System.currentTimeMillis()) > 0L) {
+                                onSkipTap()
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                         style = AppButtonStyle.Secondary,
-                        enabled = !accepting,
+                        enabled = !accepting && canAccept,
                         fillWidth = false,
                         height = 56.dp,
                     )

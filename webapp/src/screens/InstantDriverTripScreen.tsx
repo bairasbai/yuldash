@@ -209,6 +209,7 @@ export default function InstantDriverTripScreen() {
   const [offer, setOffer] = useState<InstantOrder | null>(null);
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
+  const acceptInFlight = useRef(false);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
   const [active, setActive] = useState<InstantOrder | null>(null);
@@ -365,11 +366,12 @@ export default function InstantDriverTripScreen() {
     const tick = () => {
       fetchDriverOffer()
         .then((r) => {
-          if (!alive) return;
+          if (!alive || acceptInFlight.current || activeIdRef.current !== null) return;
           setOfferBlocked(r.blocked ?? null);
           setOffer((prev) => {
-            if (r.offer && (!prev || prev.id !== r.offer.id)) ringOffer();
-            return r.offer;
+            const next = r.offer && serverMs(r.offer.offer_expires_at) > Date.now() ? r.offer : null;
+            if (next && (!prev || prev.id !== next.id)) ringOffer();
+            return next;
           });
         })
         .catch(() => {});
@@ -472,7 +474,8 @@ export default function InstantDriverTripScreen() {
   }
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || accepting) return "closed"; // второй тап на медленной сети — не второй заказ
+    if (!offer || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return "closed";
+    acceptInFlight.current = true;
     setAcceptNote("");
     setEndedNote("");
     setAccepting(true);
@@ -501,6 +504,7 @@ export default function InstantDriverTripScreen() {
         return "retry";
       }
     } finally {
+      acceptInFlight.current = false;
       setAccepting(false);
     }
   }
@@ -517,15 +521,19 @@ export default function InstantDriverTripScreen() {
    */
   const [askWhy, setAskWhy] = useState<number | null>(null);
 
-  async function skip(afterFailedAccept = false) {
-    if (!offer || (accepting && !afterFailedAccept)) return;
+  function dismissExpiredOffer(id: number) {
+    // Локальный таймер не выражает решение водителя. Истечение обрабатывает сервер.
+    setOffer((current) => current?.id === id ? null : current);
+  }
+
+  async function skip() {
+    if (!offer || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return;
     const id = offer.id;
     setAcceptNote("");
     setOffer(null);
     try {
       await declineOrder(id);
-      // Дедлайн истёк сам — спрашивать нечего: водитель ничего не решал.
-      if (!afterFailedAccept) setAskWhy(id);
+      setAskWhy(id);
     } catch {
       /* уже ушёл дальше */
     }
@@ -728,6 +736,7 @@ export default function InstantDriverTripScreen() {
             note={acceptNote}
             onAccept={accept}
             onSkip={skip}
+            onExpire={dismissExpiredOffer}
           />
         )}
       </>
@@ -1089,23 +1098,25 @@ function OfferOverlay({
   note,
   onAccept,
   onSkip,
+  onExpire,
 }: {
   order: InstantOrder;
   accepting: boolean;
   note: string;
   onAccept: () => Promise<"accepted" | "retry" | "closed">;
-  onSkip: (afterFailedAccept?: boolean) => void;
+  onSkip: () => void;
+  onExpire: (id: number) => void;
 }) {
   const { appText } = useLang();
   const expiryRef = useRef(new DriverOfferExpiry(order.id));
   if (expiryRef.current.orderId !== order.id) {
     expiryRef.current = new DriverOfferExpiry(order.id);
   }
-  const onSkipRef = useRef(onSkip);
-  onSkipRef.current = onSkip;
+  const onExpireRef = useRef(onExpire);
+  onExpireRef.current = onExpire;
   // Окно решения фиксируем при появлении карточки: по нему считается кольцо таймера.
   const expMs = serverMs(order.offer_expires_at);
-  const exp = Number.isNaN(expMs) ? Date.now() + 20000 : expMs;
+  const exp = Number.isFinite(expMs) ? expMs : 0;
   const windowRef = useRef<{ id: number; ms: number }>({ id: order.id, ms: Math.max(1, exp - Date.now()) });
   if (windowRef.current.id !== order.id) windowRef.current = { id: order.id, ms: Math.max(1, exp - Date.now()) };
   const now = useNowMs();
@@ -1115,21 +1126,20 @@ function OfferOverlay({
   const progress = Math.min(1, Math.max(0, remaining / windowRef.current.ms));
 
   const beginAccept = () => {
-    if (!canAccept) return;
+    if (exp <= Date.now()) return;
     if (!expiryRef.current.beginAccept(order.id)) return;
     void onAccept().then((result) => {
-      const declineAfterFailure = expiryRef.current.finishAccept(order.id, result !== "retry");
-      if (declineAfterFailure) onSkipRef.current(true);
+      const dismissAfterFailure = expiryRef.current.finishAccept(order.id, result !== "retry");
+      if (dismissAfterFailure) onExpireRef.current(order.id);
     });
   };
 
   const skipOnce = () => {
-    if (expiryRef.current.manualDecline(order.id)) onSkipRef.current();
+    if (exp > Date.now() && expiryRef.current.manualDecline(order.id)) onSkip();
   };
 
   useEffect(() => {
-    // Дедлайн истёк (или пришёл битым) — безопасно пропускаем без вопросов.
-    if (remaining <= 0 && expiryRef.current.expire(order.id)) onSkipRef.current(true);
+    if (remaining <= 0 && expiryRef.current.expire(order.id)) onExpireRef.current(order.id);
   }, [remaining <= 0, order.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fromPt: GeoPoint | null = order.from_lat != null && (order.from_lat !== 0 || order.from_lng !== 0) ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : null;
@@ -1281,7 +1291,7 @@ function OfferOverlay({
 
         {/* Решение закреплено вне прокрутки: отказ не выглядит опасным, принятие — самое заметное. */}
         <div className="toffer__actions">
-          <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting}>
+          <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting || !canAccept}>
             {appText("Пропустить", "Үткәреп ебәреү")}
           </button>
           <button type="button" className="btn-primary toffer__btn" onClick={beginAccept} disabled={accepting || !canAccept}>
