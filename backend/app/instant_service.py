@@ -2653,6 +2653,15 @@ def accept_offer_changed():
     return herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде", code="taxi_offer_changed")
 
 
+def _accept_write_clock(session: Session):
+    """Fresh UTC clock at assignment, not the start time of this transaction."""
+    if session.get_bind().dialect.name == "sqlite":
+        # SQLite stores naive datetimes as ISO text with six decimal places.
+        # Round up one millisecond so an offer is not accepted past its deadline.
+        return func.strftime("%Y-%m-%d %H:%M:%f000", "now", "+0.001 seconds")
+    return func.timezone("UTC", func.clock_timestamp())
+
+
 def transition(session: Session, order_id: int, actor: Actor, target: S,
                user_id: int, idempotent: bool = True, *,
                passenger_closed: bool = False,
@@ -2719,6 +2728,9 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         write = write.where(*(
             column == observed for column, observed in zip(_ACCEPT_OFFER_COLUMNS, expected_offer, strict=True)
         )).execution_options(synchronize_session=False)
+        # Pickup work can cross the deadline without changing the offer snapshot.
+        if order.offer_expires_at is not None:
+            write = write.where(InstantOrder.offer_expires_at > _accept_write_clock(session))
     result = session.execute(write.values(**values))
     if target == S.accepted and result.rowcount != 1:
         session.rollback()
