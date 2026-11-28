@@ -12,7 +12,7 @@ from sqlmodel import Session
 from app.cleanup import _delete_batched, _rules
 from app.config import settings
 from app.db import engine
-from app.models import UserRole
+from app.models import User, UserRole
 from app.owner_switches import PAID_SWITCH
 from app.rideshare_bank_models import RideshareBankCheckout, RideshareBankRecipient, RideshareBankRecipientSetup
 from app.rideshare_bank_recipient import BankRecipientUnavailable, bank_recipient_token
@@ -27,10 +27,13 @@ from test_rideshare_bank_receipt import include_synthetic_receipt as include_syn
 PATH = "/api/v1/driver/bank-recipient"
 
 
-def _new_session(user):
+def _new_session_pair(user):
     with Session(engine) as db:
-        token = issue_tokens(db, user["id"], auth_method="telegram", auth_time=utcnow())["access_token"]
-    return {"Authorization": f"Bearer {token}"}
+        return issue_tokens(db, user["id"], auth_method="telegram", auth_time=utcnow())
+
+
+def _new_session(user):
+    return {"Authorization": f"Bearer {_new_session_pair(user)['access_token']}"}
 
 
 def _begin(client, auth, version):
@@ -252,3 +255,257 @@ def test_cleanup_keeps_recoverable_and_referenced_recipient_receipts(user_factor
         assert {name for name, setup_id in ids.items() if db.get(RideshareBankRecipientSetup, setup_id) is not None} == {
             "current", "checkout", "recent",
         }
+
+def _begin_widget(client, auth, version):
+    response = client.post(f"{PATH}/setup/widget", headers=auth, json={"version": version})
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["mode"] == "synthetic" and body["version"] == version
+    assert body["ticket"] and "access_token" not in body
+    return f"{PATH}/setup/{body['setup_id']}", body
+
+
+def _capture_widget(client, path, ticket, token):
+    return client.post(f"{path}/widget-capture", json={"ticket": ticket, "token": token})
+
+
+def _confirm_widget(client, path, auth, consent=True):
+    return client.post(f"{path}/widget-confirm", headers=auth, json={"consent": consent})
+
+
+def test_widget_capture_needs_server_consent_and_replays_one_receipt(client, setup, user_factory):
+    service, auth = setup
+    path, widget = _begin_widget(client, auth, service.version)
+    same, refreshed = _begin_widget(client, auth, service.version)
+    assert same == path
+    assert _begin(client, auth, service.version) != path
+    assert _confirm_widget(client, path, auth).status_code == 409
+    assert _confirm(client, path, auth, _token()).status_code == 404
+
+    ticket, token = widget["ticket"], _token()
+    bad = _capture_widget(client, path, "invalid-ticket", token)
+    assert bad.status_code == 404 and token not in bad.text
+    first = _capture_widget(client, path, ticket, token)
+    assert first.status_code == 204 and not first.content
+    assert _capture_widget(client, path, refreshed["ticket"], token).status_code == 204
+    assert _capture_widget(client, path, ticket, _token()).status_code == 409
+    assert client.get(PATH, headers=auth).json()["version"] == service.version
+    state = client.get(f"{path}/widget", headers=auth)
+    assert state.json() == {"capture_ready": True, "confirmation": None}
+    assert ticket not in state.text and token not in state.text
+    assert _confirm_widget(client, path, auth, consent=False).status_code == 422
+    different_login = _new_session(service.driver)
+    assert client.get(f"{path}/widget", headers=different_login).status_code == 404
+    assert _confirm_widget(client, path, different_login).status_code == 404
+    other_driver = _new_session(user_factory(role=UserRole.driver, taxi_approved=False))
+    assert _confirm_widget(client, path, other_driver).status_code == 404
+
+    confirmed = _confirm_widget(client, path, auth)
+    assert confirmed.status_code == 200 and token not in confirmed.text
+    assert set(confirmed.json()) == {"version", "confirmed_at"}
+    assert confirmed.json()["version"] != service.version
+    service.toggle(PAID_SWITCH, False)
+    assert _confirm_widget(client, path, auth).json() == confirmed.json()
+    assert client.get(f"{path}/widget", headers=auth).json() == {
+        "capture_ready": False, "confirmation": confirmed.json(),
+    }
+    with Session(engine) as db:
+        row = db.get(RideshareBankRecipientSetup, widget["setup_id"])
+        assert row.widget_token_ciphertext is None
+        assert bank_recipient_token(db, service.driver["id"], row.result_version,
+                                    cipher=service.runtime.cipher, scope=service.runtime.recipient_scope) == token
+
+
+def test_widget_ticket_cannot_cross_attempts_or_survive_cancellation(client, setup):
+    service, auth = setup
+    first, widget = _begin_widget(client, auth, service.version)
+    different, _ = _begin_widget(client, _new_session(service.driver), service.version)
+    old = _begin(client, auth, service.version)
+    assert _capture_widget(client, different, widget["ticket"], _token()).status_code == 404
+    assert _capture_widget(client, old, widget["ticket"], _token()).status_code == 404
+    assert _confirm_widget(client, old, auth).status_code == 404
+    assert _capture_widget(client, first, widget["ticket"], _token()).status_code == 204
+    assert client.delete(f"{first}/widget", headers=auth).status_code == 204
+    assert _capture_widget(client, first, widget["ticket"], _token()).status_code == 404
+    assert _confirm_widget(client, first, auth).status_code == 404
+    assert client.get(PATH, headers=auth).json()["version"] == service.version
+
+
+@pytest.mark.parametrize("invalidated", ["pause", "shop", "expired", "version"])
+def test_widget_rejects_a_captured_token_after_context_changes(client, setup, monkeypatch, invalidated):
+    service, auth = setup
+    path, widget = _begin_widget(client, auth, service.version)
+    token = _token()
+    assert _capture_widget(client, path, widget["ticket"], token).status_code == 204
+    if invalidated == "pause":
+        service.toggle(PAID_SWITCH, False)
+        service.toggle(PAID_SWITCH, True)
+    elif invalidated == "shop":
+        monkeypatch.setitem(client.app.dependency_overrides, receipt_bank_runtime,
+                            lambda: replace(service.runtime, provider_account_id="another-shop"))
+    elif invalidated == "expired":
+        with Session(engine) as db:
+            db.get(RideshareBankRecipientSetup, widget["setup_id"]).expires_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+    else:
+        revoked = client.post(f"{PATH}/revoke", headers=auth, json={"version": service.version})
+        assert revoked.status_code == 200
+    assert _confirm_widget(client, path, auth).status_code == 409
+    assert _capture_widget(client, path, widget["ticket"], token).status_code == 404
+    with Session(engine) as db:
+        assert db.get(RideshareBankRecipientSetup, widget["setup_id"]) is None
+
+
+@pytest.mark.parametrize("capture_first", [False, True])
+def test_widget_capture_and_consent_are_closed_by_session_logout(client, setup, capture_first):
+    service, _ = setup
+    pair = _new_session_pair(service.driver)
+    auth = {"Authorization": f"Bearer {pair['access_token']}"}
+    path, widget = _begin_widget(client, auth, service.version)
+    token = _token()
+    if capture_first:
+        assert _capture_widget(client, path, widget["ticket"], token).status_code == 204
+    logged_out = client.post("/api/v1/auth/logout/session", headers={"Authorization": f"Bearer {pair['logout_token']}"})
+    assert logged_out.status_code == 200
+    assert _confirm_widget(client, path, auth).status_code == 401
+    assert _capture_widget(client, path, widget["ticket"], token).status_code == 404
+    assert client.get(PATH, headers=_new_session(service.driver)).json()["version"] == service.version
+    with Session(engine) as db:
+        assert db.get(RideshareBankRecipientSetup, widget["setup_id"]) is None
+
+
+def test_concurrent_widget_captures_keep_one_token_and_confirmations_keep_one_receipt(client, setup):
+    service, auth = setup
+    path, widget = _begin_widget(client, auth, service.version)
+    tokens = [_token(), _token()]
+    capture_barrier = Barrier(2)
+
+    def capture(token):
+        capture_barrier.wait(timeout=10)
+        return _capture_widget(client, path, widget["ticket"], token)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        captures = list(pool.map(capture, tokens))
+    assert sorted(response.status_code for response in captures) == [204, 409]
+    winner = next(token for token, response in zip(tokens, captures) if response.status_code == 204)
+    confirm_barrier = Barrier(2)
+
+    def confirm():
+        confirm_barrier.wait(timeout=10)
+        return _confirm_widget(client, path, auth)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        confirmations = [pool.submit(confirm) for _ in range(2)]
+        first, second = [future.result(timeout=20) for future in confirmations]
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    with Session(engine) as db:
+        record = db.get(RideshareBankRecipientSetup, widget["setup_id"])
+        assert record.widget_token_ciphertext is None
+        assert bank_recipient_token(db, service.driver["id"], record.result_version,
+                                    cipher=service.runtime.cipher, scope=service.runtime.recipient_scope) == winner
+
+
+def test_widget_token_and_ticket_do_not_escape_via_http_errors_or_access_log(client, setup, caplog):
+    service, auth = setup
+    path, widget = _begin_widget(client, auth, service.version)
+    ticket, token = widget["ticket"], _token()
+    invalid = client.post(f"{path}/widget-capture",
+                          json={"ticket": ticket, "token": token, "extra": {"do_not_echo": token}})
+    assert invalid.status_code == 422
+    assert token not in invalid.text and ticket not in invalid.text
+    captured = _capture_widget(client, path, ticket, token)
+    assert captured.status_code == 204 and captured.headers["cache-control"] == "no-store"
+    assert ticket not in caplog.text and token not in caplog.text
+
+
+def test_widget_ciphertext_cannot_be_reused_for_a_different_attempt(client, setup):
+    service, auth = setup
+    first, widget = _begin_widget(client, auth, service.version)
+    second_auth = _new_session(service.driver)
+    second, other = _begin_widget(client, second_auth, service.version)
+    assert _capture_widget(client, first, widget["ticket"], _token()).status_code == 204
+    with Session(engine) as db:
+        origin = db.get(RideshareBankRecipientSetup, widget["setup_id"])
+        destination = db.get(RideshareBankRecipientSetup, other["setup_id"])
+        destination.widget_token_ciphertext = origin.widget_token_ciphertext
+        db.commit()
+    assert _confirm_widget(client, second, second_auth).status_code == 409
+    assert client.get(PATH, headers=auth).json()["version"] == service.version
+    assert _confirm_widget(client, first, auth).status_code == 200
+
+
+def test_new_widget_endpoints_stay_closed_in_production(client, setup, monkeypatch):
+    service, auth = setup
+    path, widget = _begin_widget(client, auth, service.version)
+    monkeypatch.setattr(settings, "env", "production")
+    assert client.post(f"{PATH}/setup/widget", headers=auth, json={"version": service.version}).status_code == 409
+    assert _capture_widget(client, path, widget["ticket"], _token()).status_code == 404
+    assert _confirm_widget(client, path, auth).status_code == 404
+
+
+def test_expired_widget_capture_is_pruned_but_legacy_attempt_keeps_its_window(user_factory):
+    driver = user_factory(role=UserRole.driver, taxi_approved=False)["id"]
+    now = utcnow()
+    with Session(engine) as db:
+        common = dict(user_id=driver, session_fingerprint="a" * 64, test_mode=True,
+                      paid_revision=1, card_revision=1, expires_at=now - timedelta(seconds=1))
+        legacy = RideshareBankRecipientSetup(**common)
+        widget = RideshareBankRecipientSetup(**common, via_widget=True, widget_token_ciphertext=b"opaque")
+        legacy_id, widget_id = legacy.id, widget.id
+        db.add(legacy)
+        db.add(widget)
+        db.commit()
+    _, table, where, params = next(rule for rule in _rules(now) if rule[1] == "ridesharebankrecipientsetup")
+    assert _delete_batched(table, f"({where}) AND user_id = :driver_id", {**params, "driver_id": driver}) == 1
+    with Session(engine) as db:
+        assert db.get(RideshareBankRecipientSetup, legacy_id) is not None
+        assert db.get(RideshareBankRecipientSetup, widget_id) is None
+
+
+def test_widget_migration_keeps_legacy_row_and_protects_widget_attempts(tmp_path, monkeypatch):
+    db, config = _isolated_database(tmp_path, monkeypatch, "YULDASH_WIDGET_MIGRATION_DB", "widget-handoff.sqlite3")
+    previous, target = "db_chat_message_receipt", "dc_rideshare_widget_handoff"
+    table = "ridesharebankrecipientsetup"
+    try:
+        command.upgrade(config, previous)
+        with db.begin() as connection:
+            # The baseline imports current ORM metadata. Recreate the previous physical columns for this test.
+            for name in ("widget_token_ciphertext", "via_widget"):
+                if name in {column["name"] for column in inspect(connection).get_columns(table)}:
+                    connection.execute(text(f"ALTER TABLE {table} DROP COLUMN {name}"))
+        with Session(db) as session:
+            driver = User(phone="tg-widget-migration-test", name="Widget migration", role=UserRole.driver)
+            session.add(driver)
+            session.flush()
+            driver_id = driver.id
+            session.execute(text(f"""INSERT INTO {table}
+                (id, user_id, session_fingerprint, test_mode, paid_revision, card_revision, expires_at)
+                VALUES (:id, :owner, :fingerprint, true, 1, 1, :expiry)"""),
+                {"id": "a" * 32, "owner": driver_id, "fingerprint": "b" * 64, "expiry": utcnow()})
+            session.commit()
+
+        command.upgrade(config, target)
+        with Session(db) as session:
+            assert session.get(RideshareBankRecipientSetup, "a" * 32).via_widget is False
+            attempt = RideshareBankRecipientSetup(
+                user_id=driver_id, session_fingerprint="b" * 64, test_mode=True, paid_revision=1, card_revision=1,
+                expires_at=utcnow(), via_widget=True, widget_token_ciphertext=b"opaque",
+            )
+            widget_id = attempt.id
+            session.add(attempt)
+            session.commit()
+        with pytest.raises(RuntimeError, match="must be preserved"):
+            command.downgrade(config, previous)
+        with Session(db) as session:
+            assert session.get(RideshareBankRecipientSetup, widget_id).widget_token_ciphertext == b"opaque"
+            session.delete(session.get(RideshareBankRecipientSetup, widget_id))
+            session.commit()
+
+        command.downgrade(config, previous)
+        with db.connect() as connection:
+            assert connection.execute(text(f"SELECT id FROM {table}")).scalar_one() == "a" * 32
+        assert "via_widget" not in {column["name"] for column in inspect(db).get_columns(table)}
+    finally:
+        db.dispose()
