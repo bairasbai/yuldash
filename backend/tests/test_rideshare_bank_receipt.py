@@ -1,5 +1,7 @@
 """Exercise the participant receipt through the real ASGI API with synthetic money."""
 
+from dataclasses import replace
+
 import pytest
 from sqlalchemy import event
 from sqlmodel import Session
@@ -139,3 +141,19 @@ def test_receipt_shows_full_refund_from_confirmed_posting(client, paid_checkout,
     assert observe(paid_checkout, refund) == "succeeded"
     result = get_receipt(client, service, service.driver).json()
     assert (result["refund_coverage"], result["refunded_kop"], result["payout_remaining_kop"]) == ("full", 45_000, 0)
+
+
+
+def test_test_receipt_does_not_adopt_another_shop_attempt(client, bank_checkout, monkeypatch):
+    service = bank_checkout
+    service.begin()
+    current = service.runtime
+    wrong = replace(current, provider_account_id="different-store")
+    monkeypatch.setitem(app.dependency_overrides, receipt_bank_runtime, lambda: wrong)
+    for participant in (service.passenger, service.driver):
+        reply = get_receipt(client, service, participant)
+        assert reply.status_code == 200
+        assert reply.json()["amount_kop"] is None
+        assert reply.json()["payment_status"] == "unavailable"
+    monkeypatch.setitem(app.dependency_overrides, receipt_bank_runtime, lambda: current)
+    assert get_receipt(client, service).json()["amount_kop"] == 45_000

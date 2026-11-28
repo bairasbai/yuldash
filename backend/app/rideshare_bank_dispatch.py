@@ -248,7 +248,13 @@ def _check_provider(runtime: BankRuntime, provider: YooKassaSafeDeal) -> None:
     runtime.check_environment()
     if runtime.test_mode != provider.test_mode:
         raise BankCheckoutUnavailable("bank_provider_environment")
-    if not runtime.test_mode and runtime.provider_account_id != provider.account_id:
+    if runtime.test_widget is not None:
+        expected_account = runtime.test_widget.shop_id
+    elif not runtime.test_mode:
+        expected_account = runtime.provider_account_id
+    else:
+        return
+    if expected_account != provider.account_id:
         raise BankCheckoutUnavailable("bank_provider_account")
 
 

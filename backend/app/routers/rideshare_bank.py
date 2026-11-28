@@ -109,14 +109,19 @@ def card_payment_receipt(booking_id: int, response: Response, user: User = Depen
     response.headers["Cache-Control"] = "no-store"
     test_mode = runtime is not None and runtime.test_mode and not settings.is_prod
 
-    latest_checkout = (
+    matching_checkouts = (
         select(RideshareBankCheckout.id)
         .join(Booking, Booking.id == RideshareBankCheckout.booking_id)
         .join(Ride, Ride.id == Booking.ride_id)
         .where(Booking.id == booking_id, Booking.passenger_id == booking.passenger_id,
                Ride.driver_id == ride.driver_id, Ride.category == ride.category,
                RideshareBankCheckout.test_mode == test_mode)
-        .order_by(RideshareBankCheckout.created_at.desc(), RideshareBankCheckout.id.desc())
+    )
+    if test_mode and runtime is not None:
+        matching_checkouts = matching_checkouts.where(
+            RideshareBankCheckout.provider_account_id == runtime.provider_account_id)
+    latest_checkout = (
+        matching_checkouts.order_by(RideshareBankCheckout.created_at.desc(), RideshareBankCheckout.id.desc())
         .limit(1).correlate(None).scalar_subquery()
     )
     rows = session.exec(
