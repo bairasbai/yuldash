@@ -525,7 +525,7 @@ def test_standalone_widget_page_and_assets_are_synthetic_only(client, setup, mon
     assert "text/html" in page.headers["content-type"]
     assert "widget-assets/page.js" in page.text
     assert "text/javascript" in script.headers["content-type"]
-    assert "credentials: "omit"" in script.text and "redirect: "error"" in script.text
+    assert 'credentials: "omit"' in script.text and 'redirect: "error"' in script.text
     assert "text/css" in style.headers["content-type"]
     with monkeypatch.context() as patch:
         patch.setitem(client.app.dependency_overrides, receipt_bank_runtime, lambda: None)
