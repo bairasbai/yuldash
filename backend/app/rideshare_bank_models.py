@@ -35,6 +35,8 @@ class RideshareBankRecipientSetup(SQLModel, table=True):
     confirmed_at: datetime | None = None
     command_digest: str | None = Field(default=None, max_length=64)
     result_version: str | None = Field(default=None, max_length=32)
+    via_widget: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    widget_token_ciphertext: bytes | None = Field(default=None, sa_column=Column(LargeBinary, nullable=True))
 
 
 class RideshareBankCheckout(SQLModel, table=True):

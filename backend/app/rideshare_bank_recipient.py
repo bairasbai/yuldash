@@ -1,6 +1,6 @@
 """Keep versioned payout tokens separate from the ordinary driver profile."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import json
 from uuid import uuid4
@@ -8,8 +8,8 @@ from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 from sqlmodel import Session
 
-from .models import UserRole
-from .rideshare_bank_models import RideshareBankRecipient
+from .models import User, UserRole
+from .rideshare_bank_models import RideshareBankRecipient, RideshareBankRecipientSetup
 from .security import lock_refresh_user
 from .timeutil import utcnow
 
@@ -108,3 +108,60 @@ def bank_recipient_token(session: Session, user_id: int, confirmed_version: str,
     if recipient is None or recipient.version != confirmed_version or recipient.token_ciphertext is None:
         raise BankRecipientUnavailable("Bank payout recipient requires confirmation")
     return _open(cipher, scope, recipient)
+
+
+_WIDGET_TICKET_PREFIX = b"rideshare-recipient-widget-ticket-v1\0"
+_WIDGET_TOKEN_PREFIX = b"rideshare-recipient-widget-token-v1\0"
+
+
+@dataclass(frozen=True)
+class WidgetLogin:
+    user_id: int
+    sid: str = field(repr=False)
+    auth_epoch: int
+    valid_from: str | None
+
+    @classmethod
+    def current(cls, user: User, sid: str) -> "WidgetLogin":
+        valid_from = user.tokens_valid_from.isoformat() if user.tokens_valid_from else None
+        return cls(user.id, sid, user.auth_epoch, valid_from)
+
+    def issue_widget_ticket(self, cipher: Fernet, setup_id: str) -> str:
+        payload = json.dumps([setup_id, self.user_id, self.sid, self.auth_epoch, self.valid_from],
+                             separators=(",", ":")).encode("ascii")
+        return cipher.encrypt(_WIDGET_TICKET_PREFIX + payload).decode("ascii")
+
+
+def read_widget_ticket(cipher: Fernet, setup_id: str, ticket: str, lifetime: timedelta) -> WidgetLogin | None:
+    try:
+        data = cipher.decrypt(ticket.encode("ascii"), ttl=int(lifetime.total_seconds()))
+        if not data.startswith(_WIDGET_TICKET_PREFIX):
+            return None
+        target, user_id, sid, epoch, valid_from = json.loads(data[len(_WIDGET_TICKET_PREFIX):])
+        if (target != setup_id or type(user_id) is not int or user_id <= 0 or
+                not isinstance(sid, str) or len(sid) != 64 or type(epoch) is not int or
+                (valid_from is not None and not isinstance(valid_from, str))):
+            return None
+        return WidgetLogin(user_id, sid, epoch, valid_from)
+    except (InvalidToken, ValueError, TypeError):
+        return None
+
+
+def _widget_token_prefix(attempt: RideshareBankRecipientSetup) -> bytes:
+    return _WIDGET_TOKEN_PREFIX + attempt.id.encode("ascii") + b"\0"
+
+
+def seal_widget_token(cipher: Fernet, attempt: RideshareBankRecipientSetup, token: str) -> bytes:
+    return cipher.encrypt(_widget_token_prefix(attempt) + token.encode("utf-8"))
+
+
+def open_widget_token(cipher: Fernet, attempt: RideshareBankRecipientSetup) -> str:
+    prefix = _widget_token_prefix(attempt)
+    if attempt.widget_token_ciphertext is not None:
+        try:
+            data = cipher.decrypt(attempt.widget_token_ciphertext)
+            if data.startswith(prefix) and len(data) > len(prefix):
+                return data[len(prefix):].decode("utf-8")
+        except (InvalidToken, UnicodeDecodeError):
+            pass
+    raise BankRecipientUnavailable("Captured payout token is unavailable")

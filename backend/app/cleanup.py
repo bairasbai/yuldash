@@ -197,12 +197,12 @@ def _rules(now):
          expired_login + " AND NOT EXISTS (SELECT 1 FROM webpushsubscription WHERE auth_session_id = authsession.id)",
          {"c": cut(TOKEN_DAYS)}),
         ("истёкшие или не привязанные попытки подключения реквизита", "ridesharebankrecipientsetup",
-         "(confirmed_at IS NULL AND expires_at < :c) OR (confirmed_at < :c "
+         "(confirmed_at IS NULL AND (expires_at < :c OR (via_widget AND expires_at <= :now))) OR (confirmed_at < :c "
          "AND NOT EXISTS (SELECT 1 FROM ridesharebankrecipient r WHERE "
          "r.user_id = ridesharebankrecipientsetup.user_id AND r.version = ridesharebankrecipientsetup.result_version) "
          "AND NOT EXISTS (SELECT 1 FROM ridesharebankcheckout b WHERE b.recipient_version = "
          "ridesharebankrecipientsetup.result_version))",
-         {"c": now - BANK_RECIPIENT_RECEIPT_WINDOW}),
+         {"c": now - BANK_RECIPIENT_RECEIPT_WINDOW, "now": now}),
         ("показы/клики рекламы >90д", "adevent", "created_at < :c", {"c": cut(ADEVENT_DAYS)}),
         ("причины отказа от офферов >90д", "offerdecline", "created_at < :c", {"c": cut(DECLINE_DAYS)}),
         ("брошенные водителем заказы >90д", "drivercancel", "at < :c", {"c": cut(DRIVER_CANCEL_DAYS)}),
