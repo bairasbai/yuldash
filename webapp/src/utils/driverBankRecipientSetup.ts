@@ -24,6 +24,7 @@ function validSetup(setup: unknown): setup is DriverBankRecipientSetup {
   if (!setup || typeof setup !== "object") return false;
   const row = setup as Partial<DriverBankRecipientSetup>;
   return row.mode === "synthetic" && typeof row.setup_id === "string" && VERSION.test(row.setup_id)
+    && (row.flow === undefined || row.flow === "widget")
     && (row.version === null || (typeof row.version === "string" && VERSION.test(row.version)))
     && typeof row.expires_at === "string" && Number.isFinite(Date.parse(row.expires_at));
 }
@@ -41,6 +42,7 @@ export function keepRecipientSetup(owner: SetupOwner, setup: DriverBankRecipient
   if (!recipientSetupOwnerActive(owner) || !validSetup(setup)) throw new Error("Recipient setup is unavailable");
   localStorage.setItem(slot(owner), JSON.stringify({
     mode: setup.mode, setup_id: setup.setup_id, expires_at: setup.expires_at, version: setup.version,
+    flow: setup.flow,
   }));
 }
 

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { bundleComponent, button, mount, text } from "./shallow-harness.mjs";
+import { bundleComponent, button, mount, ofType, text } from "./shallow-harness.mjs";
 
 const base = "/driver/bank-recipient";
 const attempt = { setup_id: "a".repeat(32), expires_at: "2030-01-01T00:00:00Z", version: null, mode: "synthetic" };
+const ticket = "g".repeat(160);
 const receipt = { version: "b".repeat(32), confirmed_at: "2026-11-21T00:00:00Z" };
 const revokeVersion = "c".repeat(32);
 const original = { state: "unconfigured", version: null, can_revoke: false };
@@ -23,7 +24,7 @@ const Card = await bundleComponent("src/components/DriverBankRecipientCard.tsx",
   mocks: {
     "/api/client": transportMock,
     "./client": transportMock,
-    "/i18n/lang": "export const useLang = () => ({ appText: (ru) => ru });",
+    "/i18n/lang": "export const useLang = () => ({ appText: (ru) => ru, lang: \"ru\" });",
   },
 });
 
@@ -32,13 +33,22 @@ async function withCard(configure, check) {
   const calls = [];
   const fixture = {
     generation: props.generation, sessionId: "a".repeat(64),
-    state: original, receipt: null, confirm: null, outage: false, blockStorage: false,
+    state: original, receipt: null, confirm: null, captured: false, outage: false, blockStorage: false,
     async command(path, owner, options) {
       assert.equal(owner.userId, props.userId);
       calls.push({ path, method: options.method, body: options.body, oneShot: options.oneShot });
       if (options.method === "POST") assert.equal(options.oneShot, true);
       if (path === base && !this.outage) return this.state;
-      if (path === `${base}/setup`) return attempt;
+      if (path === `${base}/setup/widget`) return { ...attempt, ticket };
+      if (path === `${base}/setup/${attempt.setup_id}/widget` && options.method === "DELETE") {
+        assert.equal(options.oneShot, true);
+        this.captured = false;
+        return;
+      }
+      if (path === `${base}/setup/${attempt.setup_id}/widget` && !this.outage) {
+        return { confirmation: this.receipt, capture_ready: this.captured };
+      }
+      if (path === `${base}/setup/${attempt.setup_id}/widget-confirm`) return this.confirm();
       if (path === `${base}/setup/${attempt.setup_id}/receipt` && !this.outage) return { confirmation: this.receipt };
       if (path === `${base}/setup/${attempt.setup_id}/confirm`) return this.confirm();
       if (path === `${base}/revoke`) {
@@ -79,6 +89,24 @@ async function click(ui, label) {
   await ui.settle();
 }
 
+async function startAndCapture(ui, fixture, calls) {
+  await click(ui, "Подключить тестовый реквизит");
+  assert.equal(button(ui.tree, "Подтвердить реквизит"), undefined);
+  assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 0);
+  const [link] = ofType(ui.tree, "a");
+  assert.equal(link.props.target, "_blank");
+  assert.equal(link.props.rel, "noopener noreferrer");
+  const url = new URL(link.props.href);
+  assert.equal(url.origin, "http://localhost:8011");
+  assert.equal(url.pathname, base + "/widget-page");
+  assert.equal(url.search, "");
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  assert.equal(fragment.get("id"), attempt.setup_id);
+  assert.equal(fragment.get("ticket"), ticket);
+  fixture.captured = true;
+  await click(ui, "Проверить статус");
+}
+
 await withCard((fixture) => {
   fixture.confirm = () => {
     fixture.state = connected;
@@ -87,19 +115,20 @@ await withCard((fixture) => {
     throw new Error("reply lost");
   };
 }, async (ui, fixture, calls, stored) => {
-  await click(ui, "Подключить тестовый реквизит");
+  await startAndCapture(ui, fixture, calls);
   await click(ui, "Подтвердить реквизит");
   assert.match(text(ui.tree), /Не получили подтверждение/);
   assert.equal(stored.size, 1);
-  assert.ok([...stored.values()].every((value) => !value.includes(`synthetic-${attempt.setup_id}`)));
-  assert.equal(calls.filter((call) => call.path.endsWith("/confirm")).length, 1);
+  assert.ok([...stored.values()].every((value) => !value.includes(ticket) && !value.includes(`synthetic-${attempt.setup_id}`)));
+  assert.deepEqual(JSON.parse(calls.find((call) => call.path.endsWith("/widget-confirm")).body), { consent: true });
+  assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 1);
   ui.unmount();
   fixture.outage = false;
   const reopened = mount(Card, props);
   try {
     await reopened.settle();
     assert.match(text(reopened.tree), /Подключение подтверждено/);
-    assert.equal(calls.filter((call) => call.path.endsWith("/confirm")).length, 1);
+    assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 1);
     assert.equal(stored.size, 0);
   } finally {
     reopened.unmount();
@@ -111,24 +140,24 @@ await withCard((fixture) => { fixture.blockStorage = true; }, async (ui, _, call
   await click(ui, "Подключить тестовый реквизит");
   assert.match(text(ui.tree), /Не получили подтверждение/);
   assert.equal(button(ui.tree, "Подтвердить реквизит"), undefined);
-  assert.equal(calls.filter((call) => call.path.endsWith("/confirm")).length, 0);
+  assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 0);
 });
 console.log("✓ Ошибка хранилища блокирует подтверждение");
 
 await withCard((fixture) => {
   fixture.confirm = () => { throw new Error("request interrupted"); };
 }, async (ui, fixture, calls) => {
-  await click(ui, "Подключить тестовый реквизит");
+  await startAndCapture(ui, fixture, calls);
   await click(ui, "Подтвердить реквизит");
   await click(ui, "Проверить статус");
-  assert.equal(calls.filter((call) => call.path.endsWith("/confirm")).length, 1);
+  assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 1);
   fixture.confirm = () => {
     fixture.state = connected;
     fixture.receipt = receipt;
     return receipt;
   };
   await click(ui, "Подтвердить реквизит");
-  const submitted = calls.filter((call) => call.path.endsWith("/confirm"));
+  const submitted = calls.filter((call) => call.path.endsWith("/widget-confirm"));
   assert.equal(submitted.length, 2);
   assert.equal(submitted[0].body, submitted[1].body);
   assert.match(text(ui.tree), /Подключение подтверждено/);
@@ -148,12 +177,12 @@ await withCard((fixture) => {
 console.log("✓ На паузе можно отозвать реквизит без нового подключения");
 
 await withCard(() => {}, async (ui, fixture, calls, stored) => {
-  await click(ui, "Подключить тестовый реквизит");
+  await startAndCapture(ui, fixture, calls);
   let delivered;
   fixture.confirm = () => new Promise((resolve) => { delivered = resolve; });
   button(ui.tree, "Подтвердить реквизит").props.onClick();
   await ui.settle();
-  assert.equal(calls.filter((call) => call.path.endsWith("/confirm")).length, 1);
+  assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 1);
   fixture.generation = "new-login";
   fixture.sessionId = "d".repeat(64);
   const callsBeforeResponse = calls.length;
@@ -173,3 +202,33 @@ await withCard(() => {}, async (ui, fixture, calls, stored) => {
   }
 });
 console.log("✓ Запоздалое подтверждение остаётся в границах исходного входа");
+
+
+await withCard(() => {}, async (ui, fixture, calls, stored) => {
+  await click(ui, "Подключить тестовый реквизит");
+  assert.equal(stored.size, 1);
+  fixture.state = { ...connected, state: "disabled", version: null };
+  await click(ui, "Проверить статус");
+  assert.equal(ofType(ui.tree, "a").length, 0);
+  await click(ui, "Отменить подключение");
+  assert.equal(stored.size, 0);
+  assert.equal(calls.filter((call) => call.method === "DELETE").length, 1);
+  assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 0);
+});
+
+await withCard((fixture) => {
+  fixture.confirm = () => { fixture.state = connected; fixture.receipt = receipt; return receipt; };
+}, async (ui, fixture, calls, stored) => {
+  stored.set("yuldash.driver.bank.recipient.setup.http://localhost:8011:7:" + fixture.sessionId, JSON.stringify(attempt));
+  ui.unmount();
+  const legacy = mount(Card, props);
+  try {
+    await legacy.settle();
+    await click(legacy, "Подтвердить реквизит");
+    const submitted = calls.find((call) => call.path.endsWith("/confirm"));
+    assert.deepEqual(JSON.parse(submitted.body), { consent: true, token: "synthetic-" + attempt.setup_id });
+    assert.equal(calls.filter((call) => call.path.endsWith("/widget-confirm")).length, 0);
+  } finally {
+    legacy.unmount();
+  }
+});

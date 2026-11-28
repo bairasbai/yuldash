@@ -1,4 +1,4 @@
-import { apiCommand } from "./client";
+import { API_BASE, apiCommand } from "./client";
 
 export type RecipientRequestOwner = { userId: number; generation: string };
 
@@ -14,6 +14,7 @@ export interface DriverBankRecipientSetup {
   expires_at: string;
   version: string | null;
   mode: "synthetic";
+  flow?: "widget";
 }
 
 export interface DriverBankRecipientConfirmation {
@@ -21,32 +22,75 @@ export interface DriverBankRecipientConfirmation {
   confirmed_at: string;
 }
 
+interface DriverBankRecipientProgress {
+  confirmation: DriverBankRecipientConfirmation | null;
+  capture_ready: boolean;
+}
+
+export interface DriverBankWidgetLaunch {
+  setup: DriverBankRecipientSetup;
+  ticket: string;
+}
+
 const BASE_PATH = "/driver/bank-recipient";
+const SETUP_ID = /^[a-f0-9]{32}$/;
+const WIDGET_TICKET = /^[A-Za-z0-9_-]{32,2048}={0,2}$/;
+
+export function driverBankWidgetUrl(launch: DriverBankWidgetLaunch, lang: "ru" | "ba", theme?: string) {
+  const root = new URL(API_BASE);
+  if (!(root.protocol === "https:" || (root.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(root.hostname))) ||
+    root.username || root.password || root.search || root.hash ||
+    !SETUP_ID.test(launch.setup.setup_id) || !WIDGET_TICKET.test(launch.ticket)) {
+    throw new Error("Invalid recipient widget URL");
+  }
+  const target = new URL(API_BASE + BASE_PATH + "/widget-page");
+  const params = new URLSearchParams({ id: launch.setup.setup_id, ticket: launch.ticket, lang });
+  if (theme === "light" || theme === "dark") params.set("theme", theme);
+  target.hash = params.toString();
+  return target.href;
+}
 
 export function readDriverBankRecipient(owner: RecipientRequestOwner, signal: AbortSignal) {
   return apiCommand<DriverBankRecipient>(BASE_PATH, owner, { method: "GET", signal });
 }
 
-export function startDriverBankRecipient(owner: RecipientRequestOwner, version: string | null, signal: AbortSignal) {
-  return apiCommand<DriverBankRecipientSetup>(`${BASE_PATH}/setup`, owner, {
+export async function startDriverBankRecipient(owner: RecipientRequestOwner, version: string | null, signal: AbortSignal) {
+  const { ticket, ...setup } = await apiCommand<DriverBankRecipientSetup & { ticket: string }>(`${BASE_PATH}/setup/widget`, owner, {
     method: "POST", signal, oneShot: true, body: JSON.stringify({ version }),
   });
+  if (typeof ticket !== "string" || !WIDGET_TICKET.test(ticket)) throw new Error("Invalid widget ticket");
+  return { ticket, setup: { ...setup, flow: "widget" } } satisfies DriverBankWidgetLaunch;
 }
 
 export function confirmDriverBankRecipient(owner: RecipientRequestOwner, setup: DriverBankRecipientSetup,
   signal: AbortSignal) {
-  return apiCommand<DriverBankRecipientConfirmation>(`${BASE_PATH}/setup/${setup.setup_id}/confirm`, owner, {
-    method: "POST", signal, oneShot: true,
-    body: JSON.stringify({ consent: true, token: `synthetic-${setup.setup_id}` }),
-  });
+  const widget = setup.flow === "widget";
+  return apiCommand<DriverBankRecipientConfirmation>(
+    `${BASE_PATH}/setup/${setup.setup_id}/${widget ? "widget-confirm" : "confirm"}`, owner, {
+      method: "POST", signal, oneShot: true,
+      body: JSON.stringify(widget ? { consent: true } : { consent: true, token: `synthetic-${setup.setup_id}` }),
+    },
+  );
 }
 
-export async function readDriverBankRecipientReceipt(owner: RecipientRequestOwner, setup: DriverBankRecipientSetup,
-  signal: AbortSignal) {
+export async function readDriverBankRecipientProgress(owner: RecipientRequestOwner, setup: DriverBankRecipientSetup,
+  signal: AbortSignal): Promise<DriverBankRecipientProgress> {
+  if (setup.flow === "widget") {
+    return apiCommand<DriverBankRecipientProgress>(`${BASE_PATH}/setup/${setup.setup_id}/widget`, owner,
+      { method: "GET", signal });
+  }
   const receipt = await apiCommand<{ confirmation: DriverBankRecipientConfirmation | null }>(
     `${BASE_PATH}/setup/${setup.setup_id}/receipt`, owner, { method: "GET", signal },
   );
-  return receipt.confirmation;
+  return { ...receipt, capture_ready: true };
+}
+
+export function cancelDriverBankWidget(owner: RecipientRequestOwner, setup: DriverBankRecipientSetup, signal: AbortSignal) {
+  if (setup.flow !== "widget") throw new Error("Invalid widget attempt");
+  return apiCommand<void>(`${BASE_PATH}/setup/${setup.setup_id}/widget`, owner, {
+    method: "DELETE", signal, oneShot: true,
+  });
 }
 
 export function revokeDriverBankRecipient(owner: RecipientRequestOwner, version: string, signal: AbortSignal) {

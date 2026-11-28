@@ -509,3 +509,26 @@ def test_widget_migration_keeps_legacy_row_and_protects_widget_attempts(tmp_path
         assert "via_widget" not in {column["name"] for column in inspect(db).get_columns(table)}
     finally:
         db.dispose()
+
+
+def test_standalone_widget_page_and_assets_are_synthetic_only(client, setup, monkeypatch):
+    _, _auth = setup
+    paths = (f"{PATH}/widget-page", f"{PATH}/widget-assets/page.js", f"{PATH}/widget-assets/page.css")
+    page, script, style = [client.get(path) for path in paths]
+    for response in (page, script, style):
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.headers["cross-origin-opener-policy"] == "same-origin"
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        assert "connect-src 'self'" in response.headers["content-security-policy"]
+    assert "text/html" in page.headers["content-type"]
+    assert "widget-assets/page.js" in page.text
+    assert "text/javascript" in script.headers["content-type"]
+    assert 'credentials: "omit"' in script.text and 'redirect: "error"' in script.text
+    assert "text/css" in style.headers["content-type"]
+    with monkeypatch.context() as patch:
+        patch.setitem(client.app.dependency_overrides, receipt_bank_runtime, lambda: None)
+        assert [client.get(path).status_code for path in paths] == [404, 404, 404]
+    monkeypatch.setattr(settings, "env", "production")
+    assert [client.get(path).status_code for path in paths] == [404, 404, 404]
