@@ -14,7 +14,9 @@ from app.config import settings
 from app.db import engine
 from app.models import User, UserRole
 from app.owner_switches import PAID_SWITCH
+from app.rideshare_bank_booking import BankTestWidget
 from app.rideshare_bank_models import RideshareBankCheckout, RideshareBankRecipient, RideshareBankRecipientSetup
+from app.rideshare_bank_provider import BankOutcomeUnknown
 from app.rideshare_bank_recipient import BankRecipientUnavailable, bank_recipient_token
 from app.routers.rideshare_bank import receipt_bank_runtime
 from app.security import issue_tokens
@@ -532,3 +534,132 @@ def test_standalone_widget_page_and_assets_are_synthetic_only(client, setup, mon
         assert [client.get(path).status_code for path in paths] == [404, 404, 404]
     monkeypatch.setattr(settings, "env", "production")
     assert [client.get(path).status_code for path in paths] == [404, 404, 404]
+
+
+
+@pytest.fixture
+def test_shop_widget(setup, monkeypatch, client, user_factory):
+    service, _ = setup
+    driver = user_factory("Test-shop driver", role=UserRole.driver, taxi_approved=False)
+    pair = _new_session_pair(driver)
+    calls = []
+
+    def verify():
+        calls.append(True)
+
+    runtime = replace(service.runtime, provider_account_id="test-shop-scope",
+                      test_widget=BankTestWidget("12345", verify))
+    monkeypatch.setitem(client.app.dependency_overrides, receipt_bank_runtime, lambda: runtime)
+    return service, driver, pair, calls, runtime
+
+
+def _begin_test_widget(client, auth):
+    response = client.post(f"{PATH}/setup/widget", headers=auth, json={"version": None})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["mode"] == "yookassa_test"
+    return f"{PATH}/setup/{result['setup_id']}", result["ticket"]
+
+
+def test_test_shop_capture_requires_verified_open_and_explicit_consent(client, test_shop_widget):
+    _, driver, pair, checks, runtime = test_shop_widget
+    auth = {"Authorization": f"Bearer {pair['access_token']}"}
+    path, ticket = _begin_test_widget(client, auth)
+    token = "Test-Alias.001.synthetic"
+    assert client.post(f"{PATH}/setup", headers=auth, json={"version": None}).status_code == 409
+    assert _capture_widget(client, path, ticket, token).status_code == 404
+    assert _confirm_widget(client, path, auth).status_code == 409
+    assert client.post(f"{path}/widget-open", json={"ticket": "invalid"}).status_code == 404
+    assert checks == []
+
+    response = client.post(f"{path}/widget-open", json={"ticket": ticket})
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    assert response.json()["shop_id"] == "12345" and checks == [True]
+    capture_ticket = response.json()["capture_ticket"]
+    assert capture_ticket and capture_ticket != ticket
+    assert _capture_widget(client, path, capture_ticket, _token()).status_code == 422
+    assert _capture_widget(client, path, capture_ticket, token).status_code == 204
+    assert _capture_widget(client, path, capture_ticket, token).status_code == 204
+    assert _capture_widget(client, path, capture_ticket, token + "replacement").status_code == 409
+    assert client.get(PATH, headers=auth).json()["version"] is None
+
+    restored = client.post(f"{path}/widget-open", json={"ticket": ticket}).json()
+    assert restored == {"capture_ready": True, "capture_ticket": None, "shop_id": None}
+    assert checks == [True]
+    other_login = _new_session(driver)
+    assert _confirm_widget(client, path, other_login).status_code == 404
+    result = _confirm_widget(client, path, auth)
+    assert result.status_code == 200
+    receipt = result.json()
+    assert _confirm_widget(client, path, auth).json() == receipt
+    assert token not in result.text
+    with Session(engine) as db:
+        row = db.get(RideshareBankRecipientSetup, path.rsplit("/", 1)[1])
+        assert row.widget_token_ciphertext is None
+        assert bank_recipient_token(db, driver["id"], receipt["version"],
+                                    cipher=runtime.cipher, scope=runtime.recipient_scope) == token
+
+
+@pytest.mark.parametrize("condition", ["unverified", "paused_during_verification", "cancelled", "expired", "new_login", "different_shop"])
+def test_test_shop_open_or_callback_closes_on_invalid_context(client, test_shop_widget, monkeypatch, condition):
+    service, driver, pair, _, runtime = test_shop_widget
+    auth = {"Authorization": f"Bearer {pair['access_token']}"}
+    path, ticket = _begin_test_widget(client, auth)
+    if condition in ("unverified", "paused_during_verification"):
+        def verify():
+            if condition == "unverified":
+                raise BankOutcomeUnknown("Synthetic merchant response")
+            service.toggle(PAID_SWITCH, False)
+
+        configured = replace(runtime, test_widget=replace(runtime.test_widget, verify_shop=verify))
+        monkeypatch.setitem(client.app.dependency_overrides, receipt_bank_runtime, lambda: configured)
+        blocked = client.post(f"{path}/widget-open", json={"ticket": ticket})
+        assert blocked.status_code == (503 if condition == "unverified" else 409)
+        assert "capture_ticket" not in blocked.text
+        assert _capture_widget(client, path, ticket, "Test-Alias.001.synthetic").status_code == 404
+        return
+
+    capture_ticket = client.post(f"{path}/widget-open", json={"ticket": ticket}).json()["capture_ticket"]
+    if condition == "cancelled":
+        assert client.delete(f"{path}/widget", headers=auth).status_code == 204
+    elif condition == "expired":
+        with Session(engine) as db:
+            row = db.get(RideshareBankRecipientSetup, path.rsplit("/", 1)[1])
+            row.expires_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+    elif condition == "new_login":
+        logout = client.post("/api/v1/auth/logout/session", headers={"Authorization": f"Bearer {pair['logout_token']}"})
+        assert logout.status_code == 200
+        assert _new_session(driver) != auth
+    else:
+        different = replace(runtime, provider_account_id="different-test-shop")
+        monkeypatch.setitem(client.app.dependency_overrides, receipt_bank_runtime, lambda: different)
+    assert _capture_widget(client, path, capture_ticket, "Test-Alias.001.synthetic").status_code in {404, 409}
+    with Session(engine) as db:
+        assert db.get(RideshareBankRecipient, driver["id"]) is None
+
+
+def test_test_shop_scope_preserves_an_existing_synthetic_recipient(client, test_shop_widget):
+    service, _, _, _, _ = test_shop_widget
+    old_login = _new_session(service.driver)
+    assert client.get(PATH, headers=old_login).json()["can_revoke"] is False
+    assert client.post(f"{PATH}/setup/widget", headers=old_login, json={"version": service.version}).status_code == 409
+    assert client.post(f"{PATH}/revoke", headers=old_login, json={"version": service.version}).status_code == 409
+    with Session(engine) as db:
+        assert bank_recipient_token(db, service.driver["id"], service.version, cipher=service.runtime.cipher,
+                                    scope=service.runtime.recipient_scope) == "synthetic-payout-token"
+
+
+def test_sdk_frame_requires_test_shop_runtime_and_has_separate_policy(client, test_shop_widget, monkeypatch):
+    frame = client.get(f"{PATH}/widget-assets/sdk-frame")
+    assert frame.status_code == 200
+    assert frame.headers["X-Frame-Options"] == "SAMEORIGIN"
+    assert "frame-ancestors 'self'" in frame.headers["Content-Security-Policy"]
+    parent = client.get(f"{PATH}/widget-page")
+    assert "https://yookassa.ru" not in parent.headers["Content-Security-Policy"]
+    assert "frame-src 'self'" in parent.headers["Content-Security-Policy"]
+    assert client.get(f"{PATH}/widget-assets/sdk-frame.js").status_code == 200
+    service, _, _, _, _ = test_shop_widget
+    monkeypatch.setitem(client.app.dependency_overrides, receipt_bank_runtime, lambda: service.runtime)
+    assert client.get(f"{PATH}/widget-assets/sdk-frame").status_code == 404
+    assert client.get(f"{PATH}/widget-assets/sdk-frame.js").status_code == 404

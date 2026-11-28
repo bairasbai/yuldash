@@ -112,6 +112,7 @@ def bank_recipient_token(session: Session, user_id: int, confirmed_version: str,
 
 _WIDGET_TICKET_PREFIX = b"rideshare-recipient-widget-ticket-v1\0"
 _WIDGET_TOKEN_PREFIX = b"rideshare-recipient-widget-token-v1\0"
+_VERIFIED_WIDGET_TICKET_PREFIX = b"rideshare-recipient-verified-widget-ticket-v1\0"
 
 
 @dataclass(frozen=True)
@@ -126,18 +127,21 @@ class WidgetLogin:
         valid_from = user.tokens_valid_from.isoformat() if user.tokens_valid_from else None
         return cls(user.id, sid, user.auth_epoch, valid_from)
 
-    def issue_widget_ticket(self, cipher: Fernet, setup_id: str) -> str:
+    def issue_widget_ticket(self, cipher: Fernet, setup_id: str, *, verified_shop: bool = False) -> str:
         payload = json.dumps([setup_id, self.user_id, self.sid, self.auth_epoch, self.valid_from],
                              separators=(",", ":")).encode("ascii")
-        return cipher.encrypt(_WIDGET_TICKET_PREFIX + payload).decode("ascii")
+        prefix = _VERIFIED_WIDGET_TICKET_PREFIX if verified_shop else _WIDGET_TICKET_PREFIX
+        return cipher.encrypt(prefix + payload).decode("ascii")
 
 
-def read_widget_ticket(cipher: Fernet, setup_id: str, ticket: str, lifetime: timedelta) -> WidgetLogin | None:
+def read_widget_ticket(cipher: Fernet, setup_id: str, ticket: str, lifetime: timedelta, *,
+                       verified_shop: bool = False) -> WidgetLogin | None:
+    prefix = _VERIFIED_WIDGET_TICKET_PREFIX if verified_shop else _WIDGET_TICKET_PREFIX
     try:
         data = cipher.decrypt(ticket.encode("ascii"), ttl=int(lifetime.total_seconds()))
-        if not data.startswith(_WIDGET_TICKET_PREFIX):
+        if not data.startswith(prefix):
             return None
-        target, user_id, sid, epoch, valid_from = json.loads(data[len(_WIDGET_TICKET_PREFIX):])
+        target, user_id, sid, epoch, valid_from = json.loads(data[len(prefix):])
         if (target != setup_id or type(user_id) is not int or user_id <= 0 or
                 not isinstance(sid, str) or len(sid) != 64 or type(epoch) is not int or
                 (valid_from is not None and not isinstance(valid_from, str))):

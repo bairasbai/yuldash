@@ -34,6 +34,12 @@ class BankCheckoutUnavailable(ValueError):
 
 
 @dataclass(frozen=True)
+class BankTestWidget:
+    shop_id: str
+    verify_shop: Callable[[], None]
+
+
+@dataclass(frozen=True)
 class BankRuntime:
     """Configuration assembled by the application, never from a user's request."""
 
@@ -41,6 +47,7 @@ class BankRuntime:
     cipher: Fernet
     return_url: Callable[[int], str]
     provider_account_id: str | None = None
+    test_widget: BankTestWidget | None = None
 
     @property
     def recipient_scope(self) -> BankRecipientScope:

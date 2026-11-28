@@ -67,7 +67,7 @@ internal class DriverBankRecipientWidgetTest : SnapshotWiringFixture() {
                     .put("version", if (confirmed.get()) version else JSONObject.NULL)
                     .put("can_revoke", confirmed.get()).toString())
                 "POST" to "$base/setup/widget" -> MockResponse().setBody(JSONObject().put("setup_id", setupId)
-                    .put("version", JSONObject.NULL).put("mode", "synthetic").put("expires_at", "2030-01-01T00:00:00Z")
+                    .put("version", JSONObject.NULL).put("mode", "yookassa_test").put("expires_at", "2030-01-01T00:00:00Z")
                     .put("ticket", ticket).toString())
                 "GET" to "$base/setup/$setupId/widget" -> MockResponse().setBody(JSONObject()
                     .put("capture_ready", captured.get() && !confirmed.get())
@@ -97,6 +97,7 @@ internal class DriverBankRecipientWidgetTest : SnapshotWiringFixture() {
         assertEquals("$base/widget-page", launched.data?.path)
         assertNull(launched.data?.query)
         assertTrue(launched.data?.fragment.orEmpty().contains("ticket=$ticket"))
+        assertTrue(launched.data?.fragment.orEmpty().contains("mode=yookassa_test"))
         compose.onNode(hasText("Подтвердить реквизит")).assertDoesNotExist()
 
         compose.runOnIdle {

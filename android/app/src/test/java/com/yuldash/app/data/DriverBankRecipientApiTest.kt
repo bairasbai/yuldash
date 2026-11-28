@@ -51,6 +51,15 @@ class DriverBankRecipientApiTest {
         }
     }
 
+    @Test fun bankTestModeRequiresWidgetAndSurvivesProcessRestart() {
+        val setup = DriverBankRecipientSetup(id, null, time, viaWidget = true, mode = DriverBankRecipientMode.YooKassaTest)
+        val json = setup.toJson()
+        assertEquals(setup, json.toDriverBankRecipientSetup())
+        json.remove("flow")
+        assertThrows(IllegalArgumentException::class.java) { json.toDriverBankRecipientSetup() }
+        assertEquals(setup, json.toDriverBankRecipientSetup(fromWidget = true))
+    }
+
     @Test fun stableLoginIdIsSeparateFromAccountId() {
         val originalLogin = "c".repeat(64)
         val nextLogin = "d".repeat(64)
