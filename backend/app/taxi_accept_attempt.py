@@ -52,6 +52,17 @@ def offer_attempt(secret: bytes, driver_id: int, order_id: int, deadline: str, r
     return AttemptKey(driver_id, order_id, str(UUID(bytes=digest[:16], version=4)), deadline, revision)
 
 
+def offer_proof(key: AttemptKey, secret: bytes) -> str:
+    """Prove the exact offer was disclosed to this driver; not itself permission to retire it."""
+    return hmac.digest(secret, b"taxi-driver-offer-proof-v2\x00" + key.binding(secret), "sha256").hex()
+
+
+def valid_offer_proof(key: AttemptKey, secret: bytes, proof: str) -> bool:
+    if not re.fullmatch(r"[0-9a-f]{64}", proof):
+        return False
+    return hmac.compare_digest(proof, offer_proof(key, secret))
+
+
 _TABLE = TaxiAcceptAttempt.__table__
 _C = _TABLE.c
 

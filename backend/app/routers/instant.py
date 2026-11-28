@@ -818,7 +818,9 @@ def driver_accept_outcome(
 
 
 @router.get("/instant/driver/offer")
-def driver_offer(user: User = Depends(current_user), session: Session = Depends(get_session)):
+def driver_offer(
+    response: Response, user: User = Depends(current_user), session: Session = Depends(get_session),
+):
     """Активный оффер для водителя (поллинг-фолбэк к пушу). Протухший — сам двигается дальше.
 
     Вместе с пустым оффером отдаём ПРИЧИНУ (`blocked`). Раньше все пять веток возвращали
@@ -828,6 +830,7 @@ def driver_offer(user: User = Depends(current_user), session: Session = Depends(
 
     Коды, а не текст: подписи живут в клиенте на двух языках, как везде в проекте.
     """
+    response.headers["Cache-Control"] = "no-store"
     blocked = _driver_offer_block_reason(session, user)
     if blocked is not None:
         return {"offer": None, "blocked": blocked}
@@ -847,7 +850,13 @@ def driver_offer(user: User = Depends(current_user), session: Session = Depends(
     # Гейт (a) по точке подачи: такси выключено глобально/в этом городе → оффер не показываем.
     if not taxi_mod.availability(session, order.from_lat, order.from_lng)["enabled"]:
         return {"offer": None}
-    return {"offer": isv.order_payload(session, order, user)}
+    payload = isv.order_payload(session, order, user)
+    deadline, revision = payload.get("offer_expires_at"), payload.get("accept_offer_revision")
+    if deadline and revision and order.offer_expires_at > utcnow():
+        secret = app_settings.jwt_secret.encode()
+        key = accept_attempts.offer_attempt(secret, user.id, order.id, deadline, revision)
+        payload["accept_offer_proof"] = accept_attempts.offer_proof(key, secret)
+    return {"offer": payload}
 
 
 @router.get("/instant/orders/{order_id}")
