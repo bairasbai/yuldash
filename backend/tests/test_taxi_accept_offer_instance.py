@@ -147,7 +147,7 @@ def test_waypoint_edit_before_accept_invalidates_terms_even_when_deadline_stays(
     assert (new["id"], new["offer_expires_at"]) == (old["id"], old["offer_expires_at"])
     assert new["price_estimate"] != old["price_estimate"]
 
-    reject = client.post(f"{path}/accept", headers=driver["auth"], json=old_choice)
+    reject = client.post(f"{path}/accept/v1", headers=driver["auth"], json=old_choice)
     assert reject.status_code == 409, reject.text
     assert reject.json()["detail"]["code"] == "taxi_offer_changed"
     assert _state(oid)[:3] == (S.offered, None, driver["id"])
@@ -155,11 +155,16 @@ def test_waypoint_edit_before_accept_invalidates_terms_even_when_deadline_stays(
     assert read_driver_offer()["accept_offer_revision"] == new["accept_offer_revision"]
 
     valid = {"offer_expires_at": new["offer_expires_at"], "offer_revision": new["accept_offer_revision"]}
-    missing_deadline = client.post(f"{path}/accept", headers=driver["auth"], json={
+    missing_deadline = client.post(f"{path}/accept/v1", headers=driver["auth"], json={
         "offer_revision": new["accept_offer_revision"],
     })
-    assert missing_deadline.status_code == 409
-    applied = client.post(f"{path}/accept", headers=driver["auth"], json=valid)
+    assert missing_deadline.status_code == 422
+    missing_revision = client.post(f"{path}/accept/v1", headers=driver["auth"], json={
+        "offer_expires_at": new["offer_expires_at"],
+    })
+    assert missing_revision.status_code == 422
+    assert _state(oid)[:3] == (S.offered, None, driver["id"])
+    applied = client.post(f"{path}/accept/v1", headers=driver["auth"], json=valid)
     assert applied.status_code == 200, applied.text
     assert applied.json()["price_estimate"] == new["price_estimate"]
     assert "accept_offer_revision" not in applied.json()

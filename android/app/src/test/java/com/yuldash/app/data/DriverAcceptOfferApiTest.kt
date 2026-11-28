@@ -54,7 +54,7 @@ class DriverAcceptOfferApiTest {
     private fun assertExactPost() {
         val sent = request()
         assertEquals("POST", sent.method)
-        assertEquals("/instant/orders/42/accept", sent.path)
+        assertEquals("/instant/orders/42/accept/v1", sent.path)
         val body = JSONObject(sent.body.readUtf8())
         assertEquals(deadline, body.getString("offer_expires_at"))
         assertEquals(revision, body.getString("offer_revision"))

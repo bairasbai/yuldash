@@ -3144,7 +3144,7 @@ object ApiClient {
         sameOwner = { isCurrentSession(generation) && driverId > 0 && myUserId() == driverId },
         submit = { id, deadline, revision ->
             val body = JSONObject().put("offer_expires_at", deadline).put("offer_revision", revision)
-            call("POST", "/instant/orders/$id/accept", body, auth = true, expectedGeneration = generation,
+            call("POST", "/instant/orders/$id/accept/v1", body, auth = true, expectedGeneration = generation,
                 retryOnNetwork = false, singleAttemptMutation = true, withoutAuthReplay = true,
                 mutationTimeoutMs = 8_000L).mapCatching { it.toInstantOrderDto() }
         },

@@ -22,7 +22,7 @@ export async function acceptShownDriverOffer(
       typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision)) return { outcome: "not-sent" };
 
   try {
-    const order = await apiCommand<InstantOrder>(`/instant/orders/${id}/accept`, owner, {
+    const order = await apiCommand<InstantOrder>(`/instant/orders/${id}/accept/v1`, owner, {
       method: "POST", oneShot: true, signal,
       body: JSON.stringify({ offer_expires_at: deadline, offer_revision: revision }),
     });

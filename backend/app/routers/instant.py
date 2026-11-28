@@ -927,6 +927,21 @@ def accept(order_id: int, body: AcceptIn | None = None,
     return isv.order_payload(session, order, user)
 
 
+class BoundDriverAcceptIn(BaseModel):
+    offer_expires_at: str = Field(min_length=1, max_length=40)
+    offer_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/instant/orders/{order_id}/accept/v1")
+def accept_bound_offer(
+    order_id: int, body: BoundDriverAcceptIn,
+    user: Annotated[User, Depends(current_user)],
+    session: Annotated[Session, Depends(get_session)],
+):
+    # A rolled-back handler does not know this path and cannot silently ignore the revision.
+    return accept(order_id, AcceptIn(**body.model_dump()), user, session)
+
+
 class DeclineIn(BaseModel):
     """Почему водитель не взял заказ (опц.: старый клиент тела не шлёт).
 
