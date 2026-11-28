@@ -30,6 +30,7 @@ mocks['../utils/outbox']=`import{ApiError}from'../api/client';const h=()=>global
  export const acknowledgeMessage=async(id,key,generation)=>{const s=h();s.removals.push([id,key,generation]);if(generation!==s.generation)return;await s.removeBehavior();s.actions.delete(key);};
  export const isPermanentRejection=e=>e instanceof ApiError&&[400,403,404,405,409,410,413,415,422].includes(e.status);
  export const outboxCount=()=>h().actions.size;
+ export const flushOutbox=async scope=>{const s=h();s.manualFlushes.push(scope);return s.flushBehavior();};
  export const watchOutbox=()=>()=>{},subscribeOutbox=()=>()=>{};`;
 const {outputFiles}=await build({stdin:{contents:source+'\nexport {TripChat as TestChat};',loader:'tsx',resolveDir:fileURLToPath(new URL('../src/screens/',import.meta.url))},bundle:true,write:false,platform:'node',format:'esm',jsx:'automatic',plugins:[{name:'intent-fixtures',setup(b){
  b.onResolve({filter:/.*/},a=>a.path in mocks?{path:a.path,namespace:'fixture'}:undefined);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:mocks[a.path],loader:'js'}));
@@ -46,7 +47,8 @@ async function type(h,value){input(h).props.onChange({target:{value}});await set
 async function send(h,value='same'){await type(h,value);button(h).props.onClick();await settle(h);}
 function environment(){
  const h=globalThis.intentUI={slots:[],cursor:0,dirty:true,effects:[],generation:'A',seq:0,actions:new Map(),enqueues:[],wsSends:[],restSends:[],removals:[],closes:0,
-  saveBehavior:async()=>{},removeBehavior:async()=>{},wsBehavior:async()=>null,restBehavior:async()=>{throw Error('network down');}};
+  saveBehavior:async()=>{},removeBehavior:async()=>{},wsBehavior:async()=>null,restBehavior:async()=>{throw Error('network down');},
+  manualFlushes:[],flushBehavior:async()=>false};
  h.ack=(key,id=10)=>{const m={id,text:'same',sender_id:7,request_id:key};h.handlers.onAcknowledged(m);h.handlers.onMessage(m);return m;};
  return h;
 }
@@ -55,6 +57,18 @@ async function check(name,fn){const h=environment();try{await settle(h);assert.o
 await check('disk commit precedes WS and REST, failed save retains draft without network',async h=>{
  const save=deferred();h.saveBehavior=()=>save.promise;await send(h);assert.equal(h.enqueues.length,1);assert.equal(h.wsSends.length,0);assert.equal(h.restSends.length,0);assert.equal(input(h).props.value,'same');
  save.reject(Error('quota'));await settle(h);assert.equal(h.actions.size,0);assert.equal(input(h).props.value,'same');assert.match(text(h.tree),/Не получилось отправить/);
+});
+await check('manual retry sends the saved outbox row in the current booking and session',async h=>{
+ await send(h);
+ const queued=[...h.actions.keys()];
+ assert.deepEqual(queued,['intent-1']);
+ const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить отправку сообщений');
+ assert.ok(retry);
+ retry.props.onClick(); await settle(h);
+ assert.deepEqual(h.manualFlushes,[{bookingId:42,generation:'A'}]);
+ assert.deepEqual([...h.actions.keys()],queued);
+ assert.equal(h.enqueues.length,1);
+ assert.equal(h.restSends.length,1);
 });
 await check('ordinary own ACK removes persisted intent and clears original draft',async h=>{
  h.wsBehavior=async(t,key)=>h.ack(key);await send(h);assert.equal(h.actions.size,0);assert.equal(h.restSends.length,0);assert.equal(input(h).props.value,'');

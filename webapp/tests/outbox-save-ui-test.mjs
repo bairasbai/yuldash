@@ -30,7 +30,7 @@ mocks['../api/chat'] = `import {ApiError} from '../api/client';
   export const fetchChatMessagePage=async()=>({messages:[],has_more:false});export const openBookingChat=()=>({send:()=>false,close:()=>{}});
   export const openTripLocation=()=>null;export const editMessage=()=>null;export const deleteMessage=()=>null;`;
 mocks['../utils/useChatReceipts'] = `const view={items:new Map(),unread:null,refresh(){}};export const useChatReceipts=()=>view;`;
-mocks['../utils/outbox'] = `export const createOutboxId=()=>'intent-42';export const outboxCount=()=>globalThis.__outboxUI.saved;
+mocks['../utils/outbox'] = `export const createOutboxId=()=>'intent-42';export const outboxCount=()=>globalThis.__outboxUI.saved;export const flushOutbox=async()=>false;
   export const enqueue=(...args)=>{const h=globalThis.__outboxUI;h.enqueues.push(args);return h.pending.promise.then(()=>{h.saved++;});};
   export const watchOutbox=()=>()=>{};export const subscribeOutbox=()=>()=>{};export const acknowledgeMessage=async()=>{};export const isPermanentRejection=()=>false;`;
 const bundle = await build({

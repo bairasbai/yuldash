@@ -31,7 +31,9 @@ import QuickReplies from "../components/QuickReplies";
 import { ChatPhotoButton, ChatMessageBody } from "../components/ChatPhoto";
 import { ChatVoiceButton, VoiceBubble } from "../components/ChatVoice";
 import { IconArrow, IconCar, IconCheck, IconCheckDouble, IconChevron, IconWarn } from "../components/Icons";
-import { acknowledgeMessage, createOutboxId, enqueue, isPermanentRejection, outboxCount, subscribeOutbox, watchOutbox } from "../utils/outbox";
+import {
+  acknowledgeMessage, createOutboxId, enqueue, flushOutbox, isPermanentRejection, outboxCount, subscribeOutbox, watchOutbox,
+} from "../utils/outbox";
 import { sosPath } from "../utils/sosLink";
 import { useChatReceipts } from "../utils/useChatReceipts";
 import {
@@ -234,7 +236,8 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   const [busyId, setBusyId] = useState<number | null>(null);
 
   /** Сколько сообщений ждёт сети (плашка «отправим, когда появится связь»). */
-  const [queued, setQueued] = useState(() => outboxCount(bookingId));
+  const [queued, setQueued] = useState(() => outboxCount(bookingId, "message"));
+  const [queuedRetrying, setQueuedRetrying] = useState(false);
   /** Вложение (голосовое или фото) не ушло — говорим об этом человеку. */
   const [attachNote, setAttachNote] = useState("");
 
@@ -408,10 +411,12 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
     if (!bookingId || ownerSession !== getSessionGeneration()) return;
     const stop = watchOutbox(() => {
       if (!history.alive || ownerSession !== getSessionGeneration()) return;
-      setQueued(outboxCount(bookingId));
+      setQueued(outboxCount(bookingId, "message"));
       void readHistory(true);
     }, (bid, receipt) => { if (bid === bookingId) upsert(receipt); });
-    const unsub = subscribeOutbox(() => { if (history.alive && ownerSession === getSessionGeneration()) setQueued(outboxCount(bookingId)); });
+    const unsub = subscribeOutbox(() => {
+      if (history.alive && ownerSession === getSessionGeneration()) setQueued(outboxCount(bookingId, "message"));
+    });
     return () => {
       stop();
       unsub();
@@ -604,13 +609,32 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
           return false;
         }
         // No confirmation (network, timeout, 429 or 5xx): the saved action survives restart.
-        setQueued(outboxCount(bookingId));
+        setQueued(outboxCount(bookingId, "message"));
         if (intentRef.current === intent) intentRef.current = null;
         return true;
       }
     } finally {
       textSending.current = false;
       if (currentSession()) setTextBusy(false);
+    }
+  }
+
+  async function retryQueuedMessages() {
+    const current = () => history.alive && ownerSession === getSessionGeneration();
+    if (!current() || queued === 0 || queuedRetrying || textSending.current) return;
+    setQueuedRetrying(true);
+    setAttachNote("");
+    try {
+      const processed = await flushOutbox({ bookingId, generation: ownerSession });
+      if (current() && processed) void readHistory(true);
+    } catch {
+      if (current()) setAttachNote(appText("Не удалось проверить очередь сообщений. Повтори.",
+        "Хәбәрҙәр сиратын тикшереп булманы. Ҡабатла."));
+    } finally {
+      if (current()) {
+        setQueued(outboxCount(bookingId, "message"));
+        setQueuedRetrying(false);
+      }
     }
   }
 
@@ -975,10 +999,15 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
           {/* Написал на трассе без связи — сообщение не пропало, ждёт сети */}
           {queued > 0 && (
             <div className="chat__queued tchat__strip" role="status">
-              {appText(
+              <p>{appText(
                 `${queued} ${queuedWordRu(queued)} сети — отправим сами`,
                 `${queued} хат селтәрҙе көтә — үҙебеҙ ебәрербеҙ`
-              )}
+              )}</p>
+              <button type="button" className="btn-soft tchat__retry" disabled={queuedRetrying || textBusy}
+                onClick={() => void retryQueuedMessages()}>
+                {queuedRetrying ? appText("Отправляем…", "Ебәрәбеҙ…")
+                  : appText("Повторить отправку сообщений", "Хәбәрҙәрҙе ҡабат ебәреү")}
+              </button>
             </div>
           )}
           {attachNote && (

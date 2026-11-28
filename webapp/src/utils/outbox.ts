@@ -121,8 +121,10 @@ export async function enqueue(bookingId: number, kind: OutboxKind, payload: stri
   // Сохранение уже подтверждено. Сбой обновления счётчика не должен предлагать повтор записи.
   await refreshOutbox().catch(() => {});
 }
-export function outboxCount(bookingId: number): number {
-  return snapshotSession === getSessionGeneration() ? snapshot.filter(a => a.bookingId === bookingId && a.kind !== "trip_status").length : 0;
+export function outboxCount(bookingId: number, kind?: "message"): number {
+  if (snapshotSession !== getSessionGeneration()) return 0;
+  return snapshot.filter(action => action.bookingId === bookingId &&
+    (kind ? action.kind === kind : action.kind !== "trip_status")).length;
 }
 export function hasPending(): boolean {
   return snapshotSession === getSessionGeneration() && snapshot.some(action => action.kind !== "trip_status");
@@ -235,8 +237,9 @@ async function run(a: OutboxAction): Promise<void> {
 }
 
 let flushing: string | null = null;
-export async function flushOutbox(): Promise<boolean> {
+export async function flushOutbox(messageScope?: { bookingId: number; generation: string }): Promise<boolean> {
   const generation = getSessionGeneration(), cleared = clearVersion;
+  if (messageScope && messageScope.generation !== generation) return false;
   if (flushing === generation) return false;
   flushing = generation;
   const active = () => generation === getSessionGeneration() && cleared === clearVersion;
@@ -245,7 +248,9 @@ export async function flushOutbox(): Promise<boolean> {
     while (active()) {
       const rows = await listActions(generation, active);
       if (!active() || rows.length === 0) break;
-      const action = rows.find(row => row.kind !== "trip_status");
+      const action = rows.find(row => messageScope
+        ? row.kind === "message" && row.bookingId === messageScope.bookingId
+        : row.kind !== "trip_status");
       if (!action) break;
       try { await run(action); }
       catch (error) {
