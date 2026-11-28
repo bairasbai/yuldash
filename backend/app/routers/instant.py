@@ -870,12 +870,29 @@ def add_alternative(order_id: int, body: AlternativeIn, user: User = Depends(cur
 
 
 # --------- переходы водителя (accept/decline/arrived/onboard/done) ---------
+class AcceptIn(BaseModel):
+    # Legacy Android sends {}, legacy PWA sends no body. New clients name the shown offer.
+    offer_expires_at: str | None = Field(default=None, min_length=1, max_length=40)
+
+
 @router.post("/instant/orders/{order_id}/accept")
-def accept(order_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+def accept(order_id: int, body: AcceptIn | None = None,
+           user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Водитель принимает оффер. Гонка двух accept → второму 409 (row-lock + условный UPDATE)."""
     existing = session.get(InstantOrder, order_id)
     if not existing:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    if body is not None and body.offer_expires_at is not None:
+        try:
+            shown_expiry = datetime.fromisoformat(body.offer_expires_at)
+            if shown_expiry.tzinfo is not None:
+                shown_expiry = shown_expiry.astimezone(UTC).replace(tzinfo=None)
+        except (ValueError, OverflowError) as exc:
+            raise isv.accept_offer_changed() from exc
+        if (existing.status != S.offered or existing.current_offer_driver_id != user.id
+                or existing.offer_expires_at != shown_expiry):
+            raise isv.accept_offer_changed()
+    expected_offer = isv.capture_offer_for_accept(existing)
     # Гейты водителя: (a) флаг/город по точке подачи + (b) заявка таксиста + долг.
     _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng)
     # Анти-дубль назначения: нельзя взять ВТОРОЙ заказ при активном первом. Matcher мог
@@ -898,7 +915,8 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
     # прийти и другим путём (ссылка, повторный тап по старому уведомлению) — закрываем и здесь.
     if isv.driver_pause_until(session, user.id) is not None:
         raise herr(403, *isv.driver_pause_message())
-    order = isv.transition(session, order_id, isv.Actor.driver, S.accepted, user.id, idempotent=False)
+    order = isv.transition(session, order_id, isv.Actor.driver, S.accepted, user.id,
+                           idempotent=False, expected_offer=expected_offer)
     return isv.order_payload(session, order, user)
 
 
