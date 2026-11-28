@@ -22,10 +22,10 @@ from app.owner_switches import PAID_SWITCH, login_settings
 from app.rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, bank_switches, start_bank_checkout
 from app.rideshare_bank_dispatch import claim_bank_dispatch, dispatch_bank_operation, reconcile_bank_operation
 from app.rideshare_bank_models import RideshareBankCheckout, RideshareBankOperation, RideshareBankPosting
-from app.rideshare_bank_provider import BankObservation, BankResource, YooKassaSafeDeal
+from app.rideshare_bank_provider import BankObservation, BankResource
 from app.rideshare_bank_recipient import save_bank_recipient
 from app.timeutil import utcnow
-from bank_synthetic_provider import SyntheticBank
+from bank_synthetic_provider import SyntheticBank, synthetic_shop_provider
 from test_last_seat_race import _ride
 from test_migration_owner_switches import _isolated_database
 
@@ -81,7 +81,7 @@ def bank_checkout(client, user_factory):
 
     fake = SyntheticBank(engine)
     with httpx.Client(transport=httpx.MockTransport(fake.handle), trust_env=False) as http:
-        provider = YooKassaSafeDeal(http, shop_id="synthetic-shop", secret_key="synthetic-secret", test_mode=True)
+        provider = synthetic_shop_provider(http)
         try:
             yield SimpleNamespace(
                 begin=begin, driver=driver, passenger=passenger, booking_id=booking_id, runtime=runtime,

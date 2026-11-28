@@ -24,7 +24,7 @@ class RideshareBankConfiguration:
     def provider(self, client: httpx.Client) -> YooKassaSafeDeal:
         return YooKassaSafeDeal(client, shop_id=self.runtime.provider_account_id or "",
                                secret_key=self._secret.get_secret_value(),
-                               test_mode=False, read_only=True)
+                               test_mode=False)
 
 
 def configure_rideshare_bank(settings: Settings) -> RideshareBankConfiguration | None:

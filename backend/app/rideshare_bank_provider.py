@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .config import Settings
 from .payments import _rub
 
 
@@ -266,13 +267,18 @@ def _check_creation(operation: BankRequest, observation: BankObservation) -> Non
 
 
 class YooKassaSafeDeal:
-    def __init__(self, client: httpx.Client, *, shop_id: str, secret_key: str, test_mode: bool, read_only: bool = False):
+    def __init__(self, client: httpx.Client, *, shop_id: str, secret_key: str, test_mode: bool,
+                 test_shop_payment_id: str | None = None):
         if not shop_id or not secret_key or type(test_mode) is not bool:
             raise ValueError("Safe Deal requires separate configured credentials and environment")
+        if test_shop_payment_id is not None:
+            if not test_mode:
+                raise ValueError("Only a test shop can be verified for writes")
+            _identifier(test_shop_payment_id)
         self._client = client
         self._auth = (shop_id, secret_key)
         self._test_mode = test_mode
-        self._read_only = read_only
+        self._test_shop_payment_id = test_shop_payment_id
 
     @property
     def test_mode(self) -> bool:
@@ -282,9 +288,25 @@ class YooKassaSafeDeal:
     def account_id(self) -> str:
         return self._auth[0]
 
-    def submit(self, operation: BankRequest) -> BankObservation:
-        if self._read_only:
+    def verify_test_shop(self) -> None:
+        marker = self._test_shop_payment_id
+        if marker is None:
             raise PermissionError("Bank transport is read-only")
+        try:
+            response = self._client.get(
+                f"{_ORIGIN}/{BankResource.payment.value}/{marker}", auth=self._auth,
+                headers={"Cache-Control": "no-cache, no-store"}, follow_redirects=False,
+            )
+            if response.status_code == 200:
+                payment = _object(response.json())
+                if (payment.get("id") == marker and payment.get("test") is True
+                        and _object(payment.get("recipient")).get("account_id") == self.account_id):
+                    return
+        except (httpx.HTTPError, ValueError, RecursionError):
+            raise BankOutcomeUnknown("Bank did not verify the test shop") from None
+        raise BankOutcomeUnknown("Bank did not verify the test shop")
+
+    def submit(self, operation: BankRequest) -> BankObservation:
         return self._request(operation.resource, operation=operation)
 
     def fetch(self, resource: BankResource, provider_id: str) -> BankObservation:
@@ -338,6 +360,8 @@ class YooKassaSafeDeal:
     def _request(self, resource: BankResource, *, operation: BankRequest | None = None,
                  provider_id: str | None = None) -> BankObservation:
         url = f"{_ORIGIN}/{resource.value}"
+        if operation is not None:
+            self.verify_test_shop()
         try:
             if operation is not None:
                 response = self._client.post(
@@ -361,3 +385,15 @@ class YooKassaSafeDeal:
             return observed
         except (KeyError, TypeError, ValueError):
             raise BankOutcomeUnknown("Bank returned an unverified result") from None
+
+
+def configure_yookassa_test_shop(settings: Settings, client: httpx.Client) -> YooKassaSafeDeal | None:
+    if settings.env.strip().lower() != "dev":
+        return None
+    shop_id = settings.rideshare_bank_test_shop_id
+    marker = settings.rideshare_bank_test_shop_payment_id
+    secret = settings.rideshare_bank_test_shop_secret.get_secret_value()
+    if (not re.fullmatch(r"[0-9]{1,64}", shop_id) or not secret.strip() or not _ID.fullmatch(marker)
+            or shop_id == settings.rideshare_bank_shop_id):
+        return None
+    return YooKassaSafeDeal(client, shop_id=shop_id, secret_key=secret, test_mode=True, test_shop_payment_id=marker)

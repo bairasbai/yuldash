@@ -14,6 +14,7 @@ from app.rideshare_bank_provider import (
     prepare_payout,
     prepare_refund,
 )
+from bank_synthetic_provider import synthetic_shop_provider, synthetic_shop_response
 
 
 def rub(value: str) -> dict:
@@ -44,8 +45,12 @@ def pretend(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=observation)
 
 
-def bank(client: httpx.Client, *, test_mode: bool = True) -> YooKassaSafeDeal:
-    return YooKassaSafeDeal(client, shop_id="synthetic-shop", secret_key="synthetic-credential", test_mode=test_mode)
+def allow_synthetic_shop(handler):
+    def transport(request):
+        marker = synthetic_shop_response(request)
+        return marker if marker is not None else handler(request)
+
+    return httpx.MockTransport(transport)
 
 
 def charge():
@@ -69,8 +74,8 @@ def test_four_operations_share_stable_requests_and_verify_fetched_objects():
         prepare_payout("operation", "key-payout", deal_id="synthetic-deals", amount_kop=120_005,
                        payout_token="synthetic-payout-token"),
     ]
-    with httpx.Client(transport=httpx.MockTransport(transport), trust_env=False) as client:
-        api = bank(client)
+    with httpx.Client(transport=allow_synthetic_shop(transport), trust_env=False) as client:
+        api = synthetic_shop_provider(client)
         for operation in requests:
             first = api.submit(operation)
             assert api.submit(operation) == first
@@ -98,8 +103,8 @@ def test_partial_refund_carries_its_exact_payout_reduction():
     body = json.loads(request.body)
     assert body["amount"] == rub("20.05")
     assert body["deal"]["refund_settlements"] == [{"type": "payout", "amount": rub("15.00")}]
-    with httpx.Client(transport=httpx.MockTransport(pretend), trust_env=False) as client:
-        result = bank(client).submit(request)
+    with httpx.Client(transport=allow_synthetic_shop(pretend), trust_env=False) as client:
+        result = synthetic_shop_provider(client).submit(request)
     assert result.amount_kop == 2_005 and result.settlement_kop == 1_500
 
 
@@ -110,7 +115,7 @@ def test_deal_reports_negative_balance_after_fee_and_zero_remaining_payout():
                                         "type": "safe_deal", "fee_moment": "deal_closed"})
 
     with httpx.Client(transport=httpx.MockTransport(transport), trust_env=False) as client:
-        result = bank(client).fetch(BankResource.deal, "synthetic-deals")
+        result = synthetic_shop_provider(client).fetch(BankResource.deal, "synthetic-deals")
     assert result.amount_kop == -4500 and result.payout_balance_kop == 0
 
 
@@ -122,19 +127,19 @@ def test_uncertain_http_results_are_not_treated_as_final_or_redirected(status):
         calls.append(request.url.host)
         return httpx.Response(status, headers={"Location": "https://unexpected.example"})
 
-    with httpx.Client(transport=httpx.MockTransport(transport), follow_redirects=True, trust_env=False) as client:
+    with httpx.Client(transport=allow_synthetic_shop(transport), follow_redirects=True, trust_env=False) as client:
         with pytest.raises(BankOutcomeUnknown):
-            bank(client).submit(charge())
+            synthetic_shop_provider(client).submit(charge())
     assert calls == ["api.yookassa.ru"]
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 422])
 def test_refused_request_exposes_only_status(status):
-    with httpx.Client(transport=httpx.MockTransport(
+    with httpx.Client(transport=allow_synthetic_shop(
         lambda _: httpx.Response(status, text="provider-message-with-sensitive-data")
     ), trust_env=False) as client:
         with pytest.raises(BankRequestRejected) as caught:
-            bank(client).submit(charge())
+            synthetic_shop_provider(client).submit(charge())
     assert caught.value.status_code == status
     assert "sensitive" not in str(caught.value)
 
@@ -158,21 +163,22 @@ def test_inconsistent_create_response_is_unknown(alter: Callable[[dict], None]):
         alter(state)
         return httpx.Response(200, json=state)
 
-    with httpx.Client(transport=httpx.MockTransport(transport), trust_env=False) as client:
+    with httpx.Client(transport=allow_synthetic_shop(transport), trust_env=False) as client:
         with pytest.raises(BankOutcomeUnknown):
-            bank(client).submit(charge())
+            synthetic_shop_provider(client).submit(charge())
 
 
 def test_production_mode_does_not_accept_test_result_and_transport_loss_hides_details():
     with httpx.Client(transport=httpx.MockTransport(pretend), trust_env=False) as client:
+        provider = YooKassaSafeDeal(client, shop_id="synthetic-shop", secret_key="synthetic-secret", test_mode=False)
         with pytest.raises(BankOutcomeUnknown):
-            bank(client, test_mode=False).submit(charge())
+            provider.fetch(BankResource.payment, "synthetic-payments")
 
     def transport(_request):
         raise httpx.ReadTimeout("sensitive request detail")
 
-    with httpx.Client(transport=httpx.MockTransport(transport), trust_env=False) as client:
+    with httpx.Client(transport=allow_synthetic_shop(transport), trust_env=False) as client:
         with pytest.raises(BankOutcomeUnknown) as caught:
-            bank(client).submit(charge())
+            synthetic_shop_provider(client).submit(charge())
     assert "sensitive" not in str(caught.value)
     assert caught.value.__suppress_context__
