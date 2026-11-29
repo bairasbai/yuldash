@@ -155,7 +155,8 @@ def _checkout_view(session: Session, checkout: RideshareBankCheckout, runtime: B
 
 
 @router.get("/checkouts", response_model=CheckoutPage)
-def list_test_checkouts(response: Response, session: Database, runtime: Runtime, owner: Owner,
+def list_test_checkouts(response: Response, session: Database, runtime: Runtime,
+                        owner: User = Depends(require_telegram_admin),
                         before: Annotated[int | None, Query(gt=0, le=_MAX_WIRE_INTEGER)] = None,
                         limit: Annotated[int, Query(ge=1, le=25)] = 20,
                         expected_scope: Annotated[str | None, Header(alias="X-Yuldash-Bank-Scope", pattern=r"^[a-f0-9]{64}$")] = None
@@ -180,8 +181,8 @@ def list_test_checkouts(response: Response, session: Database, runtime: Runtime,
 
 
 @router.get("/commands/{command_id}", response_model=CommandReceiptView)
-def get_test_command(command_id: UUID, response: Response, session: Database, owner: Owner,
-                     runtime: ScopedRuntime) -> CommandReceiptView:
+def get_test_command(command_id: UUID, response: Response, session: Database, runtime: ScopedRuntime,
+                     owner: User = Depends(require_telegram_admin)) -> CommandReceiptView:
     operation = session.exec(select(RideshareBankOperation)
         .join(RideshareBankApproval, RideshareBankApproval.operation_id == RideshareBankOperation.id)
         .join(RideshareBankCheckout, RideshareBankCheckout.id == RideshareBankOperation.checkout_id)
@@ -204,8 +205,8 @@ def _command_error(error: BankCheckoutUnavailable | BankSettlementUnavailable):
 
 @router.post("/checkouts/{checkout_id}/{resource}", response_model=SettlementView)
 def reserve_test_settlement(checkout_id: CheckoutId, resource: Literal["refunds", "payouts"], body: SettlementRequest,
-                            response: Response, owner: Owner, credentials: Credentials, session: Database,
-                            runtime: ScopedRuntime) -> SettlementView:
+                            response: Response, credentials: Credentials, session: Database, runtime: ScopedRuntime,
+                            owner: User = Depends(require_telegram_admin)) -> SettlementView:
     try:
         operation = authorize_bank_settlement(
             session, checkout_id, BankResource(resource), owner_id=owner.id, credentials=credentials,
@@ -222,8 +223,8 @@ def reserve_test_settlement(checkout_id: CheckoutId, resource: Literal["refunds"
 
 @router.post("/checkouts/{checkout_id}/payouts/{operation_id}/reauthorize", response_model=SettlementView)
 def reauthorize_test_payout(checkout_id: CheckoutId, operation_id: OperationId, body: SwitchRevisions,
-                            response: Response, owner: Owner, credentials: Credentials, session: Database,
-                            runtime: ScopedRuntime) -> SettlementView:
+                            response: Response, credentials: Credentials, session: Database, runtime: ScopedRuntime,
+                            owner: User = Depends(require_telegram_admin)) -> SettlementView:
     try:
         operation = reauthorize_bank_payout(session, checkout_id, operation_id, owner_id=owner.id,
                                            credentials=credentials, runtime=runtime, expected_switches=body.domain())
@@ -236,8 +237,9 @@ def reauthorize_test_payout(checkout_id: CheckoutId, operation_id: OperationId, 
 
 
 @router.post("/checkouts/{checkout_id}/payouts/{operation_id}/cancel-unsent", response_model=SettlementView)
-def cancel_test_payout(checkout_id: CheckoutId, operation_id: OperationId, response: Response, owner: Owner,
-                       credentials: Credentials, session: Database, runtime: ScopedRuntime) -> SettlementView:
+def cancel_test_payout(checkout_id: CheckoutId, operation_id: OperationId, response: Response,
+                       credentials: Credentials, session: Database, runtime: ScopedRuntime,
+                       owner: User = Depends(require_telegram_admin)) -> SettlementView:
     try:
         operation = cancel_unsent_bank_payout(session, checkout_id, operation_id, owner_id=owner.id,
                                               credentials=credentials, runtime=runtime)
