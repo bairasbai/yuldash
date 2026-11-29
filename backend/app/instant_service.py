@@ -3169,20 +3169,33 @@ def candidates(r, session: Session, order: InstantOrder, exclude: set) -> list:
     return []
 
 
-def _expire_no_drivers(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
-    """Никого рядом (или нет Redis) → заказ expired, пассажиру «рядом никого».
+def _search_update(order: InstantOrder):
+    """Only the observed searching round can publish an offer or expire."""
+    return update(InstantOrder).where(
+        InstantOrder.id == order.id,
+        InstantOrder.status == S.searching,
+        InstantOrder.searching_at == order.searching_at,
+        InstantOrder.search_round == order.search_round,
+        InstantOrder.offered_at == order.offered_at,
+        InstantOrder.current_offer_driver_id.is_(None),
+        InstantOrder.offer_expires_at.is_(None),
+        InstantOrder.driver_id.is_(None),
+    ).execution_options(synchronize_session=False)
 
-    notify=False — тихий прогон фонового воркера (очередь «рядом никого», taxi_worker):
-    пассажир УЖЕ нажал «подождать», он в курсе; повторять ему «рядом никого» каждые
-    две минуты — спам, из-за которого выключают уведомления."""
-    session.execute(
-        update(InstantOrder)
-        .where(InstantOrder.id == order.id)
+
+def _expire_no_drivers(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+    """Никого рядом (или нет Redis) → заказ expired, пассажиру «рядом никого»."""
+    order_id = order.id
+    result = session.execute(
+        _search_update(order)
         .values(status=S.expired, expired_at=utcnow(), current_offer_driver_id=None, offer_expires_at=None)
     )
     session.commit()
-    _cleanup_tried(order.id)
-    fresh = session.get(InstantOrder, order.id)
+    fresh = session.get(InstantOrder, order_id, populate_existing=True)
+    if result.rowcount != 1:
+        return fresh
+    _cleanup_tried(order_id)
+    # В очереди «подожду» уже знают, что машин нет: не повторяем сообщение.
     if notify:
         push_bilingual(session, fresh.passenger_id,
                        "Рядом никого", "Яҡында водитель юҡ",
@@ -3243,6 +3256,8 @@ def cancel_for_suspended_passenger(session: Session, order: InstantOrder) -> Ins
 def try_offer_next(session: Session, order: InstantOrder, notify: bool = True, *,
                    first_scheduled_search: bool = False) -> InstantOrder:
     """Найти следующего кандидата и отправить ему оффер. Никого/лимит → expired."""
+    if order.status != S.searching or order.current_offer_driver_id is not None or order.driver_id is not None:
+        return order
     stopped = cancel_for_suspended_passenger(session, order)
     if stopped is not None:
         return stopped
@@ -3263,23 +3278,27 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True, *
     if not cands:
         return _expire_no_drivers(session, order, notify)
     did = cands[0]
-    try:
-        r.sadd(_tried_key(order.id), did)
-        r.expire(_tried_key(order.id), 3600)
-    except Exception:  # noqa: BLE001
-        pass
+    order_id = order.id
     now = utcnow()
-    session.execute(
-        update(InstantOrder)
-        .where(InstantOrder.id == order.id)
+    result = session.execute(
+        _search_update(order)
         .values(status=S.offered, offered_at=now,
                 current_offer_driver_id=did,
                 offer_expires_at=now + timedelta(seconds=settings.instant_offer_ttl_sec),
                 search_round=order.search_round + 1)
     )
     session.commit()
-    fresh = session.get(InstantOrder, order.id)
-    _push_offer(session, fresh, did)
+    fresh = session.get(InstantOrder, order_id, populate_existing=True)
+    if result.rowcount != 1:
+        return fresh
+    try:
+        # A failed write must not exclude a driver who never received an offer.
+        r.sadd(_tried_key(order_id), did)
+        r.expire(_tried_key(order_id), 3600)
+    except Exception:  # noqa: BLE001
+        pass
+    if (fresh.status, fresh.current_offer_driver_id, fresh.offered_at) == (S.offered, did, now):
+        _push_offer(session, fresh, did)
     return fresh
 
 
@@ -3405,6 +3424,19 @@ def pending_scheduled_first_search():
     )
 
 
+def pending_released_offer_search():
+    """A previous offer was released before the next round could publish."""
+    return (
+        InstantOrder.status == S.searching,
+        InstantOrder.search_round > 0,
+        InstantOrder.offered_at.is_not(None),
+        InstantOrder.offer_expires_at.is_(None),
+        InstantOrder.current_offer_driver_id.is_(None),
+        InstantOrder.driver_id.is_(None),
+        InstantOrder.wait_until.is_(None),  # The explicit wait queue has its own retry rules.
+    )
+
+
 def finish_scheduled_first_search(session: Session, order_id: int, started_at: datetime, *,
                                   notify: bool = True, skip_locked: bool = False) -> InstantOrder | None:
     """Обычный запуск и восстановление одного круга используют одну блокировку заказа."""
@@ -3495,6 +3527,8 @@ def advance_offer_snapshot(
     order = session.get(InstantOrder, offer.order_id, populate_existing=True)
     if result.rowcount != 1:
         return order, False
+    if (order.offered_at, order.search_round) != (offer.offered_at, offer.search_round):
+        return order, True  # Another picker already moved the ride to a newer round.
     return try_offer_next(session, order, notify), True
 
 

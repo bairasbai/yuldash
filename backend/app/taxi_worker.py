@@ -295,6 +295,37 @@ def finish_expired_waits(session: Session, dry_run: bool = False) -> list:
 
 
 # ----------------------------- 4. Протухшие офферы -----------------------------
+def _resume_released_offer_searches(session: Session, now, dry_run: bool) -> list[int]:
+    """Retry a committed release without replaying the driver's Skip."""
+    retry_before = now - timedelta(minutes=settings.order_retry_every_min)
+    cutoff = now - timedelta(hours=settings.order_stuck_hours)
+    pending = session.exec(
+        select(InstantOrder.id, InstantOrder.offered_at, InstantOrder.search_round).where(
+            *isv.pending_released_offer_search(),
+            InstantOrder.offered_at > cutoff, InstantOrder.offered_at <= retry_before,
+        ).order_by(InstantOrder.offered_at, InstantOrder.id).limit(50)
+    ).all()
+    resumed = []
+    for order_id, offered_at, round_no in pending:
+        if dry_run:
+            resumed.append(order_id)
+            continue
+        try:
+            order = session.exec(
+                select(InstantOrder).where(
+                    InstantOrder.id == order_id, InstantOrder.offered_at == offered_at,
+                    InstantOrder.search_round == round_no, *isv.pending_released_offer_search(),
+                ).execution_options(populate_existing=True)
+            ).first()
+            if order is not None:
+                isv.try_offer_next(session, order, notify=False)
+                resumed.append(order_id)
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            log.warning(f"[TAXI-WORKER] восстановление поиска #{order_id}: {type(e).__name__}")
+    return resumed
+
+
 def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
     """Оффер висит без ответа дольше срока → двигаем подбор к следующему водителю.
 
@@ -302,6 +333,7 @@ def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
     приложение — и подбор замирал до его возвращения."""
     now = utcnow()
     stale_before = now - timedelta(minutes=settings.order_offer_stale_min)
+    moved = _resume_released_offer_searches(session, now, dry_run)
     # Read scalar snapshots. Commits for earlier rows must not refresh the identity
     # of a later offer, which the batch selected by its old deadline.
     rows = session.exec(
@@ -314,7 +346,6 @@ def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
             InstantOrder.offer_expires_at < now,
         ).limit(200)
     ).all()
-    moved = []
     for row in rows:
         offer = isv.OfferSnapshot(*row)
         if offer.offered_at and offer.offered_at > stale_before:
