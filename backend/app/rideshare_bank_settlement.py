@@ -126,6 +126,17 @@ def authorize_bank_settlement(session: Session, checkout_id: int, resource: Bank
     return operation
 
 
+def payout_allows_reauthorization(operation: RideshareBankOperation, approval: RideshareBankApproval | None) -> bool:
+    return (operation.resource == BankResource.payout.value and operation.state in BANK_ACTIVE_STATES
+            and operation.provider_id is None and approval is not None)
+
+
+def payout_can_cancel_unsent(operation: RideshareBankOperation, approval: RideshareBankApproval | None) -> bool:
+    return (operation.resource == BankResource.payout.value and operation.state in {"queued", "canceled"}
+            and approval is not None and operation.dispatched_at is None and operation.provider_id is None
+            and operation.request_ciphertext is None)
+
+
 def reauthorize_bank_payout(session: Session, checkout_id: int, operation_id: str, *,
                             owner_id: int, credentials: HTTPAuthorizationCredentials, runtime: BankRuntime,
                             expected_switches: BankSwitchRevision) -> RideshareBankOperation:
@@ -139,8 +150,8 @@ def reauthorize_bank_payout(session: Session, checkout_id: int, operation_id: st
         raise BankCheckoutUnavailable("bank_switch_revision_conflict")
     operation = session.get(RideshareBankOperation, operation_id, with_for_update=True, populate_existing=True)
     approval = session.get(RideshareBankApproval, operation_id, with_for_update=True, populate_existing=True)
-    if (operation is None or operation.checkout_id != checkout_id or operation.resource != BankResource.payout.value
-            or operation.state not in BANK_ACTIVE_STATES or operation.provider_id is not None or approval is None):
+    if (operation is None or operation.checkout_id != checkout_id
+            or not payout_allows_reauthorization(operation, approval)):
         raise BankCheckoutUnavailable("bank_settlement_unavailable")
     approval.paid_revision, approval.card_revision = revisions.paid, revisions.card
     approval.approved_by, approval.approved_at = owner_id, utcnow()
@@ -158,9 +169,8 @@ def cancel_unsent_bank_payout(session: Session, checkout_id: int, operation_id: 
                          credentials=credentials)
     operation = session.get(RideshareBankOperation, operation_id, with_for_update=True, populate_existing=True)
     approval = session.get(RideshareBankApproval, operation_id)
-    if (operation is None or operation.checkout_id != checkout_id or operation.resource != BankResource.payout.value
-            or approval is None or operation.state not in {"queued", "canceled"} or operation.dispatched_at is not None
-            or operation.provider_id is not None or operation.request_ciphertext is not None):
+    if (operation is None or operation.checkout_id != checkout_id
+            or not payout_can_cancel_unsent(operation, approval)):
         raise BankCheckoutUnavailable("bank_settlement_unavailable")
     operation.state = "canceled"
     session.flush()

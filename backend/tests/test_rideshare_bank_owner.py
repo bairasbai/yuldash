@@ -29,10 +29,12 @@ from test_rideshare_bank_test_cycle import shop_settings as shop_settings
 
 
 ROOT = "/admin/rideshare-bank/checkouts"
+COMMANDS = "/admin/rideshare-bank/commands"
+SCOPE = "X-Yuldash-Bank-Scope"
 
 
 @pytest.fixture
-def test_owner_checkout(paid_checkout, shop_settings, monkeypatch):
+def test_owner_checkout(client, paid_checkout, shop_settings, monkeypatch):
     service, checkout_id, owner = paid_checkout
     # The mock transports do not share provider objects between fixtures on this database.
     isolated_shop = {**shop_settings, "rideshare_bank_test_shop_id": f"54001{checkout_id}"}
@@ -76,20 +78,23 @@ def test_owner_checkout(paid_checkout, shop_settings, monkeypatch):
             return reconcile_bank_operation(engine, checkout_id, deal_id, runtime=runtime, provider=provider)
 
         assert refresh_deal() == "succeeded"
+        page = client.get(ROOT, headers=owner["auth"])
+        assert page.status_code == 200
+        scope = page.json()["test_scope"]
         yield SimpleNamespace(
             id=checkout_id, owner=owner, service=service, runtime=runtime, provider=provider,
-            bank_deal=bank_deal,
+            bank_deal=bank_deal, scope=scope, headers={**owner["auth"], SCOPE: scope},
         )
 
 
 def _page(client, case, **params):
-    response = client.get(ROOT, headers=case.owner["auth"], params=params)
+    response = client.get(ROOT, headers=case.headers, params=params)
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     return response.json()
 
 
 def _reserve(client, case, resource, amount_kop, *, command=None, switches=None, headers=None, checkout_id=None):
-    return client.post(f"{ROOT}/{checkout_id or case.id}/{resource}", headers=headers or case.owner["auth"],
+    return client.post(f"{ROOT}/{checkout_id or case.id}/{resource}", headers={**(headers or case.headers), SCOPE: case.scope},
                        json={"amount_kop": amount_kop, "command_id": str(command or uuid4()), "switches": switches})
 
 
@@ -149,6 +154,15 @@ def test_owner_refunds_on_pause_then_pays_only_the_verified_balance(client, test
     assert [item[1] for item in service.fake.requests if item[0] == "POST"].count("payouts") == 1
 
 
+def test_owner_scope_header_is_allowed_in_pwa_preflight(client):
+    response = client.options(f"{ROOT}/1/refunds", headers={
+        "Origin": "https://owner-test.example",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "Authorization, Content-Type, X-Yuldash-Bank-Scope",
+    })
+    assert response.status_code == 200 and SCOPE.lower() in response.headers["access-control-allow-headers"].lower()
+
+
 def test_owner_scope_expiry_and_detached_full_refund(client, test_owner_checkout, user_factory, monkeypatch):
     case = test_owner_checkout
     admin = user_factory("synthetic peer", role=UserRole.admin)
@@ -172,9 +186,21 @@ def test_owner_scope_expiry_and_detached_full_refund(client, test_owner_checkout
     assert row["id"] == case.id and row["detached"] and row["payable_kop"] == 0 and row["refundable_kop"] == 45_000
     assert _reserve(client, case, "refunds", 1_000, checkout_id=foreign_id).status_code == 409
     assert _reserve(client, case, "payouts", 45_000, switches=state["switches"]).status_code == 409
-    full = _reserve(client, case, "refunds", 45_000)
+    command = uuid4()
+    request = f"{COMMANDS}/{command}"
+    assert client.get(request, headers=case.headers).status_code == 404
+    assert client.get(request, headers=admin["auth"]).status_code == 403
+    assert client.get(ROOT, headers=case.owner["auth"], params={"before": case.id}).status_code == 409
+    with monkeypatch.context() as changed:
+        changed.setattr(settings, "rideshare_bank_test_shop_id", "989898")
+        assert client.get(request, headers=case.headers).status_code == 409
+        assert _reserve(client, case, "refunds", 45_000, command=command).status_code == 409
+    full = _reserve(client, case, "refunds", 45_000, command=command)
     assert full.status_code == 200
     refund_id = full.json()["id"]
+    receipt = client.get(request, headers=case.headers)
+    assert receipt.status_code == 200 and receipt.headers["cache-control"] == "no-store"
+    assert receipt.json() == {"command_id": str(command), "checkout_id": case.id, "operation": full.json()}
     assert _dispatch(case, refund_id) == "pending"
     _settle(case, refund_id)
     case.bank_deal["status"] = "closed"
@@ -187,6 +213,17 @@ def test_owner_scope_expiry_and_detached_full_refund(client, test_owner_checkout
     row, = _page(client, case, limit=1)["items"]
     assert row["id"] == case.id and row["blocked_reason"] == "bank_deal_support_required"
     assert _reserve(client, case, "refunds", 1_000).json()["detail"]["code"] == "bank_deal_support_required"
+    with Session(engine) as session:
+        session.get_one(RideshareBankCheckout, case.id).closed_at = utcnow()
+        session.commit()
+    receipt = client.get(request, headers=case.headers).json()
+    assert receipt["operation"] == {**full.json(), "state": "succeeded"}
+    assert receipt["checkout_id"] == case.id and receipt["command_id"] == str(command)
+    with Session(engine) as session:
+        pair = issue_tokens(session, case.owner["id"], auth_method="telegram", auth_time=utcnow())
+        assert revoke_auth_session(session, pair["logout_token"])
+    revoked = client.get(request, headers={"Authorization": f"Bearer {pair['access_token']}", SCOPE: case.scope})
+    assert revoked.status_code == 401
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires concurrent PostgreSQL sessions")
@@ -220,14 +257,21 @@ def test_owner_cancel_races_first_worker_admission_and_uses_current_reapproval(c
     assert payout.status_code == 200
     operation = payout.json()["id"]
     route = f"{ROOT}/{case.id}/payouts/{operation}"
+    row = next(item for item in _page(client, case)["items"] if item["id"] == case.id)
+    assert row["can_cancel_unsent"] and not row["can_reauthorize"]
     case.service.toggle(PAID_SWITCH, False)
-    paused = client.post(f"{route}/reauthorize", headers=case.owner["auth"], json=before)
+    row = next(item for item in _page(client, case)["items"] if item["id"] == case.id)
+    assert row["can_cancel_unsent"] and not row["can_reauthorize"]
+    paused = client.post(f"{route}/reauthorize", headers=case.headers, json=before)
     assert paused.status_code == 409 and paused.json()["detail"]["code"] == "bank_paused"
     case.service.toggle(PAID_SWITCH, True)
-    stale = client.post(f"{route}/reauthorize", headers=case.owner["auth"], json=before)
+    stale = client.post(f"{route}/reauthorize", headers=case.headers, json=before)
     assert stale.status_code == 409 and stale.json()["detail"]["code"] == "bank_switch_revision_conflict"
-    fresh = _page(client, case)["switches"]
-    refreshed = client.post(f"{route}/reauthorize", headers=case.owner["auth"], json=fresh)
+    page = _page(client, case)
+    fresh = page["switches"]
+    row = next(item for item in page["items"] if item["id"] == case.id)
+    assert row["can_cancel_unsent"] and row["can_reauthorize"]
+    refreshed = client.post(f"{route}/reauthorize", headers=case.headers, json=fresh)
     assert refreshed.status_code == 200 and refreshed.json()["id"] == operation
     barrier = Barrier(2)
 
@@ -237,7 +281,7 @@ def test_owner_cancel_races_first_worker_admission_and_uses_current_reapproval(c
 
     def cancel():
         barrier.wait(timeout=8)
-        return client.post(f"{route}/cancel-unsent", headers=case.owner["auth"])
+        return client.post(f"{route}/cancel-unsent", headers=case.headers)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         worker_result = pool.submit(run_worker)
