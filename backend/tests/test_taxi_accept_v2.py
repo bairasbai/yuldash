@@ -1,4 +1,4 @@
-"""The additive v2 HTTP route records the exact guarded assignment."""
+"""The additive v2/v3 HTTP routes record the exact guarded assignment."""
 
 from contextlib import closing
 from dataclasses import replace
@@ -31,8 +31,9 @@ def offered(client, user_factory, fake_redis):
     return driver, rider, oid, body, key
 
 
-def test_v2_commit_survives_interrupted_reply_and_duplicate_does_not_write(
-    client, offered, monkeypatch,
+@pytest.mark.parametrize("version", ["v2", "v3"])
+def test_commit_survives_interrupted_reply_and_duplicate_does_not_write(
+    client, offered, monkeypatch, version,
 ):
     driver, _rider, oid, body, key = offered
     events = []
@@ -42,7 +43,7 @@ def test_v2_commit_survives_interrupted_reply_and_duplicate_does_not_write(
         raise ConnectionError("interrupted after commit")
 
     monkeypatch.setattr(isv, "_notify_transition", interrupt)
-    endpoint = f"/instant/orders/{oid}/accept/v2"
+    endpoint = f"/instant/orders/{oid}/accept/{version}"
     with pytest.raises(ConnectionError, match="interrupted after commit"):
         client.post(endpoint, headers=driver["auth"], json=body)
     with Session(engine) as reader:
@@ -53,6 +54,10 @@ def test_v2_commit_survives_interrupted_reply_and_duplicate_does_not_write(
     with closing(TestClient(client.app)) as reopened:
         current = reopened.get("/instant/driver/current-order", headers=driver["auth"])
         assert current.json() == {"order_id": oid}
+        recovered = reopened.get(f"/instant/orders/{oid}", headers=driver["auth"]).json()
+        assert (recovered["id"], recovered["role"], recovered["driver_id"], recovered["status"]) == (
+            oid, "driver", driver["id"], S.accepted,
+        )
         assert _outcome(reopened, driver["auth"], oid, body).json() == {"state": "committed"}
         assert reopened.post(endpoint, headers=driver["auth"], json=body).status_code == 409
     assert events == [(oid, S.accepted)]
@@ -75,6 +80,29 @@ def test_v2_requires_exact_driver_and_displayed_terms(client, offered):
         assert read(reader, key, settings.jwt_secret.encode()) is None
     response = client.post(endpoint, headers=driver["auth"], json=body)
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+
+
+
+def test_v3_accept_response_and_late_skip_use_the_same_exact_offer(client, offered):
+    driver, _rider, oid, body, _key = offered
+    auth = driver["auth"]
+    base = f"/instant/orders/{oid}"
+    shown = client.get("/instant/driver/offer", headers=auth).json()["offer"]
+    assert len(shown["accept_offer_proof"]) == 64
+    assert client.get("/instant/driver/current-order", headers=auth).json() == {"order_id": None}
+
+    response = client.post(f"{base}/accept/v3", headers=auth, json=body)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    accepted = response.json()
+    assert (accepted["id"], accepted["role"], accepted["driver_id"], accepted["status"]) == (
+        oid, "driver", driver["id"], S.accepted,
+    )
+    late_skip = client.post(f"{base}/decline/v3", headers=auth, json=body)
+    assert late_skip.status_code == 409
+    assert late_skip.json()["detail"]["code"] == "taxi_offer_changed"
+    assert "feedback_receipt" not in late_skip.json()
+    assert client.get("/instant/driver/current-order", headers=auth).json() == {"order_id": oid}
+    assert _outcome(client, auth, oid, body).json() == {"state": "committed"}
 
 
 def test_v1_remains_compatible_without_claiming_v2_evidence(client, offered):
