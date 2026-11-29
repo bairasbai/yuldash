@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Полное удаление аккаунта (152-ФЗ + требование Google Play) — от личности не остаётся следов.
 
 Ключевой инвариант: после delete_user_account ни одна строка ни в одной таблице не ссылается
@@ -23,9 +22,13 @@ from app.chat_receipt_models import ChatMessageReceipt
 from app.db import engine
 from app.models import SQLModel, User, UserRole
 from app.rideshare_bank_models import (
-    RideshareBankApproval, RideshareBankCheckout, RideshareBankOperation, RideshareBankRecipientSetup,
+    RideshareBankApproval,
+    RideshareBankCheckout,
+    RideshareBankOperation,
+    RideshareBankRecipientSetup,
 )
 from app.rideshare_bank_recipient import BankRecipientScope, save_bank_recipient
+from app.taxi_accept_attempt_models import TaxiAcceptAttempt
 from app.timeutil import utcnow
 
 
@@ -131,6 +134,24 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
         # вообще (152-ФЗ). На SQLite ключи не проверяются — тест поймает это только на Postgres.
         s.add(M.OfferDecline(order_id=order.id, driver_id=uid, reason="far"))
         s.add(M.OfferDecline(order_id=order.id, driver_id=oid, reason="cheap"))
+        # Отметки принятия уходят и при удалении водителя, и при удалении заказа пассажира.
+        # Контрольная чужая отметка и её заказ должны остаться.
+        other_order = M.InstantOrder(passenger_id=oid, from_lat=54.0, from_lng=55.0,
+                                     to_lat=54.1, to_lng=55.1)
+        s.add(other_order)
+        s.flush()
+        other_order_id = other_order.id
+        passenger_order_id = order.id
+        attempts = [
+            (uid, other_order_id, "00000000-0000-4000-8000-000000000001"),
+            (oid, passenger_order_id, "00000000-0000-4000-8000-000000000002"),
+            (oid, other_order_id, "00000000-0000-4000-8000-000000000003"),
+        ]
+        s.add_all([
+            TaxiAcceptAttempt(driver_id=driver_id, order_id=order_id, attempt_id=attempt_id,
+                              binding=b"\x01" * 32, state="retired")
+            for driver_id, order_id, attempt_id in attempts
+        ])
         # Брошенные принятые заказы: МОЙ поступок и ЧУЖОЙ по МОЕМУ заказу. Вторая строка —
         # ровно тот же ключевой случай, что у отказов выше: по driver_id она не ловится, но
         # держит внешний ключ на заказ, который сейчас удалится.
@@ -306,6 +327,11 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
     with Session(engine) as s:
         assert s.get(User, uid) is None                 # аккаунт удалён
         assert s.get(User, oid) is not None             # чужой пользователь цел
+        assert s.get(M.InstantOrder, passenger_order_id) is None
+        assert s.get(M.InstantOrder, other_order_id) is not None
+        assert s.get(TaxiAcceptAttempt, attempts[0]) is None
+        assert s.get(TaxiAcceptAttempt, attempts[1]) is None
+        assert s.get(TaxiAcceptAttempt, attempts[2]) is not None
         setting = s.get(M.AppSetting, "qa.account_deletion")
         change = s.exec(select(M.AppSettingChange).where(M.AppSettingChange.key == "qa.account_deletion")).one()
         assert (setting.value, setting.updated_by) == (False, None)
