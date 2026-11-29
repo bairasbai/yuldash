@@ -1,3 +1,4 @@
+import { transform } from "esbuild";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
@@ -65,10 +66,30 @@ check(
 );
 check(
   screen.includes('expiryRef.current.finishAccept(order.id, result !== "retry")') &&
-    screen.includes("onExpireRef.current(order.id)") &&
+    screen.includes("onExpireRef.current(offerKey)") &&
     !screen.includes("onSkipRef.current(true)"),
   "таймер и повторяемая ошибка закрывают карточку без отправки Decline"
 );
+
+const removeSource = screen.match(/  (function dismissExpiredOffer[^\n]+\n[\s\S]*?\n  \})/)?.[1];
+const keySource = screen.match(/^(function driverOfferCardKey[^\n]+\n[\s\S]*?\n\})/m)?.[1];
+const { code } = await transform((keySource ?? "") + "\n" + removeSource + "\nreturn { dismissExpiredOffer, key };\n" +
+  "function key(order) { return typeof driverOfferCardKey === 'function' ? driverOfferCardKey(order) : order.id; }",
+  { loader: "ts", target: "node22" });
+const a = { id: 7, offer_expires_at: "2026-11-29T13:13:12.999001", accept_offer_revision: "a".repeat(64) };
+for (const newer of [
+  { ...a, accept_offer_revision: "b".repeat(64) },
+  { ...a, offer_expires_at: "2026-11-29T13:13:12.999002" },
+]) {
+  let shown = newer;
+  const { dismissExpiredOffer, key } = new Function("setOffer", code)(apply => { shown = apply(shown); });
+  dismissExpiredOffer(key(a));
+  check(shown === newer, "позднее закрытие A сохраняет новую карточку с тем же номером");
+  dismissExpiredOffer(key(newer));
+  check(shown === null, "текущую карточку её собственный таймер закрывает");
+}
+check(/<OfferOverlay\s+key=\{driverOfferCardKey\(offer\)\}/.test(screen),
+  "новое предложение с тем же номером получает свой полный таймер");
 
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);

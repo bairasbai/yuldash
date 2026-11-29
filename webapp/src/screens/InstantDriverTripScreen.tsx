@@ -577,9 +577,9 @@ export default function InstantDriverTripScreen() {
    */
   const [askWhy, setAskWhy] = useState<number | null>(null);
 
-  function dismissExpiredOffer(id: number) {
+  function dismissExpiredOffer(offerKey: string) {
     // Локальный таймер не выражает решение водителя. Истечение обрабатывает сервер.
-    setOffer((current) => current?.id === id ? null : current);
+    setOffer((current) => current && driverOfferCardKey(current) === offerKey ? null : current);
   }
 
   async function skip() {
@@ -810,6 +810,7 @@ export default function InstantDriverTripScreen() {
         {/* Оффер — поверх всего: маршрут первым слоем решения, шторка с деньгами и кнопками. */}
         {offerReady.current && offer && (
           <OfferOverlay
+            key={driverOfferCardKey(offer)}
             order={offer}
             accepting={accepting}
             note={acceptNote}
@@ -1171,6 +1172,10 @@ function DeclineReasonPanel({
 
 // ----------------------------- Оффер: маршрут + шторка решения -----------------------------
 /** InstantOfferOverlay: карта маршрута (48 % экрана, без жестов), шторка 66 % с таймером и решением. */
+function driverOfferCardKey(offer: Pick<InstantOrder, "id" | "offer_expires_at" | "accept_offer_revision">): string {
+  return JSON.stringify([offer.id, offer.offer_expires_at ?? null, offer.accept_offer_revision ?? null]);
+}
+
 function OfferOverlay({
   order,
   accepting,
@@ -1184,9 +1189,10 @@ function OfferOverlay({
   note: string;
   onAccept: () => Promise<"accepted" | "retry" | "closed">;
   onSkip: () => void;
-  onExpire: (id: number) => void;
+  onExpire: (offerKey: string) => void;
 }) {
   const { appText } = useLang();
+  const offerKey = driverOfferCardKey(order);
   const expiryRef = useRef(new DriverOfferExpiry(order.id));
   if (expiryRef.current.orderId !== order.id) {
     expiryRef.current = new DriverOfferExpiry(order.id);
@@ -1209,7 +1215,7 @@ function OfferOverlay({
     if (!expiryRef.current.beginAccept(order.id)) return;
     void onAccept().then((result) => {
       const dismissAfterFailure = expiryRef.current.finishAccept(order.id, result !== "retry");
-      if (dismissAfterFailure) onExpireRef.current(order.id);
+      if (dismissAfterFailure) onExpireRef.current(offerKey);
     });
   };
 
@@ -1218,8 +1224,8 @@ function OfferOverlay({
   };
 
   useEffect(() => {
-    if (remaining <= 0 && expiryRef.current.expire(order.id)) onExpireRef.current(order.id);
-  }, [remaining <= 0, order.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (remaining <= 0 && expiryRef.current.expire(order.id)) onExpireRef.current(offerKey);
+  }, [remaining <= 0, offerKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fromPt: GeoPoint | null = order.from_lat != null && (order.from_lat !== 0 || order.from_lng !== 0) ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : null;
   const toPt: GeoPoint | null = order.to_lat != null && (order.to_lat !== 0 || order.to_lng !== 0) ? { lat: order.to_lat, lng: order.to_lng ?? 0 } : null;
