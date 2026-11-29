@@ -249,3 +249,68 @@ assert.deepEqual(await api.readDriverCurrentOrder(oldLogin, signal), { state: "s
 assert.deepEqual(calls.map(x => [x.method, x.url.pathname, x.headers.Authorization]),
   [["GET", "/instant/driver/current-order", `Bearer ${token(17)}`]]);
 console.log("✓ Current trip reads refresh once on 401 without using a different login or repeating Accept");
+
+await api.setSession(token(17), "retire-test-refresh");
+const retireOwner = api.getAccountSession();
+const expiring = { ...input, deadline: "2026-11-29T10:00:21.654321" };
+const freshOffer = { ...expiring, orderId: 46, attempt: "a05acd14-fc33-4ecf-a000-000000000046",
+  deadline: "2026-11-29T11:00:21.654321" };
+const deadlineMs = Date.parse(expiring.deadline + "Z");
+const clock = Date.now;
+const pendingRetirement = () => api.retireExpiredRecordedDriverAccept(retireOwner, expiring, signal);
+const readPending = () => api.readDriverAcceptPending(retireOwner.generation);
+try {
+  let retireRefreshes = 0;
+  api.setRefreshHandler(async () => { retireRefreshes++; return false; });
+  assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
+  Date.now = () => deadlineMs;
+  calls.length = 0;
+  assert.equal(await pendingRetirement(), "not-sent");
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await readPending(), expiring);
+  Date.now = () => deadlineMs + 13 * 3600_000;
+  assert.equal(await api.retireExpiredRecordedDriverAccept(retireOwner, freshOffer, signal), "not-sent");
+  assert.equal(calls.length, 0);
+  for (const response of [json({}, 401), json({}, 404), json({ state: "unknown" }), json({ state: "assigned" })]) {
+    reply = () => response.clone();
+    assert.equal(await pendingRetirement(), response.ok && (await response.clone().json()).state === "unknown" ? "unknown" : "unavailable");
+    assert.deepEqual(await readPending(), expiring);
+  }
+  reply = () => { throw new TypeError("reply lost"); };
+  assert.equal(await pendingRetirement(), "unavailable");
+  assert.deepEqual(await readPending(), expiring);
+  reply = () => json({ state: "retired" });
+  assert.equal(await pendingRetirement(), "retired");
+  assert.equal(await readPending(), null);
+  assert.equal(retireRefreshes, 0);
+  assert.equal(calls.length, 6);
+  for (const wire of calls) {
+    assert.equal(wire.method, "POST");
+    assert.equal(wire.url.pathname, "/instant/orders/42/accept-retirement/v3");
+    assert.equal(wire.redirect, "error");
+    assert.deepEqual(JSON.parse(wire.body), {
+      offer_expires_at: expiring.deadline, offer_revision: expiring.offerRevision, offer_proof: expiring.offerProof,
+    });
+  }
+
+  Date.now = () => deadlineMs + 25 * 3600_000;
+  assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
+  reply = () => json({ state: "obsolete" });
+  assert.equal(await pendingRetirement(), "obsolete");
+  assert.equal(await readPending(), null);
+  assert.equal(await api.reserveDriverAccept(retireOwner.generation, freshOffer), true);
+  assert.deepEqual(await readPending(), freshOffer);
+  assert.equal(await api.releaseDriverAccept(retireOwner.generation, freshOffer.attempt), true);
+
+  assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
+  reply = async () => {
+    assert.equal(await api.releaseDriverAccept(retireOwner.generation, expiring.attempt), true);
+    assert.equal(await api.reserveDriverAccept(retireOwner.generation, freshOffer), true);
+    return json({ state: "committed" });
+  };
+  assert.equal(await pendingRetirement(), "committed");
+  assert.deepEqual(await readPending(), freshOffer);
+} finally {
+  Date.now = clock;
+}
+console.log("✓ Explicit expired-offer retirement is exact, rollback-safe, and never resolves a newer pending tap");

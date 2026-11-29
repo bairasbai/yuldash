@@ -1,4 +1,5 @@
 import { type DriverAcceptPending, readDriverAcceptPending, releaseDriverAccept, reserveDriverAccept, validDriverAcceptPending } from "../utils/driverAcceptPending";
+import { serverMs } from "../utils/serverTime";
 import { ApiError, apiCommand, isAccountSession } from "./client";
 import type { DriverAcceptResult } from "./driverAcceptOffer";
 import type { InstantOrder } from "./instant";
@@ -9,6 +10,11 @@ export type DriverRecordedOutcome = "committed" | "retired" | "unknown" | "unava
 
 function protectedBinding(value: unknown): value is ProofBinding {
   return validDriverAcceptPending(value) && value.writeProtocol === "v3";
+}
+
+function sameProofBinding(current: unknown, expected: ProofBinding): boolean {
+  return protectedBinding(current) && current.attempt === expected.attempt && current.orderId === expected.orderId &&
+    current.deadline === expected.deadline && current.offerRevision === expected.offerRevision && current.offerProof === expected.offerProof;
 }
 
 export type DriverRecordedTapResult = DriverAcceptResult | { outcome: "already-pending" };
@@ -42,7 +48,7 @@ async function submitRecordedDriverAccept(
   const valid = () => !signal.aborted && isAccountSession(owner);
   if (!valid()) return { outcome: "session-changed" };
   if (!protectedBinding(input)) return { outcome: "not-sent" };
-  const { attempt, orderId, deadline, offerRevision, offerProof } = input;
+  const { orderId, deadline, offerRevision } = input;
   let deniedBeforeWire = false;
   try {
     const order = await apiCommand<InstantOrder>(`/instant/orders/${orderId}/accept/v3`, owner, {
@@ -50,8 +56,7 @@ async function submitRecordedDriverAccept(
       body: JSON.stringify({ offer_expires_at: deadline, offer_revision: offerRevision }),
       allowAttempt: async () => {
         const saved = await readDriverAcceptPending(owner.generation).catch(() => null);
-        const matches = valid() && protectedBinding(saved) && saved.attempt === attempt && saved.orderId === orderId &&
-          saved.deadline === deadline && saved.offerRevision === offerRevision && saved.offerProof === offerProof;
+        const matches = valid() && sameProofBinding(saved, input);
         deniedBeforeWire = !matches;
         return matches;
       },
@@ -114,5 +119,42 @@ export async function recoverRecordedDriverAccept(owner: Owner, signal: AbortSig
     return valid() ? evidence : "session-changed";
   } catch {
     return valid() ? "unavailable" : "session-changed";
+  }
+}
+
+export type DriverRecordedRetirement = DriverRecordedOutcome | "obsolete" | "not-sent";
+
+/** Explicit recovery action only. Obsolete fences the old write; it is not evidence of an active trip. */
+export async function retireExpiredRecordedDriverAccept(
+  owner: Owner, input: ProofBinding, signal: AbortSignal,
+): Promise<DriverRecordedRetirement> {
+  const valid = () => !signal.aborted && isAccountSession(owner);
+  if (!valid()) return "session-changed";
+  if (!protectedBinding(input)) return "not-sent";
+  const binding = { ...input };
+  const { orderId, deadline, offerRevision, offerProof, attempt } = binding;
+  // The server rechecks its own clock. This client check only avoids early writes.
+  if (!(serverMs(deadline) + 1 < Date.now())) return "not-sent";
+  let deniedBeforeWire = false;
+  try {
+    const payload = await apiCommand<{ state?: unknown }>(`/instant/orders/${orderId}/accept-retirement/v3`, owner, {
+      method: "POST", signal, oneShot: true,
+      body: JSON.stringify({ offer_expires_at: deadline, offer_revision: offerRevision, offer_proof: offerProof }),
+      allowAttempt: async () => {
+        const stored = await readDriverAcceptPending(owner.generation).catch(() => null);
+        deniedBeforeWire = !valid() || !sameProofBinding(stored, binding);
+        return !deniedBeforeWire;
+      },
+    });
+    if (!valid()) return "session-changed";
+    const state = payload?.state;
+    if (state === "committed" || state === "retired" || state === "obsolete") {
+      await releaseDriverAccept(owner.generation, attempt);
+      return valid() ? state : "session-changed";
+    }
+    return state === "unknown" ? "unknown" : "unavailable";
+  } catch {
+    if (!valid()) return "session-changed";
+    return deniedBeforeWire ? "not-sent" : "unavailable";
   }
 }
