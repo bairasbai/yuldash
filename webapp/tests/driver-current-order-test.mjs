@@ -31,7 +31,7 @@ async function observe(respond) {
   const result = await read(owner, signal);
   for (const call of fixture.calls) {
     assert.equal(call.owner, owner);
-    assert.deepEqual(call.opts, { method: "GET", oneShot: true, signal });
+    assert.deepEqual(call.opts, { method: "GET", signal });
   }
   return result;
 }

@@ -207,3 +207,45 @@ assert.equal(await api.readRecordedDriverAccept(newOwner, newPending, signal), "
 assert.deepEqual(await api.acceptRecordedDriverTap(newOwner, newPending, signal), { outcome: "session-changed" });
 assert.equal(calls.length, 1);
 console.log("✓ Late evidence from the previous account is discarded and cannot cause a write");
+
+// A valid refresh outlives the access token in a reopened dashboard.
+for (const expiredPath of ["/instant/driver/current-order", "/instant/orders/42"]) {
+  const expired = token(17, 1);
+  const rotated = token(17, 2);
+  await api.setSession(expired, "reopened-refresh");
+  const reopenedOwner = api.getAccountSession();
+  const refreshedOrder = { ...order, driver_id: 17, status: "onboard" };
+  let refreshCount = 0;
+  api.setRefreshHandler(async () => {
+    refreshCount++;
+    return api.rotateSession(rotated, "next-reopened-refresh", reopenedOwner.generation);
+  });
+  calls.length = 0;
+  reply = wire => {
+    const p = wire.url.pathname;
+    if (p === expiredPath && wire.headers.Authorization === `Bearer ${expired}`) return json({}, 401);
+    if (p === "/instant/driver/current-order") return json({ order_id: 42 });
+    assert.equal(p, "/instant/orders/42");
+    return json(refreshedOrder);
+  };
+  assert.deepEqual(await api.readDriverCurrentOrder(reopenedOwner, signal),
+    { state: "active", order: refreshedOrder }, `recover after 401 on ${expiredPath}`);
+  assert.equal(refreshCount, 1);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(x => x.method === "GET" && x.redirect === "error" && x.cache === "no-store"));
+  assert.deepEqual(calls.filter(x => x.url.pathname === expiredPath).map(x => x.headers.Authorization),
+    [`Bearer ${expired}`, `Bearer ${rotated}`]);
+}
+
+await api.setSession(token(17), "old-login-refresh");
+const oldLogin = api.getAccountSession();
+api.setRefreshHandler(async () => {
+  await api.setSession(token(18), "different-login-refresh");
+  return true;
+});
+calls.length = 0;
+reply = () => json({}, 401);
+assert.deepEqual(await api.readDriverCurrentOrder(oldLogin, signal), { state: "session-changed" });
+assert.deepEqual(calls.map(x => [x.method, x.url.pathname, x.headers.Authorization]),
+  [["GET", "/instant/driver/current-order", `Bearer ${token(17)}`]]);
+console.log("✓ Current trip reads refresh once on 401 without using a different login or repeating Accept");

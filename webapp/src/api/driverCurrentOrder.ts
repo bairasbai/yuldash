@@ -11,7 +11,8 @@ export async function readDriverCurrentOrder(owner: Owner, signal: AbortSignal):
   const valid = () => !signal.aborted && isAccountSession(owner);
   const stopped = { state: "session-changed" } as const;
   if (!valid()) return stopped;
-  const options = { method: "GET", oneShot: true, signal } as const;
+  // These reads may refresh the same session once. Accept itself must never replay.
+  const options = { method: "GET", signal } as const;
   let payload: { order_id?: unknown };
   try {
     payload = await apiCommand("/instant/driver/current-order", owner, options);
