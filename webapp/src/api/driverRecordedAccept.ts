@@ -133,8 +133,8 @@ export async function retireExpiredRecordedDriverAccept(
   if (!protectedBinding(input)) return "not-sent";
   const binding = { ...input };
   const { orderId, deadline, offerRevision, offerProof, attempt } = binding;
-  // The server rechecks its own clock. This client check only avoids early writes.
-  if (!(serverMs(deadline) + 1 < Date.now())) return "not-sent";
+  // Only the server decides expiry. The device clock may be ahead or behind.
+  if (!Number.isFinite(serverMs(deadline))) return "not-sent";
   let deniedBeforeWire = false;
   try {
     const payload = await apiCommand<{ state?: unknown }>(`/instant/orders/${orderId}/accept-retirement/v3`, owner, {

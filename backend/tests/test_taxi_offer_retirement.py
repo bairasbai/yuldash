@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+import pytest
 import test_instant
 import test_taxi_accept_v2
 from sqlalchemy import literal
@@ -29,16 +30,17 @@ def _retire(client, oid, auth, body, proof, *, version="v2"):
     return result.json()
 
 
-def test_no_retirement_of_live_offer_and_committed_result_is_not_overwritten(client, offered):
+@pytest.mark.parametrize("version", ["v2", "v3"])
+def test_no_retirement_of_live_offer_and_committed_result_is_not_overwritten(client, offered, version):
     driver, rider, oid, body, key = offered
     auth = driver["auth"]
     proof = offer_proof(key, settings.jwt_secret.encode())
-    assert _retire(client, oid, rider["auth"], body, proof) == {"state": "unknown"}
-    assert _retire(client, oid, auth, body, proof) == {"state": "unknown"}
+    assert _retire(client, oid, rider["auth"], body, proof, version=version) == {"state": "unknown"}
+    assert _retire(client, oid, auth, body, proof, version=version) == {"state": "unknown"}
     assert _outcome(client, auth, oid, body).json() == {"state": "unknown"}
-    r = client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body)
+    r = client.post(f"/instant/orders/{oid}/accept/{version}", headers=auth, json=body)
     assert r.status_code == 200, r.text
-    assert _retire(client, oid, auth, body, proof) == {"state": "committed"}
+    assert _retire(client, oid, auth, body, proof, version=version) == {"state": "committed"}
 
 
 def test_expired_attempt_seals_without_touching_dispatch_or_fresh_same_order(client, offered):

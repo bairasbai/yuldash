@@ -263,11 +263,24 @@ try {
   let retireRefreshes = 0;
   api.setRefreshHandler(async () => { retireRefreshes++; return false; });
   assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
-  Date.now = () => deadlineMs;
+  let serverNow = deadlineMs + 12_000;
+  reply = () => json({ state: serverNow > deadlineMs ? "retired" : "unknown" });
+  // Phone reports one minute earlier than the service: the legitimate recovery reaches it.
+  Date.now = () => serverNow - 60_000;
   calls.length = 0;
-  assert.equal(await pendingRetirement(), "not-sent");
-  assert.equal(calls.length, 0);
+  assert.equal(await pendingRetirement(), "retired", "phone clock must not veto an expired server offer");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await readPending(), null);
+
+  // Phone reports one minute later: server still considers the offer live.
+  assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
+  serverNow = deadlineMs - 12_000;
+  Date.now = () => serverNow + 60_000;
+  assert.equal(await pendingRetirement(), "unknown");
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(x => x.method === "POST" && x.url.pathname === "/instant/orders/42/accept-retirement/v3"));
   assert.deepEqual(await readPending(), expiring);
+  calls.length = 0;
   Date.now = () => deadlineMs + 13 * 3600_000;
   assert.equal(await api.retireExpiredRecordedDriverAccept(retireOwner, freshOffer, signal), "not-sent");
   assert.equal(calls.length, 0);
