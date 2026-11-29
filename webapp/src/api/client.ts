@@ -501,7 +501,7 @@ export function apiCommand<T>(
   path: string,
   owner: { generation: string; userId: number },
   opts: { signal?: AbortSignal; method: "GET" | "POST" | "PUT" | "DELETE"; body?: string; key?: string;
-    allowAttempt?: () => Promise<boolean>; oneShot?: boolean },
+    allowAttempt?: () => Promise<boolean>; oneShot?: boolean; bankTestScope?: string },
 ): Promise<T> {
   return request<T>(path, {
     method: opts.method, signal: opts.signal, body: opts.body, redirect: "error", cache: "no-store",
@@ -510,6 +510,7 @@ export function apiCommand<T>(
     headers: {
       ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(opts.key ? { "Idempotency-Key": opts.key } : {}),
+      ...(opts.bankTestScope ? { "X-Yuldash-Bank-Scope": opts.bankTestScope } : {}),
     },
   });
 }

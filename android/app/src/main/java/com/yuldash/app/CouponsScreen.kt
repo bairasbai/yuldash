@@ -105,10 +105,13 @@ internal fun couponCategoryLabel(category: String): String = when (category.lowe
  * как «150 ₽», и человек считал, что рассчитался полностью. Деньги округлять вниз нельзя.
  * Тысячи разделяем пробелом, как в [fmtRub]: «1 250 ₽» читается быстрее, чем «1250 ₽».
  */
-internal fun kopToRub(kop: Int): String {
-    val abs = kotlin.math.abs(kop.toLong())          // toLong: abs(Int.MIN_VALUE) не переполняется
-    val rub = String.format(java.util.Locale.US, "%,d", abs / 100).replace(',', ' ')
-    val cents = (abs % 100).toInt()
+internal fun kopToRub(kop: Int): String = kopToRub(kop.toLong())
+
+internal fun kopToRub(kop: Long): String {
+    val (whole, fractional) = java.math.BigInteger.valueOf(kop).abs()
+        .divideAndRemainder(java.math.BigInteger.valueOf(100L))
+    val rub = String.format(java.util.Locale.US, "%,d", whole).replace(',', ' ')
+    val cents = fractional.toInt()
     val tail = if (cents == 0) "" else String.format(java.util.Locale.US, ",%02d", cents)
     return (if (kop < 0) "−" else "") + rub + tail + " ₽"
 }
