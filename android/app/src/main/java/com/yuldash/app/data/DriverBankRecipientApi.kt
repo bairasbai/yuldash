@@ -21,16 +21,26 @@ internal data class DriverBankRecipient(
     val canRevoke: Boolean,
 )
 
+internal enum class DriverBankRecipientMode(val wire: String) {
+    Synthetic("synthetic"),
+    YooKassaTest("yookassa_test"),
+}
+
 internal data class DriverBankRecipientSetup(
     val id: String,
     val version: String?,
     val expiresAt: Instant,
     val viaWidget: Boolean = false,
+    val mode: DriverBankRecipientMode = DriverBankRecipientMode.Synthetic,
 ) {
+    init {
+        require(viaWidget || mode == DriverBankRecipientMode.Synthetic)
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("setup_id", id)
         .put("version", version ?: JSONObject.NULL)
-        .put("mode", "synthetic")
+        .put("mode", mode.wire)
         .put("expires_at", expiresAt.toString())
         .apply { if (viaWidget) put("flow", "widget") }
 }
@@ -55,7 +65,9 @@ internal fun driverBankWidgetUrl(
     require(language == "ru" || language == "ba")
     val theme = if (dark) "dark" else "light"
     val originPath = apiBase.trimEnd('/') + RECIPIENT_PATH + "/widget-page"
-    return "$originPath#id=${launch.setup.id}&ticket=${launch.ticket}&lang=$language&theme=$theme"
+    require(launch.setup.viaWidget)
+    val mode = if (launch.setup.mode == DriverBankRecipientMode.Synthetic) "" else "&mode=${launch.setup.mode.wire}"
+    return "$originPath#id=${launch.setup.id}&ticket=${launch.ticket}&lang=$language&theme=$theme$mode"
 }
 
 private fun JSONObject.recipientVersion(): String? =
@@ -68,15 +80,16 @@ private fun JSONObject.toDriverBankRecipient(): DriverBankRecipient = DriverBank
     canRevoke = getBoolean("can_revoke"),
 )
 
-internal fun JSONObject.toDriverBankRecipientSetup(): DriverBankRecipientSetup {
-    require(getString("mode") == "synthetic")
+internal fun JSONObject.toDriverBankRecipientSetup(fromWidget: Boolean = false): DriverBankRecipientSetup {
+    val mode = requireNotNull(DriverBankRecipientMode.entries.firstOrNull { it.wire == getString("mode") })
     val flow = opt("flow")
     require(flow == null || flow == "widget")
     return DriverBankRecipientSetup(
         id = getString("setup_id").also { require(recipientVersionPattern.matches(it)) },
         version = recipientVersion(),
         expiresAt = Instant.parse(getString("expires_at")),
-        viaWidget = flow == "widget",
+        viaWidget = fromWidget || flow == "widget",
+        mode = mode,
     )
 }
 
@@ -92,7 +105,7 @@ internal suspend fun ApiClient.startDriverBankRecipient(
     val body = JSONObject().put("version", version ?: JSONObject.NULL)
     return accountSettingsRequest("POST", "$RECIPIENT_PATH/setup/widget", generation, body).mapCatching {
         val ticket = it.getString("ticket").also { value -> require(widgetTicketPattern.matches(value)) }
-        DriverBankWidgetLaunch(it.toDriverBankRecipientSetup().copy(viaWidget = true), ticket)
+        DriverBankWidgetLaunch(it.toDriverBankRecipientSetup(fromWidget = true), ticket)
     }
 }
 

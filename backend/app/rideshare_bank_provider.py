@@ -8,6 +8,7 @@ from enum import Enum
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import SecretStr
 
 from .config import Settings
 from .payments import _rub
@@ -387,13 +388,24 @@ class YooKassaSafeDeal:
             raise BankOutcomeUnknown("Bank returned an unverified result") from None
 
 
-def configure_yookassa_test_shop(settings: Settings, client: httpx.Client) -> YooKassaSafeDeal | None:
+@dataclass(frozen=True)
+class YooKassaTestShop:
+    shop_id: str
+    payment_id: str
+    secret: SecretStr = field(repr=False)
+
+    def provider(self, client: httpx.Client) -> YooKassaSafeDeal:
+        return YooKassaSafeDeal(client, shop_id=self.shop_id, secret_key=self.secret.get_secret_value(),
+                               test_mode=True, test_shop_payment_id=self.payment_id)
+
+
+def configure_yookassa_test_shop(settings: Settings) -> YooKassaTestShop | None:
     if settings.env.strip().lower() != "dev":
         return None
     shop_id = settings.rideshare_bank_test_shop_id
     marker = settings.rideshare_bank_test_shop_payment_id
-    secret = settings.rideshare_bank_test_shop_secret.get_secret_value()
-    if (not re.fullmatch(r"[0-9]{1,64}", shop_id) or not secret.strip() or not _ID.fullmatch(marker)
-            or shop_id == settings.rideshare_bank_shop_id):
+    secret = settings.rideshare_bank_test_shop_secret
+    if (not re.fullmatch(r"[0-9]{1,64}", shop_id) or not secret.get_secret_value().strip()
+            or not _ID.fullmatch(marker) or shop_id == settings.rideshare_bank_shop_id):
         return None
-    return YooKassaSafeDeal(client, shop_id=shop_id, secret_key=secret, test_mode=True, test_shop_payment_id=marker)
+    return YooKassaTestShop(shop_id, marker, secret)

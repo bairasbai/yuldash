@@ -9,11 +9,17 @@ export interface DriverBankRecipient {
   can_revoke: boolean;
 }
 
+export type DriverBankRecipientMode = "synthetic" | "yookassa_test";
+
+export function isDriverBankRecipientMode(value: unknown): value is DriverBankRecipientMode {
+  return value === "synthetic" || value === "yookassa_test";
+}
+
 export interface DriverBankRecipientSetup {
   setup_id: string;
   expires_at: string;
   version: string | null;
-  mode: "synthetic";
+  mode: DriverBankRecipientMode;
   flow?: "widget";
 }
 
@@ -41,12 +47,14 @@ export function driverBankWidgetUrl(launch: DriverBankWidgetLaunch, lang: "ru" |
   if (!(root.protocol === "https:" || (root.protocol === "http:" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(root.hostname))) ||
     root.username || root.password || root.search || root.hash ||
+    launch.setup.flow !== "widget" || !isDriverBankRecipientMode(launch.setup.mode) ||
     !SETUP_ID.test(launch.setup.setup_id) || !WIDGET_TICKET.test(launch.ticket)) {
     throw new Error("Invalid recipient widget URL");
   }
   const target = new URL(API_BASE + BASE_PATH + "/widget-page");
   const params = new URLSearchParams({ id: launch.setup.setup_id, ticket: launch.ticket, lang });
   if (theme === "light" || theme === "dark") params.set("theme", theme);
+  if (launch.setup.mode === "yookassa_test") params.set("mode", launch.setup.mode);
   target.hash = params.toString();
   return target.href;
 }
@@ -59,13 +67,16 @@ export async function startDriverBankRecipient(owner: RecipientRequestOwner, ver
   const { ticket, ...setup } = await apiCommand<DriverBankRecipientSetup & { ticket: string }>(`${BASE_PATH}/setup/widget`, owner, {
     method: "POST", signal, oneShot: true, body: JSON.stringify({ version }),
   });
-  if (typeof ticket !== "string" || !WIDGET_TICKET.test(ticket)) throw new Error("Invalid widget ticket");
+  if (typeof ticket !== "string" || !WIDGET_TICKET.test(ticket) || !isDriverBankRecipientMode(setup.mode)) {
+    throw new Error("Invalid widget attempt");
+  }
   return { ticket, setup: { ...setup, flow: "widget" } } satisfies DriverBankWidgetLaunch;
 }
 
 export function confirmDriverBankRecipient(owner: RecipientRequestOwner, setup: DriverBankRecipientSetup,
   signal: AbortSignal) {
   const widget = setup.flow === "widget";
+  if (!widget && setup.mode !== "synthetic") throw new Error("Invalid recipient attempt");
   return apiCommand<DriverBankRecipientConfirmation>(
     `${BASE_PATH}/setup/${setup.setup_id}/${widget ? "widget-confirm" : "confirm"}`, owner, {
       method: "POST", signal, oneShot: true,

@@ -20,6 +20,8 @@ from ..errors import herr
 from ..models import AuthSession, User, UserRole
 from ..rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, BankSwitchRevision, bank_switches
 from ..rideshare_bank_models import RideshareBankRecipient, RideshareBankRecipientSetup
+from ..rideshare_bank_provider import BankOutcomeUnknown
+from ..rideshare_bank_runtime import configure_rideshare_test_widget
 from ..rideshare_bank_recipient import (
     BANK_RECIPIENT_RECEIPT_WINDOW, BankRecipientUnavailable, WidgetLogin, open_widget_token,
     read_widget_ticket, recipient_matches_scope, save_bank_recipient, seal_widget_token,
@@ -33,7 +35,13 @@ router = APIRouter(prefix="/driver/bank-recipient", tags=["rideshare-bank"])
 _SETUP_DURATION = timedelta(minutes=10)
 _VERSION_PATTERN = r"^[a-f0-9]{32}$"
 SetupId = Annotated[str, Path(pattern=_VERSION_PATTERN)]
-Runtime = Annotated[BankRuntime | None, Depends(receipt_bank_runtime)]
+def recipient_bank_runtime(runtime: Annotated[BankRuntime | None, Depends(receipt_bank_runtime)]) -> BankRuntime | None:
+    if settings.rideshare_bank_test_widget_enabled and not settings.is_prod:
+        return configure_rideshare_test_widget(settings)
+    return runtime
+
+
+Runtime = Annotated[BankRuntime | None, Depends(recipient_bank_runtime)]
 Database = Annotated[Session, Depends(get_session)]
 Credentials = Annotated[HTTPAuthorizationCredentials, Depends(bearer)]
 
@@ -53,7 +61,7 @@ class ExpectedRecipient(BaseModel):
 class RecipientSetup(BaseModel):
     setup_id: str
     expires_at: datetime
-    mode: Literal["synthetic"] = "synthetic"
+    mode: Literal["synthetic", "yookassa_test"] = "synthetic"
     version: str | None
 
 
@@ -61,10 +69,19 @@ class WidgetSetup(RecipientSetup):
     ticket: str
 
 
-class WidgetCapture(BaseModel):
+class WidgetTicket(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticket: Annotated[SecretStr, Field(min_length=1, max_length=2048)]
+
+
+class WidgetCapture(WidgetTicket):
     token: Annotated[SecretStr, Field(min_length=1, max_length=2048)]
+
+
+class WidgetOpen(BaseModel):
+    shop_id: str | None = None
+    capture_ticket: str | None = None
+    capture_ready: bool
 
 
 class WidgetConsent(BaseModel):
@@ -132,8 +149,15 @@ def _stale():
                 "Реквизитты яңырт һәм яңынан тоташтыр.", code="bank_recipient_changed")
 
 
+def _can_use_test_recipient(runtime: BankRuntime | None, record: RideshareBankRecipient | None) -> bool:
+    return (runtime is None or runtime.test_widget is None or record is None
+            or record.token_ciphertext is None or recipient_matches_scope(runtime.cipher, runtime.recipient_scope, record))
+
+
 def _recipient_state(session: Session, driver: User, runtime: BankRuntime | None) -> RecipientState:
     record = session.get(RideshareBankRecipient, driver.id, populate_existing=True)
+    if not _can_use_test_recipient(runtime, record):
+        return RecipientState(state="disabled", version=None, can_revoke=False, updated_at=None)
     has_recipient = record is not None and record.token_ciphertext is not None
     if _setup_switches(session, runtime, driver) is None:
         state = "disabled"
@@ -154,7 +178,7 @@ _WIDGET_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        "frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Opener-Policy": "same-origin",
@@ -163,10 +187,23 @@ _WIDGET_HEADERS = {
 }
 
 
-def _widget_file(runtime: BankRuntime | None, name: str, media_type: str) -> FileResponse:
-    if runtime is None or not runtime.test_mode or settings.is_prod:
+_SDK_FRAME_HEADERS = {
+    **_WIDGET_HEADERS,
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self' https://yookassa.ru https://static.yoomoney.ru; "
+        "style-src 'self'; frame-src https://yookassa.ru; connect-src https://yookassa.ru; "
+        "frame-ancestors 'self'; base-uri 'none'; form-action https://yookassa.ru"
+    ),
+}
+
+
+def _widget_file(runtime: BankRuntime | None, name: str, media_type: str, *, sdk_frame: bool = False) -> FileResponse:
+    if (runtime is None or not runtime.test_mode or settings.is_prod
+            or (sdk_frame and runtime.test_widget is None)):
         raise _not_found()
-    return FileResponse(_WIDGET_ROOT / name, headers=_WIDGET_HEADERS, media_type=media_type)
+    headers = _SDK_FRAME_HEADERS if sdk_frame else _WIDGET_HEADERS
+    return FileResponse(_WIDGET_ROOT / name, headers=headers, media_type=media_type)
 
 
 @router.get("/widget-page", include_in_schema=False)
@@ -175,7 +212,11 @@ def recipient_widget_page(runtime: Runtime):
 
 
 @router.get("/widget-assets/{asset}", include_in_schema=False)
-def recipient_widget_asset(asset: Literal["page.js", "page.css"], runtime: Runtime):
+def recipient_widget_asset(asset: Literal["page.js", "page.css", "sdk-frame", "sdk-frame.js"], runtime: Runtime):
+    if asset == "sdk-frame":
+        return _widget_file(runtime, "rideshare_recipient_sdk_frame.html", "text/html", sdk_frame=True)
+    if asset == "sdk-frame.js":
+        return _widget_file(runtime, "rideshare_recipient_sdk_frame.js", "text/javascript", sdk_frame=True)
     if asset == "page.js":
         return _widget_file(runtime, "rideshare_recipient_widget.js", "text/javascript")
     return _widget_file(runtime, "rideshare_recipient_widget.css", "text/css")
@@ -195,7 +236,7 @@ def _begin_setup(session: Session, driver: User, fingerprint: str, version: str 
     if runtime is None or switches is None:
         raise _unavailable()
     record = session.get(RideshareBankRecipient, driver.id, populate_existing=True)
-    if version != (record.version if record else None):
+    if not _can_use_test_recipient(runtime, record) or version != (record.version if record else None):
         raise _stale()
     now = utcnow()
     session.exec(delete(RideshareBankRecipientSetup).where(
@@ -233,6 +274,8 @@ def _setup_view(attempt: RideshareBankRecipientSetup) -> RecipientSetup:
 @router.post("/setup", response_model=RecipientSetup)
 def begin_recipient_setup(body: ExpectedRecipient, response: Response, session: Database,
                           runtime: Runtime, credentials: Credentials) -> RecipientSetup:
+    if runtime is not None and runtime.test_widget is not None:
+        raise _unavailable()
     driver, fingerprint = _authenticated_driver(credentials, session)
     result = _setup_view(_begin_setup(session, driver, fingerprint, body.version, runtime))
     session.commit()
@@ -248,7 +291,10 @@ def begin_widget_setup(body: ExpectedRecipient, response: Response, session: Dat
         raise _unavailable()
     attempt = _begin_setup(session, driver, _login_fingerprint(sid), body.version, runtime, via_widget=True)
     ticket = WidgetLogin.current(driver, sid).issue_widget_ticket(runtime.cipher, attempt.id)
-    result = WidgetSetup(**_setup_view(attempt).model_dump(), ticket=ticket)
+    view = _setup_view(attempt)
+    if runtime.test_widget is not None:
+        view.mode = "yookassa_test"
+    result = WidgetSetup(**view.model_dump(), ticket=ticket)
     session.commit()
     response.headers["Cache-Control"] = "no-store"
     return result
@@ -295,6 +341,8 @@ def confirm_recipient_setup(setup_id: SetupId, body: RecipientConsent, response:
                             runtime: Runtime, credentials: Credentials) -> RecipientConfirmation:
     driver, fingerprint = _authenticated_driver(credentials, session)
     attempt = _owned_attempt(session, driver, fingerprint, setup_id)
+    if runtime is not None and runtime.test_widget is not None and attempt.confirmed_at is None:
+        raise _unavailable()
     token = body.token.get_secret_value()
     if not body.consent or not re.fullmatch(r"synthetic-[a-f0-9]{32}", token):
         raise herr(422, "Подтверди реквизит для выплат.", "Түләү реквизитын раҫла.", code="bank_recipient_consent_required")
@@ -345,7 +393,8 @@ def _widget_scope_current(session: Session, driver: User, attempt: RideshareBank
     if runtime is None or switches is None or not _matches_setup(attempt, runtime, switches, utcnow()):
         return False
     record = session.get(RideshareBankRecipient, driver.id, populate_existing=True)
-    return (record.version if record is not None else None) == attempt.expected_version
+    return (_can_use_test_recipient(runtime, record)
+            and (record.version if record is not None else None) == attempt.expected_version)
 
 
 def _discard_widget(session: Session, attempt: RideshareBankRecipientSetup) -> None:
@@ -353,15 +402,14 @@ def _discard_widget(session: Session, attempt: RideshareBankRecipientSetup) -> N
     session.commit()
 
 
-@router.post("/setup/{setup_id}/widget-capture", status_code=204)
-def capture_widget_token(setup_id: SetupId, body: WidgetCapture, response: Response, session: Database,
-                         runtime: Runtime) -> None:
-    if runtime is None:
-        raise _not_found()
-    login = read_widget_ticket(runtime.cipher, setup_id, body.ticket.get_secret_value(), _SETUP_DURATION)
+def _active_widget_attempt(session: Session, runtime: BankRuntime, setup_id: str, ticket: str, *,
+                           lock: bool) -> tuple[RideshareBankRecipientSetup, WidgetLogin]:
+    login = read_widget_ticket(runtime.cipher, setup_id, ticket, _SETUP_DURATION,
+                               verified_shop=lock and runtime.test_widget is not None)
     if login is None:
         raise _not_found()
-    driver = lock_refresh_user(session, login.user_id)
+    driver = (lock_refresh_user(session, login.user_id) if lock
+              else session.get(User, login.user_id, populate_existing=True))
     if driver is None:
         raise _not_found()
     attempt = _owned_attempt(session, driver, _login_fingerprint(login.sid), setup_id, via_widget=True)
@@ -371,14 +419,53 @@ def capture_widget_token(setup_id: SetupId, body: WidgetCapture, response: Respo
     if (active is None or active.user_id != driver.id or active.revoked_at is not None or
             WidgetLogin.current(driver, login.sid) != login or driver.role != UserRole.driver or
             is_placeholder_phone(driver.phone)):
-        _discard_widget(session, attempt)
+        if lock:
+            _discard_widget(session, attempt)
         raise _not_found()
-    current_scope = _widget_scope_current(session, driver, attempt, runtime, lock=True)
+    current_scope = _widget_scope_current(session, driver, attempt, runtime, lock=lock)
     if not current_scope or active.access_expires_at <= utcnow():
-        _discard_widget(session, attempt)
+        if lock:
+            _discard_widget(session, attempt)
         raise _stale()
+    return attempt, login
+
+
+@router.post("/setup/{setup_id}/widget-open", response_model=WidgetOpen)
+def open_test_widget(setup_id: SetupId, body: WidgetTicket, response: Response, session: Database,
+                     runtime: Runtime) -> WidgetOpen:
+    if runtime is None or runtime.test_widget is None or settings.is_prod:
+        raise _not_found()
+    attempt, _ = _active_widget_attempt(session, runtime, setup_id, body.ticket.get_secret_value(), lock=False)
+    ready = attempt.widget_token_ciphertext is not None
+    session.rollback()
+    response.headers["Cache-Control"] = "no-store"
+    if ready:
+        return WidgetOpen(capture_ready=True)
+    try:
+        runtime.test_widget.verify_shop()
+    except BankOutcomeUnknown:
+        raise herr(503, "Не удалось подтвердить тестовый магазин.", "Һынау магазинын раҫлап булманы.",
+                   code="bank_recipient_test_shop_unverified") from None
+    attempt, login = _active_widget_attempt(session, runtime, setup_id, body.ticket.get_secret_value(), lock=False)
+    if attempt.widget_token_ciphertext is not None:
+        return WidgetOpen(capture_ready=True)
+    ticket = login.issue_widget_ticket(runtime.cipher, setup_id, verified_shop=True)
+    return WidgetOpen(shop_id=runtime.test_widget.shop_id, capture_ticket=ticket, capture_ready=False)
+
+
+@router.post("/setup/{setup_id}/widget-capture", status_code=204)
+def capture_widget_token(setup_id: SetupId, body: WidgetCapture, response: Response, session: Database,
+                         runtime: Runtime) -> None:
+    if runtime is None:
+        raise _not_found()
+    attempt, _ = _active_widget_attempt(session, runtime, setup_id, body.ticket.get_secret_value(), lock=True)
     token = body.token.get_secret_value()
-    if not re.fullmatch(r"synthetic-[a-f0-9]{32}", token):
+    synthetic = re.fullmatch(r"synthetic-[a-f0-9]{32}", token) is not None
+    if runtime.test_widget is None:
+        valid = synthetic
+    else:
+        valid = not synthetic and re.fullmatch(r"[!-~]{1,2048}", token) and not token.isdecimal()
+    if not valid:
         raise herr(422, "Реквизит не подтверждён.", "Реквизит раҫланмаған.", code="bank_recipient_widget_invalid")
     if attempt.widget_token_ciphertext is None:
         attempt.widget_token_ciphertext = seal_widget_token(runtime.cipher, attempt, token)
@@ -450,6 +537,9 @@ def cancel_widget_setup(setup_id: SetupId, response: Response, session: Database
 def revoke_recipient(body: ExpectedRecipient, response: Response, session: Database, runtime: Runtime,
                      credentials: Credentials) -> RecipientState:
     driver, _ = _authenticated_driver(credentials, session)
+    current = session.get(RideshareBankRecipient, driver.id, populate_existing=True)
+    if not _can_use_test_recipient(runtime, current):
+        raise _stale()
     try:
         save_bank_recipient(session, driver.id, None, expected_version=body.version)
     except BankRecipientUnavailable:

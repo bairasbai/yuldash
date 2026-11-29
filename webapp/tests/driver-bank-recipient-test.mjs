@@ -34,12 +34,13 @@ async function withCard(configure, check) {
   const fixture = {
     generation: props.generation, sessionId: "a".repeat(64),
     state: original, receipt: null, confirm: null, captured: false, outage: false, blockStorage: false,
+    mode: attempt.mode,
     async command(path, owner, options) {
       assert.equal(owner.userId, props.userId);
       calls.push({ path, method: options.method, body: options.body, oneShot: options.oneShot });
       if (options.method === "POST") assert.equal(options.oneShot, true);
       if (path === base && !this.outage) return this.state;
-      if (path === `${base}/setup/widget`) return { ...attempt, ticket };
+      if (path === `${base}/setup/widget`) return { ...attempt, mode: this.mode, ticket };
       if (path === `${base}/setup/${attempt.setup_id}/widget` && options.method === "DELETE") {
         assert.equal(options.oneShot, true);
         this.captured = false;
@@ -103,6 +104,7 @@ async function startAndCapture(ui, fixture, calls) {
   const fragment = new URLSearchParams(url.hash.slice(1));
   assert.equal(fragment.get("id"), attempt.setup_id);
   assert.equal(fragment.get("ticket"), ticket);
+  assert.equal(fragment.get("mode"), fixture.mode === "yookassa_test" ? fixture.mode : null);
   fixture.captured = true;
   await click(ui, "Проверить статус");
 }
@@ -232,3 +234,25 @@ await withCard((fixture) => {
     legacy.unmount();
   }
 });
+
+await withCard((fixture) => {
+  fixture.mode = "yookassa_test";
+  fixture.confirm = () => { fixture.state = connected; fixture.receipt = receipt; return receipt; };
+}, async (ui, fixture, calls, stored) => {
+  await startAndCapture(ui, fixture, calls);
+  const [recovery] = stored.values();
+  assert.equal(JSON.parse(recovery).mode, "yookassa_test");
+  assert.ok(!recovery.includes(ticket));
+  ui.unmount();
+  const reopened = mount(Card, props);
+  try {
+    await reopened.settle();
+    await click(reopened, "Подтвердить реквизит");
+    const [command] = calls.filter((call) => call.path.endsWith("/widget-confirm"));
+    assert.deepEqual(JSON.parse(command.body), { consent: true });
+    assert.equal(calls.filter((call) => call.path.endsWith("/confirm")).length, 0);
+  } finally {
+    reopened.unmount();
+  }
+});
+console.log("✓ Режим тестового магазина восстанавливается без билета и банковского токена");

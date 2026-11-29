@@ -13,13 +13,13 @@ from .rideshare_bank_provider import BankOutcomeUnknown, configure_yookassa_test
 
 def _verify_test_shop() -> int:
     logger = logging.getLogger(__name__)
+    shop = configure_yookassa_test_shop(settings)
+    if shop is None:
+        logger.error("Rideshare bank test shop is not configured for dev")
+        return 2
     with httpx.Client(timeout=5.0, follow_redirects=False, trust_env=False) as client:
-        provider = configure_yookassa_test_shop(settings, client)
-        if provider is None:
-            logger.error("Rideshare bank test shop is not configured for dev")
-            return 2
         try:
-            provider.verify_test_shop()
+            shop.provider(client).verify_test_shop()
         except BankOutcomeUnknown:
             logger.error("Rideshare bank test shop could not be verified")
             return 1
