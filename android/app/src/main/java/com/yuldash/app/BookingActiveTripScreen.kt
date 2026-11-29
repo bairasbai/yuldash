@@ -652,6 +652,9 @@ internal fun BookingScreen(
                 }
             } else if (bookingCancelled) {
                 item { BookingCancelledCard(declined = details?.declined == true) }   // RideshareDecline.kt
+                if (bookingId != null && details?.role == "passenger") item(key = "passenger-trip-status") {
+                    CancelledPassengerStatusRecoveryCard(bookingId, detailsSession, ::isBookingDisplayCurrent)
+                }
             }
             if (detailsLoading) {
                 item {
@@ -1397,12 +1400,14 @@ internal fun ActiveTripContent(
     var tripPass by offlinePassState::pass
     fun isTripDetailsCurrent() = voiceScope.isActive && isTripSessionCurrent() && bookingStatus != "done" && bookingStatus != "cancelled"
     fun isTripChatActive() = isTripDetailsCurrent() && (bookingId == null || OfflineTripSnapshots.allowsLive(bookingId))
-    LaunchedEffect(bookingId, terminalHint) {
+    val verifiedCancellation = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::terminal) }?.takeIf {
+        it.inTransit && it.status == "cancelled" && it.role == role && role == "passenger" && it.owner == tripOwner
+    }
+    LaunchedEffect(bookingId, terminalHint, verifiedCancellation) {
         val id = bookingId ?: return@LaunchedEffect
-        val hint = terminalHint ?: return@LaunchedEffect
         val accepted = OfflineTripSnapshots.terminal(id) ?: return@LaunchedEffect
-        if (isTripSessionCurrent() && hint.bookingId == id && accepted.owner == tripOwner &&
-            accepted.status == hint.status && accepted.role == hint.role) {
+        val matchesHint = terminalHint?.let { it.bookingId == id && accepted.status == it.status && accepted.role == it.role } == true
+        if (isTripSessionCurrent() && accepted.owner == tripOwner && (matchesHint || accepted == verifiedCancellation)) {
             // Apply the accepted server fact before terminal cleanup observes the new status.
             // The incoming hint alone cannot promote an ordinary cancellation to in-transit help.
             inTransit.acceptTerminal(accepted.status, accepted.inTransit)
@@ -1660,6 +1665,25 @@ internal fun ActiveTripContent(
     val stageBlocked = role == "driver" && bookingId?.let { driverDecisions?.blocked?.invoke(it) } == true
     val liveTripAccess = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::allowsLive) == true }
     RevealPendingDriverDecision(activeTripListState, bookingId, driverDecisions?.hasPending == true && !showChat && liveTripAccess)
+    val passengerStatusContent: (@Composable () -> Unit)? = if (role == "passenger" && bookingId != null) { {
+        if (bookingStatus == "cancelled") CancelledPassengerStatusRecoveryCard(bookingId, tripSession, ::isTripSessionCurrent)
+        else {
+            val forAnother = authorityRevision.let { visibleBookingTraveler(currentTripPrivateDetails(bookingId)?.traveler) != null }
+            PassengerTripStatusRecoveryCard(bookingId, tripSession, bookingStatus, forAnother, ::isTripSessionCurrent,
+                canSubmit = { role == "passenger" && bookingStatus == "onboard" && isTripChatActive() },
+                onArrivalReported = { if (bookingStatus == "onboard" && isTripChatActive()) status = "arrived" }) {
+                if (it == "done") acceptBookingStatus(it)
+                else if (it == "cancelled" && role == "passenger") {
+                    OfflineTripSnapshots.terminal(bookingId)?.takeIf { terminal ->
+                        terminal.owner == tripOwner && terminal.role == role && terminal.status == it
+                    }?.let { terminal ->
+                        inTransit.acceptTerminal(terminal.status, terminal.inTransit)
+                        acceptBookingStatus(terminal.status)
+                    }
+                } else if (it != bookingStatus) tripDetails.retry()
+            }
+        }
+    } } else null
     val gpsAction = rememberDriverGpsAction(bookingId)
     fun updateTripStatus(st: String) {
         val bid = bookingId
@@ -1708,42 +1732,9 @@ internal fun ActiveTripContent(
                 DriverGpsActions.fail(gpsTicket)
                 if (st == "done") { driverFinishing = false; showDriverFinishConfirmation = false }
             } }
-        } else {
-            val previousStatus = status
+        } else if (bid == null) {
             status = st
-            if (bid == null) {
-                if (st == "done") bookingStatus = "done"
-            } else voiceScope.launch {
-                if (!isTripSessionCurrent()) return@launch
-                ApiClient.setTripStatus(bid, st)
-                    .onSuccess {
-                        if (!isTripSessionCurrent()) return@onSuccess
-                        if (st == "done") {
-                            bookingStatus = "done"
-                        } else boardingGate.readFresh(bid).onSuccess { s ->
-                                if (!acceptBookingStatus(s.status, s.boardingUndo, s.boardingUndoSec)) return@onSuccess
-                            if (!isTripSessionCurrent()) return@onSuccess
-                            if (s.role.isNotBlank()) role = s.role
-                            driverPhase = s.driverPhase
-                            arrivalVerified = s.arrivalVerified
-                            aloneWithDriver = s.aloneWithDriver; peerId = s.peerId; boardingUndoSec = s.boardingUndoSec
-                            inTransit.accept(s)
-                        }
-                    }
-                    .onFailure { e ->
-                        if (!isTripSessionCurrent()) return@onFailure
-                        if (e !is ApiException) {
-                            val saved = withContext(Dispatchers.IO) { Outbox.enqueue(context, Outbox.newTripStatus(bid, st), queueSession) }
-                            if (!isTripSessionCurrent()) return@onFailure
-                            if (!saved && status == st) status = previousStatus
-                            Toast.makeText(context, if (saved) queuedMsg else queueSaveFailMsg, Toast.LENGTH_SHORT).show()
-                        } else {
-                            // Снять свою отметку об успехе только пока её не сменила другая команда.
-                            if (status == st) status = previousStatus
-                            Toast.makeText(context, serverSaid(e, statusErrMsg), Toast.LENGTH_LONG).show()
-                        }
-                    }
-            }
+            if (st == "done") bookingStatus = "done"
         }
     }
 
@@ -1769,7 +1760,8 @@ internal fun ActiveTripContent(
 
     // Отменили, когда пассажир был в машине (23.10.2026): не закрываемся — SOS, «Застрял», разбор, машина и номер.
     if (bookingId != null && bookingStatus == "cancelled" && inTransit.keepsScreen(role)) {
-        CancelledInTransitScreen(bookingId, inTransit, tripSession, onSos, onClose = onTripEnd, onShown = onTripStopped)
+        CancelledInTransitScreen(bookingId, inTransit, tripSession, onSos, onClose = onTripEnd, onShown = onTripStopped,
+            passengerStatus = passengerStatusContent)
         return
     }
     // Данные поездки и действия открываются по действующему допуску. Загрузчики и повтор остаются доступны.
@@ -1785,7 +1777,8 @@ internal fun ActiveTripContent(
         }
         ActiveTripUnverifiedScreen(tripDetails.loading || tripDetails.needsReload,
             tripDetails.failure ?: IllegalStateException(), { if (isTripDetailsCurrent()) tripDetails.retryUnverified() },
-            onBack, cancelled = bookingStatus == "cancelled")
+            onBack, cancelled = bookingStatus == "cancelled",
+            passengerStatus = passengerStatusContent.takeIf { bookingStatus == "cancelled" })
         return
     }
 
@@ -1831,7 +1824,8 @@ internal fun ActiveTripContent(
         bottomBar = {
             if (canChangeTripStatus) {
                 ActiveTripDecisionBar(
-                    primaryText = activeTripActionLabel(nextTripStatus), statusBlocked = stageBlocked,
+                    primaryText = activeTripActionLabel(nextTripStatus).takeUnless { bookingId != null && role == "passenger" },
+                    statusBlocked = stageBlocked,
                     onMessage = { showChatView(true) },   // переписка — отдельным экраном, как в мессенджерах
                     unread = chat.unread,
                     onPrimary = {
@@ -1858,6 +1852,7 @@ internal fun ActiveTripContent(
         ) {
             driverDecisions?.recovery?.let { recovery -> item(key = "driver-decision-recovery") { recovery() } }
             if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") { DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0) }
+            if (passengerStatusContent != null) item(key = "passenger-trip-status") { passengerStatusContent() }
             item(key = "boarding-code-save") {
                 AnimatedVisibility(visible = codeSaveFailed && terminalBooking == null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

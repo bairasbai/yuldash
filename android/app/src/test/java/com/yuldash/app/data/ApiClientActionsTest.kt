@@ -97,16 +97,6 @@ class ApiClientActionsTest {
     }
 
     @Test
-    fun setTripStatus_postsStatus() = runBlocking {
-        server.enqueue(json("{}"))
-        ApiClient.setTripStatus(bookingId = 8, status = "started").getOrThrow()
-        val rec = server.takeRequest()
-        assertEquals("POST", rec.method)
-        assertEquals("/bookings/8/trip-status", rec.path)
-        assertTrue(rec.body.readUtf8().contains("\"status\":\"started\""))
-    }
-
-    @Test
     fun driverStatus_postsDepartedSignal() = runBlocking {
         server.enqueue(json("{}"))
         ApiClient.driverStatus(bookingId = 8, status = "departed").getOrThrow()

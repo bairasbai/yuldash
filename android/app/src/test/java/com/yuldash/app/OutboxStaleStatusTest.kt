@@ -70,7 +70,7 @@ class OutboxStaleStatusTest {
 
     @Test
     fun `вчерашний статус не уезжает пассажиру`() = runBlocking {
-        Outbox.enqueue(ctx, old("trip_status", hoursAgo = 20))
+        Outbox.enqueue(ctx, old("driver_status", hoursAgo = 20))
         Outbox.flush(ctx)      // сети нет — отправка не пройдёт, но протухшее должно исчезнуть
         assertEquals(
             "статус двадцатичасовой давности остался в очереди — он уедет и соврёт про «на месте»",
@@ -80,7 +80,7 @@ class OutboxStaleStatusTest {
 
     @Test
     fun `свежий статус остаётся в очереди и ждёт сети`() {
-        Outbox.enqueue(ctx, old("trip_status", hoursAgo = 1))
+        Outbox.enqueue(ctx, old("driver_status", hoursAgo = 1))
         runBlocking { Outbox.flush(ctx) }
         assertEquals(
             "статус часовой давности выбросили — а связь в дороге пропадает и на дольше",

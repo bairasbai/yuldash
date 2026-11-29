@@ -50,7 +50,7 @@ class OutboxTest {
     @After
     fun teardown() {
         Outbox.clearAll()
-        ApiClient.testBaseUrl = null
+        ApiClient.resetForTest()
         server.shutdown()
     }
 
@@ -82,17 +82,20 @@ class OutboxTest {
 
     @Test
     fun `связь вернулась — очередь уходит по порядку и пустеет`() = runBlocking {
+        ApiClient.saveToken(COMMAND_TEST_TOKEN)
         Outbox.enqueue(ctx, Outbox.newMessage(7, "еду к остановке"))
-        Outbox.enqueue(ctx, Outbox.newTripStatus(7, "boarded"))
+        val legacy = Outbox.newTripStatus(7, "done")
+        Outbox.enqueue(ctx, legacy)
         Outbox.enqueue(ctx, Outbox.newDriverStatus(7, "arrived"))
-        repeat(3) { server.enqueue(ok()) }
+        repeat(2) { server.enqueue(ok()) }
 
         assertTrue(Outbox.flush(ctx))
         assertFalse("после успешной отправки очередь обязана опустеть", Outbox.hasPending(ctx))
 
-        // Порядок важен: «сел в машину» не может уйти раньше «еду к остановке».
-        val first = server.takeRequest()
-        assertTrue("первым уходит то, что нажали первым", first.path!!.contains("/messages"))
+        assertEquals("/bookings/7/messages", server.takeRequest().path)
+        assertEquals("/bookings/7/driver-status", server.takeRequest().path)
+        assertEquals(2, server.requestCount)
+        assertEquals(listOf(legacy), Outbox.legacyPassengerStatuses(ctx, 7, ApiClient.queueSessionGeneration()))
     }
 
     @Test
@@ -102,12 +105,12 @@ class OutboxTest {
         val generation = ApiClient.queueSessionGeneration()
         val item = OutboxAction(1L, 21, "driver_status", "boarded", System.currentTimeMillis() - 20 * 3_600_000L)
         assertTrue(Outbox.enqueue(ctx, item, generation))
-        assertTrue(Outbox.enqueue(ctx, Outbox.newTripStatus(22, "arriving"), generation))
+        assertTrue(Outbox.enqueue(ctx, Outbox.newDriverStatus(22, "departed"), generation))
         server.enqueue(ok().setBody("""{"role":"driver","status":"confirmed","boarding_undo_confirmed_id":"corrected"}"""))
         server.enqueue(ok())
         assertTrue(Outbox.flush(ctx, generation))
         val requests = List(2) { checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
-        assertEquals(listOf("GET /bookings/21/role", "POST /bookings/22/trip-status"), requests.map { "${it.method} ${it.path}" })
+        assertEquals(listOf("GET /bookings/21/role", "POST /bookings/22/driver-status"), requests.map { "${it.method} ${it.path}" })
         assertEquals(listOf(item), Outbox.pendingLegacyDriverStages(ctx, generation).getOrThrow())
         assertTrue(Outbox.reviewLegacyDriverStage(ctx, generation, item, close = true).getOrThrow())
         assertTrue(Outbox.pendingLegacyDriverStages(ctx, generation).getOrThrow().isEmpty())

@@ -1047,9 +1047,11 @@ object ApiClient {
         expectedGeneration, previousKey, retry, onPrepared)
 
     internal suspend fun bookingCommandRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null,
-        blockDuringDeletion: Boolean = false, withoutAuthReplay: Boolean = false): Result<JSONObject> =
+        blockDuringDeletion: Boolean = false, withoutAuthReplay: Boolean = false, denialBookingId: Int? = null): Result<JSONObject> =
         call(method, path, null, auth = true, expectedGeneration = generation, idempotencyKey = key,
             singleAttemptMutation = true, wireBody = body, expectedBase = base,
+            snapshotRead = denialBookingId?.let { SnapshotTransportRead(it, SnapshotAuthorityKind.ROLE, generation, OfflineTripSnapshots) }
+                ?: SnapshotTransportRead.denialFor(path, generation, auth = true),
             admitWire = if (blockDuringDeletion) ({ BookingCommandApi.publicationAllowed(generation) }) else null,
             withoutAuthReplay = withoutAuthReplay)
 
@@ -1683,9 +1685,6 @@ object ApiClient {
                     }
                     QueuedActionResult.MessageAccepted(receipt)
                 }
-            "trip_status" -> OfflineTripSnapshotHooks.tripStatus(action.bookingId, action.payload, generation) {
-                call("POST", "/bookings/${action.bookingId}/trip-status", JSONObject().put("status", action.payload), auth = true, expectedGeneration = generation)
-            }.map { QueuedActionResult.ActionApplied }
             "driver_status" -> if (action.needsDriverStageReview()) {
                 reconcileLegacyDriverStatus(action, generation).mapCatching { settled ->
                     check(settled) { "Previous driver status is unresolved" }
@@ -2372,10 +2371,6 @@ object ApiClient {
             link = liveLinkOrNull(j),
         )
     }
-
-    suspend fun setTripStatus(bookingId: Int, status: String): Result<Unit> =
-        OfflineTripSnapshotHooks.tripStatus(bookingId, status, queueSessionGeneration()) { generation ->
-            call("POST", "/bookings/$bookingId/trip-status", JSONObject().put("status", status), auth = true, expectedGeneration = generation) }
 
     /** Оценить вторую сторону поездки (1..5 звёзд) + опц. текстовый отзыв (≤500, идёт на модерацию)
      *  и быстрые метки («вежливый», «вовремя») — коды из закрытого списка, сервер их фильтрует. */

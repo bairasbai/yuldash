@@ -11,7 +11,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.MemoryDiskPreferences
+import com.yuldash.app.data.Outbox
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.data.TripPassAuthorityFixture
@@ -113,6 +115,8 @@ class ActiveTripPassengerContactsTest {
 
     @Before fun setup() {
         ApiClient.resetForTest()
+        BookingCommandApi.init(MemoryDiskPreferences())
+        Outbox.initStores(MemoryDiskPreferences(), null)
         TripPassStore.initStores(passPlain, passSecure)
         assertNull(TripPassStore.load(context, 42))
         server = MockWebServer().apply {
@@ -123,6 +127,14 @@ class ActiveTripPassengerContactsTest {
                         return if (request.method == "GET" && request.path == "/bookings/42/role")
                             MockResponse().setHeader("Content-Type", "application/json").setBody(roleJson())
                         else MockResponse().setResponseCode(503).setBody("{}")
+                    }
+                    if (request.method == "GET" && request.path == "/me") {
+                        // Account identity for the passenger command store is independent of the trip ledger.
+                        if (request.getHeader("Authorization") != "Bearer ${TripPassAuthorityFixture.jwt(7)}") {
+                            return MockResponse().setResponseCode(401)
+                        }
+                        return MockResponse().setHeader("Content-Type", "application/json")
+                            .setBody("""{"id":7,"created_at":"2026-01-01T00:00:00Z"}""")
                     }
                     requests.add("${request.method} ${request.path}")
                     if (request.method != "GET") return MockResponse().setResponseCode(405)
@@ -541,9 +553,9 @@ class ActiveTripPassengerContactsTest {
         pumpPollPeriod()
         compose.waitUntil(15000) {
             settle()
-            onboardDetailsHeld.count == 0L &&
-                compose.onAllNodesWithText("Доехал").fetchSemanticsNodes().isNotEmpty()
+            onboardDetailsHeld.count == 0L && runCatching { scrollTo("Доехал") }.isSuccess
         }
+        compose.onNodeWithText("Доехал").assertIsEnabled()
         // ROLE уже сменил эпоху: старый код закрыт до новой DETAILS и своего CODE GET.
         compose.waitForIdle()
         assertNull(OfflineTripSnapshots.currentBoardingCode(42)?.takeIf { it.isNotBlank() })
@@ -789,17 +801,19 @@ class ActiveTripPassengerContactsTest {
         if (orderInitialDetails) {
             // ROLE этого mount должен завершиться до DETAILS: одинаковый свежий ROLE не
             // обязан сохранять write-ticket прежней DETAILS ради тестового порядка ответов.
+            // Индикатор стадии не зависит от отдельной загрузки сохранённых отметок.
             try {
                 val ready = when {
                     role == "driver" -> "Я выехал"
-                    status == "onboard" -> "Доехал"
+                    status == "onboard" -> "В пути"
                     else -> "Водитель отметит посадку"
                 }
                 compose.waitUntil(15000) {
                     settle()
                     requests.contains("GET /bookings/42/role") &&
                         OfflineTripSnapshots.version.value > authorityBeforeMount &&
-                        compose.onAllNodesWithText(ready).fetchSemanticsNodes().isNotEmpty()
+                        if (status == "onboard") runCatching { scrollTo(ready) }.isSuccess
+                        else compose.onAllNodesWithText(ready).fetchSemanticsNodes().isNotEmpty()
                 }
             } finally { releaseOrderedDetails.countDown() }
         }

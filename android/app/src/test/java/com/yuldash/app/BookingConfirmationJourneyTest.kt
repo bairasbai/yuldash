@@ -14,6 +14,9 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingCommandApi
+import com.yuldash.app.data.CommandIntent
+import com.yuldash.app.data.PassengerTripStage
+import com.yuldash.app.data.PassengerTripStatusApi
 import com.yuldash.app.data.TripPassAuthorityFixture
 import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.data.Outbox
@@ -93,12 +96,13 @@ class BookingConfirmationJourneyTest {
                             """{"id":42,"ride_id":7,"passenger_id":7,"status":"confirmed"}"""
                         }
                         path == "/bookings/mine" -> """{"items":[{"id":42,"ride_id":7,"status":"$status","seats":1,"price":750,"from_city":"Пункт А","to_city":"Пункт Б","driver_name":"Тестовый водитель"}]}"""
-                        path == "/bookings/42/trip-status" -> {
+                        path == "/bookings/42/commands/v1/trip-status" -> {
                             if (request.getHeader("Authorization") != "Bearer ${TripPassAuthorityFixture.jwt(7)}") return response(path, "{}", 403)
+                            if (request.getHeader("Idempotency-Key").isNullOrBlank()) return response(path, "{}", 422)
                             val next = JSONObject(request.body.readUtf8()).getString("status")
                             tripStatuses.add(next)
                             if (next == "done") status = "done"
-                            "{}"
+                            """{"id":42,"ride_id":7,"passenger_id":7,"status":"$status"}"""
                         }
                         path == "/trips/42/receipt" -> """{"booking_id":42,"ride_id":7,"role":"passenger","from_city":"Пункт А","to_city":"Пункт Б","amount":750,"pay_method":"cash","my_stars":0,"counterparty_name":"Тестовый водитель"}"""
                         path == "/bookings/42/tip" -> """{"already_thanked":false}"""
@@ -242,12 +246,27 @@ class BookingConfirmationJourneyTest {
         // Водитель отметил «Сел» — пассажир узнаёт это из очередного опроса состояния (раз в ~12 с).
         status = "onboard"
         advance(14_000)
-        waitForText("Доехал")
-        compose.onNodeWithText("Доехал").performClick()
+        awaitInList("Доехал")
+        compose.onNodeWithText("Доехал").assertIsEnabled().performClick()
         compose.waitUntil(15000) { tripStatuses.contains("arrived") }
-        waitForText("Завершить")
-        compose.onNodeWithText("Завершить").performClick()
-        waitForText("Поездка завершена")
+        // The lazy item can be recycled after scrolling. The saved command is the durable arrival result.
+        val arrival = requireNotNull(kotlinx.coroutines.runBlocking {
+            PassengerTripStatusApi.saved(42, ApiClient.queueSessionGeneration()).getOrThrow()
+        })
+        compose.waitUntil(15000) {
+            settle()
+            runCatching {
+                compose.onNodeWithText("Поездка завершена").assertIsEnabled()
+            }.isSuccess
+        }
+        val acceptedArrival = kotlinx.coroutines.runBlocking {
+            PassengerTripStatusApi.saved(42, ApiClient.queueSessionGeneration()).getOrThrow()
+        }
+        assertEquals(CommandIntent.State.Applied, acceptedArrival?.state)
+        assertEquals(PassengerTripStage.Arrived, acceptedArrival?.let(PassengerTripStatusApi::stage))
+        assertEquals(arrival.key, acceptedArrival?.key)
+        compose.onNodeWithText("Поездка завершена").performClick()
+        compose.waitUntil(15000) { tripStatuses.contains("done") }
         assertEquals("пассажир сам посадку не отмечает", listOf("arrived", "done"), tripStatuses.toList())
         compose.waitUntil(15000) {
             settle()

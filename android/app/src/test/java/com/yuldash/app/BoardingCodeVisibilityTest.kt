@@ -203,7 +203,9 @@ class BoardingCodeVisibilityTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Назови код водителю перед посадкой").fetchSemanticsNodes().isNotEmpty()
         }
-        assertFalse("пассажир сам посадку не отмечает", requests.any { it.startsWith("POST /bookings/42/trip-status") })
+        assertFalse("пассажир сам посадку не отмечает", requests.any {
+            it == "POST /bookings/42/trip-status" || it == "POST /bookings/42/commands/v1/trip-status"
+        })
     }
 
     private fun openScreen() {

@@ -339,6 +339,7 @@ internal fun RideshareCompletedSession(
             }
         },
         onSupport = { if (isCurrent()) onSupport() },
+        passengerStatus = if (effectiveRole == "passenger") { { PassengerTripStatusRecoveryCard(bookingId, completedSession, "done", false, ::isCurrent) } } else null,
         problemReport = if (reportTo > 0) { { PassengerAfterTripReport(bookingId, reportTo, counterpartyName) } } else null,
         travelerContact = receipt?.role?.let { role ->
             { CompletedBookingTraveler(bookingId, completedSession, role, counterpartyName, ::canAct) }
@@ -398,6 +399,7 @@ internal fun RideshareCompletedContent(
     bankPayment: CardPaymentRead? = null,
     bankObligation: Boolean = false,
     cardCheckout: CardCheckoutControls? = null,
+    passengerStatus: (@Composable () -> Unit)? = null,
 ) {
     Scaffold(
         containerColor = CanonBg,
@@ -427,6 +429,7 @@ internal fun RideshareCompletedContent(
                 }
             }
             item { RideshareCompletedHero(isDriver = isDriver, name = counterpartyName, from = from, to = to) }
+            if (passengerStatus != null) item(key = "passenger-trip-status") { passengerStatus() }
             item {
                 RideshareCompletedPerson(
                     isDriver = isDriver,

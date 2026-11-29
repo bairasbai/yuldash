@@ -89,6 +89,14 @@ class ActiveTripRealtimeSessionTest {
                         return MockResponse().setBody("{}")
                     }
                     val body = when (path) {
+                        "/me" -> {
+                            val userId = when (request.getHeader("Authorization")) {
+                                "Bearer $tokenA" -> 11
+                                "Bearer $tokenB" -> 33
+                                else -> return MockResponse().setResponseCode(401)
+                            }
+                            """{"id":$userId,"created_at":"2026-01-01T00:00:00Z"}"""
+                        }
                         "/bookings/42/role" -> """{"role":"passenger","status":"$bookingStatus","driver_phase":"departed"}"""
                         "/bookings/42/messages" -> {
                             if (holdHistory) {
@@ -142,7 +150,13 @@ class ActiveTripRealtimeSessionTest {
         }
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
         waitFor { authenticated.count == 0L && requests.any { it.first == "GET /bookings/42/details" } }
-        waitFor { compose.onAllNodesWithText(ready).fetchSemanticsNodes().isNotEmpty() }
+        waitFor {
+            if (bookingStatus != "onboard") compose.onAllNodesWithText(ready).fetchSemanticsNodes().isNotEmpty()
+            else runCatching {
+                compose.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange))
+                    .performScrollToNode(hasText(ready))
+            }.isSuccess
+        }
         pump(500)
         return Shadows.shadowOf(connectivity).networkCallbacks.filter { it !in before }
     }
@@ -245,6 +259,7 @@ class ActiveTripRealtimeSessionTest {
         compose.runOnIdle { oldClick() }
         pump(1500)
         assertNoOldBookingRequestAsB()
+        assertFalse(requests.any { it.first == "POST /bookings/42/commands/v1/trip-status" })
         compose.onAllNodesWithText("Доехал").assertCountEquals(0)
     }
 

@@ -167,15 +167,6 @@ internal object OfflineTripSnapshotHooks {
             }
         }
     }
-    suspend fun tripStatus(bookingId: Int, status: String, generation: Long, request: suspend (Long) -> Result<JSONObject>): Result<Unit> {
-        val ticket = OfflineTripSnapshots.ticket()?.takeIf { it.owner.generation == generation }
-        return request(generation).map {
-            if (status == "done") OfflineTripSnapshots.terminal(ticket, bookingId, status)
-            else if (ticket != null && OfflineTripSnapshots.current(ticket.owner)) {
-                OfflineTripSnapshots.privateChanged(ticket.owner, bookingId)
-            }
-        }
-    }
     suspend fun arriving(bookingId: Int, generation: Long, request: suspend () -> Result<JSONObject>): Result<NoShowTerms> {
         val ticket = OfflineTripSnapshots.gate.beginMutation(bookingId)?.takeIf { it.ticket.owner.generation == generation }
         return request().map { OfflineTripSnapshots.acknowledgePhase(ticket, "arriving", it.optString("status")); parseNoShowTerms(it) }

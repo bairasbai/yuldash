@@ -158,10 +158,18 @@ object Outbox {
 
     /** Сколько действий в очереди по конкретной брони (для плашки «N в очереди»). */
     @Synchronized fun count(context: Context, bookingId: Int): Int =
-        readAll(context)?.count { it.bookingId == bookingId && it.kind != "rate" && !it.needsDriverStageReview() } ?: 0
+        readAll(context)?.count { it.bookingId == bookingId && it.kind !in setOf("rate", "trip_status") && !it.needsDriverStageReview() } ?: 0
+
+    @Synchronized internal fun legacyPassengerStatuses(context: Context, bookingId: Int, generation: Long): List<OutboxAction> {
+        check(ApiClient.isCurrentSession(generation))
+        return checkNotNull(readAll(context)).filter { it.bookingId == bookingId && isLegacyPassengerStatus(it) }
+    }
+
+    private fun isLegacyPassengerStatus(action: OutboxAction) =
+        action.kind == "trip_status" && action.payload in setOf("arrived", "done")
 
     /** Есть ли вообще что отправлять (любая бронь) — чтобы не дёргать flush на пустой очереди при старте (M4). */
-    @Synchronized fun hasPending(context: Context): Boolean = readAll(context)?.isNotEmpty() == true
+    @Synchronized fun hasPending(context: Context): Boolean = readAll(context)?.any { it.kind != "trip_status" } == true
 
     /** Действие ещё ждёт отправки. Очередь не прочиталась — считаем, что ждёт: не прячем неотправленное. */
     @Synchronized fun contains(context: Context, action: OutboxAction): Boolean =
@@ -385,13 +393,14 @@ object Outbox {
                 val fresh = current.filter {
                     if (it.kind == "rate") QueuedRating.read(it)?.let { rating ->
                         rating.fresh() && rating.owner == OfflineTripSnapshots.currentOwner()?.namespace
-                    } == true else it.kind == "message" || it.needsDriverStageReview() || now - it.createdAt <= STATUS_MAX_AGE_MS
+                    } == true else if (it.kind == "trip_status") isLegacyPassengerStatus(it)
+                    else it.kind == "message" || it.needsDriverStageReview() || now - it.createdAt <= STATUS_MAX_AGE_MS
                 }
                 if (fresh.size != current.size) {
                     if (!writeAll(context, fresh)) return changed
                     changed = true
                 }
-                fresh.firstOrNull { it.id !in reviewedLegacy && (ratingId == null || (it.id == ratingId && it.kind == "rate")) &&
+                fresh.firstOrNull { it.kind != "trip_status" && it.id !in reviewedLegacy && (ratingId == null || (it.id == ratingId && it.kind == "rate")) &&
                     (it.kind != "rate" || (it.id !in attemptedRatings && !RateNotificationAction.locked(context))) }
             } ?: break
             if (!shouldContinue()) return changed

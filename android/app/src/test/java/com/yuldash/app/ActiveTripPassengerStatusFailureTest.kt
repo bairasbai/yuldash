@@ -11,6 +11,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingCommandApi
+import com.yuldash.app.data.PassengerTripStage
+import com.yuldash.app.data.PassengerTripStatusApi
+import kotlinx.coroutines.runBlocking
 import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.Outbox
 import com.yuldash.app.data.TripPassStore
@@ -25,7 +29,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowToast
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -41,31 +44,56 @@ class ActiveTripPassengerStatusFailureTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val mounted = mutableStateOf(false)
     private val posted = CopyOnWriteArrayList<String>()
+    private val keys = CopyOnWriteArrayList<String>()
+    private val checked = CopyOnWriteArrayList<String>()
     private lateinit var server: MockWebServer
     @Volatile private var responseCode = 200
     @Volatile private var bookingStatus = "onboard"
+    @Volatile private var tripRole = "passenger"
+    @Volatile private var cancelledInTransit = false
+    @Volatile private var receiptShowsCancellation = false
+    @Volatile private var cancellationRoleReads = 0
 
     @Before fun setup() {
         ApiClient.resetForTest()
-        ShadowToast.reset()
+        BookingCommandApi.init(MemoryDiskPreferences())
         TripPassStore.initStores(MemoryDiskPreferences(), null)
         Outbox.initStores(MemoryDiskPreferences(), null)
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path
-                    if (path == "/bookings/42/trip-status") {
+                    if (path == "/bookings/42/commands/v1/trip-status") {
+                        keys += requireNotNull(request.getHeader("Idempotency-Key"))
                         posted += request.body.readUtf8()
                         return MockResponse().setResponseCode(responseCode).setBody(
-                            if (responseCode == 200) "{}" else """{"detail":{"ru":"Переход отклонён","ba":"Күсеү кире ҡағылды"}}"""
+                            if (responseCode == 200) """{"id":42,"ride_id":17,"passenger_id":7,"status":"onboard"}""" else """{"detail":{"ru":"Переход отклонён","ba":"Күсеү кире ҡағылды"}}"""
                         )
                     }
                     val body = when (path) {
-                        "/bookings/42/role" -> JSONObject().put("role", "passenger").put("status", bookingStatus).put("driver_phase", "departed")
-                            .put("onboard_at", if (bookingStatus == "onboard") "2031-02-03T09:00:00.123456Z" else JSONObject.NULL).toString()
+                        "/me" -> """{"id":7,"created_at":"2026-01-01T00:00:00Z"}"""
+                        "/command-intents/${keys.lastOrNull()}" -> {
+                            checked += requireNotNull(path)
+                            if (receiptShowsCancellation) {
+                                bookingStatus = "cancelled"
+                                cancelledInTransit = true
+                                """{"state":"applied","scope":"booking.trip_status","ref_id":42,"ref_kind":"booking","current":{"id":42,"ride_id":17,"passenger_id":7,"status":"cancelled"},"result_code":null}"""
+                            } else {
+                                """{"state":"rejected","scope":"booking.trip_status","ref_id":null,"ref_kind":null,"current":null,"result_code":"boarding_undo_open"}"""
+                            }
+                        }
+                        "/bookings/42/role" -> {
+                            if (receiptShowsCancellation && bookingStatus == "cancelled" && ++cancellationRoleReads > 1) {
+                                return MockResponse().setResponseCode(503)
+                            }
+                            JSONObject().put("role", tripRole).put("status", bookingStatus).put("driver_phase", "departed")
+                                .put("cancelled_in_transit", cancelledInTransit)
+                                .put("onboard_at", if (bookingStatus == "onboard") "2031-02-03T09:00:00.123456Z" else JSONObject.NULL).toString()
+                        }
                         "/bookings/42/messages" -> """{"items":[]}"""
                         "/bookings/42/boarding-code" -> """{"code":"1234"}"""
                         "/bookings/42/details" -> JSONObject().put("booking_id", 42).put("ride_id", 17).put("role", "passenger").put("status", bookingStatus)
+                            .put("cancelled_in_transit", cancelledInTransit)
                             .put("onboard_at", if (bookingStatus == "onboard") "2031-02-03T09:00:00.123456Z" else JSONObject.NULL).toString()
                         else -> return MockResponse().setResponseCode(404).setBody("{}")
                     }
@@ -111,23 +139,17 @@ class ActiveTripPassengerStatusFailureTest {
         }
     }
 
-    private fun rejectedStatus(code: Int) {
-        responseCode = code
+    @Test fun conflictingArrivalAllowsANewAttemptAfterDefinitiveRejection() {
+        responseCode = 409
         open()
         compose.onNodeWithText("Доехал").performClick()
-        compose.waitUntil(15000) {
-            settle()
-            posted.size == 1 && ShadowToast.getTextOfLatestToast() == "Переход отклонён"
-        }
-        // The retry action must still be arrival, rather than the next false finish step.
-        waitFor("Доехал")
-        compose.onNodeWithText("Доехал").assertIsDisplayed()
+        waitFor("Переход отклонён", expectedPosts = 1)
         assertEquals(0, Outbox.count(context, 42))
         responseCode = 200
-        compose.onNodeWithText("Доехал").performClick()
-        waitFor("Завершить", expectedPosts = 2)
-        assertEquals(2, posted.size)
-        posted.forEach { assertEquals("arrived", org.json.JSONObject(it).getString("status")) }
+        compose.onNodeWithText("Доехал").assertIsEnabled().performClick()
+        waitFor("Отметка сохранена.", expectedPosts = 2)
+        assertEquals(2, keys.distinct().size)
+        posted.forEach { assertEquals("arrived", JSONObject(it).getString("status")) }
     }
 
     @Test fun forbiddenArrivalRevokesLiveAndRejectsRetainedRetry() {
@@ -138,12 +160,12 @@ class ActiveTripPassengerStatusFailureTest {
         compose.onNodeWithText("Доехал").performClick()
         compose.waitUntil(15000) {
             settle()
-            posted.size == 1 && ShadowToast.getTextOfLatestToast() == "Переход отклонён" &&
+            posted.size == 1 &&
                 !OfflineTripSnapshots.allowsLive(42) &&
                 compose.onAllNodesWithText("Доехал").fetchSemanticsNodes().isEmpty()
         }
         compose.onAllNodesWithText("Доехал").assertCountEquals(0)
-        compose.onAllNodesWithText("Завершить").assertCountEquals(0)
+        compose.onAllNodesWithText("Поездка завершена").assertCountEquals(0)
         assertNull(currentTripPrivateDetails(42))
         assertNull(OfflineTripSnapshots.privatePass(42))
         assertNull(TripPassStore.load(context, 42))
@@ -158,15 +180,96 @@ class ActiveTripPassengerStatusFailureTest {
         assertEquals("arrived", JSONObject(posted.single()).getString("status"))
         assertEquals(0, Outbox.count(context, 42))
     }
-    @Test fun conflictingArrivalKeepsTheSameRetryAction() = rejectedStatus(409)
-    @Test fun serverOutageKeepsTheSameRetryAction() = rejectedStatus(503)
+    @Test fun serverOutageOffersSameKeyManualRetry() {
+        responseCode = 503
+        open()
+        compose.onNodeWithText("Доехал").performClick()
+        waitFor("Повторить отправку", expectedPosts = 1)
+        compose.onAllNodesWithText("Доехал").assertCountEquals(0)
+        responseCode = 200
+        compose.onNodeWithText("Повторить отправку").assertIsEnabled().performClick()
+        waitFor("Отметка сохранена.", expectedPosts = 2)
+        assertEquals(1, keys.distinct().size)
+        assertEquals(1, posted.distinct().size)
+    }
+
+    @Test fun appliedArrivalReceiptAfterCancellationOpensHelpWithoutAnotherPost() {
+        responseCode = 503
+        open()
+        compose.onNodeWithText("Доехал").performClick()
+        waitFor("Проверить результат", expectedPosts = 1)
+        receiptShowsCancellation = true
+        compose.onNodeWithText("Проверить результат").performClick()
+
+        waitFor("SOS — нужна помощь", expectedPosts = 1)
+        assertTrue(OfflineTripSnapshots.terminal(42)?.inTransit == true)
+        assertFalse(OfflineTripSnapshots.allowsLive(42))
+        assertEquals(listOf("/command-intents/${keys.single()}"), checked.toList())
+        assertEquals(listOf("arrived"), posted.map { JSONObject(it).getString("status") })
+    }
 
     @Test fun acceptedArrivalAdvancesThePassengerAction() {
         open()
         compose.onNodeWithText("Доехал").performClick()
-        waitFor("Завершить", expectedPosts = 1)
+        waitFor("Отметка сохранена.", expectedPosts = 1)
         assertEquals(1, posted.size)
         assertEquals("arrived", org.json.JSONObject(posted.single()).getString("status"))
+    }
+
+    @Test fun reopenedOrdinaryCancellationLetsPassengerCheckTheSavedRequest() = checkAfterCancellation(false)
+
+    @Test fun reopenedInTransitCancellationKeepsHelpAndPendingRecovery() = checkAfterCancellation(true)
+
+    @Test fun freshDriverRoleRevokesPassengerActionsOnCancelledDetails() =
+        checkAfterCancellation(false, replaceRole = true)
+
+    private fun checkAfterCancellation(inTransit: Boolean, replaceRole: Boolean = false) {
+        responseCode = 503
+        runBlocking {
+            assertTrue(PassengerTripStatusApi.submit(42, PassengerTripStage.Done, ApiClient.queueSessionGeneration()).isFailure)
+        }
+        cancelledInTransit = inTransit
+        bookingStatus = "cancelled"
+        mounted.value = true
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                BookingScreen(ride = bookingLinkStubRide(42).copy(id = "17"), bookingId = 42, bookingStatus = "cancelled",
+                    ads = emptyList(), adStats = emptyMap(), onBack = {}, onMessage = {},
+                    onAdImpression = {}, onAdClick = {}, onConfirmRide = { _, _, _, _, _, _ -> })
+            }
+        }
+        if (inTransit) waitFor("SOS — нужна помощь")
+        val scroll = SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange)
+        compose.waitUntil(15_000) {
+            settle()
+            runCatching {
+                if (inTransit) compose.onNodeWithText("Проверить результат").performScrollTo()
+                else compose.onNode(scroll).performScrollToNode(hasText("Проверить результат"))
+                true
+            }.getOrDefault(false)
+        }
+        val action = compose.onNodeWithText("Проверить результат").assertIsEnabled()
+        if (replaceRole) {
+            val previousClick = requireNotNull(action.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            tripRole = "driver"
+            runBlocking { assertEquals("driver", ApiClient.getTripState(42).getOrThrow().role) }
+            compose.waitUntil(15_000) {
+                settle()
+                compose.onAllNodesWithText("Проверить результат").fetchSemanticsNodes().isEmpty()
+            }
+            compose.runOnIdle { previousClick() }
+            compose.waitForIdle()
+            assertTrue(checked.isEmpty())
+            assertEquals(1, posted.size)
+            return
+        }
+        action.performClick()
+        compose.waitUntil(15_000) {
+            settle()
+            checked.size == 1 && compose.onAllNodesWithText("Проверить результат").fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(listOf("/command-intents/${keys.single()}"), checked.toList())
+        assertEquals(listOf("done"), posted.map { JSONObject(it).getString("status") })
     }
 
     /** Посадку отмечает водитель: подтверждённому пассажиру нажимать нечего — и на сервер ничего не уходит. */
