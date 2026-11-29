@@ -173,6 +173,83 @@ class DriverBookingDecisionApiTest {
         assertNull(OfflineTripSnapshots.terminal(21))
     }
 
+    @Test fun boardingAndCompletionUseTheirOwnKeysAndTheCurrentDriverState() = runBlocking {
+        OfflineTripSnapshots.activate(7, null, generation())
+        server.enqueue(json("""{"id":21,"ride_id":4,"passenger_id":8,"status":"confirmed"}"""))
+        BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.Confirm).getOrThrow()
+        assertEquals("/me", request().path)
+        val confirm = request()
+
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.Boarded).isFailure)
+        val posted = request()
+        assertEquals("/bookings/21/commands/v1/driver-status", posted.path)
+        val wire = posted.body.readUtf8()
+        assertEquals("boarded", JSONObject(wire).getString("status"))
+        val pending = pending().single()
+        assertEquals(BookingDecisionAction.Boarded, pending.action)
+        assertNotEquals(confirm.getHeader("Idempotency-Key"), pending.key)
+        assertEquals(pending.key, posted.getHeader("Idempotency-Key"))
+
+        server.enqueue(json("""{"state":"unseen","scope":null,"ref_id":null,"current":null}"""))
+        assertEquals(CommandIntent.State.Unknown, BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.DriverDone).getOrThrow().state)
+        assertEquals("/command-intents/${pending.key}", request().path)
+
+        server.enqueue(json("""{"ok":true,"id":21,"ride_id":4,"passenger_id":8,"status":"onboard"}"""))
+        server.enqueue(json("""{"role":"driver","status":"onboard","boarding_undo_sec":217,"onboard_at":"2026-11-28T00:04:00Z"}"""))
+        val boarded = BookingDecisionApi.repeat(generation(), pending).getOrThrow()
+        assertEquals("boarded", boarded.appliedDriverStatus)
+        assertEquals(217, boarded.boarding?.undoSec)
+        val repeat = request()
+        assertEquals(posted.path, repeat.path)
+        assertEquals(wire, repeat.body.readUtf8())
+        assertEquals(pending.key, repeat.getHeader("Idempotency-Key"))
+        assertEquals("/bookings/21/role", request().path)
+
+        server.enqueue(json("""{"ok":true,"id":21,"ride_id":4,"passenger_id":8,"status":"done"}"""))
+        server.enqueue(json("""{"role":"driver","status":"done"}"""))
+        val done = BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.DriverDone).getOrThrow()
+        val finish = request()
+        assertEquals(posted.path, finish.path)
+        assertEquals("done", JSONObject(finish.body.readUtf8()).getString("status"))
+        assertNotEquals(pending.key, finish.getHeader("Idempotency-Key"))
+        assertEquals("/bookings/21/role", request().path)
+        assertEquals("done", done.appliedDriverStatus)
+        assertEquals("done", OfflineTripSnapshots.terminal(21)?.status)
+        assertTrue(pending().isEmpty())
+    }
+
+    @Test fun oldBoardingReceiptAfterCorrectionNeverReboardsUntilADistinctAction() = runBlocking {
+        OfflineTripSnapshots.activate(7, null, generation())
+        val corrected = """{"role":"driver","status":"confirmed","boarding_undo_confirmed_id":"correction",
+            "boarding_undo_onboard_at":"2026-11-28T00:04:00Z"}"""
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.Boarded).isFailure)
+        assertEquals("/me", request().path)
+        val first = request()
+        val key = requireNotNull(first.getHeader("Idempotency-Key"))
+        val saved = pending().single()
+        server.enqueue(json("""{"state":"applied","scope":"booking.driver_status","ref_kind":"booking","ref_id":21,
+            "current":{"id":21,"ride_id":4,"passenger_id":8,"status":"confirmed"}}"""))
+        server.enqueue(json(corrected))
+        val read = BookingDecisionApi.check(generation(), saved, false).getOrThrow()
+        assertEquals("confirmed", read.bookingStatus)
+        assertEquals("correction", read.boarding?.undo?.confirmedId)
+        assertEquals("/command-intents/$key", request().path)
+        assertEquals("/bookings/21/role", request().path)
+        assertEquals(4, server.requestCount)
+
+        server.enqueue(json(corrected))
+        server.enqueue(json("""{"ok":true,"id":21,"ride_id":4,"passenger_id":8,"status":"onboard"}"""))
+        server.enqueue(json("""{"role":"driver","status":"onboard","boarding_undo_sec":300,"onboard_at":"2026-11-28T00:06:00Z"}"""))
+        assertEquals("onboard", BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.Boarded).getOrThrow().bookingStatus)
+        assertEquals("/bookings/21/role", request().path)
+        val second = request()
+        assertEquals(first.path, second.path)
+        assertNotEquals(key, second.getHeader("Idempotency-Key"))
+        assertEquals("/bookings/21/role", request().path)
+    }
+
     @Test fun declineRequiresPendingTermsAndDoesNotRetryWithNewTerms() = runBlocking {
         server.enqueue(role())
         server.enqueue(preview("pending"))

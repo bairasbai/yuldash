@@ -1650,13 +1650,20 @@ internal fun ActiveTripContent(
     val canChangeTripStatus = bookingId == null || (role.isNotBlank() && bookingStatusAllowsBoarding(bookingStatus))
     val nextTripStatus = activeTripNextStatus(role = role, driverPhase = driverPhase, passengerStatus = status, bookingStatus = bookingStatus)
     val activeTripListState = rememberLazyListState()
-
-    // Один шов для всех status-CTA: новая закреплённая кнопка B и старые сценарии используют
-    // тот же серверный переход, очередь без сети и очистку офлайн-паспорта.
+    val driverDecisions = if (bookingId == null || role != "driver") null else rememberDriverDecisionRecovery(tripSession, bookingId,
+        onRecovered = { id, result ->
+            if (isTripSessionCurrent()) {
+                result.boarding?.let { if (boardingGate.resultIsCurrent(bookingStatus, it)) acceptBookingStatus(it.status, it.undo, it.undoSec) }
+                if (result.appliedDriverStatus == "done" && onDriverFinished?.invoke(id) != true && isTripSessionCurrent()) bookingStatus = "done"
+            }
+        }) {}
+    val stageBlocked = role == "driver" && bookingId?.let { driverDecisions?.blocked?.invoke(it) } == true
+    val liveTripAccess = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::allowsLive) == true }
+    RevealPendingDriverDecision(activeTripListState, bookingId, driverDecisions?.hasPending == true && !showChat && liveTripAccess)
     val gpsAction = rememberDriverGpsAction(bookingId)
     fun updateTripStatus(st: String) {
         val bid = bookingId
-        if (!isTripChatActive()) return
+        if (!isTripChatActive() || stageBlocked) return
         val queueSession = tripSession
         val gpsTicket = if (role == "driver" && bid != null) gpsAction.begin(bid) else null
         if (role == "driver") {
@@ -1664,8 +1671,10 @@ internal fun ActiveTripContent(
                 bookingStatus = when (st) { "done" -> "done"; "boarded" -> "onboard"; else -> bookingStatus }
             } else voiceScope.launch { try {
                 if (!isTripSessionCurrent()) return@launch
-                ApiClient.driverStatus(bid, st)
-                    .also { gpsAction.finish(gpsTicket, it.isSuccess, closed = st == "done") }
+                val command = driverStatusAction(st)
+                val request = if (command != null) checkNotNull(driverDecisions).sendDriverStatus(bid, command).map { }
+                    else ApiClient.driverStatus(bid, st)
+                request.also { gpsAction.finish(gpsTicket, it.isSuccess, closed = st == "done" && command == null) }
                     .onSuccess {
                         if (!isTripSessionCurrent()) return@onSuccess
                         if (st == "done") {
@@ -1687,19 +1696,18 @@ internal fun ActiveTripContent(
                     }
                     .onFailure { e ->
                         if (!isTripSessionCurrent()) return@onFailure
-                        if (e !is ApiException) {
+                        if (command == null && e !is ApiException) {
                             val saved = withContext(Dispatchers.IO) { Outbox.enqueue(context, Outbox.newDriverStatus(bid, st), queueSession) }
                             if (!isTripSessionCurrent()) return@onFailure
                             Toast.makeText(context, if (saved) queuedMsg else queueSaveFailMsg, Toast.LENGTH_SHORT).show()
-                        } else {
-                            // Сервер объясняет отказ подробно: «ты ещё далеко от места
-                            // подачи (≈1.4 км)». Своё «проверь сеть» здесь неправда —
-                            // сеть работает, а водитель жмёт кнопку снова и снова.
-                            Toast.makeText(context, serverSaid(e, statusErrMsg),
-                                           Toast.LENGTH_LONG).show()
+                        } else if (e is ApiException) {
+                            Toast.makeText(context, serverSaid(e, statusErrMsg), Toast.LENGTH_LONG).show()
                         }
                     }
-            } finally { if (st == "done") { driverFinishing = false; showDriverFinishConfirmation = false } } }
+            } finally {
+                DriverGpsActions.fail(gpsTicket)
+                if (st == "done") { driverFinishing = false; showDriverFinishConfirmation = false }
+            } }
         } else {
             val previousStatus = status
             status = st
@@ -1730,23 +1738,19 @@ internal fun ActiveTripContent(
                             if (!saved && status == st) status = previousStatus
                             Toast.makeText(context, if (saved) queuedMsg else queueSaveFailMsg, Toast.LENGTH_SHORT).show()
                         } else {
-                            // A rejected server transition must leave the same passenger action retryable.
-                            // Do not undo a newer state if another operation already advanced it.
+                            // Снять свою отметку об успехе только пока её не сменила другая команда.
                             if (status == st) status = previousStatus
-                            // Сервер объясняет отказ подробно: «ты ещё далеко от места
-                            // подачи (≈1.4 км)». Своё «проверь сеть» здесь неправда —
-                            // сеть работает, а водитель жмёт кнопку снова и снова.
-                            Toast.makeText(context, serverSaid(e, statusErrMsg),
-                                           Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, serverSaid(e, statusErrMsg), Toast.LENGTH_LONG).show()
                         }
                     }
             }
         }
     }
 
-    // Завершение больше не выбрасывает человека сразу на карту. Сначала показываем отдельный
-    // экран B: благодарность, оценку и действия после поездки. У демо без bookingId нет
-    // серверного чека и контрагента, поэтому оно остаётся в прежнем локальном сценарии.
+    if (bookingId != null && driverDecisions?.hasPending == true && !liveTripAccess) {
+        DriverTripRecoveryScreen(driverDecisions, onBack)
+        return
+    }
     if (bookingStatus == "done" && bookingId != null) {
         RideshareCompletedScreen(
             bookingId = bookingId,
@@ -1768,10 +1772,8 @@ internal fun ActiveTripContent(
         CancelledInTransitScreen(bookingId, inTransit, tripSession, onSos, onClose = onTripEnd, onShown = onTripStopped)
         return
     }
-    // An unknown booking is not a confirmed ride. Keep the independent loaders and retry alive,
-    // but do not expose a boarding code, contacts, map or trip actions before authoritative data.
-    // A passenger's existing encrypted offline passport remains usable without the role response.
-    if (bookingId != null && (bookingStatus == "cancelled" || authorityRevision.let { !OfflineTripSnapshots.allowsLive(bookingId) })) {
+    // Данные поездки и действия открываются по действующему допуску. Загрузчики и повтор остаются доступны.
+    if (bookingId != null && (bookingStatus == "cancelled" || !liveTripAccess)) {
         val completingAcceptedDriverTrip = driverFinishing && showDriverFinishConfirmation &&
             role == "driver" && isTripSessionCurrent() &&
             OfflineTripSnapshots.terminal(bookingId)?.let {
@@ -1791,7 +1793,7 @@ internal fun ActiveTripContent(
         busy = driverFinishing,
         onDismiss = { showDriverFinishConfirmation = false },
         onConfirm = {
-            if (!driverFinishing && isTripChatActive()) {
+            if (!driverFinishing && !stageBlocked && isTripChatActive()) {
                 driverFinishing = bookingId != null
                 if (bookingId == null) showDriverFinishConfirmation = false
                 updateTripStatus("done")
@@ -1829,7 +1831,7 @@ internal fun ActiveTripContent(
         bottomBar = {
             if (canChangeTripStatus) {
                 ActiveTripDecisionBar(
-                    primaryText = activeTripActionLabel(nextTripStatus),
+                    primaryText = activeTripActionLabel(nextTripStatus), statusBlocked = stageBlocked,
                     onMessage = { showChatView(true) },   // переписка — отдельным экраном, как в мессенджерах
                     unread = chat.unread,
                     onPrimary = {
@@ -1842,7 +1844,7 @@ internal fun ActiveTripContent(
                         appText("Завершить поездку", "Сәфәрҙе тамамлау")
                     } else null,
                     onFinish = { if (isTripSessionCurrent()) showDriverFinishConfirmation = true },
-                    boarding = activeTripBoardingSlot(role, bookingStatus, bookingId, peerId, if (role == "driver") "" else ride?.driver.orEmpty().ifBlank { tripPass?.driverName.orEmpty() },
+                    boarding = if (stageBlocked) null else activeTripBoardingSlot(role, bookingStatus, bookingId, peerId, if (role == "driver") "" else ride?.driver.orEmpty().ifBlank { tripPass?.driverName.orEmpty() },
                         boardingUndoSec, undoTerms = boardingUndo, onUndone = { r -> if (isTripSessionCurrent() && boardingGate.resultIsCurrent(bookingStatus, r) && acceptBookingStatus(r.status, r.undo, r.undoSec)) boardingGate.actionCommitted() }),
                 )
             }
@@ -1854,6 +1856,7 @@ internal fun ActiveTripContent(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
+            driverDecisions?.recovery?.let { recovery -> item(key = "driver-decision-recovery") { recovery() } }
             if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") { DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0) }
             item(key = "boarding-code-save") {
                 AnimatedVisibility(visible = codeSaveFailed && terminalBooking == null) {

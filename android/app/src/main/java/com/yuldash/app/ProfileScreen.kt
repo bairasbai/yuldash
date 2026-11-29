@@ -1755,7 +1755,7 @@ internal fun DriverCabinetScreen(
             onConfirmBooking = bookingDecision.confirm,
             onRejectBooking = bookingDecision.decline,
             bookingDecisionBlocked = bookingDecision.blocked,
-            onNoShowBooking = bookingDecision.noShow,
+            driverStageDecisions = bookingDecision,
             bookingDecisionRecovery = bookingDecision.recovery,
             // F1: отмена/завершение рейса — ждём сервер, потом обновляем список (bump ridesReload).
             onCancelRide = { rideId ->
@@ -2935,7 +2935,7 @@ internal fun DriverCabinetContent(
     onConfirmBooking: (Int) -> Unit = {},   // F2: подтвердить бронь (id) — пассажиру откроются телефон/точка
     onRejectBooking: (Int) -> Unit = {},    // F2: отклонить бронь (id) — места вернутся в поездку
     bookingDecisionBlocked: (Int) -> Boolean = { false },
-    onNoShowBooking: (suspend (Int) -> Result<com.yuldash.app.data.BookingDecisionOutcome>)? = null,
+    driverStageDecisions: DriverDecisionUi? = null,
     bookingDecisionRecovery: (@Composable () -> Unit)? = null,
     driverPaySettings: (@Composable () -> Unit)? = null,
     // RS-03 Б: ответ водителя на предложение места (bookingId, proposalId, версия, принять?).
@@ -3327,7 +3327,7 @@ internal fun DriverCabinetContent(
                             arrivingOpensAt = b.arrivingOpensAt, boardingUndo = b.boardingUndo,
                             boardingScope = boardingScope, boardingOwner = boardingOwner,
                             boardingActions = boardingActions,
-                            bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) }, onNoShow = onNoShowBooking,
+                            bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) }, stageDecisions = driverStageDecisions,
                             boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
                             onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
                         )

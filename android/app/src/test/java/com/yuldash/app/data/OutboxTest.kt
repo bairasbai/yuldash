@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
 
 /**
  * Очередь на время без сети: что человек нажал в туннеле — уйдёт, когда связь вернётся.
@@ -92,6 +93,46 @@ class OutboxTest {
         // Порядок важен: «сел в машину» не может уйти раньше «еду к остановке».
         val first = server.takeRequest()
         assertTrue("первым уходит то, что нажали первым", first.path!!.contains("/messages"))
+    }
+
+    @Test
+    fun previousBoardingOnlyChecksStatusAndDoesNotBlockOtherQueueItems() = runBlocking {
+        TripPassAuthorityFixture.installSession(server.url("/").toString().trimEnd('/'))
+        Outbox.initStores(MemoryDiskPreferences(), null)
+        val generation = ApiClient.queueSessionGeneration()
+        val item = OutboxAction(1L, 21, "driver_status", "boarded", System.currentTimeMillis() - 20 * 3_600_000L)
+        assertTrue(Outbox.enqueue(ctx, item, generation))
+        assertTrue(Outbox.enqueue(ctx, Outbox.newTripStatus(22, "arriving"), generation))
+        server.enqueue(ok().setBody("""{"role":"driver","status":"confirmed","boarding_undo_confirmed_id":"corrected"}"""))
+        server.enqueue(ok())
+        assertTrue(Outbox.flush(ctx, generation))
+        val requests = List(2) { checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+        assertEquals(listOf("GET /bookings/21/role", "POST /bookings/22/trip-status"), requests.map { "${it.method} ${it.path}" })
+        assertEquals(listOf(item), Outbox.pendingLegacyDriverStages(ctx, generation).getOrThrow())
+        assertTrue(Outbox.reviewLegacyDriverStage(ctx, generation, item, close = true).getOrThrow())
+        assertTrue(Outbox.pendingLegacyDriverStages(ctx, generation).getOrThrow().isEmpty())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun previousCompletionClearsOnlyAfterFreshDriverTerminalRead() = runBlocking {
+        TripPassAuthorityFixture.installSession(server.url("/").toString().trimEnd('/'))
+        Outbox.initStores(MemoryDiskPreferences(), null)
+        val generation = ApiClient.queueSessionGeneration()
+        val item = Outbox.newDriverStatus(21, "done")
+        assertTrue(Outbox.enqueue(ctx, item, generation))
+        server.enqueue(ok().setBody("""{"role":"passenger","status":"done"}"""))
+        assertFalse(Outbox.flush(ctx, generation))
+        assertEquals(listOf(item), Outbox.pendingLegacyDriverStages(ctx, generation).getOrThrow())
+        assertEquals("GET", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).method)
+        server.enqueue(ok().setBody("""{"role":"driver","status":"done"}"""))
+        assertTrue(Outbox.flush(ctx, generation))
+        assertTrue(Outbox.pendingLegacyDriverStages(ctx, generation).getOrThrow().isEmpty())
+        assertEquals("done", OfflineTripSnapshots.terminal(21)?.status)
+        val observed = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("GET", observed.method)
+        assertEquals("/bookings/21/role", observed.path)
+        assertEquals(2, server.requestCount)
     }
 
     @Test

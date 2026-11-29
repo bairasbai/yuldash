@@ -10,6 +10,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.Outbox
 import com.yuldash.app.data.TripPass
@@ -57,6 +58,7 @@ class RideshareDriverExecutionJourneyTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val mounted = mutableStateOf(false)
     private val posted = CopyOnWriteArrayList<String>()
+    private val commands = CopyOnWriteArrayList<Pair<String, String>>()
     private val server = MockWebServer()
     private val plain = MemoryDiskPreferences()
     private val secure = MemoryDiskPreferences()
@@ -71,14 +73,28 @@ class RideshareDriverExecutionJourneyTest {
     @Before fun prepare() {
         cleanupGuard.requireHealthy()
         check(ApiClient.testTrace == null)
+        BookingCommandApi.init(MemoryDiskPreferences())
         TripPassStore.initStores(plain, secure)
         Outbox.initStores(MemoryDiskPreferences(), MemoryDiskPreferences())
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                if (request.path?.startsWith("/bookings/42/") == true &&
-                    request.getHeader("Authorization") != "Bearer " + TripPassAuthorityFixture.jwt(7)) return MockResponse().setResponseCode(403)
-                if (request.path == "/bookings/42/driver-status") {
-                    val status = JSONObject(request.body.readUtf8()).getString("status")
+                val path = request.path
+                val authenticated = request.getHeader("Authorization") == "Bearer " + TripPassAuthorityFixture.jwt(7)
+                if (path == "/me" && request.method == "GET") {
+                    return if (authenticated) MockResponse().setBody("""{"id":7,"created_at":"2026-01-01T00:00:00Z"}""")
+                    else MockResponse().setResponseCode(401)
+                }
+                if (path?.startsWith("/bookings/42/") == true && !authenticated) return MockResponse().setResponseCode(403)
+                val command = path == "/bookings/42/commands/v1/driver-status"
+                if (request.method == "POST" && (command || path == "/bookings/42/driver-status")) {
+                    val body = request.body.readUtf8()
+                    val status = JSONObject(body).getString("status")
+                    if (command != (status in setOf("boarded", "done"))) return MockResponse().setResponseCode(422)
+                    if (command) {
+                        val key = request.getHeader("Idempotency-Key")?.takeIf { it.startsWith("cmd1_") }
+                            ?: return MockResponse().setResponseCode(422)
+                        commands += key to body
+                    }
                     posted += status
                     if (status == rejectedStatus) return MockResponse().setResponseCode(refusal)
                         .setBody("""{"detail":{"ru":"Переход отклонён","ba":"Күсеү кире ҡағылды"}}""")
@@ -88,12 +104,9 @@ class RideshareDriverExecutionJourneyTest {
                         "boarded" -> bookingStatus = "onboard"
                         else -> phase = status
                     }
-                    val ack = when (status) {
-                        "done" -> JSONObject().put("ok", true).put("status", "done")
-                        "boarded" -> JSONObject().put("ok", true).put("status", "onboard").put("onboard_at", onboardMark)
-                            .put("boarding_undo_sec", 0).put("boarding_undo_pending", false).put("boarding_undo_wait_sec", 0)
-                        else -> JSONObject().put("ok", true).put("driver_phase", phase)
-                    }
+                    val ack = if (command) JSONObject().put("id", 42).put("ride_id", 7)
+                        .put("passenger_id", 9).put("status", bookingStatus)
+                    else JSONObject().put("ok", true).put("driver_phase", phase)
                     return MockResponse().setBody(ack.toString())
                 }
                 val body = when (request.path) {
@@ -232,6 +245,8 @@ class RideshareDriverExecutionJourneyTest {
         waitFor("Поездка завершена")
         awaitLegacyCopyRemoved()
         assertEquals(listOf("departed", "arriving", "boarded", "done"), posted.toList())
+        assertEquals(listOf("boarded", "done"), commands.map { JSONObject(it.second).getString("status") })
+        assertEquals(2, commands.map { it.first }.distinct().size)
     }
 
     @Test fun rejectedArrivalKeepsItsPreviousPhaseAndRetriesTheSameTransition() {
@@ -251,7 +266,7 @@ class RideshareDriverExecutionJourneyTest {
     }
 
     /** Boarding never marked: the driver still closes the trip himself, next to «Пассажир сел». */
-    @Test fun refusedCompletionKeepsTheLegacyCopyAndRetriesOnlyAfterConfirmation() {
+    @Test fun unansweredCompletionKeepsTheLegacyCopyUntilTheExplicitExactReplay() {
         phase = "arriving"
         rejectedStatus = "done"
         refusal = 503
@@ -261,18 +276,17 @@ class RideshareDriverExecutionJourneyTest {
         assertEquals(0, posted.size)
         assertLegacyCopyPresent()
         compose.onNodeWithText("Да, завершить").performClick()
-        pump()
-        compose.onNodeWithText("Завершить поездку").assertIsDisplayed()
+        waitFor("Повторить тот же запрос")
+        assertEquals(listOf("done"), posted.toList())
         compose.onAllNodesWithText("Поездка завершена").assertCountEquals(0)
         assertLegacyCopyPresent()
         assertEquals(0, Outbox.count(context, 42))
         rejectedStatus = ""
-        openFinishConfirmation("Завершить поездку")
-        assertEquals(listOf("done"), posted.toList())
-        assertLegacyCopyPresent()
-        compose.onNodeWithText("Да, завершить").performClick()
+        compose.onNodeWithText("Повторить тот же запрос").assertIsEnabled().performClick()
         waitFor("Поездка завершена")
         awaitLegacyCopyRemoved()
         assertEquals(listOf("done", "done"), posted.toList())
+        assertEquals(2, commands.size)
+        assertEquals(commands.first(), commands.last())
     }
 }

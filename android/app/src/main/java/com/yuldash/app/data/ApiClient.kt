@@ -1686,7 +1686,12 @@ object ApiClient {
             "trip_status" -> OfflineTripSnapshotHooks.tripStatus(action.bookingId, action.payload, generation) {
                 call("POST", "/bookings/${action.bookingId}/trip-status", JSONObject().put("status", action.payload), auth = true, expectedGeneration = generation)
             }.map { QueuedActionResult.ActionApplied }
-            "driver_status" -> OfflineTripSnapshotHooks.driverStatus(action.bookingId, action.payload, generation) {
+            "driver_status" -> if (action.needsDriverStageReview()) {
+                reconcileLegacyDriverStatus(action, generation).mapCatching { settled ->
+                    check(settled) { "Previous driver status is unresolved" }
+                    QueuedActionResult.ActionApplied
+                }
+            } else OfflineTripSnapshotHooks.driverStatus(action.bookingId, action.payload, generation) {
                 call("POST", "/bookings/${action.bookingId}/driver-status", JSONObject().put("status", action.payload), auth = true, expectedGeneration = generation)
             }.map { QueuedActionResult.ActionApplied }
             "rate" -> {
