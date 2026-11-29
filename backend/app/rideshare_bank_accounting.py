@@ -1,5 +1,6 @@
 """Calculate and reserve funds outside the ordinary driver wallet."""
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import update
@@ -49,18 +50,10 @@ def reserve_settlement(session: Session, checkout_id: int, resource: BankResourc
     if live is not None:
         raise BankSettlementUnavailable("Another bank operation still reserves this checkout")
 
-    posted = session.exec(
-        select(RideshareBankOperation.resource, RideshareBankPosting)
-        .join(RideshareBankOperation, RideshareBankPosting.operation_id == RideshareBankOperation.id)
-        .where(RideshareBankOperation.checkout_id == checkout_id, RideshareBankOperation.state == "succeeded")
-    ).all()
-    payment = next((posting for kind, posting in posted if kind == BankResource.payment.value), None)
-    if (payment is None or payment.amount_kop != checkout.amount_kop or payment.settlement_kop != checkout.payout_kop
-            or any(kind == BankResource.payout.value for kind, _ in posted)):
+    balance = verified_settlement_balance(session, checkout)
+    if balance is None:
         raise BankSettlementUnavailable("Bank funds are unavailable for settlement")
-    refunds = [posting for kind, posting in posted if kind == BankResource.refund.value]
-    refundable = payment.amount_kop - sum(refund.amount_kop for refund in refunds)
-    payable = payment.settlement_kop - sum(refund.settlement_kop for refund in refunds)
+    refundable, payable = balance.refundable, balance.payable
     if resource == BankResource.payout:
         if amount_kop != payable or settlement_kop != amount_kop:
             raise BankSettlementUnavailable("Payout does not match the remaining verified balance")
@@ -73,6 +66,28 @@ def reserve_settlement(session: Session, checkout_id: int, resource: BankResourc
     session.add(operation)
     session.flush()
     return operation
+
+
+@dataclass(frozen=True)
+class VerifiedSettlementBalance:
+    refundable: int
+    payable: int
+
+
+def verified_settlement_balance(session: Session, checkout: RideshareBankCheckout) -> VerifiedSettlementBalance | None:
+    posted = session.exec(
+        select(RideshareBankOperation.resource, RideshareBankPosting)
+        .join(RideshareBankOperation, RideshareBankPosting.operation_id == RideshareBankOperation.id)
+        .where(RideshareBankOperation.checkout_id == checkout.id, RideshareBankOperation.state == "succeeded")
+    ).all()
+    payment = next((posting for kind, posting in posted if kind == BankResource.payment.value), None)
+    if (payment is None or payment.amount_kop != checkout.amount_kop or payment.settlement_kop != checkout.payout_kop
+            or any(kind == BankResource.payout.value for kind, _ in posted)):
+        return None
+    refunds = [posting for kind, posting in posted if kind == BankResource.refund.value]
+    refundable = payment.amount_kop - sum(refund.amount_kop for refund in refunds)
+    payable = payment.settlement_kop - sum(refund.settlement_kop for refund in refunds)
+    return VerifiedSettlementBalance(refundable, payable)
 
 
 def _successful_provider_id(session: Session, checkout_id: int, resource: BankResource) -> str | None:
