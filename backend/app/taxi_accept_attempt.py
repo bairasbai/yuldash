@@ -102,7 +102,9 @@ def read(session: Session, key: AttemptKey, secret: bytes) -> Outcome | None:
     return Outcome(row.state)
 
 
-def retire_expired(session: Session, key: AttemptKey, secret: bytes, proof: str) -> Outcome | Literal["obsolete"] | None:
+def retire_expired(
+    session: Session, key: AttemptKey, secret: bytes, proof: str, *, allow_cutoff: bool = False,
+) -> Outcome | Literal["obsolete"] | None:
     """Freeze a disclosed, expired offer; never close an offer still within its time window."""
     if not valid_offer_proof(key, secret, proof):
         return None
@@ -143,7 +145,7 @@ def retire_expired(session: Session, key: AttemptKey, secret: bytes, proof: str)
     ).on_conflict_do_nothing(index_elements=(_C.driver_id, _C.order_id, _C.attempt_id))
     session.execute(stmt)
     outcome = read(session, key, secret)
-    if outcome is not None:
+    if outcome is not None or not allow_cutoff:
         return outcome
 
     # After the per-attempt write window, keep at most one cutoff per order. It

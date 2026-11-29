@@ -58,7 +58,11 @@ def test_reopen_same_login_after_expired_access(client, offered, monkeypatch, ho
     renewed = response.json()
     assert renewed["session_id"] == tokens["session_id"]
     auth = {"Authorization": "Bearer " + renewed["access_token"]}
-    assert _retire(client, oid, auth, body, offer_proof(key, secret)) == {"state": expected}
+    proof = offer_proof(key, secret)
+    assert _retire(client, oid, auth, body, proof, version="v3") == {"state": expected}
+    assert _retire(client, oid, auth, body, proof) == {
+        "state": "unknown" if expected == "obsolete" else expected,
+    }
 
 
 @pytest.mark.parametrize("assignment_commits", [True, False])

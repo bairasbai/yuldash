@@ -981,6 +981,7 @@ def accept_bound_offer(
 
 
 @router.post("/instant/orders/{order_id}/accept/v2")
+@router.post("/instant/orders/{order_id}/accept/v3")
 def accept_recorded_offer(
     order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: BoundDriverAcceptIn,
     user: Annotated[User, Depends(current_user)],
@@ -988,6 +989,7 @@ def accept_recorded_offer(
     response: Response,
 ):
     """Accept an exact offer and record its outcome before returning or notifying."""
+    # v3 is a distinct write path so a pre-cutoff server cannot handle a v3 retry.
     response.headers["Cache-Control"] = "no-store"
     key = accept_attempts.offer_attempt(
         app_settings.jwt_secret.encode(), user.id, order_id, body.offer_expires_at, body.offer_revision,
@@ -1003,7 +1005,18 @@ class DriverAcceptRetirementOut(BaseModel):
     state: Literal["committed", "retired", "obsolete", "unknown"]
 
 
-@router.post("/instant/orders/{order_id}/accept-retirement/v2", response_model=DriverAcceptRetirementOut)
+@router.post("/instant/orders/{order_id}/accept-retirement/v2", response_model=DriverAcceptOutcomeOut)
+def retire_driver_accept_v2(
+    order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: RetireDriverAcceptIn,
+    user: Annotated[User, Depends(current_user)],
+    session: Annotated[Session, Depends(get_session)],
+    response: Response,
+) -> DriverAcceptOutcomeOut:
+    response.headers["Cache-Control"] = "no-store"
+    return DriverAcceptOutcomeOut(state=_retire_driver_accept(order_id, body, user, session))
+
+
+@router.post("/instant/orders/{order_id}/accept-retirement/v3", response_model=DriverAcceptRetirementOut)
 def retire_driver_accept(
     order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: RetireDriverAcceptIn,
     user: Annotated[User, Depends(current_user)],
@@ -1012,11 +1025,19 @@ def retire_driver_accept(
 ) -> DriverAcceptRetirementOut:
     """Retire only a proven, expired offer; unresolved callers must not retry Accept."""
     response.headers["Cache-Control"] = "no-store"
+    return DriverAcceptRetirementOut(
+        state=_retire_driver_accept(order_id, body, user, session, allow_cutoff=True),
+    )
+
+
+def _retire_driver_accept(
+    order_id: int, body: RetireDriverAcceptIn, user: User, session: Session, *, allow_cutoff: bool = False,
+):
     secret = app_settings.jwt_secret.encode()
     key = accept_attempts.offer_attempt(secret, user.id, order_id, body.offer_expires_at, body.offer_revision)
-    outcome = accept_attempts.retire_expired(session, key, secret, body.offer_proof)
+    outcome = accept_attempts.retire_expired(session, key, secret, body.offer_proof, allow_cutoff=allow_cutoff)
     session.commit()
-    return DriverAcceptRetirementOut(state=outcome if outcome is not None else "unknown")
+    return outcome if outcome is not None else "unknown"
 
 
 class DeclineIn(BaseModel):

@@ -21,8 +21,8 @@ fake_redis = test_instant.fake_redis
 offered = test_taxi_accept_v2.offered
 
 
-def _retire(client, oid, auth, body, proof):
-    result = client.post(f"/instant/orders/{oid}/accept-retirement/v2",
+def _retire(client, oid, auth, body, proof, *, version="v2"):
+    result = client.post(f"/instant/orders/{oid}/accept-retirement/{version}",
                          headers=auth, json={**body, "offer_proof": proof})
     assert result.status_code == 200, result.text
     assert result.headers["cache-control"] == "no-store"
@@ -75,7 +75,7 @@ def test_expired_attempt_seals_without_touching_dispatch_or_fresh_same_order(cli
     assert _outcome(client, auth, oid, body).json() == {"state": "retired"}
 
 
-def test_long_offline_fences_old_v2_write_without_new_receipt(client, offered, monkeypatch):
+def test_long_offline_cutoff_is_v3_only_and_fences_its_write_without_new_receipt(client, offered, monkeypatch):
     driver, rider, oid, _body, _key = offered
     auth = driver["auth"]
     secret = settings.jwt_secret.encode()
@@ -87,20 +87,26 @@ def test_long_offline_fences_old_v2_write_without_new_receipt(client, offered, m
         revision = isv.accept_offer_revision(isv.capture_offer_for_accept(order))
     body = {"offer_expires_at": deadline.isoformat(), "offer_revision": revision}
     proof = offer_proof(offer_attempt(secret, driver["id"], oid, deadline.isoformat(), revision), secret)
-    assert _retire(client, oid, rider["auth"], body, proof) == {"state": "unknown"}
-    assert _retire(client, oid, auth, body, proof) == {"state": "obsolete"}
-    assert _retire(client, oid, auth, body, proof) == {"state": "obsolete"}
+    assert _retire(client, oid, auth, body, proof) == {"state": "unknown"}
+    with Session(engine) as session:
+        assert session.get(InstantOrder, oid).accept_v2_closed_through is None
+    assert _retire(client, oid, rider["auth"], body, proof, version="v3") == {"state": "unknown"}
+    with Session(engine) as session:
+        assert session.get(InstantOrder, oid).accept_v2_closed_through is None
+    assert _retire(client, oid, auth, body, proof, version="v3") == {"state": "obsolete"}
+    assert _retire(client, oid, auth, body, proof, version="v3") == {"state": "obsolete"}
+    assert _retire(client, oid, auth, body, proof) == {"state": "unknown"}
     assert _outcome(client, auth, oid, body).json() == {"state": "unknown"}
 
     with monkeypatch.context() as patch:
-        # Even if both deadline clocks regress, the durable cutoff still fences the same v2 write.
+        # Even if both deadline clocks regress, the durable cutoff still fences the v3 write.
         earlier = deadline - timedelta(seconds=5)
         patch.setattr(isv, "utcnow", lambda: earlier)
         patch.setattr(isv, "_accept_write_clock", lambda _: literal(earlier))
         from app.routers import instant
 
         patch.setattr(instant, "utcnow", lambda: earlier)
-        delayed = client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body)
+        delayed = client.post(f"/instant/orders/{oid}/accept/v3", headers=auth, json=body)
         assert delayed.status_code == 409, delayed.text
 
     with Session(engine) as session:
@@ -110,7 +116,7 @@ def test_long_offline_fences_old_v2_write_without_new_receipt(client, offered, m
         older = deadline - timedelta(hours=1)
         older_body = {**body, "offer_expires_at": older.isoformat()}
         older_proof = offer_proof(offer_attempt(secret, driver["id"], oid, older.isoformat(), revision), secret)
-        assert _retire(client, oid, auth, older_body, older_proof) == {"state": "obsolete"}
+        assert _retire(client, oid, auth, older_body, older_proof, version="v3") == {"state": "obsolete"}
         session.refresh(order)
         assert order.accept_v2_closed_through == deadline
         order.offer_expires_at = utcnow() + timedelta(seconds=30)
@@ -118,4 +124,7 @@ def test_long_offline_fences_old_v2_write_without_new_receipt(client, offered, m
         session.commit()
     fresh = client.get("/instant/driver/offer", headers=auth).json()["offer"]
     fresh_body = {"offer_expires_at": fresh["offer_expires_at"], "offer_revision": fresh["accept_offer_revision"]}
-    assert client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=fresh_body).status_code == 200
+    accepted = client.post(f"/instant/orders/{oid}/accept/v3", headers=auth, json=fresh_body)
+    assert accepted.status_code == 200 and accepted.headers["cache-control"] == "no-store"
+    assert _outcome(client, auth, oid, fresh_body).json() == {"state": "committed"}
+    assert client.post(f"/instant/orders/{oid}/accept/v3", headers=auth, json=fresh_body).status_code == 409
