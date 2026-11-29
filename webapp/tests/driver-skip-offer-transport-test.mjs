@@ -104,9 +104,9 @@ const { code: handlers } = await transform(screenHandlers.join("\n") + "\nreturn
 });
 const screenOffer = { id: 42, offer_expires_at: "2099-11-29T10:11:02.123456", accept_offer_revision: "a".repeat(64) };
 const screenReceipt = { orderId: 42, receipt: "fixture-opaque-token" };
-function screenFixture() {
+function screenFixture(useRealTransport = false) {
   const login = { generation: "alpha", userId: 7 };
-  let current = login, askWhy = null;
+  let current = login, askWhy = null, note = null;
   const calls = [], waiters = [];
   const runRef = { current: null };
   const skips = { current: new AbortController() };
@@ -114,14 +114,18 @@ function screenFixture() {
   const dismiss = bound => { if (JSON.stringify(shown) === bound) shown = null; };
   const factory = new Function("offer", "offerReady", "acceptInFlight", "serverMs", "getAccountSession", "isAccountSession",
     "skipLifecycle", "lastSkipped", "driverOfferCardKey", "dismissExpiredOffer", "setAcceptNote", "setAskWhy",
-    "skipShownDriverOffer", "askWhy", "sendDriverSkipFeedback", "declineOrder", "setOffer", handlers);
+    "skipShownDriverOffer", "askWhy", "sendDriverSkipFeedback", "declineOrder", "setOffer", "shownDriverOfferIdentity", "appText", "setSkipIssue", handlers);
   const bind = (offer = screenOffer) => factory(offer, { current: true }, { current: false }, () => Date.now() + 60000,
     () => current, owner => current === owner, skips, runRef, JSON.stringify, dismiss,
-    () => {}, v => { askWhy = v; },
-    (owner, input) => { calls.push(["skip", owner, input]); return new Promise(resolve => waiters.push(resolve)); },
+    v => { note = v; }, v => { askWhy = v; },
+    (session, input) => {
+      calls.push(["skip", session, input]);
+      return useRealTransport ? api.skipShownDriverOffer(api.getAccountSession(), input, signal)
+        : new Promise(resolve => waiters.push(resolve));
+    },
     askWhy, (owner, result, reason) => { calls.push(["feedback", owner, result, reason]); },
-    (...args) => { calls.push(["legacy", ...args]); }, v => { shown = v; });
-  return { bind, calls, waiters, panel: () => askWhy, offer: () => shown, show: v => { shown = v; },
+    (...args) => { calls.push(["legacy", ...args]); }, v => { shown = v; }, api.shownDriverOfferIdentity, (...langs) => langs, v => { note = v; });
+  return { bind, calls, waiters, panel: () => askWhy, offer: () => shown, note: () => note, suppressed: () => runRef.current, show: v => { shown = v; },
     switchLogin: () => { current = { ...login, generation: "beta" }; }, dispose: () => skips.current.abort() };
 }
 {
@@ -164,3 +168,30 @@ for (const end of ["switchLogin", "dispose"]) {
   assert.equal(f.panel(), null);
 }
 console.log("✓ Waiting-screen Skip binds the shown offer, drops late feedback and never sends a second decline");
+
+{
+  const f = screenFixture(true);
+  const noRevision = { ...screenOffer, accept_offer_revision: undefined };
+  f.show(noRevision);
+  calls.length = 0;
+  await f.bind(noRevision).skip();
+  assert.equal(f.offer(), noRevision, "a definite no-send must keep the displayed offer");
+  assert.equal(f.suppressed(), null);
+  assert.equal(f.panel(), null);
+  assert.equal(f.calls.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(f.note()?.key, JSON.stringify(noRevision));
+  assert.equal(f.note()?.text.length, 2);
+  assert.ok(f.note().text.every(x => typeof x === "string" && x.length > 10));
+}
+for (const [outcome, suppressed] of [["not-sent", false], ["unknown", true]]) {
+  const f = screenFixture();
+  const pending = f.bind().skip();
+  f.waiters[0]({ outcome });
+  await pending;
+  assert.equal(f.suppressed() === JSON.stringify(screenOffer), suppressed);
+  assert.equal(f.panel(), null);
+  assert.equal(f.calls.length, 1);
+}
+console.log("✓ Malformed offer remains visible with a bilingual explanation; ambiguous Skip is never replayed");
+assert.match(screen, /skipIssue\?\.key === driverOfferCardKey\(offer\) \? skipIssue\.text/);

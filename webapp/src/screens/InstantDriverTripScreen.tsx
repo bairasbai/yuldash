@@ -20,7 +20,7 @@ import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { readDriverCurrentOrder, type DriverCurrentOrder } from "../api/driverCurrentOrder";
-import { skipShownDriverOffer, sendDriverSkipFeedback, type DriverSkipFeedback } from "../api/driverSkipOffer";
+import { shownDriverOfferIdentity, skipShownDriverOffer, sendDriverSkipFeedback, type DriverSkipFeedback } from "../api/driverSkipOffer";
 import { recoverRecordedDriverAccept } from "../api/driverRecordedAccept";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { commissionLabel } from "../utils/commissionLabel";
@@ -587,6 +587,7 @@ export default function InstantDriverTripScreen() {
   } | null>(null);
   const skipLifecycle = useRef<AbortController | null>(null);
   const lastSkipped = useRef<string | null>(null);
+  const [skipIssue, setSkipIssue] = useState<{ key: string; text: string } | null>(null);
   useEffect(() => {
     const lifetime = new AbortController();
     skipLifecycle.current = lifetime;
@@ -604,14 +605,22 @@ export default function InstantDriverTripScreen() {
     const signal = skipLifecycle.current?.signal;
     const key = driverOfferCardKey(offer);
     if (!owner || !signal || signal.aborted || lastSkipped.current === key) return;
+    if (!shownDriverOfferIdentity(offer)) {
+      setSkipIssue({ key, text: appText(
+        "Пропуск не отправлен: данные предложения неполные.",
+        "Үткәреү ебәрелмәне: тәҡдим мәғлүмәттәре тулы түгел.",
+      ) });
+      return;
+    }
     lastSkipped.current = key;
+    setSkipIssue(null);
     setAskWhy(null);
     setAcceptNote("");
     dismissExpiredOffer(key);
     const result = await skipShownDriverOffer(owner, offer, signal);
-    if (!signal.aborted && isAccountSession(owner) && lastSkipped.current === key && result.outcome === "released") {
-      setAskWhy({ owner, feedback: result.feedback });
-    }
+    if (signal.aborted || !isAccountSession(owner) || lastSkipped.current !== key) return;
+    if (result.outcome === "released") setAskWhy({ owner, feedback: result.feedback });
+    else if (result.outcome === "not-sent") lastSkipped.current = null;
   }
 
   async function sendWhy(reason: DeclineReason) {
@@ -829,7 +838,7 @@ export default function InstantDriverTripScreen() {
             key={driverOfferCardKey(offer)}
             order={offer}
             accepting={accepting}
-            note={acceptNote}
+            note={skipIssue?.key === driverOfferCardKey(offer) ? skipIssue.text : acceptNote}
             onAccept={accept}
             onSkip={skip}
             onExpire={dismissExpiredOffer}
@@ -1236,7 +1245,9 @@ function OfferOverlay({
   };
 
   const skipOnce = () => {
-    if (exp > Date.now() && expiryRef.current.manualDecline(order.id)) onSkip();
+    if (exp <= Date.now()) return;
+    // A malformed snapshot must not settle the local timer or lock the card.
+    if (!shownDriverOfferIdentity(order) || expiryRef.current.manualDecline(order.id)) onSkip();
   };
 
   useEffect(() => {
