@@ -3,6 +3,7 @@ package com.yuldash.app
 import android.app.Application
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
@@ -10,6 +11,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.createRouteWatch
+import com.yuldash.app.data.getRouteWatches
+import kotlinx.coroutines.runBlocking
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -49,6 +53,10 @@ class RouteWatchNetworkBoundaryTest {
     @Volatile private var exists = true
     @Volatile private var deletion = "success"
     @Volatile private var createCode = 200
+    @Volatile private var createReply = """{"id":7,"from_city":"Сибай","to_city":"Уфа","direction":"forward","watch_kind":"rides"}"""
+    @Volatile private var applyCreate = true
+    @Volatile private var commitCreateWithoutReply = false
+    @Volatile private var brokenList: String? = null
     @Volatile private var getCode = 200
     @Volatile private var heldMethod: String? = null
     @Volatile private var watchDetails = ""
@@ -73,15 +81,16 @@ class RouteWatchNetworkBoundaryTest {
                         if (!release.await(20, TimeUnit.SECONDS)) fixtureFailures += "Held $method was not released"
                     }
                     return when {
-                        method == "GET" && path == "/route-watch" -> reply(getCode, body)
+                        method == "GET" && path == "/route-watch" -> reply(getCode, brokenList ?: body)
                         method == "POST" && path == "/route-watch" -> {
-                            if (createCode == 200) exists = true
-                            reply(createCode, """{"id":7}""")
+                            if ((createCode == 200 && applyCreate) || commitCreateWithoutReply) exists = true
+                            reply(createCode, createReply)
                         }
                         method == "DELETE" && path == "/route-watch/7" -> when {
                             !exists -> reply(404, "{}")
                             deletion == "unavailable" -> reply(503, "{}")
                             deletion == "lost-ack" -> { exists = false; reply(503, "{}") }
+                            deletion == "false-ack" -> reply(200, """{"ok":false}""")
                             else -> { exists = false; reply(200, """{"ok":true}""") }
                         }
                         else -> reply(200, "{}")
@@ -157,17 +166,84 @@ class RouteWatchNetworkBoundaryTest {
         assertFalse(validRouteWatchPlace("У".repeat(121)))
     }
 
-    @Test fun lostDeleteAcknowledgementThenNotFoundReachesAbsence() {
+    @Test fun lostDeleteAcknowledgementConfirmsAbsenceByReading() {
         deletion = "lost-ack"
         mount()
         invoke(action("Удалить", true))
-        await { shown("Не получилось удалить подписку") }
-        assertFalse(exists)
-        assertTrue(shown(row))
-        invoke(action("Повторить"))
         finishedDelete()
-        assertEquals(2, count("DELETE"))
+        assertFalse(exists)
+        assertEquals(2, count("GET"))
+        assertEquals(1, count("DELETE"))
         assertFalse(shown(row))
+    }
+
+    @Test fun lostCreateAcknowledgementFindsSavedPrefilledRoute() {
+        exists = false
+        createCode = 503
+        commitCreateWithoutReply = true
+        mount()
+        invoke(action("Следить за маршрутом"))
+        await { shown(row) }
+        assertEquals(1, count("POST"))
+        assertEquals(2, count("GET"))
+    }
+
+    @Test fun formKeepsPendingCreateAfterInvalidReadAndDoesNotRepeatPost() {
+        exists = false
+        createCode = 503
+        mount()
+        brokenList = "{}"
+        val add = action("Следить за маршрутом")
+        invoke(add)
+        await { count("GET") == 2 && shown("Что-то пошло не так") }
+        invoke(add)
+        settle()
+        assertEquals(1, count("POST"))
+        brokenList = null
+        invoke(action("Повторить"))
+        await { shown("Подписка не появилась. Попробуй ещё раз.") }
+        assertTrue(shown("Сибай"))
+        assertTrue(shown("Уфа"))
+        assertEquals(3, count("GET"))
+        assertEquals(1, count("POST"))
+    }
+
+    @Test fun mismatchedCreateAcknowledgementKeepsTheFormAfterReadBack() {
+        exists = false
+        applyCreate = false
+        createReply = """{"id":7,"from_city":"Сибай","to_city":"Баймак","direction":"forward","watch_kind":"rides"}"""
+        mount()
+        invoke(action("Следить за маршрутом"))
+        await { shown("Подписка не появилась. Попробуй ещё раз.") }
+        assertFalse(exists)
+        assertEquals(1, count("POST"))
+        assertEquals(2, count("GET"))
+        assertTrue(shown("Уфа"))
+    }
+
+    @Test fun falseDeleteAcknowledgementPreservesTheSubscriptionAfterReadBack() {
+        deletion = "false-ack"
+        mount()
+        invoke(action("Удалить", true))
+        await { shown("Подписка осталась. Попробуй удалить её ещё раз.") }
+        assertTrue(exists)
+        assertTrue(shown(row))
+        assertEquals(1, count("DELETE"))
+        assertEquals(2, count("GET"))
+    }
+
+    @Test fun createAcknowledgementMatchesInputDayInUfa() = runBlocking {
+        val response = """{"id":7,"from_city":"Сибай","to_city":"Уфа","direction":"both","watch_kind":"rides","watch_date":"2030-05-01T18:30:00"}"""
+        createReply = response
+        assertEquals(7, ApiClient.createRouteWatch(" сибай ", "Уфа", "both", "2030-05-01T23:30:00").getOrThrow())
+        for (changed in listOf(
+            response.replace("18:30", "19:00"),
+            response.replace("\"both\"", "\"forward\""),
+            response.replace("\"rides\"", "\"requests\""),
+        )) {
+            createReply = changed
+            assertTrue(ApiClient.createRouteWatch("Сибай", "Уфа", "both", "2030-05-01T23:30:00").isFailure)
+        }
     }
 
     @Test fun unavailableDeleteKeepsRowAndExplicitRetrySucceeds() {
@@ -213,8 +289,9 @@ class RouteWatchNetworkBoundaryTest {
         createCode = 503
         mount()
         invoke(action("Следить за маршрутом"))
-        await { count("POST") == 1 }
-        settle()
+        await { shown("Подписка не появилась. Попробуй ещё раз.") }
+        assertEquals(1, count("POST"))
+        assertEquals(2, count("GET"))
         compose.onNodeWithText("Откуда").assertExists()
         assertTrue(shown("Сибай"))
         assertTrue(shown("Уфа"))
@@ -223,6 +300,122 @@ class RouteWatchNetworkBoundaryTest {
         invoke(action("Следить за маршрутом"))
         await { shown(row) }
         assertEquals(2, count("POST"))
+    }
+
+    private fun mountInline(initial: String = "Следить за маршрутом") {
+        compose.setContent {
+            val owner = ApiClient.sessionChanges.collectAsState().value
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                YuldashTheme {
+                    if (mounted.value) key(owner) {
+                        NearbyWatchButton(NearbyWatchRoute("Сибай", "Уфа", null),
+                            owner, accepts = { mounted.value }, onOpen = { error("Unexpected route watch navigation") })
+                    }
+                }
+            }
+        }
+        await {
+            compose.onAllNodes(hasText(initial) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun pressInline(text: String) = compose.onNode(hasText(text) and hasClickAction()).performClick()
+
+    @Test fun inlineCreateNotConfirmedAfterSuccessfulRead() {
+        exists = false
+        createCode = 503
+        mountInline()
+        pressInline("Следить за маршрутом")
+        await { count("GET") == 2 }
+        settle()
+        assertTrue(shown("Изменение подписки не подтвердилось. Попробуй ещё раз."))
+        assertFalse(exists)
+        assertEquals(1, count("POST"))
+    }
+
+    @Test fun inlineDeleteNotConfirmedAfterSuccessfulRead() {
+        deletion = "unavailable"
+        mountInline("Не следить")
+        pressInline("Не следить")
+        await { count("GET") == 2 }
+        settle()
+        assertTrue(shown("Изменение подписки не подтвердилось. Попробуй ещё раз."))
+        assertTrue(shown("Не следить"))
+        assertEquals(1, count("DELETE"))
+    }
+
+    @Test fun inlineLostCreateReplyUsesReadWithoutDuplicateMutation() {
+        exists = false
+        createCode = 503
+        commitCreateWithoutReply = true
+        mountInline()
+        pressInline("Следить за маршрутом")
+        await { shown("Не следить") }
+        assertEquals(1, count("POST"))
+        assertEquals(2, count("GET"))
+        assertFalse(shown("Изменение подписки не подтвердилось. Попробуй ещё раз."))
+    }
+
+    @Test fun inlineBadReadKeepsOutcomePendingUntilValidRead() {
+        exists = false
+        createCode = 503
+        mountInline()
+        brokenList = "{}"
+        pressInline("Следить за маршрутом")
+        await { count("GET") == 2 && shown("Повторить") }
+        assertFalse(shown("Следить за маршрутом"))
+        brokenList = "[{}]"
+        pressInline("Повторить")
+        await { count("GET") == 3 && shown("Повторить") }
+        assertFalse(shown("Следить за маршрутом"))
+        brokenList = null
+        pressInline("Повторить")
+        await { shown("Изменение подписки не подтвердилось. Попробуй ещё раз.") }
+        assertEquals(1, count("POST"))
+        assertEquals(4, count("GET"))
+    }
+
+    @Test fun inlineLateCreateOutcomeCannotAffectReplacementLogin() {
+        exists = false
+        createCode = 503
+        commitCreateWithoutReply = true
+        heldMethod = "POST"
+        mountInline()
+        pressInline("Следить за маршрутом")
+        await { held.count == 0L }
+        compose.runOnIdle { ApiClient.saveToken(ownerB) }
+        await { count("GET", ownerB) == 1 && shown("Следить за маршрутом") }
+        release.countDown()
+        await { exists }
+        settle()
+        assertFalse(shown("Не следить"))
+        assertFalse(shown("Изменение подписки не подтвердилось. Попробуй ещё раз."))
+        assertEquals(1, count("POST", ownerA))
+        assertEquals(0, count("POST", ownerB))
+        assertEquals(1, count("GET", ownerB))
+    }
+
+    @Test fun routeWatchReplyCannotCoerceIdentity() = runBlocking {
+        val required = """{"id":7,"from_city":"Сибай","to_city":"Уфа","direction":"forward","watch_kind":"rides"}"""
+        brokenList = """{"items":[]}"""
+        assertTrue(ApiClient.getRouteWatches().isFailure)
+        val malformed = listOf(
+            required.replace("\"id\":7", "\"id\":7.9"),
+            required.replace("\"id\":7", "\"id\":\"7\""),
+            required.replace("\"Сибай\"", "42"),
+            required.replace("\"forward\"", "\"unknown\""),
+            required.replace("\"rides\"", "\"other\""),
+            required.replace("\"forward\"", "null"),
+            required.replace("\"rides\"", "null"),
+            required.dropLast(1) + ",\"watch_date\":\"2030-02-30\"}",
+            required.dropLast(1) + ",\"watch_date\":\"2030-02-30T19:00:00\"}",
+            required.dropLast(1) + ",\"watch_date\":\"2030-02-28T24:00:00\"}",
+            required.replace("\"direction\":\"forward\"", "\"direction\":\"forward\",\"watch_date\":5"),
+        )
+        for (row in malformed) {
+            brokenList = "[$row]"
+            assertTrue("Invalid subscription identity was accepted: $row", ApiClient.getRouteWatches().isFailure)
+        }
     }
 
     private fun retainedCannotSend(method: String, beforeNextFrame: Boolean = true, change: () -> Unit) {

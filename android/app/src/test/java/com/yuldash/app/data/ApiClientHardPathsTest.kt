@@ -206,15 +206,15 @@ class ApiClientHardPathsTest {
     @Test
     fun `подписка на маршрут заводится и снимается`() = runBlocking {
         login()
-        server.enqueue(ok("""{"id":3}"""))
-        ApiClient.createRouteWatch(fromCity = "Сибай", toCity = "Уфа")
+        server.enqueue(ok("""{"id":3,"from_city":"Сибай","to_city":"Уфа","direction":"forward","watch_kind":"rides"}"""))
+        assertEquals(3, ApiClient.createRouteWatch(fromCity = "Сибай", toCity = "Уфа").getOrThrow())
         val rec = server.takeRequest()
         assertEquals("/route-watch", rec.path)
         val body = rec.body.readUtf8()
         assertTrue(body.contains("Сибай") && body.contains("Уфа"))
 
-        server.enqueue(ok())
-        ApiClient.deleteRouteWatch(3)
+        server.enqueue(ok("""{"ok":true}"""))
+        ApiClient.deleteRouteWatch(3).getOrThrow()
         assertEquals("/route-watch/3", server.takeRequest().path)
     }
 

@@ -310,8 +310,13 @@ class ApiClientEndpointContractTest {
         Ep("createSupportTicket", "POST", "/support/tickets") { ApiClient.createSupportTicket(subject = null, body = "x") },
         Ep("postSupportMessage", "POST", "/support/tickets/1/messages") { ApiClient.postSupportMessage(id = 1, body = "x") },
         Ep("closeSupportTicket", "POST", "/support/tickets/1/close") { ApiClient.closeSupportTicket(id = 1) },
-        Ep("getRouteWatches", "GET", "/route-watch") { ApiClient.getRouteWatches() },
-        Ep("deleteRouteWatch", "DELETE", "/route-watch/1") { ApiClient.deleteRouteWatch(id = 1) },
+        Ep("getRouteWatches", "GET", "/route-watch",
+            okBody = """[{"id":1,"from_city":"Уфа","to_city":"Сибай","direction":"forward","watch_kind":"rides"}]""",
+            strictEmptyReason = "строка без ID и маршрута не доказывает отсутствие подписки после записи") {
+            ApiClient.getRouteWatches()
+        },
+        Ep("deleteRouteWatch", "DELETE", "/route-watch/1", okBody = """{"ok":true}""",
+            strictEmptyReason = "пустой ответ не подтверждает удаление подписки") { ApiClient.deleteRouteWatch(id = 1) },
         Ep("getMyAdsStats", "GET", "/ads/mine/stats") { ApiClient.getMyAdsStats() },
         Ep("revokeBookingShare", "DELETE", "/bookings/1/share/1") { ApiClient.revokeBookingShare(bookingId = 1, shareId = 1) },
         Ep(

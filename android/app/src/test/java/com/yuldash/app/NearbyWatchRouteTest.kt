@@ -2,10 +2,12 @@ package com.yuldash.app
 
 import androidx.compose.runtime.saveable.SaverScope
 import com.yuldash.app.data.RouteWatchDto
+import com.yuldash.app.data.routeWatchLocalDay
 import com.yuldash.app.data.ApiClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -35,6 +37,15 @@ class NearbyWatchRouteTest {
         assertEquals(8, matchingNearbyWatch(other + watch + watch.copy(id = 8), route)?.id)
         assertEquals(5, matchingNearbyWatch(other + watch, route.copy(day = null))?.id)
         assertEquals(9, matchingNearbyWatch(listOf(watch.copy(fromCity = "Straße")), route.copy(from = "STRASSE"))?.id)
+    }
+
+    @Test fun formRecoveryConfirmsOnlyTheChosenDirectionDateAndWatchKind() {
+        val roundTrip = watch.copy(id = 3, direction = "both")
+        val change = RouteWatchChange.Create(route, "both")
+        assertFalse(change.confirmedIn(listOf(watch, roundTrip.copy(watchKind = "both"), roundTrip.copy(watchDate = null))))
+        assertTrue(change.confirmedIn(listOf(watch, roundTrip)))
+        assertFalse(RouteWatchChange.Remove(3).confirmedIn(listOf(watch, roundTrip)))
+        assertTrue(RouteWatchChange.Remove(3).confirmedIn(listOf(watch)))
     }
 
     @Test fun guestDraftContinuesOnlyForTheNextLoginThatOpensWatches() {

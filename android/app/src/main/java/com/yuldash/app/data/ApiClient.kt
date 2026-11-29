@@ -1315,10 +1315,12 @@ object ApiClient {
     /**
      * Общий вход доменных HTTP-клиентов (первый — [ContactsApi]): авторизованный запрос входа [owner].
      * [oneShot] — меняющий запрос, который транспорт не повторит молча после потерянного ответа.
+     * [arrayResponse] — ответ должен быть массивом ещё до обёртки в `items`.
      */
     internal suspend fun authorized(method: String, path: String, body: JSONObject?, owner: Long, oneShot: Boolean = false,
-        idempotencyKey: String? = null): Result<JSONObject> =
-        call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey, singleAttemptMutation = oneShot)
+        idempotencyKey: String? = null, arrayResponse: Boolean = false): Result<JSONObject> =
+        call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey,
+            singleAttemptMutation = oneShot, arrayResponse = arrayResponse)
 
     /** Ключ повтора SOS/«застрял» ([SafetyApi]) — только во входе [owner]; null — вход сменился или его нет. */
     internal fun prepareSafetyIntent(owner: Long, body: JSONObject, scope: String): String? =
@@ -3619,6 +3621,7 @@ object ApiClient {
         claimBody: (() -> Boolean)? = null,
         navigation: TripNavigationReadGate? = snapshotRead?.navigation,
         bankTestScope: String? = null,
+        arrayResponse: Boolean = false,
     ): Result<JSONObject> {
         val snapshot = requestSession()
         val generation = expectedGeneration ?: snapshot.generation
@@ -3718,9 +3721,11 @@ object ApiClient {
                 }
                 if (sessionBound && !sameSession(generation)) return@withContext staleSession()
                 return@withContext if (code in 200..299) {
+                    val isArray = text.trimStart().startsWith("[")
+                    require(!arrayResponse || isArray) { "Expected JSON array" }
                     val obj = when {
                         text.isBlank() -> JSONObject()
-                        text.trimStart().startsWith("[") -> JSONObject().put("items", JSONArray(text)).apply {
+                        isArray -> JSONObject().put("items", JSONArray(text)).apply {
                             if (conn?.getHeaderField("X-Yuldash-Partial") == "1") put("_partial", true)
                         }
                         else -> JSONObject(text)
@@ -3740,7 +3745,8 @@ object ApiClient {
                     if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true, expectedGeneration = generation,
                         idempotencyKey = idempotencyKey, singleAttemptMutation = singleAttemptMutation, snapshotRead = snapshotRead,
                         wireBody = wireBody, expectedBase = expectedBase, onDeletionConfirmed = onDeletionConfirmed,
-                        admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody, navigation = navigation)
+                        admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody,
+                        navigation = navigation, arrayResponse = arrayResponse)
                     else Result.failure(refreshed.exceptionOrNull()!!)
                 } else if (code == 401 && auth) {
                     // Токен мёртв, а обновить его НЕЧЕМ: refresh пуст (сессия из старой версии,

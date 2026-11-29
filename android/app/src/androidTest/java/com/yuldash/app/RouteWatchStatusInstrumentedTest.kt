@@ -5,6 +5,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasText
@@ -20,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 @RunWith(AndroidJUnit4::class)
@@ -29,6 +32,9 @@ class RouteWatchStatusInstrumentedTest {
     private val mounted = mutableStateOf(false)
     private lateinit var listener: ServerSocket
     private lateinit var worker: Thread
+    @Volatile private var declineInlineChange = false
+    private val reads = AtomicInteger()
+    private val writes = AtomicInteger()
 
     @Before fun prepare() {
         listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -39,11 +45,35 @@ class RouteWatchStatusInstrumentedTest {
                     socket.soTimeout = 5000
                     val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
                     val request = input.readLine()
-                    while (!input.readLine().isNullOrEmpty()) Unit
-                    val body = if (request?.startsWith("GET /route-watch ") == true) watch else "{}"
+                    var contentLength = 0
+                    while (true) {
+                        val header = input.readLine()?.takeIf(String::isNotEmpty) ?: break
+                        if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLength = header.substringAfter(':').trim().toInt()
+                        }
+                    }
+                    repeat(contentLength) { input.read() }
+                    val code: Int
+                    val body: String
+                    when {
+                        request?.startsWith("GET /route-watch ") == true -> {
+                            reads.incrementAndGet()
+                            code = 200
+                            body = if (declineInlineChange) "[]" else watch
+                        }
+                        request?.startsWith("POST /route-watch ") == true && declineInlineChange -> {
+                            writes.incrementAndGet()
+                            code = 503
+                            body = "{}"
+                        }
+                        else -> {
+                            code = 200
+                            body = "{}"
+                        }
+                    }
                     val bytes = body.toByteArray(Charsets.UTF_8)
                     socket.getOutputStream().apply {
-                        write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                        write("HTTP/1.1 $code ${if (code == 200) "OK" else "Unavailable"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
                         write(bytes)
                         flush()
                     }
@@ -71,6 +101,38 @@ class RouteWatchStatusInstrumentedTest {
     @Test fun russianDark() = checkScreen(AppLanguage.Ru, true)
     @Test fun bashkirLight() = checkScreen(AppLanguage.Ba, false)
     @Test fun bashkirDark() = checkScreen(AppLanguage.Ba, true)
+
+    @Test fun inlineUnconfirmedRussianLight() = checkInlineOutcome(AppLanguage.Ru, false)
+    @Test fun inlineUnconfirmedRussianDark() = checkInlineOutcome(AppLanguage.Ru, true)
+    @Test fun inlineUnconfirmedBashkirLight() = checkInlineOutcome(AppLanguage.Ba, false)
+    @Test fun inlineUnconfirmedBashkirDark() = checkInlineOutcome(AppLanguage.Ba, true)
+
+    private fun checkInlineOutcome(language: AppLanguage, dark: Boolean) {
+        declineInlineChange = true
+        val ba = language == AppLanguage.Ba
+        val follow = if (ba) "Маршрутты күҙәтеү" else "Следить за маршрутом"
+        val note = if (ba) "Яҙылыуҙың үҙгәреүе раҫланманы. Тағы бер тапҡыр ҡара."
+            else "Изменение подписки не подтвердилось. Попробуй ещё раз."
+        val owner = ApiClient.queueSessionGeneration()
+        mounted.value = true
+        compose.setContent {
+            YuldashTheme(darkTheme = dark) {
+                CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                    if (mounted.value) NearbyWatchButton(NearbyWatchRoute("Ургаза", "Акъяр", "2030-05-02"), owner,
+                        accepts = { mounted.value }, onOpen = { error("Unexpected navigation") })
+                }
+            }
+        }
+        compose.waitUntil(15000) {
+            compose.onAllNodes(hasText(follow) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(follow).performClick()
+        compose.waitUntil(15000) {
+            compose.onAllNodes(hasText(note)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(note).assertIsDisplayed()
+        check(writes.get() == 1 && reads.get() == 2)
+    }
 
     private fun checkScreen(language: AppLanguage, dark: Boolean) {
         val ba = language == AppLanguage.Ba

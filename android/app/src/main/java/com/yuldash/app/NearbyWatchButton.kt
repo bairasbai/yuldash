@@ -1,6 +1,5 @@
 package com.yuldash.app
 
-import android.icu.lang.UCharacter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
@@ -19,10 +18,11 @@ import com.yuldash.app.data.RouteWatchDto
 import com.yuldash.app.data.createRouteWatch
 import com.yuldash.app.data.deleteRouteWatch
 import com.yuldash.app.data.getRouteWatches
+import com.yuldash.app.data.routeWatchLocalDay
+import com.yuldash.app.data.routeWatchOutcomeUnknown
+import com.yuldash.app.data.routeWatchPlaceKey
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
 
 internal data class NearbyWatchRoute(val from: String?, val to: String?, val day: String?) {
     val hasPlaces: Boolean get() = !from.isNullOrBlank() && !to.isNullOrBlank()
@@ -77,19 +77,29 @@ internal fun nearbyWatchRoute(
     day,
 )
 
-internal fun routeWatchLocalDay(iso: String): String? = parseIsoUtcMillis(iso)?.let {
-    Instant.ofEpochMilli(it).atZone(ZoneId.of("Asia/Yekaterinburg")).toLocalDate().toString()
-}
-
-internal fun matchingNearbyWatch(watches: List<RouteWatchDto>, route: NearbyWatchRoute): RouteWatchDto? {
+internal fun matchingNearbyWatch(watches: List<RouteWatchDto>, route: NearbyWatchRoute, direction: String = "forward"): RouteWatchDto? {
     if (!route.hasPlaces) return null
-    val from = UCharacter.foldCase(route.from.orEmpty().trim(), true)
-    val to = UCharacter.foldCase(route.to.orEmpty().trim(), true)
+    val from = routeWatchPlaceKey(route.from.orEmpty())
+    val to = routeWatchPlaceKey(route.to.orEmpty())
     return watches.filter {
-        it.watchKind == "rides" && it.direction == "forward" &&
-            UCharacter.foldCase(it.fromCity.trim(), true) == from && UCharacter.foldCase(it.toCity.trim(), true) == to &&
+        it.watchKind == "rides" && it.direction == direction &&
+            routeWatchPlaceKey(it.fromCity) == from && routeWatchPlaceKey(it.toCity) == to &&
             (if (it.watchDate == null) route.day == null else routeWatchLocalDay(it.watchDate)?.let { day -> day == route.day } == true)
     }.minByOrNull { it.id }
+}
+
+internal sealed interface RouteWatchChange {
+    data class Create(
+        val route: NearbyWatchRoute, val direction: String, val confirmedId: Int? = null,
+    ) : RouteWatchChange
+    data class Remove(val id: Int) : RouteWatchChange
+}
+
+internal fun RouteWatchChange.confirmedIn(rows: List<RouteWatchDto>): Boolean = when (this) {
+    is RouteWatchChange.Create -> matchingNearbyWatch(rows, route, direction)?.let {
+        confirmedId == null || it.id == confirmedId
+    } == true
+    is RouteWatchChange.Remove -> rows.none { it.id == id }
 }
 
 @Composable
@@ -105,17 +115,26 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
     var watch by remember(route, owner) { mutableStateOf<RouteWatchDto?>(null) }
     var busy by remember(route, owner) { mutableStateOf(false) }
     var status by remember(route, owner) { mutableStateOf("loading") }
-    var error by remember(route, owner) { mutableStateOf(false) }
+    var error by remember(route, owner) { mutableStateOf<String?>(null) }
+    var pending by remember(route, owner) { mutableStateOf<RouteWatchChange?>(null) }
     var refresh by remember(route, owner) { mutableIntStateOf(0) }
+    val notConfirmed = appText("Изменение подписки не подтвердилось. Попробуй ещё раз.",
+        "Яҙылыуҙың үҙгәреүе раҫланманы. Тағы бер тапҡыр ҡара.")
+    val failedChange = appText("Не получилось изменить подписку. Попробуй ещё раз.",
+        "Яҙылыуҙы үҙгәртеп булманы. Тағы бер тапҡыр ҡара.")
 
     LaunchedEffect(route, owner, refresh) {
         status = "loading"
         val result = ApiClient.getRouteWatches(expectedGeneration = owner)
         ensureActive()
         if (ApiClient.isCurrentSession(owner) && accepts()) {
-            watch = result.getOrNull()?.let { matchingNearbyWatch(it, route) }
-            if (result.isSuccess) error = false
-            status = if (result.isSuccess) "ready" else "error"
+            result.onSuccess { rows ->
+                watch = matchingNearbyWatch(rows, route)
+                val confirmed = pending?.confirmedIn(rows) != false
+                error = notConfirmed.takeUnless { confirmed }
+                pending = null
+                status = "ready"
+            }.onFailure { status = "error" }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
@@ -123,10 +142,11 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
             val places = "${route.from} → ${route.to}"
             Text(appText("Следим · $places", "Күҙәтәбеҙ · $places"), color = CanonMuted, style = CanonCaption)
         }
-        if (error || status == "error") Text(
-            appText("Не получилось обновить подписку. Попробуй ещё раз.", "Яҙылыуҙы яңыртып булманы. Тағы бер тапҡыр ҡара."),
+        if (status == "error") Text(
+            appText("Не получилось проверить подписку.", "Яҙылыуҙы тикшереп булманы."),
             color = CanonRed, style = CanonCaption,
         )
+        if (status == "ready") error?.let { Text(it, color = CanonRed, style = CanonCaption) }
         AppButton(
             text = when {
                 status == "error" -> appText("Повторить", "Ҡабатлау")
@@ -135,39 +155,37 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
             },
             onClick = click@{
                 if (busy || status == "loading" || !accepts() || !ApiClient.isCurrentSession(owner)) return@click
-                if (status == "error") { refresh++; return@click }
+                if (status == "error") { status = "loading"; refresh++; return@click }
                 busy = true
-                error = false
+                error = null
                 scope.launch {
-                    if (!accepts() || !ApiClient.isCurrentSession(owner)) { busy = false; return@launch }
-                    val current = watch
-                    if (current == null) {
-                        val created = ApiClient.createRouteWatch(route.from.orEmpty().trim(), route.to.orEmpty().trim(),
-                            watchDate = route.day?.let { "${it}T00:00:00" }, expectedGeneration = owner)
+                    try {
+                        if (!accepts() || !ApiClient.isCurrentSession(owner)) return@launch
+                        val current = watch
+                        val change: RouteWatchChange
+                        val failure: Throwable?
+                        if (current == null) {
+                            val created = ApiClient.createRouteWatch(route.from.orEmpty().trim(), route.to.orEmpty().trim(),
+                                watchDate = route.day?.let { "${it}T00:00:00" }, expectedGeneration = owner)
+                            change = RouteWatchChange.Create(route, "forward", created.getOrNull())
+                            failure = created.exceptionOrNull()
+                        } else {
+                            change = RouteWatchChange.Remove(current.id)
+                            failure = ApiClient.deleteRouteWatch(current.id, expectedGeneration = owner).exceptionOrNull()
+                        }
                         ensureActive()
-                        if (created.isSuccess && ApiClient.isCurrentSession(owner) && accepts()) {
-                            val persisted = ApiClient.getRouteWatches(expectedGeneration = owner)
-                                .getOrNull()?.let { matchingNearbyWatch(it, route) }
-                            ensureActive()
-                            if (ApiClient.isCurrentSession(owner) && accepts()) {
-                                watch = persisted?.takeIf { it.id == created.getOrNull() }
-                                if (watch == null) status = "error"
-                            }
-                        } else if (ApiClient.isCurrentSession(owner) && accepts()) {
-                            error = true
+                        if (!ApiClient.isCurrentSession(owner) || !accepts()) return@launch
+                        if (failure == null || routeWatchOutcomeUnknown(failure) ||
+                            (current != null && (failure as? ApiException)?.status == 404)) {
+                            pending = change
                             status = "loading"
                             refresh++
+                        } else {
+                            error = serverText(failure) ?: failedChange
                         }
-                    } else {
-                        val deletion = ApiClient.deleteRouteWatch(current.id, expectedGeneration = owner)
-                        ensureActive()
-                        if (ApiClient.isCurrentSession(owner) && accepts()) {
-                            error = deletion.isFailure && (deletion.exceptionOrNull() as? ApiException)?.status != 404
-                            status = "loading"
-                            refresh++
-                        }
+                    } finally {
+                        busy = false
                     }
-                    busy = false
                 }
             },
             style = AppButtonStyle.Secondary,
