@@ -34,7 +34,9 @@ ROOT = "/admin/rideshare-bank/checkouts"
 @pytest.fixture
 def test_owner_checkout(paid_checkout, shop_settings, monkeypatch):
     service, checkout_id, owner = paid_checkout
-    for key, value in shop_settings.items():
+    # The mock transports do not share provider objects between fixtures on this database.
+    isolated_shop = {**shop_settings, "rideshare_bank_test_shop_id": f"54001{checkout_id}"}
+    for key, value in isolated_shop.items():
         monkeypatch.setattr(settings, key, value)
     config = configure_rideshare_test_checkout(settings)
     runtime = config.runtime
