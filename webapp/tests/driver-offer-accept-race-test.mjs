@@ -97,11 +97,12 @@ async function pollPair(oldResponse, newResponse) {
   let tick, cleanup, offer = null, blocked = null;
   const requests = [];
   new Function("useEffect", "online", "active", "recovery", "setOfferBlocked", "fetchDriverOffer", "offerReady",
-    "acceptInFlight", "activeIdRef", "setOffer", "serverMs", "ringOffer", "window", "OFFER_POLL_MS", polling)(
+    "acceptInFlight", "activeIdRef", "setOffer", "serverMs", "ringOffer", "window", "OFFER_POLL_MS",
+    "driverOfferCardKey", "lastSkipped", polling)(
     run => { cleanup = run(); }, true, null, { state: "none" }, value => { blocked = value; },
     () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
     { current: true }, { current: false }, { current: null }, update => { offer = update(offer); },
-    () => Date.now() + 60_000, () => {}, { setInterval: cb => { tick = cb; return 1; }, clearInterval: () => {} }, 4_000);
+    () => Date.now() + 60_000, () => {}, { setInterval: cb => { tick = cb; return 1; }, clearInterval: () => {} }, 4_000, JSON.stringify, { current: null });
   tick();
   for (const [slot, response] of [[requests[1], newResponse], [requests[0], oldResponse]]) {
     if (response instanceof Error) slot.reject(response);

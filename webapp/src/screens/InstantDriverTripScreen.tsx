@@ -20,6 +20,7 @@ import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { readDriverCurrentOrder, type DriverCurrentOrder } from "../api/driverCurrentOrder";
+import { skipShownDriverOffer, sendDriverSkipFeedback, type DriverSkipFeedback } from "../api/driverSkipOffer";
 import { recoverRecordedDriverAccept } from "../api/driverRecordedAccept";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { commissionLabel } from "../utils/commissionLabel";
@@ -29,7 +30,6 @@ import {
   fetchDriverOffer,
   fetchInstantOrder,
   acceptOrder,
-  declineOrder,
   DECLINE_REASONS,
   type DeclineReason,
   arrivedOrder,
@@ -430,7 +430,8 @@ export default function InstantDriverTripScreen() {
           applied = sequence;
           setOfferBlocked(r.blocked ?? null);
           setOffer((prev) => {
-            const next = r.offer && serverMs(r.offer.offer_expires_at) > Date.now() ? r.offer : null;
+            const next = r.offer && driverOfferCardKey(r.offer) !== lastSkipped.current &&
+              serverMs(r.offer.offer_expires_at) > Date.now() ? r.offer : null;
             if (next && (!prev || prev.id !== next.id)) ringOffer();
             return next;
           });
@@ -580,7 +581,17 @@ export default function InstantDriverTripScreen() {
    * Без причин платформа видит только «не берут» и продолжает слать те же
    * заказы тем же людям.
    */
-  const [askWhy, setAskWhy] = useState<number | null>(null);
+  const [askWhy, setAskWhy] = useState<{
+    owner: NonNullable<ReturnType<typeof getAccountSession>>;
+    feedback: DriverSkipFeedback;
+  } | null>(null);
+  const skipLifecycle = useRef<AbortController | null>(null);
+  const lastSkipped = useRef<string | null>(null);
+  useEffect(() => {
+    const lifetime = new AbortController();
+    skipLifecycle.current = lifetime;
+    return () => lifetime.abort();
+  }, []);
 
   function dismissExpiredOffer(offerKey: string) {
     // Локальный таймер не выражает решение водителя. Истечение обрабатывает сервер.
@@ -589,26 +600,26 @@ export default function InstantDriverTripScreen() {
 
   async function skip() {
     if (!offer || !offerReady.current || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return;
-    const id = offer.id;
+    const owner = getAccountSession();
+    const signal = skipLifecycle.current?.signal;
+    const key = driverOfferCardKey(offer);
+    if (!owner || !signal || signal.aborted || lastSkipped.current === key) return;
+    lastSkipped.current = key;
+    setAskWhy(null);
     setAcceptNote("");
-    setOffer(null);
-    try {
-      await declineOrder(id);
-      setAskWhy(id);
-    } catch {
-      /* уже ушёл дальше */
+    dismissExpiredOffer(key);
+    const result = await skipShownDriverOffer(owner, offer, signal);
+    if (!signal.aborted && isAccountSession(owner) && lastSkipped.current === key && result.outcome === "released") {
+      setAskWhy({ owner, feedback: result.feedback });
     }
   }
 
   async function sendWhy(reason: DeclineReason) {
-    const id = askWhy;
+    const confirmed = askWhy;
     setAskWhy(null);
-    if (!id) return;
-    try {
-      await declineOrder(id, reason);
-    } catch {
-      /* причина — не критично: отказ уже прошёл */
-    }
+    const signal = skipLifecycle.current?.signal;
+    if (!confirmed || !signal || signal.aborted || !isAccountSession(confirmed.owner)) return;
+    await sendDriverSkipFeedback(confirmed.owner, confirmed.feedback, reason, signal);
   }
 
   // ---------------- Активная поездка ----------------
@@ -806,7 +817,7 @@ export default function InstantDriverTripScreen() {
           onGoOffline={() => void toggleOnline()}
           declinePanel={
             <DeclineReasonPanel
-              orderId={!offer ? askWhy : null}
+              orderId={!offer ? askWhy?.feedback.orderId ?? null : null}
               onPick={(reason) => void sendWhy(reason)}
               onDismiss={() => setAskWhy(null)}
             />

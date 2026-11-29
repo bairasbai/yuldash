@@ -92,3 +92,75 @@ assert.deepEqual(await api.skipShownDriverOffer(owner, a, signal), { outcome: "s
 assert.equal(await api.sendDriverSkipFeedback(owner, skip.feedback, "far", signal), "session-changed");
 assert.equal(calls.length, 1);
 console.log("✓ Missing identity and logout send nothing; late previous-account confirmation is discarded");
+
+// Use the actual callbacks from the waiting screen rather than a second implementation.
+const { readFileSync } = await import("node:fs");
+const { transform } = await import("esbuild");
+const screen = readFileSync(new URL("../src/screens/InstantDriverTripScreen.tsx", import.meta.url), "utf8");
+const screenHandlers = screen.match(/  (async function skip\(\) \{[\s\S]*?\n  \})\n\n  (async function sendWhy[^\n]+\n[\s\S]*?\n  \})/)?.slice(1);
+assert.ok(screenHandlers);
+const { code: handlers } = await transform(screenHandlers.join("\n") + "\nreturn { skip, sendWhy };", {
+  loader: "ts", target: "node22",
+});
+const screenOffer = { id: 42, offer_expires_at: "2099-11-29T10:11:02.123456", accept_offer_revision: "a".repeat(64) };
+const screenReceipt = { orderId: 42, receipt: "fixture-opaque-token" };
+function screenFixture() {
+  const login = { generation: "alpha", userId: 7 };
+  let current = login, askWhy = null;
+  const calls = [], waiters = [];
+  const runRef = { current: null };
+  const skips = { current: new AbortController() };
+  let shown = screenOffer;
+  const dismiss = bound => { if (JSON.stringify(shown) === bound) shown = null; };
+  const factory = new Function("offer", "offerReady", "acceptInFlight", "serverMs", "getAccountSession", "isAccountSession",
+    "skipLifecycle", "lastSkipped", "driverOfferCardKey", "dismissExpiredOffer", "setAcceptNote", "setAskWhy",
+    "skipShownDriverOffer", "askWhy", "sendDriverSkipFeedback", "declineOrder", "setOffer", handlers);
+  const bind = (offer = screenOffer) => factory(offer, { current: true }, { current: false }, () => Date.now() + 60000,
+    () => current, owner => current === owner, skips, runRef, JSON.stringify, dismiss,
+    () => {}, v => { askWhy = v; },
+    (owner, input) => { calls.push(["skip", owner, input]); return new Promise(resolve => waiters.push(resolve)); },
+    askWhy, (owner, result, reason) => { calls.push(["feedback", owner, result, reason]); },
+    (...args) => { calls.push(["legacy", ...args]); }, v => { shown = v; });
+  return { bind, calls, waiters, panel: () => askWhy, offer: () => shown, show: v => { shown = v; },
+    switchLogin: () => { current = { ...login, generation: "beta" }; }, dispose: () => skips.current.abort() };
+}
+{
+  const f = screenFixture();
+  const first = f.bind().skip();
+  assert.equal(f.calls[0]?.[0], "skip", "screen sends the signed snapshot instead of an ID-only decline");
+  await f.bind().skip();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.panel(), null);
+  const second = { ...screenOffer, accept_offer_revision: "b".repeat(64) };
+  f.show(second);
+  const later = f.bind(second).skip();
+  f.waiters[0]({ outcome: "released", feedback: screenReceipt });
+  await first;
+  assert.equal(f.panel(), null, "an older response cannot open feedback for a newer choice");
+  f.waiters[1]({ outcome: "released", feedback: screenReceipt });
+  await later;
+  assert.equal(f.panel()?.feedback, screenReceipt);
+  await f.bind(second).sendWhy("busy");
+  assert.deepEqual(f.calls.map(c => c[0]), ["skip", "skip", "feedback"]);
+  assert.equal(f.calls.at(-1)[2], screenReceipt);
+}
+for (const outcome of ["changed", "unknown", "not-sent"]) {
+  const f = screenFixture();
+  const pending = f.bind().skip();
+  const newer = { ...screenOffer, accept_offer_revision: "b".repeat(64) };
+  f.show(newer);
+  f.waiters[0]({ outcome });
+  await pending;
+  assert.equal(f.offer(), newer);
+  assert.equal(f.panel(), null);
+  assert.equal(f.calls.length, 1);
+}
+for (const end of ["switchLogin", "dispose"]) {
+  const f = screenFixture();
+  const pending = f.bind().skip();
+  f[end]();
+  f.waiters[0]({ outcome: "released", feedback: screenReceipt });
+  await pending;
+  assert.equal(f.panel(), null);
+}
+console.log("✓ Waiting-screen Skip binds the shown offer, drops late feedback and never sends a second decline");
