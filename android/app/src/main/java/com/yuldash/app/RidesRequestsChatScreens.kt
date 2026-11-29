@@ -1595,7 +1595,7 @@ private fun MatchingRidesSection(requestId: Int, onOpenRide: (com.yuldash.app.da
                 Spacer(Modifier.width(8.dp))
                 Text(appText("Ищем совпадения…", "Тап килгәндәрҙе эҙләйбеҙ…"), color = CanonMuted, fontSize = 14.sp)
             }
-            list.isEmpty() -> Text(
+            list.isEmpty() -> if (!partial) Text(
                 appText("Пока нет совпадений — как появятся, покажем.",
                     "Әлегә тап килгәне юҡ — булыу менән күрһәтербеҙ."),
                 color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp,
@@ -1606,7 +1606,7 @@ private fun MatchingRidesSection(requestId: Int, onOpenRide: (com.yuldash.app.da
                 }
             }
         }
-        PartialFeedHint(visible = list != null && !error && partial)
+        PartialFeedHint(visible = list != null && !error && partial, empty = list?.isEmpty() == true)
     }
 }
 
@@ -2213,11 +2213,11 @@ internal fun RequestsFeedContent(
             item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { SkeletonCard(lines = 3) } } }
         } else if (error) {
             item { ListedError(appText("Не удалось загрузить заявки. Проверь сеть.", "Заявкаларҙы йөкләп булманы. Сетте тикшер."), onRetry = onRetry) }
-        } else if (selectedFilter == RequestsFeedFilter.AlongTheWay && feed.isEmpty()) {
+        } else if (!partial && selectedFilter == RequestsFeedFilter.AlongTheWay && feed.isEmpty()) {
             item { OwnRouteRequestsEmpty(hasOwnRides) }
-        } else if (feed.isEmpty()) {
+        } else if (!partial && feed.isEmpty()) {
             item { ListedEmpty(appText("Заявок пока нет", "Әлегә заявкалар юҡ"), appText("Здесь появятся заявки пассажиров.", "Бында пассажир заявкалары күренер")) }
-        } else if (visibleFeed.isEmpty()) {
+        } else if (!partial && visibleFeed.isEmpty()) {
             item { ListedEmpty(appText("Подходящих заявок нет", "Ярашлы заявкалар юҡ"), appText("Попробуй другой фильтр.", "Башҡа фильтрҙы һайлап ҡара.")) }
         } else {
             itemsIndexed(visibleFeed, key = { _, item -> item.id }) { index, request ->
@@ -2229,7 +2229,7 @@ internal fun RequestsFeedContent(
                 )
             }
         }
-        item(key = "partial") { PartialFeedHint(visible = !loading && !error && partial) }
+        item(key = "partial") { PartialFeedHint(visible = !loading && !error && partial, empty = visibleFeed.isEmpty()) }
     }
 }
 

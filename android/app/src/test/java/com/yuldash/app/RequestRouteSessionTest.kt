@@ -46,6 +46,13 @@ class RequestRouteSessionTest {
                     if(holdFeed){held.countDown();if(!release.await(20,TimeUnit.SECONDS))return MockResponse().setResponseCode(503)}
                     return MockResponse().setBody(feed)
                 }
+                if (request.path?.startsWith("/match/rides") == true) {
+                    return MockResponse().setBody("[]").apply {
+                        if (request.requestUrl?.queryParameter("request_id") == "8") {
+                            setHeader("X-Yuldash-Partial", "1")
+                        }
+                    }
+                }
                 return MockResponse().setResponseCode(404).setBody("{}")
             }};start()
         }
@@ -77,6 +84,38 @@ class RequestRouteSessionTest {
         compose.onNodeWithText("Предложить поездку").performScrollTo().performClick()
         compose.onNodeWithText("Отправить предложение").performScrollTo().assertIsNotEnabled()
         compose.runOnIdle{assertNoResponseSent()}
+    }
+
+    @Test fun ownRequestMatchingDistinguishesPartialFromCompleteEmptyResponse() {
+        val requestId = mutableStateOf(8)
+        ApiClient.saveRole("passenger")
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                if (mounted.value) {
+                    MyRequestsScreen(
+                        requests = listOf(LocalRequest("Попутка", "Баймак → Ургаза", "", "", "", serverId = requestId.value)),
+                        onCreateNew = {},
+                        onViewResponses = {},
+                        onCancel = {},
+                    )
+                }
+            }
+        }
+        val partial = "В просмотренной части совпадений нет."
+        val empty = "Пока нет совпадений"
+        compose.waitUntil(15000) {
+            settle()
+            compose.onAllNodesWithText(partial, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(empty, substring = true).assertDoesNotExist()
+        compose.runOnIdle { requestId.value = 9 }
+        compose.waitUntil(15000) {
+            settle()
+            compose.onAllNodesWithText(empty, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(partial, substring = true).assertDoesNotExist()
+        assertTrue(requests.contains("GET /match/rides?request_id=8"))
+        assertTrue(requests.contains("GET /match/rides?request_id=9"))
     }
 
     @Test fun logoutDuringDelayedFeedDoesNotRenderPreviousOwnerMatch() {
