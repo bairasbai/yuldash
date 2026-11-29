@@ -663,6 +663,19 @@ def delete_user_account(session: Session, user: User) -> None:
         session.execute(delete(RouteWatchNotice).where(RouteWatchNotice.ride_id.in_(ride_ids)))
     session.execute(delete(Ride).where(Ride.driver_id == uid))
     # 3.11 Такси-заказы: отвязать себя как «висящий оффер» на ЧУЖИХ заказах, затем удалить свои.
+    # Сохраняем освобождённый круг вместе с удалением аккаунта. NULL offered_at при
+    # положительном search_round отличает этот круг от первого поиска и обычного Skip.
+    session.execute(
+        update(InstantOrder).where(
+            InstantOrder.current_offer_driver_id == uid,
+            InstantOrder.status == InstantOrderStatus.offered,
+            InstantOrder.driver_id.is_(None),
+            InstantOrder.wait_until.is_(None),
+            InstantOrder.search_round > 0,
+            InstantOrder.searching_at.is_not(None),
+        ).values(status=InstantOrderStatus.searching, current_offer_driver_id=None,
+                 offer_expires_at=None, offered_at=None)
+    )
     session.execute(update(InstantOrder).where(InstantOrder.current_offer_driver_id == uid)
                     .values(current_offer_driver_id=None))
     # Промо-скидка, потраченная на удаляемом заказе, держит на него внешний ключ: без снятия

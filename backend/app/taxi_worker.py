@@ -296,14 +296,18 @@ def finish_expired_waits(session: Session, dry_run: bool = False) -> list:
 
 # ----------------------------- 4. Протухшие офферы -----------------------------
 def _resume_released_offer_searches(session: Session, now, dry_run: bool) -> list[int]:
-    """Retry a committed release without replaying the driver's Skip."""
+    """Retry a committed release after Skip or deletion of the offered driver."""
     retry_before = now - timedelta(minutes=settings.order_retry_every_min)
     cutoff = now - timedelta(hours=settings.order_stuck_hours)
+    # Skip keeps its existing grace period. Deletion has no caller finishing the match.
+    due = ((InstantOrder.offered_at > cutoff) & (InstantOrder.offered_at <= retry_before)) | (
+        InstantOrder.offered_at.is_(None) & (InstantOrder.searching_at > cutoff)
+    )
     pending = session.exec(
         select(InstantOrder.id, InstantOrder.offered_at, InstantOrder.search_round).where(
             *isv.pending_released_offer_search(),
-            InstantOrder.offered_at > cutoff, InstantOrder.offered_at <= retry_before,
-        ).order_by(InstantOrder.offered_at, InstantOrder.id).limit(50)
+            due,
+        ).order_by(InstantOrder.offered_at.asc().nullsfirst(), InstantOrder.id).limit(50)
     ).all()
     resumed = []
     for order_id, offered_at, round_no in pending:
@@ -315,6 +319,7 @@ def _resume_released_offer_searches(session: Session, now, dry_run: bool) -> lis
                 select(InstantOrder).where(
                     InstantOrder.id == order_id, InstantOrder.offered_at == offered_at,
                     InstantOrder.search_round == round_no, *isv.pending_released_offer_search(),
+                    due,
                 ).execution_options(populate_existing=True)
             ).first()
             if order is not None:

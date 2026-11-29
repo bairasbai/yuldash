@@ -3429,7 +3429,6 @@ def pending_released_offer_search():
     return (
         InstantOrder.status == S.searching,
         InstantOrder.search_round > 0,
-        InstantOrder.offered_at.is_not(None),
         InstantOrder.offer_expires_at.is_(None),
         InstantOrder.current_offer_driver_id.is_(None),
         InstantOrder.driver_id.is_(None),
@@ -3556,6 +3555,12 @@ def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool 
 def reconcile_offer(session: Session, order: InstantOrder) -> InstantOrder:
     """Ленивый таймаут: если оффер протух — двигаем к следующему кандидату.
     Так работает без фонового воркера (arq) — на чтении заказа/поллинге оффера."""
+    if (order.status == S.searching and order.search_round > 0 and order.offered_at is None
+            and order.offer_expires_at is None and order.wait_until is None
+            and order.searching_at is not None and order.current_offer_driver_id is None
+            and order.driver_id is None
+            and order.searching_at > utcnow() - timedelta(hours=settings.order_stuck_hours)):
+        return try_offer_next(session, order)
     if order.status == S.offered and order.offer_expires_at and order.offer_expires_at < utcnow():
         return advance_after_no_accept(session, order)
     return order
