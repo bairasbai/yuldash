@@ -13,7 +13,9 @@ import {
 type SetupOwner = NonNullable<ReturnType<typeof currentRecipientSetupOwner>>;
 type Notice = "load-error" | "action-unknown" | "ready" | "confirmed" | "revoked";
 
-export function DriverBankRecipientCard({ userId, generation }: RecipientRequestOwner) {
+export function DriverBankRecipientCard({ userId, generation, onRecipientChanged }: RecipientRequestOwner & {
+  onRecipientChanged?: () => void;
+}) {
   const { appText, lang } = useLang();
   const [recipient, setRecipient] = useState<DriverBankRecipient>();
   const [setup, setSetup] = useState<DriverBankRecipientSetup | null>(null);
@@ -23,6 +25,7 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
   const [revokeVersion, setRevokeVersion] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
   const request = useRef<AbortController | null>(null);
+  const recipientVersion = useRef<string | null>();
 
   const run = useCallback(async (work: (owner: SetupOwner, signal: AbortSignal) => Promise<void>,
     error: Notice = "action-unknown") => {
@@ -67,7 +70,10 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
     const pending = stored && !rejectedSetup && receiptVersion === null && stored.version === current.version
       && Date.parse(stored.expires_at) > Date.now() ? stored : null;
     if (stored && !pending) clearRecipientSetup(owner, stored);
+    const previousVersion = recipientVersion.current;
+    recipientVersion.current = current.version;
     setRecipient(current);
+    if (previousVersion !== undefined && previousVersion !== current.version) onRecipientChanged?.();
     setSetup(pending);
     setCaptureReady(pending !== null && captured);
     setWidgetLink((link) => link?.setupId === pending?.setup_id && !captured && current.state !== "disabled" ? link : null);
@@ -75,7 +81,7 @@ export function DriverBankRecipientCard({ userId, generation }: RecipientRequest
     if (confirmed !== null && confirmed === current.version) setNotice("confirmed");
     else if (revokedVersion !== null && revokedVersion === current.version && !current.can_revoke) setNotice("revoked");
     else setNotice(fallback);
-  }, []);
+  }, [onRecipientChanged]);
 
   const refresh = useCallback(() => { void run(sync, "load-error"); }, [run, sync]);
 

@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -27,55 +28,77 @@ import com.yuldash.app.data.DriverPaySettingsDto
 import com.yuldash.app.data.directDriverPayMethods
 import com.yuldash.app.data.getDriverPaySettings
 import com.yuldash.app.data.setDriverPaySettings
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private enum class DriverPayStatus { Loading, Ready, LoadError, SaveUnknown, Review, Saved }
 
 @Composable
-internal fun DriverPaySettingsCard(generation: Long) {
-    key(generation) { DriverPaySettingsForSession(generation) }
+internal fun DriverPaySettingsCard(generation: Long, recipientRevision: Int = 0) {
+    key(generation) { DriverPaySettingsForSession(generation, recipientRevision) }
 }
 
 @Composable
-private fun DriverPaySettingsForSession(generation: Long) {
+private fun DriverPaySettingsForSession(generation: Long, recipientRevision: Int) {
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<DriverPaySettingsDto?>(null) }
     var draft by remember { mutableStateOf<List<String>>(emptyList()) }
+    var draftCard by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(DriverPayStatus.Loading) }
-    var checking by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
+    var lastRead by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastLoadedRecipientRevision by remember { mutableIntStateOf(recipientRevision) }
+    val read = reload to recipientRevision
+    val checking = lastRead != read
+    val canEnableCard = snapshot?.let {
+        it.cardTestMode && it.cardSwitchOn && it.cardRecipientVersion != null && it.cardBlockers.isEmpty()
+    } == true
+    val acceptsCard = snapshot?.let { it.cardTestMode && it.acceptsCard } == true
 
-    fun show(value: DriverPaySettingsDto, next: DriverPayStatus) {
+    fun show(value: DriverPaySettingsDto, next: DriverPayStatus, rebaseDirectDraft: Boolean = false) {
+        val previous = snapshot
+        draft = if (rebaseDirectDraft && previous != null) directDriverPayMethods.filter { method ->
+            val chosen = method in draft
+            if (chosen != (method in previous.methods)) chosen else method in value.methods
+        } else value.methods
         snapshot = value
-        draft = value.methods
+        draftCard = value.cardTestMode && value.acceptsCard
         status = next
     }
 
-    LaunchedEffect(reload) {
-        checking = true
+    LaunchedEffect(read) {
+        snapshotFlow { saving }.first { !it }
         val value = ApiClient.getDriverPaySettings(generation).getOrNull()
-        if (ApiClient.isCurrentSession(generation)) {
-            if (value != null) show(value, DriverPayStatus.Ready)
-            else if (status != DriverPayStatus.SaveUnknown) status = DriverPayStatus.LoadError
+        if (!ApiClient.isCurrentSession(generation)) return@LaunchedEffect
+        if (value != null) {
+            show(value, DriverPayStatus.Ready, rebaseDirectDraft = lastLoadedRecipientRevision != recipientRevision)
+            lastLoadedRecipientRevision = recipientRevision
+        } else if (status != DriverPayStatus.SaveUnknown) {
+            status = DriverPayStatus.LoadError
         }
-        checking = false
+        lastRead = read
     }
 
     fun save() {
         val before = snapshot ?: return
-        if (saving || !ApiClient.isCurrentSession(generation)) return
+        if (checking || saving || !ApiClient.isCurrentSession(generation)) return
         val chosen = directDriverPayMethods.filter { it in draft }
+        val chosenCard = draftCard.takeIf { it != acceptsCard }
+        if (chosenCard == true && !canEnableCard) return
         saving = true
         scope.launch {
             try {
-                var current = ApiClient.setDriverPaySettings(chosen, before.updatedAt, generation).getOrNull()
+                var current = ApiClient.setDriverPaySettings(chosen, before.updatedAt, generation,
+                    acceptsCard = chosenCard, expectedRecipientVersion = before.cardRecipientVersion).getOrNull()
                 if (current == null && ApiClient.isCurrentSession(generation)) {
                     current = ApiClient.getDriverPaySettings(generation).getOrNull()
                 }
                 if (!ApiClient.isCurrentSession(generation)) return@launch
                 if (current != null) {
-                    show(current, if (current.methods == chosen) DriverPayStatus.Saved else DriverPayStatus.Review)
+                    val matched = current.methods == chosen &&
+                        (chosenCard == null || (current.cardTestMode && current.acceptsCard) == chosenCard)
+                    show(current, if (matched) DriverPayStatus.Saved else DriverPayStatus.Review)
                 } else {
                     snapshot = null
                     status = DriverPayStatus.SaveUnknown
@@ -107,19 +130,35 @@ private fun DriverPaySettingsForSession(generation: Long) {
                         "Пассажир платит тебе напрямую. Если оставить оба пункта пустыми, можно договориться.",
                         "Юлсы туранан-тура һиңә түләй. Ике пунктты ла буш ҡалдырһаң, килешергә була.",
                     ), style = CanonCaption, color = CanonMuted)
+                    val canEdit = !saving && !checking
                     directDriverPayMethods.forEach { method ->
                         val checked = method in draft
                         Row(
                             modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize()
-                                .toggleable(checked, enabled = !saving, role = Role.Checkbox) { enabled ->
+                                .toggleable(checked, enabled = canEdit, role = Role.Checkbox) { enabled ->
                                     draft = if (enabled) draft + method else draft.filterNot { it == method }
                                     if (status == DriverPayStatus.Saved) status = DriverPayStatus.Ready
                                 },
                             horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Checkbox(checked, onCheckedChange = null, enabled = !saving)
+                            Checkbox(checked, onCheckedChange = null, enabled = canEdit)
                             Text(payMethodLabel(method), style = CanonBody, color = CanonText)
+                        }
+                    }
+                    AnimatedVisibility(canEnableCard || acceptsCard) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize()
+                                .toggleable(draftCard, enabled = canEdit, role = Role.Checkbox) { checked ->
+                                    draftCard = checked
+                                    if (status == DriverPayStatus.Saved) status = DriverPayStatus.Ready
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(draftCard, onCheckedChange = null, enabled = canEdit)
+                            Text(appText("Принимать тестовую оплату картой", "Карта менән һынау түләүен ҡабул итергә"),
+                                style = CanonBody, color = CanonText)
                         }
                     }
                     val cardBlockers = snapshot?.cardBlockers.orEmpty()
@@ -138,7 +177,7 @@ private fun DriverPaySettingsForSession(generation: Long) {
                     }
                     AppButton(
                         appText("Сохранить", "Һаҡларға"), onClick = ::save, loading = saving,
-                        enabled = !saving && snapshot?.methods?.toSet() != draft.toSet(),
+                        enabled = canEdit && (snapshot?.methods?.toSet() != draft.toSet() || draftCard != acceptsCard),
                     )
                 }
             }

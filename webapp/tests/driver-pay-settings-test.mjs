@@ -29,8 +29,8 @@ async function withCard(reads, write, check) {
       if (next instanceof Error) throw next;
       return next;
     },
-    write: async (owner, methods, revision) => {
-      calls.push({ owner, methods, revision });
+    write: async (owner, methods, revision, _signal, consent) => {
+      calls.push({ owner, methods, revision, ...(consent === undefined ? {} : { consent }) });
       return write(calls.length);
     },
   };
@@ -92,6 +92,69 @@ await withCard([empty, Error("read unavailable"), cash], () => { throw Error("re
   assert.equal(calls.length, 1);
 });
 
+const firstVersion = "a".repeat(32);
+const nextVersion = "b".repeat(32);
+const testReady = { ...empty, card_test_mode: true, card_switch_on: true, accepts_card: false,
+  card_blockers: [], card_recipient_version: firstVersion };
+const accepted = { ...testReady, accepts_card: true };
+
+await withCard([testReady, accepted], () => { throw Error("reply lost"); }, async (fixture, calls) => {
+  choose(fixture, 2);
+  await submit(fixture);
+  assert.deepEqual(calls[0].consent, { accepts_card: true, expected_recipient_version: firstVersion });
+  assert.equal(ofType(fixture.tree, "input")[2].props.checked, true);
+  assert.match(text(fixture.tree), /Способы оплаты сохранены/);
+});
+
+const paused = { ...accepted, card_switch_on: false, card_blockers: [{ code: "bank_paused", ru: "Пауза", ba: "Тәнәфес" }] };
+await withCard([paused], () => ({ ...paused, accepts_card: false }), async (fixture, calls) => {
+  ofType(fixture.tree, "input")[2].props.onChange({ currentTarget: { checked: false } });
+  await submit(fixture);
+  assert.deepEqual(calls[0].consent, { accepts_card: false, expected_recipient_version: undefined });
+  assert.equal(ofType(fixture.tree, "input").length, 2);
+});
+
+const rotated = { ...testReady, card_recipient_version: nextVersion };
+await withCard([testReady, rotated], () => ({ ...rotated, methods: ["cash"], accepts_card: true }),
+  async (fixture, calls) => {
+    choose(fixture, 0);
+    choose(fixture, 2);
+    fixture.props = { ...fixture.props, recipientRevision: 1 };
+    fixture.render();
+    await fixture.settle();
+    assert.equal(ofType(fixture.tree, "input")[0].props.checked, true);
+    assert.equal(ofType(fixture.tree, "input")[2].props.checked, false);
+    choose(fixture, 2);
+    await submit(fixture);
+    assert.deepEqual(calls[0].consent, { accepts_card: true, expected_recipient_version: nextVersion });
+  });
+
+let finishWrite;
+await withCard([testReady, rotated], () => new Promise((resolve) => { finishWrite = resolve; }),
+  async (fixture) => {
+    choose(fixture, 2);
+    await fixture.settle();
+    button(fixture.tree, "Сохранить").props.onClick();
+    await fixture.settle();
+    fixture.props = { ...fixture.props, recipientRevision: 1 };
+    fixture.render();
+    await fixture.settle();
+    assert.match(text(fixture.tree), /Сохраняем/);
+    finishWrite(accepted);
+    await fixture.settle();
+    assert.equal(ofType(fixture.tree, "input")[2].props.checked, false);
+    assert.equal(button(fixture.tree, "Сохранить").props.disabled, true);
+  });
+
+await withCard([{ ...testReady, card_test_mode: undefined }], () => empty, async (fixture) => {
+  assert.equal(ofType(fixture.tree, "input").length, 2);
+});
+
+console.log("✓ Тестовое согласие связано с реквизитом и восстанавливается после потери ответа");
+console.log("✓ На паузе водитель может отозвать согласие");
+console.log("✓ Обновление реквизита сохраняет наличные и СБП и сбрасывает прежнее согласие");
+console.log("✓ Обновление после смены реквизита ждёт завершения записи");
+console.log("✓ Без явного тестового режима согласие скрыто");
 console.log("✓ Потерянный ответ сверяется чтением");
 console.log("✓ Другой выбор требует нового действия с актуальной ревизией");
 console.log("✓ Потерянное сохранение и чтение оставляют только повторную проверку");

@@ -5,6 +5,7 @@ import com.yuldash.app.data.toDriverPaySettings
 import com.yuldash.app.data.toRideDto
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +30,25 @@ class DriverPaySettingsDtoTest {
         assertEquals(listOf("cash", "sbp", "negotiate"), passengerPayChoices(empty.methods))
         assertEquals(listOf("cash", "sbp", "negotiate"), passengerPayChoices(JSONObject().toRideDto().driverPayMethods))
         assertEquals(listOf("sbp", "negotiate"), passengerPayChoices(listOf("sbp")))
+    }
+
+    @Test
+    fun testModeAndRecipientVersionAreStrictlyParsed() {
+        val row = JSONObject("""{"methods":[],"updated_at":null,"card_test_mode":true,
+            "card_switch_on":true,"accepts_card":true,"card_blockers":[]}""")
+        val version = "a".repeat(32)
+        val test = row.put("card_recipient_version", version).toDriverPaySettings()
+        assertTrue(test.cardTestMode)
+        assertTrue(test.cardSwitchOn)
+        assertTrue(test.acceptsCard)
+        assertEquals(version, test.cardRecipientVersion)
+        row.put("card_test_mode", "true")
+        row.put("card_recipient_version", version.uppercase())
+        row.remove("card_blockers")
+        val invalid = row.toDriverPaySettings()
+        assertFalse(invalid.cardTestMode)
+        assertFalse(invalid.cardSwitchOn)
+        assertNull(invalid.cardRecipientVersion)
     }
 
     @Test

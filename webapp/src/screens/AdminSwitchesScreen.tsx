@@ -86,7 +86,8 @@ function SwitchesForSession({ generation }: { generation: string }) {
 
   async function save(key: OwnerSwitchKey, value: boolean, confirmed = false,
                       revision = state.phase === "ready" ? state.rows[key]?.revision : undefined) {
-    if (activeWrite.current || (key === RIDESHARE_CARD_SWITCH && value)) return;
+    const row = state.phase === "ready" ? state.rows[key] : undefined;
+    if (activeWrite.current || !row || (key === RIDESHARE_CARD_SWITCH && value && row.card_test_mode !== true)) return;
     const source = new AbortController();
     activeWrite.current = source;
     setBusy(key);
@@ -171,28 +172,31 @@ function SwitchesForSession({ generation }: { generation: string }) {
           const row = state.rows[key];
           if (!row) return null;
           const card = key === RIDESHARE_CARD_SWITCH;
-          const effective = !card && row.effective;
+          const cardConfigured = !card || row.card_test_mode === true;
+          const effective = cardConfigured && row.effective;
+          const label = card && row.card_test_mode === true
+            ? appText("Тестовая оплата картой", "Карта менән һынау түләүе") : labels[key];
           const wanted = row.stored ?? effective;
           const locked = key === "login.telegram";
           const inFlight = row.in_flight ?? 0;
           const needsRevision = card || key.startsWith("external.");
           const revisionAvailable = !needsRevision ||
             (typeof row.revision === "number" && Number.isSafeInteger(row.revision) && row.revision >= 0);
-          const canEnable = !card && row.blockers.every((code) => code === PAID_PAUSED);
+          const canEnable = cardConfigured && row.blockers.every((code) => code === PAID_PAUSED);
           return (
             <section key={key} className="acard">
               <div className="acard__row acard__row--between">
                 <div className="acard__grow">
-                  <h3 className="acard__title">{labels[key]}</h3>
+                  <h3 className="acard__title">{label}</h3>
                   <p id={`${key}-status`} className="acard__sub">
-                    {(card || row.blockers.length > 0) ? appText("Сейчас недоступно", "Әле эшләмәй") : onOff(effective)}
+                    {(!cardConfigured || row.blockers.length > 0) ? appText("Сейчас недоступно", "Әле эшләмәй") : onOff(effective)}
                     {row.stored === null
                       ? ` · ${appText("По умолчанию", "Ғәҙәттә")}`
                       : row.stored !== effective
                         ? ` · ${appText("Сохранено", "Һаҡланған")} — ${onOff(row.stored)}` : ""}
                   </p>
                 </div>
-                <button type="button" className="acity__switch" role="switch" aria-label={labels[key]}
+                <button type="button" className="acity__switch" role="switch" aria-label={label}
                   ref={(button) => { controls.current[key] = button; }}
                   aria-checked={wanted} aria-describedby={`${key}-status`}
                   disabled={busy !== null || confirmation !== null || locked || row.editable === false ||
@@ -206,8 +210,8 @@ function SwitchesForSession({ generation }: { generation: string }) {
                 {appText("Нужен для входа администратора.", "Администратор инеү өсөн кәрәк.")}
               </p>}
               {key === PAID_SWITCH && <p className="acard__note">
-                {appText("Ставит на паузу платные SMS. Настройки сохраняются.",
-                  "Түләүле SMS-тарҙы туҡтатып тора. Көйләүҙәр һаҡлана.")}
+                {appText("Ставит на паузу платные подключения. Настройки сохраняются.",
+                  "Түләүле хеҙмәттәрҙе туҡтатып тора. Көйләүҙәр һаҡлана.")}
               </p>}
               {row.editable === false && <p className="acard__note">
                 {appText("Эту настройку меняет владелец.", "Был көйләүҙе хужа үҙгәртә.")}

@@ -44,12 +44,12 @@ import kotlinx.coroutines.withContext
 private enum class RecipientNotice { Ready, LoadError, ActionUnknown, BrowserUnavailable, Confirmed, Revoked }
 
 @Composable
-internal fun DriverBankRecipientCard(generation: Long) {
-    key(generation) { DriverBankRecipientForSession(generation) }
+internal fun DriverBankRecipientCard(generation: Long, onRecipientChanged: () -> Unit = {}) {
+    key(generation) { DriverBankRecipientForSession(generation, onRecipientChanged) }
 }
 
 @Composable
-private fun DriverBankRecipientForSession(generation: Long) {
+private fun DriverBankRecipientForSession(generation: Long, onRecipientChanged: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val language = if (LocalAppLanguage.current == AppLanguage.Ba) "ba" else "ru"
     val dark = appIsDark()
@@ -106,7 +106,9 @@ private fun DriverBankRecipientForSession(generation: Long) {
         }
         if (stored != null && pending == null) withContext(Dispatchers.IO) { store.clear(stored) }
         if (!owner.isCurrent()) return
+        val previous = recipient
         recipient = current
+        if (previous != null && previous.version != current.version) onRecipientChanged()
         setup = pending
         captureReady = pending != null && progress?.captureReady == true
         widgetLink = widgetLink?.takeIf {

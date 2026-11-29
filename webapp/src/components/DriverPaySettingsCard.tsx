@@ -9,35 +9,68 @@ import { payMethodLabel } from "../utils/format";
 
 type Status = "loading" | "load-error" | "save-unknown" | "ready" | "review" | "saved";
 
-export function DriverPaySettingsCard({ userId, generation }: { userId: number; generation: string }) {
+export function DriverPaySettingsCard({ userId, generation, recipientRevision = 0 }: {
+  userId: number;
+  generation: string;
+  recipientRevision?: number;
+}) {
   const { appText, lang } = useLang();
   const [settings, setSettings] = useState<DriverPaySettings>();
   const [draft, setDraft] = useState<DriverPayMethod[]>([]);
+  const [draftCard, setDraftCard] = useState(false);
   const [status, setStatus] = useState<Status>("loading");
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [lastRead, setLastRead] = useState("");
   const pending = useRef<AbortController | null>(null);
+  const snapshot = useRef<DriverPaySettings>();
+  const lastLoadedRecipientRevision = useRef(recipientRevision);
+  const read = `${refresh}:${recipientRevision}`;
+  const checking = lastRead !== read;
+  const version = settings?.card_recipient_version;
+  const canEnableCard = settings?.card_test_mode === true && settings.card_switch_on === true &&
+    typeof version === "string" && /^[a-f0-9]{32}$/.test(version) && settings.card_blockers?.length === 0;
+  const acceptsCard = settings?.card_test_mode === true && settings.accepts_card === true;
+
+  useEffect(() => () => { pending.current?.abort(); }, [userId, generation]);
 
   useEffect(() => {
+    if (!checking || saving || pending.current) return;
     const controller = new AbortController();
     const owner = { userId, generation };
+    const active = () => !controller.signal.aborted && isAccountSession(owner);
     getDriverPaySettings(owner, controller.signal).then((value) => {
-      if (controller.signal.aborted || !isAccountSession(owner)) return;
+      if (!active()) return;
+      const before = snapshot.current;
+      if (before && lastLoadedRecipientRevision.current !== recipientRevision) {
+        setDraft((previous) => DRIVER_PAY_METHODS.filter((method) => {
+          const chosen = previous.includes(method);
+          return chosen !== before.methods.includes(method) ? chosen : value.methods.includes(method);
+        }));
+      } else {
+        setDraft(value.methods);
+      }
+      lastLoadedRecipientRevision.current = recipientRevision;
+      snapshot.current = value;
       setSettings(value);
-      setDraft(value.methods);
+      setDraftCard(value.card_test_mode === true && value.accepts_card === true);
       setStatus("ready");
     }).catch(() => {
-      if (controller.signal.aborted || !isAccountSession(owner)) return;
-      setStatus((previous) => previous === "save-unknown" ? previous : "load-error");
+      if (active()) setStatus((previous) => previous === "save-unknown" ? previous : "load-error");
+    }).finally(() => {
+      if (active()) setLastRead(read);
     });
-    return () => {
-      controller.abort();
-      pending.current?.abort();
-    };
-  }, [userId, generation, refresh]);
+    return () => controller.abort();
+  }, [userId, generation, checking, recipientRevision, read, saving]);
 
   async function save() {
-    if (!settings || pending.current || (status !== "ready" && status !== "review" && status !== "saved")) return;
+    if (!settings || checking || pending.current || (status !== "ready" && status !== "review" && status !== "saved")) return;
+    const changedCard = draftCard !== acceptsCard;
+    if (changedCard && draftCard && !canEnableCard) return;
+    const cardConsent = changedCard ? {
+      accepts_card: draftCard,
+      expected_recipient_version: draftCard && typeof version === "string" ? version : undefined,
+    } : undefined;
     const owner = { userId, generation };
     const controller = new AbortController();
     const active = () => !controller.signal.aborted && isAccountSession(owner);
@@ -47,18 +80,23 @@ export function DriverPaySettingsCard({ userId, generation }: { userId: number; 
     try {
       let value: DriverPaySettings;
       try {
-        value = await setDriverPaySettings(owner, chosen, settings.updated_at, controller.signal);
+        value = await setDriverPaySettings(owner, chosen, settings.updated_at, controller.signal, cardConsent);
       } catch {
         if (!active()) return;
         value = await getDriverPaySettings(owner, controller.signal);
       }
       if (!active()) return;
+      const acceptedCard = value.card_test_mode === true && value.accepts_card === true;
+      snapshot.current = value;
       setSettings(value);
       setDraft(value.methods);
-      const matches = chosen.length === value.methods.length && chosen.every((method) => value.methods.includes(method));
+      setDraftCard(acceptedCard);
+      const matches = chosen.length === value.methods.length && chosen.every((method) => value.methods.includes(method)) &&
+        (!changedCard || acceptedCard === draftCard);
       setStatus(matches ? "saved" : "review");
     } catch {
       if (!active()) return;
+      snapshot.current = undefined;
       setSettings(undefined);
       setStatus("save-unknown");
     } finally {
@@ -69,7 +107,8 @@ export function DriverPaySettingsCard({ userId, generation }: { userId: number; 
 
   const error = status === "load-error" || status === "save-unknown";
   const changed = settings && (
-    draft.length !== settings.methods.length || draft.some((method) => !settings.methods.includes(method))
+    draft.length !== settings.methods.length || draft.some((method) => !settings.methods.includes(method)) ||
+    draftCard !== acceptsCard
   );
 
   return (
@@ -81,18 +120,18 @@ export function DriverPaySettingsCard({ userId, generation }: { userId: number; 
           <p role="alert">{status === "save-unknown"
             ? appText("Сохранение не подтвердилось. Проверь текущие настройки.", "Һаҡлау раҫланманы. Әлеге көйләүҙәрҙе тикшер.")
             : appText("Не удалось загрузить настройки.", "Көйләүҙәрҙе йөкләп булманы.")}</p>
-          <button type="button" className="btn-ghost" onClick={() => { setRefresh((value) => value + 1); }}>
+          <button type="button" className="btn-ghost" disabled={checking} onClick={() => { setRefresh((value) => value + 1); }}>
             {appText("Проверить настройки", "Көйләүҙәрҙе тикшерергә")}
           </button>
         </>
       )}
-      {settings && (
+      {settings && !error && (
         <>
           <p className="act-card__text">{appText(
             "Пассажир платит тебе напрямую. Если оставить оба пункта пустыми, можно договориться.",
             "Юлсы туранан-тура һиңә түләй. Ике пунктты ла буш ҡалдырһаң, килешергә була.",
           )}</p>
-          <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0 }}>
+          <fieldset disabled={saving || checking} style={{ border: 0, padding: 0, margin: 0 }}>
             {DRIVER_PAY_METHODS.map((method) => (
               <label key={method} className="info-row">
                 <input type="checkbox" className="checkbox" checked={draft.includes(method)} onChange={(event) => {
@@ -103,6 +142,13 @@ export function DriverPaySettingsCard({ userId, generation }: { userId: number; 
                 <span>{payMethodLabel(method, lang !== "ba")}</span>
               </label>
             ))}
+            {(canEnableCard || acceptsCard) && <label className="info-row">
+              <input type="checkbox" className="checkbox" checked={draftCard} onChange={(event) => {
+                setDraftCard(event.currentTarget.checked);
+                if (status === "saved") setStatus("ready");
+              }} />
+              <span>{appText("Принимать тестовую оплату картой", "Карта менән һынау түләүен ҡабул итергә")}</span>
+            </label>}
           </fieldset>
           {status === "review" && (
             <p role="status">{appText("Проверь текущий выбор и сохрани снова.", "Әлеге һайлауҙы тикшер һәм ҡабат һаҡла.")}</p>
@@ -112,7 +158,7 @@ export function DriverPaySettingsCard({ userId, generation }: { userId: number; 
             {settings.card_blockers.map((item) => <p className="act-card__text" key={item.code}>{appText(item.ru, item.ba)}</p>)}
           </div>}
           {status === "saved" && <p role="status">{appText("Способы оплаты сохранены.", "Түләү ысулдары һаҡланды.")}</p>}
-          <button type="button" className="btn-primary" disabled={!changed || saving} onClick={() => void save()}>
+          <button type="button" className="btn-primary" disabled={!changed || saving || checking} onClick={() => void save()}>
             {saving ? appText("Сохраняем…", "Һаҡлайбыҙ…") : appText("Сохранить", "Һаҡларға")}
           </button>
         </>

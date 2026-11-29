@@ -79,7 +79,8 @@ private fun OwnerSwitchesForSession(generation: Long, onBack: () -> Unit) {
 
     fun save(method: OwnerSwitchKey, value: Boolean, confirmed: Boolean = false,
              revision: Long? = (state as? OwnerSwitchLoad.Ready)?.rows?.get(method)?.revision) {
-        if (saving != null || (method == OwnerSwitchKey.RideshareCard && value)) return
+        val row = (state as? OwnerSwitchLoad.Ready)?.rows?.get(method) ?: return
+        if (saving != null || (method == OwnerSwitchKey.RideshareCard && value && !row.cardTestMode)) return
         saving = method
         confirmation = null
         saveError = null
@@ -190,20 +191,24 @@ private fun OwnerSwitchCard(
     val name = when (method) {
         OwnerSwitchKey.PaidIntegrations -> appText("Платные подключения", "Түләүле хеҙмәттәр")
         OwnerSwitchKey.SmsNotices -> appText("SMS-уведомления", "SMS-хәбәрҙәр")
-        OwnerSwitchKey.RideshareCard -> appText("Оплата картой — подготовка", "Карта менән түләү — әҙерлек")
+        OwnerSwitchKey.RideshareCard -> if (row.cardTestMode)
+            appText("Тестовая оплата картой", "Карта менән һынау түләүе")
+        else appText("Оплата картой — подготовка", "Карта менән түләү — әҙерлек")
         OwnerSwitchKey.Sms -> "SMS"
         OwnerSwitchKey.Telegram -> "Telegram"
         OwnerSwitchKey.Vk -> "VK ID"
         OwnerSwitchKey.WhatsApp -> "WhatsApp"
     }
     val card = method == OwnerSwitchKey.RideshareCard
-    val effective = !card && row.effective
+    val cardConfigured = !card || row.cardTestMode
+    val effective = cardConfigured && row.effective
     val wanted = row.stored ?: effective
     val locked = method == OwnerSwitchKey.Telegram
     val needsRevision = card || method.key.startsWith("external.")
     val revisionAvailable = !needsRevision || row.revision != null
-    val canEnable = !card && row.blockers.all { it == PAID_INTEGRATIONS_PAUSED }
-    val status = if (!card && row.blockers.isEmpty()) ownerSwitchLabel(effective) else appText("Сейчас недоступно", "Әле эшләмәй")
+    val canEnable = cardConfigured && row.blockers.all { it == PAID_INTEGRATIONS_PAUSED }
+    val status = if (cardConfigured && row.blockers.isEmpty()) ownerSwitchLabel(effective)
+    else appText("Сейчас недоступно", "Әле эшләмәй")
     val stored = when {
         row.stored == null -> appText("По умолчанию", "Ғәҙәттә")
         row.stored != effective -> appText("Сохранено", "Һаҡланған") + " — " + ownerSwitchLabel(wanted)
@@ -235,8 +240,8 @@ private fun OwnerSwitchCard(
             if (locked) Text(appText("Нужен для входа администратора.", "Администратор инеү өсөн кәрәк."),
                 style = CanonCaption, color = CanonMuted)
             if (method == OwnerSwitchKey.PaidIntegrations) Text(
-                appText("Ставит на паузу платные SMS. Настройки сохраняются.",
-                    "Түләүле SMS-тарҙы туҡтатып тора. Көйләүҙәр һаҡлана."),
+                appText("Ставит на паузу платные подключения. Настройки сохраняются.",
+                    "Түләүле хеҙмәттәрҙе туҡтатып тора. Көйләүҙәр һаҡлана."),
                 style = CanonCaption, color = CanonMuted,
             )
             if (!row.editable) Text(appText("Эту настройку меняет владелец.", "Был көйләүҙе хужа үҙгәртә."),

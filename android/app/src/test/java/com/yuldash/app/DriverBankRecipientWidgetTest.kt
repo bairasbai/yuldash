@@ -4,7 +4,10 @@ import android.app.Application
 import android.content.Intent
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
@@ -18,6 +21,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.SnapshotWiringFixture
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.MockResponse
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -31,6 +35,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w500dp-h1100dp")
@@ -59,6 +65,7 @@ internal class DriverBankRecipientWidgetTest : SnapshotWiringFixture() {
         val ticket = "g".repeat(160)
         val captured = AtomicBoolean(false)
         val confirmed = AtomicBoolean(false)
+        val changed = AtomicInteger()
         handler = { request ->
             val receipt = JSONObject().put("version", version)
             when (request.method to request.path) {
@@ -86,7 +93,7 @@ internal class DriverBankRecipientWidgetTest : SnapshotWiringFixture() {
         compose.setContent {
             YuldashTheme {
                 CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalAppLanguage provides AppLanguage.Ru) {
-                    DriverBankRecipientCard(generation)
+                    DriverBankRecipientCard(generation) { changed.incrementAndGet() }
                 }
             }
         }
@@ -113,5 +120,62 @@ internal class DriverBankRecipientWidgetTest : SnapshotWiringFixture() {
         val body = JSONObject(command.body.clone().readUtf8())
         assertEquals(setOf("consent"), body.keys().asSequence().toSet())
         assertTrue(body.getBoolean("consent"))
+        awaitButton("Заменить тестовый реквизит")
+        assertEquals(1, changed.get())
+    }
+
+    @Test fun receiptSettingsRequireFreshConsentAfterRecipientChangeAndRecoverALostReply() {
+        ApiClient.saveToken("synthetic-pay-settings-session")
+        val generation = ApiClient.queueSessionGeneration()
+        val first = "a".repeat(32)
+        val second = "b".repeat(32)
+        val version = AtomicReference(first)
+        val saved = AtomicBoolean(false)
+        val revision = mutableIntStateOf(0)
+        val path = "/driver/pay-settings"
+        val checkbox = "Принимать тестовую оплату картой"
+        handler = { request ->
+            when (request.method to request.path) {
+                "GET" to path -> MockResponse().setBody(JSONObject()
+                    .put("methods", if (saved.get()) JSONArray().put("cash") else JSONArray())
+                    .put("updated_at", if (saved.get()) "2030-01-01T10:00:00Z" else JSONObject.NULL)
+                    .put("accepts_card", saved.get()).put("card_test_mode", true)
+                    .put("card_switch_on", true).put("card_blockers", JSONArray())
+                    .put("card_recipient_version", version.get()).toString())
+                "PUT" to path -> {
+                    saved.set(true)
+                    MockResponse().setResponseCode(503)
+                }
+                else -> defaultResponse(request)
+            }
+        }
+        compose.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    DriverPaySettingsCard(generation, revision.intValue)
+                }
+            }
+        }
+        compose.onNode(awaitButton("Наличными")).performClick()
+        compose.onNode(awaitButton(checkbox)).performClick()
+        compose.runOnIdle {
+            version.set(second)
+            revision.intValue++
+        }
+        compose.onNode(awaitButton(checkbox)).assertIsOff()
+        compose.onNode(awaitButton("Наличными")).assertIsOn()
+        compose.onNode(awaitButton(checkbox)).performClick()
+        compose.onNode(awaitButton("Сохранить")).performClick()
+        compose.waitUntil(15_000) {
+            compose.mainClock.advanceTimeBy(50)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Snapshot.sendApplyNotifications()
+            compose.onAllNodes(hasText("Способы оплаты сохранены.")).fetchSemanticsNodes().isNotEmpty()
+        }
+        val request = requests.single { it.method == "PUT" && it.path == path }
+        val body = JSONObject(request.body.clone().readUtf8())
+        assertEquals(second, body.getString("expected_recipient_version"))
+        assertTrue(body.getBoolean("accepts_card"))
+        assertEquals("cash", body.getJSONArray("methods").getString(0))
     }
 }

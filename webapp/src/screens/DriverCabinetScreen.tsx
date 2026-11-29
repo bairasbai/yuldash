@@ -200,6 +200,8 @@ export default function DriverCabinetScreen() {
   }
 
   const generation = getSessionGeneration();
+  const [recipientRevision, setRecipientRevision] = useState(0);
+  const recipientChanged = useCallback(() => { setRecipientRevision((version) => version + 1); }, []);
   const userId = user?.id;
   const accountCreatedAt = user?.created_at;
   const decisionOwner = useMemo(() => bookingCommandOwner(
@@ -425,8 +427,10 @@ export default function DriverCabinetScreen() {
           {/* Сайт шлёт точку на весь рейс (Д2) — видно сразу, без прокрутки. */}
           <RideShareNote />
           <VerifyBanner docs={driver.docs_status} />
-          {user && <DriverPaySettingsCard key={user.id + ":" + generation} userId={user.id} generation={generation} />}
-          {user && <DriverBankRecipientCard key={"bank:" + user.id + ":" + generation} userId={user.id} generation={generation} />}
+          {user && <DriverPaySettingsCard key={user.id + ":" + generation} userId={user.id} generation={generation}
+            recipientRevision={recipientRevision} />}
+          {user && <DriverBankRecipientCard key={"bank:" + user.id + ":" + generation} userId={user.id} generation={generation}
+            onRecipientChanged={recipientChanged} />}
 
           {taxiOn && (
             <SettingsGroup>

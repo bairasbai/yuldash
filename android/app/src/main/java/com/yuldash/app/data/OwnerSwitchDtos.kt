@@ -33,6 +33,7 @@ internal data class OwnerSwitchDto(
     val updatedBy: String?,
     val history: List<OwnerSwitchChange>,
     val localizedBlockers: Map<String, LocalizedSwitchBlocker> = emptyMap(),
+    val cardTestMode: Boolean = false,
 )
 
 internal data class LocalizedSwitchBlocker(val code: String, val ru: String, val ba: String)
@@ -61,6 +62,7 @@ internal fun JSONObject.toOwnerSwitch(): OwnerSwitchDto {
             blockerRows.optJSONObject(index)?.getString("code") ?: blockerRows.getString(index)
         },
         localizedBlockers = localizedSwitchBlockers(blockerRows).associateBy { it.code },
+        cardTestMode = opt("card_test_mode") == true,
         editable = optBoolean("editable", true),
         revision = safeCount(opt("revision")),
         inFlight = safeCount(opt("in_flight")),
