@@ -19,7 +19,8 @@ const bundle = await build({
   },
   bundle: true, write: false, platform: "node", format: "esm", define: { "import.meta.env": "{}" },
 });
-const api = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const bundleUrl = "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64");
+const api = await import(bundleUrl);
 const token = (id, serial = 0) =>
   "header." + Buffer.from(JSON.stringify({ sub: String(id), serial })).toString("base64url") + ".sig";
 const firstAccess = token(7);
@@ -39,18 +40,18 @@ globalThis.fetch = async (url, init) => {
   return reply(wire);
 };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
-const submit = (pending = input) => api.submitRecordedDriverAccept(owner, pending, signal);
+const submit = (pending = input) => api.acceptRecordedDriverTap(owner, pending, signal);
+const release = () => api.releaseDriverAccept(owner.generation, input.attempt);
 const read = () => api.readRecordedDriverAccept(owner, input, signal);
 const order = { id: 42, driver_id: 7, role: "driver", status: "accepted" };
 const expected = { offer_expires_at: input.deadline, offer_revision: input.offerRevision };
 
-assert.deepEqual(await submit(), { outcome: "not-sent" });
-assert.equal(await api.reserveDriverAccept(owner.generation, input), true);
-assert.deepEqual(await submit({ ...input, offerRevision: "d".repeat(64) }), { outcome: "not-sent" });
 assert.deepEqual(await submit({ ...input, offerProof: undefined }), { outcome: "not-sent" });
 assert.equal(calls.length, 0);
 reply = () => json(order);
 assert.deepEqual(await submit(), { outcome: "accepted", order });
+assert.deepEqual(await submit({ ...input, offerRevision: "d".repeat(64) }), { outcome: "already-pending" });
+assert.equal(calls.length, 1);
 assert.equal(calls[0].url.pathname, "/instant/orders/42/accept/v3");
 assert.equal(calls[0].redirect, "error");
 assert.equal(calls[0].cache, "no-store");
@@ -65,12 +66,17 @@ api.setRefreshHandler(async () => {
 calls.length = 0;
 for (const status of [401, 404, 500]) {
   reply = () => json({}, status);
+  // Independent synthetic taps: the fixture retires the previous test's record.
+  assert.equal(await release(), true);
   assert.deepEqual(await submit(), { outcome: "unknown" });
 }
+assert.equal(await release(), true);
 reply = () => { throw new TypeError("lost response"); };
 assert.deepEqual(await submit(), { outcome: "unknown" });
+assert.equal(await release(), true);
 reply = () => json({ ...order, driver_id: 8 });
 assert.deepEqual(await submit(), { outcome: "unknown" });
+assert.equal(await release(), true);
 reply = () => json({ detail: { code: "taxi_offer_changed" } }, 409);
 assert.deepEqual(await submit(), { outcome: "changed" });
 assert.equal(refreshes, 0);
@@ -95,6 +101,39 @@ for (const state of ["retired", "unknown", "assigned", "obsolete"]) {
   assert.equal(await read(), state === "retired" || state === "unknown" ? state : "unavailable");
 }
 console.log("✓ Only the exact read may refresh; legacy assignment and retirement-only responses are not evidence");
+
+assert.equal(await release(), true);
+calls.length = 0;
+const secondTab = await import(bundleUrl + "#second-tab");
+await secondTab.initializeSessionStorage();
+assert.deepEqual(secondTab.getAccountSession(), owner);
+const sameOfferNewTap = { ...input, attempt: "a05acd14-fc33-4ecf-a000-000000000043" };
+let requestStarted, dropReply;
+const started = new Promise(resolve => { requestStarted = resolve; });
+reply = wire => {
+  if (wire.method === "POST") {
+    requestStarted();
+    return new Promise((_, reject) => { dropReply = reject; });
+  }
+  return json({ state: "committed" });
+};
+const firstTap = submit();
+const competingTap = secondTab.acceptRecordedDriverTap(owner, sameOfferNewTap, signal);
+const loser = await Promise.race([firstTap, competingTap]);
+assert.deepEqual(loser, { outcome: "already-pending" });
+await started;
+const reopened = await import(bundleUrl + "#reopened");
+await reopened.initializeSessionStorage();
+const pending = await reopened.readDriverAcceptPending(owner.generation);
+assert.ok(pending.attempt === input.attempt || pending.attempt === sameOfferNewTap.attempt);
+assert.equal(await reopened.readRecordedDriverAccept(owner, pending, signal), "committed");
+assert.deepEqual(await reopened.acceptRecordedDriverTap(owner, pending, signal), { outcome: "already-pending" });
+dropReply(new TypeError("response lost"));
+const attempts = await Promise.all([firstTap, competingTap]);
+assert.deepEqual(attempts.map(x => x.outcome).sort(), ["already-pending", "unknown"]);
+assert.deepEqual(calls.map(x => x.method), ["POST", "GET"]);
+assert.equal(await reopened.releaseDriverAccept(owner.generation, pending.attempt), true);
+console.log("✓ Two independent module contexts plus reload share a single send; recovery is read-only");
 
 calls.length = 0;
 reply = async () => {

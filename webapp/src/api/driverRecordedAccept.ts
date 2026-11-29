@@ -1,4 +1,4 @@
-import { type DriverAcceptPending, readDriverAcceptPending, validDriverAcceptPending } from "../utils/driverAcceptPending";
+import { type DriverAcceptPending, readDriverAcceptPending, reserveDriverAccept, validDriverAcceptPending } from "../utils/driverAcceptPending";
 import { ApiError, apiCommand, isAccountSession } from "./client";
 import type { DriverAcceptResult } from "./driverAcceptOffer";
 import type { InstantOrder } from "./instant";
@@ -11,8 +11,30 @@ function protectedBinding(value: unknown): value is ProofBinding {
   return validDriverAcceptPending(value) && value.writeProtocol === "v3";
 }
 
-/** Send only on the original tap, after the exact v3 attempt has been saved for this login. */
-export async function submitRecordedDriverAccept(
+export type DriverRecordedTapResult = DriverAcceptResult | { outcome: "already-pending" };
+
+/** Explicit tap only. Recovery callers must use the read-only adapter below. */
+export async function acceptRecordedDriverTap(
+  owner: Owner,
+  input: ProofBinding,
+  signal: AbortSignal,
+): Promise<DriverRecordedTapResult> {
+  const valid = () => !signal.aborted && isAccountSession(owner);
+  if (!valid()) return { outcome: "session-changed" };
+  if (!protectedBinding(input)) return { outcome: "not-sent" };
+  const binding = { ...input };
+  try {
+    const reserved = await reserveDriverAccept(owner.generation, binding);
+    if (!valid()) return { outcome: "session-changed" };
+    if (!reserved) return { outcome: "already-pending" };
+  } catch {
+    return { outcome: valid() ? "not-sent" : "session-changed" };
+  }
+  return submitRecordedDriverAccept(owner, binding, signal);
+}
+
+/** Only the caller that created the row enters this path. */
+async function submitRecordedDriverAccept(
   owner: Owner,
   input: ProofBinding,
   signal: AbortSignal,
