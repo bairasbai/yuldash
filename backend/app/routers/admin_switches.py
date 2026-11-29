@@ -64,6 +64,8 @@ def _switch_view(session: Session, row: AppSetting, *, paid_enabled: bool, edita
             for change, name in changes
         ],
     }
+    if row.key == CARD_PAYMENTS_SWITCH and card_test_configured:
+        view["card_test_mode"] = True
     if not editable:
         view["editable"] = False
     if revision is not None:
