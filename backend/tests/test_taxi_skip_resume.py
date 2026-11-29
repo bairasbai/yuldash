@@ -21,18 +21,30 @@ offered = test_taxi_accept_v2.offered
 fake_redis = test_taxi_accept_v2.fake_redis
 
 
-def _backup(client, user_factory):
+def _backup(client, user_factory, pickup=test_instant.ORIG):
     second = test_instant._driver_online(client, user_factory, "Backup")
-    test_instant._heartbeat(client, second, test_instant.ORIG)
+    test_instant._heartbeat(client, second, pickup)
     return second
 
 
 @pytest.mark.parametrize("next_candidate", [True, False])
 def test_worker_recovers_after_committed_skip_without_a_second_skip(
-    client, offered, user_factory, monkeypatch, next_candidate,
+    client, fake_redis, user_factory, monkeypatch, next_candidate,
 ):
-    driver, rider, oid, offer, _ = offered
-    backup_id = _backup(client, user_factory)["id"] if next_candidate else None
+    # The worker scans the shared test database. Give this pair its own pickup area
+    # so a due order from another test cannot reserve the backup driver first.
+    pickup = (53.9672, 57.1037)
+    destination = (53.9754, 57.1151)
+    driver = test_instant._driver_online(client, user_factory, "SkipOriginal")
+    test_instant._heartbeat(client, driver, pickup)
+    rider = user_factory("SkipPassenger")
+    order = test_instant._create_order(client, rider, frm=pickup, to=destination)
+    assert order["status"] == "offered"
+    oid = order["id"]
+    shown = client.get("/instant/driver/offer", headers=driver["auth"]).json()["offer"]
+    assert shown["id"] == oid
+    offer = {"offer_expires_at": shown["offer_expires_at"], "offer_revision": shown["accept_offer_revision"]}
+    backup_id = _backup(client, user_factory, pickup)["id"] if next_candidate else None
     url = f"/instant/orders/{oid}"
 
     def interrupt(*args, **kwargs):
