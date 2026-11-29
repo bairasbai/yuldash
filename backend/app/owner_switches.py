@@ -90,11 +90,15 @@ def sms_notice_blockers() -> tuple[str, ...]:
     return tuple(key for key, value in fields.items() if not value.strip())
 
 
-def switch_state(key: str, row: AppSetting | None, *, paid_enabled: bool) -> SwitchState:
+def switch_state(key: str, row: AppSetting | None, *, paid_enabled: bool,
+                 card_test_configured: bool = False) -> SwitchState:
     if row is None:
         return SwitchState(None, False, ("switch_storage_unavailable",))
     if key == CARD_PAYMENTS_SWITCH:
-        return SwitchState(row.value, False, (BANK_PROJECT_UNACCEPTED,))
+        if not card_test_configured:
+            return SwitchState(row.value, False, (BANK_PROJECT_UNACCEPTED,))
+        blockers = () if paid_enabled else (PAID_PAUSED,)
+        return SwitchState(row.value, row.value is True and not blockers, blockers)
     if key == PAID_SWITCH:
         return SwitchState(row.value, row.value is True, ())
     if key == SMS_NOTICES_SWITCH:

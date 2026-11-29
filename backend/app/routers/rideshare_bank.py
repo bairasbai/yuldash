@@ -24,7 +24,7 @@ from ..rideshare_bank_models import (
     RideshareBankCheckout, RideshareBankOperation, RideshareBankPosting, RideshareBankRecipient,
 )
 from ..rideshare_bank_provider import BankResource
-from ..rideshare_bank_runtime import configure_rideshare_bank
+from ..rideshare_bank_runtime import configure_rideshare_bank, configure_rideshare_test_checkout
 from ..security import bearer, current_user
 
 
@@ -86,6 +86,9 @@ class CardCheckoutLink(BaseModel):
 
 
 def receipt_bank_runtime() -> BankRuntime | None:
+    test_configuration = configure_rideshare_test_checkout(settings)
+    if test_configuration is not None:
+        return test_configuration.runtime
     configuration = configure_rideshare_bank(settings)
     return configuration.runtime if configuration is not None else None
 

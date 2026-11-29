@@ -101,11 +101,12 @@ def save_bank_recipient(session: Session, user_id: int, token: str | None, *, ex
 
 
 def bank_recipient_token(session: Session, user_id: int, confirmed_version: str, *,
-                         cipher: Fernet, scope: BankRecipientScope) -> str:
+                         cipher: Fernet, scope: BankRecipientScope, consent_at: datetime | None = None) -> str:
     """Resolve the confirmed version and hold the driver lock until the snapshot commits."""
     _lock_driver(session, user_id)
     recipient = session.get(RideshareBankRecipient, user_id, populate_existing=True)
-    if recipient is None or recipient.version != confirmed_version or recipient.token_ciphertext is None:
+    if (recipient is None or recipient.version != confirmed_version or recipient.token_ciphertext is None
+            or (consent_at is not None and consent_at < recipient.updated_at)):
         raise BankRecipientUnavailable("Bank payout recipient requires confirmation")
     return _open(cipher, scope, recipient)
 

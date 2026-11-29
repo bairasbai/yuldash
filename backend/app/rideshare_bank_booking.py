@@ -134,7 +134,8 @@ def check_bank_charge(session: Session, booking: Booking, driver: User, recipien
             not consent.accepts_card or consent.accepts_card_at is None):
         raise BankCheckoutUnavailable("bank_driver_not_ready")
     try:
-        bank_recipient_token(session, driver.id, recipient_version, cipher=runtime.cipher, scope=runtime.recipient_scope)
+        bank_recipient_token(session, driver.id, recipient_version, cipher=runtime.cipher, scope=runtime.recipient_scope,
+                             consent_at=consent.accepts_card_at if runtime.test_widget is not None else None)
     except BankRecipientUnavailable:
         raise BankCheckoutUnavailable("bank_recipient_changed") from None
     legacy = session.exec(select(Payment.id).where(
