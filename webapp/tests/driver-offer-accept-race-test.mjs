@@ -91,5 +91,39 @@ for (const newer of [
 check(/<OfferOverlay\s+key=\{driverOfferCardKey\(offer\)\}/.test(screen),
   "новое предложение с тем же номером получает свой полный таймер");
 
+
+const polling = screen.match(/  \/\/ ---------------- Опрос оффера[\s\S]+?\n  }, \[online, active, recovery\?\.state\]\);/)?.[0];
+async function pollPair(oldResponse, newResponse) {
+  let tick, cleanup, offer = null, blocked = null;
+  const requests = [];
+  new Function("useEffect", "online", "active", "recovery", "setOfferBlocked", "fetchDriverOffer", "offerReady",
+    "acceptInFlight", "activeIdRef", "setOffer", "serverMs", "ringOffer", "window", "OFFER_POLL_MS", polling)(
+    run => { cleanup = run(); }, true, null, { state: "none" }, value => { blocked = value; },
+    () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+    { current: true }, { current: false }, { current: null }, update => { offer = update(offer); },
+    () => Date.now() + 60_000, () => {}, { setInterval: cb => { tick = cb; return 1; }, clearInterval: () => {} }, 4_000);
+  tick();
+  for (const [slot, response] of [[requests[1], newResponse], [requests[0], oldResponse]]) {
+    if (response instanceof Error) slot.reject(response);
+    else slot.resolve(response);
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  cleanup();
+  return { offer, blocked };
+}
+const offerA = { offer: a, blocked: "older" };
+const offerB = { offer: { ...a, accept_offer_revision: "b".repeat(64) }, blocked: null };
+const noOffer = { offer: null, blocked: "none" };
+for (const [oldResponse, newResponse, expected, label] of [
+  [offerA, offerB, offerB, "старый маршрут не заменяет новое предложение с тем же номером"],
+  [noOffer, offerB, offerB, "поздний пустой ответ не скрывает новую карточку и не меняет причину"],
+  [offerA, noOffer, noOffer, "позднее предложение не открывает карточку после нового пустого ответа"],
+  [offerA, new Error("offline"), offerA, "новая сетевая ошибка не вытесняет предыдущий полезный ответ"],
+]) {
+  const result = await pollPair(oldResponse, newResponse);
+  check(result.offer === expected.offer && result.blocked === expected.blocked, label);
+}
+
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);

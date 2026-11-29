@@ -419,10 +419,15 @@ export default function InstantDriverTripScreen() {
       return;
     }
     let alive = true;
+    let requested = 0;
+    let applied = 0;
     const tick = () => {
+      const sequence = ++requested;
       fetchDriverOffer()
         .then((r) => {
           if (!alive || !offerReady.current || acceptInFlight.current || activeIdRef.current !== null) return;
+          if (sequence <= applied) return;
+          applied = sequence;
           setOfferBlocked(r.blocked ?? null);
           setOffer((prev) => {
             const next = r.offer && serverMs(r.offer.offer_expires_at) > Date.now() ? r.offer : null;
