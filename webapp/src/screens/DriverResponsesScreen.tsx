@@ -254,6 +254,8 @@ export default function DriverResponsesScreen() {
             {rows.map((r) => {
               const pill = statusPill(r);
               const live = r.status === "offered";
+              const bookingId = r.accepted_booking_id;
+              const canOpenBooking = r.status === "accepted" && typeof bookingId === "number" && Number.isSafeInteger(bookingId) && bookingId > 0;
               return (
                 <div key={r.id} className="money-row">
                   <div className="money-row__foot" style={{ marginTop: 0 }}>
@@ -288,6 +290,11 @@ export default function DriverResponsesScreen() {
                     rounds={r.bargain_rounds}
                   />
 
+                  {canOpenBooking && (
+                    <button type="button" className="btn-soft" onClick={() => { if (current()) navigate(`/trip/${bookingId}`); }}>
+                      {appText("Открыть бронь", "Бронде асыу")}
+                    </button>
+                  )}
                   {travelerOffer?.responseId === r.id && (
                     <p role="status">{appText("Подтверди встречную цену", "Ҡаршы хаҡты раҫла")} · {priceLabel(travelerOffer.price, ru)}</p>
                   )}

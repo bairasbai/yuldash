@@ -2577,7 +2577,7 @@ private fun PremiumResponseCard(
 ) {
     val canTake = response.canConfirmTraveler || response.canAccept || (response.bargainRounds == 0 && response.lastOfferBy == "driver")
     val canDecline = response.status == "offered" && (canTake || response.canCounter)
-    val canOpenBooking = response.status == "accepted" && response.canConfirmTraveler
+    val canOpenBooking = response.status == "accepted" && (response.acceptedBookingId != null || response.canConfirmTraveler)
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = CanonSurface,

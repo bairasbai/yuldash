@@ -69,6 +69,50 @@ def test_bound_response_is_visible_before_accept_and_repeated_accept_returns_the
         assert len(session.exec(select(Ride).where(Ride.driver_id == driver["id"])).all()) == before
 
 
+def test_accepted_booking_can_be_recovered_from_either_response_list(client, deal, user_factory):
+    driver, passenger, rid, reqid = deal
+    stranger = user_factory("Outside reviewer")
+    admin = user_factory("Support reviewer", role=UserRole.admin)
+    respid = offer(client, driver, reqid, rid)
+    owner_path = f"/requests/{reqid}/responses"
+    assert client.get(owner_path, headers=passenger["auth"]).json()[0].get("accepted_booking_id") is None
+    accepted = accept(client, passenger, respid)
+    assert accepted.status_code == 200, accepted.text
+    bid = accepted.json()["booking_id"]
+
+    # Simulate a lost POST response. Only fresh, read-only lists are needed on restart.
+    for path, actor in ((owner_path, passenger), ("/responses/mine", driver)):
+        response = client.get(path, headers=actor["auth"])
+        assert response.status_code == 200, response.text
+        row = next(r for r in response.json() if r["id"] == respid)
+        assert row.get("accepted_booking_id") == bid
+        assert not row["can_accept"]
+        assert "phone" not in row
+    assert client.get(owner_path, headers=stranger["auth"]).status_code == 403
+    support = client.get(owner_path, headers=admin["auth"])
+    assert support.status_code == 200, support.text
+    assert support.json()[0].get("accepted_booking_id") is None
+    assert stored(rid, reqid, respid) == (2, "matched", "accepted", [bid])
+
+
+def test_inconsistent_accepted_booking_link_is_not_recoverable(client, deal, user_factory):
+    driver, passenger, rid, reqid = deal
+    other = user_factory("Other rider")
+    respid = offer(client, driver, reqid, rid)
+    accepted = accept(client, passenger, respid)
+    assert accepted.status_code == 200, accepted.text
+    with Session(engine) as session:
+        booking = session.get(Booking, accepted.json()["booking_id"])
+        booking.passenger_id = other["id"]
+        session.add(booking)
+        session.commit()
+    owner_row = client.get(f"/requests/{reqid}/responses", headers=passenger["auth"]).json()[0]
+    driver_row = client.get("/responses/mine", headers=driver["auth"]).json()[0]
+    assert owner_row.get("accepted_booking_id") is None
+    assert driver_row.get("accepted_booking_id") is None
+    assert driver_row["pickup_stop"] is None and driver_row["dropoff_stop"] is None
+
+
 def test_named_request_confirmation_keeps_one_booking_in_the_original_ride(client, deal):
     driver, passenger, rid, _ = deal
     named = client.post("/requests/for-another", headers=passenger["auth"], json={

@@ -69,7 +69,7 @@ export default function RequestResponsesScreen() {
   }, [ownerKey]);
 
   const load = useCallback(
-    () => {
+    (settlingId?: number) => {
       loading.current?.abort();
       const ac = new AbortController(); loading.current = ac;
       const signal = ac.signal;
@@ -83,6 +83,7 @@ export default function RequestResponsesScreen() {
           if (!current() || signal.aborted) return;
           setItems(list);
           setStatus("ready");
+          if (settlingId !== undefined && list.some(r => r.id === settlingId && r.status === "accepted" && r.accepted_booking_id)) setError(null);
         })
         .catch((e) => {
           if (!current() || signal.aborted || e?.name === "AbortError") return;
@@ -139,7 +140,7 @@ export default function RequestResponsesScreen() {
           : appText("Не получилось принять. Попробуй снова.", "Ҡабул итеп булманы. Ҡабат ҡара.") // DRAFT
       );
       setAccepting(null);
-      if (e instanceof ApiError && e.status === 409) load();
+      if (!(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status === 409 || e.status >= 500) load(responseId);
     } finally { if (acting.current === ac) actionBusy.current = false; }
   }
 
@@ -217,6 +218,8 @@ export default function RequestResponsesScreen() {
           <div className="list">
             {items.map((r) => {
               const isAccepted = r.status === "accepted";
+              const bookingId = r.accepted_booking_id;
+              const canOpenBooking = typeof bookingId === "number" && Number.isSafeInteger(bookingId) && bookingId > 0;
               const isOffered = r.status === "offered";
               return (
                 <div key={r.id} className="offer-card">
@@ -265,7 +268,11 @@ export default function RequestResponsesScreen() {
                   {isAccepted ? (
                     <div className="offer-card__accepted">
                       <IconCheck size={18} /> {appText("Принят", "Ҡабул ителгән")}
-                      {r.can_confirm_traveler && <button type="button" className="btn-soft" onClick={() => setTravelerFor(r.id)}>
+                      {(canOpenBooking || r.can_confirm_traveler) && <button type="button" className="btn-soft" onClick={() => {
+                        if (!current()) return;
+                        if (canOpenBooking) navigate(`/trip/${bookingId}`);
+                        else setTravelerFor(r.id);
+                      }}>
                         {appText("Открыть бронь", "Бронде асыу")}
                       </button>}
                     </div>

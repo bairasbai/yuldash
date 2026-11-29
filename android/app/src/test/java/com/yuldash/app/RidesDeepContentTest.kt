@@ -123,6 +123,23 @@ class RidesDeepContentTest {
     }
 
     @Test
+    fun acceptedResponseOffersItsSavedBookingLink() {
+        var opened: Int? = null
+        val r = response().copy(status = "accepted", acceptedBookingId = 88)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                ResponsesContent(
+                    loading = false, error = false, responses = listOf(r), accepting = false,
+                    onRetry = {}, onAccept = { opened = it.acceptedBookingId },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Принять").assertDoesNotExist()
+        composeRule.onNodeWithText("Открыть бронь").performClick()
+        assertEquals(88, opened)
+    }
+
+    @Test
     fun list_accepting_disablesAcceptButton() {
         var accepted: ResponseDto? = null
         composeRule.setContent {

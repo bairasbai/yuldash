@@ -90,6 +90,7 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
             onFindRides = onBack,
             onAccept = { r ->
                 if (accepting || !current()) return@ResponsesContent
+                r.acceptedBookingId?.let { onAccepted(it); return@ResponsesContent }
                 if (r.canConfirmTraveler) { travelerFor = r.id; return@ResponsesContent }
                 accepting = true; val id = r.id
                 scope.launch {

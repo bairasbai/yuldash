@@ -94,6 +94,7 @@ export interface ResponseItem {
   price: number; // первая цена водителя (историческая)
   comment: string;
   status: string; // offered | accepted | declined
+  accepted_booking_id?: number | null;
   // --- торг ---
   current_price: number; // что сейчас на столе — по ней и создастся поездка
   last_offer_by: string; // driver | passenger — чей ход был последним

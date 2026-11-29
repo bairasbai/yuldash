@@ -111,6 +111,7 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
             onRetry = { tick++ },
             onAccept = { r ->
                 if (busy || !current()) return@DriverResponsesContent
+                r.acceptedBookingId?.let { onOpenTrip(it); return@DriverResponsesContent }
                 busy = true; val id = r.id
                 scope.launch {
                     if (!current()) return@launch
@@ -467,6 +468,10 @@ private fun DriverResponseCard(
             Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.padding(BargainRowPad)) { BargainSummary(r) }
             }
+            if (r.status == "accepted" && r.acceptedBookingId != null) {
+                AppButton(appText("Открыть бронь", "Бронде асыу"), { onAccept(r) }, enabled = !busy,
+                    style = AppButtonStyle.Secondary)
+            }
             BargainActions(r, busy, onAccept, onCounter, onDecline)
         }
     }
@@ -547,10 +552,7 @@ private fun DealPill(r: ResponseDto) {
     }
 }
 
-/**
- * Что можно сделать с откликом. Иерархия видна с одного взгляда: согласие — золотая кнопка,
- * встречная цена — контурная, «не договорились» — тихая строка, но с честной тач-целью 48dp.
- */
+/** Согласие, встречная цена и отказ с доступной областью нажатия. */
 @Composable
 private fun BargainActions(
     r: ResponseDto,

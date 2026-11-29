@@ -258,14 +258,56 @@ for (const lang of ["ru", "ba"]) {
   });
   // «Принять» отклик: 409 бывает «водитель отозвал», «торг закрыт», «ход другой стороны» — раньше все три
   // читались как «Рейс изменился…». Слова сервера доходят; список при 409 перечитывается.
-  async function acceptWith(error) {
+  async function acceptWith(error, saved) {
     h.generation = "a"; h.responseActions = []; h.responseLoads = 0; h.routes = []; h.responses = [offer];
-    h.acceptResult = () => Promise.reject(error);
+    h.acceptResult = () => {
+      if (saved) h.responses = [saved];
+      return Promise.reject(error);
+    };
     const s = mount(Responses); await s.settle();
     await button(s.tree, lang === "ru" ? "Поехать с ним" : "Уның менән барырға").props.onClick(); await s.settle();
     return { s, done() { s.unmount(); h.acceptResult = undefined; } };
   }
   const alertText = tree => text(all(tree).find(n => n.props?.role === "alert"));
+  await t.test(`${lang}: потерянный ответ восстанавливается по карточке без второго запроса`, async () => {
+    const saved = { ...offer, status: "accepted", accepted_booking_id: 88, can_accept: false, can_counter: false };
+    const label = lang === "ru" ? "Открыть бронь" : "Бронде асыу";
+    const result = await acceptWith(new h.ApiError(0, "Synthetic response lost"), saved);
+    try {
+      assert.equal(h.responseLoads, 2);
+      assert.deepEqual(h.responseActions, ["accept"]);
+      assert.ok(button(result.s.tree, label));
+      assert.equal(alertText(result.s.tree), "");
+    } finally { result.done(); }
+
+    // New page after a lost response loads the already accepted row.
+    h.responses = [saved]; h.routes = [];
+    const owner = mount(Responses);
+    try {
+      await owner.settle();
+      button(owner.tree, label).props.onClick();
+      assert.deepEqual(h.routes, [["/trip/88"]]);
+      assert.deepEqual(h.responseActions, ["accept"]);
+      h.generation = "b";
+      button(owner.tree, label).props.onClick();
+      assert.equal(h.routes.length, 1);
+    } finally { owner.unmount(); }
+
+    h.generation = "a"; h.routes = [];
+    const passengerApiError = h.ApiError;
+    const Driver = await bundleComponent("src/screens/DriverResponsesScreen.tsx", { mocks: { ...mocks(lang),
+      "/api/requests": responsesApi + "export const fetchMyResponses=fetchRequestResponses,withdrawResponse=()=>{},consentToRequestTraveler=()=>{},getRequestTravelerOffer=()=>{};" } });
+    h.ApiError = passengerApiError;
+    const oldDocument = globalThis.document;
+    globalThis.document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
+    const driver = mount(Driver);
+    try {
+      await driver.settle();
+      button(driver.tree, label).props.onClick();
+      assert.deepEqual(h.routes, [["/trip/88"]]);
+      assert.deepEqual(h.responseActions, ["accept"]);
+    } finally { driver.unmount(); globalThis.document = oldDocument; }
+  });
   await t.test(`${lang}: «Принять», 409 — слова сервера, не «рейс изменился»; список перечитан; в поездку не уходим`, async () => {
     const withdrawn = lang === "ru" ? "Водитель отозвал это предложение" : "Водитель был тәҡдимен кире алды";
     const r = await acceptWith(new h.ApiError(409, withdrawn));
@@ -283,7 +325,7 @@ for (const lang of ["ru", "ba"]) {
     r = await acceptWith(new h.ApiError(409, moved));
     try { assert.equal(alertText(r.s.tree), moved); } finally { r.done(); }
     r = await acceptWith(new h.ApiError(500, lang === "ru" ? "Ошибка на сервере. Попробуй чуть позже." : "Серверҙа хата. Аҙыраҡтан ҡабатла."));
-    try { assert.ok(alertText(r.s.tree).length > 0); assert.equal(h.responseLoads, 1, "перечитывание — только на 409"); } finally { r.done(); }
+    try { assert.ok(alertText(r.s.tree).length > 0); assert.equal(h.responseLoads, 2, "неизвестный исход после 500 требует сверки списка"); } finally { r.done(); }
     r = await acceptWith(new TypeError("Failed to fetch"));
     try { assert.equal(alertText(r.s.tree), lang === "ru" ? "Не получилось принять. Попробуй снова." : "Ҡабул итеп булманы. Ҡабат ҡара."); } finally { r.done(); }
   });

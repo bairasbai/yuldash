@@ -1030,6 +1030,7 @@ class ResponseOut(BaseModel):
     price: int                       # первая цена водителя (историческая)
     comment: str
     status: str
+    accepted_booking_id: int | None = None
     # --- торг (аддитивно: старый клиент читает только price/status) ---
     current_price: int = 0           # что сейчас на столе
     last_offer_by: str = "driver"    # чей ход был последним
@@ -1074,7 +1075,7 @@ def request_responses(request_id: int, user: User = Depends(current_user), sessi
     ).all()
     driver_ids = {r.driver_id for r in resps}
     drivers, profiles, ratings, trips = drivers_bundle(session, driver_ids)
-    closed_segments = _closed_response_segments(session, resps, user)
+    booking_links, closed_segments = _response_booking_context(session, resps, {req.id: req}, user)
     traveler_rides = _traveler_response_rides(session, resps)
     out: list = []
     for r in resps:
@@ -1083,7 +1084,7 @@ def request_responses(request_id: int, user: User = Depends(current_user), sessi
         out.append(_response_out(
             session, r, req, user, d, avg, cnt,
             profile=profiles.get(r.driver_id), trips_count=trips.get(r.driver_id, 0),
-            hide_segment=r.id in closed_segments,
+            accepted_booking_id=booking_links.get(r.id), hide_segment=r.id in closed_segments,
             traveler_ride=traveler_rides.get(r.ride_id),
         ))
     return out
@@ -1096,25 +1097,39 @@ def _traveler_response_rides(session, responses):
     return {ride.id: ride for ride in session.exec(select(Ride).where(Ride.id.in_(ids))).all()} if ids else {}
 
 
-def _closed_response_segments(session, responses, viewer):
-    """Принятый отклик не даёт водителю вторую дверь к закрытым данным брони. Один запрос пачкой."""
-    candidates = {r.id: r.booking_id for r in responses
-                  if r.driver_id == viewer.id and r.ride_id is not None and r.status == "accepted"}
-    ids = {bid for bid in candidates.values() if bid is not None}
-    visible = set()
+def _response_booking_context(session, responses, requests, viewer):
+    """Восстановление ссылки и окно доступа к участку используют одну пачку броней."""
+    accepted = [r for r in responses if r.status == "accepted" and r.request_id in requests
+                and _bargain_role(r, requests[r.request_id], viewer) is not None]
+    ids = {r.booking_id for r in accepted if r.booking_id is not None}
+    by_id = {}
     if ids:
         rows = session.exec(select(Booking, Ride).join(Ride, Ride.id == Booking.ride_id)
                             .where(Booking.id.in_(ids))).all()
-        visible = {booking.id for booking, ride in rows
-                   if booking.status != BookingStatus.cancelled and (
-                       booking.status != BookingStatus.done or booking_contacts_open(booking, ride))}
-    return {rid for rid, bid in candidates.items() if bid not in visible}
+        by_id = {booking.id: (booking, ride) for booking, ride in rows}
+    links = {}
+    closed_segments = set()
+    for r in accepted:
+        row = by_id.get(r.booking_id)
+        if row:
+            booking, ride = row
+            if (booking.passenger_id != requests[r.request_id].passenger_id or ride.driver_id != r.driver_id
+                    or (r.ride_id is not None and r.ride_id != ride.id)):
+                row = None
+            else:
+                links[r.id] = booking.id
+        if viewer.id == r.driver_id and r.ride_id is not None:
+            if (row is None or row[0].status == BookingStatus.cancelled or
+                    (row[0].status == BookingStatus.done and not booking_contacts_open(*row))):
+                closed_segments.add(r.id)
+    return links, closed_segments
 
 
 def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer: User,
                   d: Optional[User] = None, avg: float = 0.0, cnt: int = 0,
                   profile: Optional[DriverProfile] = None, trips_count: int = 0,
-                  hide_segment: bool = False, traveler_ride: Optional[Ride] = None) -> ResponseOut:
+                  accepted_booking_id: int | None = None, hide_segment: bool = False,
+                  traveler_ride: Optional[Ride] = None) -> ResponseOut:
     """Карточка отклика глазами КОНКРЕТНОГО смотрящего: can_counter/can_accept зависят от того,
     чей сейчас ход. Без этого обе стороны видели бы активные кнопки одновременно и жали их
     вслепую — «принять» свою же цену для торга бессмысленно."""
@@ -1142,6 +1157,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
         id=r.id, driver_id=r.driver_id, driver_name=(d.name if d and d.name else "Водитель"),
         driver_avatar=(d.avatar_url if d else ""),
         driver_rating=(round(avg, 1) if cnt > 0 else None), price=r.price, comment=r.comment, status=r.status,
+        accepted_booking_id=accepted_booking_id,
         current_price=price_on_table(r), last_offer_by=last,
         bargain_rounds=int(getattr(r, "bargain_rounds", 0) or 0),
         can_counter=my_turn and int(getattr(r, "bargain_rounds", 0) or 0) < _BARGAIN_MAX_TOTAL,
@@ -1184,7 +1200,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
     reqs = {r.id: r for r in session.exec(
         select(RideRequest).where(RideRequest.id.in_({x.request_id for x in resps}))).all()}
     drivers, profiles, ratings, trips = drivers_bundle(session, {user.id})
-    closed_segments = _closed_response_segments(session, resps, user)
+    booking_links, closed_segments = _response_booking_context(session, resps, reqs, user)
     traveler_rides = _traveler_response_rides(session, resps)
     out: list = []
     for r in resps:
@@ -1194,7 +1210,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
             out.append(_response_out(
                 session, r, req, user, drivers.get(user.id), avg, cnt,
                 profile=profiles.get(user.id), trips_count=trips.get(user.id, 0),
-                hide_segment=r.id in closed_segments,
+                accepted_booking_id=booking_links.get(r.id), hide_segment=r.id in closed_segments,
                 traveler_ride=traveler_rides.get(r.ride_id),
             ))
     return out
