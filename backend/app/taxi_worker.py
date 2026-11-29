@@ -201,8 +201,8 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
     """Пассажир нажал «подождать» (wait_until в будущем) → тихо перезапускаем поиск.
 
     notify=False: пассажир УЖЕ знает, что машин нет — повторять ему «рядом никого» каждые
-    две минуты значит выпросить выключение уведомлений. Нашли водителя → обычный оффер, и
-    пассажир получит нормальный пуш о найденной машине."""
+    две минуты значит выпросить выключение уведомлений. Оффер видит только водитель.
+    Пассажиру сообщаем о назначении только после принятия заказа."""
     now = utcnow()
     rows = session.exec(
         select(InstantOrder).where(
@@ -221,7 +221,7 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
             retried.append(o.id)
             continue
         try:
-            fresh = isv.start_matching(session, o, notify=False)
+            isv.start_matching(session, o, notify=False)
             session.execute(
                 InstantOrder.__table__.update()
                 .where(InstantOrder.__table__.c.id == o.id)
@@ -229,17 +229,6 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
             )
             session.commit()
             retried.append(o.id)
-            if fresh is not None and fresh.status == S.offered:
-                try:
-                    push_notification(
-                        session, fresh.passenger_id, "taxi",
-                        "Водитель нашёлся 🚕", "Водитель табылды 🚕",
-                        "Мы нашли машину по твоему заказу.",
-                        "Заказың буйынса машина таптыҡ.",
-                        ref_kind="instant", ref_id=fresh.id,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
         except Exception as e:  # noqa: BLE001
             log.warning(f"[TAXI-WORKER] перезапуск поиска #{o.id}: {type(e).__name__}: {e}")
     return retried
