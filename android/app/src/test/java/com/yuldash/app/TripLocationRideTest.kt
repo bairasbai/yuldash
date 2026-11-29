@@ -76,6 +76,8 @@ class TripLocationRideTest {
     @Volatile private var offline = false                                 // запросы списка обрываются (нет сети)
     @Volatile private var closeBeforeReply = 0                            // канал этой брони сервер закроет до ответа на шаг
 
+    @Volatile private var roleStatus = "cancelled"
+
     private val lat0 = 54.7388
     private val lng0 = 55.9721
 
@@ -102,7 +104,7 @@ class TripLocationRideTest {
                     })
                 }
                 if (path == "/me") return MockResponse().setBody("""{"id":5,"created_at":"2026-01-01T00:00:00Z"}""")
-                if (path == "/bookings/101/role") return MockResponse().setBody("""{"role":"driver","status":"cancelled"}""")
+                if (path == "/bookings/101/role") return MockResponse().setBody("""{"role":"driver","status":"$roleStatus"}""")
                 if (request.method == "POST" && (path.endsWith("/driver-status") || path == "/bookings/101/commands/v1/no-show")) {
                     val id = Regex("^/bookings/(\\d+)/").find(path)?.groupValues?.get(1)?.toInt()
                     if (id != null && id == closeBeforeReply) {
@@ -112,6 +114,8 @@ class TripLocationRideTest {
                     }
                     val result = if (path.endsWith("/commands/v1/no-show")) {
                         """{"id":101,"ride_id":7,"passenger_id":9,"status":"cancelled","no_show":true}"""
+                    } else if (path.endsWith("/commands/v1/driver-status")) {
+                        """{"ok":true,"id":101,"ride_id":7,"passenger_id":9,"status":"done"}"""
                     } else """{"ok":true,"status":"done"}"""
                     return MockResponse().setHeader("Content-Type", "application/json").setBody(result)
                 }
@@ -277,9 +281,13 @@ class TripLocationRideTest {
         BookingDecisionApi.decide(generation, 101, BookingDecisionAction.NoShow).map { assertTrue(it.noShow) }
     }
 
-    @Test fun queuedFinishSurvivesTheEarlyChannelClose() = closingStepSurvivesTheEarlyChannelClose {
-        ApiClient.sendQueuedAction(com.yuldash.app.data.OutboxAction(1L, 101, "driver_status", "done", System.currentTimeMillis()),
-            ApiClient.queueSessionGeneration()).map { }
+    @Test fun keyedFinishSurvivesTheEarlyChannelClose() = closingStepSurvivesTheEarlyChannelClose {
+        roleStatus = "done"
+        val generation = ApiClient.queueSessionGeneration()
+        OfflineTripSnapshots.activate(5, null, generation)
+        BookingDecisionApi.decide(generation, 101, BookingDecisionAction.DriverDone).map {
+            assertEquals("done", it.appliedDriverStatus)
+        }
     }
 
     @Test fun noNetworkPausesAndRetriesWithoutExtendingPermission() {

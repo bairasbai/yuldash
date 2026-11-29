@@ -118,14 +118,14 @@ class RideshareCompletedBoundaryTest {
                     val key = "${request.method} ${request.path}"
                     val bearer = request.getHeader("Authorization")
                     requests += key to bearer
+                    if (key == "GET /me" && bearer == "Bearer $tokenA") {
+                        return MockResponse().setBody("""{"id":11,"created_at":"2026-01-01T00:00:00Z"}""")
+                    }
                     if (bankCheckoutEnabled && bearer == "Bearer $tokenA") {
                         if (key == "GET /bookings/42/card-payment/terms") {
                             val json = if (bankCommandAccepted) """{"action":null}""" else
                                 """{"action":"start","confirmation":{"amount_kop":45000,"paid_revision":1,"card_revision":1,"recipient_version":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","driver_consent_at":"2026-11-21T04:00:00Z","retry_after_payment_id":null}}"""
                             return MockResponse().setHeader("Content-Type", "application/json").setBody(json)
-                        }
-                        if (key == "GET /me") {
-                            return MockResponse().setBody("""{"id":11,"created_at":"2026-01-01T00:00:00Z"}""")
                         }
                         if (key == "POST /bookings/42/commands/v1/card-confirm") {
                             bankCommandKey = request.getHeader("Idempotency-Key")

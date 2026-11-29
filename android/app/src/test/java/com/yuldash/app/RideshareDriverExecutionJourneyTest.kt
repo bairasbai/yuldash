@@ -10,6 +10,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.Outbox
 import com.yuldash.app.data.TripPass
@@ -37,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -57,6 +59,7 @@ class RideshareDriverExecutionJourneyTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val mounted = mutableStateOf(false)
     private val posted = CopyOnWriteArrayList<String>()
+    private val commands = CopyOnWriteArrayList<Pair<String, String>>()
     private val server = MockWebServer()
     private val plain = MemoryDiskPreferences()
     private val secure = MemoryDiskPreferences()
@@ -71,14 +74,28 @@ class RideshareDriverExecutionJourneyTest {
     @Before fun prepare() {
         cleanupGuard.requireHealthy()
         check(ApiClient.testTrace == null)
+        BookingCommandApi.init(MemoryDiskPreferences())
         TripPassStore.initStores(plain, secure)
         Outbox.initStores(MemoryDiskPreferences(), MemoryDiskPreferences())
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                if (request.path?.startsWith("/bookings/42/") == true &&
-                    request.getHeader("Authorization") != "Bearer " + TripPassAuthorityFixture.jwt(7)) return MockResponse().setResponseCode(403)
-                if (request.path == "/bookings/42/driver-status") {
-                    val status = JSONObject(request.body.readUtf8()).getString("status")
+                val path = request.path
+                val authenticated = request.getHeader("Authorization") == "Bearer " + TripPassAuthorityFixture.jwt(7)
+                if (path == "/me" && request.method == "GET") {
+                    return if (authenticated) MockResponse().setBody("""{"id":7,"created_at":"2026-01-01T00:00:00Z"}""")
+                    else MockResponse().setResponseCode(401)
+                }
+                if (path?.startsWith("/bookings/42/") == true && !authenticated) return MockResponse().setResponseCode(403)
+                val command = path == "/bookings/42/commands/v1/driver-status"
+                if (request.method == "POST" && (command || path == "/bookings/42/driver-status")) {
+                    val body = request.body.readUtf8()
+                    val status = JSONObject(body).getString("status")
+                    if (command != (status in setOf("boarded", "done"))) return MockResponse().setResponseCode(422)
+                    if (command) {
+                        val key = request.getHeader("Idempotency-Key")?.takeIf { it.startsWith("cmd1_") }
+                            ?: return MockResponse().setResponseCode(422)
+                        commands += key to body
+                    }
                     posted += status
                     if (status == rejectedStatus) return MockResponse().setResponseCode(refusal)
                         .setBody("""{"detail":{"ru":"Переход отклонён","ba":"Күсеү кире ҡағылды"}}""")
@@ -88,12 +105,9 @@ class RideshareDriverExecutionJourneyTest {
                         "boarded" -> bookingStatus = "onboard"
                         else -> phase = status
                     }
-                    val ack = when (status) {
-                        "done" -> JSONObject().put("ok", true).put("status", "done")
-                        "boarded" -> JSONObject().put("ok", true).put("status", "onboard").put("onboard_at", onboardMark)
-                            .put("boarding_undo_sec", 0).put("boarding_undo_pending", false).put("boarding_undo_wait_sec", 0)
-                        else -> JSONObject().put("ok", true).put("driver_phase", phase)
-                    }
+                    val ack = if (command) JSONObject().put("id", 42).put("ride_id", 7)
+                        .put("passenger_id", 9).put("status", bookingStatus)
+                    else JSONObject().put("ok", true).put("driver_phase", phase)
                     return MockResponse().setBody(ack.toString())
                 }
                 val body = when (request.path) {
@@ -198,60 +212,70 @@ class RideshareDriverExecutionJourneyTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     }
-    private fun pump() {
-        repeat(15) {
-            compose.mainClock.advanceTimeBy(100)
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
-            Thread.sleep(10)
+    private fun clickEnabled(text: String) {
+        val buttons = compose.onAllNodes(hasText(text) and hasClickAction() and isEnabled())
+        compose.waitUntil(10_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            buttons.fetchSemanticsNodes().size == 1 && buttons[0].isDisplayed()
         }
-        compose.waitForIdle()
+        buttons[0].performClick()
     }
     private fun openFinishConfirmation(label: String = "Завершить") {
-        compose.onNodeWithText(label).performClick()
-        compose.onNodeWithText("Завершить поездку?").assertIsDisplayed()
+        clickEnabled(label)
+        val dialogTitle = compose.onNodeWithText("Завершить поездку?")
+        compose.waitUntil(10_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            dialogTitle.isDisplayed()
+        }
     }
 
     @Test fun driverExecutesEveryPhaseAndConfirmsCompletionBeforeTheOnlyDonePost() {
         mount("Я выехал")
-        compose.onNodeWithText("Я выехал").performClick()
+        clickEnabled("Я выехал")
         waitFor("Подъезжаю")
         assertEquals(listOf("departed"), posted.toList())
-        compose.onNodeWithText("Подъезжаю").performClick()
+        clickEnabled("Подъезжаю")
         waitFor("Пассажир сел")
         assertEquals(listOf("departed", "arriving"), posted.toList())
-        compose.onNodeWithText("Пассажир сел").performClick()
+        clickEnabled("Пассажир сел")
         waitFor("Завершить")
         openFinishConfirmation()
         assertEquals(listOf("departed", "arriving", "boarded"), posted.toList())
-        compose.onNodeWithText("Не завершать").performClick()
+        clickEnabled("Не завершать")
         assertLegacyCopyPresent()
         assertEquals(3, posted.size)
         openFinishConfirmation()
         assertLegacyCopyPresent()
-        compose.onNodeWithText("Да, завершить").performClick()
+        clickEnabled("Да, завершить")
         waitFor("Поездка завершена")
         awaitLegacyCopyRemoved()
         assertEquals(listOf("departed", "arriving", "boarded", "done"), posted.toList())
+        assertEquals(listOf("boarded", "done"), commands.map { JSONObject(it.second).getString("status") })
+        assertEquals(2, commands.map { it.first }.distinct().size)
     }
 
     @Test fun rejectedArrivalKeepsItsPreviousPhaseAndRetriesTheSameTransition() {
         phase = "departed"
         rejectedStatus = "arriving"
         mount("Подъезжаю")
-        compose.onNodeWithText("Подъезжаю").performClick()
-        pump()
+        clickEnabled("Подъезжаю")
+        compose.waitUntil(10_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            ShadowToast.getTextOfLatestToast() == "Переход отклонён"
+        }
         compose.onNodeWithText("Подъезжаю").assertIsDisplayed()
+        assertEquals(listOf("arriving"), posted.toList())
         assertEquals("departed", phase)
         assertEquals(0, Outbox.count(context, 42))
         rejectedStatus = ""
-        compose.onNodeWithText("Подъезжаю").performClick()
+        clickEnabled("Подъезжаю")
         waitFor("Пассажир сел")
         assertEquals(listOf("arriving", "arriving"), posted.toList())
         assertEquals("arriving", phase)
     }
 
     /** Boarding never marked: the driver still closes the trip himself, next to «Пассажир сел». */
-    @Test fun refusedCompletionKeepsTheLegacyCopyAndRetriesOnlyAfterConfirmation() {
+    @Test fun unansweredCompletionKeepsTheLegacyCopyUntilTheExplicitExactReplay() {
         phase = "arriving"
         rejectedStatus = "done"
         refusal = 503
@@ -260,19 +284,18 @@ class RideshareDriverExecutionJourneyTest {
         openFinishConfirmation("Завершить поездку")
         assertEquals(0, posted.size)
         assertLegacyCopyPresent()
-        compose.onNodeWithText("Да, завершить").performClick()
-        pump()
-        compose.onNodeWithText("Завершить поездку").assertIsDisplayed()
+        clickEnabled("Да, завершить")
+        waitFor("Повторить тот же запрос")
+        assertEquals(listOf("done"), posted.toList())
         compose.onAllNodesWithText("Поездка завершена").assertCountEquals(0)
         assertLegacyCopyPresent()
         assertEquals(0, Outbox.count(context, 42))
         rejectedStatus = ""
-        openFinishConfirmation("Завершить поездку")
-        assertEquals(listOf("done"), posted.toList())
-        assertLegacyCopyPresent()
-        compose.onNodeWithText("Да, завершить").performClick()
+        clickEnabled("Повторить тот же запрос")
         waitFor("Поездка завершена")
         awaitLegacyCopyRemoved()
         assertEquals(listOf("done", "done"), posted.toList())
+        assertEquals(2, commands.size)
+        assertEquals(commands.first(), commands.last())
     }
 }

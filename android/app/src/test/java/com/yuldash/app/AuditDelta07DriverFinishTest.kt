@@ -3,8 +3,11 @@ package com.yuldash.app
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -12,6 +15,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingDecisionApi
+import com.yuldash.app.data.Outbox
 import com.yuldash.app.data.TripPassAuthorityFixture
 import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.data.MemoryDiskPreferences
@@ -63,6 +68,7 @@ class AuditDelta07DriverFinishTest {
 
     private lateinit var server: MockWebServer
     private val sentStatuses = Collections.synchronizedList(mutableListOf<String>())
+    @Volatile private var driverStatus = "confirmed"
     private val mounted = mutableStateOf(true)
 
     @Before
@@ -77,15 +83,16 @@ class AuditDelta07DriverFinishTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 return when {
+                    request.method == "GET" && path == "/me" -> json("""{"id":7,"created_at":"2026-01-01T00:00:00Z"}""")
                     request.method == "GET" && path == "/bookings/7707/role" -> json(
-                        """{"role":"driver","status":"confirmed","driver_phase":"departed","arrival_verified":false,"alone_with_driver":false}"""
+                        """{"role":"driver","status":"$driverStatus","driver_phase":"departed","arrival_verified":false,"alone_with_driver":false}"""
                     )
                     request.method == "GET" && path == "/bookings/7707/messages" -> json("""{"items":[]}""")
                     request.method == "GET" && path == "/bookings/7707/boarding-code" -> json("""{"code":""}""")
                     request.method == "GET" && path == "/bookings/7707/details" -> json(
                         """{"booking_id":7707,"ride_id":7,"role":"driver","status":"confirmed","contact_unlocked":true}"""
                     )
-                    request.method == "POST" && path == "/bookings/7707/driver-status" -> {
+                    request.method == "POST" && path in setOf("/bookings/7707/driver-status", "/bookings/7707/commands/v1/driver-status") -> {
                         val body = request.body.readUtf8()
                         sentStatuses += body
                         when {
@@ -93,7 +100,11 @@ class AuditDelta07DriverFinishTest {
                                 """{"detail":"too far"}""",
                                 code = 409,
                             )
-                            body.contains("\"status\":\"done\"") -> json("""{"ok":true,"status":"done"}""")
+                            body.contains("\"status\":\"done\"") && path.contains("/commands/v1/") &&
+                                request.getHeader("Idempotency-Key")?.startsWith("cmd1_") == true -> {
+                                driverStatus = "done"
+                                json("""{"ok":true,"id":7707,"ride_id":7,"passenger_id":8,"status":"done"}""")
+                            }
                             else -> json("""{"detail":"unexpected status"}""", code = 422)
                         }
                     }
@@ -106,6 +117,8 @@ class AuditDelta07DriverFinishTest {
         TripPassAuthorityFixture.installSession(
             server.url("/").newBuilder().host("127.0.0.1").build().toString().trimEnd('/'), 7)
         sessionInstalled = true
+        BookingDecisionApi.init(MemoryDiskPreferences())
+        Outbox.initStores(MemoryDiskPreferences(), null)
         ApiClient.testTimeoutMs = 1_000
         ApiClient.testTrace = ownTrace
     }
@@ -155,14 +168,16 @@ class AuditDelta07DriverFinishTest {
             }
         }
 
-        waitForText("Подъезжаю")
+        waitForText("Подъезжаю", enabled = true)
         composeRule.onNodeWithText("Подъезжаю").assertIsDisplayed()
 
-        composeRule.onNodeWithText("Завершить поездку").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.onNodeWithText("Завершить поездку?").assertIsDisplayed()
+        waitForText("Завершить поездку", enabled = true)
+        composeRule.onNodeWithText("Завершить поездку").performSemanticsAction(SemanticsActions.OnClick)
+        waitForText("Завершить поездку?")
         assertEquals(emptyList<String>(), synchronized(sentStatuses) { sentStatuses.toList() })
 
-        composeRule.onNodeWithText("Да, завершить").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        waitForText("Да, завершить", enabled = true)
+        composeRule.onNodeWithText("Да, завершить").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitUntil(timeoutMillis = 10_000) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             synchronized(sentStatuses) { sentStatuses.any { it.contains("\"status\":\"done\"") } }
@@ -197,10 +212,14 @@ class AuditDelta07DriverFinishTest {
         composeRule.onNodeWithText("Завершить поездку").assertIsDisplayed()
     }
 
-    private fun waitForText(text: String) {
+    private fun waitForText(text: String, enabled: Boolean = false) {
+        val nodes = composeRule.onAllNodesWithText(text)
         composeRule.waitUntil(timeoutMillis = 15_000) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            val matches = nodes.fetchSemanticsNodes()
+            matches.size == 1 &&
+                (!enabled || matches.single().config.getOrNull(SemanticsProperties.Disabled) == null) &&
+                nodes[0].isDisplayed()
         }
     }
 

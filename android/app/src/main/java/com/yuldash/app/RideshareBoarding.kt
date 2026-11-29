@@ -55,6 +55,7 @@ import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BoardingApi
 import com.yuldash.app.data.BoardingUndoTerms
 import com.yuldash.app.data.BoardingResult
+import com.yuldash.app.data.BookingDecisionAction
 import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.NoShowTerms
 import com.yuldash.app.data.afterRefusal
@@ -111,6 +112,7 @@ internal fun DriverBoardingControls(
     onBoardingResult: ((BoardingResult) -> Unit)? = null,
     bookingDecisionBlocked: () -> Boolean = { false },
     onNoShow: (suspend (Int) -> Result<BookingDecisionOutcome>)? = null,
+    stageDecisions: DriverDecisionUi? = null,
 ) {
     val rowScope = rememberCoroutineScope()
     val scope = boardingScope ?: rowScope
@@ -146,8 +148,9 @@ internal fun DriverBoardingControls(
                         val gpsTicket = gpsAction.begin(bookingId)
                         scope.launch {
                             try {
-                                BoardingApi.markBoarded(bookingId, boardingOwner)
-                                    .also { gpsAction.finish(gpsTicket, it.isSuccess) }
+                                val result = stageDecisions?.sendDriverStatus(bookingId, BookingDecisionAction.Boarded)
+                                    ?.map { requireNotNull(it.boarding) } ?: BoardingApi.markBoarded(bookingId, boardingOwner)
+                                result.also { gpsAction.finish(gpsTicket, it.isSuccess) }
                                     .onSuccess(::applyBoarding)
                                     .onFailure { e ->
                                         if (ApiClient.isCurrentSession(boardingOwner)) {
@@ -155,13 +158,14 @@ internal fun DriverBoardingControls(
                                         }
                                     }
                             } finally {
+                                DriverGpsActions.fail(gpsTicket)
                                 marking = false
                                 stageActions.finish(bookingId)
                             }
                         }
                     }
                 },
-                onNoShow = { stageActions.markNoShow(bookingId, boardingOwner, bookingDecisionBlocked, onNoShow) },
+                onNoShow = { stageActions.markNoShow(bookingId, boardingOwner, bookingDecisionBlocked, stageDecisions?.noShow ?: onNoShow) },
                 onNoShowSent = { shown = "no_show" },
                 onBoarded = { sec -> applyBoarding(BoardingResult("onboard", sec)) },
             )

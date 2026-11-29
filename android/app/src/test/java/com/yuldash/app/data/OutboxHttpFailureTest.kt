@@ -39,7 +39,7 @@ class OutboxHttpFailureTest {
     private fun response(code: Int) = MockResponse().setResponseCode(code).setBody("{}")
 
     private fun retainsThenRetries(code: Int) = runBlocking {
-        for (kind in listOf("message", "trip_status", "driver_status")) {
+        for (kind in listOf("message", "driver_status")) {
             val action = Outbox.newMessage(7, "test").copy(kind = kind)
             assertTrue(Outbox.enqueue(context, action))
             assertTrue(Outbox.enqueue(context, Outbox.newMessage(8, "later")))

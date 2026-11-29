@@ -21,6 +21,7 @@ internal object BookingCommandApi {
         prefs = storage
         RidePublicationApi.init(storage)
         BookingDecisionApi.init(storage)
+        PassengerTripStatusApi.init(storage)
         RideshareCardCheckoutApi.init(storage)
     }
 
@@ -163,7 +164,8 @@ internal object BookingCommandApi {
                     // Capture only keys present before DELETE. A later account may reuse the numeric ID.
                     val accountPrefix = CommandIntent.accountPrefix(base, id)
                     val storagePrefixes = listOf(CommandIntent.prefKey(""), RidePublicationIntent.prefKey(""),
-                        RideSeriesStore.prefKey(""), BookingDecisionStore.prefKey(""), RideshareCardCheckoutApi.prefKey(""))
+                        RideSeriesStore.prefKey(""), BookingDecisionStore.prefKey(""), PassengerTripStatusApi.prefKey(""),
+                        RideshareCardCheckoutApi.prefKey(""))
                     runCatching {
                         prefs?.all?.keys.orEmpty().mapNotNull { key ->
                             storagePrefixes.firstOrNull { key.startsWith(it + accountPrefix) }?.let(key::removePrefix)
@@ -185,6 +187,7 @@ internal object BookingCommandApi {
             runCatching { store.purge(it) }
             RidePublicationApi.purge(it)
             BookingDecisionApi.purge(it)
+            PassengerTripStatusApi.purge(it)
             RideshareCardCheckoutApi.purge(it)
         }
     }

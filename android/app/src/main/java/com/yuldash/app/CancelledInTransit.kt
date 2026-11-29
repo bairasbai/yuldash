@@ -328,7 +328,10 @@ internal fun bookingCancelledOverride(
 internal fun CancelledInTransitScreen(details: BookingDetailsDto, onSos: () -> Unit, onClose: () -> Unit) {
     val owner = remember(details.bookingId) { ApiClient.queueSessionGeneration() }
     val state = remember(details.bookingId) { CancelledInTransitState(true).apply { accept(details) } }
-    CancelledInTransitScreen(details.bookingId, state, owner, onSos, onClose, loadRole = true)
+    val passengerStatus: (@Composable () -> Unit)? = if (details.role == "passenger") { {
+        CancelledPassengerStatusRecoveryCard(details.bookingId, owner) { ApiClient.isCurrentSession(owner) }
+    } } else null
+    CancelledInTransitScreen(details.bookingId, state, owner, onSos, onClose, loadRole = true, passengerStatus = passengerStatus)
 }
 
 /**
@@ -348,6 +351,7 @@ internal fun CancelledInTransitScreen(
     fetchDetails: suspend (Int) -> Result<BookingDetailsDto> = { ApiClient.getBookingDetails(it) },
     fetchRole: suspend (Int) -> Result<TripStateDto> = { ApiClient.getTripState(it) },
     rateDriver: suspend (Int, Int) -> Result<Unit> = { id, stars -> ApiClient.rateBooking(id, stars) },
+    passengerStatus: (@Composable () -> Unit)? = null,
 ) {
     fun isCurrent() = ownerGeneration == ApiClient.queueSessionGeneration()
     var carLoading by remember(bookingId) { mutableStateOf(state.car == null) }
@@ -409,6 +413,7 @@ internal fun CancelledInTransitScreen(
             }
             // Оценка — ниже помощи и разбора (проверка плана 24.10.2026): сначала безопасность, потом звёзды.
             InTransitRateDriver(bookingId, state, ::isCurrent, rateDriver, Modifier.appearIn(3))
+            passengerStatus?.invoke()
             AppButton(appText("Закрыть", "Ябырға"), onClick = onClose, style = AppButtonStyle.Secondary, modifier = Modifier.appearIn(3))
         }
     }

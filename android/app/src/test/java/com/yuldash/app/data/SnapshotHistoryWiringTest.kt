@@ -53,13 +53,39 @@ internal class SnapshotHistoryWiringTest : SnapshotWiringFixture() {
         assertTrue(ApiClient.getTripReceipt(11).isFailure)
         assertFalse(OfflineTripSnapshots.allowsHistory(receipt)); assertTrue(OfflineTripSnapshots.allowsLive(12))
     }
-    @Test fun queuedAcceptedDoneClosesExactlyBookingWithoutResendingOrGrantingColdLive() = runBlocking {
+    @Test fun receiptAccessDenialHidesPrivateTripBeforeBodyIsRead() = runBlocking {
+        warm()
+        ApiClient.testTimeoutMs = 3_000
+        val generation = ApiClient.queueSessionGeneration()
+        handler = { request -> if (request.path == "/bookings/11/commands/v1/trip-status")
+            MockResponse().setResponseCode(503).setBody("{}") else defaultResponse(request) }
+        assertTrue(PassengerTripStatusApi.submit(11, PassengerTripStage.Done, generation).isFailure)
+        val saved = requireNotNull(PassengerTripStatusApi.saved(11, generation).getOrThrow())
+        handler = { request -> if (request.path == "/command-intents/${saved.key}")
+            MockResponse().setResponseCode(403).setBody("{}").setBodyDelay(2, TimeUnit.SECONDS)
+            else defaultResponse(request) }
+        val check = async(Dispatchers.IO) { PassengerTripStatusApi.check(saved, generation, close = false) }
+        withTimeout(1_500) { while (OfflineTripSnapshots.allowsLive(11)) delay(10) }
+        assertFalse(check.isCompleted)
+        assertNull(OfflineTripSnapshots.privatePass(11))
+        assertTrue(check.await().isFailure)
+        assertEquals(CommandIntent.State.Unknown, PassengerTripStatusApi.saved(11, generation).getOrThrow()?.state)
+    }
+
+    @Test fun recoveredDoneReceiptClosesExactlyBookingWithoutResendingOrGrantingColdLive() = runBlocking {
         warm(); ApiClient.getBookingDetails(12).getOrThrow()
-        val action = OutboxAction(1, 11, "trip_status", "done", 1000)
-        assertTrue(ApiClient.sendQueuedAction(action, ApiClient.queueSessionGeneration()).isSuccess)
+        val generation = ApiClient.queueSessionGeneration()
+        handler = { request -> if (request.path == "/bookings/11/commands/v1/trip-status")
+            MockResponse().setResponseCode(503).setBody("{}") else defaultResponse(request) }
+        assertTrue(PassengerTripStatusApi.submit(11, PassengerTripStage.Done, generation).isFailure)
+        val saved = requireNotNull(PassengerTripStatusApi.saved(11, generation).getOrThrow())
+        handler = { request -> if (request.path == "/command-intents/${saved.key}")
+            MockResponse().setBody("""{"state":"applied","scope":"booking.trip_status","ref_kind":"booking","ref_id":11,"result_code":null,"current":{"id":11,"ride_id":33,"passenger_id":7,"status":"done"}}""")
+            else defaultResponse(request) }
+        assertEquals("done", PassengerTripStatusApi.check(saved, generation, close = false).getOrThrow().bookingStatus)
         assertFalse(OfflineTripSnapshots.allowsLive(11)); assertNull(TripPassStore.load(context, 11))
         assertTrue(OfflineTripSnapshots.allowsLive(12))
-        assertEquals(1, requests.count { it.method == "POST" && it.path == "/bookings/11/trip-status" })
+        assertEquals(listOf("/bookings/11/commands/v1/trip-status"), requests.filter { it.method == "POST" }.map { it.path })
         val receipt = ApiClient.getTripReceipt(11).getOrThrow(); assertTrue(OfflineTripSnapshots.allowsHistory(receipt))
         assertFalse(OfflineTripSnapshots.allowsLive(11))
     }

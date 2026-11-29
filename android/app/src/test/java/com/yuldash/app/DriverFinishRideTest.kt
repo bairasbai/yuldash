@@ -3,12 +3,16 @@ package com.yuldash.app
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingDecisionApi
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.TripPassAuthorityFixture
 import com.yuldash.app.data.MemoryDiskPreferences
@@ -22,6 +26,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -51,8 +56,12 @@ class DriverFinishRideTest {
 
     private lateinit var server: MockWebServer
     private val sent = Collections.synchronizedList(mutableListOf<String>())
+    private val keys = Collections.synchronizedList(mutableListOf<String>())
     private var mounted: MutableState<Boolean>? = null
+    private enum class DoneLoss { BeforeCommit, AfterCommit }
     @Volatile private var bookingStatus = "confirmed"
+    @Volatile private var doneLoss: DoneLoss? = null
+    @Volatile private var appliedKey: String? = null
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -66,17 +75,29 @@ class DriverFinishRideTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 return when {
+                    request.method == "GET" && path == "/me" -> json("""{"id":7,"created_at":"2026-01-01T00:00:00Z"}""")
                     request.method == "GET" && path == "/bookings/7707/role" -> json(
                         """{"role":"driver","status":"$bookingStatus","driver_phase":"departed","arrival_verified":false,"alone_with_driver":false}"""
                     )
                     request.method == "GET" && path == "/bookings/7707/messages" -> json("""{"items":[]}""")
                     request.method == "GET" && path == "/bookings/7707/boarding-code" -> json("""{"code":"1234"}""")
                     request.method == "GET" && path == "/bookings/7707/details" -> json("""{"booking_id":7707,"ride_id":7,"role":"driver","status":"$bookingStatus","contact_unlocked":true,"pay_method":"negotiate","from_city":"А","to_city":"Б","depart_at":"2026-11-20T09:00:00Z","seats":1,"price":500}""")
-                    request.method == "POST" && path == "/bookings/7707/driver-status" -> {
+                    request.method == "POST" && path == "/bookings/7707/commands/v1/driver-status" -> {
                         sent += request.body.readUtf8()
+                        val key = request.getHeader("Idempotency-Key").orEmpty()
+                        keys += key
+                        val loss = doneLoss
+                        doneLoss = null
+                        if (loss == DoneLoss.BeforeCommit) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
                         bookingStatus = "done"
-                        json("""{"ok":true,"status":"done"}""")
+                        appliedKey = key
+                        if (loss == DoneLoss.AfterCommit) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        json("""{"ok":true,"id":7707,"ride_id":7,"passenger_id":8,"status":"done"}""")
                     }
+                    request.method == "GET" && appliedKey != null && path == "/command-intents/$appliedKey" -> json(
+                        """{"state":"applied","scope":"booking.driver_status","ref_kind":"booking","ref_id":7707,
+                            "current":{"id":7707,"ride_id":7,"passenger_id":8,"status":"done"}}"""
+                    )
                     path == "/trips/7707/receipt" -> json("""{"booking_id":7707,"ride_id":7,"role":"driver","amount":700,"paid":false}""")
                     path == "/bookings/7707/tip" -> json("""{"already_thanked":false}""")
                     else -> MockResponse().setResponseCode(404).setBody("{}")
@@ -85,6 +106,7 @@ class DriverFinishRideTest {
         }
         server.start()
         TripPassAuthorityFixture.installSession(server.url("/").toString().trimEnd('/'), 7)
+        BookingDecisionApi.init(MemoryDiskPreferences())
         runBlocking {
             ApiClient.getTripState(7707).getOrThrow()
             val details = ApiClient.getBookingDetails(7707).getOrThrow()
@@ -116,12 +138,14 @@ class DriverFinishRideTest {
                 }
             }
         }
-        waitForText("Завершить поездку")
+        waitForText("Завершить поездку", enabled = true)
     }
 
     private fun confirmFinish() {
+        waitForText("Завершить поездку", enabled = true)
         composeRule.onNodeWithText("Завершить поездку").performClick()
-        composeRule.onNodeWithText("Да, завершить").assertIsDisplayed().performClick()
+        waitForText("Да, завершить", enabled = true)
+        composeRule.onNodeWithText("Да, завершить").performClick()
     }
 
     @Test fun otherPassengersStillRidingSkipTheSummaryScreen() {
@@ -138,6 +162,7 @@ class DriverFinishRideTest {
         composeRule.onNodeWithText("Завершаем…").assertIsDisplayed()
         assertEquals(listOf("{\"status\":\"done\"}"), synchronized(sent) { sent.toList() })
         assertEquals(listOf(7707), synchronized(asked) { asked.toList() })
+        assertTrue(keys.single().startsWith("cmd1_"))
 
         answer.complete(true)   // у рейса есть ещё живые брони — экран уже ушёл в «Едут с тобой»
         composeRule.waitUntil(10_000) {
@@ -156,10 +181,40 @@ class DriverFinishRideTest {
         assertEquals(1, synchronized(sent) { sent.size })
     }
 
-    private fun waitForText(text: String) {
+    @Test fun driverCanRepeatTheSameCompletionAfterTheRequestIsLostBeforeCommit() {
+        doneLoss = DoneLoss.BeforeCommit
+        mount { false }
+        confirmFinish()
+        waitForText("Отметка о завершении №7707")
+        assertEquals("confirmed", bookingStatus)
+        val first = keys.single()
+        assertTrue(first.startsWith("cmd1_"))
+        composeRule.onNodeWithText("Повторить тот же запрос").performClick()
+        waitForText("Поездка завершена")
+        assertEquals(listOf(first, first), synchronized(keys) { keys.toList() })
+        assertEquals(2, synchronized(sent) { sent.size })
+    }
+
+    @Test fun driverCanCheckAnAlreadyAppliedCompletionWithoutRepeatingThePost() {
+        doneLoss = DoneLoss.AfterCommit
+        mount { false }
+        confirmFinish()
+        waitForText("Отметка о завершении №7707")
+        assertEquals("done", bookingStatus)
+        composeRule.onNodeWithText("Проверить запрос").performClick()
+        waitForText("Поездка завершена")
+        assertTrue(keys.single().startsWith("cmd1_"))
+        assertEquals(1, synchronized(sent) { sent.size })
+    }
+
+    private fun waitForText(text: String, enabled: Boolean = false) {
+        val nodes = composeRule.onAllNodesWithText(text)
         composeRule.waitUntil(timeoutMillis = 15_000) {
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            val matches = nodes.fetchSemanticsNodes()
+            matches.size == 1 &&
+                (!enabled || matches.single().config.getOrNull(SemanticsProperties.Disabled) == null) &&
+                nodes[0].isDisplayed()
         }
     }
 

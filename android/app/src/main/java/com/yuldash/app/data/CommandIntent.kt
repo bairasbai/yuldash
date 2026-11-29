@@ -18,6 +18,8 @@ internal class CommandIntent(
         private const val MAX_SLOTS = 64
         private const val RETRY_MS = 24 * 60 * 60 * 1000L
 
+        fun canRetry(slot: Slot, now: Long = System.currentTimeMillis()) = now - slot.createdAt in 0L until RETRY_MS
+
         fun accountPrefix(base: String, userId: Int) = digest("$base\n$userId") + ":"
         fun account(base: String, userId: Int, createdAt: String) = accountPrefix(base, userId) + digest(createdAt)
         private fun digest(value: String) = MessageDigest.getInstance("SHA-256")
@@ -53,7 +55,7 @@ internal class CommandIntent(
             if (prior.hash != hash || (prior.bookingTerms?.forAnother == true) != (bookingTerms?.forAnother == true)) {
                 throw Failure(Problem.Changed, prior)
             }
-            if (clock() - prior.createdAt !in 0L until RETRY_MS) throw Failure(Problem.Expired, prior)
+            if (!canRetry(prior, clock())) throw Failure(Problem.Expired, prior)
             return prior
         }
         if (prior != null && (prior.state == State.Unknown || prior.key != previousKey)) {

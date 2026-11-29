@@ -227,9 +227,12 @@ class ActiveTripInitialHistoryReadinessTest {
         if (value == "Не удалось загрузить данные поездки") dataErrorLastObserved09 = it
     }
     private fun assertDisplayedBoardingCode(code: String) {
-        waitFor { OfflineTripSnapshots.currentBoardingCode(42) == code }
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText(code))
-        compose.onNodeWithText(code).assertIsDisplayed()
+        waitFor {
+            OfflineTripSnapshots.currentBoardingCode(42) == code && runCatching {
+                compose.onNode(hasScrollAction()).performScrollToNode(hasText(code))
+                compose.onNodeWithText(code).assertIsDisplayed()
+            }.isSuccess
+        }
     }
 
     private fun pump(millis: Long) {

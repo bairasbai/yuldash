@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateOf
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -20,8 +22,32 @@ data class OutboxAction(
     val requestKey: String = "",
 )
 
+internal fun OutboxAction.needsDriverStageReview(): Boolean = kind == "driver_status" && (payload == "boarded" || payload == "done")
+
+internal suspend fun reconcileLegacyDriverStatus(action: OutboxAction, generation: Long): Result<Boolean> {
+    val snapshot = OfflineTripSnapshots.gate.beginMutation(action.bookingId)?.takeIf { it.ticket.owner.generation == generation }
+    return ApiClient.authorized("GET", "/bookings/${action.bookingId}/role", null, generation).mapCatching { actor ->
+        check(ApiClient.isCurrentSession(generation))
+        if (actor.optString("role") != "driver") return@mapCatching false
+        val status = actor.optString("status")
+        when {
+            status == "done" || status == "cancelled" -> {
+                when (OfflineTripSnapshots.terminalWithPersistence(snapshot?.ticket, action.bookingId, status, "driver")) {
+                    SnapshotPersistence.NOT_DURABLE, SnapshotPersistence.STALE -> false
+                    else -> true
+                }
+            }
+            action.payload == "boarded" && status == "onboard" -> {
+                OfflineTripSnapshots.acknowledge(snapshot, "driver", parseBoardingResult(actor))
+                true
+            }
+            else -> false
+        }
+    }
+}
+
 /**
- * Очередь исходящих действий на время без сети. Сообщения и статусы («сел», «доехал»)
+ * Очередь исходящих действий на время без сети. Сообщения и статусы («подъезжаю», «доехал»)
  * не теряются: кладём в очередь, при появлении сети [flush] авто-отправляет по порядку.
  * Хранение — на диске (переживает перезапуск). Compose-наблюдаемый счётчик [version] для UI.
  */
@@ -132,10 +158,18 @@ object Outbox {
 
     /** Сколько действий в очереди по конкретной брони (для плашки «N в очереди»). */
     @Synchronized fun count(context: Context, bookingId: Int): Int =
-        readAll(context)?.count { it.bookingId == bookingId && it.kind != "rate" } ?: 0
+        readAll(context)?.count { it.bookingId == bookingId && it.kind !in setOf("rate", "trip_status") && !it.needsDriverStageReview() } ?: 0
+
+    @Synchronized internal fun legacyPassengerStatuses(context: Context, bookingId: Int, generation: Long): List<OutboxAction> {
+        check(ApiClient.isCurrentSession(generation))
+        return checkNotNull(readAll(context)).filter { it.bookingId == bookingId && isLegacyPassengerStatus(it) }
+    }
+
+    private fun isLegacyPassengerStatus(action: OutboxAction) =
+        action.kind == "trip_status" && action.payload in setOf("arrived", "done")
 
     /** Есть ли вообще что отправлять (любая бронь) — чтобы не дёргать flush на пустой очереди при старте (M4). */
-    @Synchronized fun hasPending(context: Context): Boolean = readAll(context)?.isNotEmpty() == true
+    @Synchronized fun hasPending(context: Context): Boolean = readAll(context)?.any { it.kind != "trip_status" } == true
 
     /** Действие ещё ждёт отправки. Очередь не прочиталась — считаем, что ждёт: не прячем неотправленное. */
     @Synchronized fun contains(context: Context, action: OutboxAction): Boolean =
@@ -145,6 +179,41 @@ object Outbox {
     @Synchronized fun pendingMessages(context: Context, bookingId: Int, expectedGeneration: Long): List<OutboxAction> =
         if (expectedGeneration != ApiClient.queueSessionGeneration()) emptyList()
         else readAll(context)?.filter { it.bookingId == bookingId && it.kind == "message" }.orEmpty()
+
+    internal suspend fun pendingLegacyDriverStages(context: Context, session: Long): Result<List<OutboxAction>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                synchronized(Outbox) {
+                    check(ApiClient.isCurrentSession(session))
+                    val rows = checkNotNull(readAll(context)).filter(OutboxAction::needsDriverStageReview)
+                    check(ApiClient.isCurrentSession(session))
+                    rows
+                }
+            }
+        }
+
+    internal suspend fun reviewLegacyDriverStage(
+        context: Context,
+        session: Long,
+        action: OutboxAction,
+        close: Boolean,
+    ): Result<Boolean> = flushMutex.withLock {
+        if (!action.needsDriverStageReview()) return@withLock Result.failure(IllegalArgumentException())
+        val pending = pendingLegacyDriverStages(context, session).getOrElse { return@withLock Result.failure(it) }
+        if (action !in pending) return@withLock Result.success(true)
+        if (!close) {
+            val settled = reconcileLegacyDriverStatus(action, session).getOrElse { return@withLock Result.failure(it) }
+            if (!settled) return@withLock Result.success(false)
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                check(ApiClient.isCurrentSession(session))
+                check(acknowledge(context, action, session))
+                check(ApiClient.isCurrentSession(session))
+                true
+            }
+        }
+    }
 
     /** Исход общего отправителя нужен экрану этого же входа; на диск ID не пишется. */
     @Synchronized fun wasRefused(action: OutboxAction, expectedGeneration: Long): Boolean =
@@ -214,6 +283,7 @@ object Outbox {
     @Synchronized fun acknowledge(context: Context, action: OutboxAction, expectedGeneration: Long): Boolean {
         if (ApiClient.queueSessionGeneration() != expectedGeneration) return false
         val current = readAll(context) ?: return false
+        if (ApiClient.queueSessionGeneration() != expectedGeneration) return false
         val remaining = current.filterNot { it.id == action.id && it == action }
         return remaining.size == current.size || writeAll(context, remaining)
     }
@@ -298,6 +368,7 @@ object Outbox {
         }
         val session = expectedGeneration
         val attemptedRatings = mutableSetOf<Long>()
+        val reviewedLegacy = mutableSetOf<Long>()
         // Протухшие СТАТУСЫ выбрасываем, сообщения — никогда.
         //
         // `createdAt` лежал в очереди с самого начала и не использовался нигде. А между тем
@@ -322,19 +393,24 @@ object Outbox {
                 val fresh = current.filter {
                     if (it.kind == "rate") QueuedRating.read(it)?.let { rating ->
                         rating.fresh() && rating.owner == OfflineTripSnapshots.currentOwner()?.namespace
-                    } == true else it.kind == "message" || now - it.createdAt <= STATUS_MAX_AGE_MS
+                    } == true else if (it.kind == "trip_status") isLegacyPassengerStatus(it)
+                    else it.kind == "message" || it.needsDriverStageReview() || now - it.createdAt <= STATUS_MAX_AGE_MS
                 }
                 if (fresh.size != current.size) {
                     if (!writeAll(context, fresh)) return changed
                     changed = true
                 }
-                fresh.firstOrNull { (ratingId == null || (it.id == ratingId && it.kind == "rate")) &&
+                fresh.firstOrNull { it.kind != "trip_status" && it.id !in reviewedLegacy && (ratingId == null || (it.id == ratingId && it.kind == "rate")) &&
                     (it.kind != "rate" || (it.id !in attemptedRatings && !RateNotificationAction.locked(context))) }
             } ?: break
             if (!shouldContinue()) return changed
             val result = if (action.kind == "rate") sendRating(context, action, session, refreshIfUnauthorized = ratingId == null)
                 else ApiClient.sendQueuedAction(action, session)
             val failure = result.exceptionOrNull()
+            if (action.needsDriverStageReview() && failure != null) {
+                reviewedLegacy += action.id
+                continue
+            }
             if (action.kind == "rate" && failure != null && (failure !is ApiException ||
                     failure.status !in setOf(403, 404, 409, 410, 422))) {
                 attemptedRatings += action.id

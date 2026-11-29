@@ -79,10 +79,11 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         // Network barriers outlive the unchanged 15s UI oracle and are always released in finally.
         ApiClient.testTimeoutMs = 45000
         handler = { request -> when (request.path) {
-            "/bookings/11/trip-status" -> {
+            "/bookings/11/commands/v1/trip-status" -> {
                 assertEquals("POST", request.method)
                 assertEquals("done", JSONObject(request.body.clone().readUtf8()).getString("status"))
-                MockResponse().setBody("{\"status\":\"done\"}")
+                assertTrue(!request.getHeader("Idempotency-Key").isNullOrBlank())
+                MockResponse().setBody("""{"id":11,"ride_id":33,"passenger_id":7,"status":"done"}""")
             }
             "/bookings/11/role" -> {
                 roleHeld.countDown()
@@ -102,7 +103,7 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         try {
             val details = ApiClient.getBookingDetails(11).getOrThrow()
             assertTrue(OfflineTripSnapshots.privateDetails(details))
-            assertTrue(ApiClient.setTripStatus(11, "done").isSuccess)
+            assertEquals("done", PassengerTripStatusApi.submit(11, PassengerTripStage.Done, ApiClient.queueSessionGeneration()).getOrThrow().bookingStatus)
             val terminalA = requireNotNull(OfflineTripSnapshots.terminal(11))
             val originalOwner = owner()
             assertEquals("done", terminalA.status)
