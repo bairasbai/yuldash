@@ -11,9 +11,10 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import DateTime, func, literal
+from sqlalchemy import DateTime, func, literal, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select
@@ -101,7 +102,7 @@ def read(session: Session, key: AttemptKey, secret: bytes) -> Outcome | None:
     return Outcome(row.state)
 
 
-def retire_expired(session: Session, key: AttemptKey, secret: bytes, proof: str) -> Outcome | None:
+def retire_expired(session: Session, key: AttemptKey, secret: bytes, proof: str) -> Outcome | Literal["obsolete"] | None:
     """Freeze a disclosed, expired offer; never close an offer still within its time window."""
     if not valid_offer_proof(key, secret, proof):
         return None
@@ -121,24 +122,38 @@ def retire_expired(session: Session, key: AttemptKey, secret: bytes, proof: str)
         if locked is None:
             return None
         clock = func.timezone("UTC", func.clock_timestamp())
-        eligible = ((clock > literal(deadline, type_=DateTime()))
-                    & (clock <= literal(window_end, type_=DateTime())))
+        expired = clock > literal(deadline, type_=DateTime())
+        within_window = clock <= literal(window_end, type_=DateTime())
         insert = pg_insert
     elif dialect == "sqlite":
         # One write statement checks the clock, parent and slot in SQLite's writer transaction.
         # SQLite rounds timestamps to milliseconds: wait past an extra two milliseconds.
         clock = func.julianday("now")
-        eligible = ((clock > func.julianday(key.deadline, "+0.002 seconds"))
-                    & (clock <= func.julianday(window_end.isoformat())))
+        expired = clock > func.julianday(key.deadline, "+0.002 seconds")
+        within_window = clock <= func.julianday(window_end.isoformat())
         insert = sqlite_insert
     else:
         raise NotImplementedError("unsupported Taxi Accept attempt database")
     values = select(
         literal(key.driver_id), InstantOrder.id, literal(key.attempt_id),
         literal(key.binding(secret)), literal(Outcome.retired.value),
-    ).where(InstantOrder.id == key.order_id, eligible)
+    ).where(InstantOrder.id == key.order_id, expired, within_window)
     stmt = insert(_TABLE).from_select(
         ["driver_id", "order_id", "attempt_id", "binding", "state"], values,
     ).on_conflict_do_nothing(index_elements=(_C.driver_id, _C.order_id, _C.attempt_id))
     session.execute(stmt)
-    return read(session, key, secret)
+    outcome = read(session, key, secret)
+    if outcome is not None:
+        return outcome
+
+    # After the per-attempt write window, keep at most one cutoff per order. It
+    # only moves forward, under the same parent/writer lock, and v2 checks it at
+    # the assignment UPDATE. This does not assert that Accept never happened.
+    cutoff = InstantOrder.accept_v2_closed_through
+    session.execute(update(InstantOrder).where(
+        InstantOrder.id == key.order_id, expired, ~within_window,
+        cutoff.is_(None) | (cutoff < deadline),
+    ).values(accept_v2_closed_through=deadline).execution_options(synchronize_session=False))
+    return "obsolete" if session.exec(select(InstantOrder.id).where(
+        InstantOrder.id == key.order_id, cutoff >= deadline,
+    )).first() is not None else None

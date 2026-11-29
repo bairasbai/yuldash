@@ -34,7 +34,7 @@ offered = test_taxi_accept_v2.offered
 
 @pytest.mark.parametrize(
     ("hours", "evidence", "expected"),
-    [(13, None, "retired"), (25, None, "unknown"), (25, Outcome.committed, "committed")],
+    [(13, None, "retired"), (25, None, "obsolete"), (25, Outcome.committed, "committed")],
 )
 def test_reopen_same_login_after_expired_access(client, offered, monkeypatch, hours, evidence, expected):
     driver, _, oid, body, _ = offered

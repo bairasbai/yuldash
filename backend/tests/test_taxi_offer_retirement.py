@@ -4,7 +4,8 @@ from datetime import timedelta
 
 import test_instant
 import test_taxi_accept_v2
-from sqlmodel import Session
+from sqlalchemy import literal
+from sqlmodel import Session, select
 from test_taxi_accept_v2 import _outcome
 
 from app import instant_service as isv
@@ -13,6 +14,7 @@ from app.db import engine
 from app.models import InstantOrder
 from app.models import InstantOrderStatus as S
 from app.taxi_accept_attempt import offer_attempt, offer_proof
+from app.taxi_accept_attempt_models import TaxiAcceptAttempt
 from app.timeutil import utcnow
 
 fake_redis = test_instant.fake_redis
@@ -73,12 +75,47 @@ def test_expired_attempt_seals_without_touching_dispatch_or_fresh_same_order(cli
     assert _outcome(client, auth, oid, body).json() == {"state": "retired"}
 
 
-def test_no_new_retirement_record_after_bounded_window(client, offered):
-    driver, _rider, oid, body, _key = offered
+def test_long_offline_fences_old_v2_write_without_new_receipt(client, offered, monkeypatch):
+    driver, rider, oid, _body, _key = offered
     auth = driver["auth"]
     secret = settings.jwt_secret.encode()
-    body = {**body, "offer_expires_at": (utcnow() - timedelta(hours=25)).isoformat()}
-    proof = offer_proof(offer_attempt(secret, driver["id"], oid, body["offer_expires_at"],
-                                     body["offer_revision"]), secret)
-    assert _retire(client, oid, auth, body, proof) == {"state": "unknown"}
+    deadline = utcnow() - timedelta(hours=25)
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        order.offer_expires_at = deadline
+        session.commit()
+        revision = isv.accept_offer_revision(isv.capture_offer_for_accept(order))
+    body = {"offer_expires_at": deadline.isoformat(), "offer_revision": revision}
+    proof = offer_proof(offer_attempt(secret, driver["id"], oid, deadline.isoformat(), revision), secret)
+    assert _retire(client, oid, rider["auth"], body, proof) == {"state": "unknown"}
+    assert _retire(client, oid, auth, body, proof) == {"state": "obsolete"}
+    assert _retire(client, oid, auth, body, proof) == {"state": "obsolete"}
     assert _outcome(client, auth, oid, body).json() == {"state": "unknown"}
+
+    with monkeypatch.context() as patch:
+        # Even if both deadline clocks regress, the durable cutoff still fences the same v2 write.
+        earlier = deadline - timedelta(seconds=5)
+        patch.setattr(isv, "utcnow", lambda: earlier)
+        patch.setattr(isv, "_accept_write_clock", lambda _: literal(earlier))
+        from app.routers import instant
+
+        patch.setattr(instant, "utcnow", lambda: earlier)
+        delayed = client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=body)
+        assert delayed.status_code == 409, delayed.text
+
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert (order.status, order.driver_id, order.accept_v2_closed_through) == (S.offered, None, deadline)
+        assert session.exec(select(TaxiAcceptAttempt).where(TaxiAcceptAttempt.order_id == oid)).first() is None
+        older = deadline - timedelta(hours=1)
+        older_body = {**body, "offer_expires_at": older.isoformat()}
+        older_proof = offer_proof(offer_attempt(secret, driver["id"], oid, older.isoformat(), revision), secret)
+        assert _retire(client, oid, auth, older_body, older_proof) == {"state": "obsolete"}
+        session.refresh(order)
+        assert order.accept_v2_closed_through == deadline
+        order.offer_expires_at = utcnow() + timedelta(seconds=30)
+        order.to_text = "Новое предложение"
+        session.commit()
+    fresh = client.get("/instant/driver/offer", headers=auth).json()["offer"]
+    fresh_body = {"offer_expires_at": fresh["offer_expires_at"], "offer_revision": fresh["accept_offer_revision"]}
+    assert client.post(f"/instant/orders/{oid}/accept/v2", headers=auth, json=fresh_body).status_code == 200

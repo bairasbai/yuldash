@@ -2756,6 +2756,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         # Pickup work can cross the deadline without changing the offer snapshot.
         if order.offer_expires_at is not None:
             write = write.where(InstantOrder.offer_expires_at > _accept_write_clock(session))
+        if accept_attempt is not None:
+            write = write.where(
+                (InstantOrder.accept_v2_closed_through.is_(None))
+                | (InstantOrder.offer_expires_at > InstantOrder.accept_v2_closed_through)
+            )
     try:
         result = session.execute(write.values(**values))
         if target == S.accepted and result.rowcount != 1:

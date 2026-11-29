@@ -1251,6 +1251,8 @@ class InstantOrder(SQLModel, table=True):
     # Текущий оффер (кому сейчас предложено) + дедлайн ответа + счётчик кругов подбора.
     current_offer_driver_id: Optional[int] = Field(default=None, foreign_key="user.id")
     offer_expires_at: Optional[datetime] = None
+    # Monotonic fence for old v2 attempts after long-offline recovery.
+    accept_v2_closed_through: Optional[datetime] = None
     search_round: int = 0
     # Сколько раз заказ возвращали в поиск после того, как назначенный водитель отменил.
     # Раньше такого пути не было вовсе: водитель бросал принятый заказ — заказ умирал, а
