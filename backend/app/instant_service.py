@@ -2632,6 +2632,7 @@ _ACCEPT_OFFER_FIELDS = (
     "price_estimate", "ride_price", "ride_base_price", "pickup_pending",
     "pickup_km", "pickup_enroute", "pickup_fee_kop", "options_fee_kop",
     "weather_fee_kop", "weather_kind", "promo_discount_kop", "payment_method",
+    "payment_offer_generation",
 )
 _ACCEPT_OFFER_COLUMNS = tuple(getattr(InstantOrder, name) for name in _ACCEPT_OFFER_FIELDS)
 
@@ -2642,7 +2643,9 @@ def capture_offer_for_accept(order: InstantOrder) -> tuple:
 
 def accept_offer_revision(snapshot: tuple) -> str:
     """Opaque validator for exactly the persisted offer and terms; not an authorization token."""
-    values = [value.isoformat() if isinstance(value, datetime) else value for value in snapshot]
+    # Preserve exact hashes for outstanding offers with no payment changes.
+    revision_fields = snapshot if snapshot[-1] is not None else snapshot[:-1]
+    values = [value.isoformat() if isinstance(value, datetime) else value for value in revision_fields]
     content = json.dumps(values, separators=(",", ":"), ensure_ascii=True).encode()
     return hmac.new(settings.jwt_secret.encode(), b"taxi-accept-offer-v1\x00" + content, hashlib.sha256).hexdigest()
 

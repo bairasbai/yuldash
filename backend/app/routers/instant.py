@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, update
+from sqlalchemy import case, func, or_, update
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
@@ -1794,33 +1794,41 @@ def set_payment_method(order_id: int, body: PaymentMethodIn,
     Водителю уходит уведомление. Без него смена была бы тихой подменой договорённости:
     он везёт, рассчитывая на наличные, а на высадке узнаёт про перевод.
     """
-    order = session.get(InstantOrder, order_id)
-    if not order or order.passenger_id != user.id:
-        raise herr(404, "Заказ не найден", "Заказ табылманы")
-    if order.status in (S.done, S.cancelled, S.expired):
-        raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
-
     method = _pay_method_or_default(body.method)
-    if method == (order.payment_method or isv.PAY_NEGOTIATE):
+    # Update the method and its generation atomically. A repeated request for the
+    # same method does not invalidate a card the driver is already looking at.
+    effective_method = func.coalesce(func.nullif(InstantOrder.payment_method, ""), isv.PAY_NEGOTIATE)
+    assigned = InstantOrder.driver_id.is_not(None)
+    updated = session.execute(update(InstantOrder).where(
+        InstantOrder.id == order_id,
+        InstantOrder.passenger_id == user.id,
+        InstantOrder.status.notin_(isv.TERMINAL),
+        effective_method != method,
+    ).values(
+        payment_method=method,
+        payment_offer_generation=func.coalesce(InstantOrder.payment_offer_generation, 0) + 1,
+        # No in-trip acknowledgement for a change made while the driver is still choosing.
+        payment_changed_at=case((assigned, utcnow()), else_=InstantOrder.payment_changed_at),
+        payment_ack_at=case((assigned, None), else_=InstantOrder.payment_ack_at),
+    ).returning(InstantOrder.driver_id).execution_options(synchronize_session=False)).first()
+    if updated is None:
+        order = session.get(InstantOrder, order_id, populate_existing=True)
+        if not order or order.passenger_id != user.id:
+            raise herr(404, "Заказ не найден", "Заказ табылманы")
+        if order.status in isv.TERMINAL:
+            raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
         return {"payment_method": method, "changed": False}
-    order.payment_method = method
-    # Помечаем смену только у заказа, который уже везут: до принятия водителя нет, и
-    # «видел / не видел» не про кого. Иначе первый же выбор способа выглядел бы как
-    # непрочитанное сообщение.
-    if order.driver_id:
-        order.payment_changed_at = utcnow()
-        order.payment_ack_at = None
-    session.add(order)
-    session.commit()
 
-    if order.driver_id:
+    (driver_id,) = updated
+    session.commit()
+    if driver_id is not None:
         from ..services import push_bilingual   # локальный импорт — как в остальном файле
         ru, ba = isv.pay_method_label(method)
         push_bilingual(
-            session, order.driver_id,
+            session, driver_id,
             "Способ оплаты изменён", "Түләү ысулы үҙгәрҙе",
             f"Пассажир будет платить: {ru.lower()}", f"Пассажир түләй: {ba.lower()}",
-            data={"type": "instant_payment", "order_id": str(order.id), "method": method},
+            data={"type": "instant_payment", "order_id": str(order_id), "method": method},
         )
     return {"payment_method": method, "changed": True}
 

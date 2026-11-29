@@ -1241,6 +1241,8 @@ class InstantOrder(SQLModel, table=True):
     # нас НЕ идут (ledger не двигаем), безнал (ЮKassa) начисляет водителю через ledger.
     paid: bool = False
     payment_method: str = ""         # "" / cash / card / sbp / yookassa
+    # Payment changes must never revive an earlier displayed offer.
+    payment_offer_generation: Optional[int] = Field(default=None, sa_type=BigInteger)
     # Когда пассажир последний раз менял способ ПО ХОДУ поездки и видел ли это водитель.
     # За рулём пуш пропускают, а рассчитываются они лицом к лицу: наличные — это сдача
     # в кармане, перевод — телефон и банк. Пусто в обоих полях = смены не было.
