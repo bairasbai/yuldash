@@ -78,7 +78,7 @@ def test_owner_checkout(paid_checkout, shop_settings, monkeypatch):
         assert refresh_deal() == "succeeded"
         yield SimpleNamespace(
             id=checkout_id, owner=owner, service=service, runtime=runtime, provider=provider,
-            bank_deal=bank_deal, refresh_deal=refresh_deal,
+            bank_deal=bank_deal,
         )
 
 
@@ -178,7 +178,12 @@ def test_owner_scope_expiry_and_detached_full_refund(client, test_owner_checkout
     assert _dispatch(case, refund_id) == "pending"
     _settle(case, refund_id)
     case.bank_deal["status"] = "closed"
-    assert case.refresh_deal() == "succeeded"
+    case.service.toggle(PAID_SWITCH, False)
+    before = len(case.service.fake.requests)
+    assert worker.main(["--refresh-test-deal", str(foreign_id)]) == 2
+    assert len(case.service.fake.requests) == before
+    assert worker.main(["--refresh-test-deal", str(case.id)]) == 0
+    assert [request[:2] for request in case.service.fake.requests[before:]] == [("GET", "deals")]
     row, = _page(client, case, limit=1)["items"]
     assert row["id"] == case.id and row["blocked_reason"] == "bank_deal_support_required"
     assert _reserve(client, case, "refunds", 1_000).json()["detail"]["code"] == "bank_deal_support_required"

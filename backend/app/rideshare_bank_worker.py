@@ -27,13 +27,16 @@ def _verify_test_shop() -> int:
     return 0
 
 
-def _run_test_shop() -> int:
+def _run_test_shop(*, refresh_checkout_id: int | None = None) -> int:
     from .rideshare_bank_runtime import configure_rideshare_test_checkout
 
     logger = logging.getLogger(__name__)
     configuration = configure_rideshare_test_checkout(settings)
     if configuration is None:
         logger.error("Rideshare test checkout is not configured for dev")
+        return 2
+    if refresh_checkout_id is not None and not 0 < refresh_checkout_id <= 9_007_199_254_740_991:
+        logger.error("Rideshare test checkout identifier is invalid")
         return 2
     with httpx.Client(timeout=5.0, follow_redirects=False, trust_env=False) as client:
         provider = configuration.shop.provider(client)
@@ -44,8 +47,22 @@ def _run_test_shop() -> int:
             return 1
 
         from .db import engine
-        from .rideshare_bank_queue import run_bank_queue
+        from .rideshare_bank_accounting import BankSettlementUnavailable
+        from .rideshare_bank_booking import BankCheckoutUnavailable
+        from .rideshare_bank_queue import refresh_test_bank_deal, run_bank_queue
         try:
+            if refresh_checkout_id is not None:
+                try:
+                    observed = refresh_test_bank_deal(engine, refresh_checkout_id, runtime=configuration.runtime,
+                                                      provider=provider)
+                except (BankCheckoutUnavailable, BankOutcomeUnknown, BankSettlementUnavailable):
+                    logger.error("Rideshare test deal observation was not confirmed")
+                    return 1
+                if observed is None:
+                    logger.error("Rideshare test deal is unavailable in the configured shop")
+                    return 2
+                logger.info("Rideshare test deal observation refreshed")
+                return 0
             results = run_bank_queue(engine, runtime=configuration.runtime, provider=provider)
         finally:
             engine.dispose()
@@ -59,11 +76,13 @@ def main(argv: list[str] | None = None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--verify-test-shop", action="store_true", help="Only read the configured test payment")
     modes.add_argument("--run-test-shop", action="store_true", help="Process one bounded batch in the verified dev shop")
+    modes.add_argument("--refresh-test-deal", type=int, metavar="CHECKOUT_ID",
+                       help="Read one test deal without processing the queue")
     args = parser.parse_args([] if argv is None else argv)
     if args.verify_test_shop:
         return _verify_test_shop()
-    if args.run_test_shop:
-        return _run_test_shop()
+    if args.run_test_shop or args.refresh_test_deal is not None:
+        return _run_test_shop(refresh_checkout_id=args.refresh_test_deal)
 
     from .rideshare_bank_runtime import configure_rideshare_bank
 

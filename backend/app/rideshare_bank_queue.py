@@ -233,6 +233,27 @@ def reconcile_bank_notification_once(engine: Engine, hint: BankNotification, *, 
         _finish_bank_read(engine, claim)
 
 
+def refresh_test_bank_deal(engine: Engine, checkout_id: int, *, runtime: BankRuntime,
+                           provider: YooKassaSafeDeal) -> str | None:
+    """Read one already identified deal without admitting or retrying a POST."""
+    if not runtime.test_mode or runtime.test_widget is None:
+        raise BankCheckoutUnavailable("bank_provider_environment")
+    _check_provider(runtime, provider)
+    with Session(engine) as session:
+        operation_id = session.exec(select(RideshareBankOperation.id)
+            .join(RideshareBankCheckout, RideshareBankCheckout.id == RideshareBankOperation.checkout_id)
+            .where(RideshareBankCheckout.id == checkout_id,
+                   RideshareBankCheckout.test_mode.is_(True),
+                   RideshareBankCheckout.provider_account_id == runtime.provider_account_id,
+                   RideshareBankOperation.resource == BankResource.deal.value,
+                   RideshareBankOperation.state == "succeeded",
+                   RideshareBankOperation.provider_id.is_not(None))).one_or_none()
+    if operation_id is None:
+        return None
+    return inspect_bank_operation(engine, checkout_id, operation_id, runtime=runtime, provider=provider,
+                                  search_unknown=False).state
+
+
 def run_bank_queue(engine: Engine, *, runtime: BankRuntime, provider: YooKassaSafeDeal,
                    limit: int = _MAX_BATCH, checkout_id: int | None = None) -> list[BankQueueResult]:
     """Give each due checkout one step. A paused or uncertain item does not block the batch."""
