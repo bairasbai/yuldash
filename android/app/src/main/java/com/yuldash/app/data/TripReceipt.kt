@@ -16,10 +16,22 @@ data class TripReceiptDto(
     val pickupStop: String? = null, val dropoffStop: String? = null,
     val cardPayment: Boolean = false,
     val cardPaymentObligation: Boolean = false,
+    val completedContactDeadlineElapsedMs: Long? = null,
 )
 
+internal fun parseCompletedContactDeadline(o: JSONObject, startedElapsedMs: Long?): Long? {
+    val started = startedElapsedMs?.takeIf { it >= 0L } ?: return null
+    val remaining = when (val value = o.opt("completed_contact_remaining_ms")) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> return null
+    }
+    if (remaining <= 0L || remaining > Long.MAX_VALUE - started) return null
+    return started + remaining
+}
+
 /** Keep raw null / empty / published stop values distinct; legacy is never guessed. */
-internal fun parseTripReceiptDto(o: JSONObject): TripReceiptDto = TripReceiptDto(
+internal fun parseTripReceiptDto(o: JSONObject, startedElapsedMs: Long? = null): TripReceiptDto = TripReceiptDto(
     bookingId = o.optInt("booking_id"),
     rideId = o.optInt("ride_id"),
     role = o.optString("role"),
@@ -40,4 +52,5 @@ internal fun parseTripReceiptDto(o: JSONObject): TripReceiptDto = TripReceiptDto
     cardPaymentObligation = o.optBoolean("card_payment_obligation", false),
     pickupStop = if (o.isNull("pickup_stop")) null else o.optString("pickup_stop"),
     dropoffStop = if (o.isNull("dropoff_stop")) null else o.optString("dropoff_stop"),
+    completedContactDeadlineElapsedMs = if (o.optString("role") == "driver") parseCompletedContactDeadline(o, startedElapsedMs) else null,
 )

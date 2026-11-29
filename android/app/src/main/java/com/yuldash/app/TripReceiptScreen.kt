@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberUpdatedState
@@ -327,7 +328,8 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
 }
 
 /** Both raw choices must be known; empty means the corresponding parent endpoint. */
-internal fun receiptPersonalSegment(r: TripReceiptDto): String? {
+internal fun receiptPersonalSegment(r: TripReceiptDto, nowElapsedMs: Long = SystemClock.elapsedRealtime()): String? {
+    if (r.role == "driver" && (r.completedContactDeadlineElapsedMs ?: 0L) <= nowElapsedMs) return null
     val pickup = r.pickupStop?.ifEmpty { r.fromCity }?.takeIf(String::isNotBlank) ?: return null
     val dropoff = r.dropoffStop?.ifEmpty { r.toCity }?.takeIf(String::isNotBlank) ?: return null
     return "$pickup → $dropoff"
@@ -336,6 +338,8 @@ internal fun receiptPersonalSegment(r: TripReceiptDto): String? {
 /** Read-only production summary; the instrumentation host exercises this exact component, without network/actions. */
 @Composable
 internal fun ReceiptIdentityCard(r: TripReceiptDto) {
+    val segment = if (r.role != "driver" || completedContactWindowVisible(r.completedContactDeadlineElapsedMs))
+        receiptPersonalSegment(r) else null
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
         // Шапка «Поездка завершена» — фиксированный ink-зелёный (белый текст читаем в обеих темах).
         Surface(shape = CanonCardShape, color = CanonGreenInk) {
@@ -360,13 +364,13 @@ internal fun ReceiptIdentityCard(r: TripReceiptDto) {
         // Детали
         AppCard {
             Column(Modifier.padding(CanonSpace.xs)) {
-                receiptPersonalSegment(r)?.let { segment ->
+                segment?.let {
                     Column(
                         Modifier.fillMaxWidth().padding(CanonSpace.md),
                         verticalArrangement = Arrangement.spacedBy(CanonSpace.xs),
                     ) {
                         Text(appText("Твой участок", "Һинең юл өлөшөң"), style = CanonCaption, color = CanonMuted)
-                        Text(segment, modifier = Modifier.fillMaxWidth(), style = CanonBodyStrong, color = CanonText)
+                        Text(it, modifier = Modifier.fillMaxWidth(), style = CanonBodyStrong, color = CanonText)
                     }
                     ReceiptDivider()
                 }
