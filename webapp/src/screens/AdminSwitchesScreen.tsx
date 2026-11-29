@@ -1,3 +1,4 @@
+import { OwnerBankTestPanel } from "../components/OwnerBankTestPanel";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, getSessionGeneration } from "../api/client";
@@ -245,6 +246,8 @@ function SwitchesForSession({ generation }: { generation: string }) {
             </section>
           );
         })}
+        {state.phase === "ready" && state.rows[RIDESHARE_CARD_SWITCH]?.card_test_mode === true &&
+          <OwnerBankTestPanel key={generation} generation={generation} />}
       </div>
       {confirmation && (
         <div ref={confirmationHost}>

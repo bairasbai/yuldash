@@ -691,9 +691,12 @@ object ApiClient {
     suspend fun loginMethods(): Result<List<String>> =
         call("GET", "/config/login-methods", null, auth = false).mapCatching(JSONObject::toLoginMethods)
 
-    internal suspend fun accountSettingsRequest(method: String, path: String, generation: Long, body: JSONObject? = null): Result<JSONObject> =
+    internal suspend fun accountSettingsRequest(
+        method: String, path: String, generation: Long, body: JSONObject? = null, bankTestScope: String? = null,
+    ): Result<JSONObject> =
         call(method, path, body, auth = true, expectedGeneration = generation,
-            freshRead = method == "GET", retryOnNetwork = method == "GET", isRetry = method != "GET", singleAttemptMutation = method != "GET")
+            freshRead = method == "GET", retryOnNetwork = method == "GET", isRetry = method != "GET",
+            singleAttemptMutation = method != "GET", withoutAuthReplay = bankTestScope != null, bankTestScope = bankTestScope)
 
     // ---------- Авторизация по SMS-коду ----------
 
@@ -3621,6 +3624,7 @@ object ApiClient {
         mutationTimeoutMs: Long = 0,
         claimBody: (() -> Boolean)? = null,
         navigation: TripNavigationReadGate? = snapshotRead?.navigation,
+        bankTestScope: String? = null,
     ): Result<JSONObject> {
         val snapshot = requestSession()
         val generation = expectedGeneration ?: snapshot.generation
@@ -3664,6 +3668,7 @@ object ApiClient {
                         oneShotBody(wireBody ?: body?.toString(), admitWire, claimBody)
                     val headers = Headers.Builder().add("Accept", "application/json").apply {
                         idempotencyKey?.let { add("Idempotency-Key", it) }
+                        bankTestScope?.let { add("X-Yuldash-Bank-Scope", it) }
                         deviceId?.let { add("X-Device-Id", it) }
                         if (auth) usedToken?.let {
                             val bearer = "Bearer $it"
@@ -3695,6 +3700,7 @@ object ApiClient {
                         readTimeout = readMs
                         setRequestProperty("Accept", "application/json")
                         idempotencyKey?.let { setRequestProperty("Idempotency-Key", it) }
+                        bankTestScope?.let { setRequestProperty("X-Yuldash-Bank-Scope", it) }
                         deviceId?.let { setRequestProperty("X-Device-Id", it) }   // анти-фрод (B8-1)
                         if (auth) usedToken?.let { setRequestProperty("Authorization", "Bearer $it") }
                         if (body != null) {

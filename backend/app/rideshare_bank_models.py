@@ -60,6 +60,8 @@ class RideshareBankCheckout(SQLModel, table=True):
     recipient_version: str | None = Field(default=None, max_length=32)
     driver_consent_at: datetime | None = None
     next_bank_check_at: datetime | None = Field(default=None, index=True)
+    deal_expires_at: datetime | None = None
+    deal_closed_observed_at: datetime | None = None
     receipt_conflict: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
 
 

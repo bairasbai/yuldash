@@ -38,7 +38,7 @@ from .rideshare_bank_provider import (
     prepare_refund,
 )
 from .rideshare_bank_recipient import BankRecipientUnavailable, bank_recipient_token
-from .rideshare_bank_settlement import lock_bank_settlement
+from .rideshare_bank_settlement import lock_bank_settlement, require_test_settlement_deal
 from .timeutil import utcnow
 
 
@@ -198,6 +198,9 @@ def _claim_bank_settlement(session: Session, checkout_id: int, operation_id: str
     window = _send_window(operation)
     if window is None:
         return None
+    deadline = require_test_settlement_deal(context.checkout, runtime)
+    if deadline is not None:
+        window = window[0], min(window[1], deadline)
     payout_token = None
     if resource == BankResource.payout:
         if context.payout_revisions() != BankSwitchRevision(approval.paid_revision, approval.card_revision):
@@ -390,7 +393,7 @@ def _fetch_bank_result(engine: Engine, checkout_id: int, operation_id: str,
                        resource: BankResource, provider_id: str, *,
                        runtime: BankRuntime, provider: YooKassaSafeDeal) -> str | None:
     observation = provider.fetch(resource, provider_id)
-    if resource == BankResource.deal and observation.status == "closed":
+    if resource == BankResource.deal and observation.status == "closed" and runtime.test_widget is None:
         raise BankOutcomeUnknown("Closed bank deal requires reconciliation")
     with Session(engine) as session:
         state = _apply_bank_result(session, checkout_id, operation_id, runtime, observation)

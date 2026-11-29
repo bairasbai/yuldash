@@ -1,5 +1,8 @@
 """Calculate and reserve funds outside the ordinary driver wallet."""
 
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
 from sqlalchemy import update
 from sqlmodel import Session, select
 
@@ -10,6 +13,7 @@ from .rideshare_bank_models import (
     RideshareBankPosting,
 )
 from .rideshare_bank_provider import BankObservation, BankResource
+from .timeutil import utcnow
 
 
 class BankSettlementUnavailable(ValueError):
@@ -46,18 +50,10 @@ def reserve_settlement(session: Session, checkout_id: int, resource: BankResourc
     if live is not None:
         raise BankSettlementUnavailable("Another bank operation still reserves this checkout")
 
-    posted = session.exec(
-        select(RideshareBankOperation.resource, RideshareBankPosting)
-        .join(RideshareBankOperation, RideshareBankPosting.operation_id == RideshareBankOperation.id)
-        .where(RideshareBankOperation.checkout_id == checkout_id, RideshareBankOperation.state == "succeeded")
-    ).all()
-    payment = next((posting for kind, posting in posted if kind == BankResource.payment.value), None)
-    if (payment is None or payment.amount_kop != checkout.amount_kop or payment.settlement_kop != checkout.payout_kop
-            or any(kind == BankResource.payout.value for kind, _ in posted)):
+    balance = verified_settlement_balance(session, checkout)
+    if balance is None:
         raise BankSettlementUnavailable("Bank funds are unavailable for settlement")
-    refunds = [posting for kind, posting in posted if kind == BankResource.refund.value]
-    refundable = payment.amount_kop - sum(refund.amount_kop for refund in refunds)
-    payable = payment.settlement_kop - sum(refund.settlement_kop for refund in refunds)
+    refundable, payable = balance.refundable, balance.payable
     if resource == BankResource.payout:
         if amount_kop != payable or settlement_kop != amount_kop:
             raise BankSettlementUnavailable("Payout does not match the remaining verified balance")
@@ -72,12 +68,46 @@ def reserve_settlement(session: Session, checkout_id: int, resource: BankResourc
     return operation
 
 
+@dataclass(frozen=True)
+class VerifiedSettlementBalance:
+    refundable: int
+    payable: int
+
+
+def verified_settlement_balance(session: Session, checkout: RideshareBankCheckout) -> VerifiedSettlementBalance | None:
+    posted = session.exec(
+        select(RideshareBankOperation.resource, RideshareBankPosting)
+        .join(RideshareBankOperation, RideshareBankPosting.operation_id == RideshareBankOperation.id)
+        .where(RideshareBankOperation.checkout_id == checkout.id, RideshareBankOperation.state == "succeeded")
+    ).all()
+    payment = next((posting for kind, posting in posted if kind == BankResource.payment.value), None)
+    if (payment is None or payment.amount_kop != checkout.amount_kop or payment.settlement_kop != checkout.payout_kop
+            or any(kind == BankResource.payout.value for kind, _ in posted)):
+        return None
+    refunds = [posting for kind, posting in posted if kind == BankResource.refund.value]
+    refundable = payment.amount_kop - sum(refund.amount_kop for refund in refunds)
+    payable = payment.settlement_kop - sum(refund.settlement_kop for refund in refunds)
+    return VerifiedSettlementBalance(refundable, payable)
+
+
 def _successful_provider_id(session: Session, checkout_id: int, resource: BankResource) -> str | None:
     return session.exec(select(RideshareBankOperation.provider_id).where(
         RideshareBankOperation.checkout_id == checkout_id,
         RideshareBankOperation.resource == resource.value,
         RideshareBankOperation.state == "succeeded",
     )).one_or_none()
+
+
+def _observed_deal_expiry(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is not None:
+            return stamp.astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        pass
+    return None
 
 
 def record_bank_observation(session: Session, checkout_id: int, operation_id: str,
@@ -95,8 +125,15 @@ def record_bank_observation(session: Session, checkout_id: int, operation_id: st
         raise BankSettlementUnavailable("Bank observation has the wrong environment")
 
     if resource == BankResource.deal:
+        if observed.status == "closed" and operation.state == "succeeded" and operation.provider_id is not None:
+            if checkout.deal_closed_observed_at is None:
+                checkout.deal_closed_observed_at = utcnow()
+            return operation
         if observed.status != "opened":
             raise BankSettlementUnavailable("The created bank deal is not open")
+        expiry = _observed_deal_expiry(observed.expires_at)
+        if expiry is not None and (checkout.deal_expires_at is None or expiry < checkout.deal_expires_at):
+            checkout.deal_expires_at = expiry
         state = "succeeded"
     else:
         deal_id = _successful_provider_id(session, checkout_id, BankResource.deal)

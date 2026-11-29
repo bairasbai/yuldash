@@ -46,7 +46,7 @@ internal fun AdminNav(screen: Screen, onBack: () -> Unit, onOpen: (Screen) -> Un
             onIncidents = { onOpen(Screen.AdminIncidents) },
             onRatings = { onOpen(Screen.AdminRatings) },
         )
-        Screen.AdminSwitches -> AdminSwitchesScreen(onBack = onBack)
+        Screen.AdminSwitches -> AdminSwitchesScreen(onBack = onBack, onSupport = { onOpen(Screen.AdminSupport) })
         Screen.AdminDrivers -> AdminDriversScreen(onBack = { onBack() })
         Screen.AdminReports -> AdminReportsScreen(onBack = { onBack() })
         Screen.AdminTextFlags -> AdminTextFlagsScreen(onBack = { onBack() })

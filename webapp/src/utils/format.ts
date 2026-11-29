@@ -120,6 +120,12 @@ export function rubLabel(kop: number): string {
  * первый же повод усомниться в приложении (урок Android, разбор 2026-08-03).
  */
 export function kopExactLabel(kop: number): string {
+  if (Number.isSafeInteger(kop)) {
+    const minor = Math.abs(kop);
+    const cents = minor % 100;
+    const rubles = ((minor - cents) / 100).toLocaleString("ru-RU");
+    return `${kop < 0 ? "-" : ""}${rubles}${cents ? "," + String(cents).padStart(2, "0") : ""} ₽`;
+  }
   const value = (kop || 0) / 100;
   const hasCents = Math.round(kop || 0) % 100 !== 0;
   return `${value.toLocaleString("ru-RU", {

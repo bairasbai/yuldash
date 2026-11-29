@@ -52,15 +52,15 @@ private sealed interface OwnerSwitchLoad {
 private data class OwnerSwitchConfirmation(val key: OwnerSwitchKey, val affected: Long, val revision: Long?)
 
 @Composable
-internal fun AdminSwitchesScreen(onBack: () -> Unit) {
+internal fun AdminSwitchesScreen(onBack: () -> Unit, onSupport: () -> Unit = {}) {
     val generation by ApiClient.sessionChanges.collectAsState()
     key(generation) {
-        OwnerSwitchesForSession(generation, onBack)
+        OwnerSwitchesForSession(generation, onBack, onSupport)
     }
 }
 
 @Composable
-private fun OwnerSwitchesForSession(generation: Long, onBack: () -> Unit) {
+private fun OwnerSwitchesForSession(generation: Long, onBack: () -> Unit, onSupport: () -> Unit) {
     val scope = rememberCoroutineScope()
     val saveFallback = appText("Не удалось сохранить. Проверяем текущее состояние…",
         "Һаҡлап булманы. Әлеге торошто тикшерәбеҙ…")
@@ -144,6 +144,9 @@ private fun OwnerSwitchesForSession(generation: Long, onBack: () -> Unit) {
                             method, row, enabled = saving == null && confirmation == null,
                             saving = saving == method, onChange = { save(method, it) },
                         )
+                    }
+                    if (current.rows[OwnerSwitchKey.RideshareCard]?.cardTestMode == true) item(key = "test-settlements") {
+                        OwnerBankTestPanel(generation, onSupport)
                     }
                 }
             }
