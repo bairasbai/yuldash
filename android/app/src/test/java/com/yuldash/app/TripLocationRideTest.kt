@@ -11,6 +11,9 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingDecisionAction
+import com.yuldash.app.data.BookingDecisionApi
+import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.TripLocationBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -98,14 +101,19 @@ class TripLocationRideTest {
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
                     })
                 }
-                if (request.method == "POST" && (path.endsWith("/driver-status") || path.endsWith("/no-show"))) {
+                if (path == "/me") return MockResponse().setBody("""{"id":5,"created_at":"2026-01-01T00:00:00Z"}""")
+                if (path == "/bookings/101/role") return MockResponse().setBody("""{"role":"driver","status":"cancelled"}""")
+                if (request.method == "POST" && (path.endsWith("/driver-status") || path == "/bookings/101/commands/v1/no-show")) {
                     val id = Regex("^/bookings/(\\d+)/").find(path)?.groupValues?.get(1)?.toInt()
                     if (id != null && id == closeBeforeReply) {
                         sockets[id]?.close(1008, "Trip ended")   // как bookings.driver_status: канал закрыт до ответа
                         stepReached.countDown()
                         check(stepReplyGate?.await(10, TimeUnit.SECONDS) != false)
                     }
-                    return MockResponse().setHeader("Content-Type", "application/json").setBody("""{"ok":true,"status":"done"}""")
+                    val result = if (path.endsWith("/commands/v1/no-show")) {
+                        """{"id":101,"ride_id":7,"passenger_id":9,"status":"cancelled","no_show":true}"""
+                    } else """{"ok":true,"status":"done"}"""
+                    return MockResponse().setHeader("Content-Type", "application/json").setBody(result)
                 }
                 if (path == "/driver/bookings") {
                     lookups.incrementAndGet()
@@ -263,8 +271,11 @@ class TripLocationRideTest {
     @Test fun finishThroughApiClientSurvivesTheEarlyChannelClose() =
         closingStepSurvivesTheEarlyChannelClose { ApiClient.driverStatus(101, "done") }
 
-    @Test fun noShowThroughApiClientSurvivesTheEarlyChannelClose() =
-        closingStepSurvivesTheEarlyChannelClose { ApiClient.markNoShow(101) }
+    @Test fun noShowCommandSurvivesTheEarlyChannelClose() = closingStepSurvivesTheEarlyChannelClose {
+        val generation = ApiClient.queueSessionGeneration()
+        OfflineTripSnapshots.activate(5, null, generation)
+        BookingDecisionApi.decide(generation, 101, BookingDecisionAction.NoShow).map { assertTrue(it.noShow) }
+    }
 
     @Test fun queuedFinishSurvivesTheEarlyChannelClose() = closingStepSurvivesTheEarlyChannelClose {
         ApiClient.sendQueuedAction(com.yuldash.app.data.OutboxAction(1L, 101, "driver_status", "done", System.currentTimeMillis()),

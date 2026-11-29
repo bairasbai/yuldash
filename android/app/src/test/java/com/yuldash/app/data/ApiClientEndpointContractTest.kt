@@ -328,7 +328,6 @@ class ApiClientEndpointContractTest {
         ) { ApiClient.getInstantShares(orderId = 1) },
         Ep("revokeInstantShare", "DELETE", "/instant/orders/1/share/1") { ApiClient.revokeInstantShare(orderId = 1, shareId = 1) },
         Ep("getDriverPublic", "GET", "/drivers/1/public") { ApiClient.getDriverPublic(driverId = 1) },
-        Ep("markNoShow", "POST", "/bookings/1/no-show") { ApiClient.markNoShow(bookingId = 1) },
         Ep("cancelRide", "POST", "/rides/1/cancel") { ApiClient.cancelRide(rideId = 1) },
         Ep("completeRide", "POST", "/rides/1/complete") { ApiClient.completeRide(rideId = 1) },
         Ep("editRide", "POST", "/rides/1/edit") { ApiClient.editRide(rideId = 1) },
@@ -532,8 +531,8 @@ class ApiClientEndpointContractTest {
         // Страховка от тихой потери строк: если ручку убрали из таблицы, тест не «позеленеет
         // молча», а скажет, что проверок стало меньше, чем было на момент написания.
         assertTrue(
-            "В таблице ${endpoints().size} ручек, было 178. Строку удалили или забыли добавить?",
-            endpoints().size >= 178,
+            "В таблице ${endpoints().size} ручек, было 177. Строку удалили или забыли добавить?",
+            endpoints().size >= 177, // Неявка перенесена в BookingDecisionApi и DriverBookingDecisionApiTest.
         )
     }
 }

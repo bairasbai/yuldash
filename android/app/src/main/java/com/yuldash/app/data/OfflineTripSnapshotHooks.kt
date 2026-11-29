@@ -180,11 +180,6 @@ internal object OfflineTripSnapshotHooks {
         val ticket = OfflineTripSnapshots.gate.beginMutation(bookingId)?.takeIf { it.ticket.owner.generation == generation }
         return request().map { OfflineTripSnapshots.acknowledgePhase(ticket, "arriving", it.optString("status")); parseNoShowTerms(it) }
     }
-    suspend fun bookingTerminal(bookingId: Int, request: suspend (Long) -> Result<JSONObject>): Result<Unit> {
-        val generation = ApiClient.queueSessionGeneration()
-        val ticket = OfflineTripSnapshots.ticket()?.takeIf { it.owner.generation == generation }
-        return request(generation).map { if (it.optString("status") in setOf("done", "cancelled")) OfflineTripSnapshots.terminal(ticket, bookingId, it.optString("status"), "driver") }
-    }
     suspend fun rideTerminal(rideId: Int, request: suspend (Long) -> Result<JSONObject>): Result<Unit> {
         val generation = ApiClient.queueSessionGeneration()
         val ticket = OfflineTripSnapshots.ticket()?.takeIf { it.owner.generation == generation }

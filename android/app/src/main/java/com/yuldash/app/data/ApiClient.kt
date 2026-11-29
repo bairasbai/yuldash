@@ -2418,12 +2418,6 @@ object ApiClient {
     /** Отменить поездку (пассажир или водитель). Места возвращаются в поездку.
      *  Возврат: contact_then_cancel (B8-8) — отмена после открытия телефона/чата →
      *  UI показывает мягкий баннер «заверши поездку в приложении». */
-    // Водитель отмечает неявку пассажира (no-show): бронь снимается, места возвращаются.
-    suspend fun markNoShow(bookingId: Int): Result<Unit> =
-        OfflineTripSnapshotHooks.bookingTerminal(bookingId) { generation ->
-            call("POST", "/bookings/$bookingId/no-show", JSONObject(), auth = true, expectedGeneration = generation) }
-            .onSuccess { Analytics.log("booking_no_show") }
-
     // ---------- Boost (поднятие объявления, оплата) ----------
 
     /** Тарифы поднятия (цены с бэкенда). */
