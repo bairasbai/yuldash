@@ -10,7 +10,7 @@ import httpx
 import pytest
 from alembic import command
 from cryptography.fernet import Fernet
-from sqlalchemy import delete, inspect, text
+from sqlalchemy import delete, event, inspect, text
 from sqlmodel import Session, select
 
 from app import rideshare_bank_dispatch as dispatch
@@ -19,10 +19,11 @@ from app.config import settings
 from app.db import engine
 from app.models import AppSetting, AppSettingChange, Booking, BookingStatus, DriverPaySettings, Payment, UserRole
 from app.owner_switches import PAID_SWITCH, login_settings
-from app.rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, bank_switches, start_bank_checkout
+from app.rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, BankTestWidget, bank_switches, start_bank_checkout
 from app.rideshare_bank_dispatch import claim_bank_dispatch, dispatch_bank_operation, reconcile_bank_operation
 from app.rideshare_bank_models import RideshareBankCheckout, RideshareBankOperation, RideshareBankPosting
 from app.rideshare_bank_provider import BankObservation, BankResource
+from app.rideshare_bank_queue import run_bank_queue, run_bank_reconciliation
 from app.rideshare_bank_recipient import save_bank_recipient
 from app.timeutil import utcnow
 from bank_synthetic_provider import SyntheticBank, synthetic_shop_provider
@@ -336,3 +337,31 @@ def test_dispatch_schema_upgrade_from_old_columns(tmp_path, monkeypatch):
             assert session.exec(select(RideshareBankCheckout)).one().amount_kop == 45_000
     finally:
         db.dispose()
+
+
+
+def test_test_shop_transport_rejects_wrong_store_before_querying_or_dispatching(bank_checkout):
+    service = bank_checkout
+    checkout_id = service.begin()
+    scoped = replace(service.runtime, test_widget=BankTestWidget("12345", lambda: None))
+
+    def forbid_database(*_args):
+        pytest.fail("An unbound test shop reached the database")
+
+    before = list(service.fake.requests)
+    event.listen(engine, "before_cursor_execute", forbid_database)
+    try:
+        with pytest.raises(BankCheckoutUnavailable, match="bank_provider_account"):
+            dispatch_bank_operation(engine, checkout_id, runtime=scoped, provider=service.provider)
+        with pytest.raises(BankCheckoutUnavailable, match="bank_provider_account"):
+            run_bank_queue(engine, runtime=scoped, provider=service.provider)
+        with pytest.raises(BankCheckoutUnavailable, match="bank_provider_account"):
+            run_bank_reconciliation(engine, runtime=scoped, provider=service.provider)
+    finally:
+        event.remove(engine, "before_cursor_execute", forbid_database)
+    assert service.fake.requests == before
+
+    # The transport sees the raw merchant ID, while the checkout uses the store's namespace.
+    matching = replace(scoped, test_widget=BankTestWidget(service.provider.account_id, lambda: None))
+    assert matching.provider_account_id != service.provider.account_id
+    assert dispatch_bank_operation(engine, checkout_id, runtime=matching, provider=service.provider) == "succeeded"
