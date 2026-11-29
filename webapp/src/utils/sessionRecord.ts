@@ -172,12 +172,15 @@ export async function acknowledgeSessionLogout(generation: string): Promise<void
   await credentialRequest("readwrite", store => store.delete(["logout", generation]));
 }
 
-export interface DriverAcceptPending {
+export type DriverAcceptPending = {
   attempt: string;
   orderId: number;
   deadline: string;
   offerRevision: string;
-}
+} & (
+  | { writeProtocol?: undefined; offerProof?: undefined }
+  | { writeProtocol: "v3"; offerProof: string }
+);
 
 export async function editDriverAcceptPending<T>(
   generation: string,

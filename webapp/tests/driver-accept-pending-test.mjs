@@ -58,6 +58,34 @@ await assert.rejects(first.reserveDriverAccept("C", { ...one, offerRevision: "ba
 assert.equal(await first.readDriverAcceptPending("C"), null);
 console.log("✓ invalid input fails before the record can be installed");
 
+const D = { generation: "D", access: "synthetic-d", refresh: "refresh-d" };
+await first.replaceSessionRecord("C", D, () => {});
+const proven = { ...one, writeProtocol: "v3", offerProof: "c".repeat(64) };
+const secondOffer = { ...two, writeProtocol: "v3", offerProof: "d".repeat(64) };
+assert.equal(await first.reserveDriverAccept("D", one), true);
+assert.equal(await second.reserveDriverAccept("D", secondOffer), false);
+const legacyReopen = await importTab("legacy reopen");
+assert.deepEqual(await legacyReopen.readDriverAcceptPending("D"), one);
+assert.equal(await legacyReopen.releaseDriverAccept("D", one.attempt), true);
+for (const invalid of [
+  { ...one, offerProof: proven.offerProof },
+  { ...one, writeProtocol: "v3" },
+  { ...proven, writeProtocol: "v2" },
+  { ...proven, offerProof: null },
+  { ...proven, offerProof: "not-a-proof" },
+  Object.assign(Object.create({ writeProtocol: "v3", offerProof: proven.offerProof }), one),
+]) await assert.rejects(first.reserveDriverAccept("D", invalid));
+assert.equal(await first.readDriverAcceptPending("D"), null);
+assert.equal(await first.reserveDriverAccept("D", { ...proven, route: "never stored" }), true);
+assert.equal(await second.reserveDriverAccept("D", secondOffer), false);
+const proofReopen = await importTab("proven reopen");
+assert.deepEqual(await proofReopen.readDriverAcceptPending("D"), proven);
+await first.replaceSessionRecord("D", { ...D, access: "renewed-d" }, () => {});
+assert.deepEqual(await proofReopen.readDriverAcceptPending("D"), proven);
+assert.equal(await proofReopen.releaseDriverAccept("D", secondOffer.attempt), false);
+assert.equal(await proofReopen.releaseDriverAccept("D", proven.attempt), true);
+console.log("✓ v3 keeps the original proof across reopen and refresh; legacy and malformed pairs never gain proof");
+
 const native = readFileSync(new URL("../../android/app/src/main/java/com/yuldash/app/data/DriverAcceptPendingStore.kt", import.meta.url), "utf8");
 const api = readFileSync(new URL("../../android/app/src/main/java/com/yuldash/app/data/ApiClient.kt", import.meta.url), "utf8");
 assert.match(native, /putString\(DRIVER_ACCEPT_PENDING_KEY, value\.toString\(\)\)\.commit\(\)/);
