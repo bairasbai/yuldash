@@ -101,7 +101,7 @@ async function pollPair(oldResponse, newResponse) {
     "driverOfferCardKey", "lastSkipped", polling)(
     run => { cleanup = run(); }, true, null, { state: "none" }, value => { blocked = value; },
     () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
-    { current: true }, { current: false }, { current: null }, update => { offer = update(offer); },
+    { current: true }, { current: false }, { current: null }, update => { offer = typeof update === "function" ? update(offer) : update; },
     () => Date.now() + 60_000, () => {}, { setInterval: cb => { tick = cb; return 1; }, clearInterval: () => {} }, 4_000, JSON.stringify, { current: null });
   tick();
   for (const [slot, response] of [[requests[1], newResponse], [requests[0], oldResponse]]) {
@@ -125,6 +125,32 @@ for (const [oldResponse, newResponse, expected, label] of [
   const result = await pollPair(oldResponse, newResponse);
   check(result.offer === expected.offer && result.blocked === expected.blocked, label);
 }
+
+
+// Simulate committed offers and a replay of their effects, not audio hardware.
+const offerAlert = screen.match(/  const offerAlertKey = [^\n]+\n  useEffect\(\(\) => \{[\s\S]+?\n  }, \[offerAlertKey\]\);/)?.[0];
+if (!offerAlert) {
+  check(false, "сигнал привязан к показанному предложению, а не к обновлению React state");
+} else {
+  const { code: alertCode } = await transform(keySource + "\n" + offerAlert, { loader: "ts", target: "node22" });
+  const render = new Function("offer", "online", "active", "recovery", "alertedOffer", "useEffect", "ringOffer", alertCode);
+  const alerted = { current: null };
+  let rings = 0;
+  const commit = (offer, online = true) => render(offer, online, null, { state: "none" }, alerted,
+    effect => { effect(); effect(); }, () => ++rings);
+  commit(offerA.offer);
+  commit({ ...offerA.offer });
+  check(rings === 1, "первая карточка сигналит один раз, повторный poll и replay эффекта молчат");
+  commit(offerB.offer);
+  commit({ ...offerB.offer });
+  check(rings === 2, "новые условия того же заказа с прежним сроком сигналят ровно один раз");
+  commit(null);
+  commit(offerB.offer, false);
+  check(rings === 2, "исчезновение карточки и выход с линии не сигналят");
+  commit({ ...offerB.offer, offer_expires_at: "2026-11-29T13:13:13.999001" });
+  check(rings === 3, "повторно выданный заказ с новым сроком сигналит");
+}
+check(!polling?.includes("ringOffer("), "опрос не запускает звук изнутри функции обновления React");
 
 const actions = screen.match(/  (async function accept\(\):[\s\S]*?)\n  \/\*\*/) ?? [];
 if (!actions[1]?.includes("function checkPreviousAccept(")) {

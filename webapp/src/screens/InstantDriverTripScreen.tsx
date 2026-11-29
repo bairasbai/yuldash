@@ -433,12 +433,8 @@ export default function InstantDriverTripScreen() {
           if (sequence <= applied) return;
           applied = sequence;
           setOfferBlocked(r.blocked ?? null);
-          setOffer((prev) => {
-            const next = r.offer && driverOfferCardKey(r.offer) !== lastSkipped.current &&
-              serverMs(r.offer.offer_expires_at) > Date.now() ? r.offer : null;
-            if (next && (!prev || prev.id !== next.id)) ringOffer();
-            return next;
-          });
+          setOffer(() => r.offer && driverOfferCardKey(r.offer) !== lastSkipped.current &&
+            serverMs(r.offer.offer_expires_at) > Date.now() ? r.offer : null);
         })
         .catch(() => {});
     };
@@ -449,6 +445,14 @@ export default function InstantDriverTripScreen() {
       window.clearInterval(iv);
     };
   }, [online, active, recovery?.state]);
+
+  const alertedOffer = useRef<string | null>(null);
+  const offerAlertKey = offer && online && !active && recovery?.state === "none" ? driverOfferCardKey(offer) : null;
+  useEffect(() => {
+    if (alertedOffer.current === offerAlertKey) return;
+    alertedOffer.current = offerAlertKey;
+    if (offerAlertKey !== null) ringOffer();
+  }, [offerAlertKey]);
 
   // ---------------- Спрос рядом: раз в минуту, пока на линии без поездки ----------------
   useEffect(() => {
