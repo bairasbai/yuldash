@@ -37,6 +37,7 @@ from .. import promo_ride
 from .. import quality as quality_mod
 from .. import taxi as taxi_mod
 from .. import taxi_accept_attempt as accept_attempts
+from .. import taxi_skip_feedback as skip_feedback
 from .. import workday as workday_mod
 
 router = APIRouter(tags=["instant"])
@@ -1059,6 +1060,41 @@ def skip_displayed_offer(
     isv.skip_bound_offer(session, order_id, user.id, body.offer_expires_at, body.offer_revision)
     response.headers["Cache-Control"] = "no-store"
     return BoundDriverSkipOut(order_id=order_id, released=True)
+
+
+class DriverSkipWithReceiptOut(BoundDriverSkipOut):
+    feedback_receipt: str
+
+
+@router.post("/instant/orders/{order_id}/decline/v3", response_model=DriverSkipWithReceiptOut)
+def skip_with_feedback_receipt(
+    order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: BoundDriverSkipIn,
+    user: Annotated[User, Depends(current_user)], session: Annotated[Session, Depends(get_session)],
+    response: Response,
+) -> DriverSkipWithReceiptOut:
+    isv.skip_bound_offer(session, order_id, user.id, body.offer_expires_at, body.offer_revision)
+    receipt = skip_feedback.issue(
+        app_settings.jwt_secret.encode(), user.id, order_id, body.offer_expires_at, body.offer_revision,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return DriverSkipWithReceiptOut(order_id=order_id, released=True, feedback_receipt=receipt)
+
+
+class DriverSkipFeedbackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    receipt: str = Field(pattern=skip_feedback.RECEIPT_PATTERN, max_length=142)
+    reason: Literal["far", "cheap", "direction", "busy", "break", "other"]
+
+
+@router.post("/instant/orders/{order_id}/decline-feedback/v1", status_code=204)
+def submit_skip_feedback(
+    order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: DriverSkipFeedbackIn,
+    user: Annotated[User, Depends(current_user)], session: Annotated[Session, Depends(get_session)],
+) -> Response:
+    if not skip_feedback.record(session, app_settings.jwt_secret.encode(), user.id, order_id,
+                                body.receipt, body.reason):
+        raise herr(409, "Причину отказа больше нельзя отправить", "Баш тартыу сәбәбен бүтән ебәреп булмай")
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 class DeclineIn(BaseModel):

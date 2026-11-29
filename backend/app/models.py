@@ -1910,6 +1910,7 @@ class OfferDecline(SQLModel, table=True):
     driver_id: int = Field(index=True, foreign_key="user.id")
     reason: str = Field(default="", max_length=32)   # far / cheap / direction / busy / break / other
     created_at: datetime = Field(default_factory=utcnow, index=True)
+    feedback_slot: Optional[str] = Field(default=None, max_length=64, index=True, unique=True)
 
 
 class Consent(SQLModel, table=True):
