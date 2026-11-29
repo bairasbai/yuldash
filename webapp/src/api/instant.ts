@@ -72,6 +72,7 @@ export interface InstantOrder {
   driver_id: number | null;
   offer_expires_at: string | null;
   accept_offer_revision?: string;
+  accept_offer_proof?: string;
   cancel_by: string | null;
   /** Сколько раз заказ возвращался в поиск после того, как назначенный водитель отменил.
    *  Экрану поиска это нужно, чтобы объяснить, куда делась принятая машина: без строки

@@ -126,5 +126,70 @@ for (const [oldResponse, newResponse, expected, label] of [
   check(result.offer === expected.offer && result.blocked === expected.blocked, label);
 }
 
+const actions = screen.match(/  (async function accept\(\):[\s\S]*?)\n  \/\*\*/) ?? [];
+if (!actions[1]?.includes("function checkPreviousAccept(")) {
+  check(false, "кнопки экрана используют защищённое принятие и отдельное восстановление");
+} else {
+  const { code: actionCode } = await transform(actions[1] + "\nreturn { accept, checkPreviousAccept };",
+    { loader: "ts", target: "node22" });
+  const makeActions = new Function("offer", "offerReady", "acceptInFlight", "needsAcceptCheck", "lastSkipped",
+    "driverOfferCardKey", "serverMs", "getAccountSession", "skipLifecycle", "bindShownDriverAccept", "appText",
+    "setAcceptNote", "setAccepting", "setEndedNote", "evidenceRead", "isAccountSession", "acceptRecordedDriverTap",
+    "setCurrentActive", "dismissExpiredOffer", "releaseDriverAccept", "setNeedsAcceptCheck",
+    "resolvePreviousDriverAccept", "lookupAssignment", actionCode);
+  const owner = { userId: 1, generation: "g" };
+  const binding = { attempt: "attempt" };
+  async function scenario(result, { malformed, switched, needsCheck, skipped, recovery = "obsolete" } = {}) {
+    const seen = [];
+    let sameOwner = true;
+    const callback = makeActions(a, { current: true }, { current: false }, !!needsCheck,
+      { current: skipped ? "offerA" : null }, () => "offerA", () => Date.now() + 10_000,
+      () => owner, { current: new AbortController() }, () => malformed ? null : binding, ru => ru,
+      text => { if (text) seen.push(["note", text]); }, () => {}, () => {}, { current: null },
+      () => sameOwner, async (ownerArg, bindingArg) => {
+        seen.push(["tap", ownerArg, bindingArg]);
+        if (switched) sameOwner = false;
+        return result;
+      }, order => seen.push(["open", order]), key => seen.push(["dismiss", key]),
+      async (generation, key) => seen.push(["release", generation, key]),
+      value => seen.push(["needsCheck", value]), async () => { seen.push(["check"]); return recovery; },
+      (...args) => seen.push(["lookup", ...args]));
+    return { outcome: await (needsCheck ? callback.checkPreviousAccept() : callback.accept()), seen };
+  }
+  const lost = await scenario({ outcome: "unknown" });
+  check(lost.outcome === "retry" && JSON.stringify(lost.seen) === JSON.stringify([["tap", owner, binding], ["needsCheck", true]]),
+    "неизвестный результат переключает на проверку без второго принятия и не стирает карточку");
+  const secondTab = await scenario({ outcome: "already-pending" });
+  check(JSON.stringify(secondTab) === JSON.stringify(lost), "другая вкладка не запускает повторное принятие");
+  const notSent = await scenario({ outcome: "not-sent" });
+  check(notSent.outcome === "retry" && notSent.seen.map(x => x[0]).join(",") === "tap,note",
+    "заведомо неотправленный запрос оставляет карточку и честное объяснение");
+  const malformed = await scenario(null, { malformed: true });
+  check(malformed.outcome === "retry" && malformed.seen.map(x => x[0]).join(",") === "note",
+    "неполная карточка не вызывает незащищённое принятие");
+  const changed = await scenario({ outcome: "changed" });
+  check(changed.outcome === "closed" && JSON.stringify(changed.seen.at(-1)) === JSON.stringify(["dismiss", "offerA"]),
+    "изменившаяся карточка закрывается только по её точному ключу");
+  const accepted = await scenario({ outcome: "accepted", order: { id: 7 } });
+  check(accepted.outcome === "accepted" && accepted.seen.map(x => x[0]).join(",") === "tap,open,dismiss,release",
+    "прямое подтверждение открывает поездку и освобождает только точную попытку");
+  const switched = await scenario({ outcome: "accepted", order: { id: 7 } }, { switched: true });
+  check(switched.outcome === "retry" && switched.seen.map(x => x[0]).join(",") === "tap",
+    "назначение предыдущего входа не меняет экран и хранилище");
+  const skipped = await scenario({ outcome: "accepted" }, { skipped: true });
+  check(skipped.seen.length === 0, "в этой вкладке принятое решение пропустить закрывает путь принятия старой карточки");
+  const restored = await scenario(null, { needsCheck: true });
+  check(JSON.stringify(restored.seen) === JSON.stringify([["check"], ["needsCheck", false], ["lookup", undefined, false]]),
+    "старый подтверждённый статус не открывает поездку: экран отдельно проверяет текущую");
+  const committed = await scenario(null, { needsCheck: true, recovery: "committed" });
+  check(JSON.stringify(committed.seen) === JSON.stringify([["check"], ["needsCheck", false], ["lookup", undefined, false]]),
+    "подтверждённое принятие требует обязательной проверки текущей поездки до новых решений");
+  const unavailable = await scenario(null, { needsCheck: true, recovery: "unavailable" });
+  check(unavailable.seen.map(x => x[0]).join(",") === "check,note,lookup",
+    "неподтверждённая проверка не разблокирует принятие или пропуск");
+  check(screen.includes("onClick={onCheck ?? beginAccept}") && !/\bacceptOrder\b/.test(screen),
+    "интерфейс вызывает проверку вместо повторного принятия и не использует старый путь");
+}
+
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);

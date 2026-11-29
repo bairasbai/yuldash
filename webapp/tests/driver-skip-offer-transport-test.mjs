@@ -104,7 +104,7 @@ const { code: handlers } = await transform(screenHandlers.join("\n") + "\nreturn
 });
 const screenOffer = { id: 42, offer_expires_at: "2099-11-29T10:11:02.123456", accept_offer_revision: "a".repeat(64) };
 const screenReceipt = { orderId: 42, receipt: "fixture-opaque-token" };
-function screenFixture(useRealTransport = false) {
+function screenFixture(useRealTransport = false, needsAcceptCheck = false) {
   const login = { generation: "alpha", userId: 7 };
   let current = login, askWhy = null, note = null;
   const calls = [], waiters = [];
@@ -112,10 +112,10 @@ function screenFixture(useRealTransport = false) {
   const skips = { current: new AbortController() };
   let shown = screenOffer;
   const dismiss = bound => { if (JSON.stringify(shown) === bound) shown = null; };
-  const factory = new Function("offer", "offerReady", "acceptInFlight", "serverMs", "getAccountSession", "isAccountSession",
+  const factory = new Function("offer", "offerReady", "acceptInFlight", "needsAcceptCheck", "serverMs", "getAccountSession", "isAccountSession",
     "skipLifecycle", "lastSkipped", "driverOfferCardKey", "dismissExpiredOffer", "setAcceptNote", "setAskWhy",
     "skipShownDriverOffer", "askWhy", "sendDriverSkipFeedback", "declineOrder", "setOffer", "shownDriverOfferIdentity", "appText", "setSkipIssue", handlers);
-  const bind = (offer = screenOffer) => factory(offer, { current: true }, { current: false }, () => Date.now() + 60000,
+  const bind = (offer = screenOffer) => factory(offer, { current: true }, { current: false }, needsAcceptCheck, () => Date.now() + 60000,
     () => current, owner => current === owner, skips, runRef, JSON.stringify, dismiss,
     v => { note = v; }, v => { askWhy = v; },
     (session, input) => {
@@ -195,3 +195,7 @@ for (const [outcome, suppressed] of [["not-sent", false], ["unknown", true]]) {
 }
 console.log("✓ Malformed offer remains visible with a bilingual explanation; ambiguous Skip is never replayed");
 assert.match(screen, /skipIssue\?\.key === driverOfferCardKey\(offer\) \? skipIssue\.text/);
+
+const waitingForAccept = screenFixture(false, true);
+await waitingForAccept.bind().skip();
+assert.deepEqual(waitingForAccept.calls, [], "unresolved Accept blocks the same screen from skipping");

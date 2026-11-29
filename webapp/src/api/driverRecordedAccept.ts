@@ -17,6 +17,18 @@ function sameProofBinding(current: unknown, expected: ProofBinding): boolean {
     current.deadline === expected.deadline && current.offerRevision === expected.offerRevision && current.offerProof === expected.offerProof;
 }
 
+/** Bind the decision to the exact terms visible at the time of the tap. */
+export function bindShownDriverAccept(
+  offer: Pick<InstantOrder, "id" | "offer_expires_at" | "accept_offer_revision" | "accept_offer_proof">,
+): ProofBinding | null {
+  if (typeof globalThis.crypto?.randomUUID !== "function") return null;
+  const binding = {
+    orderId: offer.id, deadline: offer.offer_expires_at, offerRevision: offer.accept_offer_revision,
+    offerProof: offer.accept_offer_proof, writeProtocol: "v3", attempt: globalThis.crypto.randomUUID(),
+  };
+  return protectedBinding(binding) ? binding : null;
+}
+
 export type DriverRecordedTapResult = DriverAcceptResult | { outcome: "already-pending" };
 
 /** Explicit tap only. Recovery callers must use the read-only adapter below. */

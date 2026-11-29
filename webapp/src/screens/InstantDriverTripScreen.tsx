@@ -21,15 +21,15 @@ import { useLang } from "../i18n/lang";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { readDriverCurrentOrder, type DriverCurrentOrder } from "../api/driverCurrentOrder";
 import { shownDriverOfferIdentity, skipShownDriverOffer, sendDriverSkipFeedback, type DriverSkipFeedback } from "../api/driverSkipOffer";
-import { recoverRecordedDriverAccept } from "../api/driverRecordedAccept";
+import { acceptRecordedDriverTap, bindShownDriverAccept, recoverRecordedDriverAccept, resolvePreviousDriverAccept } from "../api/driverRecordedAccept";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
+import { releaseDriverAccept } from "../utils/driverAcceptPending";
 import { commissionLabel } from "../utils/commissionLabel";
 import {
   fetchTaxiApplication,
   sendPresence,
   fetchDriverOffer,
   fetchInstantOrder,
-  acceptOrder,
   DECLINE_REASONS,
   type DeclineReason,
   arrivedOrder,
@@ -213,6 +213,7 @@ export default function InstantDriverTripScreen() {
   const acceptInFlight = useRef(false);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
+  const [needsAcceptCheck, setNeedsAcceptCheck] = useState(false);
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
   const [recovery, setRecovery] = useState<DriverCurrentOrder | null>(null);
@@ -290,7 +291,9 @@ export default function InstantDriverTripScreen() {
       evidenceRead.current?.abort();
       const evidence = new AbortController();
       evidenceRead.current = evidence;
-      void recoverRecordedDriverAccept(owner, evidence.signal);
+      void recoverRecordedDriverAccept(owner, evidence.signal).then((result) => {
+        if (!evidence.signal.aborted && isAccountSession(owner) && result === "unknown") setNeedsAcceptCheck(true);
+      });
     }
     let found: DriverCurrentOrder = { state: "unavailable" };
     try {
@@ -536,39 +539,71 @@ export default function InstantDriverTripScreen() {
   }
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || !offerReady.current || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return "closed";
+    if (!offer || !offerReady.current || acceptInFlight.current || needsAcceptCheck ||
+        lastSkipped.current === driverOfferCardKey(offer) || !(serverMs(offer.offer_expires_at) > Date.now())) return "retry";
+    const owner = getAccountSession();
+    const signal = skipLifecycle.current?.signal;
+    if (!owner || !signal || signal.aborted) return "retry";
+    const binding = bindShownDriverAccept(offer);
+    const notSent = () => setAcceptNote(appText("Принятие не отправлено. Проверь связь или дождись нового предложения.",
+      "Ҡабул итеү ебәрелмәне. Бәйләнеште тикшер йәки яңы тәҡдимде көт."));
+    if (!binding) { notSent(); return "retry"; }
+    const key = driverOfferCardKey(offer);
     acceptInFlight.current = true;
+    setAccepting(true);
     setAcceptNote("");
     setEndedNote("");
-    setAccepting(true);
+    evidenceRead.current?.abort();
+    const valid = () => !signal.aborted && isAccountSession(owner);
     try {
-      const o = await acceptOrder(offer.id);
-      setCurrentActive(o);
-      setOffer(null);
-      localStorage.setItem(ACTIVE_KEY, String(o.id));
-      return "accepted";
-    } catch (e) {
-      const st = e instanceof ApiError ? e.status : -1;
-      if (st === 409 || st === 410) {
-        // Гонку проиграли: заказ уже у другого. Говорим об этом и ждём следующий.
-        setOffer(null);
-        setAcceptNote(appText("Заказ уже взял другой водитель", "Заказды башҡа йөрөтөүсе алды"));
-        return "closed";
-      } else {
-        // Связь оборвалась. Оффер НЕ убираем: раньше он молча исчезал, и водитель
-        // не знал, взял он заказ или нет — а пассажир ждал машину, которая не едет.
-        setAcceptNote(
-          appText(
-            "Не удалось взять заказ. Проверь связь и попробуй снова.",
-            "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла."
-          )
-        );
-        return "retry";
+      const result = await acceptRecordedDriverTap(owner, binding, signal);
+      if (!valid() || result.outcome === "session-changed") return "retry";
+      if (result.outcome === "accepted") {
+        setCurrentActive(result.order);
+        dismissExpiredOffer(key);
+        void releaseDriverAccept(owner.generation, binding.attempt).catch(() => false);
+        return "accepted";
       }
+      if (result.outcome === "not-sent") { notSent(); return "retry"; }
+      setNeedsAcceptCheck(true);
+      if (result.outcome === "changed") {
+        dismissExpiredOffer(key);
+        return "closed";
+      }
+      return "retry";
     } finally {
       acceptInFlight.current = false;
-      setAccepting(false);
+      if (valid()) setAccepting(false);
     }
+  }
+
+  async function checkPreviousAccept() {
+    if (acceptInFlight.current) return;
+    const owner = getAccountSession();
+    const signal = skipLifecycle.current?.signal;
+    if (!owner || !signal || signal.aborted) return;
+    evidenceRead.current?.abort();
+    acceptInFlight.current = true;
+    setAccepting(true);
+    const valid = () => !signal.aborted && isAccountSession(owner);
+    let requireCurrentTrip = false;
+    try {
+      const result = await resolvePreviousDriverAccept(owner, signal);
+      if (!valid() || result === "session-changed") return;
+      if (result === "none" || result === "committed" || result === "retired" || result === "obsolete") {
+        // A historical acceptance is not the current trip. Do not allow new decisions
+        // until the independent current-order read has confirmed there is no assignment.
+        requireCurrentTrip = result !== "retired";
+        if (requireCurrentTrip) offerReady.current = false;
+        setNeedsAcceptCheck(false);
+        setAcceptNote("");
+      } else setAcceptNote(appText("Пока не удалось подтвердить результат. Проверь ещё раз.",
+        "Һөҙөмтәне әлегә раҫлап булманы. Тағы бер тапҡыр тикшер."));
+    } finally {
+      acceptInFlight.current = false;
+      if (valid()) setAccepting(false);
+    }
+    if (valid()) void lookupAssignment(undefined, !requireCurrentTrip);
   }
 
   /**
@@ -601,6 +636,7 @@ export default function InstantDriverTripScreen() {
 
   async function skip() {
     if (!offer || !offerReady.current || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return;
+    if (needsAcceptCheck) return;
     const owner = getAccountSession();
     const signal = skipLifecycle.current?.signal;
     const key = driverOfferCardKey(offer);
@@ -808,6 +844,15 @@ export default function InstantDriverTripScreen() {
   }
 
   // На линии без поездки — полноэкранная карта со шторкой (InstantDriverWaitingScreen).
+  const previousAcceptAction = needsAcceptCheck && (
+    <div className="notice">
+      <button type="button" className="btn-primary" disabled={accepting} onClick={() => void checkPreviousAccept()}>
+        {appText("Проверить принятие заказа", "Заказды ҡабул итеүҙе тикшереү")}
+      </button>
+      {!online && acceptNote && <p role="status">{acceptNote}</p>}
+    </div>
+  );
+
   if (online) {
     return (
       <>
@@ -824,6 +869,7 @@ export default function InstantDriverTripScreen() {
           endedNote={endedNote}
           acceptNote={!offer ? acceptNote : ""}
           onGoOffline={() => void toggleOnline()}
+          previousAcceptAction={!offer ? previousAcceptAction : null}
           declinePanel={
             <DeclineReasonPanel
               orderId={!offer ? askWhy?.feedback.orderId ?? null : null}
@@ -840,6 +886,7 @@ export default function InstantDriverTripScreen() {
             accepting={accepting}
             note={skipIssue?.key === driverOfferCardKey(offer) ? skipIssue.text : acceptNote}
             onAccept={accept}
+            onCheck={needsAcceptCheck ? () => void checkPreviousAccept() : undefined}
             onSkip={skip}
             onExpire={dismissExpiredOffer}
           />
@@ -858,6 +905,8 @@ export default function InstantDriverTripScreen() {
           {endedNote}
         </div>
       )}
+
+      {previousAcceptAction}
 
       {/* Готовность на сегодня. Показываем ДО тумблера: это про «можно ли вообще ехать». */}
       {pretrip && !pretrip.confirmed && (
@@ -954,6 +1003,7 @@ function DriverWaiting({
   endedNote,
   acceptNote,
   onGoOffline,
+  previousAcceptAction,
   declinePanel,
 }: {
   pos: GeoPoint | null;
@@ -968,6 +1018,7 @@ function DriverWaiting({
   endedNote: string;
   acceptNote: string;
   onGoOffline: () => void;
+  previousAcceptAction: React.ReactNode;
   declinePanel: React.ReactNode;
 }) {
   const { appText, lang } = useLang();
@@ -1113,9 +1164,12 @@ function DriverWaiting({
         </>
       }
       footer={
-        <button type="button" className="btn-soft tdw__off" onClick={onGoOffline}>
-          {appText("Уйти с линии", "Линиянан сығыу")}
-        </button>
+        <>
+          {previousAcceptAction}
+          <button type="button" className="btn-soft tdw__off" onClick={onGoOffline}>
+            {appText("Уйти с линии", "Линиянан сығыу")}
+          </button>
+        </>
       }
     />
   );
@@ -1206,6 +1260,7 @@ function OfferOverlay({
   accepting,
   note,
   onAccept,
+  onCheck,
   onSkip,
   onExpire,
 }: {
@@ -1213,6 +1268,7 @@ function OfferOverlay({
   accepting: boolean;
   note: string;
   onAccept: () => Promise<"accepted" | "retry" | "closed">;
+  onCheck?: () => void;
   onSkip: () => void;
   onExpire: (offerKey: string) => void;
 }) {
@@ -1403,11 +1459,11 @@ function OfferOverlay({
 
         {/* Решение закреплено вне прокрутки: отказ не выглядит опасным, принятие — самое заметное. */}
         <div className="toffer__actions">
-          <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting || !canAccept}>
+          <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting || !!onCheck || !canAccept}>
             {appText("Пропустить", "Үткәреп ебәреү")}
           </button>
-          <button type="button" className="btn-primary toffer__btn" onClick={beginAccept} disabled={accepting || !canAccept}>
-            {accepting ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : appText("Принять", "Ҡабул итеү")}
+          <button type="button" className="btn-primary toffer__btn" onClick={onCheck ?? beginAccept} disabled={accepting || (!onCheck && !canAccept)}>
+            {accepting ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : onCheck ? appText("Проверить заказ", "Заказды тикшереү") : appText("Принять", "Ҡабул итеү")}
           </button>
         </div>
       </section>

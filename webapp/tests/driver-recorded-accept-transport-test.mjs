@@ -415,3 +415,12 @@ assert.deepEqual(await readPending(), expiring, "an ambiguous send still needs s
 assert.deepEqual(await tap(freshOffer), { outcome: "already-pending" });
 assert.equal(calls.length, 1);
 console.log("✓ Known-unsent cleanup is distinct from a lost Accept reply and persistent storage failure");
+
+const displayed = { id: input.orderId, offer_expires_at: input.deadline,
+  accept_offer_revision: input.offerRevision, accept_offer_proof: input.offerProof };
+const productionBinding = api.bindShownDriverAccept(displayed);
+assert.ok(api.validDriverAcceptPending(productionBinding));
+assert.deepEqual({ ...productionBinding, attempt: input.attempt }, input);
+assert.notEqual(api.bindShownDriverAccept(displayed).attempt, productionBinding.attempt);
+assert.equal(api.bindShownDriverAccept({ ...displayed, accept_offer_proof: undefined }), null);
+console.log("✓ The driver screen adapter binds the server proof and raw displayed deadline before a tap");
