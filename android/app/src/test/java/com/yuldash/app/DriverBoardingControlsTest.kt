@@ -7,8 +7,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -21,10 +24,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.OfflineTripSnapshots
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -63,10 +69,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 class DriverBoardingControlsTest {
     @get:Rule val compose = createComposeRule()
     private val calls = CopyOnWriteArrayList<String>()
+    private val noShowKeys = CopyOnWriteArrayList<String>()
     private lateinit var server: MockWebServer
     @Volatile private var markReply: MockResponse = json("""{"ok":true,"status":"onboard","boarding_undo_sec":300}""")
     @Volatile private var undoReply: MockResponse = json("""{"ok":true,"status":"onboard","boarding_undo_sec":0,"boarding_undo_pending":true,"boarding_undo_request_id":"request-1","boarding_undo_wait_sec":120}""")
-    @Volatile private var noShowReply: MockResponse = json("""{"id":42,"status":"cancelled"}""")
+    @Volatile private var noShowReply: MockResponse = json("""{"id":42,"ride_id":4,"passenger_id":7,"status":"cancelled","no_show":true}""")
 
     private fun json(body: String, code: Int = 200) =
         MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
@@ -74,7 +81,6 @@ class DriverBoardingControlsTest {
     @Before fun setup() {
         ApiClient.resetForTest()
         ApiClient.init(ApplicationProvider.getApplicationContext<Application>())
-        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
         ShadowToast.reset()
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -84,8 +90,18 @@ class DriverBoardingControlsTest {
                     return when (request.path) {
                         "/bookings/42/driver-status" -> markReply
                         "/bookings/42/boarded/undo" -> undoReply
-                        "/bookings/42/no-show" -> noShowReply
-                        else -> json("{}", 404)
+                        "/me" -> json("""{"id":11,"created_at":"2026-01-01T00:00:00Z"}""")
+                        "/bookings/42/commands/v1/no-show" -> {
+                            noShowKeys += request.getHeader("Idempotency-Key").orEmpty()
+                            noShowReply
+                        }
+                        "/bookings/42/role" -> json("""{"role":"driver","status":"cancelled"}""")
+                        else -> if (request.path?.startsWith("/command-intents/") == true) {
+                            val code = JSONObject(requireNotNull(noShowReply.getBody()).readUtf8())
+                                .getJSONObject("detail").getString("code")
+                            json(JSONObject().put("state", "rejected").put("scope", "booking.no_show")
+                                .put("result_code", code).toString())
+                        } else json("{}", 404)
                     }
                 }
             }
@@ -93,6 +109,8 @@ class DriverBoardingControlsTest {
         }
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
         ApiClient.testTimeoutMs = 2000
+        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
+        OfflineTripSnapshots.activate(11, null, ApiClient.queueSessionGeneration())
     }
 
     @After fun cleanup() {
@@ -188,7 +206,47 @@ class DriverBoardingControlsTest {
         compose.onNodeWithText("Да, не пришёл").performClick()
         waitFor("Отмечена неявка", substring = true)
         compose.onAllNodesWithText("Сел").assertCountEquals(0)
-        assertEquals(1, calls.count { it.startsWith("POST /bookings/42/no-show") })
+        assertEquals(1, calls.count { it.startsWith("POST /bookings/42/commands/v1/no-show") })
+    }
+
+    @Test fun noShowUsesTheSameKeyWhenRecoveredWithoutThePassengerRow() {
+        val passengerRowVisible = mutableStateOf(true)
+        val recoveredReply = noShowReply
+        noShowReply = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        compose.setContent {
+            val owner = ApiClient.queueSessionGeneration()
+            val decisions = rememberDriverDecisionRecovery(owner) {}
+            Column {
+                if (passengerRowVisible.value) DriverBoardingControls(
+                    bookingId = 42, bookingStatus = "confirmed", boardingUndoSec = 0,
+                    bookingDecisionBlocked = { decisions.blocked(42) }, onNoShow = decisions.noShow,
+                )
+                decisions.recovery?.invoke()
+            }
+        }
+        compose.waitUntil(15_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Snapshot.sendApplyNotifications()
+            compose.onAllNodesWithText("Не пришёл").fetchSemanticsNodes().singleOrNull()
+                ?.let { it.config.getOrNull(SemanticsProperties.Disabled) == null } == true
+        }
+        compose.onNodeWithText("Не пришёл").performClick()
+        compose.onNodeWithText("Да, не пришёл").performClick()
+        waitFor("Отметка о неявке №42")
+        compose.onNodeWithText("Не пришёл").assertIsNotEnabled()
+        compose.onNodeWithText("Сел").assertIsNotEnabled()
+        val firstKey = noShowKeys.single()
+        assertTrue(firstKey.startsWith("cmd1_"))
+
+        compose.runOnIdle { passengerRowVisible.value = false }
+        compose.onAllNodesWithText("Не пришёл").assertCountEquals(0)
+        noShowReply = recoveredReply
+        compose.onNodeWithText("Повторить тот же запрос").performClick()
+        waitFor("Отмечена неявка", substring = true)
+        assertEquals(listOf(firstKey, firstKey), noShowKeys.toList())
+        assertEquals(2, calls.count { it == "POST /bookings/42/commands/v1/no-show " })
+        assertEquals(1, calls.count { it.startsWith("GET /bookings/42/role") })
+        compose.onAllNodesWithText("Повторить тот же запрос").assertCountEquals(0)
     }
 
     /** Второй телефон водителя уже отметил «Сел»: «Не пришёл» отвечает 409 — карточка берёт у сервера,
@@ -438,7 +496,7 @@ class DriverBoardingControlsTest {
         compose.onNodeWithText("Не пришёл").performClick()
         compose.onNodeWithText("Да, не пришёл").performClick()
         waitFor("Отмечена неявка", substring = true)
-        assertEquals(1, calls.count { it.startsWith("POST /bookings/42/no-show") })
+        assertEquals(1, calls.count { it.startsWith("POST /bookings/42/commands/v1/no-show") })
     }
 
     /** Строка списка устарела («Подъезжаю» нажали с другого телефона): сервер говорит «рано» — человек

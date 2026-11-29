@@ -43,9 +43,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.yuldash.app.data.Analytics
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BoardingApi
+import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.NoShowTerms
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -238,7 +240,7 @@ internal fun ArrivingButton(
 }
 
 /**
- * «Не пришёл» — водитель отмечает неявку пассажира (no-show): /bookings/{id}/no-show, места
+ * «Не пришёл» — водитель отмечает неявку пассажира, места
  * возвращаются на сервере. Нажатие само ничего не отправляет: сначала вопрос «Точно не пришёл?»
  * ([onSent] и сеть — только после «Да, не пришёл»; «Подождать» закрывает окно, не трогая бронь).
  * Что показать после ответа, решает карточка ([DriverBoardingControls]):
@@ -254,6 +256,7 @@ internal fun ArrivingButton(
 @Composable
 internal fun NoShowButton(
     bookingId: Int,
+    send: suspend () -> Result<BookingDecisionOutcome>,
     onSent: () -> Unit,
     onBoarded: (undoSec: Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -263,8 +266,9 @@ internal fun NoShowButton(
     val scope = rememberCoroutineScope()
     val gpsAction = rememberDriverGpsAction(bookingId)
     val ctx = LocalContext.current
-    var sending by remember(bookingId) { mutableStateOf(false) }
-    var asking by remember(bookingId) { mutableStateOf(false) }
+    val owner = ApiClient.queueSessionGeneration()
+    var sending by remember(bookingId, owner) { mutableStateOf(false) }
+    var asking by remember(bookingId, owner) { mutableStateOf(false) }
     val failMsg = appText("Не получилось отметить. Проверь сеть.", "Билдәләп булманы. Селтәрҙе тикшер.")
     val tint by animateColorAsState(if (locked) CanonMuted else CanonRed, tween(CanonMotion.NORMAL), label = "noShowTint")
     val edge by animateColorAsState(if (locked) CanonBorder else CanonRed, tween(CanonMotion.NORMAL), label = "noShowEdge")
@@ -302,24 +306,38 @@ internal fun NoShowButton(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !sending,
+                    enabled = !sending && !locked,
                     onClick = {
-                        if (sending) return@TextButton
+                        if (sending || locked || !ApiClient.isCurrentSession(owner)) return@TextButton
                         sending = true
                         val gpsTicket = gpsAction.begin(bookingId)
                         scope.launch {
-                            ApiClient.markNoShow(bookingId)
-                                .also { gpsAction.finish(gpsTicket, it.isSuccess, closed = true) }
-                                .onSuccess { asking = false; onSent() }
-                                .onFailure { e ->
-                                    asking = false
-                                    if (e is ApiException && e.detailCode == "passenger_onboard") {
-                                        onBoarded(e.detail?.optInt("boarding_undo_sec")?.coerceAtLeast(0) ?: 0)
+                            var gpsFinished = false
+                            try {
+                                val result = send()
+                                if (!ApiClient.isCurrentSession(owner)) return@launch
+                                val outcome = result.getOrNull()
+                                if (outcome?.noShow == true) {
+                                    gpsAction.finish(gpsTicket, success = true)
+                                    gpsFinished = true
+                                    if (ApiClient.isCurrentSession(owner)) {
+                                        Analytics.log("booking_no_show")
+                                        onSent()
                                     }
-                                    if (e is ApiException) onRefused(e)
-                                    Toast.makeText(ctx, serverSaid(e, failMsg), Toast.LENGTH_LONG).show()
                                 }
-                            sending = false
+                                val refusal = outcome?.noShowRefusal
+                                if (refusal != null && ApiClient.isCurrentSession(owner)) {
+                                    if (refusal.detailCode == "passenger_onboard") {
+                                        onBoarded(refusal.detail?.optInt("boarding_undo_sec")?.coerceAtLeast(0) ?: 0)
+                                    }
+                                    onRefused(refusal)
+                                    Toast.makeText(ctx, serverSaid(refusal, failMsg), Toast.LENGTH_LONG).show()
+                                }
+                            } finally {
+                                if (!gpsFinished) DriverGpsActions.fail(gpsTicket)
+                                asking = false
+                                sending = false
+                            }
                         }
                     },
                     modifier = Modifier.heightIn(min = 48.dp),

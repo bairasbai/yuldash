@@ -67,6 +67,112 @@ class DriverBookingDecisionApiTest {
         assertTrue(pending().isEmpty())
     }
 
+    private fun noShowBooking() = """{"id":21,"ride_id":4,"passenger_id":8,"status":"cancelled","no_show":true}"""
+
+    @Test fun appliedConfirmationAllowsBodylessNoShowAndTheSameKeySurvivesTwoLostReplies() = runBlocking {
+        server.enqueue(json("""{"id":21,"ride_id":4,"passenger_id":8,"status":"confirmed"}"""))
+        assertEquals("confirmed", BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.Confirm).getOrThrow().bookingStatus)
+        assertEquals("/me", request().path)
+        val confirmKey = request().getHeader("Idempotency-Key")
+
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.NoShow).isFailure)
+        val first = request()
+        val saved = pending().single()
+        assertEquals(BookingDecisionAction.NoShow, saved.action)
+        assertNull(saved.termsKey)
+        assertEquals("/bookings/21/commands/v1/no-show", first.path)
+        assertEquals(0L, first.bodySize)
+        assertNotEquals(confirmKey, saved.key)
+        assertEquals(saved.key, first.getHeader("Idempotency-Key"))
+
+        startBookingCommandSession(server)
+        OfflineTripSnapshots.activate(7, null, generation())
+        assertEquals(saved, pending().single())
+        assertEquals("/me", request().path)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.repeat(generation(), saved).isFailure)
+        val repeated = request()
+        assertEquals(first.path, repeated.path)
+        assertEquals(0L, repeated.bodySize)
+        assertEquals(saved.key, repeated.getHeader("Idempotency-Key"))
+        assertEquals(saved, pending().single())
+
+        server.enqueue(json("""{"state":"applied","scope":"booking.no_show","ref_kind":"booking","ref_id":21,"current":${noShowBooking()}}"""))
+        server.enqueue(json("""{"role":"driver","status":"cancelled"}"""))
+        val result = BookingDecisionApi.check(generation(), saved, false).getOrThrow()
+        assertTrue(result.noShow)
+        assertEquals("cancelled", result.bookingStatus)
+        val read = request()
+        assertEquals("GET", read.method)
+        assertEquals("/command-intents/${saved.key}", read.path)
+        assertEquals("/bookings/21/role", request().path)
+        assertEquals("driver", OfflineTripSnapshots.terminal(21)?.role)
+        assertTrue(pending().isEmpty())
+    }
+
+    @Test fun unresolvedConfirmationPreventsNoShowAndClosureUsesTheSavedScope() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.Confirm).isFailure)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/21/commands/v1/confirm", request().path)
+        val confirmation = pending().single()
+        server.enqueue(json("""{"state":"unseen","scope":null,"ref_id":null,"current":null}"""))
+        assertEquals(CommandIntent.State.Unknown, BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.NoShow).getOrThrow().state)
+        assertEquals("/command-intents/${confirmation.key}", request().path)
+        assertEquals(confirmation, pending().single())
+
+        server.enqueue(json("""{"state":"closed_no_effect","scope":"booking.confirm","current":null}"""))
+        assertEquals(CommandIntent.State.Closed, BookingDecisionApi.check(generation(), confirmation, true).getOrThrow().state)
+        assertEquals("booking.confirm", JSONObject(request().body.readUtf8()).getString("scope"))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.NoShow).isFailure)
+        request()
+        val saved = pending().single()
+        server.enqueue(json("""{"state":"closed_no_effect","scope":"booking.no_show","current":null}"""))
+        val closed = BookingDecisionApi.check(generation(), saved, true).getOrThrow()
+        assertEquals(CommandIntent.State.Closed, closed.state)
+        assertFalse(closed.noShow)
+        val closedRequest = request()
+        assertEquals("/command-intents/${saved.key}/close", closedRequest.path)
+        val body = JSONObject(closedRequest.body.readUtf8())
+        assertEquals("booking.no_show", body.getString("scope"))
+        assertEquals(saved.hash, body.getString("payload_hash"))
+        assertTrue(pending().isEmpty())
+        assertNull(OfflineTripSnapshots.terminal(21))
+    }
+
+    @Test fun noShowRequiresFreshDriverCancellationBeforeClearingThePendingRequest() = runBlocking {
+        OfflineTripSnapshots.activate(7, null, generation())
+        server.enqueue(json(noShowBooking()))
+        server.enqueue(json("""{"role":"passenger","status":"cancelled"}"""))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.NoShow).isFailure)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/21/commands/v1/no-show", request().path)
+        assertEquals("/bookings/21/role", request().path)
+        val saved = pending().single()
+        val readReceipt = """{"state":"applied","scope":"booking.no_show","ref_kind":"booking","ref_id":21,"current":${noShowBooking()}}"""
+        for (response in listOf(json("""{"role":"driver","status":"onboard"}"""), json("{}", 503))) {
+            server.enqueue(json(readReceipt))
+            server.enqueue(response)
+            assertTrue(BookingDecisionApi.check(generation(), saved, false).isFailure)
+            assertEquals("/command-intents/${saved.key}", request().path)
+            assertEquals("/bookings/21/role", request().path)
+            assertEquals(saved, pending().single())
+            assertNull(OfflineTripSnapshots.terminal(21))
+        }
+        server.enqueue(json("""{"state":"applied","scope":"booking.no_show","ref_kind":"booking","ref_id":21,"result_code":"idempotency_result_gone","current":null}"""))
+        server.enqueue(json("{}", 404))
+        val gone = BookingDecisionApi.check(generation(), saved, false).getOrThrow()
+        assertEquals(CommandIntent.State.Applied, gone.state)
+        assertFalse(gone.noShow)
+        assertNull(gone.bookingStatus)
+        assertEquals("/command-intents/${saved.key}", request().path)
+        assertEquals("/bookings/21/role", request().path)
+        assertTrue(pending().isEmpty())
+        assertNull(OfflineTripSnapshots.terminal(21))
+    }
+
     @Test fun declineRequiresPendingTermsAndDoesNotRetryWithNewTerms() = runBlocking {
         server.enqueue(role())
         server.enqueue(preview("pending"))

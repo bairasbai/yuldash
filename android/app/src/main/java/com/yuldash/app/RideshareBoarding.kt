@@ -55,6 +55,7 @@ import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BoardingApi
 import com.yuldash.app.data.BoardingUndoTerms
 import com.yuldash.app.data.BoardingResult
+import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.NoShowTerms
 import com.yuldash.app.data.afterRefusal
 import com.yuldash.app.data.TripReceiptDto
@@ -62,23 +63,6 @@ import com.yuldash.app.data.boardingUndoSecondsUntil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/** Один запрос посадки или её исправления на бронь, даже если строку прокрутили за экран. */
-internal class DriverCabinetBoardingActions {
-    private var pending by mutableStateOf(emptySet<Int>())
-
-    fun isPending(bookingId: Int): Boolean = bookingId in pending
-
-    fun start(bookingId: Int): Boolean {
-        if (isPending(bookingId)) return false
-        pending = pending + bookingId
-        return true
-    }
-
-    fun finish(bookingId: Int) {
-        pending = pending - bookingId
-    }
-}
 
 // Посадку отмечает ВОДИТЕЛЬ (решение Александра 17.10.2026). Раньше пассажир сам жал «Я сел» —
 // за 30 минут до выезда и без всякой проверки: нажать можно было из дома, чтобы водитель уже не
@@ -125,9 +109,12 @@ internal fun DriverBoardingControls(
     boardingActions: DriverCabinetBoardingActions? = null,
     boardingUndoDeadlineElapsedMs: Long? = null,
     onBoardingResult: ((BoardingResult) -> Unit)? = null,
+    bookingDecisionBlocked: () -> Boolean = { false },
+    onNoShow: (suspend (Int) -> Result<BookingDecisionOutcome>)? = null,
 ) {
     val rowScope = rememberCoroutineScope()
     val scope = boardingScope ?: rowScope
+    val stageActions = boardingActions ?: remember(boardingOwner) { DriverCabinetBoardingActions() }
     val ctx = LocalContext.current
     var shown by remember(bookingId, bookingStatus) { mutableStateOf(bookingStatus) }
     var undoSec by remember(bookingId, bookingStatus, boardingUndoSec) { mutableIntStateOf(boardingUndoSec) }
@@ -151,9 +138,10 @@ internal fun DriverBoardingControls(
                 noShowAt = noShowAt,
                 noShowNeedsArriving = noShowNeedsArriving,
                 arrivingOpensAt = arrivingOpensAt,
-                marking = marking || boardingActions?.isPending(bookingId) == true,
+                marking = marking || stageActions.isPending(bookingId),
+                blocked = bookingDecisionBlocked(),
                 onMark = {
-                    if (!marking && boardingActions?.start(bookingId) != false) {
+                    if (!marking && !bookingDecisionBlocked() && stageActions.start(bookingId)) {
                         marking = true
                         val gpsTicket = gpsAction.begin(bookingId)
                         scope.launch {
@@ -168,11 +156,12 @@ internal fun DriverBoardingControls(
                                     }
                             } finally {
                                 marking = false
-                                boardingActions?.finish(bookingId)
+                                stageActions.finish(bookingId)
                             }
                         }
                     }
                 },
+                onNoShow = { stageActions.markNoShow(bookingId, boardingOwner, bookingDecisionBlocked, onNoShow) },
                 onNoShowSent = { shown = "no_show" },
                 onBoarded = { sec -> applyBoarding(BoardingResult("onboard", sec)) },
             )
@@ -183,7 +172,7 @@ internal fun DriverBoardingControls(
                 undoTerms = boardingUndo,
                 boardingScope = boardingScope,
                 boardingOwner = boardingOwner,
-                boardingActions = boardingActions,
+                boardingActions = stageActions,
                 boardingUndoDeadlineElapsedMs = boardingUndoDeadlineElapsedMs,
                 afterWindow = { BoardedDisputeBlock(bookingId, passengerId, passengerName) },
             )
@@ -223,7 +212,9 @@ private fun ConfirmedPassengerControls(
     noShowNeedsArriving: Boolean,
     arrivingOpensAt: String?,
     marking: Boolean,
+    blocked: Boolean,
     onMark: () -> Unit,
+    onNoShow: suspend () -> Result<BookingDecisionOutcome>,
     onNoShowSent: () -> Unit,
     onBoarded: (undoSec: Int) -> Unit,
 ) {
@@ -246,6 +237,7 @@ private fun ConfirmedPassengerControls(
                 style = AppButtonStyle.Secondary,
                 icon = Icons.Default.Check,
                 loading = marking,
+                enabled = !blocked,
                 fillWidth = false,
                 height = 48.dp,
             )
@@ -260,16 +252,17 @@ private fun ConfirmedPassengerControls(
                         bookingId,
                         onArrived = { terms = it },
                         modifier = Modifier.fillMaxWidth().testTag("driverArrivingButton"),
-                        locked = !arrivingOpen,
+                        locked = !arrivingOpen || blocked || marking,
                         onRefused = onRefused,
                     )
                 } else {
                     NoShowButton(
                         bookingId = bookingId,
+                        send = onNoShow,
                         onSent = onNoShowSent,
                         onBoarded = onBoarded,
                         modifier = Modifier.fillMaxWidth(),
-                        locked = slot == NoShowSlot.Waiting,
+                        locked = slot == NoShowSlot.Waiting || blocked || marking,
                         onRefused = onRefused,
                     )
                 }
