@@ -132,7 +132,7 @@ if (!actions[1]?.includes("function checkPreviousAccept(")) {
 } else {
   const { code: actionCode } = await transform(actions[1] + "\nreturn { accept, checkPreviousAccept };",
     { loader: "ts", target: "node22" });
-  const makeActions = new Function("offer", "offerReady", "acceptInFlight", "needsAcceptCheck", "lastSkipped",
+  const makeActions = new Function("offer", "offerReady", "acceptInFlight", "needsAcceptCheck", "lastSkipped", "skipInFlight",
     "driverOfferCardKey", "serverMs", "getAccountSession", "skipLifecycle", "bindShownDriverAccept", "appText",
     "setAcceptNote", "setAccepting", "setEndedNote", "evidenceRead", "isAccountSession", "acceptRecordedDriverTap",
     "setCurrentActive", "dismissExpiredOffer", "releaseDriverAccept", "setNeedsAcceptCheck",
@@ -143,7 +143,7 @@ if (!actions[1]?.includes("function checkPreviousAccept(")) {
     const seen = [];
     let sameOwner = true;
     const callback = makeActions(a, { current: true }, { current: false }, !!needsCheck,
-      { current: skipped ? "offerA" : null }, () => "offerA", () => Date.now() + 10_000,
+      { current: skipped ? "offerA" : null }, { current: new Set() }, () => "offerA", () => Date.now() + 10_000,
       () => owner, { current: new AbortController() }, () => malformed ? null : binding, ru => ru,
       text => { if (text) seen.push(["note", text]); }, () => {}, () => {}, { current: null },
       () => sameOwner, async (ownerArg, bindingArg) => {

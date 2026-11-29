@@ -12,7 +12,7 @@ globalThis.localStorage = {
 };
 const bundle = await build({
   stdin: {
-    contents: "export * from './src/api/client'; export * from './src/api/driverSkipOffer';",
+    contents: "export * from './src/api/client'; export * from './src/api/driverSkipOffer'; export * from './src/utils/driverAcceptPending';",
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
@@ -106,17 +106,19 @@ const screenOffer = { id: 42, offer_expires_at: "2099-11-29T10:11:02.123456", ac
 const screenReceipt = { orderId: 42, receipt: "fixture-opaque-token" };
 function screenFixture(useRealTransport = false, needsAcceptCheck = false) {
   const login = { generation: "alpha", userId: 7 };
-  let current = login, askWhy = null, note = null;
+  let current = login, askWhy = null, note = null, checkAccept = false;
   const calls = [], waiters = [];
   const runRef = { current: null };
+  const inFlight = { current: new Set() };
+  const latest = { current: null };
   const skips = { current: new AbortController() };
   let shown = screenOffer;
   const dismiss = bound => { if (JSON.stringify(shown) === bound) shown = null; };
   const factory = new Function("offer", "offerReady", "acceptInFlight", "needsAcceptCheck", "serverMs", "getAccountSession", "isAccountSession",
-    "skipLifecycle", "lastSkipped", "driverOfferCardKey", "dismissExpiredOffer", "setAcceptNote", "setAskWhy",
-    "skipShownDriverOffer", "askWhy", "sendDriverSkipFeedback", "declineOrder", "setOffer", "shownDriverOfferIdentity", "appText", "setSkipIssue", handlers);
+    "skipLifecycle", "lastSkipped", "skipInFlight", "latestSkip", "driverOfferCardKey", "dismissExpiredOffer", "setAcceptNote", "setAskWhy",
+    "skipShownDriverOffer", "askWhy", "sendDriverSkipFeedback", "declineOrder", "setOffer", "shownDriverOfferIdentity", "appText", "setSkipIssue", "setNeedsAcceptCheck", handlers);
   const bind = (offer = screenOffer) => factory(offer, { current: true }, { current: false }, needsAcceptCheck, () => Date.now() + 60000,
-    () => current, owner => current === owner, skips, runRef, JSON.stringify, dismiss,
+    () => current, owner => current === owner, skips, runRef, inFlight, latest, JSON.stringify, dismiss,
     v => { note = v; }, v => { askWhy = v; },
     (session, input) => {
       calls.push(["skip", session, input]);
@@ -124,8 +126,8 @@ function screenFixture(useRealTransport = false, needsAcceptCheck = false) {
         : new Promise(resolve => waiters.push(resolve));
     },
     askWhy, (owner, result, reason) => { calls.push(["feedback", owner, result, reason]); },
-    (...args) => { calls.push(["legacy", ...args]); }, v => { shown = v; }, api.shownDriverOfferIdentity, (...langs) => langs, v => { note = v; });
-  return { bind, calls, waiters, panel: () => askWhy, offer: () => shown, note: () => note, suppressed: () => runRef.current, show: v => { shown = v; },
+    (...args) => { calls.push(["legacy", ...args]); }, v => { shown = v; }, api.shownDriverOfferIdentity, (...langs) => langs, v => { note = v; }, value => { checkAccept = value; });
+  return { bind, calls, waiters, checkAccept: () => checkAccept, panel: () => askWhy, offer: () => shown, note: () => note, suppressed: () => runRef.current, show: v => { shown = v; },
     switchLogin: () => { current = { ...login, generation: "beta" }; }, dispose: () => skips.current.abort() };
 }
 {
@@ -199,3 +201,34 @@ assert.match(screen, /skipIssue\?\.key === driverOfferCardKey\(offer\) \? skipIs
 const waitingForAccept = screenFixture(false, true);
 await waitingForAccept.bind().skip();
 assert.deepEqual(waitingForAccept.calls, [], "unresolved Accept blocks the same screen from skipping");
+
+// A reopened tab can be ready for offers while its Accept-status GET is hung.
+const otherTab = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64") + "#reopened");
+const current = api.getAccountSession();
+await otherTab.initializeSessionStorage();
+const reopened = otherTab.getAccountSession();
+assert.deepEqual(reopened, current);
+const pending = {
+  attempt: "a05acd14-fc33-4ecf-a000-000000000042", orderId: a.id, deadline,
+  offerRevision: revision, offerProof: "e".repeat(64), writeProtocol: "v3",
+};
+assert.equal(await api.reserveDriverAccept(current.generation, pending), true);
+calls.length = 0;
+reply = () => response(confirmation);
+assert.deepEqual(await otherTab.skipShownDriverOffer(reopened, a, signal), { outcome: "accept-pending" });
+assert.equal(calls.length, 0, "already-saved Accept must block Skip for the same exact offer");
+assert.deepEqual(await otherTab.readDriverAcceptPending(reopened.generation), pending);
+assert.equal((await otherTab.skipShownDriverOffer(reopened, b, signal)).outcome, "released");
+assert.equal(calls.length, 1);
+assert.equal(JSON.parse(calls[0].body).offer_revision, b.accept_offer_revision);
+console.log("✓ A reopened tab blocks Skip for the saved Accept only, not a revised offer with the same ID");
+
+const pendingScreen = screenFixture();
+const blockedSkip = pendingScreen.bind().skip();
+pendingScreen.waiters[0]({ outcome: "accept-pending" });
+await blockedSkip;
+assert.equal(pendingScreen.offer(), screenOffer);
+assert.equal(pendingScreen.suppressed(), null);
+assert.equal(pendingScreen.checkAccept(), true);
+assert.equal(pendingScreen.panel(), null);
+console.log("✓ A blocked Skip keeps the card and switches its action to checking the previous Accept");

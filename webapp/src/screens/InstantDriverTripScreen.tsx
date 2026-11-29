@@ -540,7 +540,7 @@ export default function InstantDriverTripScreen() {
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
     if (!offer || !offerReady.current || acceptInFlight.current || needsAcceptCheck ||
-        lastSkipped.current === driverOfferCardKey(offer) || !(serverMs(offer.offer_expires_at) > Date.now())) return "retry";
+        (lastSkipped.current === driverOfferCardKey(offer) || skipInFlight.current.has(driverOfferCardKey(offer))) || !(serverMs(offer.offer_expires_at) > Date.now())) return "retry";
     const owner = getAccountSession();
     const signal = skipLifecycle.current?.signal;
     if (!owner || !signal || signal.aborted) return "retry";
@@ -622,6 +622,8 @@ export default function InstantDriverTripScreen() {
   } | null>(null);
   const skipLifecycle = useRef<AbortController | null>(null);
   const lastSkipped = useRef<string | null>(null);
+  const skipInFlight = useRef(new Set<string>());
+  const latestSkip = useRef<string | null>(null);
   const [skipIssue, setSkipIssue] = useState<{ key: string; text: string } | null>(null);
   useEffect(() => {
     const lifetime = new AbortController();
@@ -640,7 +642,7 @@ export default function InstantDriverTripScreen() {
     const owner = getAccountSession();
     const signal = skipLifecycle.current?.signal;
     const key = driverOfferCardKey(offer);
-    if (!owner || !signal || signal.aborted || lastSkipped.current === key) return;
+    if (!owner || !signal || signal.aborted || (lastSkipped.current === key || skipInFlight.current.has(key))) return;
     if (!shownDriverOfferIdentity(offer)) {
       setSkipIssue({ key, text: appText(
         "Пропуск не отправлен: данные предложения неполные.",
@@ -648,15 +650,27 @@ export default function InstantDriverTripScreen() {
       ) });
       return;
     }
-    lastSkipped.current = key;
+    skipInFlight.current.add(key);
+    latestSkip.current = key;
     setSkipIssue(null);
     setAskWhy(null);
     setAcceptNote("");
-    dismissExpiredOffer(key);
     const result = await skipShownDriverOffer(owner, offer, signal);
-    if (signal.aborted || !isAccountSession(owner) || lastSkipped.current !== key) return;
+    skipInFlight.current.delete(key);
+    if (latestSkip.current !== key) return;
+    if (signal.aborted || !isAccountSession(owner) || result.outcome === "session-changed") return;
+    if (result.outcome === "accept-pending") {
+      setNeedsAcceptCheck(true);
+      return;
+    }
+    if (result.outcome === "not-sent") {
+      setSkipIssue({ key, text: appText("Пропуск не отправлен. Попробуй ещё раз.",
+        "Үткәреү ебәрелмәне. Тағы бер тапҡыр һынап ҡара.") });
+      return;
+    }
+    lastSkipped.current = key;
+    dismissExpiredOffer(key);
     if (result.outcome === "released") setAskWhy({ owner, feedback: result.feedback });
-    else if (result.outcome === "not-sent") lastSkipped.current = null;
   }
 
   async function sendWhy(reason: DeclineReason) {
@@ -1302,8 +1316,8 @@ function OfferOverlay({
 
   const skipOnce = () => {
     if (exp <= Date.now()) return;
-    // A malformed snapshot must not settle the local timer or lock the card.
-    if (!shownDriverOfferIdentity(order) || expiryRef.current.manualDecline(order.id)) onSkip();
+    // The parent guards duplicate sends and only settles once admission is known.
+    onSkip();
   };
 
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { readDriverAcceptPending } from "../utils/driverAcceptPending";
 import { ApiError, apiCommand, isAccountSession } from "./client";
 import type { InstantOrder } from "./instant";
 
@@ -9,7 +10,7 @@ export type DriverSkipFeedback = Readonly<{ orderId: number; receipt: string }>;
 export type DriverSkipReason = "far" | "cheap" | "direction" | "busy" | "break" | "other";
 export type DriverSkipResult =
   | { outcome: "released"; feedback: DriverSkipFeedback }
-  | { outcome: "changed" | "unknown" | "not-sent" | "session-changed" };
+  | { outcome: "changed" | "unknown" | "not-sent" | "session-changed" | "accept-pending" };
 
 const receiptPattern = /^[1-9][0-9]{0,11}\.[0-9a-f]{64}\.[0-9a-f]{64}$/;
 const validId = (id: number) => Number.isInteger(id) && id > 0 && id <= 2_147_483_647;
@@ -30,11 +31,28 @@ export async function skipShownDriverOffer(
   const identity = shownDriverOfferIdentity(offer);
   if (!identity) return { outcome: "not-sent" };
   const { id, deadline, revision } = identity;
+  const admission: { denied?: "not-sent" | "accept-pending" } = {};
   try {
     const data = await apiCommand<{ order_id?: unknown; released?: unknown; feedback_receipt?: unknown }>(
       `/instant/orders/${id}/decline/v3`, owner, {
         method: "POST", oneShot: true, signal,
         body: JSON.stringify({ offer_expires_at: deadline, offer_revision: revision }),
+        allowAttempt: async () => {
+          // Tabs share this login's durable Accept reservation. Compare exact terms so
+          // an unrelated old reservation does not suppress a new version of the order.
+          try {
+            const pending = await readDriverAcceptPending(owner.generation);
+            if (!sameOwner()) return false;
+            if (pending?.orderId === id && pending.deadline === deadline && pending.offerRevision === revision) {
+              admission.denied = "accept-pending";
+              return false;
+            }
+            return true;
+          } catch {
+            admission.denied = "not-sent";
+            return false;
+          }
+        },
       },
     );
     if (!sameOwner()) return { outcome: "session-changed" };
@@ -44,6 +62,7 @@ export async function skipShownDriverOffer(
       : { outcome: "unknown" };
   } catch (error) {
     if (!sameOwner()) return { outcome: "session-changed" };
+    if (admission.denied) return { outcome: admission.denied };
     return { outcome: error instanceof ApiError && error.status === 409 && error.code === "taxi_offer_changed"
       ? "changed" : "unknown" };
   }
