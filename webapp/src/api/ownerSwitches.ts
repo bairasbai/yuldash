@@ -14,6 +14,7 @@ export interface OwnerSwitch {
   stored: boolean | null;
   effective: boolean;
   blockers: (string | LocalizedBlocker)[];
+  card_test_mode?: boolean;
   editable?: boolean;
   revision?: number;
   in_flight?: number;

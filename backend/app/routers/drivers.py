@@ -23,6 +23,10 @@ from ..logs import admin_action
 from ..account import _safe_unlink_media
 from ..errors import herr
 from ..models import Booking, BookingStatus, DriverPaySettings, DriverProfile, Rating, Ride, User, UserRole
+from ..rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, bank_switches
+from ..rideshare_bank_models import RideshareBankRecipient
+from ..rideshare_bank_recipient import recipient_matches_scope
+from ..rideshare_bank_runtime import configure_rideshare_test_checkout
 from ..security import bearer, current_user, lock_authenticated_user, require_telegram_admin
 from ..services import (
     DOC_DIR, clear_driver_docs, enforce_upload_quota, notify_admin_telegram, push_notification, read_upload,
@@ -39,16 +43,45 @@ class DriverPaySettingsIn(BaseModel):
     methods: list[str]
     expected_updated_at: datetime | None
     accepts_card: StrictBool | None = None
+    expected_recipient_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
-def _driver_pay_view(row: DriverPaySettings | None) -> dict:
-    return {
+def _test_card_settings(session: Session, user: User, runtime: BankRuntime, *, lock: bool
+                        ) -> tuple[bool, RideshareBankRecipient | None, list[dict[str, str]]]:
+    blockers = []
+    try:
+        bank_switches(session, lock=lock)
+        switch_on = True
+    except BankCheckoutUnavailable:
+        switch_on = False
+        blockers.append({"code": "bank_paused", "ru": "Оплата картой на паузе.",
+                         "ba": "Карта менән түләү туҡтатылған."})
+    if user.role != UserRole.driver or not user.verified:
+        blockers.append({"code": "bank_driver_not_ready", "ru": "Сначала пройди проверку водителя.",
+                         "ba": "Тәүҙә водителде тикшереүҙе үт."})
+        return switch_on, None, blockers
+    recipient = session.get(RideshareBankRecipient, user.id, populate_existing=True)
+    if recipient is None or not recipient_matches_scope(runtime.cipher, runtime.recipient_scope, recipient):
+        blockers.append({"code": "bank_recipient_changed", "ru": "Подтверди реквизит для выплат.",
+                         "ba": "Түләү реквизитын раҫла."})
+        recipient = None
+    return switch_on, recipient, blockers
+
+
+def _driver_pay_view(row: DriverPaySettings | None, *, switch_on: bool, recipient: RideshareBankRecipient | None,
+                     blockers: list[dict[str, str]], test_mode: bool) -> dict:
+    view = {
         "methods": decode_methods(row.methods if row else None),
         "updated_at": row.updated_at.replace(tzinfo=timezone.utc).isoformat() if row else None,
-        "card_switch_on": False,
-        "accepts_card": False,
-        "card_blockers": card_blockers(),
+        "card_switch_on": switch_on,
+        "accepts_card": bool(row and row.accepts_card and recipient and row.accepts_card_at is not None
+                             and row.accepts_card_at >= recipient.updated_at),
+        "card_blockers": blockers,
     }
+    if test_mode:
+        view["card_test_mode"] = True
+        view["card_recipient_version"] = recipient.version if recipient is not None else None
+    return view
 
 
 def _driver_pay_row(session: Session, user_id: int) -> DriverPaySettings | None:
@@ -57,14 +90,21 @@ def _driver_pay_row(session: Session, user_id: int) -> DriverPaySettings | None:
 
 @router.get("/driver/pay-settings")
 def get_driver_pay_settings(user: User = Depends(current_user), session: Session = Depends(get_session)):
-    return _driver_pay_view(_driver_pay_row(session, user.id))
+    configuration = configure_rideshare_test_checkout(settings)
+    switch_on, recipient, blockers = (
+        _test_card_settings(session, user, configuration.runtime, lock=False)
+        if configuration is not None else (False, None, card_blockers())
+    )
+    return _driver_pay_view(_driver_pay_row(session, user.id), switch_on=switch_on, recipient=recipient,
+                            blockers=blockers, test_mode=configuration is not None)
 
 
 @router.put("/driver/pay-settings")
 def put_driver_pay_settings(body: DriverPaySettingsIn, cred: HTTPAuthorizationCredentials = Depends(bearer),
                             session: Session = Depends(get_session)):
     user, _ = lock_authenticated_user(cred, session)
-    if body.accepts_card is True:
+    configuration = configure_rideshare_test_checkout(settings)
+    if body.accepts_card is True and configuration is None:
         raise reject_card_enable()
     chosen = set(body.methods)
     if len(chosen) != len(body.methods) or any(method not in DIRECT_METHODS for method in chosen):
@@ -72,9 +112,22 @@ def put_driver_pay_settings(body: DriverPaySettingsIn, cred: HTTPAuthorizationCr
                    "Ҡулаҡсаны, СБП-ны йәки икеһен дә берәр тапҡыр һайла.", code="pay_method_unknown")
     normalized = [method for method in DIRECT_METHODS if method in chosen]
     row = _driver_pay_row(session, user.id)
-    current = _driver_pay_view(row)
+    switch_on, recipient, blockers = (
+        _test_card_settings(session, user, configuration.runtime, lock=body.accepts_card is True)
+        if configuration is not None else (False, None, card_blockers())
+    )
+    if body.accepts_card is True:
+        if blockers:
+            first = blockers[0]
+            raise herr(409, first["ru"], first["ba"], code=first["code"], blockers=blockers)
+        if recipient is None or body.expected_recipient_version != recipient.version:
+            raise herr(409, "Реквизит изменился. Проверь его и подтверди оплату заново.",
+                       "Реквизит үҙгәргән. Уны тикшер һәм түләүҙе ҡабат раҫла.", code="bank_recipient_changed")
+    current = _driver_pay_view(row, switch_on=switch_on, recipient=recipient, blockers=blockers,
+                               test_mode=configuration is not None)
+    enable_card = body.accepts_card is True and not current["accepts_card"]
     clear_card = row is not None and body.accepts_card is False and (row.accepts_card or row.accepts_card_at is not None)
-    if normalized == current["methods"] and not clear_card:
+    if normalized == current["methods"] and not (enable_card or clear_card):
         return current
     expected = body.expected_updated_at
     if expected is not None and expected.tzinfo is not None:
@@ -89,11 +142,15 @@ def put_driver_pay_settings(body: DriverPaySettingsIn, cred: HTTPAuthorizationCr
     if row is None:
         row = DriverPaySettings(user_id=user.id)
     row.methods = ",".join(normalized)
-    if clear_card:
+    if enable_card:
+        row.accepts_card = True
+        row.accepts_card_at = when
+    elif clear_card:
         row.accepts_card = False
         row.accepts_card_at = None
     row.updated_at = when
-    saved = _driver_pay_view(row)
+    saved = _driver_pay_view(row, switch_on=switch_on, recipient=recipient, blockers=blockers,
+                             test_mode=configuration is not None)
     session.add(row)
     session.commit()
     return saved

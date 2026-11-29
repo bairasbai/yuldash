@@ -1629,8 +1629,9 @@ internal fun DriverCabinetScreen(
             boardingOwner = meetingSession,
             driverPaySettings = {
                 Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-                    DriverPaySettingsCard(meetingSession)
-                    DriverBankRecipientCard(meetingSession)
+                    var recipientRevision by remember(meetingSession) { mutableIntStateOf(0) }
+                    DriverPaySettingsCard(meetingSession, recipientRevision)
+                    DriverBankRecipientCard(meetingSession) { recipientRevision++ }
                 }
             },
             onBoardingResult = { bookingId, result ->

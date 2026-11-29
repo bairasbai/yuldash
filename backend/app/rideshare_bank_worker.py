@@ -1,4 +1,4 @@
-"""Verify a test shop or run a bounded read-only bank reconciliation pass."""
+"""Observe live bank receipts or explicitly process a verified test-shop queue."""
 
 import argparse
 import logging
@@ -27,11 +27,43 @@ def _verify_test_shop() -> int:
     return 0
 
 
+def _run_test_shop() -> int:
+    from .rideshare_bank_runtime import configure_rideshare_test_checkout
+
+    logger = logging.getLogger(__name__)
+    configuration = configure_rideshare_test_checkout(settings)
+    if configuration is None:
+        logger.error("Rideshare test checkout is not configured for dev")
+        return 2
+    with httpx.Client(timeout=5.0, follow_redirects=False, trust_env=False) as client:
+        provider = configuration.shop.provider(client)
+        try:
+            provider.verify_test_shop()
+        except BankOutcomeUnknown:
+            logger.error("Rideshare bank test shop could not be verified")
+            return 1
+
+        from .db import engine
+        from .rideshare_bank_queue import run_bank_queue
+        try:
+            results = run_bank_queue(engine, runtime=configuration.runtime, provider=provider)
+        finally:
+            engine.dispose()
+    totals = Counter(result.state or "skipped" for result in results)
+    logger.info("Rideshare test bank queue: %s", dict(totals))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-test-shop", action="store_true", help="Only read the configured test payment")
-    if parser.parse_args([] if argv is None else argv).verify_test_shop:
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--verify-test-shop", action="store_true", help="Only read the configured test payment")
+    modes.add_argument("--run-test-shop", action="store_true", help="Process one bounded batch in the verified dev shop")
+    args = parser.parse_args([] if argv is None else argv)
+    if args.verify_test_shop:
         return _verify_test_shop()
+    if args.run_test_shop:
+        return _run_test_shop()
 
     from .rideshare_bank_runtime import configure_rideshare_bank
 

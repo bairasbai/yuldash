@@ -43,12 +43,23 @@ class OwnerSwitchDtoTest {
 
         assertEquals(true, card.stored)
         assertFalse(card.effective)
+        assertFalse(card.cardTestMode)
         assertEquals(5L, card.revision)
         assertEquals(listOf("bank_project_unaccepted"), card.blockers)
         assertEquals(
             LocalizedSwitchBlocker("bank_project_unaccepted", "Банк на проверке", "Банк тикшерелә"),
             card.localizedBlockers["bank_project_unaccepted"],
         )
+    }
+
+    @Test
+    fun onlyExplicitBooleanEnablesTestShopMode() {
+        val row = JSONObject("""{"stored":true,"effective":false,"blockers":["external_paid_paused"],"history":[]}""")
+        assertFalse(row.put("card_test_mode", "true").toOwnerSwitch().cardTestMode)
+        val test = row.put("card_test_mode", true).toOwnerSwitch()
+        assertTrue(test.cardTestMode)
+        assertFalse(test.effective)
+        assertEquals(listOf(PAID_INTEGRATIONS_PAUSED), test.blockers)
     }
 
     @Test

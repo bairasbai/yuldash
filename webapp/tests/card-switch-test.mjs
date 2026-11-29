@@ -17,7 +17,7 @@ async function withSwitch(language, row, lostReply, check) {
     },
     post(path, body, options) {
       writes.push({ path, body, generation: options._generation });
-      current = { ...current, stored: false, revision: current.revision + 1 };
+      current = { ...current, stored: body.value, revision: current.revision + 1 };
       return lostReply ? Promise.reject(new Error("reply lost")) : Promise.resolve(current);
     },
   };
@@ -84,5 +84,19 @@ await checks.test("Сохранённое включение без извест
     assert.equal(toggle(view).props.disabled, true);
     assert.deepEqual(writes, []);
   }));
+
+await checks.test("Явный тестовый режим разрешает выбор и сохраняет состояние на общей паузе", () =>
+  withSwitch("ru", { ...base, effective: false, card_test_mode: true, blockers: ["external_paid_paused"] },
+    false, async (view, _reads, writes) => {
+      assert.ok(text(view.tree).includes("Тестовая оплата картой"));
+      assert.equal(toggle(view).props.disabled, false);
+      toggle(view).props.onClick();
+      await view.settle();
+      assert.deepEqual(writes, [{
+        path: `/admin/switches/${key}`, body: { value: true, confirm: false, expected_revision: 0 }, generation: "qa-owner",
+      }]);
+      assert.equal(toggle(view).props["aria-checked"], true);
+      assert.ok(text(view.tree).includes("Сейчас недоступно"));
+    }));
 
 checks.done();

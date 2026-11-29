@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt
 from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
-from ..card_payments import CARD_PAYMENTS_SWITCH, card_blockers, reject_card_enable
+from ..card_payments import BANK_PROJECT_UNACCEPTED, CARD_PAYMENTS_SWITCH, card_blockers, reject_card_enable
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -18,6 +18,7 @@ from ..owner_switches import (
     LOGIN_KEYS, OWNER_SWITCH_KEYS, PAID_PAUSED, PAID_SWITCH, SWITCH_KEYS,
     login_settings, paid_owner, require_complete_login_settings, stored_on, switch_state,
 )
+from ..rideshare_bank_runtime import configure_rideshare_test_checkout
 from ..security import bearer, lock_authenticated_user, normalize_phone, require_telegram_admin
 from ..timeutil import utcnow
 
@@ -39,8 +40,8 @@ def _owner_revision(session: Session, key: str) -> int | None:
 
 
 def _switch_view(session: Session, row: AppSetting, *, paid_enabled: bool, editable: bool = True,
-                 revision: int | None = None) -> dict:
-    state = switch_state(row.key, row, paid_enabled=paid_enabled)
+                 revision: int | None = None, card_test_configured: bool = False) -> dict:
+    state = switch_state(row.key, row, paid_enabled=paid_enabled, card_test_configured=card_test_configured)
     author_name = session.exec(select(User.name).where(User.id == row.updated_by)).first() if row.updated_by else None
     history = (select(AppSettingChange, User.name).outerjoin(User, User.id == AppSettingChange.admin_id)
                .where(AppSettingChange.key == row.key))
@@ -51,7 +52,7 @@ def _switch_view(session: Session, row: AppSetting, *, paid_enabled: bool, edita
     view = {
         "stored": state.stored,
         "effective": state.effective,
-        "blockers": card_blockers() if row.key == CARD_PAYMENTS_SWITCH else list(state.blockers),
+        "blockers": card_blockers() if state.blockers == (BANK_PROJECT_UNACCEPTED,) else list(state.blockers),
         "updated_at": row.updated_at.replace(tzinfo=timezone.utc) if row.updated_at else None,
         "updated_by_name": author_name,
         "history": [
@@ -63,6 +64,8 @@ def _switch_view(session: Session, row: AppSetting, *, paid_enabled: bool, edita
             for change, name in changes
         ],
     }
+    if row.key == CARD_PAYMENTS_SWITCH and card_test_configured:
+        view["card_test_mode"] = True
     if not editable:
         view["editable"] = False
     if revision is not None:
@@ -104,9 +107,10 @@ def get_switches(admin: User = Depends(require_telegram_admin), session: Session
         rows = login_settings(session)
     require_complete_login_settings(rows)
     paid_enabled = stored_on(rows, PAID_SWITCH)
+    card_test_configured = owner and configure_rideshare_test_checkout(settings) is not None
     return {"switches": {
         key: _switch_view(session, rows[key], paid_enabled=paid_enabled, editable=owner or not _requires_owner(key),
-                          revision=revisions.get(key))
+                          revision=revisions.get(key), card_test_configured=card_test_configured)
         for key in keys if key in rows
     }}
 
@@ -141,7 +145,8 @@ def set_switch(key: str, body: SwitchChangeIn, admin: User = Depends(require_tel
     if _requires_owner(key) and not paid_owner(actor):
         raise herr(403, "Эту настройку меняет владелец.", "Был көйләүҙе хужа үҙгәртә.",
                    code="switch_owner_required")
-    if key == CARD_PAYMENTS_SWITCH and body.value:
+    card_test_configured = key == CARD_PAYMENTS_SWITCH and configure_rideshare_test_checkout(settings) is not None
+    if key == CARD_PAYMENTS_SWITCH and body.value and not card_test_configured:
         raise reject_card_enable()
     rows = login_settings(session, lock="update")
     require_complete_login_settings(rows)
@@ -150,7 +155,7 @@ def set_switch(key: str, body: SwitchChangeIn, admin: User = Depends(require_tel
         raise herr(503, "Настройка пока недоступна.", "Көйләү әлегә эшләмәй.",
                    code="switch_storage_unavailable")
     paid_enabled = stored_on(rows, PAID_SWITCH)
-    state = switch_state(key, row, paid_enabled=paid_enabled)
+    state = switch_state(key, row, paid_enabled=paid_enabled, card_test_configured=card_test_configured)
     revision = _owner_revision(session, key)
     if revision is not None and body.expected_revision is None:
         raise herr(422, "Обнови список настроек.", "Көйләүҙәр исемлеген яңырт.",
@@ -159,7 +164,8 @@ def set_switch(key: str, body: SwitchChangeIn, admin: User = Depends(require_tel
         raise herr(409, "Telegram нужен для входа администратора.",
                    "Администратор инеү өсөн Telegram кәрәк.", code="switch_telegram_required")
     if body.value == row.value:
-        return _switch_view(session, row, paid_enabled=paid_enabled, revision=revision)
+        return _switch_view(session, row, paid_enabled=paid_enabled, revision=revision,
+                            card_test_configured=card_test_configured)
     if revision is not None and body.expected_revision != revision:
         raise herr(409, "Настройка уже изменилась. Проверяем текущее состояние.",
                    "Көйләү үҙгәргән. Әлеге торошто тикшерәбеҙ.", code="switch_revision_conflict")
@@ -179,7 +185,7 @@ def set_switch(key: str, body: SwitchChangeIn, admin: User = Depends(require_tel
     ))
     session.flush()
     result = _switch_view(session, row, paid_enabled=stored_on(rows, PAID_SWITCH),
-                          revision=_owner_revision(session, key))
+                          revision=_owner_revision(session, key), card_test_configured=card_test_configured)
     actor_id = actor.id
     session.commit()
     admin_action(actor_id, "switch.update", target=key, previous=old_value, value=body.value)

@@ -59,8 +59,10 @@ def bank_checkout(client, user_factory):
         booking = db.get(Booking, booking_id)
         booking.status = BookingStatus.done
         booking.pay_amount = 450
-        db.add(DriverPaySettings(user_id=driver["id"], accepts_card=True, accepts_card_at=utcnow()))
-        version = save_bank_recipient(db, driver["id"], "synthetic-payout-token", expected_version=None, cipher=cipher, scope=runtime.recipient_scope).version
+        recipient = save_bank_recipient(db, driver["id"], "synthetic-payout-token", expected_version=None,
+                                        cipher=cipher, scope=runtime.recipient_scope)
+        version = recipient.version
+        db.add(DriverPaySettings(user_id=driver["id"], accepts_card=True, accepts_card_at=max(utcnow(), recipient.updated_at)))
         db.commit()
     toggle(PAID_SWITCH, True)
     toggle(CARD_PAYMENTS_SWITCH, True)
