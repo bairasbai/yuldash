@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -141,8 +142,10 @@ class DriverFinishRideTest {
     }
 
     private fun confirmFinish() {
+        waitForText("Завершить поездку", enabled = true)
         composeRule.onNodeWithText("Завершить поездку").performClick()
-        composeRule.onNodeWithText("Да, завершить").assertIsDisplayed().performClick()
+        waitForText("Да, завершить", enabled = true)
+        composeRule.onNodeWithText("Да, завершить").performClick()
     }
 
     @Test fun otherPassengersStillRidingSkipTheSummaryScreen() {
@@ -205,11 +208,13 @@ class DriverFinishRideTest {
     }
 
     private fun waitForText(text: String, enabled: Boolean = false) {
+        val nodes = composeRule.onAllNodesWithText(text)
         composeRule.waitUntil(timeoutMillis = 15_000) {
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            composeRule.onAllNodesWithText(text).fetchSemanticsNodes().any {
-                !enabled || it.config.getOrNull(SemanticsProperties.Disabled) == null
-            }
+            val matches = nodes.fetchSemanticsNodes()
+            matches.size == 1 &&
+                (!enabled || matches.single().config.getOrNull(SemanticsProperties.Disabled) == null) &&
+                nodes[0].isDisplayed()
         }
     }
 

@@ -38,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -211,37 +212,41 @@ class RideshareDriverExecutionJourneyTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     }
-    private fun pump() {
-        repeat(15) {
-            compose.mainClock.advanceTimeBy(100)
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
-            Thread.sleep(10)
+    private fun clickEnabled(text: String) {
+        val buttons = compose.onAllNodes(hasText(text) and hasClickAction() and isEnabled())
+        compose.waitUntil(10_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            buttons.fetchSemanticsNodes().size == 1 && buttons[0].isDisplayed()
         }
-        compose.waitForIdle()
+        buttons[0].performClick()
     }
     private fun openFinishConfirmation(label: String = "Завершить") {
-        compose.onNodeWithText(label).performClick()
-        compose.onNodeWithText("Завершить поездку?").assertIsDisplayed()
+        clickEnabled(label)
+        val dialogTitle = compose.onNodeWithText("Завершить поездку?")
+        compose.waitUntil(10_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            dialogTitle.isDisplayed()
+        }
     }
 
     @Test fun driverExecutesEveryPhaseAndConfirmsCompletionBeforeTheOnlyDonePost() {
         mount("Я выехал")
-        compose.onNodeWithText("Я выехал").performClick()
+        clickEnabled("Я выехал")
         waitFor("Подъезжаю")
         assertEquals(listOf("departed"), posted.toList())
-        compose.onNodeWithText("Подъезжаю").performClick()
+        clickEnabled("Подъезжаю")
         waitFor("Пассажир сел")
         assertEquals(listOf("departed", "arriving"), posted.toList())
-        compose.onNodeWithText("Пассажир сел").performClick()
+        clickEnabled("Пассажир сел")
         waitFor("Завершить")
         openFinishConfirmation()
         assertEquals(listOf("departed", "arriving", "boarded"), posted.toList())
-        compose.onNodeWithText("Не завершать").performClick()
+        clickEnabled("Не завершать")
         assertLegacyCopyPresent()
         assertEquals(3, posted.size)
         openFinishConfirmation()
         assertLegacyCopyPresent()
-        compose.onNodeWithText("Да, завершить").performClick()
+        clickEnabled("Да, завершить")
         waitFor("Поездка завершена")
         awaitLegacyCopyRemoved()
         assertEquals(listOf("departed", "arriving", "boarded", "done"), posted.toList())
@@ -253,13 +258,17 @@ class RideshareDriverExecutionJourneyTest {
         phase = "departed"
         rejectedStatus = "arriving"
         mount("Подъезжаю")
-        compose.onNodeWithText("Подъезжаю").performClick()
-        pump()
+        clickEnabled("Подъезжаю")
+        compose.waitUntil(10_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            ShadowToast.getTextOfLatestToast() == "Переход отклонён"
+        }
         compose.onNodeWithText("Подъезжаю").assertIsDisplayed()
+        assertEquals(listOf("arriving"), posted.toList())
         assertEquals("departed", phase)
         assertEquals(0, Outbox.count(context, 42))
         rejectedStatus = ""
-        compose.onNodeWithText("Подъезжаю").performClick()
+        clickEnabled("Подъезжаю")
         waitFor("Пассажир сел")
         assertEquals(listOf("arriving", "arriving"), posted.toList())
         assertEquals("arriving", phase)
@@ -275,14 +284,14 @@ class RideshareDriverExecutionJourneyTest {
         openFinishConfirmation("Завершить поездку")
         assertEquals(0, posted.size)
         assertLegacyCopyPresent()
-        compose.onNodeWithText("Да, завершить").performClick()
+        clickEnabled("Да, завершить")
         waitFor("Повторить тот же запрос")
         assertEquals(listOf("done"), posted.toList())
         compose.onAllNodesWithText("Поездка завершена").assertCountEquals(0)
         assertLegacyCopyPresent()
         assertEquals(0, Outbox.count(context, 42))
         rejectedStatus = ""
-        compose.onNodeWithText("Повторить тот же запрос").assertIsEnabled().performClick()
+        clickEnabled("Повторить тот же запрос")
         waitFor("Поездка завершена")
         awaitLegacyCopyRemoved()
         assertEquals(listOf("done", "done"), posted.toList())
