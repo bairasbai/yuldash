@@ -23,7 +23,7 @@ from app.timeutil import utcnow
 from bank_synthetic_provider import SyntheticBank
 from test_rideshare_bank_command import card_path, confirm_path, queued, terms
 from test_rideshare_bank_dispatch import bank_checkout as bank_checkout
-from test_rideshare_bank_recipient_setup import _begin_test_widget, _capture_widget, _confirm_widget, _new_session
+from test_rideshare_bank_recipient_setup import _capture_widget, _confirm_widget, _new_session
 
 
 _MARKER = "synthetic-cycle-marker"
@@ -171,14 +171,36 @@ def test_verified_shop_from_widget_consent_through_payment_and_receipt(
         db.delete(db.get_one(RideshareBankRecipient, service.driver["id"]))
         db.commit()
 
-    widget_path, ticket = _begin_test_widget(client, driver)
-    opened = client.post(f"{widget_path}/widget-open", json={"ticket": ticket})
-    assert opened.status_code == 200 and opened.json()["shop_id"] == _SHOP
-    capture = opened.json()["capture_ticket"]
-    assert _capture_widget(client, widget_path, capture, "Test-Alias.001.synthetic").status_code == 204
-    assert _confirm_widget(client, widget_path, driver).status_code == 200
+    def confirm_recipient(auth, version, token):
+        start = client.post("/api/v1/driver/bank-recipient/setup/widget", headers=auth, json={"version": version})
+        assert start.status_code == 200 and start.json()["mode"] == "yookassa_test"
+        widget = start.json()
+        widget_path = f"/api/v1/driver/bank-recipient/setup/{widget['setup_id']}"
+        opened = client.post(f"{widget_path}/widget-open", json={"ticket": widget["ticket"]})
+        assert opened.status_code == 200 and opened.json()["shop_id"] == _SHOP
+        capture = opened.json()["capture_ticket"]
+        assert _capture_widget(client, widget_path, capture, token).status_code == 204
+        saved = _confirm_widget(client, widget_path, auth)
+        assert saved.status_code == 200
+        return saved.json()["version"]
+
+    first_version = confirm_recipient(driver, None, "Test-Alias.001.synthetic")
+    before_rotation = client.get(_PAY_SETTINGS, headers=driver).json()
     assert terms(client, service) is None
-    assert not client.get(_PAY_SETTINGS, headers=driver).json()["accepts_card"]
+    assert not before_rotation["accepts_card"]
+    old_consent = {**consent, "expected_recipient_version": first_version}
+    new_session = _new_session(service.driver)
+    new_version = confirm_recipient(new_session, first_version, "Test-Alias.002.synthetic")
+    delayed = client.put(_PAY_SETTINGS, headers=driver, json=old_consent)
+    assert delayed.status_code == 409 and delayed.json()["detail"]["code"] == "bank_recipient_changed"
+    missing = client.put(_PAY_SETTINGS, headers=driver, json=consent)
+    assert missing.status_code == 409 and missing.json()["detail"]["code"] == "bank_recipient_changed"
+    assert terms(client, service) is None
+    fresh = client.get(_PAY_SETTINGS, headers=driver).json()
+    assert before_rotation["card_recipient_version"] == first_version
+    assert fresh["card_recipient_version"] == new_version and fresh["card_test_mode"] is True
+    assert card["card_test_mode"] is True
+    consent["expected_recipient_version"] = new_version
 
     result = client.put(_PAY_SETTINGS, headers=driver, json=consent)
     assert result.status_code == 200 and result.json()["accepts_card"] is True
