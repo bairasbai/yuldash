@@ -13,7 +13,7 @@ globalThis.localStorage = {
 const bundle = await build({
   stdin: {
     contents: `export * from './src/api/client'; export * from './src/api/driverRecordedAccept';
-               export * from './src/utils/driverAcceptPending';`,
+               export * from './src/utils/driverAcceptPending'; export * from './src/api/driverCurrentOrder';`,
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
@@ -138,7 +138,8 @@ console.log("✓ Two independent module contexts plus reload share a single send
 assert.equal(await api.reserveDriverAccept(owner.generation, input), true);
 calls.length = 0;
 reply = wire => wire.url.pathname.endsWith("accept-status/v2") ? json({ state: "committed" }) : json({ order_id: null });
-assert.deepEqual(await api.recoverRecordedDriverAccept(owner, signal), { evidence: "committed", current: { state: "none" } });
+assert.equal(await api.recoverRecordedDriverAccept(owner, signal), "committed");
+assert.deepEqual(await api.readDriverCurrentOrder(owner, signal), { state: "none" });
 assert.equal(await api.readDriverAcceptPending(owner.generation), null);
 assert.deepEqual(calls.map(x => x.url.pathname), ["/instant/driver/accept-status/v2", "/instant/driver/current-order"]);
 assert.ok(calls.every(x => x.method === "GET"));
@@ -148,8 +149,8 @@ assert.equal(await api.reserveDriverAccept(owner.generation, input), true);
 for (const response of [json({ state: "unknown" }), json({}, 404)]) {
   reply = wire => wire.url.pathname.endsWith("accept-status/v2") ? response : json({ order_id: null });
   const state = await api.recoverRecordedDriverAccept(owner, signal);
-  assert.equal(state.evidence, response.ok ? "unknown" : "unavailable");
-  assert.equal(state.current.state, "none");
+  assert.equal(state, response.ok ? "unknown" : "unavailable");
+  assert.deepEqual(await api.readDriverCurrentOrder(owner, signal), { state: "none" });
   assert.deepEqual(await api.readDriverAcceptPending(owner.generation), input);
 }
 const next = { ...input, orderId: 43, attempt: "a05acd14-fc33-4ecf-a000-000000000099" };
@@ -163,18 +164,46 @@ reply = async wire => {
   assert.equal(wire.url.pathname, "/instant/orders/43");
   return json({ ...order, id: 43, status: "onboard" });
 };
-assert.deepEqual(await api.recoverRecordedDriverAccept(owner, signal), {
-  evidence: "retired", current: { state: "active", order: { ...order, id: 43, status: "onboard" } },
+assert.equal(await api.recoverRecordedDriverAccept(owner, signal), "retired");
+assert.deepEqual(await api.readDriverCurrentOrder(owner, signal), {
+  state: "active", order: { ...order, id: 43, status: "onboard" },
 });
 assert.deepEqual(await api.readDriverAcceptPending(owner.generation), next);
 console.log("✓ Unknown stays pending, and late terminal evidence cannot clear the newer attempt or redirect to the old order");
 
 calls.length = 0;
+let finishOldStatus, oldStatusStarted;
+const oldStatusRequested = new Promise(resolve => { oldStatusStarted = resolve; });
+reply = wire => {
+  if (wire.url.pathname.endsWith("accept-status/v2")) {
+    oldStatusStarted();
+    return new Promise(resolve => { finishOldStatus = resolve; });
+  }
+  if (wire.url.pathname.endsWith("current-order")) return json({ order_id: 44 });
+  assert.equal(wire.url.pathname, "/instant/orders/44");
+  return json({ ...order, id: 44, status: "arriving" });
+};
+const blockedRecovery = api.recoverRecordedDriverAccept(owner, signal);
+await oldStatusRequested;
+assert.deepEqual(await api.readDriverCurrentOrder(owner, signal), {
+  state: "active", order: { ...order, id: 44, status: "arriving" },
+});
+await api.setSession(token(8), "new-account-refresh");
+const newOwner = api.getAccountSession();
+const newPending = { ...next, orderId: 45, attempt: "a05acd14-fc33-4ecf-a000-000000000098" };
+assert.equal(await api.reserveDriverAccept(newOwner.generation, newPending), true);
+finishOldStatus(json({ state: "retired" }));
+assert.equal(await blockedRecovery, "session-changed");
+assert.deepEqual(await api.readDriverAcceptPending(newOwner.generation), newPending);
+assert.ok(calls.every(x => x.method === "GET"));
+console.log("✓ Active trip reads finish while old evidence hangs; late replies leave the new account intact");
+
+calls.length = 0;
 reply = async () => {
-  await api.setSession(token(8), "new-account-refresh");
+  await api.setSession(token(9), "third-account-refresh");
   return json({ state: "committed" });
 };
-assert.equal(await read(), "session-changed");
-assert.deepEqual(await submit(), { outcome: "session-changed" });
+assert.equal(await api.readRecordedDriverAccept(newOwner, newPending, signal), "session-changed");
+assert.deepEqual(await api.acceptRecordedDriverTap(newOwner, newPending, signal), { outcome: "session-changed" });
 assert.equal(calls.length, 1);
 console.log("✓ Late evidence from the previous account is discarded and cannot cause a write");

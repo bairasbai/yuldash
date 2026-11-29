@@ -8,7 +8,7 @@ const section = source.match(/const lookupAssignment = useCallback\(([\s\S]+?), 
 assert.ok(section, "dashboard must run a server lookup, even without a saved trip");
 const { code } = await transform("return " + section, { loader: "ts", target: "node22" });
 const keys = ["recoveryRead", "offerReady", "setRecovery", "setOffer", "setOfferBlocked",
-  "getAccountSession", "readDriverCurrentOrder", "isAccountSession", "activeIdRef", "acceptInFlight", "setCurrentActive"];
+  "getAccountSession", "recoverRecordedDriverAccept", "readDriverCurrentOrder", "isAccountSession", "activeIdRef", "acceptInFlight", "setCurrentActive"];
 const callback = new Function(...keys, code);
 
 const driver = { userId: 17, generation: "test" };
@@ -20,10 +20,12 @@ function fixture() {
   const offers = { current: true };
   const pending = { current: false };
   const requests = [];
+  const evidence = [];
   const run = callback(read, offers, x => { state = x; }, () => {}, () => {},
-    () => current, (owner, signal) => new Promise(resolve => requests.push({ owner, signal, resolve })),
+    () => current, (owner, signal) => new Promise(resolve => evidence.push({ owner, signal, resolve })),
+    (owner, signal) => new Promise(resolve => requests.push({ owner, signal, resolve })),
     x => x === current, activeId, pending, x => { active = x; activeId.current = x.id; });
-  return { run, offers, pending, requests, activeId, state: () => state, active: () => active,
+  return { run, offers, pending, requests, evidence, activeId, state: () => state, active: () => active,
     switchAccount: () => { current = { ...driver, generation: "new-login" }; } };
 }
 async function check(f, result, id) {
@@ -45,8 +47,12 @@ const found = { state: "active", order };
   assert.equal(f.active(), order);
   assert.equal(f.offers.current, true);
   assert.equal(f.requests.length, 2);
+  assert.equal(f.evidence.length, 1);
+  assert.equal(f.evidence[0].signal.aborted, true);
+  f.evidence[0].resolve("retired");
+  assert.equal(f.active(), order);
 }
-console.log("✓ cold dashboard offers explicit resume; the click rereads before opening");
+console.log("✓ cold dashboard offers explicit resume while old evidence hangs; the click rereads without waiting for it");
 {
   const f = fixture();
   await check(f, found);

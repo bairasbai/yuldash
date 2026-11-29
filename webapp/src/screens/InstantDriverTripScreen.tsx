@@ -20,6 +20,7 @@ import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { readDriverCurrentOrder, type DriverCurrentOrder } from "../api/driverCurrentOrder";
+import { recoverRecordedDriverAccept } from "../api/driverRecordedAccept";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { commissionLabel } from "../utils/commissionLabel";
 import {
@@ -280,6 +281,8 @@ export default function InstantDriverTripScreen() {
     setOffer(null);
     setOfferBlocked(null);
     const owner = getAccountSession();
+    // Old Accept evidence must not delay or change the current-trip lookup.
+    if (owner && openId === undefined) void recoverRecordedDriverAccept(owner, read.signal);
     const found: DriverCurrentOrder = owner
       ? await readDriverCurrentOrder(owner, read.signal)
       : { state: "unavailable" };
