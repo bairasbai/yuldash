@@ -100,9 +100,21 @@ export async function readRecordedDriverAccept(
 }
 
 type DriverRecordedEvidence = DriverRecordedOutcome | "none" | "legacy";
+export type DriverRecordedRetirement = DriverRecordedOutcome | "obsolete" | "not-sent";
 
-/** Only cleans up local Accept evidence; the dashboard reads the current trip independently. */
-export async function recoverRecordedDriverAccept(owner: Owner, signal: AbortSignal): Promise<DriverRecordedEvidence> {
+/** Foreground recovery only reads the outcome; current trip is looked up independently. */
+export function recoverRecordedDriverAccept(owner: Owner, signal: AbortSignal): Promise<DriverRecordedEvidence> {
+  return checkPreviousDriverAccept<never>(owner, signal);
+}
+
+/** Explicit recovery tap. Never submits or replays Accept, even if no pending attempt survives. */
+export function resolvePreviousDriverAccept(owner: Owner, signal: AbortSignal) {
+  return checkPreviousDriverAccept(owner, signal, binding => retireExpiredRecordedDriverAccept(owner, binding, signal));
+}
+
+async function checkPreviousDriverAccept<T extends DriverRecordedRetirement = never>(
+  owner: Owner, signal: AbortSignal, onUnknown?: (binding: ProofBinding) => Promise<T>,
+): Promise<DriverRecordedEvidence | T> {
   const valid = () => !signal.aborted && isAccountSession(owner);
   if (!valid()) return "session-changed";
 
@@ -116,13 +128,12 @@ export async function recoverRecordedDriverAccept(owner: Owner, signal: AbortSig
       // A new pending tap reserved by another tab cannot be removed by this response.
       await releaseDriverAccept(owner.generation, stored.attempt);
     }
+    if (evidence === "unknown" && onUnknown) return await onUnknown(stored);
     return valid() ? evidence : "session-changed";
   } catch {
     return valid() ? "unavailable" : "session-changed";
   }
 }
-
-export type DriverRecordedRetirement = DriverRecordedOutcome | "obsolete" | "not-sent";
 
 /** Explicit recovery action only. Obsolete fences the old write; it is not evidence of an active trip. */
 export async function retireExpiredRecordedDriverAccept(

@@ -327,3 +327,51 @@ try {
   Date.now = clock;
 }
 console.log("✓ Explicit expired-offer retirement is exact, rollback-safe, and never resolves a newer pending tap");
+
+const resolve = () => api.resolvePreviousDriverAccept(retireOwner, signal);
+const wires = () => calls.map(wire => [wire.method, wire.url.pathname]);
+const readPath = ["GET", "/instant/driver/accept-status/v2"];
+const retirePath = ["POST", "/instant/orders/42/accept-retirement/v3"];
+assert.equal(await api.releaseDriverAccept(retireOwner.generation, freshOffer.attempt), true);
+calls.length = 0;
+assert.equal(await resolve(), "none");
+assert.deepEqual(wires(), []);
+
+assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
+reply = () => json({ state: "unknown" });
+assert.equal(await api.recoverRecordedDriverAccept(retireOwner, signal), "unknown");
+assert.deepEqual(wires(), [readPath], "opening the screen must never retire an offer");
+assert.deepEqual(await readPending(), expiring);
+
+calls.length = 0;
+reply = () => json({}, 503);
+assert.equal(await resolve(), "unavailable");
+assert.deepEqual(wires(), [readPath], "a failed read does not authorize retirement");
+assert.deepEqual(await readPending(), expiring);
+
+calls.length = 0;
+reply = () => json({ state: "committed" });
+assert.equal(await resolve(), "committed");
+assert.deepEqual(wires(), [readPath], "confirmed outcome needs no retirement");
+assert.equal(await readPending(), null);
+
+calls.length = 0;
+assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
+reply = wire => json({ state: wire.method === "GET" ? "unknown" : "obsolete" });
+assert.equal(await resolve(), "obsolete");
+assert.deepEqual(wires(), [readPath, retirePath]);
+assert.equal(await readPending(), null);
+assert.equal(await api.reserveDriverAccept(retireOwner.generation, freshOffer), true);
+assert.equal(await api.releaseDriverAccept(retireOwner.generation, freshOffer.attempt), true);
+
+calls.length = 0;
+assert.equal(await api.reserveDriverAccept(retireOwner.generation, expiring), true);
+reply = async () => {
+  assert.equal(await api.releaseDriverAccept(retireOwner.generation, expiring.attempt), true);
+  assert.equal(await api.reserveDriverAccept(retireOwner.generation, freshOffer), true);
+  return json({ state: "unknown" });
+};
+assert.equal(await resolve(), "not-sent");
+assert.deepEqual(wires(), [readPath], "a different saved tap cannot be retired by an old status read");
+assert.deepEqual(await readPending(), freshOffer);
+console.log("✓ Explicit recovery checks the original attempt before any retirement and never replays Accept");
