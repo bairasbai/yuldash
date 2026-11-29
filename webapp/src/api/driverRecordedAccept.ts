@@ -1,6 +1,7 @@
-import { type DriverAcceptPending, readDriverAcceptPending, reserveDriverAccept, validDriverAcceptPending } from "../utils/driverAcceptPending";
+import { type DriverAcceptPending, readDriverAcceptPending, releaseDriverAccept, reserveDriverAccept, validDriverAcceptPending } from "../utils/driverAcceptPending";
 import { ApiError, apiCommand, isAccountSession } from "./client";
 import type { DriverAcceptResult } from "./driverAcceptOffer";
+import { type DriverCurrentOrder, readDriverCurrentOrder } from "./driverCurrentOrder";
 import type { InstantOrder } from "./instant";
 
 type Owner = Parameters<typeof isAccountSession>[0];
@@ -92,4 +93,40 @@ export async function readRecordedDriverAccept(
   } catch {
     return valid() ? "unavailable" : "session-changed";
   }
+}
+
+export type DriverRecordedRecovery = {
+  evidence: DriverRecordedOutcome | "none" | "legacy";
+  current: DriverCurrentOrder;
+};
+
+/** Read-only on the wire. A finished old assignment is not permission to open it as current. */
+export async function recoverRecordedDriverAccept(owner: Owner, signal: AbortSignal): Promise<DriverRecordedRecovery> {
+  const valid = () => !signal.aborted && isAccountSession(owner);
+  const stopped = { evidence: "session-changed", current: { state: "session-changed" } } as const;
+  if (!valid()) return stopped;
+
+  let evidence: DriverRecordedRecovery["evidence"] = "unavailable";
+  try {
+    const stored = await readDriverAcceptPending(owner.generation);
+    if (!valid()) return stopped;
+    if (protectedBinding(stored)) {
+      evidence = await readRecordedDriverAccept(owner, stored, signal);
+      if (!valid() || evidence === "session-changed") return stopped;
+      // Only exact terminal evidence retires this local attempt. A new pending tap
+      // reserved in another context after this read cannot be removed by this response.
+      if (evidence === "committed" || evidence === "retired") {
+        await releaseDriverAccept(owner.generation, stored.attempt);
+      }
+    } else {
+      evidence = stored ? "legacy" : "none";
+    }
+  } catch {
+    evidence = "unavailable";
+  }
+  if (!valid()) return stopped;
+
+  const current = await readDriverCurrentOrder(owner, signal);
+  if (!valid() || current.state === "session-changed") return stopped;
+  return { evidence, current };
 }

@@ -135,6 +135,40 @@ assert.deepEqual(calls.map(x => x.method), ["POST", "GET"]);
 assert.equal(await reopened.releaseDriverAccept(owner.generation, pending.attempt), true);
 console.log("✓ Two independent module contexts plus reload share a single send; recovery is read-only");
 
+assert.equal(await api.reserveDriverAccept(owner.generation, input), true);
+calls.length = 0;
+reply = wire => wire.url.pathname.endsWith("accept-status/v2") ? json({ state: "committed" }) : json({ order_id: null });
+assert.deepEqual(await api.recoverRecordedDriverAccept(owner, signal), { evidence: "committed", current: { state: "none" } });
+assert.equal(await api.readDriverAcceptPending(owner.generation), null);
+assert.deepEqual(calls.map(x => x.url.pathname), ["/instant/driver/accept-status/v2", "/instant/driver/current-order"]);
+assert.ok(calls.every(x => x.method === "GET"));
+console.log("✓ Finished Accept evidence clears the old intent without opening the ended ride");
+
+assert.equal(await api.reserveDriverAccept(owner.generation, input), true);
+for (const response of [json({ state: "unknown" }), json({}, 404)]) {
+  reply = wire => wire.url.pathname.endsWith("accept-status/v2") ? response : json({ order_id: null });
+  const state = await api.recoverRecordedDriverAccept(owner, signal);
+  assert.equal(state.evidence, response.ok ? "unknown" : "unavailable");
+  assert.equal(state.current.state, "none");
+  assert.deepEqual(await api.readDriverAcceptPending(owner.generation), input);
+}
+const next = { ...input, orderId: 43, attempt: "a05acd14-fc33-4ecf-a000-000000000099" };
+reply = async wire => {
+  if (wire.url.pathname.endsWith("accept-status/v2")) {
+    assert.equal(await release(), true);
+    assert.equal(await api.reserveDriverAccept(owner.generation, next), true);
+    return json({ state: "retired" });
+  }
+  if (wire.url.pathname.endsWith("current-order")) return json({ order_id: 43 });
+  assert.equal(wire.url.pathname, "/instant/orders/43");
+  return json({ ...order, id: 43, status: "onboard" });
+};
+assert.deepEqual(await api.recoverRecordedDriverAccept(owner, signal), {
+  evidence: "retired", current: { state: "active", order: { ...order, id: 43, status: "onboard" } },
+});
+assert.deepEqual(await api.readDriverAcceptPending(owner.generation), next);
+console.log("✓ Unknown stays pending, and late terminal evidence cannot clear the newer attempt or redirect to the old order");
+
 calls.length = 0;
 reply = async () => {
   await api.setSession(token(8), "new-account-refresh");
