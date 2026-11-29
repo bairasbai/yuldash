@@ -198,7 +198,7 @@ for (const [outcome, suppressed] of [["not-sent", false], ["unknown", true]]) {
 console.log("✓ Malformed offer remains visible with a bilingual explanation; ambiguous Skip is never replayed");
 assert.match(screen, /skipIssue\?\.key === driverOfferCardKey\(offer\) \? skipIssue\.text/);
 
-const waitingForAccept = screenFixture(false, true);
+const waitingForAccept = screenFixture(false, JSON.stringify(screenOffer));
 await waitingForAccept.bind().skip();
 assert.deepEqual(waitingForAccept.calls, [], "unresolved Accept blocks the same screen from skipping");
 
@@ -229,6 +229,24 @@ pendingScreen.waiters[0]({ outcome: "accept-pending" });
 await blockedSkip;
 assert.equal(pendingScreen.offer(), screenOffer);
 assert.equal(pendingScreen.suppressed(), null);
-assert.equal(pendingScreen.checkAccept(), true);
+assert.equal(pendingScreen.checkAccept(), JSON.stringify(screenOffer));
 assert.equal(pendingScreen.panel(), null);
 console.log("✓ A blocked Skip keeps the card and switches its action to checking the previous Accept");
+
+// Retaining the check for A must not block Skip on a same-ID fresh revision B.
+const savedAKey = JSON.stringify(screenOffer);
+const revisedB = { ...screenOffer, accept_offer_revision: "b".repeat(64) };
+const revisedScreen = screenFixture(false, savedAKey);
+await revisedScreen.bind().skip();
+assert.deepEqual(revisedScreen.calls, []);
+revisedScreen.show(revisedB);
+const skipB = revisedScreen.bind(revisedB).skip();
+assert.equal(revisedScreen.calls.length, 1, "a new screen card may be skipped while A still needs verification");
+assert.deepEqual(revisedScreen.calls[0].at(-1), revisedB);
+revisedScreen.waiters[0]({ outcome: "released", feedback: screenReceipt });
+await skipB;
+assert.equal(revisedScreen.offer(), null);
+assert.equal(revisedScreen.panel()?.feedback, screenReceipt);
+console.log("✓ Screen keeps the old Accept check but sends exactly one Skip for the fresh revision");
+assert.match(screen, /blockSkip=\{needsAcceptCheck === driverOfferCardKey\(offer\)\}/);
+assert.match(screen, /onClick=\{skipOnce\} disabled=\{accepting \|\| blockSkip \|\| !canAccept\}/);

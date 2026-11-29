@@ -213,7 +213,8 @@ export default function InstantDriverTripScreen() {
   const acceptInFlight = useRef(false);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
-  const [needsAcceptCheck, setNeedsAcceptCheck] = useState(false);
+  // A key blocks Skip only on that exact card; true means the saved offer is not identified here.
+  const [needsAcceptCheck, setNeedsAcceptCheck] = useState<string | boolean>(false);
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
   const [recovery, setRecovery] = useState<DriverCurrentOrder | null>(null);
@@ -565,7 +566,7 @@ export default function InstantDriverTripScreen() {
         return "accepted";
       }
       if (result.outcome === "not-sent") { notSent(); return "retry"; }
-      setNeedsAcceptCheck(true);
+      setNeedsAcceptCheck(result.outcome === "already-pending" ? true : key);
       if (result.outcome === "changed") {
         dismissExpiredOffer(key);
         return "closed";
@@ -638,11 +639,11 @@ export default function InstantDriverTripScreen() {
 
   async function skip() {
     if (!offer || !offerReady.current || acceptInFlight.current || !(serverMs(offer.offer_expires_at) > Date.now())) return;
-    if (needsAcceptCheck) return;
     const owner = getAccountSession();
     const signal = skipLifecycle.current?.signal;
     const key = driverOfferCardKey(offer);
-    if (!owner || !signal || signal.aborted || (lastSkipped.current === key || skipInFlight.current.has(key))) return;
+    if (needsAcceptCheck === key ||
+        !owner || !signal || signal.aborted || lastSkipped.current === key || skipInFlight.current.has(key)) return;
     if (!shownDriverOfferIdentity(offer)) {
       setSkipIssue({ key, text: appText(
         "Пропуск не отправлен: данные предложения неполные.",
@@ -660,7 +661,7 @@ export default function InstantDriverTripScreen() {
     if (latestSkip.current !== key) return;
     if (signal.aborted || !isAccountSession(owner) || result.outcome === "session-changed") return;
     if (result.outcome === "accept-pending") {
-      setNeedsAcceptCheck(true);
+      setNeedsAcceptCheck(key);
       return;
     }
     if (result.outcome === "not-sent") {
@@ -901,6 +902,7 @@ export default function InstantDriverTripScreen() {
             note={skipIssue?.key === driverOfferCardKey(offer) ? skipIssue.text : acceptNote}
             onAccept={accept}
             onCheck={needsAcceptCheck ? () => void checkPreviousAccept() : undefined}
+            blockSkip={needsAcceptCheck === driverOfferCardKey(offer)}
             onSkip={skip}
             onExpire={dismissExpiredOffer}
           />
@@ -1275,6 +1277,7 @@ function OfferOverlay({
   note,
   onAccept,
   onCheck,
+  blockSkip,
   onSkip,
   onExpire,
 }: {
@@ -1283,6 +1286,7 @@ function OfferOverlay({
   note: string;
   onAccept: () => Promise<"accepted" | "retry" | "closed">;
   onCheck?: () => void;
+  blockSkip: boolean;
   onSkip: () => void;
   onExpire: (offerKey: string) => void;
 }) {
@@ -1473,7 +1477,7 @@ function OfferOverlay({
 
         {/* Решение закреплено вне прокрутки: отказ не выглядит опасным, принятие — самое заметное. */}
         <div className="toffer__actions">
-          <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting || !!onCheck || !canAccept}>
+          <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting || blockSkip || !canAccept}>
             {appText("Пропустить", "Үткәреп ебәреү")}
           </button>
           <button type="button" className="btn-primary toffer__btn" onClick={onCheck ?? beginAccept} disabled={accepting || (!onCheck && !canAccept)}>

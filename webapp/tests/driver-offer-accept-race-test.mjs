@@ -157,10 +157,12 @@ if (!actions[1]?.includes("function checkPreviousAccept(")) {
     return { outcome: await (needsCheck ? callback.checkPreviousAccept() : callback.accept()), seen };
   }
   const lost = await scenario({ outcome: "unknown" });
-  check(lost.outcome === "retry" && JSON.stringify(lost.seen) === JSON.stringify([["tap", owner, binding], ["needsCheck", true]]),
+  check(lost.outcome === "retry" && JSON.stringify(lost.seen) === JSON.stringify([["tap", owner, binding], ["needsCheck", "offerA"]]),
     "неизвестный результат переключает на проверку без второго принятия и не стирает карточку");
   const secondTab = await scenario({ outcome: "already-pending" });
-  check(JSON.stringify(secondTab) === JSON.stringify(lost), "другая вкладка не запускает повторное принятие");
+  check(secondTab.outcome === "retry" &&
+    JSON.stringify(secondTab.seen) === JSON.stringify([["tap", owner, binding], ["needsCheck", true]]),
+    "другая вкладка не запускает повторное принятие и не помечает непроверенную карточку как исходную");
   const notSent = await scenario({ outcome: "not-sent" });
   check(notSent.outcome === "retry" && notSent.seen.map(x => x[0]).join(",") === "tap,note",
     "заведомо неотправленный запрос оставляет карточку и честное объяснение");
