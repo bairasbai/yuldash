@@ -1,10 +1,12 @@
 package com.yuldash.app
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -14,8 +16,15 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yuldash.app.data.TripReceiptDto
+import com.yuldash.app.data.parseDriverBookingDto
 import com.yuldash.app.ui.theme.YuldashTheme
+import java.time.Duration
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -23,6 +32,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 
 /** Production receipt, including its actual screen/card insets; no network or actions. */
 @RunWith(RobolectricTestRunner::class)
@@ -41,6 +51,105 @@ class ReceiptDriverNameLayoutTest {
     @Test fun normalBashkirUnverifiedName() = verify(AppLanguage.Ba, false, 411, 1f)
     @Test fun reportedNameFitsNarrowRussianReceipt() = verify(AppLanguage.Ru, true, 320, 1.3f, "Тестовый водитель")
     @Test fun reportedNameFitsNarrowBashkirReceipt() = verify(AppLanguage.Ba, true, 320, 1.3f, "Тестовый водитель")
+
+    @Test fun driverReceiptWithoutAValidWindowHidesPrivateStops() {
+        val receipt = TripReceiptDto(
+            bookingId = 77, rideId = 7, role = "driver",
+            fromCity = "Сибай", toCity = "Акъяр", departAt = "2026-10-18T10:00:00Z",
+            seats = 1, amount = 700, payMethod = "negotiate", paid = false,
+            driverName = "Тестовый водитель", driverVerified = true,
+            pickupStop = "Ургаза", dropoffStop = "Бурибай",
+        )
+        compose.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    ReceiptIdentityCard(receipt)
+                }
+            }
+        }
+        compose.onNodeWithText("Поездка завершена").assertIsDisplayed()
+        compose.onNodeWithText("Ургаза → Бурибай").assertDoesNotExist()
+    }
+
+    @Test fun driverReceiptHidesExpiredSegmentAndKeepsTheRideSummary() {
+        val receipt = mutableStateOf(TripReceiptDto(
+            bookingId = 77, rideId = 7, role = "driver",
+            fromCity = "Сибай", toCity = "Акъяр", departAt = "2026-10-18T10:00:00Z",
+            seats = 1, amount = 700, payMethod = "negotiate", paid = false,
+            driverName = "Тестовый водитель", driverVerified = true,
+            pickupStop = "Ургаза", dropoffStop = "Бурибай",
+            completedContactDeadlineElapsedMs = SystemClock.elapsedRealtime() + 60_000L,
+        ))
+        compose.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    ReceiptIdentityCard(receipt.value)
+                }
+            }
+        }
+        compose.onNodeWithText("Ургаза → Бурибай").assertIsDisplayed()
+        compose.runOnIdle {
+            receipt.value = receipt.value.copy(completedContactDeadlineElapsedMs = SystemClock.elapsedRealtime())
+        }
+        compose.onNodeWithText("Твой участок").assertDoesNotExist()
+        compose.onNodeWithText("Ургаза → Бурибай").assertDoesNotExist()
+        compose.onNodeWithText("Поездка завершена").assertIsDisplayed()
+    }
+
+    @Test fun driverReceiptAndCabinetKeepPrivateStopsHiddenWhenResumedAfterExpiry() {
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        val started = SystemClock.elapsedRealtime()
+        val windowMs = 60_000L
+        val receipt = TripReceiptDto(
+            bookingId = 77, rideId = 7, role = "driver",
+            fromCity = "Сибай", toCity = "Акъяр", departAt = "2026-10-18T10:00:00Z",
+            seats = 1, amount = 700, payMethod = "negotiate", paid = false,
+            driverName = "Тестовый водитель", driverVerified = true,
+            pickupStop = "Ургаза", dropoffStop = "Бурибай",
+            completedContactDeadlineElapsedMs = started + windowMs,
+        )
+        val row = parseDriverBookingDto(JSONObject()
+            .put("booking_id", 77)
+            .put("passenger_name", "Тестовый пассажир")
+            .put("status", "done")
+            .put("route", "Сибай → Акъяр")
+            .put("pickup_stop", "Ургаза")
+            .put("dropoff_stop", "Бурибай")
+            .put("ride_has_stops", true)
+            .put("completed_contact_remaining_ms", windowMs), started)
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(
+                    LocalAppLanguage provides AppLanguage.Ru,
+                    LocalLifecycleOwner provides owner,
+                ) {
+                    Column {
+                        ReceiptIdentityCard(receipt)
+                        PassengerRow(row)
+                    }
+                }
+            }
+        }
+        val receiptSegment = compose.onNodeWithText("Ургаза → Бурибай")
+        val cabinetSegment = compose.onNodeWithText("Участок: Ургаза → Бурибай")
+        receiptSegment.assertExists()
+        cabinetSegment.assertExists()
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+        receiptSegment.assertDoesNotExist()
+        cabinetSegment.assertDoesNotExist()
+        compose.runOnIdle {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(windowMs))
+            owner.registry.currentState = Lifecycle.State.RESUMED
+        }
+        receiptSegment.assertDoesNotExist()
+        cabinetSegment.assertDoesNotExist()
+        compose.onNodeWithText("Поездка завершена").assertExists()
+        compose.onNodeWithText("Тестовый пассажир").assertExists()
+    }
 
     private fun verify(language: AppLanguage, verified: Boolean, width: Int, fontScale: Float,
         name: String = if (language == AppLanguage.Ru) "Мухаметдинов Александр Рамилевич" else "Мөхәмәтйәров Ғабдулла Йосоп улы") {
