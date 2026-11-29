@@ -36,7 +36,13 @@ export async function acceptRecordedDriverTap(
   } catch {
     return { outcome: valid() ? "not-sent" : "session-changed" };
   }
-  return submitRecordedDriverAccept(owner, binding, signal);
+  const result = await submitRecordedDriverAccept(owner, binding, signal);
+  if (result.outcome === "not-sent" && valid()) {
+    // The wire gate denied this tap. Clear only its reservation, never another tab's
+    // replacement or a tap whose POST may have reached the server.
+    await releaseDriverAccept(owner.generation, binding.attempt).catch(() => false);
+  }
+  return valid() ? result : { outcome: "session-changed" };
 }
 
 /** Only the caller that created the row enters this path. */

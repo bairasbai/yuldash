@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { fileURLToPath } from "node:url";
 
 globalThis.indexedDB = new IDBFactory();
@@ -375,3 +375,43 @@ assert.equal(await resolve(), "not-sent");
 assert.deepEqual(wires(), [readPath], "a different saved tap cannot be retired by an old status read");
 assert.deepEqual(await readPending(), freshOffer);
 console.log("✓ Explicit recovery checks the original attempt before any retirement and never replays Accept");
+
+assert.equal(await api.releaseDriverAccept(retireOwner.generation, freshOffer.attempt), true);
+const get = IDBObjectStore.prototype.get;
+const pendingKey = "taxi-driver-accept-pending";
+const failPendingReadsFrom = async (first, last, action) => {
+  let reads = 0;
+  IDBObjectStore.prototype.get = function (key) {
+    if (key === pendingKey && ++reads >= first && reads <= last) throw new Error("synthetic IndexedDB read failure");
+    return get.call(this, key);
+  };
+  try {
+    return await action();
+  } finally {
+    IDBObjectStore.prototype.get = get;
+  }
+};
+const tap = binding => api.acceptRecordedDriverTap(retireOwner, binding, signal);
+calls.length = 0;
+reply = () => { throw new Error("unexpected wire"); };
+assert.deepEqual(await failPendingReadsFrom(2, 2, () => tap(expiring)), { outcome: "not-sent" });
+assert.deepEqual(wires(), [], "failed preflight must not contact the server");
+assert.equal(await readPending(), null, "a known-unsent tap must not block a later offer");
+reply = () => json({ ...order, id: freshOffer.orderId, driver_id: retireOwner.userId });
+assert.equal((await tap(freshOffer)).outcome, "accepted");
+assert.deepEqual(wires(), [["POST", "/instant/orders/46/accept/v3"]]);
+assert.equal(await api.releaseDriverAccept(retireOwner.generation, freshOffer.attempt), true);
+
+calls.length = 0;
+assert.deepEqual(await failPendingReadsFrom(2, Infinity, () => tap(expiring)), { outcome: "not-sent" });
+assert.deepEqual(wires(), []);
+assert.deepEqual(await readPending(), expiring, "failed cleanup leaves the exact record available for recovery");
+assert.equal(await api.releaseDriverAccept(retireOwner.generation, expiring.attempt), true);
+
+reply = () => { throw new TypeError("response lost after request"); };
+assert.deepEqual(await tap(expiring), { outcome: "unknown" });
+assert.deepEqual(wires(), [["POST", "/instant/orders/42/accept/v3"]]);
+assert.deepEqual(await readPending(), expiring, "an ambiguous send still needs server evidence");
+assert.deepEqual(await tap(freshOffer), { outcome: "already-pending" });
+assert.equal(calls.length, 1);
+console.log("✓ Known-unsent cleanup is distinct from a lost Accept reply and persistent storage failure");
