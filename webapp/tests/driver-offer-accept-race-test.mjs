@@ -128,16 +128,16 @@ for (const [oldResponse, newResponse, expected, label] of [
 
 
 // Simulate committed offers and a replay of their effects, not audio hardware.
-const offerAlert = screen.match(/  const offerAlertKey = [^\n]+\n  useEffect\(\(\) => \{[\s\S]+?\n  }, \[offerAlertKey\]\);/)?.[0];
+const offerAlert = screen.match(/  const offerAlertKey = [^\n]+\n  useEffect\(\(\) => \{[\s\S]+?\n  }, \[offerAlertKey, offerSound\]\);/)?.[0];
 if (!offerAlert) {
   check(false, "сигнал привязан к показанному предложению, а не к обновлению React state");
 } else {
   const { code: alertCode } = await transform(keySource + "\n" + offerAlert, { loader: "ts", target: "node22" });
-  const render = new Function("offer", "online", "active", "recovery", "alertedOffer", "useEffect", "ringOffer", alertCode);
+  const render = new Function("offer", "online", "active", "recovery", "alertedOffer", "useEffect", "offerSound", alertCode);
   const alerted = { current: null };
   let rings = 0;
   const commit = (offer, online = true) => render(offer, online, null, { state: "none" }, alerted,
-    effect => { effect(); effect(); }, () => ++rings);
+    effect => { effect(); effect(); }, { ring: () => ++rings });
   commit(offerA.offer);
   commit({ ...offerA.offer });
   check(rings === 1, "первая карточка сигналит один раз, повторный poll и replay эффекта молчат");
@@ -151,6 +151,77 @@ if (!offerAlert) {
   check(rings === 3, "повторно выданный заказ с новым сроком сигналит");
 }
 check(!polling?.includes("ringOffer("), "опрос не запускает звук изнутри функции обновления React");
+
+
+const { code: soundCode } = await transform(
+  readFileSync(join(HERE, "../src/utils/taxiOfferSound.ts"), "utf8").replace("export class", "class"), { loader: "ts", target: "node22" });
+const contexts = [];
+let vibrations = 0;
+class SuspendedAudio {
+  state = "suspended";
+  destination = {};
+  currentTime = 1;
+  starts = 0;
+  resumes = 0;
+  closes = 0;
+  disconnected = 0;
+  constructor() { contexts.push(this); }
+  resume() {
+    this.resumes++;
+    return new Promise(resolve => { this.finishResume = () => {
+      if (this.state !== "closed") this.state = "running";
+      resolve();
+    }; });
+  }
+  close() { this.closes++; this.state = "closed"; return Promise.resolve(); }
+  createOscillator() {
+    const node = { connect() {}, frequency: {}, start: () => this.starts++,
+      stop: () => node.onended(), disconnect: () => ++this.disconnected };
+    return node;
+  }
+  createGain() {
+    return { connect() {}, disconnect: () => ++this.disconnected,
+      gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} } };
+  }
+}
+const browser = { AudioContext: SuspendedAudio };
+const makeSound = new Function("window", "navigator", soundCode + "\nreturn new TaxiOfferSound();");
+const sound = makeSound(browser, { vibrate: () => ++vibrations });
+sound.ring();
+sound.ring();
+check(contexts.length === 1 && contexts[0].starts === 0 && vibrations === 2,
+  "холодное открытие не копит беззвучные сигналы и не создаёт отдельный аудиоконтекст на оффер");
+sound.unlock();
+sound.unlock();
+check(contexts[0].resumes === 1, "пока разблокировка выполняется, повторный клик не дублирует её");
+contexts[0].finishResume();
+await Promise.resolve();
+check(contexts[0].starts === 0, "разблокировка не проигрывает просроченные сигналы");
+sound.ring();
+sound.ring();
+check(contexts.length === 1 && contexts[0].starts === 2 && contexts[0].disconnected === 4,
+  "после жеста два разных предложения используют один работающий контекст, узлы освобождаются");
+sound.close();
+sound.close();
+check(contexts[0].closes === 1, "выход с линии или размонтирование закрывают аудиоконтекст один раз");
+sound.unlock();
+const previousShift = contexts[1];
+sound.close();
+sound.unlock();
+const nextShift = contexts[2];
+previousShift.finishResume();
+await Promise.resolve();
+await Promise.resolve();
+await Promise.resolve();
+sound.unlock();
+check(previousShift.closes === 1 && nextShift.resumes === 1,
+  "позднее возобновление закрытой смены не меняет звук новой смены");
+nextShift.finishResume();
+sound.close();
+check(/if \(next\) offerSound\.unlock\(\);[\s\S]*?await setDriverOnline\(next\)/.test(screen) &&
+  screen.includes('if (event.isTrusted) offerSound.unlock()') &&
+  screen.includes('return () => window.removeEventListener("click", unlockAfterReopen, true)'),
+  "обычная кнопка разблокирует звук до сетевого ожидания, после возврата работает настоящий клик");
 
 const actions = screen.match(/  (async function accept\(\):[\s\S]*?)\n  \/\*\*/) ?? [];
 if (!actions[1]?.includes("function checkPreviousAccept(")) {

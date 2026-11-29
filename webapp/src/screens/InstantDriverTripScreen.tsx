@@ -25,6 +25,7 @@ import { acceptRecordedDriverTap, bindShownDriverAccept, recoverRecordedDriverAc
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { releaseDriverAccept } from "../utils/driverAcceptPending";
 import { commissionLabel } from "../utils/commissionLabel";
+import { TaxiOfferSound } from "../utils/taxiOfferSound";
 import {
   fetchTaxiApplication,
   sendPresence,
@@ -114,34 +115,6 @@ const BLOCKED_COPY: Record<string, { title: [string, string]; detail: [string, s
     detail: ["Ответим, как только разберём", "Тикшереп бөткәс яуап бирербеҙ"],
   },
 };
-
-// Короткий сигнал оффера (WebAudio) + вибрация — вместо звонка на вебе.
-function ringOffer() {
-  try {
-    const AC = (window as any).AudioContext || (window as any).webkitAudioContext;
-    if (AC) {
-      const ctx = new AC();
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.connect(g);
-      g.connect(ctx.destination);
-      o.type = "sine";
-      o.frequency.value = 880;
-      g.gain.setValueAtTime(0.001, ctx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.05);
-      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
-      o.start();
-      o.stop(ctx.currentTime + 0.65);
-    }
-  } catch {
-    /* звук не критичен */
-  }
-  try {
-    navigator.vibrate?.([200, 100, 200]);
-  } catch {
-    /* вибро не критично */
-  }
-}
 
 /** «1,5» — километры с запятой (formatOfferKm). */
 function km1(value: number): string {
@@ -446,13 +419,25 @@ export default function InstantDriverTripScreen() {
     };
   }, [online, active, recovery?.state]);
 
+  const [offerSound] = useState(() => new TaxiOfferSound());
+  useEffect(() => () => offerSound.close(), [offerSound]);
+  useEffect(() => {
+    if (!online) { offerSound.close(); return; }
+    // Also covers reopening an already online shift: the first real click unlocks audio.
+    function unlockAfterReopen(event: MouseEvent) {
+      if (event.isTrusted) offerSound.unlock();
+    }
+    window.addEventListener("click", unlockAfterReopen, true);
+    return () => window.removeEventListener("click", unlockAfterReopen, true);
+  }, [online, offerSound]);
+
   const alertedOffer = useRef<string | null>(null);
   const offerAlertKey = offer && online && !active && recovery?.state === "none" ? driverOfferCardKey(offer) : null;
   useEffect(() => {
     if (alertedOffer.current === offerAlertKey) return;
     alertedOffer.current = offerAlertKey;
-    if (offerAlertKey !== null) ringOffer();
-  }, [offerAlertKey]);
+    if (offerAlertKey !== null) offerSound.ring();
+  }, [offerAlertKey, offerSound]);
 
   // ---------------- Спрос рядом: раз в минуту, пока на линии без поездки ----------------
   useEffect(() => {
@@ -533,6 +518,7 @@ export default function InstantDriverTripScreen() {
     if (!driver || onlineBusy) return;
     setOnlineBusy(true);
     const next = !driver.online;
+    if (next) offerSound.unlock();
     setDriver({ ...driver, online: next });
     try {
       await setDriverOnline(next);
