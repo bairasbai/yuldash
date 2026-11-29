@@ -217,6 +217,7 @@ export default function InstantDriverTripScreen() {
   const activeIdRef = useRef<number | null>(null);
   const [recovery, setRecovery] = useState<DriverCurrentOrder | null>(null);
   const recoveryRead = useRef<AbortController | null>(null);
+  const evidenceRead = useRef<AbortController | null>(null);
   const offerReady = useRef(false);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
   const [endedNote, setEndedNote] = useState("");
@@ -272,36 +273,65 @@ export default function InstantDriverTripScreen() {
   }, [load]);
 
   // Назначенную поездку можно открыть и вне линии, не дожидаясь статуса заявки.
-  const lookupAssignment = useCallback(async (openId?: number) => {
+  const lookupAssignment = useCallback(async (openId?: number, quiet = false) => {
+    if (quiet && (recoveryRead.current || activeIdRef.current !== null || acceptInFlight.current)) return;
     recoveryRead.current?.abort();
     const read = new AbortController();
     recoveryRead.current = read;
-    offerReady.current = false;
-    setRecovery(null);
-    setOffer(null);
-    setOfferBlocked(null);
+    if (!quiet) {
+      offerReady.current = false;
+      setRecovery(null);
+      setOffer(null);
+      setOfferBlocked(null);
+    }
     const owner = getAccountSession();
     // Old Accept evidence must not delay or change the current-trip lookup.
-    if (owner && openId === undefined) void recoverRecordedDriverAccept(owner, read.signal);
-    const found: DriverCurrentOrder = owner
-      ? await readDriverCurrentOrder(owner, read.signal)
-      : { state: "unavailable" };
-    if (read.signal.aborted || recoveryRead.current !== read ||
-        (owner && !isAccountSession(owner))) return;
-    if (activeIdRef.current !== null || acceptInFlight.current) return;
-    offerReady.current = found.state === "none";
-    setRecovery(found);
-    if (found.state === "active" && openId === found.order.id) {
-      setCurrentActive(found.order);
-      // После завершения восстановленной поездки можно снова ждать офферы.
-      offerReady.current = true;
-      setRecovery({ state: "none" });
+    if (owner && !quiet && openId === undefined) {
+      evidenceRead.current?.abort();
+      const evidence = new AbortController();
+      evidenceRead.current = evidence;
+      void recoverRecordedDriverAccept(owner, evidence.signal);
+    }
+    let found: DriverCurrentOrder = { state: "unavailable" };
+    try {
+      if (owner) found = await readDriverCurrentOrder(owner, read.signal);
+      if (read.signal.aborted || recoveryRead.current !== read ||
+          (owner && !isAccountSession(owner))) return;
+      if (activeIdRef.current !== null || acceptInFlight.current) return;
+      if (quiet && found.state !== "active" && found.state !== "none" && found.state !== "conflict") return;
+      offerReady.current = found.state === "none";
+      setRecovery(found);
+      if (quiet && found.state !== "none") {
+        setOffer(null);
+        setOfferBlocked(null);
+      }
+      if (found.state === "active" && openId === found.order.id) {
+        setCurrentActive(found.order);
+        // После завершения восстановленной поездки можно снова ждать офферы.
+        offerReady.current = true;
+        setRecovery({ state: "none" });
+      }
+    } finally {
+      if (recoveryRead.current === read) recoveryRead.current = null;
     }
   }, [setCurrentActive]);
 
   useEffect(() => {
     void lookupAssignment();
-    return () => recoveryRead.current?.abort();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void lookupAssignment(undefined, true);
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) onVisible();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onPageShow);
+      recoveryRead.current?.abort();
+      evidenceRead.current?.abort();
+    };
   }, [lookupAssignment]);
 
   // Готовность на сегодня, смена и зона — отдельными запросами: их отсутствие не должно ломать экран.
