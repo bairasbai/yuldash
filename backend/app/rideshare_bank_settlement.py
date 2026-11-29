@@ -1,6 +1,7 @@
 """Authorize a rideshare refund or payout using the owner's current Telegram session."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from fastapi.security import HTTPAuthorizationCredentials
@@ -77,6 +78,19 @@ def lock_bank_settlement(session: Session, checkout_id: int, resource: BankResou
     return BankSettlement(checkout, booking, driver, revisions)
 
 
+def require_test_settlement_deal(checkout: RideshareBankCheckout, runtime: BankRuntime) -> datetime | None:
+    if runtime.test_widget is None:
+        return None
+    if checkout.deal_closed_observed_at is not None:
+        raise BankCheckoutUnavailable("bank_deal_support_required")
+    deadline = checkout.deal_expires_at
+    if deadline is None:
+        raise BankCheckoutUnavailable("bank_deal_status_unknown")
+    if deadline <= utcnow():
+        raise BankCheckoutUnavailable("bank_deal_support_required")
+    return deadline
+
+
 def authorize_bank_settlement(session: Session, checkout_id: int, resource: BankResource, *,
                               owner_id: int, credentials: HTTPAuthorizationCredentials, command_id: UUID,
                               amount_kop: int, runtime: BankRuntime,
@@ -97,6 +111,7 @@ def authorize_bank_settlement(session: Session, checkout_id: int, resource: Bank
                 or previous.amount_kop != amount_kop or previous.settlement_kop != amount_kop):
             raise BankCheckoutUnavailable("bank_owner_command_conflict")
         return previous
+    require_test_settlement_deal(context.checkout, runtime)
     revisions = None
     if resource == BankResource.payout:
         revisions = context.payout_revisions()
@@ -118,6 +133,7 @@ def reauthorize_bank_payout(session: Session, checkout_id: int, operation_id: st
         raise BankCheckoutUnavailable("bank_owner_required")
     context = lock_bank_settlement(session, checkout_id, BankResource.payout, owner_id, runtime=runtime,
                                    credentials=credentials)
+    require_test_settlement_deal(context.checkout, runtime)
     revisions = context.payout_revisions()
     if revisions != expected_switches:
         raise BankCheckoutUnavailable("bank_switch_revision_conflict")

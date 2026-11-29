@@ -1,6 +1,8 @@
 """Owner approval, payout pauses and refund recovery against the synthetic bank."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import timedelta, timezone
 from threading import Barrier
 from uuid import uuid4
 
@@ -15,12 +17,13 @@ from app.db import engine
 from app.models import User, UserRole
 from app.owner_switches import PAID_SWITCH
 from app.rideshare_bank_accounting import BankSettlementUnavailable
-from app.rideshare_bank_booking import BankCheckoutUnavailable, bank_switches
+from app.rideshare_bank_booking import BankCheckoutUnavailable, BankTestWidget, bank_switches
 from app.rideshare_bank_dispatch import dispatch_bank_operation, reconcile_bank_operation
 from app.rideshare_bank_models import RideshareBankApproval, RideshareBankCheckout, RideshareBankOperation, RideshareBankPosting
 from app.rideshare_bank_provider import BankResource
 from app.rideshare_bank_recipient import save_bank_recipient
 from app.rideshare_bank_settlement import authorize_bank_settlement, cancel_unsent_bank_payout, reauthorize_bank_payout
+from app.timeutil import utcnow
 from test_migration_owner_switches import _isolated_database
 from test_rideshare_bank_dispatch import bank_checkout as bank_checkout
 from test_rideshare_bank_dispatch import payment_operation, send
@@ -246,5 +249,101 @@ def test_settlement_migration_retains_approved_commands(tmp_path, monkeypatch):
             command.downgrade(config, prior)
         with Session(db) as session:
             assert session.get(RideshareBankApproval, operation_id) is not None
+    finally:
+        db.dispose()
+
+
+@pytest.mark.parametrize("closed_remotely", [False, True])
+def test_test_deal_lifecycle_blocks_new_settlements_and_keeps_admitted_recovery(paid_checkout, closed_remotely):
+    service, checkout_id, owner = paid_checkout
+    runtime = replace(service.runtime, test_widget=BankTestWidget(service.provider.account_id, lambda: None))
+    with Session(engine) as session:
+        deal = session.exec(select(RideshareBankOperation).where(
+            RideshareBankOperation.checkout_id == checkout_id, RideshareBankOperation.resource == BankResource.deal.value,
+        )).one()
+        deal_operation, deal_provider = deal.id, deal.provider_id
+
+    def reserve(command):
+        with Session(engine) as session:
+            operation = authorize_bank_settlement(
+                session, checkout_id, BankResource.refund, owner_id=owner["id"], credentials=credentials(owner),
+                command_id=command, amount_kop=10_000, runtime=runtime,
+            )
+            session.commit()
+            return operation.id
+
+    def refresh_deal():
+        return reconcile_bank_operation(engine, checkout_id, deal_operation, runtime=runtime, provider=service.provider)
+
+    with pytest.raises(BankCheckoutUnavailable, match="bank_deal_status_unknown"):
+        reserve(uuid4())
+    bank_deal = service.fake.objects[deal_provider]
+    expiry = (utcnow() + timedelta(hours=1)).replace(tzinfo=timezone.utc)
+    bank_deal["expires_at"] = expiry.isoformat()
+    assert refresh_deal() == "succeeded"
+    with Session(engine) as session:
+        assert session.get_one(RideshareBankCheckout, checkout_id).deal_expires_at == expiry.replace(tzinfo=None)
+
+    command = uuid4()
+    refund_id = reserve(command)
+    if closed_remotely:
+        assert dispatch_bank_operation(engine, checkout_id, runtime=runtime, provider=service.provider,
+                                       settlement_operation_id=refund_id) == "pending"
+        bank_deal["status"] = "closed"
+    else:
+        bank_deal["expires_at"] = (utcnow() - timedelta(seconds=1)).replace(tzinfo=timezone.utc).isoformat()
+    assert refresh_deal() == "succeeded"
+    bank_deal.update(status="opened", expires_at=expiry.isoformat())
+    assert refresh_deal() == "succeeded"
+
+    assert reserve(command) == refund_id
+    with pytest.raises(BankCheckoutUnavailable, match="bank_deal_support_required"):
+        reserve(uuid4())
+    sent = list(service.fake.requests)
+    if closed_remotely:
+        assert dispatch_bank_operation(engine, checkout_id, runtime=runtime, provider=service.provider,
+                                       settlement_operation_id=refund_id) is None
+    else:
+        with pytest.raises(BankCheckoutUnavailable, match="bank_deal_support_required"):
+            dispatch_bank_operation(engine, checkout_id, runtime=runtime, provider=service.provider,
+                                    settlement_operation_id=refund_id)
+    assert service.fake.requests == sent
+    if closed_remotely:
+        service.fake.objects[service.fake.by_key[refund_id]]["status"] = "succeeded"
+        assert reconcile_bank_operation(engine, checkout_id, refund_id, runtime=runtime,
+                                        provider=service.provider) == "succeeded"
+        with Session(engine) as session:
+            assert session.get_one(RideshareBankPosting, refund_id).amount_kop == 10_000
+            assert session.get_one(RideshareBankCheckout, checkout_id).deal_closed_observed_at is not None
+    else:
+        with Session(engine) as session:
+            operation = session.get_one(RideshareBankOperation, refund_id)
+            assert operation.state == "queued" and operation.dispatched_at is None
+            assert session.get(RideshareBankPosting, refund_id) is None
+
+
+def test_deal_lifecycle_migration_keeps_existing_checkout_and_observed_deadline(tmp_path, monkeypatch):
+    db, config = _isolated_database(tmp_path, monkeypatch, "YULDASH_BANK_DEAL_TEST_DB", "bank-deal.sqlite3")
+    prior, target = "dc_rideshare_widget_handoff", "dd_rideshare_deal_lifecycle"
+    try:
+        command.upgrade(config, target)
+        command.downgrade(config, prior)
+        with db.begin() as conn:
+            conn.execute(text("INSERT INTO ridesharebankcheckout "
+                              "(id, amount_kop, payout_kop, test_mode, created_at, receipt_conflict) "
+                              "VALUES (2, 45000, 45000, true, :created_at, false)"),
+                         {"created_at": utcnow()})
+        command.upgrade(config, target)
+        with Session(db) as session:
+            checkout = session.get_one(RideshareBankCheckout, 2)
+            assert checkout.amount_kop == 45_000
+            assert checkout.deal_expires_at is None and checkout.deal_closed_observed_at is None
+            saved = utcnow() + timedelta(hours=4)
+            checkout.deal_expires_at = saved
+            session.commit()
+        with pytest.raises(RuntimeError, match="recorded bank deal lifecycle data"):
+            command.downgrade(config, prior)
+        with Session(db) as session:
+            assert session.get_one(RideshareBankCheckout, 2).deal_expires_at == saved
     finally:
         db.dispose()
