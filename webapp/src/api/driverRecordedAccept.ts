@@ -1,0 +1,73 @@
+import { type DriverAcceptPending, readDriverAcceptPending, validDriverAcceptPending } from "../utils/driverAcceptPending";
+import { ApiError, apiCommand, isAccountSession } from "./client";
+import type { DriverAcceptResult } from "./driverAcceptOffer";
+import type { InstantOrder } from "./instant";
+
+type Owner = Parameters<typeof isAccountSession>[0];
+type ProofBinding = Extract<DriverAcceptPending, { writeProtocol: "v3" }>;
+export type DriverRecordedOutcome = "committed" | "retired" | "unknown" | "unavailable" | "session-changed";
+
+function protectedBinding(value: unknown): value is ProofBinding {
+  return validDriverAcceptPending(value) && value.writeProtocol === "v3";
+}
+
+/** Send only on the original tap, after the exact v3 attempt has been saved for this login. */
+export async function submitRecordedDriverAccept(
+  owner: Owner,
+  input: ProofBinding,
+  signal: AbortSignal,
+): Promise<DriverAcceptResult> {
+  const valid = () => !signal.aborted && isAccountSession(owner);
+  if (!valid()) return { outcome: "session-changed" };
+  if (!protectedBinding(input)) return { outcome: "not-sent" };
+  const { attempt, orderId, deadline, offerRevision, offerProof } = input;
+  let deniedBeforeWire = false;
+  try {
+    const order = await apiCommand<InstantOrder>(`/instant/orders/${orderId}/accept/v3`, owner, {
+      method: "POST", signal, oneShot: true,
+      body: JSON.stringify({ offer_expires_at: deadline, offer_revision: offerRevision }),
+      allowAttempt: async () => {
+        const saved = await readDriverAcceptPending(owner.generation).catch(() => null);
+        const matches = valid() && protectedBinding(saved) && saved.attempt === attempt && saved.orderId === orderId &&
+          saved.deadline === deadline && saved.offerRevision === offerRevision && saved.offerProof === offerProof;
+        deniedBeforeWire = !matches;
+        return matches;
+      },
+    });
+    if (!valid()) return { outcome: "session-changed" };
+    return order?.id === orderId && order.driver_id === owner.userId &&
+      order.role === "driver" && order.status === "accepted"
+      ? { outcome: "accepted", order } : { outcome: "unknown" };
+  } catch (error) {
+    if (!valid()) return { outcome: "session-changed" };
+    if (deniedBeforeWire) return { outcome: "not-sent" };
+    return { outcome: error instanceof ApiError && error.status === 409 && error.code === "taxi_offer_changed"
+      ? "changed" : "unknown" };
+  }
+}
+
+/** Recover evidence, never a current trip: a committed offer may already have ended. */
+export async function readRecordedDriverAccept(
+  owner: Owner,
+  input: ProofBinding,
+  signal: AbortSignal,
+): Promise<DriverRecordedOutcome> {
+  const valid = () => !signal.aborted && isAccountSession(owner);
+  if (!valid()) return "session-changed";
+  if (!protectedBinding(input)) return "unavailable";
+
+  const query = new URLSearchParams({
+    order_id: String(input.orderId), offer_expires_at: input.deadline, offer_revision: input.offerRevision,
+  });
+  try {
+    // Normal account-scoped auth refresh may repeat this read, but never the Accept.
+    const payload = await apiCommand<{ state?: unknown }>("/instant/driver/accept-status/v2?" + query, owner, {
+      method: "GET", signal,
+    });
+    if (!valid()) return "session-changed";
+    const state = payload?.state;
+    return state === "committed" || state === "retired" || state === "unknown" ? state : "unavailable";
+  } catch {
+    return valid() ? "unavailable" : "session-changed";
+  }
+}
