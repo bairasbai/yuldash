@@ -182,6 +182,26 @@ export type DriverAcceptPending = {
   | { writeProtocol: "v3"; offerProof: string }
 );
 
+const DRIVER_ACCEPT_V3_FORMAT = "taxi-accept-v3";
+
+function encodeDriverAcceptPending(intent: DriverAcceptPending) {
+  // The old validator must see an unrecognized shape, not just extra fields on a legacy intent.
+  return intent.writeProtocol === "v3" ? { format: DRIVER_ACCEPT_V3_FORMAT, binding: intent } : intent;
+}
+
+function decodeDriverAcceptPending(raw: unknown, isValid: (value: unknown) => value is DriverAcceptPending) {
+  if (raw && typeof raw === "object" && "format" in raw) {
+    if (raw.format !== DRIVER_ACCEPT_V3_FORMAT || !("binding" in raw) ||
+        !isValid(raw.binding) || raw.binding.writeProtocol !== "v3") {
+      throw new Error("Invalid pending taxi Accept");
+    }
+    return { intent: raw.binding, needsWrap: false };
+  }
+  if (!isValid(raw)) throw new Error("Invalid pending taxi Accept");
+  // Recover a flat v3 record from the preliminary format at the first successful transaction.
+  return { intent: raw, needsWrap: raw.writeProtocol === "v3" };
+}
+
 export async function editDriverAcceptPending<T>(
   generation: string,
   isValid: (value: unknown) => value is DriverAcceptPending,
@@ -207,14 +227,17 @@ export async function editDriverAcceptPending<T>(
             saved.onsuccess = () => {
               try {
                 const row = saved.result;
-                if (row !== undefined && (row?.generation !== generation || !isValid(row.intent))) {
-                  tx.abort();
-                  return;
-                }
-                const change = edit(row?.intent ?? null);
+                if (row !== undefined && row?.generation !== generation) { tx.abort(); return; }
+                const decoded = row === undefined ? null : decodeDriverAcceptPending(row.intent, isValid);
+                const change = edit(decoded?.intent ?? null);
                 result = change.result;
                 if (change.next === null) auth.delete(DRIVER_ACCEPT);
-                else if (change.next !== undefined) auth.put({ generation, intent: change.next }, DRIVER_ACCEPT);
+                else {
+                  const next = change.next ?? (decoded?.needsWrap ? decoded.intent : undefined);
+                  if (next !== undefined) {
+                    auth.put({ generation, intent: encodeDriverAcceptPending(next) }, DRIVER_ACCEPT);
+                  }
+                }
               } catch { tx.abort(); }
             };
           };

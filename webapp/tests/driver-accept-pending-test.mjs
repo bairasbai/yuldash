@@ -78,8 +78,35 @@ for (const invalid of [
 assert.equal(await first.readDriverAcceptPending("D"), null);
 assert.equal(await first.reserveDriverAccept("D", { ...proven, route: "never stored" }), true);
 assert.equal(await second.reserveDriverAccept("D", secondOffer), false);
+// The raw persisted shape must not match the pre-v3 validator, including after a reload.
+const rawDatabase = await new Promise((resolve, reject) => {
+  const req = indexedDB.open("yuldash-trip-passes-v1", 2);
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+const key = "taxi-driver-accept-pending";
+const savedRow = await new Promise((resolve, reject) => {
+  const req = rawDatabase.transaction("credentials").objectStore("credentials").get(key);
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+assert.deepEqual(savedRow, { generation: "D", intent: { format: "taxi-accept-v3", binding: proven } });
+assert.equal(Object.hasOwn(savedRow.intent, "attempt"), false);
+await new Promise((resolve, reject) => {
+  const tx = rawDatabase.transaction("credentials", "readwrite");
+  tx.oncomplete = resolve;
+  tx.onabort = () => reject(tx.error);
+  tx.objectStore("credentials").put({ generation: "D", intent: proven }, key);
+});
 const proofReopen = await importTab("proven reopen");
 assert.deepEqual(await proofReopen.readDriverAcceptPending("D"), proven);
+const migratedRow = await new Promise((resolve, reject) => {
+  const req = rawDatabase.transaction("credentials").objectStore("credentials").get(key);
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+assert.deepEqual(migratedRow, savedRow);
+rawDatabase.close();
 await first.replaceSessionRecord("D", { ...D, access: "renewed-d" }, () => {});
 assert.deepEqual(await proofReopen.readDriverAcceptPending("D"), proven);
 assert.equal(await proofReopen.releaseDriverAccept("D", secondOffer.attempt), false);
