@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -170,11 +171,13 @@ class AuditDelta07DriverFinishTest {
         waitForText("Подъезжаю", enabled = true)
         composeRule.onNodeWithText("Подъезжаю").assertIsDisplayed()
 
-        composeRule.onNodeWithText("Завершить поездку").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.onNodeWithText("Завершить поездку?").assertIsDisplayed()
+        waitForText("Завершить поездку", enabled = true)
+        composeRule.onNodeWithText("Завершить поездку").performSemanticsAction(SemanticsActions.OnClick)
+        waitForText("Завершить поездку?")
         assertEquals(emptyList<String>(), synchronized(sentStatuses) { sentStatuses.toList() })
 
-        composeRule.onNodeWithText("Да, завершить").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        waitForText("Да, завершить", enabled = true)
+        composeRule.onNodeWithText("Да, завершить").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitUntil(timeoutMillis = 10_000) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             synchronized(sentStatuses) { sentStatuses.any { it.contains("\"status\":\"done\"") } }
@@ -210,11 +213,13 @@ class AuditDelta07DriverFinishTest {
     }
 
     private fun waitForText(text: String, enabled: Boolean = false) {
+        val nodes = composeRule.onAllNodesWithText(text)
         composeRule.waitUntil(timeoutMillis = 15_000) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            composeRule.onAllNodesWithText(text).fetchSemanticsNodes().any {
-                !enabled || it.config.getOrNull(SemanticsProperties.Disabled) == null
-            }
+            val matches = nodes.fetchSemanticsNodes()
+            matches.size == 1 &&
+                (!enabled || matches.single().config.getOrNull(SemanticsProperties.Disabled) == null) &&
+                nodes[0].isDisplayed()
         }
     }
 
