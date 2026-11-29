@@ -3475,25 +3475,44 @@ class OfferSnapshot(NamedTuple):
 
 
 def advance_offer_snapshot(
-    session: Session, offer: OfferSnapshot, notify: bool = True,
+    session: Session, offer: OfferSnapshot, notify: bool = True, *, expected_terms: tuple | None = None,
 ) -> tuple[InstantOrder, bool]:
-    result = session.execute(
-        update(InstantOrder)
-        .where(
-            InstantOrder.id == offer.order_id,
-            InstantOrder.status == S.offered,
-            InstantOrder.current_offer_driver_id == offer.driver_id,
-            InstantOrder.offered_at == offer.offered_at,
-            InstantOrder.offer_expires_at == offer.expires_at,
-            InstantOrder.search_round == offer.search_round,
-        )
-        .values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
+    write = update(InstantOrder).where(
+        InstantOrder.id == offer.order_id,
+        InstantOrder.status == S.offered,
+        InstantOrder.current_offer_driver_id == offer.driver_id,
+        InstantOrder.offered_at == offer.offered_at,
+        InstantOrder.offer_expires_at == offer.expires_at,
+        InstantOrder.search_round == offer.search_round,
     )
+    if expected_terms is not None:
+        write = write.where(
+            InstantOrder.offer_expires_at > _accept_write_clock(session),
+            *(column == observed for column, observed in zip(_ACCEPT_OFFER_COLUMNS, expected_terms, strict=True)),
+        ).execution_options(synchronize_session=False)
+    result = session.execute(write.values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None))
     session.commit()
     order = session.get(InstantOrder, offer.order_id, populate_existing=True)
     if result.rowcount != 1:
         return order, False
     return try_offer_next(session, order, notify), True
+
+
+def skip_bound_offer(session: Session, order_id: int, driver_id: int, deadline: str, revision: str) -> None:
+    order = session.exec(
+        select(InstantOrder).where(
+            InstantOrder.id == order_id, InstantOrder.status == S.offered,
+            InstantOrder.current_offer_driver_id == driver_id,
+        ).with_for_update().execution_options(populate_existing=True),
+    ).first()
+    if order is None or order.offer_expires_at is None or order.offer_expires_at.isoformat() != deadline:
+        raise accept_offer_changed()
+    terms = capture_offer_for_accept(order)
+    if not hmac.compare_digest(accept_offer_revision(terms), revision):
+        raise accept_offer_changed()
+    _, released = advance_offer_snapshot(session, OfferSnapshot.from_order(order), expected_terms=terms)
+    if not released:
+        raise accept_offer_changed()
 
 
 def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:

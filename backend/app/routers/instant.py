@@ -9,7 +9,7 @@ from hmac import compare_digest
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, update
 from sqlmodel import Session, select
 
@@ -1038,6 +1038,27 @@ def _retire_driver_accept(
     outcome = accept_attempts.retire_expired(session, key, secret, body.offer_proof, allow_cutoff=allow_cutoff)
     session.commit()
     return outcome if outcome is not None else "unknown"
+
+
+class BoundDriverSkipIn(BoundDriverAcceptIn):
+    model_config = ConfigDict(extra="forbid")
+
+
+class BoundDriverSkipOut(BaseModel):
+    order_id: int
+    released: Literal[True]
+
+
+@router.post("/instant/orders/{order_id}/decline/v2", response_model=BoundDriverSkipOut)
+def skip_displayed_offer(
+    order_id: Annotated[int, Path(gt=0, le=2**31 - 1)], body: BoundDriverSkipIn,
+    user: Annotated[User, Depends(current_user)], session: Annotated[Session, Depends(get_session)],
+    response: Response,
+) -> BoundDriverSkipOut:
+    """Release only the live offer the driver actually skipped; never collect feedback here."""
+    isv.skip_bound_offer(session, order_id, user.id, body.offer_expires_at, body.offer_revision)
+    response.headers["Cache-Control"] = "no-store"
+    return BoundDriverSkipOut(order_id=order_id, released=True)
 
 
 class DeclineIn(BaseModel):
