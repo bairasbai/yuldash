@@ -248,7 +248,8 @@ export default function InstantDriverTripScreen() {
   }, [load]);
 
   // Назначенную поездку можно открыть и вне линии, не дожидаясь статуса заявки.
-  const lookupAssignment = useCallback(async (openId?: number, quiet = false) => {
+  const lookupAssignment = useCallback(async (openId?: number, quiet = false, options?: { preserveOffer: true }) => {
+    const preserveOffer = options?.preserveOffer === true;
     if (quiet && (recoveryRead.current || activeIdRef.current !== null || acceptInFlight.current)) return;
     recoveryRead.current?.abort();
     const read = new AbortController();
@@ -256,12 +257,14 @@ export default function InstantDriverTripScreen() {
     if (!quiet) {
       offerReady.current = false;
       setRecovery(null);
-      setOffer(null);
-      setOfferBlocked(null);
+      if (!preserveOffer) {
+        setOffer(null);
+        setOfferBlocked(null);
+      }
     }
     const owner = getAccountSession();
     // Old Accept evidence must not delay or change the current-trip lookup.
-    if (owner && !quiet && openId === undefined) {
+    if (owner && !quiet && !preserveOffer && openId === undefined) {
       evidenceRead.current?.abort();
       const evidence = new AbortController();
       evidenceRead.current = evidence;
@@ -278,7 +281,7 @@ export default function InstantDriverTripScreen() {
       if (quiet && found.state !== "active" && found.state !== "none" && found.state !== "conflict") return;
       offerReady.current = found.state === "none";
       setRecovery(found);
-      if (quiet && found.state !== "none") {
+      if ((quiet || preserveOffer) && found.state !== "none") {
         setOffer(null);
         setOfferBlocked(null);
       }
@@ -578,14 +581,16 @@ export default function InstantDriverTripScreen() {
     setAccepting(true);
     const valid = () => !signal.aborted && isAccountSession(owner);
     let requireCurrentTrip = false;
+    let preserveOffer = false;
     try {
       const result = await resolvePreviousDriverAccept(owner, signal);
       if (!valid() || result === "session-changed") return;
       if (result === "none" || result === "committed" || result === "retired" || result === "obsolete") {
         // A historical acceptance is not the current trip. Do not allow new decisions
         // until the independent current-order read has confirmed there is no assignment.
-        requireCurrentTrip = result !== "retired";
-        if (requireCurrentTrip) offerReady.current = false;
+        requireCurrentTrip = true;
+        preserveOffer = result === "retired";
+        offerReady.current = false;
         setNeedsAcceptCheck(false);
         setAcceptNote("");
       } else setAcceptNote(appText("Пока не удалось подтвердить результат. Проверь ещё раз.",
@@ -594,7 +599,10 @@ export default function InstantDriverTripScreen() {
       acceptInFlight.current = false;
       if (valid()) setAccepting(false);
     }
-    if (valid()) void lookupAssignment(undefined, !requireCurrentTrip);
+    if (valid()) {
+      if (preserveOffer) void lookupAssignment(undefined, false, { preserveOffer: true });
+      else void lookupAssignment(undefined, !requireCurrentTrip);
+    }
   }
 
   /**

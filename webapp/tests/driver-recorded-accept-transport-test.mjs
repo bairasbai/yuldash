@@ -462,10 +462,11 @@ const renderActions = () => {
     setCurrentActive: found => { currentTrip = found; },
     setOffer: update => { currentOffer = update(currentOffer); },
     setNeedsAcceptCheck: value => { checkRequired = value; },
-    lookupAssignment: (id, quiet) => {
+    lookupAssignment: (id, quiet, options) => {
       // The screen owns the visual transition; use the actual separate current-order transport.
       const completion = api.readDriverCurrentOrder(screenOwner, lifecycle.current.signal);
-      lookupCalls.push({ id, quiet, completion });
+      lookupCalls.push({ id, quiet, options, completion });
+      void completion.then(found => { if (!quiet) ready.current = found.state === "none"; });
       return completion;
     },
   };
@@ -489,16 +490,27 @@ assert.equal(await renderActions().accept(), "retry");
 assert.deepEqual(wires(), [acceptPath], "wait for exact server evidence, not a new Accept");
 for (const retirement of ["unknown", "retired"]) {
   calls.length = 0;
+  let answerCurrent;
+  const delayedCurrent = new Promise(resolve => { answerCurrent = resolve; });
   reply = wire => {
     if (wire.url.pathname === retirePath[1]) return json({ state: retirement });
-    if (wire.url.pathname === currentPath[1]) return json({ order_id: null });
+    if (wire.url.pathname === currentPath[1]) return delayedCurrent;
+    if (wire.url.pathname === acceptPath[1]) return json(order);
     assert.equal(wire.url.pathname, readPath[1]);
     return json({ state: "unknown" });
   };
   assert.ok(api.serverMs(sameDeadline) > Date.now(), "B must still be within the original decision window");
   await renderActions().checkPreviousAccept();
   const lookup = lookupCalls.at(-1);
-  assert.equal(lookup.quiet, true, "retirement must not clear the visible revised offer");
+  if (retirement === "retired") {
+    assert.equal(await renderActions().accept(), "retry", "must wait for a fresh no-assignment result even after retirement");
+    assert.equal(ready.current, false);
+    assert.equal(lookup.quiet, false);
+    assert.deepEqual(lookup.options, { preserveOffer: true });
+  } else {
+    assert.equal(lookup.quiet, true);
+  }
+  answerCurrent(json({ order_id: null }));
   assert.deepEqual(await lookup.completion, { state: "none" });
   assert.deepEqual(wires(), [readPath, retirePath, currentPath]);
   assert.deepEqual(JSON.parse(calls[1].body), {

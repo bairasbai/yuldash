@@ -183,3 +183,19 @@ console.log("✓ foreground checks preserve a live offer, dedupe, respect decisi
   assert.equal(f.offers.current, false);
 }
 console.log("✓ a fresh none removes a stale resume card; ambiguous assignments never enable offers");
+
+for (const result of [{ state: "none" }, found, { state: "unavailable" }, { state: "conflict" }]) {
+  const f = fixture();
+  const shown = { id: 92, revision: "replacement" };
+  f.setOffer(shown);
+  const checking = f.run(undefined, false, { preserveOffer: true });
+  assert.equal(f.offers.current, false, "a preserved card cannot accept while assignment is being read");
+  assert.equal(f.offer(), shown, "do not replace the exact card during the read");
+  assert.equal(f.evidence.length, 0, "exact retirement was already established");
+  f.requests[0].resolve(result);
+  await checking;
+  assert.equal(f.state(), result);
+  assert.equal(f.offers.current, result.state === "none");
+  assert.equal(f.offer(), result.state === "none" ? shown : null);
+}
+console.log("✓ only a fresh no-order result unlocks the preserved replacement after retirement");
