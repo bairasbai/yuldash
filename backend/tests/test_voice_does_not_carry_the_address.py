@@ -82,7 +82,10 @@ def test_звук_и_структура_файла_целы():
 
     Сломанное голосовое человек уже не переслушает — цена ошибки здесь выше, чем у фото.
     """
-    файл = _голосовое_с_местом_записи()
+    marker = b"synthetic-voice-metadata-redaction"
+    audio = _атом(b"mdat", bytes(range(64)))
+    meta = _атом(b"moov", _атом(b"udta", _атом(ЗНАК + b"xyz", marker)))
+    файл = _атом(b"ftyp", b"M4A " + b"\x00" * 24) + meta + audio
 
     чистый = strip_audio_metadata(файл, "m4a")
 
@@ -93,11 +96,23 @@ def test_звук_и_структура_файла_целы():
         "поле не помечено как пустое место: проигрыватель попытается прочитать мусор"
     )
 
+    assert marker not in чистый, "метаданные должны исчезнуть из байтов, а не только из списка тегов"
+    assert чистый.endswith(audio), "очистка не должна менять звуковые данные"
+
+
+def test_extended_geo_atom_keeps_header_and_clears_payload():
+    marker = b"local-test-metadata"
+    header = b"\x00\x00\x00\x01loci" + (16 + len(marker)).to_bytes(8, "big")
+    audio = _атом(b"mdat", bytes(range(64)))
+    clean = strip_audio_metadata(header + marker + audio, "m4a")
+    assert clean == header[:4] + b"free" + header[8:] + bytes(len(marker)) + audio
+
 
 @pytest.mark.parametrize("мусор", [
     b"",                                    # пустой
     b"\x00\x00\x00\x08ftyp",                # обрубок
     b"\xff\xfb\x90\x00" + b"\x00" * 40,     # это вообще mp3-кадр, не наш контейнер
+    b"\x00\x00\x00\x01loci" + (12).to_bytes(8, "big") + b"\x11" * 20,
     b"\x00\x00\xff\xffmoov" + b"\x11" * 20,  # заявленная длина не сходится с настоящей
 ])
 def test_битый_файл_не_роняет_отправку(мусор: bytes):
