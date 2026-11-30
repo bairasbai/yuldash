@@ -2,7 +2,7 @@ name: Taxi protected offer Android (QA only)
 
 on:
   push:
-    branches: [qa/taxi-protected-offer-parity-20261130]
+    branches: [qa/taxi-protected-offer-parity-v2-20261130]
 
 permissions:
   contents: read
