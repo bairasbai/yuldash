@@ -10,9 +10,11 @@
 //
 //  Оплачено — карточки нет вовсе.
 // ================================================================
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { trustedCardCheckoutUrl } from "../api/rideshareCardCheckout";
 import {
   payBooking,
   payInstantOrder,
@@ -41,8 +43,17 @@ export default function PayTripCard({
   const [busy, setBusy] = useState<PayMethodKey | null>(null);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<boolean | null>(null);
+  const generation = useRef(getSessionGeneration());
+  const mounted = useRef(true);
+  const current = () => mounted.current && generation.current === getSessionGeneration() && canAct?.() !== false;
   // У попутки банковских кнопок нет; 503 скрывает их в квитанции такси.
   const [onlineOff, setOnlineOff] = useState(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   if (done) {
     return (
@@ -52,25 +63,51 @@ export default function PayTripCard({
     );
   }
 
+  if (unconfirmed !== null) {
+    return (
+      <section className="pay-trip">
+        <p>{appText("Оплата пока не подтверждена", "Түләү әлегә раҫланмаған")}</p>
+        {unconfirmed ? (
+          <Link className="btn-primary" to="/pay/done" onClick={event => { if (!current()) event.preventDefault(); }}>
+            {appText("Проверить статус оплаты", "Түләү торошон тикшерергә")}
+          </Link>
+        ) : (
+          <p className="pay-trip__note">
+            {appText(
+              "Обнови квитанцию, чтобы проверить оплату. Не оплачивай повторно, пока статус неясен.",
+              "Түләүҙе тикшереү өсөн квитанцияны яңырт. Торошо билдәле булғансы, ҡабат түләмә."
+            )}
+          </p>
+        )}
+      </section>
+    );
+  }
+
   async function pay(method: PayMethodKey) {
-    if (busy || canAct?.() === false) return;
+    if (busy || unconfirmed !== null || !current()) return;
     if (kind === "booking" && method !== "cash") return;
     setBusy(method);
     setError(null);
     try {
       const r: PayTripResult =
         kind === "booking" ? await payBooking(id, method) : await payInstantOrder(id, method);
-      if (canAct?.() === false) return;
+      if (!current()) return;
+      if (r.status === "paid" || r.status === "already_paid" || r.status === "succeeded") {
+        setDone(true);
+        onPaid?.();
+        return;
+      }
+      const paymentId = r.payment_id;
+      const canCheck = typeof paymentId === "number" && Number.isSafeInteger(paymentId) && paymentId > 0;
+      if (canCheck) rememberPayment(paymentId, "trip", window.location.pathname);
       // Банк вернул ссылку — дальше платит человек в своём банке.
-      if (r.confirmation_url) {
-        if (r.payment_id) rememberPayment(r.payment_id, "trip", window.location.pathname);
+      if (trustedCardCheckoutUrl(r.confirmation_url)) {
         window.location.href = r.confirmation_url;
         return;
       }
-      setDone(true);
-      onPaid?.();
+      setUnconfirmed(canCheck);
     } catch (e) {
-      if (canAct?.() === false) return;
+      if (!current()) return;
       if (e instanceof ApiError && e.status === 503) {
         setOnlineOff(true);
         setError(
@@ -87,7 +124,7 @@ export default function PayTripCard({
         );
       }
     } finally {
-      if (canAct?.() !== false) setBusy(null);
+      if (current()) setBusy(null);
     }
   }
 

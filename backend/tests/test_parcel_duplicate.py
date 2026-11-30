@@ -104,3 +104,32 @@ def test_courier_order_double_tap_is_deduped(client, user_factory, courier_mode_
     assert b.status_code == 200, b.text
     assert a.json()["id"] == b.json()["id"]
     assert _count(sender["id"]) == 1
+
+
+@pytest.mark.parametrize("endpoint", ["/parcels", "/courier/orders"])
+@pytest.mark.parametrize("coordinate", ["from_lat", "from_lng", "to_lat", "to_lng", "missing"])
+def test_changed_coordinate_is_a_new_delivery(
+    client, user_factory, courier_mode_on, endpoint, coordinate,
+):
+    sender = user_factory(name="ИсправленнаяТочка")
+    # Both requests keep the same text and rounded price; the pin is the only change.
+    body = _payload(from_city="Уфа", to_city="Уфа", delivery_type="courier",
+                    from_lat=54.735, from_lng=55.958, to_lat=54.735, to_lng=55.958)
+    if coordinate == "missing":
+        body["to_lat"] = None
+    first = client.post(endpoint, headers=sender["auth"], json=body)
+    assert first.status_code == 200, first.text
+    field = "to_lat" if coordinate == "missing" else coordinate
+    revised = dict(body)
+    revised[field] = 54.735 if coordinate == "missing" else body[field] + 0.000001
+    second = client.post(endpoint, headers=sender["auth"], json=revised)
+    assert second.status_code == 200, second.text
+    assert second.json()["price_kop"] == first.json()["price_kop"]
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+    assert second.json()[field] == revised[field]
+    with Session(engine) as session:
+        assert getattr(session.get(ParcelDelivery, second.json()["id"]), field) == revised[field]
+    repeat = client.post(endpoint, headers=sender["auth"], json=revised)
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json()["id"] == second.json()["id"]
+    assert _count(sender["id"]) == 2

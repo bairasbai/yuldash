@@ -129,6 +129,7 @@ const ALL_SUITES = [
   { test: "draft-test", src: "src/utils/formDraft.ts", out: "draft-bundle.mjs", bundle: true },
   { test: "privacy-test", src: "src/utils/privacy.ts", out: "privacy-bundle.mjs", bundle: true },
   { test: "pay-test", src: "src/utils/pendingPayment.ts", out: "pay-bundle.mjs", bundle: true },
+  { test: "payment-confirmation-ui-test", src: null, out: null, bundle: false },
   { test: "client-test", src: "src/api/client.ts", out: "client-bundle.mjs", bundle: true },
   { test: "fmt-test", src: "src/utils/format.ts", out: "fmt-bundle.mjs", bundle: true },
   { test: "seat-options-test", src: "src/utils/seatOptions.ts", out: "seat-options-bundle.mjs", bundle: true },

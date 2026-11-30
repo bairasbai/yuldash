@@ -743,6 +743,10 @@ def parcel_create(body: ParcelIn, user: User = Depends(current_user), session: S
             ParcelDelivery.sender_id == user.id,
             ParcelDelivery.from_city == from_city,
             ParcelDelivery.to_city == to_city,
+            ParcelDelivery.from_lat == body.from_lat,
+            ParcelDelivery.from_lng == body.from_lng,
+            ParcelDelivery.to_lat == body.to_lat,
+            ParcelDelivery.to_lng == body.to_lng,
             ParcelDelivery.receiver_phone == body.receiver_phone.strip(),
             ParcelDelivery.size == size,
             # Сверяем ВЕСЬ смысл заявки, а не только маршрут: повторный тап шлёт байт в байт
@@ -1370,6 +1374,21 @@ def parcel_status(parcel_id: int, body: ParcelStatusIn, user: User = Depends(cur
     return _parcel_for_courier(parcel, session)
 
 
+def _reset_uncollected_courier_assignment(parcel: ParcelDelivery) -> None:
+    """У нового курьера — своя подача и свой незавершённый таймер ожидания.
+
+    Только до получения посылки. Уже начисленное ожидание, покупку, комиссию и
+    компенсации не пересчитываем; позднее переназначение разбирает поддержка.
+    """
+    if parcel.status != "accepted" or parcel.delivery_type not in ("courier", "buy_bring"):
+        return
+    parcel.waiting_started_at = None
+    parcel.delivery_price_kop = max(int(parcel.delivery_price_kop or 0) - int(parcel.pickup_fee_kop or 0), 0)
+    parcel.pickup_fee_kop = 0
+    parcel.pickup_km = 0.0
+    parcel.pickup_pending = (parcel.distance_km or 0.0) > 0
+
+
 @router.post("/parcels/{parcel_id}/release")
 def parcel_release(parcel_id: int, body: Optional[ParcelReasonIn] = None,
                    user: User = Depends(current_user), session: Session = Depends(get_session)):
@@ -1414,6 +1433,7 @@ def parcel_release(parcel_id: int, body: Optional[ParcelReasonIn] = None,
                    "Һин тауарҙы һатып алғанһың — баш тартып булмай. Аҡсаны ҡайтарыр өсөн бәхәс ас")
     reason = ((body.reason if body else "") or "").strip()[:200]
     sender_id = parcel.sender_id
+    _reset_uncollected_courier_assignment(parcel)
     parcel.courier_id = None
     parcel.status = "created"
     parcel.accepted_at = None
@@ -1900,6 +1920,7 @@ def admin_release_courier(parcel_id: int, body: Optional[ParcelReasonIn] = None,
         raise herr(409, "Доставка уже завершена", "Доставка инде тамамланған")
     prev_courier = parcel.courier_id
     reason = ((body.reason if body else "") or "").strip()[:200]
+    _reset_uncollected_courier_assignment(parcel)
     parcel.courier_id = None
     parcel.status = "created"
     parcel.accepted_at = None

@@ -54,18 +54,20 @@ class FcmService : FirebaseMessagingService() {
                 lang = AppPrefs.language(this),
                 ttlSec = msg.data["ttl_sec"]?.toIntOrNull() ?: 20,
                 recipientUserId = recipient,
+                expectedGeneration = generation,
             )
             return
         }
         val n = msg.notification
         val title = n?.title ?: msg.data["title"] ?: "Юлдаш"
         val body = n?.body ?: msg.data["body"] ?: ""
-        showNotification(title, body, msg.data["type"], msg.data["id"], recipient, msg.data["private"] == "1",
+        showNotification(title, body, msg.data["type"], msg.data["id"], recipient, generation, msg.data["private"] == "1",
             msg.data["rate_until"]?.toLongOrNull().takeIf { msg.data["rate"] == "1" })
     }
 
     private fun showNotification(
-        title: String, body: String, type: String?, refId: String?, recipientUserId: Int, privateText: Boolean = false,
+        title: String, body: String, type: String?, refId: String?, recipientUserId: Int, ownerGeneration: Long,
+        privateText: Boolean = false,
         rateUntil: Long? = null,
     ) {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
@@ -85,6 +87,9 @@ class FcmService : FirebaseMessagingService() {
         // если сам догадывался переключить вкладку. Теперь тап открывает «Посылки».
         val openParcels = type != null && type.startsWith("parcel")
         val intent = Intent(this, MainActivity::class.java).apply {
+            // FLAG_UPDATE_CURRENT must not rewrite a newer login's PendingIntent while
+            // a stale notification is still being built, even if notify itself is fenced.
+            action = "$packageName.push.$ownerGeneration.$recipientUserId"
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_NAVIGATION_DELIVERY_ID, java.util.UUID.randomUUID().toString())
             putExtra("recipient_user_id", recipientUserId.toString())
@@ -115,7 +120,9 @@ class FcmService : FirebaseMessagingService() {
             .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
             .setSilent(silent)
             .setContentIntent(pi)
-        val ratingOwner = OfflineTripSnapshots.currentOwner()?.takeIf { it.userId == recipientUserId }
+        val ratingOwner = OfflineTripSnapshots.currentOwner()?.takeIf {
+            it.userId == recipientUserId && it.generation == ownerGeneration
+        }
         val ratingBooking = refId?.toIntOrNull()
         val quickRating = type == "booking_done" && ratingBooking != null && ratingBooking > 0 &&
             rateUntil != null && rateUntil > System.currentTimeMillis() / 1000L && ratingOwner != null
@@ -152,11 +159,11 @@ class FcmService : FirebaseMessagingService() {
         // id тоже по ключу: новое сообщение того же чата ЗАМЕНЯЕТ прежнее, а не сыплет столбиком
         // (было System.currentTimeMillis() → 20 сообщений = 20 уведомлений). Без id — по времени.
         val notifId = if (refId.isNullOrBlank()) (System.currentTimeMillis().toInt() and 0x7FFFFFFF) else key.hashCode()
-        if (quickRating) {
-            ApiClient.runIfCurrentSession(ratingOwner.generation) {
-                if (OfflineTripSnapshots.current(ratingOwner)) mgr.notify(notifId, notif)
-            }
-        } else mgr.notify(notifId, notif)
+        ApiClient.runIfCurrentSession(ownerGeneration) {
+            if (ApiClient.myUserId() != recipientUserId) return@runIfCurrentSession
+            if (quickRating && (ratingOwner == null || !OfflineTripSnapshots.current(ratingOwner))) return@runIfCurrentSession
+            mgr.notify(notifId, notif)
+        }
     }
 
     companion object {

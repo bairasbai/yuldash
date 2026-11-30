@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { fetchPaymentStatus } from "../api/boost";
+import { getSessionGeneration } from "../api/client";
 import { readPendingPayment, forgetPayment } from "../utils/pendingPayment";
 import { IconCheck, IconClock, IconWarn } from "../components/Icons";
 import { SubHeader } from "./ConsentsScreen";
@@ -27,10 +28,18 @@ export default function PayDoneScreen() {
   const navigate = useNavigate();
 
   const pending = useRef(readPendingPayment());
+  const generation = useRef(getSessionGeneration());
+  const mounted = useRef(true);
+  const current = useCallback(() => mounted.current && generation.current === getSessionGeneration(), []);
   const [state, setState] = useState<State>(pending.current ? "checking" : "unknown");
   const [tries, setTries] = useState(0);
 
   const backTo = pending.current?.backTo ?? "/map";
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   /** За что платили — словами, чтобы человек узнал свой платёж. */
   const whatLabel = (() => {
@@ -54,9 +63,10 @@ export default function PayDoneScreen() {
 
   const check = useCallback(async () => {
     const p = pending.current;
-    if (!p) return;
+    if (!p || !current()) return;
     try {
       const s = await fetchPaymentStatus(p.paymentId);
+      if (!current()) return;
       if (s.status === "succeeded") {
         forgetPayment();
         setState("paid");
@@ -70,11 +80,11 @@ export default function PayDoneScreen() {
     } catch {
       /* нет сети / сервер молчит — попробуем ещё раз ниже */
     }
-    setTries((n) => n + 1);
-  }, []);
+    if (current()) setTries((n) => n + 1);
+  }, [current]);
 
   useEffect(() => {
-    if (state !== "checking") return;
+    if (state !== "checking" || !current()) return;
     if (tries === 0) {
       void check();
       return;
@@ -85,7 +95,7 @@ export default function PayDoneScreen() {
     }
     const id = window.setTimeout(() => void check(), PAUSE_MS);
     return () => window.clearTimeout(id);
-  }, [state, tries, check]);
+  }, [state, tries, check, current]);
 
   // ---- Оплачено ----
   if (state === "paid") {
@@ -116,17 +126,18 @@ export default function PayDoneScreen() {
           <div className="state__icon">
             <IconClock size={34} />
           </div>
-          <h2>{appText("Банк ещё подтверждает", "Банк әле раҫлай")}</h2>
+          <h2>{appText("Оплата пока не подтверждена", "Түләү әлегә раҫланмаған")}</h2>
           <p>
             {appText(
-              "Деньги списаны, но подтверждение банка идёт до нескольких минут. Загляни чуть позже — если не появится, напиши нам, разберёмся.",
-              "Аҡса алынды, әммә банк раҫлауы бер нисә минутҡа һуҙыла. Аҙыраҡтан ҡара — күренмәһә, беҙгә яҙ, асыҡлайбыҙ."
+              "Подтверждение оплаты пока не получено. Проверь статус позже. Если деньги списались, не плати повторно и напиши нам.",
+              "Түләү раҫлауы әлегә килмәне. Торошон һуңыраҡ тикшер. Аҡса алынған булһа, ҡабат түләмә һәм беҙгә яҙ."
             )}
           </p>
           <button
             type="button"
             className="btn-primary"
             onClick={() => {
+              if (!current()) return;
               setTries(0);
               setState("checking");
             }}
@@ -150,11 +161,11 @@ export default function PayDoneScreen() {
           <div className="state__icon state__icon--warn">
             <IconWarn size={34} />
           </div>
-          <h2>{appText("Оплата не завершилась", "Түләү тамамланманы")}</h2>
+          <h2>{appText("Оплата пока не подтверждена", "Түләү әлегә раҫланмаған")}</h2>
           <p>
             {appText(
-              "Похоже, платёж отменён или не начинался. Деньги не списаны — можно попробовать снова.",
-              "Түләү кире алынған йәки башланмаған, оҡшап тора. Аҡса алынманы — ҡабат ҡарап була."
+              "Не удалось подтвердить оплату. Проверь квитанцию и операции в банке перед повторной оплатой. Если деньги списались, напиши нам.",
+              "Түләүҙе раҫлап булманы. Ҡабат түләгәнсе, квитанцияны һәм банктағы операцияларҙы тикшер. Аҡса алынған булһа, беҙгә яҙ."
             )}
           </p>
           <button type="button" className="btn-primary" onClick={() => navigate(backTo, { replace: true })}>

@@ -150,11 +150,14 @@ class TaxiLineService : Service() {
         // ② Опрос оффера ~5с — страховка к push (B7a-2): нашли новый → полноэкранное уведомление.
         scope.launch {
             while (isActive) {
+                val generation = ApiClient.queueSessionGeneration()
+                val recipient = ApiClient.myUserId()
                 ApiClient.getDriverOffer().onSuccess { o ->
-                    if (o != null && o.status == "offered" && o.id != lastNotifiedOrderId) {
+                    if (ApiClient.isCurrentSession(generation) && o != null && o.status == "offered" && o.id != lastNotifiedOrderId) {
                         lastNotifiedOrderId = o.id
                         TaxiOfferNotifier.show(
                             this@TaxiLineService, o.id, o.fromText, o.toText, o.priceEstimate, currentLang,
+                            recipientUserId = recipient, expectedGeneration = generation,
                         )
                     }
                 }
@@ -189,7 +192,7 @@ class TaxiLineService : Service() {
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
-            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID_CLOSED, n)
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_TAG_CLOSED, NOTIF_ID_CLOSED, n)
         }
     }
 
@@ -253,6 +256,7 @@ class TaxiLineService : Service() {
         // Отдельное уведомление «линию закрыли и вот почему»: постоянное гаснет вместе
         // с сервисом, а причина должна остаться на экране.
         private const val NOTIF_ID_CLOSED = 4713
+        private const val NOTIF_TAG_CLOSED = "taxi_line_closed"
         private const val PRESENCE_INTERVAL_MS = 15_000L
         /** Сколько тиков подряд должно не пройти, чтобы честно сказать «сервер тебя не видит».
          *  Три тика ≈ 45с — ровно столько сервер помнит presence. Меньше — паника на пустом

@@ -680,7 +680,8 @@ async def instant_location(websocket: WebSocket, order_id: int):
             with Session(engine) as s3:
                 o3 = s3.get(InstantOrder, order_id)
                 # Копим ТОЛЬКО с пассажиром на борту: путь до посадки оплачен подачей.
-                if o3 is not None and o3.status == InstantOrderStatus.onboard:
+                if (o3 is not None and o3.status == InstantOrderStatus.onboard
+                        and o3.driver_id == user_id):
                     o3.driven_km = float(o3.driven_km or 0.0) + pending_km
                     s3.add(o3)
                     s3.commit()
@@ -722,12 +723,22 @@ async def instant_location(websocket: WebSocket, order_id: int):
                 if role == "driver":
                     # Live-ссылка близкому (B7c): позиция машины → Redis-кэш (см. трек брони выше).
                     livepos_set("order", order_id, lat, lng, payload.get("bearing"))
+                    # Право включить отрезок в пробег определяется при получении точки,
+                    # а не при позднем сбросе: иначе путь подачи попадёт в поездку после посадки.
+                    onboard = False
+                    try:
+                        with Session(engine) as s3:
+                            current = s3.get(InstantOrder, order_id)
+                            onboard = bool(current and current.status == InstantOrderStatus.onboard
+                                           and current.driver_id == user_id)
+                    except Exception as e:  # noqa: BLE001 — неизвестный отрезок не начисляем
+                        log.warning("[TRACK] состояние заказа %s не прочитано: %s", order_id, type(e).__name__)
                     # След: длина отрезка от прошлой точки. Анти-телепорт выше уже отсеял
                     # фейковые скачки — сюда приходит только правдоподобное движение.
-                    if prev_point is not None:
+                    if onboard and prev_point is not None:
                         pending_km += haversine_km(prev_point[0], prev_point[1],
                                                    float(lat), float(lng))
-                    prev_point = (float(lat), float(lng))
+                    prev_point = (float(lat), float(lng)) if onboard else None
                     if msgs % 15 == 0:
                         _flush_driven()
                 await manager.broadcast(send_key, {   # в inbox ДРУГОГО участника (не себе)

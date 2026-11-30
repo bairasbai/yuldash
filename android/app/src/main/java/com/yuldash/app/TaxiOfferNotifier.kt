@@ -10,6 +10,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationCompat
+import com.yuldash.app.data.ApiClient
 
 /**
  * Полноэкранное уведомление «Новый заказ 🚕» (такси, B7a). Общая точка для ДВУХ источников:
@@ -32,6 +33,7 @@ internal object TaxiOfferNotifier {
     // B9b-2: тап по пушу о ходе заказа (instant_status) → открыть экран заказа пассажира.
     const val EXTRA_OPEN_ORDER = "yuldash_open_instant_order"
     private const val NOTIF_ID = 4713   // фиксированный: новый оффер заменяет прошлое уведомление
+    private const val NOTIF_TAG = "taxi_offer"
 
     /**
      * Канал. Важность MAX + звук/вибрация — оффер живёт ~20с, его нельзя проспать.
@@ -79,7 +81,8 @@ internal object TaxiOfferNotifier {
         priceRub: Int,
         lang: AppLanguage,
         ttlSec: Int = 20,
-        recipientUserId: Int? = com.yuldash.app.data.ApiClient.myUserId(),
+        recipientUserId: Int? = ApiClient.myUserId(),
+        expectedGeneration: Long = ApiClient.queueSessionGeneration(),
     ) {
         // Тумблер приложения и системное разрешение — обе причины внутри notificationsAllowed
         // (волна 117): раньше тумблер проверялся здесь отдельно, и экран линии про него не знал.
@@ -91,6 +94,7 @@ internal object TaxiOfferNotifier {
         ensureChannel(ctx, lang)
         val mgr = ctx.getSystemService(NotificationManager::class.java) ?: return
         val open = Intent(ctx, MainActivity::class.java).apply {
+            action = "${ctx.packageName}.taxi_offer.$expectedGeneration.$recipientUserId"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_NAVIGATION_DELIVERY_ID, java.util.UUID.randomUUID().toString())
             putExtra(EXTRA_OPEN_OFFER, true)
@@ -120,12 +124,14 @@ internal object TaxiOfferNotifier {
             .apply { if (fullScreen) setFullScreenIntent(pi, true) }   // погасший экран → карточка на весь экран
             .setTimeoutAfter(ttlSec.coerceAtLeast(5) * 1000L)
             .build()
-        mgr.notify(NOTIF_ID, notif)
+        ApiClient.runIfCurrentSession(expectedGeneration) {
+            if (recipientUserId != null && recipientUserId == ApiClient.myUserId()) mgr.notify(NOTIF_TAG, NOTIF_ID, notif)
+        }
     }
 
     /** Убрать уведомление (оффер принят/протух/сошёл с линии). */
     fun cancel(ctx: Context) {
-        ctx.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+        ctx.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_TAG, NOTIF_ID)
     }
 }
 

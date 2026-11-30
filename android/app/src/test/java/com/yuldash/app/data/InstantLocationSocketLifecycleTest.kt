@@ -34,6 +34,8 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
     private val factory = ControlledFactory()
     private val scheduled = ArrayDeque<Runnable>()
     private val delays = mutableListOf<Long>()
+    private val peers = mutableListOf<LocationSocket.Peer>()
+    private val connected = mutableListOf<Boolean>()
     private var terminated = 0
     private lateinit var socket: InstantLocationSocket
 
@@ -153,6 +155,98 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
     }
 
     @Test
+    fun firstFrameMustAuthenticateBeforeAnyGpsCanBeQueued() {
+        socket.connect()
+        assertFalse("GPS must wait for the authentication frame", socket.sendLoc(54.0, 56.0))
+        assertTrue(factory.latest.sent.isEmpty())
+        factory.latest.open()
+        assertTrue(socket.sendLoc(54.0, 56.0))
+        assertEquals(listOf("auth", "loc"), factory.latest.sent.map { JSONObject(it).getString("type") })
+    }
+
+    @Test
+    fun lateHandshakeCannotAuthenticateAfterTheAccountChanges() {
+        socket.connect()
+        ApiClient.saveToken("another-local-location-account")
+        factory.latest.open()
+        assertTrue("Neither account's token belongs on the old channel", factory.latest.sent.isEmpty())
+        assertTrue("Old connection must not report success in the new session", connected.isEmpty())
+        assertEquals(1, terminated)
+        networkReturned()
+        socket.connect()
+        assertEquals("An old channel cannot be explicitly reopened for a new owner", 1, factory.connections.size)
+    }
+
+    @Test
+    fun sameSessionTokenRefreshBeforeHandshakeUsesTheFreshToken() {
+        socket.connect()
+        // A refresh replaces the access token without changing the owner generation.
+        ApiClient::class.java.getDeclaredField("token").apply { isAccessible = true }
+            .set(ApiClient, "refreshed-local-location-token")
+        factory.latest.open()
+        assertEquals("refreshed-local-location-token", JSONObject(factory.latest.sent.single()).getString("token"))
+        assertEquals(listOf(true), connected)
+        assertTrue(socket.sendLoc(54.0, 56.0))
+        assertEquals(0, terminated)
+    }
+
+    @Test
+    fun authenticatedChannelCannotPublishGpsForTheNextAccount() {
+        socket.connect()
+        factory.latest.open()
+        ApiClient.saveToken("another-local-location-account")
+        assertFalse("New owner's location must not reach the old trip", socket.sendLoc(54.0, 56.0))
+        assertEquals(listOf("auth"), factory.latest.sent.map { JSONObject(it).getString("type") })
+        assertEquals(1, terminated)
+    }
+
+    @Test
+    fun latePeerLocationCannotEnterTheNextAccount() {
+        socket.connect()
+        factory.latest.open()
+        ApiClient.saveToken("another-local-location-account")
+        factory.latest.listener.onMessage(factory.latest,
+            """{"type":"loc","role":"driver","lat":54.0,"lng":56.0,"ts":1}""")
+        assertTrue("Previous trip's exact position is private to its owner", peers.isEmpty())
+        assertEquals(1, terminated)
+    }
+
+    @Test
+    fun queuedRetryCannotConnectWithTheNextAccountsToken() {
+        socket.connect()
+        factory.latest.open()
+        factory.latest.listener.onFailure(factory.latest, IOException("temporary disconnect"), null)
+        assertEquals(1, scheduled.size)
+        ApiClient.saveToken("another-local-location-account")
+        scheduled.removeFirst().run()
+        networkReturned()
+        assertEquals("The old order must never connect under a different login", 1, factory.connections.size)
+        assertEquals(1, terminated)
+    }
+
+    @Test
+    fun lateFailureCannotPublishConnectionStateOrScheduleRetryForTheNextAccount() {
+        socket.connect()
+        factory.latest.open()
+        connected.clear()
+        ApiClient.saveToken("another-local-location-account")
+        factory.latest.listener.onFailure(factory.latest, IOException("late disconnect"), null)
+        assertTrue(connected.isEmpty())
+        assertTrue(scheduled.isEmpty())
+        assertEquals(1, terminated)
+    }
+
+    @Test
+    fun closedSocketCannotAuthenticateOnLateHandshake() {
+        socket.connect()
+        socket.close()
+        factory.latest.open()
+        assertTrue(factory.latest.sent.isEmpty())
+        assertTrue(connected.isEmpty())
+        assertEquals(0, terminated)
+    }
+
+    @Test
     fun realWebSocketEndedHandshakeStopsOwnerAndCannotReconnect() {
         val server = MockWebServer()
         val client = OkHttpClient()
@@ -226,12 +320,12 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
         onTerminated: () -> Unit,
     ): InstantLocationSocket = if (channel == "taxi") {
         InstantLocationSocket(
-            orderId = 42, onPeer = {}, socketFactory = socketFactory,
+            orderId = 42, onPeer = { peers.add(it) }, onConnected = { connected.add(it) }, socketFactory = socketFactory,
             scheduleTask = scheduleTask, onTerminated = onTerminated,
         )
     } else {
         InstantLocationSocket.forParcel(
-            parcelId = 42, onPeer = {}, socketFactory = socketFactory,
+            parcelId = 42, onPeer = { peers.add(it) }, onConnected = { connected.add(it) }, socketFactory = socketFactory,
             scheduleTask = scheduleTask, onTerminated = onTerminated,
         )
     }

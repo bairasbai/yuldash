@@ -34,7 +34,9 @@ class InstantLocationSocket private constructor(
         : this("/ws/instant/$orderId/location", onPeer, onConnected, socketFactory, scheduleTask, onTerminated)
 
     private var ws: WebSocket? = null
+    private val ownerSession = ApiClient.queueSessionGeneration()
     @Volatile private var closed = false
+    @Volatile private var authed = false
     @Volatile private var generation = 0L
     @Volatile private var attempt = 0
     @Volatile private var softAttempt = 0
@@ -67,13 +69,18 @@ class InstantLocationSocket private constructor(
     }
 
     @Synchronized
-    fun connect() { closed = false; attempt = 0; softAttempt = 0; NetworkMonitor.subscribe(netListener); openSocket() }
+    fun connect() {
+        if (!ApiClient.isCurrentSession(ownerSession)) { terminate(); return }
+        closed = false; attempt = 0; softAttempt = 0
+        NetworkMonitor.subscribe(netListener); openSocket()
+    }
 
     @Synchronized
     private fun openSocket() {
         if (closed) return
-        val token = ApiClient.currentToken() ?: return
+        if (!ApiClient.isCurrentSession(ownerSession)) { terminate(); return }
         val connection = ++generation
+        authed = false
         ws?.close(4999, "replaced")   // закрываем старый сокет перед новым (гонка reconnect↔connect → двойной GPS-канал); 4999 = терминал, без churn
         val url = "${ApiClient.wsBase()}$wsPath"   // токен НЕ в URL — первым сообщением
         ws = socketFactory.newWebSocket(
@@ -81,30 +88,37 @@ class InstantLocationSocket private constructor(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     synchronized(this@InstantLocationSocket) {
-                        if (closed || generation != connection) return
-                        webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
-                        attempt = 0
-                        onConnected(true)
+                        if (closed || generation != connection) { webSocket.close(1000, null); return }
+                        // A refresh may replace the token during the handshake, but a different
+                        // login must never authenticate the previous owner's order or parcel.
+                        if (!ApiClient.runIfCurrentSession(ownerSession) {
+                            val token = requireNotNull(ApiClient.currentToken())
+                            authed = webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
+                            if (authed) { attempt = 0; onConnected(true) }
+                        }) terminate()
                     }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     synchronized(this@InstantLocationSocket) {
                         if (closed || generation != connection) return
-                        runCatching {
-                            val o = JSONObject(text)
-                            if (o.optString("type") == "loc") {
-                                softAttempt = 0
-                                onPeer(
-                                    LocationSocket.Peer(
-                                        role = o.optString("role"),
-                                        lat = o.optDouble("lat"),
-                                        lng = o.optDouble("lng"),
-                                        bearing = if (o.isNull("bearing")) null else o.optDouble("bearing"),
-                                        ts = o.optLong("ts"),
+                        if (!ApiClient.runIfCurrentSession(ownerSession) {
+                            if (!authed) return@runIfCurrentSession
+                            runCatching {
+                                val o = JSONObject(text)
+                                if (o.optString("type") == "loc") {
+                                    softAttempt = 0
+                                    onPeer(
+                                        LocationSocket.Peer(
+                                            role = o.optString("role"),
+                                            lat = o.optDouble("lat"),
+                                            lng = o.optDouble("lng"),
+                                            bearing = if (o.isNull("bearing")) null else o.optDouble("bearing"),
+                                            ts = o.optLong("ts"),
+                                        )
                                     )
-                                )
+                                }
                             }
-                        }
+                        }) terminate()
                     }
                 }
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -116,7 +130,8 @@ class InstantLocationSocket private constructor(
                     synchronized(this@InstantLocationSocket) {
                         if (closed || generation != connection) return
                         ws = null
-                        onConnected(false)
+                        authed = false
+                        if (!ApiClient.runIfCurrentSession(ownerSession) { onConnected(false) }) { terminate(); return }
                         // Order/Delivery not active: заказ ещё ожидает активации, повтор ограничен.
                         if (code == 1008 && reason.contains("not active", ignoreCase = true)) { softReconnect(); return }
                         // Forbidden / Invalid token / прочие 1008|4xxx — настоящий терминал, не долбимся.
@@ -127,7 +142,8 @@ class InstantLocationSocket private constructor(
                     synchronized(this@InstantLocationSocket) {
                         if (closed || generation != connection) return
                         ws = null
-                        onConnected(false)
+                        authed = false
+                        if (!ApiClient.runIfCurrentSession(ownerSession) { onConnected(false) }) { terminate(); return }
                         scheduleReconnect()
                     }
                 }
@@ -172,15 +188,23 @@ class InstantLocationSocket private constructor(
     /** Отправить свою позицию другому участнику. true — ушло. */
     @Synchronized
     fun sendLoc(lat: Double, lng: Double, bearing: Double? = null): Boolean {
-        val o = JSONObject().put("type", "loc").put("lat", lat).put("lng", lng)
-            .put("ts", System.currentTimeMillis() / 1000)
-        if (bearing != null) o.put("bearing", bearing)
-        return ws?.send(o.toString()) ?: false
+        if (closed) return false
+        var sent = false
+        if (!ApiClient.runIfCurrentSession(ownerSession) {
+            // OkHttp can queue a GPS update before onOpen; authentication must be first.
+            if (!authed) return@runIfCurrentSession
+            val o = JSONObject().put("type", "loc").put("lat", lat).put("lng", lng)
+                .put("ts", System.currentTimeMillis() / 1000)
+            if (bearing != null) o.put("bearing", bearing)
+            sent = ws?.send(o.toString()) ?: false
+        }) terminate()
+        return sent
     }
 
     @Synchronized
     fun close() {
         closed = true
+        authed = false
         generation++
         NetworkMonitor.unsubscribe(netListener)   // отписка обязательна — не будим мёртвый канал, не течём
         ws?.close(1000, null)

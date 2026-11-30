@@ -3,6 +3,7 @@ package com.yuldash.app
 import android.app.NotificationManager
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.yuldash.app.data.ApiClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,13 +45,19 @@ class LinePromiseIsHonestTest {
 
     @Before
     fun setUp() {
+        ApiClient.testBaseUrl = "http://localhost:1"
+        ApiClient.saveToken("header.eyJzdWIiOiIyIn0.signature")
         AppPrefs.setNotifications(ctx, true)
         AppPrefs.setSounds(ctx, true)
         manager().cancelAll()
     }
 
     @After
-    fun tearDown() = AppPrefs.setNotifications(ctx, true)
+    fun tearDown() {
+        AppPrefs.setNotifications(ctx, true)
+        ApiClient::class.java.getDeclaredMethod("clearLocalSession").apply { isAccessible = true }.invoke(ApiClient)
+        ApiClient.resetForTest()
+    }
 
     private fun приходитЗаказ(): Int {
         manager().cancelAll()
