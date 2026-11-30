@@ -1011,51 +1011,14 @@ def admin_resolve_report(report_id: int, body: ResolveIn,
     # «каждое админское действие оставляет след» видит её рядом с ручкой (волна 191).
     admin_action(user.id, "report.resolve", report_id=report_id,
                  target_user=r.target_user_id, category=r.category)
-    # 🔴 Лестница: накопленные resolved-жалобы за окно → авто-пауза (+пуш).
-    #
-    # Было (круг 1): лестница стояла ПОСЛЕ блока «оставить» ниже. На третьей подтверждённой
-    # жалобе за 30 дней (`quality_pause_reports`) она сама зовёт `pause_taxi(72ч,
-    # reason="reports")` своим, чуть более поздним `now` — `pause_taxi` видел это как «нужно
-    # удлинить» и заодно переписывал причину на "reports". Курьерская дверь
-    # (`under_severe_review`) смотрит только на reason=="review" — дверь открывалась в ТОМ ЖЕ
-    # запросе, где админ её только что закрыл.
-    #
-    # Было (круг 2, Б2 повторного ревью): звать лестницу раньше + восстанавливать "review" в
-    # блоке «оставить» помогало только когда лестницу толкает ЭТА ЖЕ (тяжёлая) жалоба. Лестница
-    # считает ЛЮБЫЕ resolved-жалобы за окно — она может перевести reason на "reports" и в
-    # СОВСЕМ ДРУГОМ, не тяжёлом запросе, если прежняя (уже укороченная до 72ч) review-пауза
-    # давно стоит, а лестничные «+72ч от сейчас» успели её перегнать. Блок «оставить» в такой
-    # запрос даже не заходит (категория не тяжёлая) — reason так и оставался "reports".
-    #
-    # Правка: reason="review" — залог того, что ТЕКУЩАЯ тяжёлая жалоба ещё разбирается или
-    # только что подтверждена с «оставить». Лестница не должна его трогать НИКОГДА, независимо
-    # от того, какую жалобу она считает и в каком запросе сработала — запоминаем reason ДО её
-    # вызова и, если был "review", возвращаем обратно после: более строгая причина не слабее от
-    # постороннего порога «3 жалобы за 30 дней».
-    #
-    # Было (круг 3, найдено ревью 12.10): лестница стояла ЗДЕСЬ, до блока «тяжёлая жалоба»
-    # ниже. Подтверждение третьей тяжёлой жалобы обычной кнопкой (keep_pause=false) звало
-    # maybe_release_review_pause ПОСЛЕ лестницы — и та стирала свежую 72-часовую паузу:
-    # водитель получал «пауза 72 ч», а следом «Такси снова доступно». Лестница снова в конце
-    # разбора, как до обхода, — после снятия паузы разбора; защита reason="review" осталась.
+    # Лестница применяется после разбора, чтобы освобождение review не стирало новую паузу.
+    # quality.pause_taxi сохраняет причину действующего review под тем же замком профиля.
     if r.category in quality.SEVERE_CATEGORIES and r.target_user_id is not None:
         if body.keep_pause:
-            # «Оставить»: подтверждённая тяжёлая жалоба не должна ОСЛАБИТЬ наказание (N1,
-            # независимое ревью). Старый код звал unpause_taxi() + pause_taxi(72ч,
-            # reason="reports") — тройная дыра:
-            #   1) курьерская дверь (`quality.under_severe_review`) смотрит ТОЛЬКО на
-            #      reason=="review" — смена причины на "reports" открывала платную доставку
-            #      в ту же минуту, хотя опасное вождение только что подтвердили;
-            #   2) unpause_taxi() стирает ЛЮБУЮ паузу безусловно — вторая, ещё не разобранная
-            #      тяжёлая жалоба или более длинная ручная пауза админа слетали к 72 часам;
-            #   3) unpause_taxi() сам шлёт «Такси снова доступно — пауза снята», хотя она
-            #      остаётся — водитель читает «можно работать» и упирается в 403.
-            # Правка: причину не меняем (reason="review" защищён от лестницы ниже), трогаем
-            # только СВОЮ "review"-паузу, и только если других нерешённых тяжёлых жалоб на цель
-            # нет. Ручную ПОСТОРОННЮЮ паузу админа (reason="admin") не трогаем — это не наша
-            # дверь.
+            # Ограничиваем только срок разбора этой жалобы. Ручной срок хранится независимо.
             prof = session.exec(select(DriverProfile).where(
-                DriverProfile.user_id == r.target_user_id)).first()
+                DriverProfile.user_id == r.target_user_id,
+            ).with_for_update().execution_options(populate_existing=True)).first()
             other_open_severe = session.exec(select(Report.id).where(
                 Report.target_user_id == r.target_user_id,
                 Report.id != r.id,
@@ -1079,8 +1042,7 @@ def admin_resolve_report(report_id: int, body: ResolveIn,
                         "Юлдаш ғәҙәттәгесә эшләй 💚",
                         ref_kind="debt", ref_id=r.target_user_id,
                     )
-            # Иначе: пауза не наша (admin) или есть ещё одна открытая тяжёлая жалоба —
-            # «оставить» и значит ничего не трогать.
+            # Иначе эту паузу надо оставить без изменений.
         else:
             quality.maybe_release_review_pause(session, r.target_user_id)
     # 💸 «Пассажир не заплатил» подтверждена → снимаем с водителя комиссию за ЭТУ поездку.
@@ -1163,17 +1125,7 @@ def admin_resolve_report(report_id: int, body: ResolveIn,
     # 🔴 Лестница: накопленные resolved-жалобы за окно → авто-пауза (+пуш). Строго ПОСЛЕ
     # снятия паузы разбора выше — иначе снятие стирает только что поставленные 72 ч.
     if r.target_user_id is not None:      # аккаунт обвиняемого удалён — наказывать некого
-        prof_before = session.exec(select(DriverProfile).where(
-            DriverProfile.user_id == r.target_user_id)).first()
-        was_review = prof_before is not None and prof_before.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
         quality.apply_ladder_after_resolve(session, r.target_user_id)
-        if was_review:
-            prof_after = session.exec(select(DriverProfile).where(
-                DriverProfile.user_id == r.target_user_id)).first()
-            if prof_after is not None and prof_after.taxi_pause_reason != quality.PAUSE_REASON_REVIEW:
-                prof_after.taxi_pause_reason = quality.PAUSE_REASON_REVIEW
-                session.add(prof_after)
-                session.commit()
     quality.tell_report_decision(session, r, confirmed=True)   # автор узнаёт исход (волна 85)
     return _admin_report_out(session, r)
 
@@ -1229,8 +1181,8 @@ def admin_quality_pause(user_id: int, body: QualityPauseIn,
     if prof is None:
         raise herr(404, "Профиль водителя не найден", "Водитель профиле табылманы")
     admin_action(user.id, "quality.pause", target_user=user_id, hours=body.hours)
-    return {"ok": True, "taxi_paused_until": prof.taxi_paused_until.isoformat(),
-            "reason": prof.taxi_pause_reason}
+    until, reason = quality.effective_taxi_pause(prof, utcnow())
+    return {"ok": True, "taxi_paused_until": until.isoformat() if until else None, "reason": reason}
 
 
 @router.post("/admin/quality/{user_id}/unpause")

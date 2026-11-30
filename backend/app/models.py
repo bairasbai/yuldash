@@ -387,6 +387,8 @@ class DriverProfile(SQLModel, table=True):
     # taxi_pause_reason: reports | review | admin (что показать водителю, без автора жалобы).
     taxi_paused_until: Optional[datetime] = None
     taxi_pause_reason: Optional[str] = None
+    # Ручная пауза переживает наложенный поверх неё разбор жалобы.
+    taxi_admin_paused_until: Optional[datetime] = None
     # Дедуп мягкого пуш-совета при rating < quality_advice_rating (не чаще 1/нед).
     low_rating_advice_at: Optional[datetime] = None
     # Дедуп напоминания «выдай чек в „Мой налог"» после done такси-заказа (не чаще 1/сутки, B7b-4).

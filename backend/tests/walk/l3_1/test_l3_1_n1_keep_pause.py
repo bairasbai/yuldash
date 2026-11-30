@@ -15,7 +15,12 @@ reason="reports")` ставит короткую паузу под ДРУГОЙ 
 Правка: причину не меняем (дверь остаётся закрытой весь срок паузы), трогаем только СВОЮ
 "review"-паузу, и только если других нерешённых тяжёлых жалоб на цель нет.
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
+
+import pytest
+from sqlalchemy import text
 
 from sqlmodel import Session, select
 
@@ -48,10 +53,8 @@ def _severe_report_pauses_driver(driver_id: int, reporter_id: int, category="dan
         s.commit()
         s.refresh(report)
         rid = report.id
-    from app import quality as q
     with Session(engine) as s:
-        rep = s.get(Report, rid)
-        q.pause_taxi(s, driver_id, hours=None, reason=q.PAUSE_REASON_REVIEW)
+        quality.pause_taxi(s, driver_id, hours=None, reason=quality.PAUSE_REASON_REVIEW)
     return rid
 
 
@@ -185,26 +188,50 @@ def test_более_длинную_ручную_паузу_админа_оста
         s.add(prof)
         s.commit()
     rid = _severe_report_pauses_driver(drv["id"], pax["id"])
-    # _severe_report_pauses_driver уже заново вызвал pause_taxi(reason=review) — но pause_taxi
-    # только УДЛИНЯЕТ, поэтому ручная годовая пауза (300 дней < REVIEW_PAUSE_DAYS) всё равно
-    # станет review. Пересоздадим сценарий без этого побочного эффекта: уберём сам вызов,
-    # имитируя "жалоба создана, но pause_taxi ещё не звали" — правим профиль обратно.
-    with Session(engine) as s:
-        prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        prof.taxi_pause_reason = quality.PAUSE_REASON_ADMIN
-        prof.taxi_paused_until = utcnow() + timedelta(days=300)
-        s.add(prof)
-        s.commit()
-
     r = client.post(f"/admin/reports/{rid}/resolve", headers=admin["auth"],
                     json={"resolution": "confirmed", "keep_pause": True})
     assert r.status_code == 200, r.text
 
     with Session(engine) as s:
         prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        assert prof.taxi_pause_reason == quality.PAUSE_REASON_ADMIN, "ручная причина не должна подмениться"
-        far_future = utcnow() + timedelta(days=200)
-        assert prof.taxi_paused_until > far_future, "ручная годовая пауза не должна укоротиться до 72ч"
+        assert prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
+        assert prof.taxi_admin_paused_until > utcnow() + timedelta(days=200)
+        assert quality.taxi_pause_until(s, drv["id"]) == prof.taxi_admin_paused_until
+        assert quality.under_severe_review(s, drv["id"])
+        future = utcnow() + timedelta(days=30)
+        assert quality.taxi_pause_until(s, drv["id"], future) == prof.taxi_admin_paused_until
+        assert not quality.under_severe_review(s, drv["id"], future)
+
+
+def test_admin_pause_started_during_review_survives_rejection(client, user_factory, monkeypatch):
+    drv = user_factory("NeonPauseDriver", role=UserRole.driver)
+    pax = user_factory("NeonPausePassenger")
+    admin = user_factory("NeonPauseAdmin", role=UserRole.admin)
+    pushes = []
+    monkeypatch.setattr(quality, "push_notification", lambda *args, **kwargs: pushes.append(args[3]))
+    rid = _severe_report_pauses_driver(drv["id"], pax["id"])
+    result = client.post(f"/admin/quality/{drv['id']}/pause", headers=admin["auth"], json={"hours": 720})
+    assert result.status_code == 200
+    assert result.json()["reason"] == quality.PAUSE_REASON_REVIEW
+    with Session(engine) as s:
+        prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).one()
+        saved = prof.taxi_admin_paused_until
+        assert saved is not None
+        assert quality.under_severe_review(s, drv["id"])
+
+    assert client.post(f"/admin/reports/{rid}/reject", headers=admin["auth"]).status_code == 200
+    with Session(engine) as s:
+        assert not quality.under_severe_review(s, drv["id"])
+        assert quality.taxi_pause_until(s, drv["id"]) == saved
+        assert quality.taxi_pause_until(s, drv["id"], saved) is None
+        item = quality.restrictions_payload(s, s.get(User, drv["id"]))["items"][0]
+        assert (item["reason"], item["until"]) == (quality.PAUSE_REASON_ADMIN, saved.isoformat())
+    assert "Такси снова доступно" not in pushes
+
+    assert client.post(f"/admin/quality/{drv['id']}/unpause", headers=admin["auth"]).status_code == 200
+    with Session(engine) as s:
+        assert quality.taxi_pause_until(s, drv["id"]) is None
+    assert pushes.count("Такси снова доступно") == 1
 
 
 def test_повторный_нарушитель_третья_жалоба_не_открывает_дверь(client, user_factory):
@@ -360,3 +387,38 @@ def test_третья_тяжёлая_жалоба_обычной_кнопкой_
                 "третья подтверждённая жалоба за 30 дней сняла водителя с паузы вместо 72 часов: "
                 f"until={prof.taxi_paused_until} reason={prof.taxi_pause_reason}"
             )
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires isolated PostgreSQL row locks")
+@pytest.mark.parametrize("admin_first", [True, False])
+def test_manual_pause_survives_parallel_review_release(client, user_factory, monkeypatch, admin_first):
+    drv = user_factory("PauseLockDriver", role=UserRole.driver)
+    cutoff = utcnow()
+    with Session(engine) as s:
+        s.add(DriverProfile(user_id=drv["id"], verified=True))
+        s.commit()
+    monkeypatch.setattr(quality, "push_notification", lambda *args, **kwargs: None)
+    with Session(engine) as s:
+        quality.pause_taxi(s, drv["id"], reason=quality.PAUSE_REASON_REVIEW, now=cutoff)
+    ready = Barrier(2)
+
+    def apply(admin_action, first):
+        with Session(engine) as s:
+            s.execute(text("SET LOCAL lock_timeout = '5s'"))
+            s.execute(text("SET LOCAL statement_timeout = '8s'"))
+            if first:
+                s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"]).with_for_update()).one()
+            ready.wait(timeout=5)
+            if admin_action:
+                quality.pause_taxi(s, drv["id"], hours=720, reason=quality.PAUSE_REASON_ADMIN, now=cutoff)
+            else:
+                quality.maybe_release_review_pause(s, drv["id"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(apply, admin_first, True)
+        second = pool.submit(apply, not admin_first, False)
+        first.result(timeout=12)
+        second.result(timeout=12)
+    with Session(engine) as s:
+        assert not quality.under_severe_review(s, drv["id"], now=cutoff)
+        assert quality.taxi_pause_until(s, drv["id"], now=cutoff) == cutoff + timedelta(hours=720)
