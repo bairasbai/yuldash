@@ -2851,8 +2851,31 @@ object ApiClient {
      * Пуш за рулём пропускают. Без этой отметки пассажир не знает, дошло ли до водителя,
      * что платить будут переводом, — и узнаёт об этом на высадке.
      */
-    suspend fun ackPaymentMethod(orderId: Int): Result<Unit> =
-        call("POST", "/instant/orders/$orderId/payment/ack", JSONObject(), auth = true).map { }
+    internal suspend fun acknowledgeDisplayedPayment(
+        generation: Long,
+        driverId: Int,
+        order: InstantOrderDto,
+    ): DriverPaymentAckResult {
+        val revision = order.paymentChangeRevision
+        if (!order.paymentChanged || order.id <= 0 || order.role != "driver" || order.driverId != driverId ||
+            !validPaymentChangeRevision(revision) || !knownDriverPaymentMethod(order.paymentMethod) ||
+            !isCurrentSession(generation) || myUserId() != driverId
+        ) return DriverPaymentAckResult.Unconfirmed
+        val response = call(
+            "POST", "/instant/orders/${order.id}/payment/ack/v2", JSONObject().put("revision", revision),
+            auth = true, expectedGeneration = generation, retryOnNetwork = false,
+            singleAttemptMutation = true, withoutAuthReplay = true, mutationTimeoutMs = 8_000,
+        )
+        if (!isCurrentSession(generation) || myUserId() != driverId) return DriverPaymentAckResult.Unconfirmed
+        return response.fold(
+            onSuccess = { if (it.opt("acked") == true && it.opt("payment_method") == order.paymentMethod)
+                DriverPaymentAckResult.Acknowledged else DriverPaymentAckResult.Unconfirmed },
+            onFailure = {
+                if (it is ApiException && it.status == 409 && it.detailCode == "taxi_payment_changed")
+                    DriverPaymentAckResult.Changed else DriverPaymentAckResult.Unconfirmed
+            },
+        )
+    }
 
     suspend fun setInstantPaymentMethod(orderId: Int, method: String): Result<String> =
         call("POST", "/instant/orders/$orderId/payment",
@@ -5683,6 +5706,14 @@ object ApiClient {
  * «банк отклонил» и «ответ банка непонятен» выглядят одинаково (оба 400), а вести себя после
  * них надо ровно наоборот — начать новую попытку или не трогать её вовсе (волна 219).
  */
+internal enum class DriverPaymentAckResult { Acknowledged, Changed, Unconfirmed }
+
+internal fun knownDriverPaymentMethod(value: String): Boolean =
+    value == "cash" || value == "sbp" || value == "negotiate"
+
+internal fun validPaymentChangeRevision(value: String?): Boolean =
+    value != null && value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
+
 class ApiException(val status: Int, message: String, val detailCode: String = "", val detail: JSONObject? = null) : Exception(message)  // detail — сырое тело отказа (числа вроде boarding_undo_sec)
 
 /** The server accepted a single-use code, but local session storage could not commit it. */
@@ -6058,6 +6089,7 @@ data class InstantOrderDto(
     val standing: Boolean = false,
     val acceptOfferRevision: String? = null,
     val acceptOfferProof: String? = null,
+    val paymentChangeRevision: String? = null,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100
@@ -6138,6 +6170,7 @@ private fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     offerExpiresAt = if (isNull("offer_expires_at")) null else optString("offer_expires_at").ifBlank { null },
     acceptOfferRevision = opt("accept_offer_revision") as? String,
     acceptOfferProof = opt("accept_offer_proof") as? String,
+    paymentChangeRevision = opt("payment_change_revision") as? String,
     cancelBy = optString("cancel_by"),
     reassigns = optInt("reassigns"),
     passengerCanClose = optBoolean("passenger_can_close"),

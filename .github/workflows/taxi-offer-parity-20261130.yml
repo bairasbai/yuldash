@@ -1,8 +1,8 @@
-name: Taxi protected offer Android (QA only)
+name: Taxi payment and recovery Android (QA only)
 
 on:
   push:
-    branches: [qa/taxi-protected-offer-parity-v2-20261130]
+    branches: [qa/taxi-payment-and-recovery-20261130]
 
 permissions:
   contents: read
@@ -38,6 +38,7 @@ jobs:
         run: |
           bash ./gradlew :app:testDebugUnitTest \
             --tests 'com.yuldash.app.TaxiDriverJourneyTest' \
+            --tests 'com.yuldash.app.TaxiDisplayedPaymentAckTest' \
             --tests 'com.yuldash.app.data.DriverOfferDecisionsTest' \
             --no-daemon --stacktrace
       - name: Check KVM access on disposable runner

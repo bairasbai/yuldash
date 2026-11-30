@@ -61,6 +61,8 @@ class TaxiDriverJourneyTest {
     @Volatile private var status = "offered"
     private val expiry = Instant.now().plusSeconds(600).toString()
 
+    @Volatile private var hideAcceptEvidence = false
+
     @Before fun setup() {
         ApiClient.resetForTest()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
@@ -80,7 +82,8 @@ class TaxiDriverJourneyTest {
                         path == "/instant/driver/current-order" ->
                             json("""{"order_id":${if (status in listOf("accepted", "arriving", "onboard")) 71 else "null"}}""")
                         path == "/instant/driver/accept-status/v2" ->
-                            json("""{"state":"${if (status == "accepted") "committed" else "unknown"}"}""")
+                            if (hideAcceptEvidence) json("""{"detail":"temporarily unavailable"}""", 503)
+                            else json("""{"state":"${if (status == "accepted") "committed" else "unknown"}"}""")
                         path == "/instant/orders/71/accept-retirement/v3" -> {
                             val body = JSONObject(request.body.readUtf8())
                             assertEquals(expiry, body.getString("offer_expires_at"))
@@ -179,9 +182,42 @@ class TaxiDriverJourneyTest {
         compose.onNodeWithText("Проверить заказ").performClick()
         waitForText("Я на месте")
         assertEquals(listOf("accept"), writes.toList())
-        assertTrue(reads.contains("/instant/driver/accept-status/v2"))
         assertTrue(reads.count { it == "/instant/driver/current-order" } >= 2)
         compose.runOnIdle { assertEquals(71, openedOrder.value) }
+    }
+
+    @Test fun activeTripIsRecoveredEvenWhenPreviousAcceptEvidenceIsUnavailable() {
+        loseAcceptReply = true
+        hideAcceptEvidence = true
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Проверить заказ")
+        compose.runOnIdle { assertNull(openedOrder.value) }
+        compose.onNodeWithText("Проверить заказ").performClick()
+        waitForText("Я на месте")
+        assertEquals(listOf("accept"), writes.toList())
+        assertTrue(reads.count { it == "/instant/driver/current-order" } >= 2)
+        compose.runOnIdle { assertEquals(71, openedOrder.value) }
+    }
+
+    @Test fun missingCurrentTripDoesNotUnlockNewOfferWithoutOldEvidence() {
+        reviseAfterOldTap = true
+        hideAcceptEvidence = true
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Новый адрес подачи")
+        waitForText("Проверить заказ")
+        compose.onNodeWithText("Проверить заказ").performClick()
+        compose.waitUntil(15_000) {
+            reads.any { it == "/instant/driver/accept-status/v2" } &&
+                reads.count { it == "/instant/driver/current-order" } >= 2
+        }
+        waitForText("Проверить заказ")
+        compose.onAllNodesWithText("Принять").assertCountEquals(0)
+        compose.runOnIdle { assertNull(openedOrder.value) }
+        assertEquals(listOf("accept"), writes.toList())
     }
 
     private fun mount() {

@@ -158,6 +158,9 @@ import com.yandex.mapkit.mapview.MapView
 import com.yandex.runtime.image.ImageProvider
 import com.yuldash.app.data.Analytics
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.DriverPaymentAckResult
+import com.yuldash.app.data.validPaymentChangeRevision
+import com.yuldash.app.data.knownDriverPaymentMethod
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.DriverAcceptAttemptStorage
 import com.yuldash.app.data.DriverCurrentOrder
@@ -5205,9 +5208,28 @@ private fun InstantFinalCard(
 @Composable
 internal fun DriverPayMethodCard(
     order: com.yuldash.app.data.InstantOrderDto,
-    onAck: () -> Unit,
+    tripGeneration: Long,
 ) {
     val сменили = order.paymentChanged
+    val driverId = order.driverId
+    val knownMethod = knownDriverPaymentMethod(order.paymentMethod)
+    val canAcknowledge = order.role == "driver" && driverId != null && ApiClient.myUserId() == driverId &&
+        ApiClient.isCurrentSession(tripGeneration) && validPaymentChangeRevision(order.paymentChangeRevision) &&
+        knownMethod
+    val attempt = remember(tripGeneration, order.id, driverId, order.paymentChangeRevision, order.paymentMethod, сменили) {
+        mutableStateOf<Pair<Boolean, DriverPaymentAckResult?>>(false to null)
+    }
+    val (submitting, result) = attempt.value
+    val updating = result == DriverPaymentAckResult.Acknowledged || result == DriverPaymentAckResult.Changed
+    val scope = rememberCoroutineScope()
+    val note = when {
+        !сменили -> null
+        !canAcknowledge -> appText("Ждём актуальный способ оплаты.", "Актуаль түләү ысулын көтәбеҙ.")
+        updating -> appText("Обновляем способ оплаты…", "Түләү ысулын яңыртабыҙ…")
+        result == DriverPaymentAckResult.Unconfirmed ->
+            appText("Подтверждение не проверено. Можно повторить.", "Раҫлау тикшерелмәне. Ҡабатларға мөмкин.")
+        else -> null
+    }
     Surface(
         color = if (сменили) CanonWarnBg else CanonBg,
         shape = CanonItemShape,
@@ -5234,7 +5256,8 @@ internal fun DriverPayMethodCard(
                         style = CanonMicro, color = CanonMuted,
                     )
                     Text(
-                        PayMethods.title(order.paymentMethod),
+                        if (сменили && !knownMethod) appText("Уточняется", "Асыҡлана")
+                        else PayMethods.title(order.paymentMethod),
                         style = CanonBodyStrong, color = CanonText,
                     )
                 }
@@ -5243,7 +5266,17 @@ internal fun DriverPayMethodCard(
             // кнопка на экране за рулём — это лишний повод в него посмотреть.
             if (сменили) {
                 Button(
-                    onClick = onAck,
+                    onClick = {
+                        if (driverId != null && canAcknowledge && !updating && !attempt.value.first) {
+                            attempt.value = true to null
+                            scope.launch {
+                                val outcome = ApiClient.acknowledgeDisplayedPayment(tripGeneration, driverId, order)
+                                // Только данные опроса меняют предупреждение; результат A не затрагивает состояние B.
+                                if (ApiClient.isCurrentSession(tripGeneration)) attempt.value = false to outcome
+                            }
+                        }
+                    },
+                    enabled = !submitting && canAcknowledge && !updating,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = CanonFieldShape,
                     colors = ButtonDefaults.buttonColors(containerColor = CanonTaxi),
@@ -5252,6 +5285,7 @@ internal fun DriverPayMethodCard(
                          style = CanonBodyStrong, color = CanonTaxiInk)
                 }
             }
+            if (note != null) Text(note, style = CanonCaption, color = CanonText)
         }
     }
 }
@@ -5708,22 +5742,54 @@ internal fun InstantDriverOnlineController(
     val checkText = appText("Проверить заказ", "Заказды тикшереү")
     val openTrip by rememberUpdatedState(onOpenTrip)
 
-    suspend fun resolveAcceptance(explicit: Boolean) {
-        val api = decisions ?: return
-        val owner = driverId ?: return
-        when (api.resolve(explicit)) {
-            DriverOfferEvidence.None, DriverOfferEvidence.Applied, DriverOfferEvidence.Retired, DriverOfferEvidence.Obsolete -> {
-                // Evidence is about this attempt, not a promise that its trip is still active.
-                val result = ApiClient.getDriverCurrentOrder(generation, owner)
-                if (!sameOwner() || !lineIsOpen) return
-                when (result) {
-                    is DriverCurrentOrder.Active -> { needsCheck = false; openTrip(result.order.id) }
-                    DriverCurrentOrder.None -> needsCheck = false
-                    else -> needsCheck = true
-                }
+    suspend fun resolveAcceptance(explicit: Boolean): Unit = coroutineScope {
+        val api = decisions ?: return@coroutineScope
+        val owner = driverId ?: return@coroutineScope
+
+        // An old tap's outcome is not the current assignment. A slow evidence read
+        // must not prevent opening an independently confirmed active trip.
+        val evidenceRead = async {
+            try {
+                api.resolve(explicit)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                DriverOfferEvidence.Unavailable
             }
-            DriverOfferEvidence.SessionChanged -> Unit
-            else -> if (sameOwner()) needsCheck = true
+        }
+        val firstAssignment = ApiClient.getDriverCurrentOrder(generation, owner)
+        if (!isActive || !sameOwner() || !lineIsOpen) {
+            evidenceRead.cancel()
+            return@coroutineScope
+        }
+        if (firstAssignment is DriverCurrentOrder.Active) {
+            // The ID cannot prove which offer revision was accepted. Keep any
+            // unresolved slot for an exact status read on the next recovery.
+            evidenceRead.cancel()
+            needsCheck = false
+            openTrip(firstAssignment.order.id)
+            return@coroutineScope
+        }
+
+        val evidence = evidenceRead.await()
+        if (!isActive || !sameOwner() || !lineIsOpen) return@coroutineScope
+        val assignment = when (evidence) {
+            DriverOfferEvidence.None -> firstAssignment
+            // An earlier "none" could predate the recorded outcome. Revalidate
+            // after terminal evidence before permitting a new decision.
+            DriverOfferEvidence.Applied, DriverOfferEvidence.Retired, DriverOfferEvidence.Obsolete ->
+                ApiClient.getDriverCurrentOrder(generation, owner)
+            DriverOfferEvidence.SessionChanged -> return@coroutineScope
+            else -> {
+                needsCheck = true
+                return@coroutineScope
+            }
+        }
+        if (!isActive || !sameOwner() || !lineIsOpen) return@coroutineScope
+        needsCheck = assignment != DriverCurrentOrder.None
+        if (assignment is DriverCurrentOrder.Active) {
+            needsCheck = false
+            openTrip(assignment.order.id)
         }
     }
 
@@ -6886,6 +6952,7 @@ internal fun InstantDriverTripScreen(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tripGeneration = remember(orderId) { ApiClient.queueSessionGeneration() }
     var order by remember(orderId, initialOrder) { mutableStateOf(initialOrder) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
     var busy by remember { mutableStateOf(false) }
@@ -6989,9 +7056,6 @@ internal fun InstantDriverTripScreen(
     val declineDestination: (InstantOrderDto, String) -> Unit = { ord, reason ->
         scope.launch { ApiClient.declineDestination(ord.id, reason) }
     }
-    val acknowledgePayment: (InstantOrderDto) -> Unit = { ord ->
-        scope.launch { ApiClient.ackPaymentMethod(ord.id) }
-    }
     val toggleStop: (InstantOrderDto) -> Unit = { ord ->
         scope.launch { ApiClient.toggleStop(ord.id) }
     }
@@ -7061,7 +7125,7 @@ internal fun InstantDriverTripScreen(
                             onDestinationAck = { acknowledgeDestination(current) },
                             onDestinationAccept = { acceptDestination(current) },
                             onDestinationDecline = { reason -> declineDestination(current, reason) },
-                            onPaymentAck = { acknowledgePayment(current) },
+                            tripGeneration = tripGeneration,
                             onStopToggle = { toggleStop(current) },
                         )
                     },
@@ -7103,7 +7167,7 @@ internal fun InstantDriverTripScreen(
                                 onDestinationAck = { acknowledgeDestination(current) },
                                 onDestinationAccept = { acceptDestination(current) },
                                 onDestinationDecline = { reason -> declineDestination(current, reason) },
-                                onPaymentAck = { acknowledgePayment(current) },
+                                tripGeneration = tripGeneration,
                                 onStopToggle = { toggleStop(current) },
                             )
                             // Пассажир + телефон (после accept)
@@ -7884,7 +7948,7 @@ private fun DriverMutableTripControls(
     onDestinationAck: () -> Unit,
     onDestinationAccept: () -> Unit,
     onDestinationDecline: (String) -> Unit,
-    onPaymentAck: () -> Unit,
+    tripGeneration: Long,
     onStopToggle: () -> Unit,
 ) {
     DriverDestinationCard(
@@ -7893,7 +7957,7 @@ private fun DriverMutableTripControls(
         onAccept = onDestinationAccept,
         onDecline = onDestinationDecline,
     )
-    DriverPayMethodCard(order = order, onAck = onPaymentAck)
+    DriverPayMethodCard(order = order, tripGeneration = tripGeneration)
     if (order.stops.isNotEmpty()) {
         Surface(color = CanonMint, shape = CanonItemShape) {
             Column(

@@ -5,12 +5,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.yuldash.app.data.ApiClient
+import kotlinx.coroutines.runBlocking
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -29,6 +31,8 @@ import java.net.InetAddress
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Production online controller, real Compose on Android, synthetic loopback-only API. */
 @RunWith(AndroidJUnit4::class)
@@ -37,8 +41,11 @@ class TaxiProtectedOfferInstrumentedTest {
     private val online = mutableStateOf(true)
     private val opened = mutableStateOf<Int?>(null)
     private val writes = CopyOnWriteArrayList<String>()
+    private val paymentRevisions = CopyOnWriteArrayList<String>()
+    private val finishOldPaymentAck = CountDownLatch(1)
     private val acceptedRevisions = CopyOnWriteArrayList<String>()
     private val statusRevisions = CopyOnWriteArrayList<String>()
+    private val currentOrderReads = java.util.concurrent.atomic.AtomicInteger()
     private val deadline = Instant.now().plusSeconds(180).toString()
     private val revisionA = "a".repeat(64)
     private val revisionB = "b".repeat(64)
@@ -61,11 +68,27 @@ class TaxiProtectedOfferInstrumentedTest {
                 val path = url.encodedPath
                 if (request.method == "POST") writes.add(path)
                 return when {
+                    request.method == "GET" && path == "/instant/orders/72" ->
+                        json("""{"id":72,"driver_id":9,"role":"driver","status":"accepted","payment_method":"cash","payment_changed":true,"payment_change_revision":"$revisionA"}""")
+                    request.method == "POST" && path == "/instant/orders/72/payment/ack/v2" -> {
+                        val seen = JSONObject(request.body.readUtf8()).optString("revision")
+                        paymentRevisions.add(seen)
+                        when (seen) {
+                            revisionA -> {
+                                if (!finishOldPaymentAck.await(5, TimeUnit.SECONDS)) json("{}", 503)
+                                else json("""{"acked":true,"payment_method":"cash"}""")
+                            }
+                            revisionB -> json("""{"acked":true,"payment_method":"sbp"}""")
+                            else -> json("""{"detail":{"code":"taxi_payment_changed"}}""", 409)
+                        }
+                    }
                     request.method == "GET" && path == "/instant/driver/offer" ->
                         json("""{"offer":${if (committed) "null" else order(revision, false)},"blocked":""}""")
                     request.method == "GET" && path == "/instant/demand" -> json("""{"zones":[]}""")
-                    request.method == "GET" && path == "/instant/driver/current-order" ->
+                    request.method == "GET" && path == "/instant/driver/current-order" -> {
+                        currentOrderReads.incrementAndGet()
                         json("""{"order_id":${if (committed) 71 else "null"}}""")
+                    }
                     request.method == "GET" && path == "/instant/orders/71" && committed -> json(order(revision, true))
                     request.method == "GET" && path == "/instant/driver/accept-status/v2" -> {
                         val seen = url.queryParameter("offer_revision").orEmpty()
@@ -73,7 +96,8 @@ class TaxiProtectedOfferInstrumentedTest {
                         val known = committed && seen == revision &&
                             url.queryParameter("offer_expires_at") == deadline &&
                             url.queryParameter("order_id") == "71"
-                        json("""{"state":"${if (known) "committed" else "unknown"}"}""")
+                        if (loseReply) json("""{"detail":"temporarily unavailable"}""", 503)
+                        else json("""{"state":"${if (known) "committed" else "unknown"}"}""")
                     }
                     request.method == "POST" && path == "/instant/orders/71/accept/v3" -> {
                         val body = JSONObject(request.body.readUtf8())
@@ -105,6 +129,7 @@ class TaxiProtectedOfferInstrumentedTest {
     }
 
     @After fun tearDown() {
+        finishOldPaymentAck.countDown()
         compose.runOnUiThread {
             online.value = false
             ApiClient.logout()
@@ -141,10 +166,41 @@ class TaxiProtectedOfferInstrumentedTest {
         awaitText("Проверить заказ")
         compose.onNodeWithText("Проверить заказ").assertIsDisplayed().performClick()
         awaitText("Opened trip 71")
-        assertTrue(statusRevisions.isNotEmpty())
+        assertTrue(currentOrderReads.get() >= 2)
         assertTrue(statusRevisions.all { it == revisionA })
         assertEquals(listOf(revisionA), acceptedRevisions.toList())
         assertEquals(listOf("/instant/orders/71/accept/v3"), writes.toList())
+    }
+
+    @Test fun paymentRussianLight() = paymentReplacement(AppLanguage.Ru, false)
+    @Test fun paymentRussianDark() = paymentReplacement(AppLanguage.Ru, true)
+    @Test fun paymentBashkirLight() = paymentReplacement(AppLanguage.Ba, false)
+    @Test fun paymentBashkirDark() = paymentReplacement(AppLanguage.Ba, true)
+
+    private fun paymentReplacement(language: AppLanguage, dark: Boolean) {
+        val generation = ApiClient.queueSessionGeneration()
+        val first = runBlocking { ApiClient.getInstantOrder(72, generation).getOrThrow() }
+        val second = first.copy(paymentChangeRevision = revisionB, paymentMethod = "sbp")
+        val displayed = mutableStateOf(first)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                YuldashTheme(darkTheme = dark) {
+                    DriverPayMethodCard(displayed.value, tripGeneration = generation)
+                }
+            }
+        }
+        val ack = if (language == AppLanguage.Ba) "Аңланым" else "Понял"
+        compose.onNodeWithText(ack).assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) { paymentRevisions.size == 1 }
+        compose.runOnIdle { displayed.value = second }
+        finishOldPaymentAck.countDown()
+        compose.onNodeWithText(ack).assertIsDisplayed().assertIsEnabled().performClick()
+        val refreshing = if (language == AppLanguage.Ba) "Түләү ысулын яңыртабыҙ…" else "Обновляем способ оплаты…"
+        awaitText(refreshing)
+        assertEquals(listOf(revisionA, revisionB), paymentRevisions.toList())
+        assertEquals(List(2) { "/instant/orders/72/payment/ack/v2" }, writes.toList())
+        compose.runOnIdle { displayed.value = second.copy(paymentChanged = false) }
+        compose.onNodeWithText(ack).assertDoesNotExist()
     }
 
     private fun mount(language: AppLanguage, dark: Boolean) {

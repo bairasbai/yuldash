@@ -46,6 +46,8 @@ const ALL_SUITES = [
   { test: "driver-accept-status-test", src: null, out: null, bundle: false },
   { test: "driver-accept-offer-transport-test", src: null, out: null, bundle: false },
   { test: "driver-recorded-accept-transport-test", src: null, out: null, bundle: false },
+  { test: "driver-payment-ack-transport-test", src: null, out: null, bundle: false },
+  { test: "driver-payment-ack-card-test", src: null, out: null, bundle: false },
   { test: "driver-skip-offer-transport-test", src: null, out: null, bundle: false },
   { test: "driver-accept-pending-test", src: null, out: null, bundle: false },
   { test: "driver-trip-dashboard-recovery-test", src: null, out: null, bundle: false },

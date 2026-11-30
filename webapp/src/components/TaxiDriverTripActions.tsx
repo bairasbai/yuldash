@@ -10,10 +10,10 @@
 // ================================================================
 import { useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, isAccountSession } from "../api/client";
+import { acknowledgeDisplayedPayment } from "../api/driverPaymentAcknowledgement";
 import {
   acceptDestination,
-  ackPaymentMethod,
   ackDestination,
   declineDestination,
   toggleStop,
@@ -262,30 +262,46 @@ export function DeclineWhySheet({
 }
 
 /** Способ расчёта всегда виден водителю; сменившийся требует явного «Понял». */
-function DriverPaymentMethod({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
+function DriverPaymentMethod({ order }: { order: InstantOrder }) {
   const { appText, lang } = useLang();
+  const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-  const method = PAY_METHODS_OPEN.find((item) => item.code === order.payment_method) ?? PAY_METHODS_OPEN[2];
+  const [result, setResult] = useState<"updating" | "unconfirmed" | null>(null);
+  const method = PAY_METHODS_OPEN.find((item) => item.code === order.payment_method);
   const changed = Boolean(order.payment_changed);
+  const owner = getAccountSession();
+  const revision = order.payment_change_revision;
+  const canAcknowledge = order.role === "driver" && owner !== null && owner.userId === order.driver_id &&
+    typeof revision === "string" && revision.length === 64 && /^[0-9a-f]+$/.test(revision) &&
+    method !== undefined;
 
   async function acknowledge() {
-    if (busy) return;
+    if (!changed || !canAcknowledge || !owner || result === "updating" || submitting.current ||
+        !isAccountSession(owner)) return;
+    submitting.current = true;
     setBusy(true);
-    setNote("");
+    setResult(null);
     try {
-      await ackPaymentMethod(order.id);
-      onDone();
-    } catch (error) {
-      setNote(
-        error instanceof ApiError && error.message
-          ? error.message
-          : appText("Не отметилось. Попробуй ещё раз.", "Билдәләнмәне. Тағы ҡабатла.")
-      );
+      const outcome = await acknowledgeDisplayedPayment(owner, {
+        orderId: order.id, revision, method: order.payment_method,
+      });
+      // Only the existing read poll updates the warning; a response for A cannot hide B.
+      if (isAccountSession(owner)) {
+        setResult(outcome === "acknowledged" || outcome === "changed" ? "updating" : "unconfirmed");
+      }
     } finally {
-      setBusy(false);
+      submitting.current = false;
+      if (isAccountSession(owner)) setBusy(false);
     }
   }
+
+  const note = !changed ? "" : !canAcknowledge
+    ? appText("Ждём актуальный способ оплаты.", "Актуаль түләү ысулын көтәбеҙ.")
+    : result === "updating"
+      ? appText("Обновляем способ оплаты…", "Түләү ысулын яңыртабыҙ…")
+      : result === "unconfirmed"
+        ? appText("Подтверждение не проверено. Можно повторить.", "Раҫлау тикшерелмәне. Ҡабатларға мөмкин.")
+        : "";
 
   return (
     <div className={"act-card" + (changed ? " act-card--warn" : "")}>
@@ -295,9 +311,11 @@ function DriverPaymentMethod({ order, onDone }: { order: InstantOrder; onDone: (
           ? appText("Способ расчёта изменился", "Түләү ысулы үҙгәрҙе")
           : appText("Рассчитаются", "Иҫәпләшәләр")}
       </div>
-      <p className="act-card__text">{lang === "ba" ? method.ba : method.ru}</p>
+      <p className="act-card__text">{method ? (lang === "ba" ? method.ba : method.ru)
+        : changed ? appText("Уточняется", "Асыҡлана") : appText(PAY_METHODS_OPEN[2].ru, PAY_METHODS_OPEN[2].ba)}</p>
       {changed && (
-        <button type="button" className="btn-primary btn-taxi trip-btn" disabled={busy} onClick={() => void acknowledge()}>
+        <button type="button" className="btn-primary btn-taxi trip-btn" disabled={busy || !canAcknowledge || result === "updating"}
+          onClick={() => void acknowledge()}>
           <IconCheck size={18} /> {appText("Понял", "Аңланым")}
         </button>
       )}
@@ -362,7 +380,8 @@ export default function TaxiDriverTripActions({
   return (
     <div className="trip-actions">
       <DestinationChanged order={order} onDone={onChanged} />
-      <DriverPaymentMethod order={order} onDone={onChanged} />
+      <DriverPaymentMethod key={JSON.stringify([order.id, order.driver_id, order.payment_change_revision,
+        order.payment_method, Boolean(order.payment_changed), getAccountSession()?.generation])} order={order} />
 
       {/* Куда заезжаем по пути. Водитель должен видеть это списком, а не узнавать голосом. */}
       {stops.length > 0 && (

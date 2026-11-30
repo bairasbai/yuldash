@@ -113,6 +113,8 @@ export interface InstantOrder {
   payment_method?: string;
   /** Пассажир сменил расчёт после принятия заказа; водитель должен подтвердить «Понял». */
   payment_changed?: boolean;
+  /** Только для назначенного водителя. Относится к показанному способу расчёта. */
+  payment_change_revision?: string | null;
   /** Подтверждение задержалось — пассажиру нельзя обещать, что водитель уже увидел смену. */
   payment_ack_overdue?: boolean;
 
@@ -1013,11 +1015,6 @@ export function setPaymentMethod(
   method: PaymentMethod
 ): Promise<{ payment_method: string; changed?: boolean }> {
   return apiPost(`/instant/orders/${orderId}/payment`, { method });
-}
-
-/** Водитель подтверждает, что увидел изменившийся способ расчёта. */
-export function ackPaymentMethod(orderId: number): Promise<{ ok: boolean }> {
-  return apiPost(`/instant/orders/${orderId}/payment/ack`);
 }
 
 // ------------------------------- «Что-то не так с ценой» -------------------------------

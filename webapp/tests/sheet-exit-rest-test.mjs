@@ -204,8 +204,9 @@ const Driver = await load(
   autoStubs(
     "components/TaxiDriverTripActions.tsx",
     [
-      [/\/api\/client$/, `export class ApiError extends Error {}`],
-      [/\/api\/instant$/, `const call = (n) => (...a) => globalThis.__restExit.api(n, ...a); export const acceptDestination = call("accept"), ackPaymentMethod = call("ackPay"), ackDestination = call("ack"), declineDestination = call("decline"), toggleStop = call("stop");`],
+      [/\/api\/client$/, `export class ApiError extends Error {}; export const getAccountSession = () => null, isAccountSession = () => false;`],
+      [/\/api\/driverPaymentAcknowledgement$/, `export const acknowledgeDisplayedPayment = async () => { throw new Error("unexpected payment acknowledgment"); };`],
+      [/\/api\/instant$/, `const call = (n) => (...a) => globalThis.__restExit.api(n, ...a); export const acceptDestination = call("accept"), ackDestination = call("ack"), declineDestination = call("decline"), toggleStop = call("stop");`],
       [/\/PayMethodPicker$/, `export const PAY_METHODS_OPEN = [{ code: "cash", ru: "Наличные", ba: "Наличный" }, { code: "sbp", ru: "СБП", ba: "СБП" }, { code: "negotiate", ru: "Договоримся", ba: "Килешәбеҙ" }];`],
     ],
     SHEET_EXIT

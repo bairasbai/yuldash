@@ -179,9 +179,12 @@ const driverActions = readFileSync(join(ROOT, "webapp/src/components/TaxiDriverT
 check(
   instantApi.includes("payment_changed?: boolean") &&
     instantApi.includes("payment_ack_overdue?: boolean") &&
-    instantApi.includes("/payment/ack") &&
+    instantApi.includes("payment_change_revision?: string | null") &&
     driverActions.includes("DriverPaymentMethod") &&
-    driverActions.includes("ackPaymentMethod(order.id)"),
+    driverActions.includes("acknowledgeDisplayedPayment(owner, {") &&
+    driverActions.includes("revision, method: order.payment_method") &&
+    readFileSync(join(ROOT, "webapp/src/api/driverPaymentAcknowledgement.ts"), "utf8").includes("/payment/ack/v2") &&
+    readFileSync(join(ROOT, "android/app/src/main/java/com/yuldash/app/data/ApiClient.kt"), "utf8").includes("/payment/ack/v2"),
   "водитель видит способ расчёта и подтверждает его смену"
 );
 
