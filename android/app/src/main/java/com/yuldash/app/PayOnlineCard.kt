@@ -143,6 +143,15 @@ private fun PayOnlineOwnedCard(
     var busy by remember { mutableStateOf(false) }
     val errMsg = appText("Не получилось оплатить. Проверь сеть и повтори.", "Түләп булманы. Селтәрҙе тикшереп ҡабатла.")
 
+    val canceledMsg by rememberUpdatedState(appText(
+        "Банк отменил оплату. Можно выбрать способ оплаты заново.",
+        "Банк түләүҙе ғәмәлдән сығарҙы. Түләү ысулын яңынан һайлап була.",
+    ))
+    val unavailableMsg by rememberUpdatedState(appText(
+        "Оплата картой и СБП сейчас недоступна.",
+        "Карта һәм СБП аша түләү әле мөмкин түгел.",
+    ))
+
     fun requestPayment(check: Boolean) {
         val canRequest = if (check) stage == PayOnlineStage.Waiting
             else stage == PayOnlineStage.Idle && OnlinePayGate.enabledFor(generation)
@@ -157,10 +166,7 @@ private fun PayOnlineOwnedCard(
                         TaxiCheckoutOutcome.Paid -> stageOverride = PayOnlineStage.Paid
                         TaxiCheckoutOutcome.Canceled -> {
                             stageOverride = PayOnlineStage.Idle
-                            Toast.makeText(context, appText(
-                                "Банк отменил оплату. Можно выбрать способ оплаты заново.",
-                                "Банк түләүҙе ғәмәлдән сығарҙы. Түләү ысулын яңынан һайлап була.",
-                            ), Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, canceledMsg, Toast.LENGTH_LONG).show()
                         }
                         TaxiCheckoutOutcome.OpenBank -> {
                             stageOverride = PayOnlineStage.Waiting
@@ -177,10 +183,7 @@ private fun PayOnlineOwnedCard(
                     when (taxiCheckoutFailure(check, apiError?.status, apiError?.detailCode)) {
                         TaxiCheckoutOutcome.Disabled -> {
                             OnlinePayGate.unavailable = true
-                            Toast.makeText(context, appText(
-                                "Оплата картой и СБП сейчас недоступна.",
-                                "Карта һәм СБП аша түләү әле мөмкин түгел.",
-                            ), Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, unavailableMsg, Toast.LENGTH_LONG).show()
                         }
                         TaxiCheckoutOutcome.Pending -> stageOverride = PayOnlineStage.Waiting
                         else -> Toast.makeText(context, apiError?.message ?: errMsg, Toast.LENGTH_LONG).show()
