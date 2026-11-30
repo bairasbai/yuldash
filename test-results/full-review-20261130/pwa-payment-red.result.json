@@ -1,0 +1,12 @@
+{
+  "command": [
+    "node",
+    "webapp/tests/payment-confirmation-ui-test.mjs"
+  ],
+  "cwd": "/workspace/scratch/26556985e822/yuldash",
+  "head": "f56fff0e8211670420dc3af57a88a9664de8fb2f",
+  "stage": "red-before",
+  "started_at": "2026-11-30T10:07:29.106766+00:00",
+  "exit_code": 1,
+  "finished_at": "2026-11-30T10:07:29.295597+00:00"
+}

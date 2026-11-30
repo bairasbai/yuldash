@@ -1,0 +1,2903 @@
+{
+  "accepted": false,
+  "blockers": [
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "W1-E2E-01",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/0/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "W1-E2E-01",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/0/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "W1-E2E-01",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "rideshare",
+      "path": "/requirements/0/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "W1-E2E-02",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/1/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "W1-E2E-02",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/1/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "W1-E2E-02",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "rideshare",
+      "path": "/requirements/1/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "W1-E2E-03",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/2/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "W1-E2E-03",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/2/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "W1-E2E-03",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "rideshare",
+      "path": "/requirements/2/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "W1-E2E-04",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/3/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "W1-E2E-04",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/3/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "W1-E2E-04",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "rideshare",
+      "path": "/requirements/3/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "W1-E2E-05",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/4/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "W1-E2E-05",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/4/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "W1-E2E-05",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "rideshare",
+      "path": "/requirements/4/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "W1-E2E-06",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/5/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "W1-E2E-06",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/5/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "W1-E2E-06",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "rideshare",
+      "path": "/requirements/5/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "W1-E2E-07",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/6/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "W1-E2E-07",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "rideshare",
+      "path": "/requirements/6/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "W1-E2E-07",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "rideshare",
+      "path": "/requirements/6/acceptance_ids"
+    },
+    {
+      "code": "YULDASH_TARGET",
+      "message": "\u0414\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u0430 \u043e\u0442\u043d\u043e\u0441\u044f\u0442\u0441\u044f \u043a \u0434\u0440\u0443\u0433\u043e\u043c\u0443 \u043a\u043e\u043c\u043c\u0438\u0442\u0443; \u0442\u0435\u043a\u0443\u0449\u0438\u0439 HEAD \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442",
+      "mode": "rideshare",
+      "path": ""
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-01",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/0/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-01",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/0/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-01",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/0/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-02",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/1/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-02",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/1/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-02",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/1/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-03",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/2/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-03",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/2/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-03",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/2/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-04",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/3/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-04",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/3/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-04",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/3/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-05",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/4/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-05",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/4/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-05",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/4/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-06",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/5/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-06",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/5/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-06",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/5/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-07",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/6/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-07",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/6/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-07",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/6/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-08",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/7/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-08",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/7/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-08",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/7/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-09",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/8/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-09",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/8/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-09",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/8/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-10",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/9/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "TAXI-E2E-10",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "taxi",
+      "path": "/requirements/9/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "TAXI-E2E-10",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "taxi",
+      "path": "/requirements/9/acceptance_ids"
+    },
+    {
+      "code": "YULDASH_TARGET",
+      "message": "\u0414\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u0430 \u043e\u0442\u043d\u043e\u0441\u044f\u0442\u0441\u044f \u043a \u0434\u0440\u0443\u0433\u043e\u043c\u0443 \u043a\u043e\u043c\u043c\u0438\u0442\u0443; \u0442\u0435\u043a\u0443\u0449\u0438\u0439 HEAD \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442",
+      "mode": "taxi",
+      "path": ""
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-01",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/0/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-01",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/0/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-01",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/0/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-02",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/1/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-02",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/1/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-02",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/1/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-03",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/2/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-03",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/2/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-03",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/2/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-04",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/3/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-04",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/3/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-04",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/3/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-05",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/4/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-05",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/4/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-05",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/4/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-06",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/5/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-06",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/5/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-06",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/5/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-07",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/6/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-07",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/6/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-07",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/6/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-08",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/7/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-08",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/7/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-08",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/7/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-09",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/8/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-09",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/8/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-09",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/8/acceptance_ids"
+    },
+    {
+      "code": "IMPLEMENTATION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-10",
+      "message": "Requirement has no complete implementation at target",
+      "mode": "courier",
+      "path": "/requirements/9/implementation_ids"
+    },
+    {
+      "code": "EXECUTION_INCOMPLETE",
+      "entity_id": "COURIER-E2E-10",
+      "message": "Requirement needs passed executed tests covering every implementation at target",
+      "mode": "courier",
+      "path": "/requirements/9/test_ids"
+    },
+    {
+      "code": "ACCEPTANCE_INCOMPLETE",
+      "entity_id": "COURIER-E2E-10",
+      "message": "Requirement needs a complete independent review at target",
+      "mode": "courier",
+      "path": "/requirements/9/acceptance_ids"
+    },
+    {
+      "code": "YULDASH_TARGET",
+      "message": "\u0414\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u0430 \u043e\u0442\u043d\u043e\u0441\u044f\u0442\u0441\u044f \u043a \u0434\u0440\u0443\u0433\u043e\u043c\u0443 \u043a\u043e\u043c\u043c\u0438\u0442\u0443; \u0442\u0435\u043a\u0443\u0449\u0438\u0439 HEAD \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442",
+      "mode": "courier",
+      "path": ""
+    }
+  ],
+  "computed_state": "blocked",
+  "exit_code": 1,
+  "gate_passed": false,
+  "limitations": [],
+  "mode": "all",
+  "modes": {
+    "courier": {
+      "exit_code": 1,
+      "report": {
+        "accepted": false,
+        "audit_id": "COURIER-E2E-20261023",
+        "blockers": [
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-01",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/0/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-01",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/0/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-01",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/0/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-02",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/1/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-02",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/1/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-02",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/1/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-03",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/2/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-03",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/2/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-03",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/2/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-04",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/3/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-04",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/3/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-04",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/3/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-05",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/4/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-05",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/4/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-05",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/4/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-06",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/5/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-06",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/5/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-06",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/5/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-07",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/6/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-07",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/6/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-07",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/6/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-08",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/7/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-08",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/7/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-08",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/7/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-09",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/8/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-09",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/8/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-09",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/8/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-10",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/9/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "COURIER-E2E-10",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/9/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "COURIER-E2E-10",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/9/acceptance_ids"
+          },
+          {
+            "code": "YULDASH_TARGET",
+            "message": "\u0414\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u0430 \u043e\u0442\u043d\u043e\u0441\u044f\u0442\u0441\u044f \u043a \u0434\u0440\u0443\u0433\u043e\u043c\u0443 \u043a\u043e\u043c\u043c\u0438\u0442\u0443; \u0442\u0435\u043a\u0443\u0449\u0438\u0439 HEAD \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442",
+            "path": ""
+          }
+        ],
+        "computed_state": "blocked",
+        "diagnostics": {
+          "accepted_percent": 0.0,
+          "accepted_requirements": 0,
+          "by_classification": {
+            "business_feature": {
+              "accepted": 0,
+              "total": 8
+            },
+            "helper": {
+              "accepted": 0,
+              "total": 0
+            },
+            "robustness": {
+              "accepted": 0,
+              "total": 2
+            }
+          },
+          "mandatory_open_ids": [
+            "COURIER-E2E-01",
+            "COURIER-E2E-02",
+            "COURIER-E2E-03",
+            "COURIER-E2E-04",
+            "COURIER-E2E-05",
+            "COURIER-E2E-06",
+            "COURIER-E2E-07",
+            "COURIER-E2E-08",
+            "COURIER-E2E-09",
+            "COURIER-E2E-10"
+          ],
+          "reported_score_ignored": null,
+          "score_controls_gate": false,
+          "total_requirements": 10
+        },
+        "features": [
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-01",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-02",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-03",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-04",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-05",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-06",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "robustness",
+            "id": "FEATURE-COURIER-07",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-08",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "robustness",
+            "id": "FEATURE-COURIER-09",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-COURIER-10",
+            "implemented": false
+          }
+        ],
+        "gate": "strict_acceptance",
+        "gate_passed": false,
+        "implemented": false,
+        "limitations": [
+          "\u041f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u044b \u0434\u0435\u043a\u043b\u0430\u0440\u0430\u0446\u0438\u0438 \u0438 \u0431\u0430\u0439\u0442\u044b. \u042d\u0442\u043e \u043d\u0435 \u0434\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u0442\u0435\u0441\u0442\u0430 \u0438\u043b\u0438 \u043b\u0438\u0447\u043d\u043e\u0441\u0442\u0438 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0449\u0435\u0433\u043e.",
+          "\u041d\u0435\u0437\u0430\u0432\u0438\u0441\u0438\u043c\u044b\u0439 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0449\u0438\u0439 \u043f\u0440\u043e\u0432\u0435\u0440\u044f\u0435\u0442 \u043f\u0435\u0440\u0432\u0438\u0447\u043d\u044b\u0435 \u0436\u0443\u0440\u043d\u0430\u043b\u044b, \u043a\u043e\u0434 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0438\u044f, \u043e\u043a\u0440\u0443\u0436\u0435\u043d\u0438\u0435 \u0438 \u043f\u0440\u043e\u0438\u0441\u0445\u043e\u0436\u0434\u0435\u043d\u0438\u0435 \u0441\u0431\u043e\u0440\u043a\u0438.",
+          "\u041f\u0440\u043e\u0432\u0435\u0440\u044f\u044e\u0442\u0441\u044f \u0437\u0430\u044f\u0432\u043b\u0435\u043d\u043d\u044b\u0435 \u0440\u0435\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u0438; \u043f\u043e\u043b\u043d\u043e\u0442\u0430 \u0437\u0430\u0432\u0438\u0441\u0438\u043c\u043e\u0441\u0442\u0435\u0439 \u0442\u0440\u0435\u0431\u0443\u0435\u0442 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u043e\u0439 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0438.",
+          "\u0421\u0442\u0430\u0442\u0443\u0441\u044b \u043c\u0435\u043d\u044f\u044e\u0442\u0441\u044f \u0442\u043e\u043b\u044c\u043a\u043e \u0432\u0440\u0443\u0447\u043d\u0443\u044e \u0432 docs/audit-blocks.md. \u0417\u0435\u043b\u0451\u043d\u044b\u0435 self-tests \u043d\u0435 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0442 \u0440\u0435\u0436\u0438\u043c\u044b \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u044f."
+        ],
+        "mode": "courier",
+        "mode_title": "\u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0438",
+        "requirements": [
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-01",
+            "id": "COURIER-E2E-01",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-02",
+            "id": "COURIER-E2E-02",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-03",
+            "id": "COURIER-E2E-03",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-04",
+            "id": "COURIER-E2E-04",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-05",
+            "id": "COURIER-E2E-05",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-06",
+            "id": "COURIER-E2E-06",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-07",
+            "id": "COURIER-E2E-07",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-08",
+            "id": "COURIER-E2E-08",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-09",
+            "id": "COURIER-E2E-09",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-COURIER-10",
+            "id": "COURIER-E2E-10",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-COURIER-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          }
+        ],
+        "schema_version": "1.0",
+        "scope": "real",
+        "skips": [],
+        "target_commit": "4c1f879e091dbd3176c699b94f651afad3979387",
+        "tool_version": "1.0.2",
+        "valid": false,
+        "yuldash": {
+          "baseline_path": "docs/audit-traceability/courier.json",
+          "baseline_ref": "a0899641571f3b8ddf70e28ec89fc54ffeeba4e1",
+          "head": "f56fff0e8211670420dc3af57a88a9664de8fb2f",
+          "manifest_path": "docs/audit-traceability/courier.json",
+          "registry": "docs/audit-blocks.md"
+        }
+      }
+    },
+    "rideshare": {
+      "exit_code": 1,
+      "report": {
+        "accepted": false,
+        "audit_id": "W1-E2E-20261018",
+        "blockers": [
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "W1-E2E-01",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/0/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "W1-E2E-01",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/0/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "W1-E2E-01",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/0/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "W1-E2E-02",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/1/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "W1-E2E-02",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/1/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "W1-E2E-02",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/1/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "W1-E2E-03",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/2/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "W1-E2E-03",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/2/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "W1-E2E-03",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/2/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "W1-E2E-04",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/3/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "W1-E2E-04",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/3/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "W1-E2E-04",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/3/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "W1-E2E-05",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/4/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "W1-E2E-05",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/4/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "W1-E2E-05",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/4/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "W1-E2E-06",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/5/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "W1-E2E-06",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/5/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "W1-E2E-06",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/5/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "W1-E2E-07",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/6/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "W1-E2E-07",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/6/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "W1-E2E-07",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/6/acceptance_ids"
+          },
+          {
+            "code": "YULDASH_TARGET",
+            "message": "\u0414\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u0430 \u043e\u0442\u043d\u043e\u0441\u044f\u0442\u0441\u044f \u043a \u0434\u0440\u0443\u0433\u043e\u043c\u0443 \u043a\u043e\u043c\u043c\u0438\u0442\u0443; \u0442\u0435\u043a\u0443\u0449\u0438\u0439 HEAD \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442",
+            "path": ""
+          }
+        ],
+        "computed_state": "blocked",
+        "diagnostics": {
+          "accepted_percent": 0.0,
+          "accepted_requirements": 0,
+          "by_classification": {
+            "business_feature": {
+              "accepted": 0,
+              "total": 5
+            },
+            "helper": {
+              "accepted": 0,
+              "total": 0
+            },
+            "robustness": {
+              "accepted": 0,
+              "total": 2
+            }
+          },
+          "mandatory_open_ids": [
+            "W1-E2E-01",
+            "W1-E2E-02",
+            "W1-E2E-03",
+            "W1-E2E-04",
+            "W1-E2E-05",
+            "W1-E2E-06",
+            "W1-E2E-07"
+          ],
+          "reported_score_ignored": null,
+          "score_controls_gate": false,
+          "total_requirements": 7
+        },
+        "features": [
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-W1-01",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-W1-02",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-W1-03",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "robustness",
+            "id": "FEATURE-W1-04",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-W1-05",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "robustness",
+            "id": "FEATURE-W1-06",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-W1-07",
+            "implemented": false
+          }
+        ],
+        "gate": "strict_acceptance",
+        "gate_passed": false,
+        "implemented": false,
+        "limitations": [
+          "\u041f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u044b \u0434\u0435\u043a\u043b\u0430\u0440\u0430\u0446\u0438\u0438 \u0438 \u0431\u0430\u0439\u0442\u044b. \u042d\u0442\u043e \u043d\u0435 \u0434\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u0442\u0435\u0441\u0442\u0430 \u0438\u043b\u0438 \u043b\u0438\u0447\u043d\u043e\u0441\u0442\u0438 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0449\u0435\u0433\u043e.",
+          "\u041d\u0435\u0437\u0430\u0432\u0438\u0441\u0438\u043c\u044b\u0439 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0449\u0438\u0439 \u043f\u0440\u043e\u0432\u0435\u0440\u044f\u0435\u0442 \u043f\u0435\u0440\u0432\u0438\u0447\u043d\u044b\u0435 \u0436\u0443\u0440\u043d\u0430\u043b\u044b, \u043a\u043e\u0434 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0438\u044f, \u043e\u043a\u0440\u0443\u0436\u0435\u043d\u0438\u0435 \u0438 \u043f\u0440\u043e\u0438\u0441\u0445\u043e\u0436\u0434\u0435\u043d\u0438\u0435 \u0441\u0431\u043e\u0440\u043a\u0438.",
+          "\u041f\u0440\u043e\u0432\u0435\u0440\u044f\u044e\u0442\u0441\u044f \u0437\u0430\u044f\u0432\u043b\u0435\u043d\u043d\u044b\u0435 \u0440\u0435\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u0438; \u043f\u043e\u043b\u043d\u043e\u0442\u0430 \u0437\u0430\u0432\u0438\u0441\u0438\u043c\u043e\u0441\u0442\u0435\u0439 \u0442\u0440\u0435\u0431\u0443\u0435\u0442 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u043e\u0439 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0438.",
+          "\u0421\u0442\u0430\u0442\u0443\u0441\u044b \u043c\u0435\u043d\u044f\u044e\u0442\u0441\u044f \u0442\u043e\u043b\u044c\u043a\u043e \u0432\u0440\u0443\u0447\u043d\u0443\u044e \u0432 docs/audit-blocks.md. \u0417\u0435\u043b\u0451\u043d\u044b\u0435 self-tests \u043d\u0435 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0442 \u0440\u0435\u0436\u0438\u043c\u044b \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u044f."
+        ],
+        "mode": "rideshare",
+        "mode_title": "\u043f\u043e\u043f\u0443\u0442\u043a\u0438",
+        "requirements": [
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-W1-01",
+            "id": "W1-E2E-01",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-W1-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-W1-02",
+            "id": "W1-E2E-02",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-W1-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-W1-03",
+            "id": "W1-E2E-03",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-W1-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-W1-04",
+            "id": "W1-E2E-04",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-W1-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-W1-05",
+            "id": "W1-E2E-05",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-W1-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-W1-06",
+            "id": "W1-E2E-06",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-W1-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-W1-07",
+            "id": "W1-E2E-07",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-W1-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          }
+        ],
+        "schema_version": "1.0",
+        "scope": "real",
+        "skips": [],
+        "target_commit": "a1394d58328c9b22b6edc240028f1b7dc98d0143",
+        "tool_version": "1.0.2",
+        "valid": false,
+        "yuldash": {
+          "baseline_path": "docs/audit-traceability/rideshare.json",
+          "baseline_ref": "a0899641571f3b8ddf70e28ec89fc54ffeeba4e1",
+          "head": "f56fff0e8211670420dc3af57a88a9664de8fb2f",
+          "manifest_path": "docs/audit-traceability/rideshare.json",
+          "registry": "docs/audit-blocks.md"
+        }
+      }
+    },
+    "taxi": {
+      "exit_code": 1,
+      "report": {
+        "accepted": false,
+        "audit_id": "TAXI-E2E-20261023",
+        "blockers": [
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-01",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/0/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-01",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/0/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-01",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/0/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-02",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/1/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-02",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/1/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-02",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/1/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-03",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/2/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-03",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/2/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-03",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/2/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-04",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/3/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-04",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/3/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-04",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/3/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-05",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/4/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-05",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/4/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-05",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/4/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-06",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/5/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-06",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/5/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-06",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/5/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-07",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/6/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-07",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/6/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-07",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/6/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-08",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/7/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-08",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/7/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-08",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/7/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-09",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/8/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-09",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/8/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-09",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/8/acceptance_ids"
+          },
+          {
+            "code": "IMPLEMENTATION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-10",
+            "message": "Requirement has no complete implementation at target",
+            "path": "/requirements/9/implementation_ids"
+          },
+          {
+            "code": "EXECUTION_INCOMPLETE",
+            "entity_id": "TAXI-E2E-10",
+            "message": "Requirement needs passed executed tests covering every implementation at target",
+            "path": "/requirements/9/test_ids"
+          },
+          {
+            "code": "ACCEPTANCE_INCOMPLETE",
+            "entity_id": "TAXI-E2E-10",
+            "message": "Requirement needs a complete independent review at target",
+            "path": "/requirements/9/acceptance_ids"
+          },
+          {
+            "code": "YULDASH_TARGET",
+            "message": "\u0414\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u0430 \u043e\u0442\u043d\u043e\u0441\u044f\u0442\u0441\u044f \u043a \u0434\u0440\u0443\u0433\u043e\u043c\u0443 \u043a\u043e\u043c\u043c\u0438\u0442\u0443; \u0442\u0435\u043a\u0443\u0449\u0438\u0439 HEAD \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442",
+            "path": ""
+          }
+        ],
+        "computed_state": "blocked",
+        "diagnostics": {
+          "accepted_percent": 0.0,
+          "accepted_requirements": 0,
+          "by_classification": {
+            "business_feature": {
+              "accepted": 0,
+              "total": 7
+            },
+            "helper": {
+              "accepted": 0,
+              "total": 0
+            },
+            "robustness": {
+              "accepted": 0,
+              "total": 3
+            }
+          },
+          "mandatory_open_ids": [
+            "TAXI-E2E-01",
+            "TAXI-E2E-02",
+            "TAXI-E2E-03",
+            "TAXI-E2E-04",
+            "TAXI-E2E-05",
+            "TAXI-E2E-06",
+            "TAXI-E2E-07",
+            "TAXI-E2E-08",
+            "TAXI-E2E-09",
+            "TAXI-E2E-10"
+          ],
+          "reported_score_ignored": null,
+          "score_controls_gate": false,
+          "total_requirements": 10
+        },
+        "features": [
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-TAXI-01",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-TAXI-02",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-TAXI-03",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-TAXI-04",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "robustness",
+            "id": "FEATURE-TAXI-05",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "robustness",
+            "id": "FEATURE-TAXI-06",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-TAXI-07",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-TAXI-08",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "robustness",
+            "id": "FEATURE-TAXI-09",
+            "implemented": false
+          },
+          {
+            "accepted": false,
+            "classification": "business_feature",
+            "id": "FEATURE-TAXI-10",
+            "implemented": false
+          }
+        ],
+        "gate": "strict_acceptance",
+        "gate_passed": false,
+        "implemented": false,
+        "limitations": [
+          "\u041f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u044b \u0434\u0435\u043a\u043b\u0430\u0440\u0430\u0446\u0438\u0438 \u0438 \u0431\u0430\u0439\u0442\u044b. \u042d\u0442\u043e \u043d\u0435 \u0434\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u0442\u0435\u0441\u0442\u0430 \u0438\u043b\u0438 \u043b\u0438\u0447\u043d\u043e\u0441\u0442\u0438 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0449\u0435\u0433\u043e.",
+          "\u041d\u0435\u0437\u0430\u0432\u0438\u0441\u0438\u043c\u044b\u0439 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0449\u0438\u0439 \u043f\u0440\u043e\u0432\u0435\u0440\u044f\u0435\u0442 \u043f\u0435\u0440\u0432\u0438\u0447\u043d\u044b\u0435 \u0436\u0443\u0440\u043d\u0430\u043b\u044b, \u043a\u043e\u0434 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0438\u044f, \u043e\u043a\u0440\u0443\u0436\u0435\u043d\u0438\u0435 \u0438 \u043f\u0440\u043e\u0438\u0441\u0445\u043e\u0436\u0434\u0435\u043d\u0438\u0435 \u0441\u0431\u043e\u0440\u043a\u0438.",
+          "\u041f\u0440\u043e\u0432\u0435\u0440\u044f\u044e\u0442\u0441\u044f \u0437\u0430\u044f\u0432\u043b\u0435\u043d\u043d\u044b\u0435 \u0440\u0435\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u0438; \u043f\u043e\u043b\u043d\u043e\u0442\u0430 \u0437\u0430\u0432\u0438\u0441\u0438\u043c\u043e\u0441\u0442\u0435\u0439 \u0442\u0440\u0435\u0431\u0443\u0435\u0442 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u043e\u0439 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0438.",
+          "\u0421\u0442\u0430\u0442\u0443\u0441\u044b \u043c\u0435\u043d\u044f\u044e\u0442\u0441\u044f \u0442\u043e\u043b\u044c\u043a\u043e \u0432\u0440\u0443\u0447\u043d\u0443\u044e \u0432 docs/audit-blocks.md. \u0417\u0435\u043b\u0451\u043d\u044b\u0435 self-tests \u043d\u0435 \u043f\u0440\u0438\u043d\u0438\u043c\u0430\u044e\u0442 \u0440\u0435\u0436\u0438\u043c\u044b \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u044f."
+        ],
+        "mode": "taxi",
+        "mode_title": "\u0442\u0430\u043a\u0441\u0438",
+        "requirements": [
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-01",
+            "id": "TAXI-E2E-01",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-02",
+            "id": "TAXI-E2E-02",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-03",
+            "id": "TAXI-E2E-03",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-04",
+            "id": "TAXI-E2E-04",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-05",
+            "id": "TAXI-E2E-05",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-06",
+            "id": "TAXI-E2E-06",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-07",
+            "id": "TAXI-E2E-07",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-08",
+            "id": "TAXI-E2E-08",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-09",
+            "id": "TAXI-E2E-09",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P1",
+            "skip_approved": false
+          },
+          {
+            "accepted": false,
+            "blocker_codes": [
+              "ACCEPTANCE_INCOMPLETE",
+              "EXECUTION_INCOMPLETE",
+              "IMPLEMENTATION_INCOMPLETE"
+            ],
+            "disposition": "active",
+            "evidence_certainty": {
+              "observed": 1
+            },
+            "evidence_kinds": {
+              "static": 1
+            },
+            "executed_tests_complete": false,
+            "feature_id": "FEATURE-TAXI-10",
+            "id": "TAXI-E2E-10",
+            "implemented": false,
+            "level": "must",
+            "mandatory": true,
+            "observed_support_ids": [
+              "EVD-TAXI-SCOPE"
+            ],
+            "priority": "P0",
+            "skip_approved": false
+          }
+        ],
+        "schema_version": "1.0",
+        "scope": "real",
+        "skips": [],
+        "target_commit": "4c1f879e091dbd3176c699b94f651afad3979387",
+        "tool_version": "1.0.2",
+        "valid": false,
+        "yuldash": {
+          "baseline_path": "docs/audit-traceability/taxi.json",
+          "baseline_ref": "a0899641571f3b8ddf70e28ec89fc54ffeeba4e1",
+          "head": "f56fff0e8211670420dc3af57a88a9664de8fb2f",
+          "manifest_path": "docs/audit-traceability/taxi.json",
+          "registry": "docs/audit-blocks.md"
+        }
+      }
+    }
+  },
+  "requirements": [
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-W1-01",
+      "id": "W1-E2E-01",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "rideshare",
+      "observed_support_ids": [
+        "EVD-W1-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-W1-02",
+      "id": "W1-E2E-02",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "rideshare",
+      "observed_support_ids": [
+        "EVD-W1-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-W1-03",
+      "id": "W1-E2E-03",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "rideshare",
+      "observed_support_ids": [
+        "EVD-W1-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-W1-04",
+      "id": "W1-E2E-04",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "rideshare",
+      "observed_support_ids": [
+        "EVD-W1-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-W1-05",
+      "id": "W1-E2E-05",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "rideshare",
+      "observed_support_ids": [
+        "EVD-W1-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-W1-06",
+      "id": "W1-E2E-06",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "rideshare",
+      "observed_support_ids": [
+        "EVD-W1-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-W1-07",
+      "id": "W1-E2E-07",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "rideshare",
+      "observed_support_ids": [
+        "EVD-W1-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-01",
+      "id": "TAXI-E2E-01",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-02",
+      "id": "TAXI-E2E-02",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-03",
+      "id": "TAXI-E2E-03",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-04",
+      "id": "TAXI-E2E-04",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-05",
+      "id": "TAXI-E2E-05",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-06",
+      "id": "TAXI-E2E-06",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-07",
+      "id": "TAXI-E2E-07",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-08",
+      "id": "TAXI-E2E-08",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-09",
+      "id": "TAXI-E2E-09",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-TAXI-10",
+      "id": "TAXI-E2E-10",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "taxi",
+      "observed_support_ids": [
+        "EVD-TAXI-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-01",
+      "id": "COURIER-E2E-01",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-02",
+      "id": "COURIER-E2E-02",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-03",
+      "id": "COURIER-E2E-03",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-04",
+      "id": "COURIER-E2E-04",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-05",
+      "id": "COURIER-E2E-05",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-06",
+      "id": "COURIER-E2E-06",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-07",
+      "id": "COURIER-E2E-07",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-08",
+      "id": "COURIER-E2E-08",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-09",
+      "id": "COURIER-E2E-09",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P1",
+      "skip_approved": false
+    },
+    {
+      "accepted": false,
+      "blocker_codes": [
+        "ACCEPTANCE_INCOMPLETE",
+        "EXECUTION_INCOMPLETE",
+        "IMPLEMENTATION_INCOMPLETE"
+      ],
+      "disposition": "active",
+      "evidence_certainty": {
+        "observed": 1
+      },
+      "evidence_kinds": {
+        "static": 1
+      },
+      "executed_tests_complete": false,
+      "feature_id": "FEATURE-COURIER-10",
+      "id": "COURIER-E2E-10",
+      "implemented": false,
+      "level": "must",
+      "mandatory": true,
+      "mode": "courier",
+      "observed_support_ids": [
+        "EVD-COURIER-SCOPE"
+      ],
+      "priority": "P0",
+      "skip_approved": false
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+✓ ru: explicit paid confirms one payment
+✓ ru: explicit already_paid confirms one payment
+✓ ru: explicit succeeded confirms one payment
+✓ ru: pending without checkout remains unconfirmed and only offers status reading
+✓ ru: unknown without checkout remains unconfirmed and only offers status reading
+✓ ru: canceled without checkout remains unconfirmed and only offers status reading
+✓ ru: refund_due without checkout remains unconfirmed and only offers status reading
+✓ ru: missing status without checkout remains unconfirmed and only offers status reading
+✓ ru: absent or unusable payment IDs ask to refresh the receipt without another payment action
+✓ ru: the existing checkout validator permits the supported bank link
+✓ ru: an unsupported checkout link leaves a status action without claiming success
+✓ ru: delayed paid from the old session cannot update the payment card or storage
+✓ ru: delayed pending from the old session cannot update the payment card or storage
+✓ ru: delayed checkout from the old session cannot update the payment card or storage
+✓ ru: delayed error from the old session cannot update the payment card or storage
+✓ ru: missing saved payment makes no claims about money being debited
+✓ ru: confirmed payment is shown only after the status response
+✓ ru: five pending results remain unconfirmed, with read-only retry
+✓ ru: five unknown results remain unconfirmed, with read-only retry
+✓ ru: five refund_due results remain unconfirmed, with read-only retry
+✓ ru: five network-error results remain unconfirmed, with read-only retry
+✓ ru: canceled status does not promise that money was never debited
+✓ ru: old-session succeeded response cannot clear a new payment or continue polling
+✓ ru: old-session canceled response cannot clear a new payment or continue polling
+✓ ru: old-session pending response cannot clear a new payment or continue polling
+✓ ru: old-session network-error response cannot clear a new payment or continue polling
+✓ ru: a queued timer cannot read the old payment with the new session
+✓ ru: unmount stops the pending status result from clearing a newer payment
+✓ ba: explicit paid confirms one payment
+✓ ba: explicit already_paid confirms one payment
+✓ ba: explicit succeeded confirms one payment
+✓ ba: pending without checkout remains unconfirmed and only offers status reading
+✓ ba: unknown without checkout remains unconfirmed and only offers status reading
+✓ ba: canceled without checkout remains unconfirmed and only offers status reading
+✓ ba: refund_due without checkout remains unconfirmed and only offers status reading
+✓ ba: missing status without checkout remains unconfirmed and only offers status reading
+✓ ba: absent or unusable payment IDs ask to refresh the receipt without another payment action
+✓ ba: the existing checkout validator permits the supported bank link
+✓ ba: an unsupported checkout link leaves a status action without claiming success
+✓ ba: delayed paid from the old session cannot update the payment card or storage
+✓ ba: delayed pending from the old session cannot update the payment card or storage
+✓ ba: delayed checkout from the old session cannot update the payment card or storage
+✓ ba: delayed error from the old session cannot update the payment card or storage
+✓ ba: missing saved payment makes no claims about money being debited
+✓ ba: confirmed payment is shown only after the status response
+✓ ba: five pending results remain unconfirmed, with read-only retry
+✓ ba: five unknown results remain unconfirmed, with read-only retry
+✓ ba: five refund_due results remain unconfirmed, with read-only retry
+✓ ba: five network-error results remain unconfirmed, with read-only retry
+✓ ba: canceled status does not promise that money was never debited
+✓ ba: old-session succeeded response cannot clear a new payment or continue polling
+✓ ba: old-session canceled response cannot clear a new payment or continue polling
+✓ ba: old-session pending response cannot clear a new payment or continue polling
+✓ ba: old-session network-error response cannot clear a new payment or continue polling
+✓ ba: a queued timer cannot read the old payment with the new session
+✓ ba: unmount stops the pending status result from clearing a newer payment
+
+ВСЁ СОШЛОСЬ

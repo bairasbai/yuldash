@@ -37,7 +37,7 @@ globalThis.window = { location: { pathname: "/trips/42/receipt", href: "", assig
 const mocks = lang => ({
   "/i18n/lang": langMock(lang),
   "/auth/AuthProvider": `export const useAuth=()=>({user:globalThis.__receiptOwner.user});`,
-  "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__receiptOwner.routes.push(a),useParams=()=>({id:String(globalThis.__receiptOwner.bookingId)});`,
+  "react-router-dom": `export const Link='Link';export const useNavigate=()=> (...a)=>globalThis.__receiptOwner.routes.push(a),useParams=()=>({id:String(globalThis.__receiptOwner.bookingId)});`,
   "/api/client": clientMock,
   "./client": clientMock,
   "/api/bookings": `export const fetchReceipt=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'receipt',id,generation:h.generation,signal});return h.receipt(id,signal);};export const reportBookingLostItem=async()=>({ok:true,chat_open_until:'2030-01-01T00:00:00Z'});`,

@@ -1,0 +1,23 @@
+{
+  "ref": "a0899641571f3b8ddf70e28ec89fc54ffeeba4e1",
+  "included_files": 2933,
+  "by_kind": {
+    "infra_resource_config": 489,
+    "test_support": 1493,
+    "android_main": 311,
+    "backend_main": 147,
+    "public_site_promo": 91,
+    "pwa_main": 402
+  },
+  "lines_by_kind": {
+    "android_main": 113700,
+    "backend_main": 65672,
+    "infra_resource_config": 104289,
+    "public_site_promo": 17789,
+    "pwa_main": 101025,
+    "test_support": 269954
+  },
+  "added_since_inventory": 238,
+  "changed_since_inventory": 370,
+  "removed_since_inventory": 0
+}

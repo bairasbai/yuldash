@@ -1,0 +1,18 @@
+{
+  "command": [
+    "node",
+    "webapp/tests/payment-confirmation-ui-test.mjs"
+  ],
+  "cwd": "/workspace/scratch/26556985e822/yuldash",
+  "head": "f56fff0e8211670420dc3af57a88a9664de8fb2f",
+  "stage": "green-after",
+  "files_sha256": {
+    "webapp/src/components/PayTripCard.tsx": "3c36040fe20b90b87f759a1bd114ea195fc64d3a8e99874f7a61368f6cb01345",
+    "webapp/src/screens/PayDoneScreen.tsx": "39047d8c5f7f8dedb519b06ae2e35cee4480fcdf7a8aa41a15e11df6423c6701",
+    "webapp/tests/payment-confirmation-ui-test.mjs": "2d9cdc79c6f6c530f9e1fbfda19ae9f62ae27608997151b7e9422669b246599d",
+    "webapp/tests/run.mjs": "b0a574af237c94a4d465034de611ff5c902da2da0a3d048f5fd7af6a6ca7a581"
+  },
+  "started_at": "2026-11-30T10:08:43.261603+00:00",
+  "exit_code": 0,
+  "finished_at": "2026-11-30T10:08:43.471395+00:00"
+}

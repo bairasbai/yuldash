@@ -1,0 +1,74 @@
+{
+  "head": "b38029e7d9c7fbd489832da49813606c0b7a5268",
+  "package_sha256": "b40ab95ec3ea44c13dbff22f9b315375c7b0adeef3b8a94136ca9bcfddc95e4b",
+  "lock_sha256": "85e080826bfa956fb0bef8216280aebc5ca9f5518635e16e349a632dbf7563af",
+  "checks": [
+    {
+      "step": "ci",
+      "command": [
+        "npm",
+        "ci",
+        "--no-audit"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 12.55,
+      "log": "web-final-ci.log"
+    },
+    {
+      "step": "ls",
+      "command": [
+        "npm",
+        "ls",
+        "--all",
+        "--json"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.35,
+      "log": "web-final-ls.log"
+    },
+    {
+      "step": "audit-after",
+      "command": [
+        "npm",
+        "audit",
+        "--json"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 4.21,
+      "log": "web-final-audit-after.log"
+    },
+    {
+      "step": "lint",
+      "command": [
+        "npm",
+        "run",
+        "lint"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 3.88,
+      "log": "web-final-lint.log"
+    },
+    {
+      "step": "check",
+      "command": [
+        "npm",
+        "run",
+        "check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.23,
+      "log": "web-final-check.log"
+    },
+    {
+      "step": "build",
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 7.88,
+      "log": "web-final-build.log"
+    }
+  ]
+}

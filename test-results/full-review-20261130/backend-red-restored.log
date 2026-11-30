@@ -1,0 +1,506 @@
+FFFFFFF......FFFFFFFFFFF..F..                                            [100%]
+=================================== FAILURES ===================================
+_____________ test_replacement_does_not_inherit_open_waiting[self] _____________
+tests/test_delivery_assignment_reset.py:59: in test_replacement_does_not_inherit_open_waiting
+    assert saved.waiting_sender_kop == 0, "начислено ожидание предыдущего курьера"
+E   AssertionError: начислено ожидание предыдущего курьера
+E   assert 7000 == 0
+E    +  where 7000 = ParcelDelivery(from_address='', weight_kg=0.0, rate_reminded=False, cod_amount_kop=0, waiting_started_at=None, urgency...o_city='Уфа', description='Документы', confirm_code='YSR53S', declared_value_kop=0, night_k=1.0, commission_paid=False).waiting_sender_kop
+---------------------------- Captured stdout setup -----------------------------
+[launch] ВНИМАНИЕ: REVIEW_PHONE/REVIEW_CODE пусты — ревьюер Google Play / RuStore не сможет войти, сборку отклонят
+[launch] ВНИМАНИЕ: MIN_APP_VERSION_CODE=0 — принудительное обновление выключено, ломающий релиз будет некому раскатить
+[launch] ВНИМАНИЕ: Комиссия с водителей включена (такси 15.0%), а сайт и оферта обещают «0 ₽ комиссия сервиса» — либо обновите тексты (web/components/lang.tsx, StructuredData.tsx, legal-content.ts), либо поставьте процент в 0. Список мест — docs/tasks.md, раздел проверки сайта
+[launch] справочник НП: добавлено сёл — 6506
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:08,673 INFO yuldash: [REQ] POST /upload/photo -> 200 180ms
+2026-11-30 11:05:09,045 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,045 INFO yuldash: [REQ] POST /courier/apply -> 200 368ms
+2026-11-30 11:05:09,064 INFO yuldash: [ADMIN] admin=1 courier.approve app_id=1 target_user=2
+2026-11-30 11:05:09,064 INFO yuldash: [REQ] POST /admin/courier-applications/1/approve -> 200 16ms
+2026-11-30 11:05:09,081 INFO yuldash: [REQ] POST /courier/online -> 200 14ms
+2026-11-30 11:05:09,093 INFO yuldash: [REQ] POST /upload/photo -> 200 4ms
+2026-11-30 11:05:09,100 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,100 INFO yuldash: [REQ] POST /courier/apply -> 200 5ms
+2026-11-30 11:05:09,107 INFO yuldash: [ADMIN] admin=3 courier.approve app_id=2 target_user=4
+2026-11-30 11:05:09,107 INFO yuldash: [REQ] POST /admin/courier-applications/2/approve -> 200 6ms
+2026-11-30 11:05:09,115 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:09,130 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,201 INFO yuldash: [REQ] POST /courier/orders -> 200 81ms
+2026-11-30 11:05:09,220 INFO yuldash: [REQ] POST /parcels/1/accept -> 200 17ms
+2026-11-30 11:05:09,227 INFO yuldash: [REQ] POST /parcels/1/arrived -> 200 5ms
+2026-11-30 11:05:09,236 INFO yuldash: [REQ] POST /parcels/1/release -> 200 7ms
+2026-11-30 11:05:09,249 INFO yuldash: [REQ] POST /parcels/1/accept -> 200 10ms
+2026-11-30 11:05:09,259 INFO yuldash: [REQ] POST /parcels/1/status -> 200 8ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 180ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 368ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=1 courier.approve app_id=1 target_user=2
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/1/approve -> 200 16ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 14ms
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 4ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 5ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=3 courier.approve app_id=2 target_user=4
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/2/approve -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 81ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/1/accept -> 200 17ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/1/arrived -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/1/release -> 200 7ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/1/accept -> 200 10ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/1/status -> 200 8ms
+____________ test_replacement_does_not_inherit_open_waiting[admin] _____________
+tests/test_delivery_assignment_reset.py:59: in test_replacement_does_not_inherit_open_waiting
+    assert saved.waiting_sender_kop == 0, "начислено ожидание предыдущего курьера"
+E   AssertionError: начислено ожидание предыдущего курьера
+E   assert 7000 == 0
+E    +  where 7000 = ParcelDelivery(from_address='', weight_kg=0.0, rate_reminded=False, cod_amount_kop=0, waiting_started_at=None, urgency...o_city='Уфа', description='Документы', confirm_code='ZJ227Q', declared_value_kop=0, night_k=1.0, commission_paid=False).waiting_sender_kop
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:09,370 INFO yuldash: [REQ] POST /upload/photo -> 200 65ms
+2026-11-30 11:05:09,382 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,383 INFO yuldash: [REQ] POST /courier/apply -> 200 8ms
+2026-11-30 11:05:09,392 INFO yuldash: [ADMIN] admin=6 courier.approve app_id=3 target_user=7
+2026-11-30 11:05:09,392 INFO yuldash: [REQ] POST /admin/courier-applications/3/approve -> 200 7ms
+2026-11-30 11:05:09,401 INFO yuldash: [REQ] POST /courier/online -> 200 6ms
+2026-11-30 11:05:09,412 INFO yuldash: [REQ] POST /upload/photo -> 200 4ms
+2026-11-30 11:05:09,580 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,580 INFO yuldash: [REQ] POST /courier/apply -> 200 166ms
+2026-11-30 11:05:09,589 INFO yuldash: [ADMIN] admin=8 courier.approve app_id=4 target_user=9
+2026-11-30 11:05:09,589 INFO yuldash: [REQ] POST /admin/courier-applications/4/approve -> 200 6ms
+2026-11-30 11:05:09,597 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:09,607 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,627 INFO yuldash: [REQ] POST /courier/orders -> 200 25ms
+2026-11-30 11:05:09,642 INFO yuldash: [REQ] POST /parcels/2/accept -> 200 12ms
+2026-11-30 11:05:09,648 INFO yuldash: [REQ] POST /parcels/2/arrived -> 200 4ms
+2026-11-30 11:05:09,664 INFO yuldash: [ADMIN] admin=11 parcel.release_courier parcel_id=2 target_user=7
+2026-11-30 11:05:09,665 INFO yuldash: [REQ] POST /admin/parcels/2/release-courier -> 200 9ms
+2026-11-30 11:05:09,679 INFO yuldash: [REQ] POST /parcels/2/accept -> 200 11ms
+2026-11-30 11:05:09,688 INFO yuldash: [REQ] POST /parcels/2/status -> 200 6ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 65ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 8ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=6 courier.approve app_id=3 target_user=7
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/3/approve -> 200 7ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 4ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 166ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=8 courier.approve app_id=4 target_user=9
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/4/approve -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 25ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/2/accept -> 200 12ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/2/arrived -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=11 parcel.release_courier parcel_id=2 target_user=7
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/parcels/2/release-courier -> 200 9ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/2/accept -> 200 11ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/2/status -> 200 6ms
+___________ test_replacement_has_its_own_approach[far-to-near-self] ____________
+tests/test_delivery_assignment_reset.py:81: in test_replacement_has_its_own_approach
+    assert (saved.pickup_fee_kop > 0) == (not first_far)
+E   AssertionError: assert (90000 > 0) == not True
+E    +  where 90000 = ParcelDelivery(from_address='', weight_kg=0.0, rate_reminded=False, cod_amount_kop=0, waiting_started_at=None, urgency...o_city='Уфа', description='Документы', confirm_code='XRQ83T', declared_value_kop=0, night_k=1.0, commission_paid=False).pickup_fee_kop
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:09,703 INFO yuldash: [REQ] POST /upload/photo -> 200 4ms
+2026-11-30 11:05:09,709 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,709 INFO yuldash: [REQ] POST /courier/apply -> 200 4ms
+2026-11-30 11:05:09,716 INFO yuldash: [ADMIN] admin=12 courier.approve app_id=5 target_user=13
+2026-11-30 11:05:09,716 INFO yuldash: [REQ] POST /admin/courier-applications/5/approve -> 200 5ms
+2026-11-30 11:05:09,723 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:09,731 INFO yuldash: [REQ] POST /upload/photo -> 200 3ms
+2026-11-30 11:05:09,737 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,737 INFO yuldash: [REQ] POST /courier/apply -> 200 4ms
+2026-11-30 11:05:09,747 INFO yuldash: [ADMIN] admin=14 courier.approve app_id=6 target_user=15
+2026-11-30 11:05:09,747 INFO yuldash: [REQ] POST /admin/courier-applications/6/approve -> 200 6ms
+2026-11-30 11:05:09,754 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:09,808 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,838 INFO yuldash: [REQ] POST /courier/orders -> 200 36ms
+2026-11-30 11:05:09,853 INFO yuldash: [REQ] POST /parcels/3/accept -> 200 13ms
+2026-11-30 11:05:09,863 INFO yuldash: [REQ] POST /parcels/3/release -> 200 7ms
+2026-11-30 11:05:09,875 INFO yuldash: [REQ] POST /parcels/3/accept -> 200 10ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 4ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=12 courier.approve app_id=5 target_user=13
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/5/approve -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 3ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=14 courier.approve app_id=6 target_user=15
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/6/approve -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 36ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/3/accept -> 200 13ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/3/release -> 200 7ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/3/accept -> 200 10ms
+___________ test_replacement_has_its_own_approach[far-to-near-admin] ___________
+tests/test_delivery_assignment_reset.py:81: in test_replacement_has_its_own_approach
+    assert (saved.pickup_fee_kop > 0) == (not first_far)
+E   AssertionError: assert (90000 > 0) == not True
+E    +  where 90000 = ParcelDelivery(from_address='', weight_kg=0.0, rate_reminded=False, cod_amount_kop=0, waiting_started_at=None, urgency...o_city='Уфа', description='Документы', confirm_code='EPNQPQ', declared_value_kop=0, night_k=1.0, commission_paid=False).pickup_fee_kop
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:09,889 INFO yuldash: [REQ] POST /upload/photo -> 200 4ms
+2026-11-30 11:05:09,895 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,896 INFO yuldash: [REQ] POST /courier/apply -> 200 5ms
+2026-11-30 11:05:09,903 INFO yuldash: [ADMIN] admin=17 courier.approve app_id=7 target_user=18
+2026-11-30 11:05:09,903 INFO yuldash: [REQ] POST /admin/courier-applications/7/approve -> 200 5ms
+2026-11-30 11:05:09,910 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:09,919 INFO yuldash: [REQ] POST /upload/photo -> 200 4ms
+2026-11-30 11:05:09,925 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:09,925 INFO yuldash: [REQ] POST /courier/apply -> 200 4ms
+2026-11-30 11:05:09,932 INFO yuldash: [ADMIN] admin=19 courier.approve app_id=8 target_user=20
+2026-11-30 11:05:09,932 INFO yuldash: [REQ] POST /admin/courier-applications/8/approve -> 200 5ms
+2026-11-30 11:05:09,939 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:10,149 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,185 INFO yuldash: [REQ] POST /courier/orders -> 200 43ms
+2026-11-30 11:05:10,200 INFO yuldash: [REQ] POST /parcels/4/accept -> 200 12ms
+2026-11-30 11:05:10,211 INFO yuldash: [ADMIN] admin=22 parcel.release_courier parcel_id=4 target_user=18
+2026-11-30 11:05:10,211 INFO yuldash: [REQ] POST /admin/parcels/4/release-courier -> 200 6ms
+2026-11-30 11:05:10,224 INFO yuldash: [REQ] POST /parcels/4/accept -> 200 10ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 4ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 5ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=17 courier.approve app_id=7 target_user=18
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/7/approve -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 4ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=19 courier.approve app_id=8 target_user=20
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/8/approve -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 43ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/4/accept -> 200 12ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=22 parcel.release_courier parcel_id=4 target_user=18
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/parcels/4/release-courier -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/4/accept -> 200 10ms
+___________ test_replacement_has_its_own_approach[near-to-far-self] ____________
+tests/test_delivery_assignment_reset.py:81: in test_replacement_has_its_own_approach
+    assert (saved.pickup_fee_kop > 0) == (not first_far)
+E   AssertionError: assert (0 > 0) == not False
+E    +  where 0 = ParcelDelivery(from_address='', weight_kg=0.0, rate_reminded=False, cod_amount_kop=0, waiting_started_at=None, urgency...o_city='Уфа', description='Документы', confirm_code='X5XB9R', declared_value_kop=0, night_k=1.0, commission_paid=False).pickup_fee_kop
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:10,237 INFO yuldash: [REQ] POST /upload/photo -> 200 4ms
+2026-11-30 11:05:10,243 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,243 INFO yuldash: [REQ] POST /courier/apply -> 200 4ms
+2026-11-30 11:05:10,250 INFO yuldash: [ADMIN] admin=23 courier.approve app_id=9 target_user=24
+2026-11-30 11:05:10,250 INFO yuldash: [REQ] POST /admin/courier-applications/9/approve -> 200 5ms
+2026-11-30 11:05:10,257 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:10,265 INFO yuldash: [REQ] POST /upload/photo -> 200 3ms
+2026-11-30 11:05:10,271 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,271 INFO yuldash: [REQ] POST /courier/apply -> 200 4ms
+2026-11-30 11:05:10,278 INFO yuldash: [ADMIN] admin=25 courier.approve app_id=10 target_user=26
+2026-11-30 11:05:10,278 INFO yuldash: [REQ] POST /admin/courier-applications/10/approve -> 200 5ms
+2026-11-30 11:05:10,285 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:10,333 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,378 INFO yuldash: [REQ] POST /courier/orders -> 200 51ms
+2026-11-30 11:05:10,393 INFO yuldash: [REQ] POST /parcels/5/accept -> 200 13ms
+2026-11-30 11:05:10,402 INFO yuldash: [REQ] POST /parcels/5/release -> 200 6ms
+2026-11-30 11:05:10,414 INFO yuldash: [REQ] POST /parcels/5/accept -> 200 10ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 4ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=23 courier.approve app_id=9 target_user=24
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/9/approve -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 3ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=25 courier.approve app_id=10 target_user=26
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/10/approve -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 51ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/5/accept -> 200 13ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/5/release -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/5/accept -> 200 10ms
+___________ test_replacement_has_its_own_approach[near-to-far-admin] ___________
+tests/test_delivery_assignment_reset.py:81: in test_replacement_has_its_own_approach
+    assert (saved.pickup_fee_kop > 0) == (not first_far)
+E   AssertionError: assert (0 > 0) == not False
+E    +  where 0 = ParcelDelivery(from_address='', weight_kg=0.0, rate_reminded=False, cod_amount_kop=0, waiting_started_at=None, urgency...o_city='Уфа', description='Документы', confirm_code='D3Y8R5', declared_value_kop=0, night_k=1.0, commission_paid=False).pickup_fee_kop
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:10,428 INFO yuldash: [REQ] POST /upload/photo -> 200 3ms
+2026-11-30 11:05:10,433 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,434 INFO yuldash: [REQ] POST /courier/apply -> 200 4ms
+2026-11-30 11:05:10,441 INFO yuldash: [ADMIN] admin=28 courier.approve app_id=11 target_user=29
+2026-11-30 11:05:10,441 INFO yuldash: [REQ] POST /admin/courier-applications/11/approve -> 200 5ms
+2026-11-30 11:05:10,447 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:10,458 INFO yuldash: [REQ] POST /upload/photo -> 200 4ms
+2026-11-30 11:05:10,464 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,464 INFO yuldash: [REQ] POST /courier/apply -> 200 5ms
+2026-11-30 11:05:10,473 INFO yuldash: [ADMIN] admin=30 courier.approve app_id=12 target_user=31
+2026-11-30 11:05:10,473 INFO yuldash: [REQ] POST /admin/courier-applications/12/approve -> 200 6ms
+2026-11-30 11:05:10,481 INFO yuldash: [REQ] POST /courier/online -> 200 6ms
+2026-11-30 11:05:10,698 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,748 INFO yuldash: [REQ] POST /courier/orders -> 200 57ms
+2026-11-30 11:05:10,763 INFO yuldash: [REQ] POST /parcels/6/accept -> 200 12ms
+2026-11-30 11:05:10,773 INFO yuldash: [ADMIN] admin=33 parcel.release_courier parcel_id=6 target_user=29
+2026-11-30 11:05:10,773 INFO yuldash: [REQ] POST /admin/parcels/6/release-courier -> 200 6ms
+2026-11-30 11:05:10,785 INFO yuldash: [REQ] POST /parcels/6/accept -> 200 10ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 3ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=28 courier.approve app_id=11 target_user=29
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/11/approve -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 4ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 5ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=30 courier.approve app_id=12 target_user=31
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/12/approve -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 6ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 57ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/6/accept -> 200 12ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=33 parcel.release_courier parcel_id=6 target_user=29
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/parcels/6/release-courier -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/6/accept -> 200 10ms
+___________ test_admin_release_preserves_recorded_amounts[accepted] ____________
+tests/test_delivery_assignment_reset.py:120: in test_admin_release_preserves_recorded_amounts
+    assert saved.delivery_price_kop == 45000
+E   AssertionError: assert 50000 == 45000
+E    +  where 50000 = ParcelDelivery(from_address='', weight_kg=0.0, rate_reminded=False, cod_amount_kop=0, waiting_started_at=datetime.date...to_city='Уфа', description='Документы', confirm_code='FQBMRY', declared_value_kop=0, night_k=1.0, commission_paid=True).delivery_price_kop
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:10,798 INFO yuldash: [REQ] POST /upload/photo -> 200 3ms
+2026-11-30 11:05:10,803 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,804 INFO yuldash: [REQ] POST /courier/apply -> 200 4ms
+2026-11-30 11:05:10,811 INFO yuldash: [ADMIN] admin=34 courier.approve app_id=13 target_user=35
+2026-11-30 11:05:10,811 INFO yuldash: [REQ] POST /admin/courier-applications/13/approve -> 200 6ms
+2026-11-30 11:05:10,818 INFO yuldash: [REQ] POST /courier/online -> 200 5ms
+2026-11-30 11:05:10,826 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:10,884 INFO yuldash: [REQ] POST /courier/orders -> 200 63ms
+2026-11-30 11:05:10,898 INFO yuldash: [REQ] POST /parcels/7/accept -> 200 12ms
+2026-11-30 11:05:10,910 INFO yuldash: [ADMIN] admin=37 parcel.release_courier parcel_id=7 target_user=35
+2026-11-30 11:05:10,910 INFO yuldash: [REQ] POST /admin/parcels/7/release-courier -> 200 7ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /upload/photo -> 200 3ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/apply -> 200 4ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=34 courier.approve app_id=13 target_user=35
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/courier-applications/13/approve -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/online -> 200 5ms
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 63ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels/7/accept -> 200 12ms
+INFO     yuldash:logs.py:85 [ADMIN] admin=37 parcel.release_courier parcel_id=7 target_user=35
+INFO     yuldash:middleware.py:317 [REQ] POST /admin/parcels/7/release-courier -> 200 7ms
+_________ test_changed_coordinate_is_a_new_delivery[from_lat-/parcels] _________
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 17 != 17
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,195 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,195 INFO yuldash: [REQ] POST /parcels -> 200 6ms
+2026-11-30 11:05:11,201 INFO yuldash: [REQ] POST /parcels -> 200 4ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 4ms
+_____ test_changed_coordinate_is_a_new_delivery[from_lat-/courier/orders] ______
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 18 != 18
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,212 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,273 INFO yuldash: [REQ] POST /courier/orders -> 200 66ms
+2026-11-30 11:05:11,280 INFO yuldash: [REQ] POST /courier/orders -> 200 4ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 66ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 4ms
+_________ test_changed_coordinate_is_a_new_delivery[from_lng-/parcels] _________
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 19 != 19
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,292 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,292 INFO yuldash: [REQ] POST /parcels -> 200 6ms
+2026-11-30 11:05:11,298 INFO yuldash: [REQ] POST /parcels -> 200 4ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 4ms
+_____ test_changed_coordinate_is_a_new_delivery[from_lng-/courier/orders] ______
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 20 != 20
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,309 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,372 INFO yuldash: [REQ] POST /courier/orders -> 200 68ms
+2026-11-30 11:05:11,381 INFO yuldash: [REQ] POST /courier/orders -> 200 5ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 68ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 5ms
+__________ test_changed_coordinate_is_a_new_delivery[to_lat-/parcels] __________
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 21 != 21
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,423 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,424 INFO yuldash: [REQ] POST /parcels -> 200 30ms
+2026-11-30 11:05:11,434 INFO yuldash: [REQ] POST /parcels -> 200 6ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 30ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 6ms
+______ test_changed_coordinate_is_a_new_delivery[to_lat-/courier/orders] _______
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 22 != 22
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,446 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,512 INFO yuldash: [REQ] POST /courier/orders -> 200 70ms
+2026-11-30 11:05:11,519 INFO yuldash: [REQ] POST /courier/orders -> 200 5ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 70ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 5ms
+__________ test_changed_coordinate_is_a_new_delivery[to_lng-/parcels] __________
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 23 != 23
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,531 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,532 INFO yuldash: [REQ] POST /parcels -> 200 6ms
+2026-11-30 11:05:11,538 INFO yuldash: [REQ] POST /parcels -> 200 4ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 4ms
+______ test_changed_coordinate_is_a_new_delivery[to_lng-/courier/orders] _______
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 24 != 24
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,549 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,611 INFO yuldash: [REQ] POST /courier/orders -> 200 66ms
+2026-11-30 11:05:11,618 INFO yuldash: [REQ] POST /courier/orders -> 200 5ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 66ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 5ms
+_________ test_changed_coordinate_is_a_new_delivery[missing-/parcels] __________
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 25 != 25
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,630 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,631 INFO yuldash: [REQ] POST /parcels -> 200 6ms
+2026-11-30 11:05:11,637 INFO yuldash: [REQ] POST /parcels -> 200 4ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /parcels -> 200 4ms
+______ test_changed_coordinate_is_a_new_delivery[missing-/courier/orders] ______
+tests/test_parcel_duplicate.py:128: in test_changed_coordinate_is_a_new_delivery
+    assert second.json()["id"] != first.json()["id"], "исправленная точка потерялась как дубль"
+E   AssertionError: исправленная точка потерялась как дубль
+E   assert 26 != 26
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,648 INFO yuldash: [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+2026-11-30 11:05:11,710 INFO yuldash: [REQ] POST /courier/orders -> 200 67ms
+2026-11-30 11:05:11,717 INFO yuldash: [REQ] POST /courier/orders -> 200 5ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:services.py:1090 [ADMIN_TG] не настроено (нет токена/chat_id) — пропуск
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 67ms
+INFO     yuldash:middleware.py:317 [REQ] POST /courier/orders -> 200 5ms
+___ test_distance_contains_only_segments_observed_onboard[disconnect-during] ___
+tests/test_instant_distance_starts_onboard.py:75: in test_distance_contains_only_segments_observed_onboard
+    assert_distance()
+tests/test_instant_distance_starts_onboard.py:48: in assert_distance
+    assert saved.driven_km == pytest.approx(expected), (
+E   AssertionError: The approach and boarding-boundary segment were charged as passenger distance
+E   assert 0.33358477993368885 == 0.11119492664429959 ± 1.1e-07
+E     
+E     comparison failed
+E     Obtained: 0.33358477993368885
+E     Expected: 0.11119492664429959 ± 1.1e-07
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:11,741 INFO yuldash: [REQ] POST /driver/online -> 200 15ms
+2026-11-30 11:05:11,758 INFO yuldash: [REQ] POST /instant/presence -> 200 14ms
+2026-11-30 11:05:11,807 INFO yuldash: [REQ] POST /instant/orders -> 200 46ms
+2026-11-30 11:05:11,824 INFO yuldash: [REQ] POST /instant/orders/1/accept -> 200 14ms
+2026-11-30 11:05:11,839 INFO yuldash: [REQ] POST /instant/orders/1/arrived -> 200 7ms
+2026-11-30 11:05:11,848 INFO yuldash: [REQ] POST /instant/orders/1/onboard -> 200 7ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /driver/online -> 200 15ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/presence -> 200 14ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders -> 200 46ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders/1/accept -> 200 14ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders/1/arrived -> 200 7ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders/1/onboard -> 200 7ms
+____ test_distance_contains_only_segments_observed_onboard[periodic-during] ____
+tests/test_instant_distance_starts_onboard.py:73: in test_distance_contains_only_segments_observed_onboard
+    assert_distance()  # The periodic write is visible before the channel closes.
+    ^^^^^^^^^^^^^^^^^
+tests/test_instant_distance_starts_onboard.py:48: in assert_distance
+    assert saved.driven_km == pytest.approx(expected), (
+E   AssertionError: The approach and boarding-boundary segment were charged as passenger distance
+E   assert 1.5567289730241443 == 1.3343391197347554 ± 1.3e-06
+E     
+E     comparison failed
+E     Obtained: 1.5567289730241443
+E     Expected: 1.3343391197347554 ± 1.3e-06
+----------------------------- Captured stderr call -----------------------------
+2026-11-30 11:05:12,034 INFO yuldash: [REQ] POST /driver/online -> 200 7ms
+2026-11-30 11:05:12,045 INFO yuldash: [REQ] POST /instant/presence -> 200 9ms
+2026-11-30 11:05:12,068 INFO yuldash: [REQ] POST /instant/orders -> 200 20ms
+2026-11-30 11:05:12,080 INFO yuldash: [REQ] POST /instant/orders/4/accept -> 200 10ms
+2026-11-30 11:05:12,092 INFO yuldash: [REQ] POST /instant/orders/4/arrived -> 200 6ms
+2026-11-30 11:05:12,100 INFO yuldash: [REQ] POST /instant/orders/4/onboard -> 200 6ms
+------------------------------ Captured log call -------------------------------
+INFO     yuldash:middleware.py:317 [REQ] POST /driver/online -> 200 7ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/presence -> 200 9ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders -> 200 20ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders/4/accept -> 200 10ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders/4/arrived -> 200 6ms
+INFO     yuldash:middleware.py:317 [REQ] POST /instant/orders/4/onboard -> 200 6ms
+=============================== warnings summary ===============================
+../../runtime/venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /workspace/scratch/26556985e822/runtime/venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_delivery_assignment_reset.py::test_replacement_does_not_inherit_open_waiting[self]
+FAILED tests/test_delivery_assignment_reset.py::test_replacement_does_not_inherit_open_waiting[admin]
+FAILED tests/test_delivery_assignment_reset.py::test_replacement_has_its_own_approach[far-to-near-self]
+FAILED tests/test_delivery_assignment_reset.py::test_replacement_has_its_own_approach[far-to-near-admin]
+FAILED tests/test_delivery_assignment_reset.py::test_replacement_has_its_own_approach[near-to-far-self]
+FAILED tests/test_delivery_assignment_reset.py::test_replacement_has_its_own_approach[near-to-far-admin]
+FAILED tests/test_delivery_assignment_reset.py::test_admin_release_preserves_recorded_amounts[accepted]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[from_lat-/parcels]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[from_lat-/courier/orders]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[from_lng-/parcels]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[from_lng-/courier/orders]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[to_lat-/parcels]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[to_lat-/courier/orders]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[to_lng-/parcels]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[to_lng-/courier/orders]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[missing-/parcels]
+FAILED tests/test_parcel_duplicate.py::test_changed_coordinate_is_a_new_delivery[missing-/courier/orders]
+FAILED tests/test_instant_distance_starts_onboard.py::test_distance_contains_only_segments_observed_onboard[disconnect-during]
+FAILED tests/test_instant_distance_starts_onboard.py::test_distance_contains_only_segments_observed_onboard[periodic-during]
+19 failed, 10 passed, 1 warning in 5.25s

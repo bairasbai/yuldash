@@ -1,0 +1,107 @@
+[
+  {
+    "package": "next@16.4.5",
+    "exit_code": 0,
+    "metadata": {
+      "version": "16.4.5",
+      "engines": {
+        "node": ">=20.9.0"
+      },
+      "peerDependencies": {
+        "sass": "^1.3.0",
+        "react": "^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0",
+        "react-dom": "^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0",
+        "@playwright/test": "^1.51.1",
+        "@opentelemetry/api": "^1.1.0",
+        "babel-plugin-react-compiler": "*"
+      }
+    }
+  },
+  {
+    "package": "eslint-config-next@16.4.5",
+    "exit_code": 0,
+    "metadata": {
+      "version": "16.4.5",
+      "peerDependencies": {
+        "eslint": ">=9.0.0",
+        "typescript": ">=3.3.1"
+      }
+    }
+  },
+  {
+    "package": "postcss@8.5.34",
+    "exit_code": 0,
+    "metadata": {
+      "version": "8.5.34",
+      "engines": {
+        "node": "^10 || ^12 || >=14"
+      }
+    }
+  },
+  {
+    "package": "vite@6.4.4",
+    "exit_code": 0,
+    "metadata": {
+      "version": "6.4.4",
+      "engines": {
+        "node": "^18.0.0 || ^20.0.0 || >=22.0.0"
+      },
+      "peerDependencies": {
+        "tsx": "^4.8.1",
+        "jiti": ">=1.21.0",
+        "less": "*",
+        "sass": "*",
+        "yaml": "^2.4.2",
+        "stylus": "*",
+        "terser": "^5.16.0",
+        "sugarss": "*",
+        "@types/node": "^18.0.0 || ^20.0.0 || >=22.0.0",
+        "lightningcss": "^1.21.0",
+        "sass-embedded": "*"
+      }
+    }
+  },
+  {
+    "package": "vite-plugin-pwa@0.21.2",
+    "exit_code": 0,
+    "metadata": {
+      "version": "0.21.2",
+      "engines": {
+        "node": ">=16.0.0"
+      },
+      "peerDependencies": {
+        "vite": "^3.1.0 || ^4.0.0 || ^5.0.0 || ^6.0.0",
+        "workbox-build": "^7.3.0",
+        "workbox-window": "^7.3.0",
+        "@vite-pwa/assets-generator": "^0.2.6"
+      }
+    }
+  },
+  {
+    "package": "@vitejs/plugin-react@4.7.0",
+    "exit_code": 0,
+    "metadata": {
+      "version": "4.7.0",
+      "engines": {
+        "node": "^14.18.0 || >=16.0.0"
+      },
+      "peerDependencies": {
+        "vite": "^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0"
+      }
+    }
+  },
+  {
+    "package": "react-router-dom@6.30.6",
+    "exit_code": 0,
+    "metadata": {
+      "version": "6.30.6",
+      "engines": {
+        "node": ">=14.0.0"
+      },
+      "peerDependencies": {
+        "react": ">=16.8",
+        "react-dom": ">=16.8"
+      }
+    }
+  }
+]

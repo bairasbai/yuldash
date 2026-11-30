@@ -1,0 +1,41 @@
+..F.......                                                               [100%]
+=================================== FAILURES ===================================
+_________ test_encryption_key_from_synthetic_env_file_reaches_openssl __________
+
+drill = (PosixPath('/tmp/pytest-of-root/pytest-0/test_encryption_key_from_synth0'), <function drill.<locals>.encrypt at 0x7f93...locals>.run at 0x7f93309e6840>, PosixPath('/tmp/pytest-of-root/pytest-0/test_encryption_key_from_synth0/received.sql'))
+
+    def test_encryption_key_from_synthetic_env_file_reaches_openssl(drill):
+        tmp_path, encrypt, run, received = drill
+        archive = encrypt(gzip.compress(SQL))
+        config = tmp_path / "synthetic-backup.env"
+        config.write_text(f"BACKUP_ENCRYPT_PASSPHRASE={shlex.quote(TEST_KEY)}\n", encoding="utf-8")
+        result, _ = run(archive, BACKUP_ENV_FILE=_shell_path(config), BACKUP_ENCRYPT_PASSPHRASE=None)
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: [verify] проверяю бэкап: /tmp/pytest-of-root/pytest-0/test_encryption_key_from_synth0/synthetic.sql.gz.enc (4.0K)
+E         [verify] создаю временную базу verify_qa_restore_1796032687_85
+E         [verify] восстанавливаю дамп во временную базу…
+E         No environment variable BACKUP_ENCRYPT_PASSPHRASE
+E         Error getting password
+E         
+E         gzip: stdin: unexpected end of file
+E         [verify] FAIL: не удалось расшифровать или применить дамп — проверь ключ и целость файла
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/usr/bin/bash', '--noprofile', '--norc', '/workspace/scratch/26556985e822/yuldash/backend/ops/...n: unexpected end of file\n[verify] FAIL: не удалось расшифровать или применить дамп — проверь ключ и целость файла\n').returncode
+
+backend/tests/test_restore_verify_encrypted_backup.py:172: AssertionError
+----------------------------- Captured stdout call -----------------------------
+restore exit=1, temporary databases=1, cleaned=1
+[verify] проверяю бэкап: /tmp/pytest-of-root/pytest-0/test_encryption_key_from_synth0/synthetic.sql.gz.enc (4.0K)
+[verify] создаю временную базу verify_qa_restore_1796032687_85
+[verify] восстанавливаю дамп во временную базу…
+
+No environment variable BACKUP_ENCRYPT_PASSPHRASE
+Error getting password
+
+gzip: stdin: unexpected end of file
+[verify] FAIL: не удалось расшифровать или применить дамп — проверь ключ и целость файла
+
+=========================== short test summary info ============================
+FAILED backend/tests/test_restore_verify_encrypted_backup.py::test_encryption_key_from_synthetic_env_file_reaches_openssl
+1 failed, 9 passed in 1.08s

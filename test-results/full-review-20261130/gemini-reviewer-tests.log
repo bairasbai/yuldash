@@ -1,0 +1,48 @@
+test_authenticated_json_redirect_is_not_followed (test_gemini36_pr_review.GeminiReviewerTests.test_authenticated_json_redirect_is_not_followed) ... ok
+test_default_and_nonexact_opt_in_do_not_read_network_context (test_gemini36_pr_review.GeminiReviewerTests.test_default_and_nonexact_opt_in_do_not_read_network_context) ... ok
+test_empty_findings_distinct_from_discarded_unanchored_findings (test_gemini36_pr_review.GeminiReviewerTests.test_empty_findings_distinct_from_discarded_unanchored_findings) ... ok
+test_fork_pr_is_ignored_before_model_call (test_gemini36_pr_review.GeminiReviewerTests.test_fork_pr_is_ignored_before_model_call) ... ok
+test_model_links_are_not_rendered_as_clickable_destinations (test_gemini36_pr_review.GeminiReviewerTests.test_model_links_are_not_rendered_as_clickable_destinations) ... ok
+test_model_request_uses_gemini_36_with_json_response (test_gemini36_pr_review.GeminiReviewerTests.test_model_request_uses_gemini_36_with_json_response) ... ok
+test_model_timeout_is_forwarded_to_the_http_client (test_gemini36_pr_review.GeminiReviewerTests.test_model_timeout_is_forwarded_to_the_http_client) ... ok
+test_nondefault_event_base_skips_before_requests (test_gemini36_pr_review.GeminiReviewerTests.test_nondefault_event_base_skips_before_requests) ... ok
+test_patch_added_line_positions (test_gemini36_pr_review.GeminiReviewerTests.test_patch_added_line_positions) ... ok
+test_raw_tokens_multiline_keys_renames_and_lockfiles_are_excluded (test_gemini36_pr_review.GeminiReviewerTests.test_raw_tokens_multiline_keys_renames_and_lockfiles_are_excluded) ... ok
+test_report_only_contains_valid_added_line_findings (test_gemini36_pr_review.GeminiReviewerTests.test_report_only_contains_valid_added_line_findings) ... ok
+test_review_rechecks_after_diff_read_and_before_egress (test_gemini36_pr_review.GeminiReviewerTests.test_review_rechecks_after_diff_read_and_before_egress) ... ok
+test_review_rejects_draft_malformed_draft_and_foreign_base (test_gemini36_pr_review.GeminiReviewerTests.test_review_rejects_draft_malformed_draft_and_foreign_base) ... ok
+test_skips_sensitive_files_and_redacts_key_values (test_gemini36_pr_review.GeminiReviewerTests.test_skips_sensitive_files_and_redacts_key_values) ... ok
+test_stale_head_prevents_publication_and_same_revision_skips_generation (test_gemini36_pr_review.GeminiReviewerTests.test_stale_head_prevents_publication_and_same_revision_skips_generation) ... ok
+test_strict_limit_for_large_diffs (test_gemini36_pr_review.GeminiReviewerTests.test_strict_limit_for_large_diffs) ... ok
+test_summary_renders_separate_sections_and_excludes_unseen_paths (test_gemini36_pr_review.GeminiReviewerTests.test_summary_renders_separate_sections_and_excludes_unseen_paths) ... ok
+test_upsert_updates_only_own_exact_marker_across_pages (test_gemini36_pr_review.GeminiReviewerTests.test_upsert_updates_only_own_exact_marker_across_pages) ... ok
+test_fixed_diagnostic_enums_only_ignore_pem_and_setup_groups (test_gemini_ci_failure.CILogTests.test_fixed_diagnostic_enums_only_ignore_pem_and_setup_groups) ... ok
+test_maven_rate_limit_requires_specific_url_status_and_job (test_gemini_ci_failure.CILogTests.test_maven_rate_limit_requires_specific_url_status_and_job) ... ok
+test_token_free_redirect (test_gemini_ci_failure.CILogTests.test_token_free_redirect) ... ok
+test_changes_before_model_call_skip_egress (test_gemini_ci_failure.CIRoutingTests.test_changes_before_model_call_skip_egress) ... ok
+test_disabled_by_default_before_any_http (test_gemini_ci_failure.CIRoutingTests.test_disabled_by_default_before_any_http) ... ok
+test_excludes_foreign_or_non_pull_request_runs_before_any_http (test_gemini_ci_failure.CIRoutingTests.test_excludes_foreign_or_non_pull_request_runs_before_any_http) ... ok
+test_head_or_attempt_changed_during_analysis (test_gemini_ci_failure.CIRoutingTests.test_head_or_attempt_changed_during_analysis) ... ok
+test_missing_association_uses_commit_and_rejects_ambiguity (test_gemini_ci_failure.CIRoutingTests.test_missing_association_uses_commit_and_rejects_ambiguity) ... ok
+test_missing_log_uses_step_metadata (test_gemini_ci_failure.CIRoutingTests.test_missing_log_uses_step_metadata) ... ok
+test_no_failed_jobs_and_malformed_model_reply (test_gemini_ci_failure.CIRoutingTests.test_no_failed_jobs_and_malformed_model_reply) ... ok
+test_real_log_path_sends_only_enums_not_log_or_dynamic_names (test_gemini_ci_failure.CIRoutingTests.test_real_log_path_sends_only_enums_not_log_or_dynamic_names) ... ok
+test_routes_current_attempt_paginates_and_reuses_one_marker (test_gemini_ci_failure.CIRoutingTests.test_routes_current_attempt_paginates_and_reuses_one_marker) ... ok
+test_stale_or_closed_or_fork_pr_never_downloads_logs (test_gemini_ci_failure.CIRoutingTests.test_stale_or_closed_or_fork_pr_never_downloads_logs) ... ok
+test_unknown_job_step_or_nonenum_classifier_never_reaches_model (test_gemini_ci_failure.CIRoutingTests.test_unknown_job_step_or_nonenum_classifier_never_reaches_model) ... ok
+
+----------------------------------------------------------------------
+Ran 32 tests in 0.017s
+
+OK
+Skipped: external PR diff review is disabled
+Skipped: external PR diff review is disabled
+Skipped: external PR diff review is disabled
+Skipped: external PR diff review is disabled
+Skipped: closed, draft, cross-repository or stale PR
+Skipped: PR base is not the default branch
+Skipped: PR changed before review
+Skipped: PR changed before review
+Skipped: PR changed during review
+Published Gemini 3.6 Flash PR review: PR #23; reviewed 1/1 files
+Review for this revision already published

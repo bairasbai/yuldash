@@ -1,0 +1,26 @@
+{
+  "head": "b38029e7d9c7fbd489832da49813606c0b7a5268",
+  "command": [
+    "git",
+    "diff",
+    "--check",
+    "--",
+    "webapp/src/components/PayTripCard.tsx",
+    "webapp/src/screens/PayDoneScreen.tsx",
+    "webapp/tests/payment-confirmation-ui-test.mjs",
+    "webapp/tests/receipt-owner-test.mjs",
+    "webapp/tests/run.mjs"
+  ],
+  "exit_code": 0,
+  "output": "",
+  "files_sha256": {
+    "webapp/src/components/PayTripCard.tsx": "3c36040fe20b90b87f759a1bd114ea195fc64d3a8e99874f7a61368f6cb01345",
+    "webapp/src/screens/PayDoneScreen.tsx": "39047d8c5f7f8dedb519b06ae2e35cee4480fcdf7a8aa41a15e11df6423c6701",
+    "webapp/tests/payment-confirmation-ui-test.mjs": "2d9cdc79c6f6c530f9e1fbfda19ae9f62ae27608997151b7e9422669b246599d",
+    "webapp/tests/receipt-owner-test.mjs": "9f7e0611dbddd769ba490a7d9fd001861d4946375795947bea7180c920aacbee",
+    "webapp/tests/run.mjs": "b0a574af237c94a4d465034de611ff5c902da2da0a3d048f5fd7af6a6ca7a581"
+  },
+  "matches_green_check": true,
+  "suite_count": 170,
+  "check_count": 3171
+}

@@ -1,0 +1,16 @@
+test_pytest_reads_changed_source_even_when_cached_bytecode_still_matches (tools.tests.test_audit_mutation.MutationReplayTest.test_pytest_reads_changed_source_even_when_cached_bytecode_still_matches) ... FAIL
+
+======================================================================
+FAIL: test_pytest_reads_changed_source_even_when_cached_bytecode_still_matches (tools.tests.test_audit_mutation.MutationReplayTest.test_pytest_reads_changed_source_even_when_cached_bytecode_still_matches)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/scratch/26556985e822/yuldash/tools/tests/test_audit_mutation.py", line 81, in test_pytest_reads_changed_source_even_when_cached_bytecode_still_matches
+    self.assertEqual(code, 1, output)
+AssertionError: 0 != 1 : .                                                                        [100%]
+1 passed in 0.00s
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.304s
+
+FAILED (failures=1)

@@ -1,0 +1,385 @@
+✓ ru: explicit paid confirms one payment
+✓ ru: explicit already_paid confirms one payment
+✓ ru: explicit succeeded confirms one payment
+✗ ru: pending without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ru: unknown without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ru: canceled without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ru: refund_due without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ru: missing status without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ru: absent or unusable payment IDs ask to refresh the receipt without another payment action
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:133:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:127:3
+✓ ru: the existing checkout validator permits the supported bank link
+✗ ru: an unsupported checkout link leaves a status action without claiming success
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'https://example.invalid/checkout'
+    - ''
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:156:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:151:3
+✗ ru: delayed paid from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:171:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ru: delayed pending from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:171:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ru: delayed checkout from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    501 !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:171:41
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ru: delayed error from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Оплата картой сейчас недоступна" : "Карта менән түләү хәҙер мөмкин түгел"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:173:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ru: missing saved payment makes no claims about money being debited
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги не списаны" : "Аҡса алынманы"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:182:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:178:3
+✓ ru: confirmed payment is shown only after the status response
+✗ ru: five pending results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ru: five unknown results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ru: five refund_due results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ru: five network-error results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ru: canceled status does not promise that money was never debited
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(text(s.tree).includes(unconfirmedLabel))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:218:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:214:3
+✗ ru: old-session succeeded response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    undefined !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ru: old-session canceled response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    undefined !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ru: old-session pending response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:55
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ru: old-session network-error response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:55
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ru: a queued timer cannot read the old payment with the new session
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    2 !== 1
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:243:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:238:3
+✗ ru: unmount stops the pending status result from clearing a newer payment
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    undefined !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:251:12
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:247:3
+✓ ba: explicit paid confirms one payment
+✓ ba: explicit already_paid confirms one payment
+✓ ba: explicit succeeded confirms one payment
+✗ ba: pending without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ba: unknown without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ba: canceled without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ba: refund_due without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ba: missing status without checkout remains unconfirmed and only offers status reading
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:115:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:110:5
+✗ ba: absent or unusable payment IDs ask to refresh the receipt without another payment action
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:133:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:127:3
+✓ ba: the existing checkout validator permits the supported bank link
+✗ ba: an unsupported checkout link leaves a status action without claiming success
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'https://example.invalid/checkout'
+    - ''
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:156:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:151:3
+✗ ba: delayed paid from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:171:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ba: delayed pending from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:171:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ba: delayed checkout from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    501 !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:171:41
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ba: delayed error from the old session cannot update the payment card or storage
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Оплата картой сейчас недоступна" : "Карта менән түләү хәҙер мөмкин түгел"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:173:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:162:5
+✗ ba: missing saved payment makes no claims about money being debited
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги не списаны" : "Аҡса алынманы"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:182:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:178:3
+✓ ba: confirmed payment is shown only after the status response
+✗ ba: five pending results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ba: five unknown results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ba: five refund_due results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ba: five network-error results remain unconfirmed, with read-only retry
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(!text(s.tree).includes(lang === "ru" ? "Деньги списаны" : "Аҡса алынды"))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:206:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:200:5
+✗ ba: canceled status does not promise that money was never debited
+    AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    
+      assert.ok(text(s.tree).includes(unconfirmedLabel))
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:218:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:214:3
+✗ ba: old-session succeeded response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    undefined !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ba: old-session canceled response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    undefined !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:16
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ba: old-session pending response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:55
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ba: old-session network-error response cannot clear a new payment or continue polling
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    1 !== 0
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:232:55
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:225:5
+✗ ba: a queued timer cannot read the old payment with the new session
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    2 !== 1
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:243:14
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:238:3
+✗ ba: unmount stops the pending status result from clearing a newer payment
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    
+    undefined !== 502
+    
+        at file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:251:12
+        at async Object.test (file:///workspace/scratch/26556985e822/yuldash/webapp/tests/shallow-harness.mjs:178:9)
+        at async file:///workspace/scratch/26556985e822/yuldash/webapp/tests/payment-confirmation-ui-test.mjs:247:3
+Не прошли: ru: pending without checkout remains unconfirmed and only offers status reading | ru: unknown without checkout remains unconfirmed and only offers status reading | ru: canceled without checkout remains unconfirmed and only offers status reading | ru: refund_due without checkout remains unconfirmed and only offers status reading | ru: missing status without checkout remains unconfirmed and only offers status reading | ru: absent or unusable payment IDs ask to refresh the receipt without another payment action | ru: an unsupported checkout link leaves a status action without claiming success | ru: delayed paid from the old session cannot update the payment card or storage | ru: delayed pending from the old session cannot update the payment card or storage | ru: delayed checkout from the old session cannot update the payment card or storage | ru: delayed error from the old session cannot update the payment card or storage | ru: missing saved payment makes no claims about money being debited | ru: five pending results remain unconfirmed, with read-only retry | ru: five unknown results remain unconfirmed, with read-only retry | ru: five refund_due results remain unconfirmed, with read-only retry | ru: five network-error results remain unconfirmed, with read-only retry | ru: canceled status does not promise that money was never debited | ru: old-session succeeded response cannot clear a new payment or continue polling | ru: old-session canceled response cannot clear a new payment or continue polling | ru: old-session pending response cannot clear a new payment or continue polling | ru: old-session network-error response cannot clear a new payment or continue polling | ru: a queued timer cannot read the old payment with the new session | ru: unmount stops the pending status result from clearing a newer payment | ba: pending without checkout remains unconfirmed and only offers status reading | ba: unknown without checkout remains unconfirmed and only offers status reading | ba: canceled without checkout remains unconfirmed and only offers status reading | ba: refund_due without checkout remains unconfirmed and only offers status reading | ba: missing status without checkout remains unconfirmed and only offers status reading | ba: absent or unusable payment IDs ask to refresh the receipt without another payment action | ba: an unsupported checkout link leaves a status action without claiming success | ba: delayed paid from the old session cannot update the payment card or storage | ba: delayed pending from the old session cannot update the payment card or storage | ba: delayed checkout from the old session cannot update the payment card or storage | ba: delayed error from the old session cannot update the payment card or storage | ba: missing saved payment makes no claims about money being debited | ba: five pending results remain unconfirmed, with read-only retry | ba: five unknown results remain unconfirmed, with read-only retry | ba: five refund_due results remain unconfirmed, with read-only retry | ba: five network-error results remain unconfirmed, with read-only retry | ba: canceled status does not promise that money was never debited | ba: old-session succeeded response cannot clear a new payment or continue polling | ba: old-session canceled response cannot clear a new payment or continue polling | ba: old-session pending response cannot clear a new payment or continue polling | ba: old-session network-error response cannot clear a new payment or continue polling | ba: a queued timer cannot read the old payment with the new session | ba: unmount stops the pending status result from clearing a newer payment
+
+ПРОВАЛЕНО: 46

@@ -1,0 +1,15 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> yuldash-landing@1.0.0 check
+> node ../webapp/tests/motion-test.mjs
+
+✓ нашёлся CanonTokens.kt — шкала приложения есть с чем сверять
+✓ в приложении разобраны все 13 ступеней
+✓ PWA: шкала совпадает с приложением
+✓ сайт: шкала совпадает с приложением
+✓ standalone-герой: шкала совпадает с приложением
+✓ во всех веб-поверхностях длительности только со шкалы
+✓ шкала реально используется, а не лежит мёртвым списком
+✓ поиск сырых длительностей ловит заведомо плохую строку
+✓ поиск ловит и tailwind-класс с числом
+

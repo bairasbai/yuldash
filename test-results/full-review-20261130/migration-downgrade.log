@@ -1,0 +1,174 @@
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running downgrade dd_rideshare_deal_lifecycle -> dc_rideshare_widget_handoff, Keep verified expiry and closure for a rideshare bank deal.
+INFO  [alembic.runtime.migration] Running downgrade dc_rideshare_widget_handoff -> db_chat_message_receipt, Stage an encrypted widget token until the initiating driver confirms.
+INFO  [alembic.runtime.migration] Running downgrade db_chat_message_receipt -> da_route_watch_dispatch, Store individual delivery and read confirmations for rideshare messages.
+INFO  [alembic.runtime.migration] Running downgrade da_route_watch_dispatch -> cz_rideshare_recipient_setup, Долговечные события подписок на попутки и запрет повторного объявления рейса.
+INFO  [alembic.runtime.migration] Running downgrade cz_rideshare_recipient_setup -> cy_rideshare_bank_account_binding, Record a short-lived driver consent and the result of its confirmation.
+INFO  [alembic.runtime.migration] Running downgrade cy_rideshare_bank_account_binding -> cx_rideshare_bank_queue, Preserve the assigned provider account for new bank checkouts.
+INFO  [alembic.runtime.migration] Running downgrade cx_rideshare_bank_queue -> cw_rideshare_bank_settlement, Schedule bounded bank queue passes without editing monetary records.
+INFO  [alembic.runtime.migration] Running downgrade cw_rideshare_bank_settlement -> cv_rideshare_bank_dispatch, Record each unique owner authorization alongside its reserved operation.
+INFO  [alembic.runtime.migration] Running downgrade cv_rideshare_bank_dispatch -> cu_rideshare_bank_recipient, Persist switch consent, encrypted requests, and a worker lease.
+INFO  [alembic.runtime.migration] Running downgrade cu_rideshare_bank_recipient -> ct_rideshare_bank_accounting, Store only ciphertext and a revision for the driver's payout recipient.
+INFO  [alembic.runtime.migration] Running downgrade ct_rideshare_bank_accounting -> cs_card_payment_switch, Store rideshare bank checkouts, reservations, and confirmed postings.
+INFO  [alembic.runtime.migration] Running downgrade cs_card_payment_switch -> cr_driver_pay_settings, Store the disabled rideshare card switch and reserved driver consent fields.
+INFO  [alembic.runtime.migration] Running downgrade cr_driver_pay_settings -> cq_paid_external_switches, Store drivers' cash and manual SBP preferences.
+INFO  [alembic.runtime.migration] Running downgrade cq_paid_external_switches -> cp_smsru_receipts, Add safe defaults for paid integrations and SMS notices.
+INFO  [alembic.runtime.migration] Running downgrade cp_smsru_receipts -> co_sms_budget, Keep SMS.ru receipt IDs and status codes without message contents.
+INFO  [alembic.runtime.migration] Running downgrade co_sms_budget -> cn_admin_telegram_cutover, Store SMS quota, dispatch outcomes and hashed code verification.
+INFO  [alembic.runtime.migration] Running downgrade cn_admin_telegram_cutover -> cm_auth_epoch, Revoke all pre-cutover administrator sessions.
+INFO  [alembic.runtime.migration] Running downgrade cm_auth_epoch -> cl_refresh_auth_proof, Give JWT and refresh credentials an explicit generation.
+INFO  [alembic.runtime.migration] Running downgrade cl_refresh_auth_proof -> ck_owner_switches, Preserve verified login method and time through refresh rotation.
+INFO  [alembic.runtime.migration] Running downgrade ck_owner_switches -> cj_request_traveler_origin, Store owner login settings and their change history.
+INFO  [alembic.runtime.migration] Running downgrade cj_request_traveler_origin -> ci_booking_traveler_name, Record how a ride request's passenger was selected.
+INFO  [alembic.runtime.migration] Running downgrade ci_booking_traveler_name -> ch_auth_session_20261112, Private name of the person traveling on another user's booking.
+INFO  [alembic.runtime.migration] Running downgrade ch_auth_session_20261112 -> cg_command_receipt_20261111, Stable server identity for a single login and its web-push binding.
+INFO  [alembic.runtime.migration] Running downgrade cg_command_receipt_20261111 -> cf_merge_legacy_safety_20261102, Минимальный журнал сохранённых намерений попутки.
+INFO  [alembic.runtime.migration] Running downgrade cf_merge_legacy_safety_20261102 -> ce_booking_meeting_points_20261101, cd_boarding_undo_consent_20261024, Свести RS-02/RS-03 и прежние гарантии отказа/исправления посадки без изменения данных.
+INFO  [alembic.runtime.migration] Running downgrade ce_booking_meeting_points_20261101 -> cd_ride_stop_prices_20261031, Точное место встречи/высадки у брони (RS-03 А).
+INFO  [alembic.runtime.migration] Running downgrade cd_ride_stop_prices_20261031 -> cc_ride_segment_seats_20261031, Цены до каждой остановки маршрута (RS-02 Б, целые рубли по исключению D7).
+INFO  [alembic.runtime.migration] Running downgrade cc_ride_segment_seats_20261031 -> cb_sos_retry_intent_20261021, Места по участкам маршрута: версия условий рейса и снимок свободных мест (RS-02 А).
+INFO  [alembic.runtime.migration] Running downgrade cd_boarding_undo_consent_20261024 -> cc_booking_decline_reason_20261024, Согласие пассажира на исправление посадки; старые отметки сохраняют защиту.
+INFO  [alembic.runtime.migration] Running downgrade cc_booking_decline_reason_20261024 -> cb_sos_retry_intent_20261021, Причина отказа водителя отдельным полем брони (приёмка PR210, 24.10.2026).
+INFO  [alembic.runtime.migration] Running downgrade cb_sos_retry_intent_20261021 -> ca_booking_segments_20261018, Одно сохранённое намерение SOS переживает потерю HTTP-ответа.
+INFO  [alembic.runtime.migration] Running downgrade ca_booking_segments_20261018 -> bz_booking_pickup_stop_20261018, Высадка и предложение места в своём рейсе. Старые данные не угадываем.
+INFO  [alembic.runtime.migration] Running downgrade bz_booking_pickup_stop_20261018 -> by_booking_arriving_at_20261018, Место посадки в брони: booking.pickup_stop — где садится пассажир (2026-10-18).
+INFO  [alembic.runtime.migration] Running downgrade by_booking_arriving_at_20261018 -> bx_booking_onboard_at_20261017, «Не пришёл» на остановках: booking.arriving_at — когда водитель первый раз нажал «Подъезжаю»
+по этой брони (2026-10-18).
+INFO  [alembic.runtime.migration] Running downgrade bx_booking_onboard_at_20261017 -> bw_seat_options_20261014, Посадку отмечает водитель: booking.onboard_at — когда он нажал «Сел», booking.done_at — когда
+поездку закрыл человек (2026-10-17).
+INFO  [alembic.runtime.migration] Running downgrade bw_seat_options_20261014 -> bd_merge_heads_20261002, Опции мест в машине: «сзади максимум двое», «переднее свободно», «хочу переднее» (2026-10-14).
+INFO  [alembic.runtime.migration] Running downgrade bd_merge_heads_20261002 -> promo_claim_hmac, refund_unique_20261002, Слить две головы миграций после пофайлового аудита денег (2026-10-02).
+INFO  [alembic.runtime.migration] Running downgrade promo_claim_hmac -> bv_refresh_recovery, HMAC для PromoClaimLog.phone_key — старые открытые номера переводим в хэш (152-ФЗ).
+INFO  [alembic.runtime.migration] Running downgrade refund_unique_20261002 -> bv_refresh_recovery, Барьер БД против двойного возврата комиссии: частичный UNIQUE на ledgerentry.ext_id (F3).
+INFO  [alembic.runtime.migration] Running downgrade bv_refresh_recovery -> bu_chat_receipt_index, Hash-bound recovery of a lost refresh response.
+INFO  [alembic.runtime.migration] Running downgrade bu_chat_receipt_index -> bt_chat_message_retry, Index retry receipts for parent-message cascade deletion.
+INFO  [alembic.runtime.migration] Running downgrade bt_chat_message_retry -> bs_merge_heads_20260903, Add REST booking-message retry receipts without rebuilding Message.
+INFO  [alembic.runtime.migration] Running downgrade bs_merge_heads_20260903 -> bn_merge_heads_20260830, br_merge_heads_20260831, Слить две головы миграций после вливания ветки про оплату (2026-09-03).
+INFO  [alembic.runtime.migration] Running downgrade bn_merge_heads_20260830 -> bi_payment_seen, bm_merge_heads_20260829, Слить две головы миграций после вливания main в ветку оплаты (2026-08-30).
+INFO  [alembic.runtime.migration] Running downgrade bi_payment_seen -> bh_winter_road, Водитель видел смену способа расчёта (2026-08-28).
+INFO  [alembic.runtime.migration] Running downgrade br_merge_heads_20260831 -> bq_boost_carry, bq_web_push, Слить две головы миграций после слияния ветки паритета с main (2026-08-31).
+INFO  [alembic.runtime.migration] Running downgrade bq_boost_carry -> bp_dirty_car_demand, Остаток оплаченного поднятия переезжает на следующую поездку (2026-08-31).
+INFO  [alembic.runtime.migration] Running downgrade bq_web_push -> bp_dirty_car_demand, Подписки браузера на Web Push: таблица webpushsubscription.
+INFO  [alembic.runtime.migration] Running downgrade bp_dirty_car_demand -> bo_car_photo_check, Жалоба «грязная машина» разбирается фотографией + светлый салон в Бизнес (2026-08-30).
+INFO  [alembic.runtime.migration] Running downgrade bo_car_photo_check -> bn_fgis_permit_check, Фотоконтроль машины: раз в две недели человек показывает, на чём он возит (580-ФЗ, 2026-08-30).
+INFO  [alembic.runtime.migration] Running downgrade bn_fgis_permit_check -> bm_merge_heads_20260829, Проверка разрешения такси в государственном реестре ФГИС (580-ФЗ, 2026-08-29).
+INFO  [alembic.runtime.migration] Running downgrade bm_merge_heads_20260829 -> bl_brosennyi_zakaz_ishchet_dalshe, bj_merge_heads_20260828b, Слить две головы миграций после слияния веток такси и аудита (2026-08-29).
+INFO  [alembic.runtime.migration] Running downgrade bl_brosennyi_zakaz_ishchet_dalshe -> bk_second_try_before_return, Брошенный водителем заказ возвращается в поиск, а не умирает (2026-08-29).
+INFO  [alembic.runtime.migration] Running downgrade bk_second_try_before_return -> bj_return_pays_the_road, Повторный заезд по просьбе отправителя: ступенька между «не застал» и возвратом (2026-08-29).
+INFO  [alembic.runtime.migration] Running downgrade bj_return_pays_the_road -> bi_courier_catches_up, Возврат оплачивает курьеру дорогу: «получателя не было» больше не бесплатно (2026-08-29).
+INFO  [alembic.runtime.migration] Running downgrade bj_merge_heads_20260828b -> bi_courier_catches_up, bi_merge_heads_20260828, Слить две головы миграций после второго слияния за день (2026-08-28).
+INFO  [alembic.runtime.migration] Running downgrade bi_merge_heads_20260828 -> bh_winter_road, as_rate_reminded_all, Слить две головы миграций после слияния веток (2026-08-28).
+INFO  [alembic.runtime.migration] Running downgrade as_rate_reminded_all -> ar_declare_reminded, Напоминание «оцени поездку» и после такси, и после доставки (аудит 2026-08-08, волна 197).
+INFO  [alembic.runtime.migration] Running downgrade bi_courier_catches_up -> bh_winter_road, Курьер догоняет такси: дорога к посылке, зимняя дорога, ночь и ожидание (2026-08-28).
+INFO  [alembic.runtime.migration] Running downgrade bh_winter_road -> bg_honest_receipt, Зимняя дорога: компенсация водителю отдельной строкой (2026-08-23).
+INFO  [alembic.runtime.migration] Running downgrade bg_honest_receipt -> bf_options_fee, Честный чек: цена поездки без наценки + жалоба на цену (2026-08-23).
+INFO  [alembic.runtime.migration] Running downgrade bf_options_fee -> be_pickup_enroute, Опции салона стали платными: сумма на заказе (2026-08-23).
+INFO  [alembic.runtime.migration] Running downgrade be_pickup_enroute -> bd_pickup_fee, Подача дешевле, когда водителю по пути: отметка на заказе (2026-08-23).
+INFO  [alembic.runtime.migration] Running downgrade bd_pickup_fee -> bc_merge_heads_20260823, Дальняя подача — отдельной строкой в рублях (2026-08-23).
+INFO  [alembic.runtime.migration] Running downgrade bc_merge_heads_20260823 -> ar_declare_reminded, bb_saved_place_used, Слить две головы миграций после слияния веток (2026-08-23).
+INFO  [alembic.runtime.migration] Running downgrade bb_saved_place_used -> ba_taxi_route_edit, Сохранённые места: когда ими пользовались в последний раз (2026-08-22).
+INFO  [alembic.runtime.migration] Running downgrade ba_taxi_route_edit -> az_merge_heads_20260821, Такси: круговой рейс, смена адреса в пути, остановки (волны 158–159, 2026-08-21).
+INFO  [alembic.runtime.migration] Running downgrade az_merge_heads_20260821 -> ag_user_gender, ah_text_flags, ai_car_classes, ai_referral_lifetime, ao_lost_item_calls, booking_cancel_reason, money_holes_20260807, villages_district, Слить восемь параллельных голов миграций в одну (аудит 2026-08-21).
+INFO  [alembic.runtime.migration] Running downgrade ar_declare_reminded -> aq_docs_photo_due, Предупреждение водителю до того, как «на доверии» кончится (аудит 2026-08-08, волна 176).
+INFO  [alembic.runtime.migration] Running downgrade aq_docs_photo_due -> ap_booking_confirmed_at, Срок «принеси фото документа» у заявки таксиста (аудит 2026-08-08, волна 170).
+INFO  [alembic.runtime.migration] Running downgrade ap_booking_confirmed_at -> ao_lost_item_calls, Отметка «водитель принял пассажира»: booking.confirmed_at (аудит 2026-08-08, волна 158).
+INFO  [alembic.runtime.migration] Running downgrade ao_lost_item_calls -> an_promo_claim_log, Счётчик нажатий «забыл вещь»: booking.lost_item_calls (аудит 2026-08-08, волна 151).
+INFO  [alembic.runtime.migration] Running downgrade an_promo_claim_log -> am_devicetoken_device, След «этот номер уже брал промокод»: таблица promoclaimlog (аудит 2026-08-08, волна 149).
+INFO  [alembic.runtime.migration] Running downgrade am_devicetoken_device -> al_user_last_seen, Приём уведомлений привязан к телефону: devicetoken.device_id (аудит 2026-08-08, волна 147).
+INFO  [alembic.runtime.migration] Running downgrade al_user_last_seen -> ak_family_sms_log, Отметка активности и отвязка номера: user.last_seen_at, user.phone_released_at
+(аудит 2026-08-08, волна 139).
+INFO  [alembic.runtime.migration] Running downgrade ak_family_sms_log -> aj_payment_settled_at, Журнал SMS близким: таблица familysmslog (аудит 2026-08-12, волна 48).
+INFO  [alembic.runtime.migration] Running downgrade aj_payment_settled_at -> merge_20260812b, Момент применения платежа: payment.settled_at.
+INFO  [alembic.runtime.migration] Running downgrade merge_20260812b -> ai_car_classes, ai_referral_lifetime, Свести головы миграций после второго слияния с main (2026-08-12, вечер).
+INFO  [alembic.runtime.migration] Running downgrade ai_referral_lifetime -> merge_20260812, Пожизненный счётчик реферальных бонусов: user.referral_bonus_lifetime.
+INFO  [alembic.runtime.migration] Running downgrade merge_20260812 -> ag_user_gender, ah_text_flags, Свести две головы миграций после слияния веток (2026-08-12).
+INFO  [alembic.runtime.migration] Running downgrade ai_car_classes -> ah_text_flags, money_holes_20260807, Классы машин Эконом/Комфорт/Бизнес/Минивэн, опции салона, ОСГОП.
+INFO  [alembic.runtime.migration] Running downgrade ah_text_flags -> ag_minors, Журнал помеченных текстов для админа: таблица textflag.
+INFO  [alembic.runtime.migration] Running downgrade ag_minors -> af_gender_verified, Несовершеннолетний пассажир: booking.minor_* + ride.no_minors.
+INFO  [alembic.runtime.migration] Running downgrade af_gender_verified -> ae_arrival_verified, Пол водителя подтверждает модератор: колонка driverprofile.gender_verified.
+INFO  [alembic.runtime.migration] Running downgrade ag_user_gender -> af_coupon_review, Пол переезжает с профиля водителя на пользователя: «только женщины» становится правилом.
+INFO  [alembic.runtime.migration] Running downgrade af_coupon_review -> merge_20260808, Очередь модерации витрины скидок: состояние проверки у купона + жалобы.
+INFO  [alembic.runtime.migration] Running downgrade merge_20260808 -> ae_arrival_verified, money_holes_20260807, Свести две головы миграций (аудит 2026-08-08).
+INFO  [alembic.runtime.migration] Running downgrade ae_arrival_verified -> ad_rating_tags, Честное «подъезжаю»: колонка booking.arrival_verified (GPS подтвердил близость водителя).
+INFO  [alembic.runtime.migration] Running downgrade money_holes_20260807 -> ad_rating_tags, Барьер БД против двойной компенсации промокода: частичный UNIQUE на ledgerentry.ext_id.
+INFO  [alembic.runtime.migration] Running downgrade ad_rating_tags -> zone_district, Быстрые метки к оценке: колонка rating.tags (CSV из закрытого списка).
+INFO  [alembic.runtime.migration] Running downgrade zone_district -> ac_booking_lost_item, Зона работы по районам: work_district + тумблеры «загород» и «соседние регионы».
+INFO  [alembic.runtime.migration] Running downgrade ac_booking_lost_item -> ab_taxi_women_only, Попутка: «я забыл вещь в машине» открывает чат заново.
+INFO  [alembic.runtime.migration] Running downgrade ab_taxi_women_only -> aa_winter_all, Такси: «только женщина за рулём».
+INFO  [alembic.runtime.migration] Running downgrade aa_winter_all -> z2_cargo_kind, Зимний протокол для такси и доставки (2026-08-06).
+INFO  [alembic.runtime.migration] Running downgrade z2_cargo_kind -> z_decline_reason, Что именно везём: вес, тип груза, «хрупкое» (разбор №2, 2026-08-03).
+INFO  [alembic.runtime.migration] Running downgrade z_decline_reason -> y_utc_depart, Журнал причин отказа водителя от оффера (разбор №2, 2026-08-03).
+INFO  [alembic.runtime.migration] Running downgrade y_utc_depart -> x_promo_taxi_ride, Разовый сдвиг времени попуток из «местного, записанного как UTC» в настоящий UTC.
+INFO  [alembic.runtime.migration] Running downgrade x_promo_taxi_ride -> v_parcel_deadline, Промокод-скидка на поездку в такси (M2, kind="taxi_ride").
+INFO  [alembic.runtime.migration] Running downgrade v_parcel_deadline -> u_parcel_chat, У доставки появляется срок: «к какому дню нужно».
+INFO  [alembic.runtime.migration] Running downgrade u_parcel_chat -> t_parcel_address, Чат по посылке: отправитель ↔ назначенный курьер.
+INFO  [alembic.runtime.migration] Running downgrade t_parcel_address -> s_audit_20260803, У посылки появляется точка «куда именно», а не только город.
+INFO  [alembic.runtime.migration] Running downgrade s_audit_20260803 -> r_bargain_rounds, Аудит бэкенда 2026-08-03: спор переживает удаление аккаунта + честный стаж прав.
+INFO  [alembic.runtime.migration] Running downgrade r_bargain_rounds -> q_courier_identity, Второй круг торга по заявке: цена на столе, чей ход, история торга.
+INFO  [alembic.runtime.migration] Running downgrade q_courier_identity -> p_taxi_docs_pretrip, Кто и на чём везёт: ФИО, госномер и согласие с правилами в заявке курьера.
+INFO  [alembic.runtime.migration] Running downgrade p_taxi_docs_pretrip -> o_gaps_taxi_courier, 580-ФЗ, честный минимум: срок диагностической карты + предрейсовое подтверждение.
+INFO  [alembic.runtime.migration] Running downgrade o_gaps_taxi_courier -> n_incident_evidence, Закрытие пробелов такси/курьера (аудит 2026-07-26): все новые поля одной ревизией.
+INFO  [alembic.runtime.migration] Running downgrade n_incident_evidence -> m_audit_hardening, Фото-доказательства споров (порт из pr88): incident.evidence_urls / respondent_evidence_urls.
+INFO  [alembic.runtime.migration] Running downgrade m_audit_hardening -> l_booking_cancelled_by, Аудит 2026-07-26: учёт применённых наказаний + индекс rate-reminder.
+INFO  [alembic.runtime.migration] Running downgrade l_booking_cancelled_by -> k_incidents, «Надёжность» (Справедливость, фаза 4): booking.cancelled_by.
+INFO  [alembic.runtime.migration] Running downgrade k_incidents -> j_rating_excluded, Система «Справедливость»: таблицы incident + safetyprofile (дополняют Report).
+INFO  [alembic.runtime.migration] Running downgrade j_rating_excluded -> i_riderequest_status_ix, «Щит рейтинга» (Справедливость): флаг rating.excluded.
+INFO  [alembic.runtime.migration] Running downgrade i_riderequest_status_ix -> h_rate_reminded, Индекс riderequest.status (горячий фильтр авто-подбора и ленты заявок).
+INFO  [alembic.runtime.migration] Running downgrade h_rate_reminded -> g_tips, Напоминание оценить поездку: флаг booking.rate_reminded.
+INFO  [alembic.runtime.migration] Running downgrade g_tips -> g3_request_watch, «Сказать рәхмәт» (чаевые водителю).
+INFO  [alembic.runtime.migration] Running downgrade g3_request_watch -> g1_parcel_track, G3 «Пуш водителю: заявка по твоему направлению».
+INFO  [alembic.runtime.migration] Running downgrade g1_parcel_track -> p3_money_bigint, G1 «Трекинг-ссылка посылки получателю».
+INFO  [alembic.runtime.migration] Running downgrade p3_money_bigint -> p2_promo_unique, P3 (аудит #73): денежные *_kop колонки INTEGER → BigInteger (потолок int4 ≈ 21,47 млн ₽).
+INFO  [alembic.runtime.migration] Running downgrade p2_promo_unique -> b1_reset_verified, P2 (аудит #73): UNIQUE(promoredemption.user_id) — гонка «один код на юзера».
+INFO  [alembic.runtime.migration] Running downgrade b1_reset_verified -> merge_20260720, B1 (аудит #73): сбросить фиктивный verified у непрошедших модерацию.
+INFO  [alembic.runtime.migration] Running downgrade merge_20260720 -> booking_cancel_reason, villages_district, Свести две головы миграций после консолидации release-2026-07.
+INFO  [alembic.runtime.migration] Running downgrade booking_cancel_reason -> analytics_events, Причина отмены брони + флаг неявки (no-show) — сигнал доверия «между своими» и аргумент в споре.
+INFO  [alembic.runtime.migration] Running downgrade villages_district -> analytics_events, Деревни РБ: колонка settlement.district (различать тёзок) + опора для kind='village'.
+INFO  [alembic.runtime.migration] Running downgrade analytics_events -> p3_payout, Анонимная продуктовая аналитика веб-версии: таблица analyticsevent.
+INFO  [alembic.runtime.migration] Running downgrade p3_payout -> f26_instant_scheduled_at, Фаза 3 «Деньги v2»: выплаты водителям (Модель Б, готовность, ВЫКЛ по умолчанию).
+INFO  [alembic.runtime.migration] Running downgrade f26_instant_scheduled_at -> f25_support_tickets, InstantOrder.scheduled_at — предзаказ такси «на время».
+INFO  [alembic.runtime.migration] Running downgrade f25_support_tickets -> f24_saved_places, Таблицы поддержки внутри приложения: `supportticket` + `supportmessage`.
+INFO  [alembic.runtime.migration] Running downgrade f24_saved_places -> w5_ride_composite_index, F24 — таблицы `savedplace` и `recentplace` (сохранённые и недавние адреса пользователя).
+INFO  [alembic.runtime.migration] Running downgrade w5_ride_composite_index -> w4_growth_indexes, Композитный индекс ride(status, depart_at) под горячую выдачу /rides.
+INFO  [alembic.runtime.migration] Running downgrade w4_growth_indexes -> w3_release_hardening, Индексы created_at на растущих таблицах: instantorder, parceldelivery.
+INFO  [alembic.runtime.migration] Running downgrade w3_release_hardening -> w2_status_indexes, Прод-доводка: UNIQUE(commissiondebt.order_id) + tripshare.expires_at.
+INFO  [alembic.runtime.migration] Running downgrade w2_status_indexes -> ride_waypoints, Индексы на «горячие» status-колонки (M4): parceldelivery.status, partner.status, coupon.status.
+INFO  [alembic.runtime.migration] Running downgrade ride_waypoints -> ride_quiet, Остановки по пути — ride.waypoints (промежуточные точки маршрута A→точки→B).
+INFO  [alembic.runtime.migration] Running downgrade ride_quiet -> city_profile, Тихая поездка — ride.quiet (удобство: без лишних разговоров/громкой музыки).
+INFO  [alembic.runtime.migration] Running downgrade city_profile -> courier_c3, Город в профиле — user.city (родной город человека).
+INFO  [alembic.runtime.migration] Running downgrade courier_c3 -> courier_c2, C3 — рейтинг курьера (взаимные оценки доставки) + биллинг комиссии «на доверии».
+INFO  [alembic.runtime.migration] Running downgrade courier_c2 -> courier_c1, C2 — «купи и привези»: расчёт с получателем + объявленная ценность (спор).
+INFO  [alembic.runtime.migration] Running downgrade courier_c1 -> mon_m3_parcels, C1 — профиль «Курьер»: courierapplication, courierprofile + новые поля parceldelivery.
+INFO  [alembic.runtime.migration] Running downgrade mon_m3_parcels -> mon_m2_promo, M3 — доставка посылок между сёлами/городами (символический сбор за вещь-доставку).
+INFO  [alembic.runtime.migration] Running downgrade mon_m2_promo -> mon_m1_coupons, M2 — промокоды и кампании (рычаг роста: именные коды блогеров/партнёров/акций).
+INFO  [alembic.runtime.migration] Running downgrade mon_m1_coupons -> w2_driver_checks, M1 — партнёрский слой + купонный маркетплейс «Скидки по пути».
+INFO  [alembic.runtime.migration] Running downgrade w2_driver_checks -> w2_extras, Проверки водителя, Уровень 1: TaxiApplication.selfie_url + criminal_record_url.
+INFO  [alembic.runtime.migration] Running downgrade w2_extras -> p4_trust, Волна 2, батч B9b «Предзапусковые мелочи».
+INFO  [alembic.runtime.migration] Running downgrade p4_trust -> f22_medical_partner, Фаза 4 (D5): формализованное доверие «между своими».
+INFO  [alembic.runtime.migration] Running downgrade f22_medical_partner -> f19_invite_drivers, F22 — B2B «медцентр-партнёр»: таблица medicalpartner + ride.partner_id + сид примеров.
+INFO  [alembic.runtime.migration] Running downgrade f19_invite_drivers -> f17_driver_schedule, F19 «Позови водителя»: User.driver_referral_rewarded — водительский трек реферала.
+INFO  [alembic.runtime.migration] Running downgrade f17_driver_schedule -> f14_pickup_points, F17 — таблица driverschedule (постоянные маршруты водителя).
+INFO  [alembic.runtime.migration] Running downgrade f14_pickup_points -> f12_winter_safety, F14 — таблица `pickuppoint` (точки сбора по ориентирам города/села).
+INFO  [alembic.runtime.migration] Running downgrade f12_winter_safety -> f10_payment_agreement, F12 «Зимний протокол»: Booking.winter_check_sent_at / winter_check_ack_at.
+INFO  [alembic.runtime.migration] Running downgrade f10_payment_agreement -> f9_driver_gender, F10: Booking.pay_method + pay_amount — фиксация ДОГОВОРЁННОСТИ об оплате.
+INFO  [alembic.runtime.migration] Running downgrade f9_driver_gender -> 0005_route_watch, DriverProfile.gender — пол водителя (F9 «Женщинам — водитель-женщина»).
+INFO  [alembic.runtime.migration] Running downgrade 0005_route_watch -> 0005_rating_text_review, RouteWatch — подписка на маршрут «карауль поездку» (F13).
+INFO  [alembic.runtime.migration] Running downgrade 0005_rating_text_review -> 0005_notification_table, Rating.text + Rating.text_published — текстовый отзыв о поездке с модерацией.
+INFO  [alembic.runtime.migration] Running downgrade 0005_notification_table -> w2_antifraud, Таблица `notification` — Центр уведомлений (типизированная лента RU+BA, read_at).
+INFO  [alembic.runtime.migration] Running downgrade w2_antifraud -> w2_livelink, Волна 2, батч B8 «Анти-фрод»: защита от мошенников с обеих сторон.
+INFO  [alembic.runtime.migration] Running downgrade w2_livelink -> w2_polish2, Волна 2, батч B7c «Live-ссылка поездки для близких».
+INFO  [alembic.runtime.migration] Running downgrade w2_polish2 -> w2_waitlist, Волна 2, батч B7b «Такси-полировка: связь и контроль».
+INFO  [alembic.runtime.migration] Running downgrade w2_waitlist -> w2_quality, Волна 2, батч B6 «Запуск: ранний доступ + „Скоро в городе"» (§11).
+INFO  [alembic.runtime.migration] Running downgrade w2_quality -> w2_work_hours, Волна 2, батч B5 «Качество: жалобы + лестница наказаний» (§9).
+INFO  [alembic.runtime.migration] Running downgrade w2_work_hours -> w2_money_rules, Волна 2, батч B4 «8-часовой лимит + отдых»: таблица taxiworkday.
+INFO  [alembic.runtime.migration] Running downgrade w2_money_rules -> w2_geo, Волна 2, батч B3 «Деньги-тонкости»: сурж + ожидание/отмены/no-show + классы машин.
+INFO  [alembic.runtime.migration] Running downgrade w2_geo -> w2_taxi_gate, Волна 2: география — справочник НП (Settlement) + зона работы таксиста.
+INFO  [alembic.runtime.migration] Running downgrade w2_taxi_gate -> p3_debt, Волна 2: гейт такси + онбординг таксиста (580-ФЗ).
+INFO  [alembic.runtime.migration] Running downgrade p3_debt -> p3_ledger, Фаза 3: долг водителя по комиссии за такси (Модель А «на доверии»).
+INFO  [alembic.runtime.migration] Running downgrade p3_ledger -> p2_instant_order, Фаза 3 «Деньги v1»: ledger (кошелёк водителя) + колонки оплаты поездки.
+INFO  [alembic.runtime.migration] Running downgrade p2_instant_order -> 0004_booking_boarding_code, Фаза 2 «Быстрый заказ»: таблицы tariff + instant_order.
+INFO  [alembic.runtime.migration] Running downgrade 0004_booking_boarding_code -> 0003_partner_ads_columns, Booking.boarding_code — посадочный код брони.
+INFO  [alembic.runtime.migration] Running downgrade 0003_partner_ads_columns -> 0002_drop_dead_user_columns, Партнёрский кабинет рекламы: колонки владения / модерации / тарифа.
+INFO  [alembic.runtime.migration] Running downgrade 0002_drop_dead_user_columns -> 0001_baseline, Удаление мёртвых колонок User.vk_id и User.whatsapp_verified.
+INFO  [alembic.runtime.migration] Running downgrade 0001_baseline -> , Базовая схема Юлдаша из моделей SQLModel.
