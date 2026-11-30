@@ -9,8 +9,8 @@
 #   2) поднимает его во ВРЕМЕННУЮ базу (боевую НЕ трогает);
 #   3) проверяет целостность: сколько таблиц, сколько строк в ключевых
 #      (user / ride / booking);
-#   4) сверяет схему с кодом: `alembic heads` (граф миграций цел) и, если в
-#      дампе есть alembic_version, сравнивает применённую ревизию с головой кода;
+#   4) сверяет единственную голову Alembic с единственной ревизией в дампе;
+#      если сверка невозможна, по умолчанию это предупреждение, не успех сверки;
 #   5) печатает итог OK / FAIL и гарантированно сносит временную базу.
 #
 # Секретов в скрипте нет — доступ к БД через peer (sudo -u postgres) или
@@ -20,7 +20,10 @@
 #   backend/ops/restore-verify.sh                 # проверить самый свежий дамп
 #   backend/ops/restore-verify.sh /путь/дамп.sql.gz   # проверить конкретный файл
 #
-# Код возврата: 0 = OK (восстановление удалось), 1 = FAIL (бэкап негоден).
+#   RESTORE_VERIFY_STRICT_SCHEMA=1 backend/ops/restore-verify.sh /путь/дамп.sql.gz
+#
+# Код возврата: 0 = восстановление прошло; 1 = провал проверки. В строгом
+# режиме несовпадение или невозможность сверки схемы тоже дают 1.
 # =============================================================================
 
 set -uo pipefail  # без -e: часть проверок мы обрабатываем сами и хотим дойти до итога
@@ -38,6 +41,7 @@ BACKUP_DIR="${BACKUP_DIR:-/opt/yuldash/backups}"   # где искать све�
 APP_DIR="${APP_DIR:-/opt/yuldash}"                 # где лежат alembic.ini + alembic
 PSQL_AS="${PSQL_AS:-sudo -u postgres}"             # префикс запуска psql/createdb/dropdb
 MIN_TABLES="${MIN_TABLES:-15}"                     # минимум таблиц в живой базе (у нас ~26)
+STRICT_SCHEMA="${RESTORE_VERIFY_STRICT_SCHEMA:-0}"
 # Команда alembic: на проде — из venv, иначе — системная.
 if [ -n "${ALEMBIC_CMD:-}" ]; then
   :
@@ -52,6 +56,18 @@ psql_tmp()  { $PSQL_AS psql -tA -d "$TMPDB" -c "$1"; }
 psql_adm()  { $PSQL_AS psql -tA -d postgres -c "$1"; }
 
 fail() { echo "[verify] FAIL: $*" >&2; exit 1; }
+
+case "$STRICT_SCHEMA" in
+  0|1) ;;
+  *) fail "RESTORE_VERIFY_STRICT_SCHEMA допускает только 0 или 1" ;;
+esac
+
+schema_unverified() {
+  if [ "$STRICT_SCHEMA" = "1" ]; then
+    fail "сверка схемы не пройдена: $*"
+  fi
+  echo "[verify] WARN: схема не подтверждена: $*" >&2
+}
 
 # --- 2) Выбираем дамп для проверки ------------------------------------------
 if [ "${1:-}" != "" ]; then
@@ -119,26 +135,42 @@ for t in "${CHECK_TABLES[@]}"; do
 done
 
 # --- 6) Сверка схемы с кодом (alembic) --------------------------------------
-# 6.1 Граф миграций в коде цел и голова одна (не разъехались ветки ревизий).
-HEAD_LINE=""
-if [ -f "$APP_DIR/alembic.ini" ]; then
-  HEAD_LINE="$(cd "$APP_DIR" && "$ALEMBIC_CMD" heads 2>/dev/null | head -n1 || true)"
-fi
-if [ -n "$HEAD_LINE" ]; then
-  CODE_HEAD="$(echo "$HEAD_LINE" | awk '{print $1}')"
-  echo "[verify] голова миграций в коде: $CODE_HEAD"
-  # 6.2 Какая ревизия применена в восстановленной базе (если она уже под alembic).
-  DB_REV="$(psql_tmp "SELECT version_num FROM alembic_version LIMIT 1;" 2>/dev/null | tr -d '[:space:]')"
-  if [ -z "$DB_REV" ]; then
-    echo "[verify] WARN: в дампе нет alembic_version — база ещё не под alembic (это нормально до первого upgrade)"
-  elif [ "$DB_REV" = "$CODE_HEAD" ]; then
-    echo "[verify] схема совпадает с кодом (ревизия $DB_REV = голова)"
-  else
-    echo "[verify] WARN: применённая ревизия ($DB_REV) != голова кода ($CODE_HEAD) — возможно, нужен upgrade"
+# Проверяем код завершения команды и все ревизии: ни `head -n1`, ни LIMIT 1.
+verify_schema() {
+  local heads db_stamps code_head db_rev
+  local -a code_revs db_revs
+  if [ ! -f "$APP_DIR/alembic.ini" ]; then
+    schema_unverified "нет alembic.ini в $APP_DIR"
+    return
   fi
-else
-  echo "[verify] WARN: не удалось выполнить 'alembic heads' (нет alembic.ini в $APP_DIR или venv) — проверку схемы пропускаю"
-fi
+  if ! heads="$(cd "$APP_DIR" && "$ALEMBIC_CMD" heads)"; then
+    schema_unverified "не удалось выполнить 'alembic heads'"
+    return
+  fi
+  mapfile -t code_revs < <(awk 'NF {print $1}' <<< "$heads")
+  if [ "${#code_revs[@]}" -ne 1 ]; then
+    schema_unverified "в коде ожидалась одна голова Alembic, получено: ${#code_revs[@]}"
+    return
+  fi
+  code_head="${code_revs[0]}"
+  if ! db_stamps="$(psql_tmp "SELECT version_num FROM public.alembic_version;" 2>/dev/null)"; then
+    schema_unverified "не читается public.alembic_version"
+    return
+  fi
+  mapfile -t db_revs < <(awk 'NF {print $1}' <<< "$db_stamps")
+  if [ "${#db_revs[@]}" -ne 1 ]; then
+    schema_unverified "в дампе ожидалась одна ревизия Alembic, получено: ${#db_revs[@]}"
+    return
+  fi
+  db_rev="${db_revs[0]}"
+  if [ "$db_rev" != "$code_head" ]; then
+    schema_unverified "ревизия дампа ($db_rev) != голова кода ($code_head) — возможно, нужен upgrade"
+    return
+  fi
+  echo "[verify] ревизия схемы совпадает с кодом ($db_rev)"
+}
+
+verify_schema
 
 # --- 7) Итог ----------------------------------------------------------------
 echo "[verify] OK: бэкап $BACKUP успешно восстановлен и прошёл проверку целостности."
