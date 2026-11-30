@@ -15,8 +15,8 @@ trap 'rm -f "$result"' EXIT
 timeout 240 adb shell am instrument -w \
   -e class com.yuldash.app.TaxiProtectedOfferInstrumentedTest \
   com.yuldash.app.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee "$result"
-if [[ $(grep -Ec '^OK \(9 tests\)[[:space:]]*$' "$result") != 1 ]] ||
+if [[ $(grep -Ec '^OK \(10 tests\)[[:space:]]*$' "$result") != 1 ]] ||
    grep -Eq 'FAILURES|INSTRUMENTATION_FAILED|shortMsg=' "$result"; then
-  echo "Taxi recovery and payment instrumentation did not pass all nine tests" >&2
+  echo "Taxi recovery and payment instrumentation did not pass all ten tests" >&2
   exit 1
 fi

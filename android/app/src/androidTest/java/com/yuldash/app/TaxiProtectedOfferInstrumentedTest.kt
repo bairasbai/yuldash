@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.yuldash.app.data.ApiClient
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,7 @@ import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Production online controller, real Compose on Android, synthetic loopback-only API. */
 @RunWith(AndroidJUnit4::class)
@@ -47,6 +49,9 @@ class TaxiProtectedOfferInstrumentedTest {
     private val statusRevisions = CopyOnWriteArrayList<String>()
     private val currentOrderReads = java.util.concurrent.atomic.AtomicInteger()
     private val deadline = Instant.now().plusSeconds(180).toString()
+    private val tripReads = AtomicInteger()
+    private val tripReadSuccesses = AtomicInteger()
+    private val releaseStartupRead = CountDownLatch(1)
     private val revisionA = "a".repeat(64)
     private val revisionB = "b".repeat(64)
     private val token = "fixture." + Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -68,6 +73,13 @@ class TaxiProtectedOfferInstrumentedTest {
                 val path = url.encodedPath
                 if (request.method == "POST") writes.add(path)
                 return when {
+                    request.method == "GET" && path == "/instant/orders/73" -> when (tripReads.incrementAndGet()) {
+                        1 -> if (releaseStartupRead.await(12, TimeUnit.SECONDS)) {
+                            tripPayment("cash", revisionA)
+                        } else json("{}", 503)
+                        2 -> tripPayment("sbp", revisionB)
+                        else -> json("{}", 503) // No later success may hide a stale overwrite.
+                    }
                     request.method == "GET" && path == "/instant/orders/72" ->
                         json("""{"id":72,"driver_id":9,"role":"driver","status":"accepted","payment_method":"cash","payment_changed":true,"payment_change_revision":"$revisionA"}""")
                     request.method == "POST" && path == "/instant/orders/72/payment/ack/v2" -> {
@@ -130,7 +142,9 @@ class TaxiProtectedOfferInstrumentedTest {
 
     @After fun tearDown() {
         finishOldPaymentAck.countDown()
+        releaseStartupRead.countDown()
         compose.runOnUiThread {
+            ApiClient.testTrace = null
             online.value = false
             ApiClient.logout()
             ApiClient.resetForTest()
@@ -202,6 +216,44 @@ class TaxiProtectedOfferInstrumentedTest {
         compose.runOnIdle { displayed.value = second.copy(paymentChanged = false) }
         compose.onNodeWithText(ack).assertDoesNotExist()
     }
+
+    @Test fun resumedReadKeepsNewPaymentWhenStartupReplyArrivesLate() {
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.STARTED)
+        compose.runOnUiThread {
+            ApiClient.testTimeoutMs = 12_000
+            ApiClient.testTrace = { event ->
+                if (event.startsWith("ВЫШЛИ из вызова GET /instant/orders/73 успешно")) {
+                    tripReadSuccesses.incrementAndGet()
+                }
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru, LocalNightRide provides false) {
+                YuldashTheme(darkTheme = false) {
+                    InstantDriverTripScreen(73, onBack = {}, onFinished = {}, mapContent = { Box(it) })
+                }
+            }
+        }
+        compose.waitUntil(5_000) { tripReads.get() == 1 }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        awaitText("Переводом по СБП")
+        assertEquals(1, tripReadSuccesses.get())
+        releaseStartupRead.countDown()
+        compose.waitUntil(5_000) { tripReadSuccesses.get() == 2 }
+        // Another live poll can fail, but cannot accidentally restore the fresh snapshot.
+        compose.waitUntil(8_000) { tripReads.get() >= 3 }
+        compose.onNodeWithText("Переводом по СБП").assertIsDisplayed()
+        compose.onNodeWithText("Наличными").assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
+    private fun tripPayment(method: String, revision: String) = json(
+        """{"id":73,"driver_id":9,"status":"accepted","role":"driver","price_estimate":250,
+            "from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,
+            "category":"standard","payment_method":"$method","payment_changed":true,
+            "payment_change_revision":"$revision"}""",
+    )
 
     private fun mount(language: AppLanguage, dark: Boolean) {
         compose.setContent {

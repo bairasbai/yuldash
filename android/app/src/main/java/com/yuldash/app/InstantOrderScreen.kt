@@ -176,6 +176,7 @@ import com.yuldash.app.data.InstantOrderDto
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -6967,6 +6968,41 @@ internal fun InstantDriverTripScreen(
     var loadError by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
+    val activeReads = remember(orderId, tripGeneration, observeRemote, initialOrder) {
+        TaxiDriverActiveReadFence()
+    }
+    val latestReadFence by rememberUpdatedState(activeReads)
+
+    fun publishDriverOrder(fresh: InstantOrderDto) {
+        ApiClient.runIfCurrentSession(tripGeneration) {
+            if (latestReadFence === activeReads && fresh.id == orderId) {
+                activeReads.publishLocalUpdate()
+                order = fresh
+            }
+        }
+    }
+
+    suspend fun readDriverOrder(showLoadError: Boolean = false) {
+        val sequence = activeReads.beginRead()
+        val result = ApiClient.getInstantOrder(orderId, expectedGeneration = tripGeneration)
+        kotlin.coroutines.coroutineContext.ensureActive()
+        ApiClient.runIfCurrentSession(tripGeneration) {
+            if (latestReadFence === activeReads) {
+                result.onSuccess { fresh ->
+                    if (fresh.id == orderId && fresh.role == "driver" && activeReads.acceptRead(sequence)) {
+                        order = fresh
+                        loadError = false
+                    }
+                }.onFailure { error ->
+                    if (showLoadError && order == null) {
+                        loadError = (error as? ApiException)?.status?.let { it >= 500 } ?: true
+                    }
+                }
+                if (showLoadError) loading = false
+            }
+        }
+    }
+
     LaunchedEffect(orderId, reloadTick, observeRemote, initialOrder) {
         if (!observeRemote) {
             order = initialOrder
@@ -6975,24 +7011,17 @@ internal fun InstantDriverTripScreen(
             return@LaunchedEffect
         }
         loading = true; loadError = false
-        ApiClient.getInstantOrder(orderId)
-            .onSuccess { order = it }
-            .onFailure { e -> loadError = (e as? ApiException)?.status?.let { it >= 500 } ?: true }
-        loading = false
+        readDriverOrder(showLoadError = true)
     }
 
-    // Дальше статус заказа переспрашиваем каждые 5 секунд — но ТОЛЬКО пока экран перед глазами.
-    // Свернул приложение — опрос засыпает вместе с ним: про смену статуса и так придёт пуш, а
-    // будить телефон каждые пять секунд ради экрана, на который никто не смотрит, незачем.
-    // Вернулся — опрос просыпается сразу, до первой паузы, поэтому свежее видно мгновенно.
-    // Первичная загрузка осталась выше отдельно: иначе при каждом возврате мигал бы спиннер.
-    RepeatWhileVisible(orderId, reloadTick, observeRemote) {
+    // В фоне опрос спит. При возврате считываем текущее состояние сразу, без нового спиннера.
+    RepeatWhileVisible(orderId, reloadTick, observeRemote, initialOrder) {
         if (!observeRemote) return@RepeatWhileVisible
-        ApiClient.getInstantOrder(orderId).onSuccess { order = it }
+        readDriverOrder()
         while (isActive) {
             if (order?.status == "done" || order?.status == "cancelled" || order?.status == "expired") break
             delay(5_000)
-            ApiClient.getInstantOrder(orderId).onSuccess { order = it }
+            readDriverOrder()
         }
     }
 
@@ -7046,7 +7075,7 @@ internal fun InstantDriverTripScreen(
         scope.launch {
             ApiClient.acceptDestination(ord.id)
                 .onSuccess { accepted ->
-                    order = accepted
+                    publishDriverOrder(accepted)
                     actionError = null
                     openNavigator(ctx, accepted.toLat, accepted.toLng)
                 }
@@ -7113,7 +7142,7 @@ internal fun InstantDriverTripScreen(
                             busy = true
                             scope.launch {
                                 ApiClient.instantDone(current.id)
-                                    .onSuccess { order = it; actionError = null }
+                                    .onSuccess { publishDriverOrder(it); actionError = null }
                                     .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
                                 busy = false
                             }
@@ -7314,7 +7343,7 @@ internal fun InstantDriverTripScreen(
                                             "onboard" -> ApiClient.instantOnboard(current.id)
                                             else -> ApiClient.instantDone(current.id)
                                         }
-                                        res.onSuccess { order = it; actionError = null }
+                                        res.onSuccess { publishDriverOrder(it); actionError = null }
                                         res.onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
                                         busy = false
                                     }
@@ -7379,7 +7408,7 @@ internal fun InstantDriverTripScreen(
                         actionError = null
                         scope.launch {
                             ApiClient.instantCancel(activeOrder.id, reason = "driver_cancel")
-                                .onSuccess { order = it; confirmCancel = false }
+                                .onSuccess { publishDriverOrder(it); confirmCancel = false }
                                 .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
                             busy = false
                         }
@@ -7412,7 +7441,7 @@ internal fun InstantDriverTripScreen(
                     confirmNoShow = false
                     scope.launch {
                         ApiClient.instantCancel(activeOrder.id, reason = "no_show")
-                            .onSuccess { order = it; actionError = null }
+                            .onSuccess { publishDriverOrder(it); actionError = null }
                             .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
                     }
                 }) { Text(appText("Да, не вышел", "Эйе, сыҡманы"), color = CanonRed, fontWeight = FontWeight.Bold) }
