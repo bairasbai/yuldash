@@ -31,17 +31,8 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - name: Build debug app and test APK
+        id: apk_build
         run: bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
-      - name: Run protected offer transport and screen tests
-        env:
-          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
-        run: |
-          bash ./gradlew :app:testDebugUnitTest \
-            --tests 'com.yuldash.app.TaxiDriverJourneyTest' \
-            --tests 'com.yuldash.app.TaxiDriverActiveReadFenceTest' \
-            --tests 'com.yuldash.app.TaxiDisplayedPaymentAckTest' \
-            --tests 'com.yuldash.app.data.DriverOfferDecisionsTest' \
-            --no-daemon --stacktrace
       - name: Check KVM access on disposable runner
         working-directory: .
         shell: bash
@@ -58,3 +49,14 @@ jobs:
           emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash tools/taxi_offer_parity_qa.sh
+      - name: Run protected offer transport and screen tests
+        if: ${{ !cancelled() && steps.apk_build.outcome == 'success' }}
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
+        run: |
+          bash ./gradlew :app:testDebugUnitTest \
+            --tests 'com.yuldash.app.TaxiDriverJourneyTest' \
+            --tests 'com.yuldash.app.TaxiDriverActiveReadFenceTest' \
+            --tests 'com.yuldash.app.TaxiDisplayedPaymentAckTest' \
+            --tests 'com.yuldash.app.data.DriverOfferDecisionsTest' \
+            --no-daemon --stacktrace
