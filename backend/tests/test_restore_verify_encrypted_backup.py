@@ -1,6 +1,6 @@
 """Run the real restore script with real gzip/OpenSSL and isolated SQL command doubles.
 
-No application/conftest import, database connection, env-file read, or external service.
+No application/conftest import, database connection, real env-file read, or external service.
 This verifies shell control flow and plaintext delivery, not PostgreSQL restoration.
 """
 from __future__ import annotations
@@ -123,9 +123,10 @@ printf 'synthetic_head (head)\\n'
 
     def run(archive: Path, **overrides):
         before = archive.read_bytes() if archive.exists() else None
+        run_env = {key: value for key, value in {**env, **overrides}.items() if value is not None}
         result = subprocess.run(
             [bash, "--noprofile", "--norc", _shell_path(SCRIPT), _shell_path(archive)],
-            env={**env, **overrides}, capture_output=True, encoding="utf-8", errors="replace", timeout=15, check=False,
+            env=run_env, capture_output=True, encoding="utf-8", errors="replace", timeout=15, check=False,
         )
         assert not state.exists(), "temporary database was not cleaned up"
         assert (archive.read_bytes() if archive.exists() else None) == before, "input backup changed"
@@ -160,6 +161,18 @@ def test_valid_backup_delivers_exact_sql_and_cleans_up(drill, encrypted):
     assert any('SELECT count(*) FROM information_schema.tables' in row for row in rows)
     for table in ("user", "ride", "booking"):
         assert any(f'SELECT count(*) FROM "{table}";' in row for row in rows)
+
+
+def test_encryption_key_from_synthetic_env_file_reaches_openssl(drill):
+    tmp_path, encrypt, run, received = drill
+    archive = encrypt(gzip.compress(SQL))
+    config = tmp_path / "synthetic-backup.env"
+    config.write_text(f"BACKUP_ENCRYPT_PASSPHRASE={shlex.quote(TEST_KEY)}\n", encoding="utf-8")
+    result, _ = run(archive, BACKUP_ENV_FILE=_shell_path(config), BACKUP_ENCRYPT_PASSPHRASE=None)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert received.read_bytes() == SQL
+    assert "[verify] OK:" in result.stdout
+    assert TEST_KEY not in result.stdout + result.stderr
 
 
 def test_corrupt_gzip_stops_before_database_creation(drill):

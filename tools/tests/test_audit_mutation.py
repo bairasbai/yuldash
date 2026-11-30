@@ -2,11 +2,14 @@
 import json
 import os
 from pathlib import Path
+import py_compile
+import runpy
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "audit_mutation.py"
@@ -65,6 +68,18 @@ class MutationReplayTest(unittest.TestCase):
         self.assertIn("SURVIVED", proc.stdout)
         self.assertNotIn("MUTATIONS KILLED", proc.stdout)
         self.assertEqual((self.root / SOURCE).read_bytes(), CODE)
+
+    def test_pytest_reads_changed_source_even_when_cached_bytecode_still_matches(self):
+        target = self.root / SOURCE
+        before = target.stat()
+        py_compile.compile(str(target), doraise=True)
+        target.write_bytes(CODE.replace(b"a + b", b"a - b"))
+        os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+        runner = runpy.run_path(str(SCRIPT))["run_case"]
+        with patch.dict(os.environ, self.env, clear=True):
+            code, output = runner(self.root, {"runner": "pytest", "args": ["tests/test_calc.py"]}, 30)
+        self.assertEqual(code, 1, output)
+        self.assertIn("1 failed", output)
 
     def test_syntax_error_does_not_count_as_caught(self):
         proc = self.run_cli("replay", "--spec", self.spec({"find": "return a + b", "replace": "return a +"}))

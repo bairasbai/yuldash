@@ -92,7 +92,9 @@ if [ "${BACKUP##*.}" = "enc" ]; then
     fail "дамп зашифрован, а BACKUP_ENCRYPT_PASSPHRASE не задан — расшифровать нечем.
        Ключ хранится ОТДЕЛЬНО от бэкапов (менеджер паролей), это и есть смысл шифрования."
   fi
-  if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:BACKUP_ENCRYPT_PASSPHRASE        -in "$BACKUP" | gunzip -c | $PSQL_AS psql -q -v ON_ERROR_STOP=1 -d "$TMPDB" >/dev/null; then
+  if ! BACKUP_ENCRYPT_PASSPHRASE="$BACKUP_ENCRYPT_PASSPHRASE" \
+      openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:BACKUP_ENCRYPT_PASSPHRASE \
+      -in "$BACKUP" | gunzip -c | $PSQL_AS psql -q -v ON_ERROR_STOP=1 -d "$TMPDB" >/dev/null; then
     fail "не удалось расшифровать или применить дамп — проверь ключ и целость файла"
   fi
 elif ! gunzip -c "$BACKUP" | $PSQL_AS psql -q -v ON_ERROR_STOP=1 -d "$TMPDB" >/dev/null; then
