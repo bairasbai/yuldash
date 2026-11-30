@@ -2650,6 +2650,28 @@ def accept_offer_revision(snapshot: tuple) -> str:
     return hmac.new(settings.jwt_secret.encode(), b"taxi-accept-offer-v1\x00" + content, hashlib.sha256).hexdigest()
 
 
+def superseding_payment_terms(order: InstantOrder | None, key: accept_attempts.AttemptKey) -> tuple:
+    """Prove an unchanged delivery superseded by exactly one payment method change."""
+    if (order is None or order.id != key.order_id or order.status != S.offered
+            or order.current_offer_driver_id != key.driver_id or order.offer_expires_at is None
+            or order.offer_expires_at.isoformat() != key.deadline
+            or not order.payment_offer_generation):
+        return ()
+    snapshot = capture_offer_for_accept(order)
+    previous_generation = order.payment_offer_generation - 1 or None
+    # Last two positions are the payment method and its generation. Other terms and the
+    # delivery match the current persisted snapshot; unrelated changes remain unresolved.
+    methods = ("", *PAY_METHODS_OPEN, *PAY_METHODS_SOON)
+    is_predecessor = any(
+        method != order.payment_method
+        and hmac.compare_digest(key.revision, accept_offer_revision((*snapshot[:-2], method, previous_generation)))
+        for method in methods
+    )
+    if not is_predecessor:
+        return ()
+    return tuple(column == observed for column, observed in zip(_ACCEPT_OFFER_COLUMNS, snapshot, strict=True))
+
+
 def accept_offer_changed():
     return herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде", code="taxi_offer_changed")
 

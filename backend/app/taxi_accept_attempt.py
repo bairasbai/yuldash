@@ -14,9 +14,10 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import DateTime, func, literal, update
+from sqlalchemy import DateTime, and_, func, literal, or_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, select
 
 from .models import InstantOrder
@@ -104,8 +105,9 @@ def read(session: Session, key: AttemptKey, secret: bytes) -> Outcome | None:
 
 def retire_expired(
     session: Session, key: AttemptKey, secret: bytes, proof: str, *, allow_cutoff: bool = False,
+    successor_terms: tuple[ColumnElement[bool], ...] = (),
 ) -> Outcome | Literal["obsolete"] | None:
-    """Freeze a disclosed, expired offer; never close an offer still within its time window."""
+    """Freeze a disclosed offer after expiry or an atomically observed payment successor."""
     if not valid_offer_proof(key, secret, proof):
         return None
     try:
@@ -139,7 +141,10 @@ def retire_expired(
     values = select(
         literal(key.driver_id), InstantOrder.id, literal(key.attempt_id),
         literal(key.binding(secret)), literal(Outcome.retired.value),
-    ).where(InstantOrder.id == key.order_id, expired, within_window)
+    ).where(
+        InstantOrder.id == key.order_id, within_window,
+        or_(expired, and_(*successor_terms)) if successor_terms else expired,
+    )
     stmt = insert(_TABLE).from_select(
         ["driver_id", "order_id", "attempt_id", "binding", "state"], values,
     ).on_conflict_do_nothing(index_elements=(_C.driver_id, _C.order_id, _C.attempt_id))

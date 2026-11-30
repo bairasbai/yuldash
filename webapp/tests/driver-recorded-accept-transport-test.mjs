@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
+import { readFileSync } from "node:fs";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { fileURLToPath } from "node:url";
 
@@ -13,11 +14,12 @@ globalThis.localStorage = {
 const bundle = await build({
   stdin: {
     contents: `export * from './src/api/client'; export * from './src/api/driverRecordedAccept';
-               export * from './src/utils/driverAcceptPending'; export * from './src/api/driverCurrentOrder';`,
+               export * from './src/utils/driverAcceptPending'; export * from './src/api/driverCurrentOrder';
+               export * from './src/utils/serverTime';`,
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
-  bundle: true, write: false, platform: "node", format: "esm", define: { "import.meta.env": "{}" },
+  bundle: true, write: false, platform: "node", format: "esm", define: { "import.meta.env": JSON.stringify({ VITE_API_BASE: "http://127.0.0.1:1" }) },
 });
 const bundleUrl = "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64");
 const api = await import(bundleUrl);
@@ -36,6 +38,7 @@ const calls = [];
 let reply;
 globalThis.fetch = async (url, init) => {
   const wire = { url: new URL(url), ...init };
+  assert.equal(wire.url.origin, "http://127.0.0.1:1");
   calls.push(wire);
   return reply(wire);
 };
@@ -424,3 +427,127 @@ assert.deepEqual({ ...productionBinding, attempt: input.attempt }, input);
 assert.notEqual(api.bindShownDriverAccept(displayed).attempt, productionBinding.attempt);
 assert.equal(api.bindShownDriverAccept({ ...displayed, accept_offer_proof: undefined }), null);
 console.log("✓ The driver screen adapter binds the server proof and raw displayed deadline before a tap");
+
+// Exercise the callbacks rendered by the driver screen with the real transport and
+// shared pending-attempt store. Fetch is synthetic: no browser/server is opened.
+const screen = readFileSync(new URL("../src/screens/InstantDriverTripScreen.tsx", import.meta.url), "utf8");
+const screenActions = screen.match(/  (async function accept\(\):[\s\S]*?)\n  \/\*\*/)?.[1];
+const exactKey = screen.match(/^function driverOfferCardKey[\s\S]+?^}/m)?.[0];
+const dismiss = screen.match(/^  function dismissExpiredOffer[\s\S]+?^  }/m)?.[0];
+assert.ok(screenActions && exactKey && dismiss, "driver screen must bind actions to the displayed offer");
+const { code: callbacks } = await transform(
+  [exactKey, dismiss, screenActions, "return { accept, checkPreviousAccept };"].join("\n"),
+  { loader: "ts", target: "node22" },
+);
+
+await api.setSession(token(7), "screen-revision-synthetic-refresh");
+const screenOwner = api.getAccountSession();
+const sameDeadline = new Date(Date.now() + 120_000).toISOString().replace(/Z$/, "");
+const offerA = { ...displayed, offer_expires_at: sameDeadline, payment_method: "cash" };
+const offerB = { ...offerA, accept_offer_revision: "d".repeat(64),
+  accept_offer_proof: "b".repeat(64), payment_method: "sbp" };
+const lifecycle = { current: new AbortController() };
+const ready = { current: true };
+const inflight = { current: false };
+let currentOffer = offerA;
+let checkRequired = false;
+let currentTrip = null;
+const lookupCalls = [];
+const renderActions = () => {
+  const inputs = {
+    ...api, offer: currentOffer, offerReady: ready, acceptInFlight: inflight, needsAcceptCheck: checkRequired,
+    lastSkipped: { current: null }, skipInFlight: { current: new Set() },
+    skipLifecycle: lifecycle, appText: ru => ru, evidenceRead: { current: null },
+    setAcceptNote: () => {}, setAccepting: () => {}, setEndedNote: () => {},
+    setCurrentActive: found => { currentTrip = found; },
+    setOffer: update => { currentOffer = update(currentOffer); },
+    setNeedsAcceptCheck: value => { checkRequired = value; },
+    lookupAssignment: (id, quiet) => {
+      // The screen owns the visual transition; use the actual separate current-order transport.
+      const completion = api.readDriverCurrentOrder(screenOwner, lifecycle.current.signal);
+      lookupCalls.push({ id, quiet, completion });
+      return completion;
+    },
+  };
+  return new Function(...Object.keys(inputs), callbacks)(...Object.values(inputs));
+};
+const acceptPath = ["POST", "/instant/orders/42/accept/v3"];
+const currentPath = ["GET", "/instant/driver/current-order"];
+calls.length = 0;
+reply = () => json({ detail: { code: "taxi_offer_changed" } }, 409);
+assert.equal(await renderActions().accept(), "closed");
+const storedA = await api.readDriverAcceptPending(screenOwner.generation);
+assert.equal(storedA.offerRevision, offerA.accept_offer_revision);
+assert.equal(storedA.deadline, sameDeadline);
+assert.ok(checkRequired);
+assert.deepEqual(wires(), [acceptPath]);
+assert.equal(currentOffer, null, "only the stale displayed offer closes after the typed conflict");
+
+// Poll has now rendered B with the same server deadline and different payment.
+currentOffer = offerB;
+assert.equal(await renderActions().accept(), "retry");
+assert.deepEqual(wires(), [acceptPath], "wait for exact server evidence, not a new Accept");
+for (const retirement of ["unknown", "retired"]) {
+  calls.length = 0;
+  reply = wire => {
+    if (wire.url.pathname === retirePath[1]) return json({ state: retirement });
+    if (wire.url.pathname === currentPath[1]) return json({ order_id: null });
+    assert.equal(wire.url.pathname, readPath[1]);
+    return json({ state: "unknown" });
+  };
+  assert.ok(api.serverMs(sameDeadline) > Date.now(), "B must still be within the original decision window");
+  await renderActions().checkPreviousAccept();
+  const lookup = lookupCalls.at(-1);
+  assert.equal(lookup.quiet, true, "retirement must not clear the visible revised offer");
+  assert.deepEqual(await lookup.completion, { state: "none" });
+  assert.deepEqual(wires(), [readPath, retirePath, currentPath]);
+  assert.deepEqual(JSON.parse(calls[1].body), {
+    offer_expires_at: sameDeadline, offer_revision: offerA.accept_offer_revision, offer_proof: offerA.accept_offer_proof,
+  });
+  assert.equal(currentOffer, offerB, "recovery is not a decision on the replacement offer");
+  assert.equal(currentTrip, null);
+  assert.deepEqual(await api.readDriverAcceptPending(screenOwner.generation), retirement === "retired" ? null : storedA);
+  assert.equal(Boolean(checkRequired), retirement !== "retired");
+  if (retirement === "unknown") {
+    assert.ok(checkRequired, "older server may leave the original attempt unresolved");
+    assert.equal(await renderActions().accept(), "retry");
+    assert.deepEqual(wires(), [readPath, retirePath, currentPath]);
+  }
+}
+
+calls.length = 0;
+reply = () => json(order);
+assert.equal(await renderActions().accept(), "accepted");
+assert.deepEqual(wires(), [acceptPath], "only the driver's fresh explicit tap may send Accept B");
+assert.deepEqual(JSON.parse(calls[0].body), {
+  offer_expires_at: sameDeadline, offer_revision: offerB.accept_offer_revision,
+});
+assert.deepEqual(currentTrip, order);
+assert.equal(await api.readDriverAcceptPending(screenOwner.generation), null);
+console.log("✓ Driver screen: typed conflict plus exact retirement enables explicit Accept on revised payment terms before the shared deadline");
+
+// Paired control on a separate offer: success reached the service but its reply
+// was lost. Consult committed evidence and read the assignment, not retire it.
+currentTrip = null;
+currentOffer = { ...offerB, id: 47, accept_offer_revision: "e".repeat(64) };
+const committedOrder = { ...order, id: 47 };
+const committedPath = ["POST", "/instant/orders/47/accept/v3"];
+calls.length = 0;
+reply = () => { throw new TypeError("synthetic lost Accept response"); };
+assert.equal(await renderActions().accept(), "retry");
+assert.ok(checkRequired);
+assert.deepEqual(wires(), [committedPath]);
+reply = wire => {
+  if (wire.url.pathname === readPath[1]) return json({ state: "committed" });
+  if (wire.url.pathname === currentPath[1]) return json({ order_id: committedOrder.id });
+  assert.equal(wire.url.pathname, "/instant/orders/47");
+  return json(committedOrder);
+};
+await renderActions().checkPreviousAccept();
+const recovered = lookupCalls.at(-1);
+assert.equal(recovered.quiet, false);
+assert.equal(ready.current, false, "require current assignment before unlocking new offers");
+assert.deepEqual(await recovered.completion, { state: "active", order: committedOrder });
+assert.deepEqual(wires(), [committedPath, readPath, currentPath, ["GET", "/instant/orders/47"]]);
+assert.equal(await api.readDriverAcceptPending(screenOwner.generation), null);
+console.log("✓ Driver screen: lost Accept records recover the current assignment with reads only");

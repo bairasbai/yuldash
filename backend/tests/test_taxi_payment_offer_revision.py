@@ -112,3 +112,71 @@ def test_payment_offer_generation_migration_keeps_existing_payment(monkeypatch, 
             assert "payment_offer_generation" not in {c["name"] for c in inspect(db).get_columns("instantorder")}
     finally:
         db.dispose()
+
+
+def test_retire_only_the_proven_payment_predecessor_before_the_shared_deadline(client, offered):
+    driver, passenger, oid, original, _ = offered
+    auth = driver["auth"]
+    base = f"/instant/orders/{oid}"
+    offer_path = "/instant/driver/offer"
+    retirement = f"{base}/accept-retirement/v3"
+
+    def read_offer():
+        return client.get(offer_path, headers=auth).json()["offer"]
+
+    a = read_offer()
+    original_body = {**original, "offer_proof": a["accept_offer_proof"]}
+    assert client.post(retirement, headers=auth, json=original_body).json() == {"state": "unknown"}
+    method = "sbp" if a["payment_method"] != "sbp" else "cash"
+    assert client.post(f"{base}/payment", headers=passenger["auth"], json={"method": method}).json()["changed"]
+    b = read_offer()
+    assert b["offer_expires_at"] == a["offer_expires_at"]
+    current = {"offer_expires_at": b["offer_expires_at"], "offer_revision": b["accept_offer_revision"]}
+    assert client.post(retirement, headers=auth, json={
+        **current, "offer_proof": b["accept_offer_proof"],
+    }).json() == {"state": "unknown"}
+    assert client.post(retirement, headers=auth, json={
+        **original_body, "offer_proof": b["accept_offer_proof"],
+    }).json() == {"state": "unknown"}
+    assert client.post(retirement, headers=auth, json=original_body).json() == {"state": "retired"}
+    assert client.post(retirement, headers=auth, json=original_body).json() == {"state": "retired"}
+    assert read_offer()["accept_offer_revision"] == current["offer_revision"]
+    assert client.post(f"{base}/accept/v3", headers=auth, json=original).status_code == 409
+    assigned = client.post(f"{base}/accept/v3", headers=auth, json=current)
+    assert assigned.status_code == 200 and assigned.json()["payment_method"] == method
+    assert client.post(retirement, headers=auth, json={
+        **current, "offer_proof": b["accept_offer_proof"],
+    }).json() == {"state": "committed"}
+
+
+def test_change_after_successor_read_does_not_write_retirement(client, offered, monkeypatch):
+    from sqlmodel import Session
+
+    from app import instant_service as isv
+    from app.db import engine
+    from app.models import InstantOrder
+
+    driver, passenger, oid, original, _ = offered
+    auth = driver["auth"]
+    base = f"/instant/orders/{oid}"
+    a = client.get("/instant/driver/offer", headers=auth).json()["offer"]
+    method = "sbp" if a["payment_method"] != "sbp" else "cash"
+    assert client.post(f"{base}/payment", headers=passenger["auth"], json={"method": method}).json()["changed"]
+    capture = isv.superseding_payment_terms
+
+    def change_after_capture(order, key):
+        predicate = capture(order, key)
+        assert predicate  # The application initially saw the correct successor.
+        with Session(engine) as writer:
+            fresh = writer.get(InstantOrder, oid)
+            fresh.to_text = "Another synthetic revision"
+            writer.commit()
+        return predicate
+
+    monkeypatch.setattr(isv, "superseding_payment_terms", change_after_capture)
+    assert client.post(f"{base}/accept-retirement/v3", headers=auth, json={
+        **original, "offer_proof": a["accept_offer_proof"],
+    }).json() == {"state": "unknown"}
+    assert client.get("/instant/driver/accept-status/v2", headers=auth, params={
+        "order_id": oid, **original,
+    }).json() == {"state": "unknown"}

@@ -1024,7 +1024,7 @@ def retire_driver_accept(
     session: Annotated[Session, Depends(get_session)],
     response: Response,
 ) -> DriverAcceptRetirementOut:
-    """Retire only a proven, expired offer; unresolved callers must not retry Accept."""
+    """Retire an expired or proven superseded offer; never retry Accept during recovery."""
     response.headers["Cache-Control"] = "no-store"
     return DriverAcceptRetirementOut(
         state=_retire_driver_accept(order_id, body, user, session, allow_cutoff=True),
@@ -1036,7 +1036,13 @@ def _retire_driver_accept(
 ):
     secret = app_settings.jwt_secret.encode()
     key = accept_attempts.offer_attempt(secret, user.id, order_id, body.offer_expires_at, body.offer_revision)
-    outcome = accept_attempts.retire_expired(session, key, secret, body.offer_proof, allow_cutoff=allow_cutoff)
+    successor_terms = ()
+    if allow_cutoff and accept_attempts.valid_offer_proof(key, secret, body.offer_proof):
+        current = session.get(InstantOrder, order_id, populate_existing=True)
+        successor_terms = isv.superseding_payment_terms(current, key)
+    outcome = accept_attempts.retire_expired(
+        session, key, secret, body.offer_proof, allow_cutoff=allow_cutoff, successor_terms=successor_terms,
+    )
     session.commit()
     return outcome if outcome is not None else "unknown"
 
