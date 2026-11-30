@@ -82,6 +82,30 @@ class PushNotificationTest {
     }
 
     @Test
+    fun staleNotificationCannotPublishAfterAccountChange() {
+        val push = service()
+        val oldGeneration = ApiClient.queueSessionGeneration()
+        ApiClient.saveToken("header.eyJzdWIiOiIzIn0.signature")
+        val newGeneration = ApiClient.queueSessionGeneration()
+
+        push.showNotification(newGeneration, "Current", "Current body", "booking", "5", 3)
+        push.showNotification(oldGeneration, "Stale", "Old body", "booking", "5", 2)
+
+        val shown = shadowOf(manager()).allNotifications.single()
+        assertEquals("Current", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("3", shadowOf(shown.contentIntent).savedIntent.getStringExtra("recipient_user_id"))
+    }
+
+    @Test
+    fun staleNotificationCannotReturnOnNewLoginOfSameAccount() {
+        val push = service()
+        val oldGeneration = ApiClient.queueSessionGeneration()
+        ApiClient.saveToken("header.eyJzdWIiOiIyIn0.signature")
+        push.showNotification(oldGeneration, "Stale", "Old body", "booking", "5", 2)
+        assertTrue(shadowOf(manager()).allNotifications.isEmpty())
+    }
+
+    @Test
     fun `выключенные уведомления действительно молчат`() {
         AppPrefs.setNotifications(ctx, false)
         service().onMessageReceived(message(mapOf("title" to "Заголовок", "body" to "Текст")))

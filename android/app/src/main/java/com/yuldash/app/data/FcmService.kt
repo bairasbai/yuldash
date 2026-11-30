@@ -60,12 +60,12 @@ class FcmService : FirebaseMessagingService() {
         val n = msg.notification
         val title = n?.title ?: msg.data["title"] ?: "Юлдаш"
         val body = n?.body ?: msg.data["body"] ?: ""
-        showNotification(title, body, msg.data["type"], msg.data["id"], recipient, msg.data["private"] == "1",
+        showNotification(generation, title, body, msg.data["type"], msg.data["id"], recipient, msg.data["private"] == "1",
             msg.data["rate_until"]?.toLongOrNull().takeIf { msg.data["rate"] == "1" })
     }
 
-    private fun showNotification(
-        title: String, body: String, type: String?, refId: String?, recipientUserId: Int, privateText: Boolean = false,
+    internal fun showNotification(
+        generation: Long, title: String, body: String, type: String?, refId: String?, recipientUserId: Int, privateText: Boolean = false,
         rateUntil: Long? = null,
     ) {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
@@ -101,10 +101,18 @@ class FcmService : FirebaseMessagingService() {
         // экран поездки. Такси = 1 (как было, чтобы не плодить лишние PendingIntent).
         val key = "${type.orEmpty()}|${refId.orEmpty()}"
         val reqCode = if (openInstantOrder) 1 else key.hashCode()
-        val pi = PendingIntent.getActivity(
-            this, reqCode, intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        // FLAG_UPDATE_CURRENT can change the tap target of an already shown notification.
+        // Fence this side effect as well as the final notify, without locking the builder.
+        var pending: PendingIntent? = null
+        ApiClient.runIfCurrentSession(generation) {
+            if (ApiClient.myUserId() == recipientUserId) {
+                pending = PendingIntent.getActivity(
+                    this, reqCode, intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            }
+        }
+        val pi = pending ?: return
         val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle(title)
@@ -115,7 +123,8 @@ class FcmService : FirebaseMessagingService() {
             .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
             .setSilent(silent)
             .setContentIntent(pi)
-        val ratingOwner = OfflineTripSnapshots.currentOwner()?.takeIf { it.userId == recipientUserId }
+        val ratingOwner = OfflineTripSnapshots.currentOwner()
+            ?.takeIf { it.userId == recipientUserId && it.generation == generation }
         val ratingBooking = refId?.toIntOrNull()
         val quickRating = type == "booking_done" && ratingBooking != null && ratingBooking > 0 &&
             rateUntil != null && rateUntil > System.currentTimeMillis() / 1000L && ratingOwner != null
@@ -152,11 +161,11 @@ class FcmService : FirebaseMessagingService() {
         // id тоже по ключу: новое сообщение того же чата ЗАМЕНЯЕТ прежнее, а не сыплет столбиком
         // (было System.currentTimeMillis() → 20 сообщений = 20 уведомлений). Без id — по времени.
         val notifId = if (refId.isNullOrBlank()) (System.currentTimeMillis().toInt() and 0x7FFFFFFF) else key.hashCode()
-        if (quickRating) {
-            ApiClient.runIfCurrentSession(ratingOwner.generation) {
-                if (OfflineTripSnapshots.current(ratingOwner)) mgr.notify(notifId, notif)
-            }
-        } else mgr.notify(notifId, notif)
+        ApiClient.runIfCurrentSession(generation) {
+            if (ApiClient.myUserId() != recipientUserId) return@runIfCurrentSession
+            if (quickRating && !OfflineTripSnapshots.current(ratingOwner)) return@runIfCurrentSession
+            mgr.notify(notifId, notif)
+        }
     }
 
     companion object {
