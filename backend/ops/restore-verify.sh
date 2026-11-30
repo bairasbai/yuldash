@@ -85,16 +85,43 @@ if [ "${BACKUP##*.}" != "enc" ]; then
 fi
 echo "[verify] проверяю бэкап: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
 
-# --- 3) Временная база + гарантированная уборка за собой --------------------
-TMPDB="verify_${DB_NAME}_$(date +%s)_$$"
-cleanup() {
-  # Сносим временную базу в любом случае (успех/ошибка/прерывание).
-  $PSQL_AS psql -q -d postgres -c "DROP DATABASE IF EXISTS \"$TMPDB\";" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT INT TERM
+# --- 3) Временная база, принадлежащая только этому запуску -------------------
+# Имя не зависит от DB_NAME и укладывается в лимит идентификатора PostgreSQL.
+TMPDB="verify_$(date +%s)_${$}_${RANDOM}_${RANDOM}"
+created=0
+interrupted=0
 
+cleanup() {
+  [ "$created" = 1 ] || return 0
+  if ! $PSQL_AS psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$TMPDB\";" >/dev/null; then
+    echo "[verify] FAIL: не удалось удалить временную базу $TMPDB" >&2
+    return 1
+  fi
+  created=0
+}
+
+cleanup_on_exit() {
+  local status=$?
+  trap - EXIT
+  trap '' INT TERM
+  cleanup || { [ "$status" -ne 0 ] || status=1; }
+  exit "$status"
+}
+
+# Во время CREATE сначала узнаём, принадлежит ли база этому запуску,
+# затем обрабатываем отложенное прерывание.
+trap cleanup_on_exit EXIT
+trap 'interrupted=130' INT
+trap 'interrupted=143' TERM
 echo "[verify] создаю временную базу $TMPDB"
-psql_adm "CREATE DATABASE \"$TMPDB\";" >/dev/null || fail "не смог создать временную базу $TMPDB"
+if psql_adm "CREATE DATABASE \"$TMPDB\";" >/dev/null; then
+  created=1
+else
+  fail "создание временной базы $TMPDB не подтверждено; при обрыве подключения проверь её вручную"
+fi
+trap 'exit 130' INT
+trap 'exit 143' TERM
+[ "$interrupted" = 0 ] || exit "$interrupted"
 
 # --- 4) Разворачиваем дамп во временную базу --------------------------------
 # ON_ERROR_STOP=1 — падаем на первой же реальной ошибке SQL (битый дамп/несовместимость).
@@ -173,5 +200,8 @@ verify_schema() {
 verify_schema
 
 # --- 7) Итог ----------------------------------------------------------------
+# Не печатаем OK до уборки. При ошибке не скрываем исходную причину.
+trap '' INT TERM
+cleanup || { trap - EXIT; exit 1; }
 echo "[verify] OK: бэкап $BACKUP успешно восстановлен и прошёл проверку целостности."
 exit 0
