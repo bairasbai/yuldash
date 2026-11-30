@@ -2118,6 +2118,16 @@ def destination_ack_overdue(order: InstantOrder, now: Optional[datetime] = None)
 PAYMENT_ACK_WAIT_SEC = 60
 
 
+def payment_change_revision(order: InstantOrder) -> str | None:
+    """Bind the driver's acknowledgement to what was shown, including legacy rows."""
+    if order.driver_id is None or order.payment_changed_at is None:
+        return None
+    fields = [order.id, order.driver_id, order.payment_offer_generation,
+              order.payment_changed_at.isoformat(), order.payment_method]
+    encoded = json.dumps(fields, separators=(",", ":"), ensure_ascii=True).encode()
+    return hmac.new(settings.jwt_secret.encode(), b"taxi-payment-confirmation-v1\x00" + encoded, hashlib.sha256).hexdigest()
+
+
 def payment_ack_overdue(order: InstantOrder, now: Optional[datetime] = None) -> bool:
     """Пора ли сказать пассажиру, что водитель ещё не в курсе смены способа."""
     if order.payment_ack_at is not None or order.payment_changed_at is None:
@@ -4120,6 +4130,8 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "payment_changed": (order.payment_changed_at is not None
                             and order.payment_ack_at is None),
         "payment_ack_overdue": payment_ack_overdue(order),
+        **({"payment_change_revision": payment_change_revision(order)}
+           if order.driver_id == viewer.id and order.payment_changed_at is not None else {}),
         # «Только женщина за рулём»: экран должен объяснить, ПОЧЕМУ машину не нашли,
         # иначе человек решит, что приложение сломалось, а не что выбор сузил круг.
         "women_only": bool(getattr(order, "women_only", False)),

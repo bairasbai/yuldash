@@ -180,3 +180,79 @@ def test_change_after_successor_read_does_not_write_retirement(client, offered, 
     assert client.get("/instant/driver/accept-status/v2", headers=auth, params={
         "order_id": oid, **original,
     }).json() == {"state": "unknown"}
+
+
+def test_driver_acknowledges_only_the_displayed_in_trip_payment(client, offered):
+    driver, passenger, oid, terms, _ = offered
+    da, pa = driver["auth"], passenger["auth"]
+    base = f"/instant/orders/{oid}"
+    assert client.post(f"{base}/accept/v3", json=terms, headers=da).status_code == 200
+
+    def show(method):
+        assert client.post(f"{base}/payment", headers=pa, json={"method": method}).json()["changed"]
+        shown = client.get(base, headers=da).json()
+        assert (shown["payment_method"], shown["payment_changed"]) == (method, True)
+        passenger_order = client.get(base, headers=pa).json()
+        assert "payment_change_revision" not in passenger_order
+        assert passenger_order["payment_changed"] is True
+        return shown["payment_change_revision"]
+
+    method_a, method_b = [m for m in ("cash", "sbp", "negotiate")
+                          if m != client.get(base, headers=da).json()["payment_method"]]
+    a1 = show(method_a)
+    b = show(method_b)
+    a2 = show(method_a)
+    assert len({a1, b, a2}) == 3
+
+    def ack(revision, auth=da):
+        return client.post(f"{base}/payment/ack/v2", headers=auth, json={"revision": revision})
+
+    assert ack(a2, pa).status_code == 403
+    for old in (a1, b):
+        stale = ack(old)
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "taxi_payment_changed"
+        assert client.get(base, headers=pa).json()["payment_changed"] is True
+    for _ in range(2):
+        response = ack(a2)
+        assert response.status_code == 200
+        assert response.json() == {"payment_method": method_a, "acked": True}
+    assert client.get(base, headers=pa).json()["payment_changed"] is False
+
+
+def test_payment_ack_does_not_win_a_change_between_read_and_write(client, offered, monkeypatch):
+    from sqlmodel import Session
+
+    from app import instant_service as isv
+    from app.db import engine
+    from app.models import InstantOrder
+
+    driver, passenger, oid, terms, _ = offered
+    da, pa = driver["auth"], passenger["auth"]
+    base = f"/instant/orders/{oid}"
+    assert client.post(f"{base}/accept/v3", json=terms, headers=da).status_code == 200
+    initial = client.get(base, headers=da).json()["payment_method"]
+    first, successor = [m for m in ("cash", "sbp", "negotiate") if m != initial]
+    assert client.post(f"{base}/payment", headers=pa, json={"method": first}).json()["changed"]
+    old_revision = client.get(base, headers=da).json()["payment_change_revision"]
+    capture = isv.payment_change_revision
+    raced = False
+
+    def change_after_first_read(order):
+        nonlocal raced
+        revision = capture(order)
+        if not raced:
+            raced = True
+            with Session(engine) as writer:
+                new = writer.get(InstantOrder, oid)
+                new.payment_method = successor
+                new.payment_offer_generation += 1
+                writer.commit()
+        return revision
+
+    monkeypatch.setattr(isv, "payment_change_revision", change_after_first_read)
+    response = client.post(f"{base}/payment/ack/v2", headers=da, json={"revision": old_revision})
+    assert raced and response.status_code == 409
+    assert response.json()["detail"]["code"] == "taxi_payment_changed"
+    passenger_view = client.get(base, headers=pa).json()
+    assert (passenger_view["payment_method"], passenger_view["payment_changed"]) == (successor, True)

@@ -1860,6 +1860,46 @@ def ack_payment_method(order_id: int, user: User = Depends(current_user),
     return {"payment_method": order.payment_method or isv.PAY_NEGOTIATE, "acked": True}
 
 
+class PaymentChangeAckIn(BaseModel):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/instant/orders/{order_id}/payment/ack/v2")
+def ack_displayed_payment_method(
+    order_id: int, body: PaymentChangeAckIn, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    """Acknowledge only a payment method revision actually displayed to this driver."""
+    def read_exact() -> InstantOrder:
+        order = session.get(InstantOrder, order_id, populate_existing=True)
+        if not order:
+            raise herr(404, "Заказ не найден", "Заказ табылманы")
+        if order.driver_id != user.id:
+            raise herr(403, "Это не твой заказ", "Был һинең заказың түгел")
+        current = isv.payment_change_revision(order)
+        if current is None or not compare_digest(current, body.revision):
+            raise herr(409, "Способ оплаты изменился. Проверь новый способ.",
+                       "Түләү ысулы үҙгәрҙе. Яңы ысулды тикшер.", code="taxi_payment_changed")
+        return order
+
+    order = read_exact()
+    method = order.payment_method or isv.PAY_NEGOTIATE
+    if order.payment_ack_at is None:
+        result = session.execute(update(InstantOrder).where(
+            InstantOrder.id == order_id,
+            InstantOrder.driver_id == user.id,
+            InstantOrder.payment_method == order.payment_method,
+            InstantOrder.payment_offer_generation == order.payment_offer_generation,
+            InstantOrder.payment_changed_at == order.payment_changed_at,
+            InstantOrder.payment_ack_at.is_(None),
+        ).values(payment_ack_at=utcnow()).returning(InstantOrder.id).execution_options(synchronize_session=False))
+        if result.scalar_one_or_none() is None:
+            # An exact concurrent acknowledgement is harmless; a new change is not.
+            read_exact()
+        session.commit()
+    return {"payment_method": method, "acked": True}
+
+
 def _confirm_direct_order_payment(
     order_id: int, user: User, session: Session, method: str,
 ):
