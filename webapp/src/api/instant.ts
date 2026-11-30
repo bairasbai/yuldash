@@ -113,6 +113,8 @@ export interface InstantOrder {
   payment_method?: string;
   /** Пассажир сменил расчёт после принятия заказа; водитель должен подтвердить «Понял». */
   payment_changed?: boolean;
+  /** Только для назначенного водителя. Относится к показанному способу расчёта. */
+  payment_change_revision?: string | null;
   /** Подтверждение задержалось — пассажиру нельзя обещать, что водитель уже увидел смену. */
   payment_ack_overdue?: boolean;
 
