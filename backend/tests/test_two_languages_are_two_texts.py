@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Два языка — это два ОТДЕЛЬНЫХ текста, а не одна строка через « · ».
 
 Аудит 2026-08-12, волна 37. Правило записано в `docs/lessons.md` ещё в волне 20, и в записях
@@ -16,7 +15,7 @@
 import re
 from pathlib import Path
 
-APP = Path("app")
+APP = Path(__file__).resolve().parents[1] / "app"
 
 # Башкирские буквы, которых нет в русском алфавите.
 BASHKIR_ONLY = set("әҙҡңөҫүһӘҘҠҢӨҪҮҺ")
@@ -68,8 +67,11 @@ def _glued(path: Path):
 
 
 def test_в_текстах_сервера_нет_склейки_двух_языков():
+    assert (APP / "main.py").is_file(), f"Каталог исходников не найден: {APP}"
+    paths = sorted(APP.rglob("*.py"))
+    assert paths, "Сторож двуязычия не прочитал ни одного файла"
     offenders = {}
-    for path in sorted(APP.rglob("*.py")):
+    for path in paths:
         glued = _glued(path)
         if glued:
             offenders[str(path)] = glued
@@ -85,10 +87,24 @@ def test_в_текстах_сервера_нет_склейки_двух_язы�
 def test_сторож_видит_саму_склейку():
     """Проверка проверки: искусственная склейка обязана распознаваться."""
     fake = "Рядом никого · Яҡында водитель юҡ"
-    assert SEPARATOR in fake and (set(fake) & BASHKIR_ONLY)
+    assert _looks_glued(fake)
 
 
 def test_обычный_русский_текст_с_точкой_не_считается_склейкой():
     """Разделитель внутри одного языка — нормальная типографика, ложных тревог быть не должно."""
     fake = "Баймак → Сибай · чистыми 450 ₽"
-    assert not (set(fake) & BASHKIR_ONLY)
+    assert not _looks_glued(fake)
+
+
+def test_сторож_читает_литералы_не_из_рабочего_каталога(tmp_path, monkeypatch):
+    """Вызов из каталога без app всё равно проверяет настоящий сервер."""
+    monkeypatch.chdir(tmp_path)
+    test_в_текстах_сервера_нет_склейки_двух_языков()
+
+
+def test_сторож_проверяет_содержимое_файла(tmp_path):
+    mixed = "Рядом никого · Яҡында водитель юҡ"
+    normal = "Баймак → Сибай · чистыми 450 ₽"
+    source = tmp_path / "synthetic_copy.py"
+    source.write_text(f"positive = {mixed!r}\nnegative = {normal!r}\n", encoding="utf-8")
+    assert _glued(source) == [mixed]
