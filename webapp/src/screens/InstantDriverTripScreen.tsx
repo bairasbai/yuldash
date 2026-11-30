@@ -190,6 +190,7 @@ export default function InstantDriverTripScreen() {
   const [needsAcceptCheck, setNeedsAcceptCheck] = useState<string | boolean>(false);
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
+  const activeRead = useRef({ issued: 0, applied: 0 });
   const [recovery, setRecovery] = useState<DriverCurrentOrder | null>(null);
   const recoveryRead = useRef<AbortController | null>(null);
   const evidenceRead = useRef<AbortController | null>(null);
@@ -214,7 +215,9 @@ export default function InstantDriverTripScreen() {
   const [demandLoading, setDemandLoading] = useState(false);
   const [demandError, setDemandError] = useState(false);
 
-  const setCurrentActive = useCallback((order: InstantOrder | null) => {
+  const setCurrentActive = useCallback((order: InstantOrder | null, readSequence?: number) => {
+    // A local decision or a new session of the same trip retires all earlier reads.
+    activeRead.current.applied = readSequence ?? activeRead.current.issued;
     activeIdRef.current = order?.id ?? null;
     setActive(order);
   }, []);
@@ -478,9 +481,13 @@ export default function InstantDriverTripScreen() {
     let alive = true;
     const orderId = active.id;
     const iv = window.setInterval(() => {
-      fetchInstantOrder(orderId)
+      const owner = getAccountSession();
+      if (!owner || owner.userId !== active.driver_id || active.role !== "driver") return;
+      const sequence = ++activeRead.current.issued;
+      fetchInstantOrder(orderId, undefined, owner.generation)
         .then((o) => {
-          if (!alive || !isCurrentDriverOrderPoll(activeIdRef.current, orderId)) return;
+          if (!alive || !isCurrentDriverOrderPoll(activeIdRef.current, orderId) ||
+              !isAccountSession(owner) || o.id !== orderId || sequence <= activeRead.current.applied) return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
             setTripNote("");
@@ -497,11 +504,12 @@ export default function InstantDriverTripScreen() {
             );
             // Отмену показываем экраном (TaxiDriverCancelledScreen) — с маршрутом, фактами и
             // платой за подачу; «Вернуться на линию» там же. Истёкший заказ просто отпускаем.
-            if (o.status === "cancelled") setCurrentActive(o);
-            else setCurrentActive(null);
+            if (o.status === "cancelled") setCurrentActive(o, sequence);
+            else setCurrentActive(null, sequence);
             return;
           }
-          setCurrentActive(o);
+          if (o.role !== "driver" || o.driver_id !== owner.userId) return;
+          setCurrentActive(o, sequence);
           if (o.status === "done") {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
           }
@@ -682,10 +690,15 @@ export default function InstantDriverTripScreen() {
    */
   function refreshActive() {
     if (!active) return;
+    const owner = getAccountSession();
+    if (!owner || owner.userId !== active.driver_id || active.role !== "driver") return;
     const orderId = active.id;
-    fetchInstantOrder(orderId)
+    const sequence = ++activeRead.current.issued;
+    fetchInstantOrder(orderId, undefined, owner.generation)
       .then((o) => {
-        if (isCurrentDriverOrderPoll(activeIdRef.current, orderId)) setCurrentActive(o);
+        if (isCurrentDriverOrderPoll(activeIdRef.current, orderId) && isAccountSession(owner) &&
+            o.id === orderId && o.role === "driver" && o.driver_id === owner.userId &&
+            sequence > activeRead.current.applied) setCurrentActive(o, sequence);
       })
       .catch(() => {});
   }

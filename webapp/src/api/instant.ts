@@ -409,8 +409,8 @@ export function fetchMyOrders(limit = 20, signal?: AbortSignal): Promise<Instant
 }
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */
-export function fetchInstantOrder(id: number, signal?: AbortSignal): Promise<InstantOrder> {
-  return apiGet<InstantOrder>(`/instant/orders/${id}`, { signal });
+export function fetchInstantOrder(id: number, signal?: AbortSignal, generation?: string): Promise<InstantOrder> {
+  return apiGet<InstantOrder>(`/instant/orders/${id}`, { signal, _generation: generation, cache: generation ? "no-store" : undefined });
 }
 
 /** POST /instant/orders/{id}/cancel — отмена (обе стороны). reason опционален. */
