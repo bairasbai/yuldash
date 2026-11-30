@@ -1,0 +1,58 @@
+name: Taxi protected offer Android (QA only)
+
+on:
+  push:
+    branches: [qa/taxi-protected-offer-parity-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  protected-offer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      YULDASH_DEBUG_API_BASE_URL: http://127.0.0.1:1
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Select JDK 21 and Android SDK
+        shell: bash
+        run: |
+          test -x "${JAVA_HOME_21_X64:?JDK 21 required}/bin/java"
+          : "${ANDROID_HOME:?Android SDK required}"
+          if [[ ! -d "$ANDROID_HOME/platforms/android-36" ]]; then
+            sdkmanager --install "platforms;android-36"
+          fi
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - name: Build debug app and test APK
+        run: bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+      - name: Run protected offer transport and screen tests
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
+        run: |
+          bash ./gradlew :app:testDebugUnitTest \
+            --tests 'com.yuldash.app.TaxiDriverJourneyTest' \
+            --tests 'com.yuldash.app.data.DriverOfferDecisionsTest' \
+            --no-daemon --stacktrace
+      - name: Check KVM access on disposable runner
+        working-directory: .
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Verify protected offer on Android 14 with loopback fixtures
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          emulator-boot-timeout: 300
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash tools/taxi_offer_parity_qa.sh

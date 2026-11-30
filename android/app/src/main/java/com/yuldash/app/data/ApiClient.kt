@@ -3134,8 +3134,9 @@ object ApiClient {
      * `blocked`: null = всё в порядке, ждём по-настоящему; иначе код причины
      * (`not_approved` | `debt` | `rest` | `quality_pause` | `review_pause`).
      */
-    suspend fun getDriverOfferState(): Result<DriverOfferStateDto> =
-        call("GET", "/instant/driver/offer", null, auth = true).map { o ->
+    suspend fun getDriverOfferState(expectedGeneration: Long? = null): Result<DriverOfferStateDto> =
+        call("GET", "/instant/driver/offer", null, auth = true, expectedGeneration = expectedGeneration,
+            freshRead = true).map { o ->
             DriverOfferStateDto(
                 offer = if (o.isNull("offer")) null else o.optJSONObject("offer")?.toInstantOrderDto(),
                 blocked = o.optString("blocked").ifBlank { null },
@@ -3159,6 +3160,22 @@ object ApiClient {
                 retryOnNetwork = false, singleAttemptMutation = true, withoutAuthReplay = true,
                 mutationTimeoutMs = 8_000L).mapCatching { it.toInstantOrderDto() }
         },
+    )
+
+    internal fun driverOfferDecisions(
+        generation: Long,
+        driverId: Int,
+        storage: DriverAcceptAttemptStorage = DriverAcceptPendingStore(generation, driverId),
+    ): DriverOfferDecisions = DriverOfferDecisions(
+        driverId = driverId,
+        sameOwner = { isCurrentSession(generation) && driverId > 0 && myUserId() == driverId },
+        storage = storage,
+        request = { method, path, body, permit ->
+            call(method, path, body, auth = true, expectedGeneration = generation,
+                retryOnNetwork = false, singleAttemptMutation = true, freshRead = method == "GET",
+                withoutAuthReplay = method != "GET", mutationTimeoutMs = 5_000L, admitWire = permit)
+        },
+        parseOrder = { it.toInstantOrderDto() },
     )
 
     /** Водитель принимает оффер. Гонка/протух → 409 (ApiException) — экран покажет «оффер ушёл». */
@@ -3759,6 +3776,7 @@ object ApiClient {
                     val requestBody = if (idempotent) null else
                         oneShotBody(wireBody ?: body?.toString(), admitWire, claimBody)
                     val headers = Headers.Builder().add("Accept", "application/json").apply {
+                        if (freshRead) add("Cache-Control", "no-cache, no-store")
                         idempotencyKey?.let { add("Idempotency-Key", it) }
                         deviceId?.let { add("X-Device-Id", it) }
                         if (auth) usedToken?.let {
@@ -6039,6 +6057,7 @@ data class InstantOrderDto(
     val stops: List<TaxiStop> = emptyList(),
     val standing: Boolean = false,
     val acceptOfferRevision: String? = null,
+    val acceptOfferProof: String? = null,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100
@@ -6118,6 +6137,7 @@ private fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     passengerId = if (isNull("passenger_id")) null else optInt("passenger_id"),
     offerExpiresAt = if (isNull("offer_expires_at")) null else optString("offer_expires_at").ifBlank { null },
     acceptOfferRevision = opt("accept_offer_revision") as? String,
+    acceptOfferProof = opt("accept_offer_proof") as? String,
     cancelBy = optString("cancel_by"),
     reassigns = optInt("reassigns"),
     passengerCanClose = optBoolean("passenger_can_close"),

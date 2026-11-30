@@ -159,6 +159,13 @@ import com.yandex.runtime.image.ImageProvider
 import com.yuldash.app.data.Analytics
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.DriverAcceptAttemptStorage
+import com.yuldash.app.data.DriverCurrentOrder
+import com.yuldash.app.data.DriverOfferEvidence
+import com.yuldash.app.data.DriverOfferTap
+import com.yuldash.app.data.DriverSkipReceipt
+import com.yuldash.app.data.DriverSkipTap
+import com.yuldash.app.data.ShownDriverOffer
 import com.yuldash.app.data.GeocoderClient
 import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
@@ -5668,24 +5675,71 @@ internal fun InstantDriverOnlineController(
     onOpenTrip: (Int) -> Unit,
     offersAllowed: Boolean = true,
     recoveryPanel: (@Composable () -> Unit)? = null,
+    offerStorage: DriverAcceptAttemptStorage? = null,
 ) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val locationFix by rememberMyLocationFix(active = online)
     val myPoint = locationFix?.point
-    var offer by remember { mutableStateOf<InstantOrderDto?>(null) }
-    var accepting by remember { mutableStateOf(false) }
+    val generation = ApiClient.sessionChanges.collectAsState().value
+    val driverId = ApiClient.myUserId()
+    val decisions = remember(generation, driverId, offerStorage) {
+        driverId?.let {
+            if (offerStorage == null) ApiClient.driverOfferDecisions(generation, it)
+            else ApiClient.driverOfferDecisions(generation, it, offerStorage)
+        }
+    }
+    fun sameOwner() = driverId != null && ApiClient.isCurrentSession(generation) && ApiClient.myUserId() == driverId
+    val lineIsOpen by rememberUpdatedState(online && offersAllowed)
+    var foreground by remember(generation, online, offersAllowed) { mutableStateOf(DriverOfferForeground()) }
+    var busy by remember(generation) { mutableStateOf(false) }
+    var observationEpoch by remember(generation) { mutableIntStateOf(0) }
+    // Until recovery reads the durable slot and current assignment, no Accept can be sent.
+    var needsCheck by remember(generation) { mutableStateOf(true) }
     var presenceFails by remember { mutableIntStateOf(0) }   // подряд-неудачи heartbeat → «нет связи»
     var demandZones by remember { mutableStateOf<List<com.yuldash.app.data.DemandZoneDto>>(emptyList()) }
     var demandLoading by remember { mutableStateOf(false) }
     var demandError by remember { mutableStateOf(false) }
-// пять причин молчали, и экран обещал заказ, которого не будет (аудит сценариев 30.08).
-    var offerBlocked by remember { mutableStateOf<String?>(null) }
-    // Заказ, от которого водитель ТОЛЬКО ЧТО отказался и по которому мы необязательным шагом
-    // спрашиваем «почему». Отказ уже ушёл на сервер — тут остался один вопрос, не блокирующий.
-    var declineAskFor by remember { mutableStateOf<Int?>(null) }
-    val acceptTakenMsg = appText("Заказ уже взял другой водитель", "Заказды башҡа йөрөтөүсе алды")
-    val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
+    var declineReceipt by remember(generation) { mutableStateOf<DriverSkipReceipt?>(null) }
+    val checkFailedText = appText("Не удалось проверить заказ. Проверь связь и попробуй снова.",
+        "Заказды тикшереп булманы. Бәйләнеште тикшереп ҡабатла.")
+    val revisedText = appText("Заказ изменился. Проверь актуальное предложение.",
+        "Заказ үҙгәрҙе. Яңы тәҡдимде тикшер.")
+    val checkText = appText("Проверить заказ", "Заказды тикшереү")
+    val openTrip by rememberUpdatedState(onOpenTrip)
+
+    suspend fun resolveAcceptance(explicit: Boolean) {
+        val api = decisions ?: return
+        val owner = driverId ?: return
+        when (api.resolve(explicit)) {
+            DriverOfferEvidence.None, DriverOfferEvidence.Applied, DriverOfferEvidence.Retired, DriverOfferEvidence.Obsolete -> {
+                // Evidence is about this attempt, not a promise that its trip is still active.
+                val result = ApiClient.getDriverCurrentOrder(generation, owner)
+                if (!sameOwner() || !lineIsOpen) return
+                when (result) {
+                    is DriverCurrentOrder.Active -> { needsCheck = false; openTrip(result.order.id) }
+                    DriverCurrentOrder.None -> needsCheck = false
+                    else -> needsCheck = true
+                }
+            }
+            DriverOfferEvidence.SessionChanged -> Unit
+            else -> if (sameOwner()) needsCheck = true
+        }
+    }
+
+    fun checkAcceptance() {
+        if (busy || !sameOwner() || !lineIsOpen) return
+        busy = true
+        observationEpoch++
+        scope.launch {
+            try {
+                resolveAcceptance(explicit = true)
+                if (sameOwner() && lineIsOpen && needsCheck) {
+                    Toast.makeText(ctx, checkFailedText, Toast.LENGTH_SHORT).show()
+                }
+            } finally { busy = false }
+        }
+    }
 
     // Presence-heartbeat (координаты не логируем). Следим за связью: если heartbeat не долетает,
     // водитель невидим серверу — честно показываем это чипом, а не делаем вид, что он «на линии».
@@ -5707,23 +5761,20 @@ internal fun InstantDriverOnlineController(
             delay(12_000)
         }
     }
-    // Поллинг входящего оффера (пока нет активного на экране) — только пока экран перед глазами.
-    // Со свёрнутым приложением офферы ловит фоновый сервис линии и показывает полноэкранное
-    // уведомление: это водителю полезнее, чем обновлённый экран, которого он не видит.
-    RepeatWhileVisible(online && offersAllowed) {
-        if (!online || !offersAllowed) { offer = null; return@RepeatWhileVisible }
-        while (isActive) {
-            if (offer == null) {
-                // Спрашиваем СОСТОЯНИЕ, а не только оффер: в том же ответе приходит
-                // причина, почему заказов не будет. Без неё полоса-объяснение молчит
-                // и экран снова обещает заказ, которого не дождаться.
-                val состояние = ApiClient.getDriverOfferState().getOrNull()
-                if (!isActive) return@RepeatWhileVisible
-                offerBlocked = состояние?.blocked
-                val incoming = состояние?.offer
-                if (incoming != null && incoming.status == "offered" &&
-                    instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L
-                ) offer = incoming
+    RepeatWhileVisible(online && offersAllowed, generation) {
+        if (!online || !offersAllowed || !sameOwner()) return@RepeatWhileVisible
+        if (!busy) {
+            busy = true
+            try { resolveAcceptance(explicit = false) } finally { busy = false }
+        }
+        while (isActive && sameOwner()) {
+            if (!busy) {
+                val epoch = observationEpoch
+                val result = ApiClient.getDriverOfferState(generation)
+                if (!isActive || !sameOwner()) return@RepeatWhileVisible
+                if (lineIsOpen && !busy && epoch == observationEpoch) {
+                    foreground = foreground.observed(result, System.currentTimeMillis())
+                }
             }
             delay(4_000)
         }
@@ -5747,7 +5798,7 @@ internal fun InstantDriverOnlineController(
         }
     }
 
-    val current = offer.takeIf { offersAllowed }
+    val current = foreground.shown.takeIf { offersAllowed && sameOwner() }
     if (online && current == null) {
         InstantDriverWaitingScreen(
             locationFix = locationFix,
@@ -5757,76 +5808,93 @@ internal fun InstantDriverOnlineController(
             workday = workday,
             zone = zone,
             connectionLost = presenceFails >= 2,
-            blockedReason = offerBlocked,
+            blockedReason = foreground.blocked,
             onGoOffline = onGoOffline,
             mapContent = mapContent,
-            recoveryPanel = recoveryPanel,
+            recoveryPanel = {
+                recoveryPanel?.invoke()
+                if (offersAllowed && needsCheck && decisions != null) {
+                    AppButton(text = checkText, onClick = ::checkAcceptance, loading = busy, enabled = !busy)
+                }
+            },
         )
     }
-    // Вопрос «почему не взял» рисуем ДО оверлея: сиблинги в Box накладываются по порядку, и
-    // пришедший следом новый оффер обязан перекрыть панель целиком, а не наоборот — иначе она
-    // на доли секунды висит над кнопкой «Взять заказ».
     InstantDeclineReasonPanel(
-        // Новый оффер на экране → вопрос про прошлый молча уходит: время водителя дороже статистики.
-        // Ушёл с линии — тем более: с выключенным тумблером отчитываться уже не перед кем.
-        orderId = declineAskFor.takeIf { current == null && online && offersAllowed },
-        onPick = { id, code ->
-            declineAskFor = null
-            // Причина досылается ВТОРЫМ запросом: сам отказ уже прошёл, заказ ушёл следующему.
-            // Упало — молчим: это диагностика матчинга, водителю про неё знать незачем.
-            scope.launch { ApiClient.instantDecline(id, reason = code) }
+        orderId = declineReceipt?.orderId.takeIf { current == null && online && offersAllowed && sameOwner() },
+        onPick = { _, code ->
+            val receipt = declineReceipt
+            declineReceipt = null
+            if (receipt != null && sameOwner()) scope.launch { decisions?.feedback(receipt, code) }
         },
-        onDismiss = { declineAskFor = null },
+        onDismiss = { declineReceipt = null },
     )
-    if (online && current != null) {
-        InstantOfferOverlay(
-            order = current,
-            accepting = accepting,
-            mapContent = mapContent,
-            onAccept = {
-                if (accepting || offer?.id != current.id) return@InstantOfferOverlay
-                if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
-                    offer = null
-                    return@InstantOfferOverlay
-                }
-                accepting = true
-                scope.launch {
-                    ApiClient.instantAccept(current.id)
-                        .onSuccess { offer = null; onOpenTrip(it.id) }
-                        .onFailure { e ->
-                            // 409 (гонку проиграли/оффер протух) — заказ ушёл, закрываем и ждём следующий.
-                            // Сеть/5xx — не молчим: говорим, что не взяли, оффер оставляем на повтор.
-                            val st = (e as? ApiException)?.status
-                            if (st == 409 || st == 410) {
-                                Toast.makeText(ctx, acceptTakenMsg, Toast.LENGTH_SHORT).show(); offer = null
-                            } else {
-                                // Сервер уже объяснил отказ на двух языках — своё
-                                // «проверь связь» здесь бывает прямой неправдой.
-                                Toast.makeText(ctx, serverSaid(e, acceptNetMsg),
-                                               Toast.LENGTH_LONG).show()
+    val shown = current?.let { ShownDriverOffer.from(it) }
+    if (online && current != null && shown != null && decisions != null) {
+        // A payment change can preserve the order ID and deadline, but not the card identity.
+        key(shown) {
+            InstantOfferOverlay(
+                order = current,
+                accepting = busy,
+                mapContent = mapContent,
+                decisionLabel = checkText.takeIf { needsCheck },
+                onCheck = if (needsCheck) ::checkAcceptance else null,
+                onAccept = {
+                    if (busy || needsCheck || !sameOwner() || !lineIsOpen ||
+                        !foreground.canAct(shown, System.currentTimeMillis())
+                    ) return@InstantOfferOverlay
+                    busy = true
+                    observationEpoch++
+                    scope.launch {
+                        try {
+                            val result = decisions.accept(current)
+                            if (!sameOwner() || !lineIsOpen) return@launch
+                            when (result) {
+                                is DriverOfferTap.Applied -> {
+                                    foreground = foreground.closeExact(shown)
+                                    openTrip(result.order.id)
+                                }
+                                DriverOfferTap.Changed -> {
+                                    needsCheck = true
+                                    foreground = foreground.closeExact(shown)
+                                    Toast.makeText(ctx, revisedText, Toast.LENGTH_SHORT).show()
+                                }
+                                DriverOfferTap.Pending -> needsCheck = true
+                                DriverOfferTap.Unavailable ->
+                                    Toast.makeText(ctx, checkFailedText, Toast.LENGTH_SHORT).show()
+                                DriverOfferTap.SessionChanged -> Unit
                             }
-                        }
-                    accepting = false
-                }
-            },
-            // Таймер закрывает карточку, но не выражает решение водителя.
-            onExpire = {
-                if (!accepting && offer?.id == current.id) offer = null
-            },
-            // Водитель сам нажал «Пропустить». Сначала ОТКАЗ — заказ мгновенно уходит следующему
-            // и не ждёт, пока водитель за рулём выберет причину. Вопрос — уже вдогонку.
-            onSkipTap = {
-                if (accepting || offer?.id != current.id ||
-                    instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L
-                ) return@InstantOfferOverlay
-                val declinedId = current.id
-                scope.launch { ApiClient.instantDecline(declinedId) }
-                offer = null
-                declineAskFor = declinedId
-            },
-        )
+                        } finally { busy = false }
+                    }
+                },
+                onExpire = { if (!busy) foreground = foreground.closeExact(shown) },
+                onSkipTap = {
+                    if (busy || !sameOwner() || !lineIsOpen ||
+                        !foreground.canAct(shown, System.currentTimeMillis())
+                    ) return@InstantOfferOverlay
+                    busy = true
+                    observationEpoch++
+                    declineReceipt = null
+                    scope.launch {
+                        try {
+                            val result = decisions.skip(current)
+                            if (!sameOwner() || !lineIsOpen) return@launch
+                            when (result) {
+                                is DriverSkipTap.Released -> {
+                                    foreground = foreground.closeExact(shown)
+                                    declineReceipt = result.feedback
+                                }
+                                DriverSkipTap.Changed -> foreground = foreground.closeExact(shown)
+                                DriverSkipTap.Pending -> needsCheck = true
+                                DriverSkipTap.Unavailable ->
+                                    Toast.makeText(ctx, checkFailedText, Toast.LENGTH_SHORT).show()
+                                DriverSkipTap.SessionChanged -> Unit
+                            }
+                        } finally { busy = false }
+                    }
+                },
+            )
+        }
     }
-
 }
 
 /**
@@ -6390,6 +6458,8 @@ internal fun InstantOfferOverlay(
     onAccept: () -> Unit,
     onExpire: () -> Unit,
     onSkipTap: () -> Unit,
+    decisionLabel: String? = null,
+    onCheck: (() -> Unit)? = null,
 ) {
     // Водитель за рулём смотрит на дорогу, а не в телефон: у оффера в приложении не было
     // ни звука, ни вибрации — заказ можно было просто не заметить (аудит P1-10).
@@ -6528,12 +6598,12 @@ internal fun InstantOfferOverlay(
                         height = 56.dp,
                     )
                     AppButton(
-                        text = appText("Принять", "Ҡабул итеү"),
-                        onClick = { if (canAccept) onAccept() },
+                        text = decisionLabel ?: appText("Принять", "Ҡабул итеү"),
+                        onClick = { if (onCheck != null) onCheck() else if (canAccept) onAccept() },
                         modifier = Modifier.weight(1f),
                         style = AppButtonStyle.Primary,
                         loading = accepting,
-                        enabled = !accepting && canAccept,
+                        enabled = !accepting && (canAccept || onCheck != null),
                         fillWidth = false,
                         height = 56.dp,
                     )
