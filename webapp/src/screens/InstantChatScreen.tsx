@@ -6,18 +6,18 @@
 //  Писать можно в активном заказе (accepted..onboard); после
 //  завершения/отмены — только чтение истории.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchOrderMessages,
   sendOrderMessageRest,
   openOrderChat,
-  type ChatMessage,
 } from "../api/chat";
 import { fetchInstantOrder, isUnlocked, type InstantOrder } from "../api/instant";
+import { useRecentChatHistory } from "../utils/useRecentChatHistory";
 import { SubHeader } from "./ConsentsScreen";
 import { ChatPhotoButton, ChatMessageBody } from "../components/ChatPhoto";
 import { ChatVoiceButton, VoiceBubble } from "../components/ChatVoice";
@@ -27,15 +27,20 @@ import QuickReplies from "../components/QuickReplies";
 import { ChatFlagPlate, ChatSafetyDisclaimer } from "../components/ChatSafety";
 
 export default function InstantChatScreen() {
-  const { appText } = useLang();
-  const navigate = useNavigate();
   const { user } = useAuth();
   const { orderId } = useParams();
   const id = Number(orderId);
   const myId = user?.id ?? -1;
+  const generation = getSessionGeneration();
+  return <InstantChat key={`${generation}:${myId}:${id}`} id={id} myId={myId} generation={generation} />;
+}
+
+function InstantChat({ id, myId, generation }: { id: number; myId: number; generation: string }) {
+  const { appText } = useLang();
+  const navigate = useNavigate();
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const { messages, upsert, loadHistory } = useRecentChatHistory(generation);
   const [text, setText] = useState("");
   const [live, setLive] = useState(false);
   /** Вложение (голосовое или фото) не ушло — говорим об этом человеку. */
@@ -44,10 +49,6 @@ export default function InstantChatScreen() {
   const [noChat, setNoChat] = useState(false); // чат ещё не открыт (до accept)
   const endRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<ReturnType<typeof openOrderChat> | null>(null);
-
-  const upsert = useCallback((m: ChatMessage) => {
-    setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-  }, []);
 
   // Заголовок: имя собеседника из заказа. Отменяем при уходе с экрана —
   // иначе ответ прилетает в размонтированный компонент.
@@ -64,12 +65,10 @@ export default function InstantChatScreen() {
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    fetchOrderMessages(id)
-      .then((list) => {
-        if (alive) {
-          setMessages(list);
-          setLoaded(true);
-        }
+    const ac = new AbortController();
+    loadHistory((signal) => fetchOrderMessages(id, signal), ac.signal)
+      .then(() => {
+        if (alive) setLoaded(true);
       })
       .catch((e) => {
         if (!alive) return;
@@ -79,7 +78,7 @@ export default function InstantChatScreen() {
       });
 
     const chat = openOrderChat(id, {
-      onMessage: upsert,
+      onMessage: (message) => { if (alive) upsert(message); },
       onOpen: () => setLive(true),
       onClose: () => setLive(false),
       onError: () => setLive(false),
@@ -87,21 +86,24 @@ export default function InstantChatScreen() {
     chatRef.current = chat;
     return () => {
       alive = false;
+      ac.abort();
       chat.close();
       chatRef.current = null;
     };
-  }, [id, upsert]);
+  }, [id, loadHistory, upsert]);
 
   // Поллинг-фолбэк без живого WS.
   useEffect(() => {
     if (live || !loaded || noChat) return;
+    const ac = new AbortController();
     const iv = window.setInterval(() => {
-      fetchOrderMessages(id)
-        .then(setMessages)
-        .catch(() => {});
+      loadHistory((signal) => fetchOrderMessages(id, signal), ac.signal).catch(() => {});
     }, 7000);
-    return () => window.clearInterval(iv);
-  }, [live, loaded, noChat, id]);
+    return () => {
+      window.clearInterval(iv);
+      ac.abort();
+    };
+  }, [live, loaded, noChat, id, loadHistory]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
