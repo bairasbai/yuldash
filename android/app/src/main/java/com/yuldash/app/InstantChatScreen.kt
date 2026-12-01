@@ -3,7 +3,7 @@ package com.yuldash.app
 // Чат такси-заказа (B7b-1): живой WebSocket (/ws/instant/{id}/chat) + REST-история/фолбэк.
 // Переиспользует чистую ленту ChatContent (RidesRequestsChatScreens) — та же механика, что
 // в чате брони: оптимистичная отправка, авто-реконнект, честные состояния загрузки/ошибки.
-// После done/отмены заказа сервер держит чат read-only — показываем спокойный баннер.
+// После поездки писать можно только пока сервер держит открытым окно «Забыл вещь?».
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -66,7 +66,26 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
     // Роль/статус заказа: заголовок («с водителем»/«с пассажиром») + read-only после завершения.
     var role by remember(orderId) { mutableStateOf("") }
     var orderStatus by remember(orderId) { mutableStateOf("") }
-    val readOnly = orderStatus == "done" || orderStatus == "cancelled" || orderStatus == "expired"
+    var lostItemUntil by remember(orderId) { mutableStateOf<String?>(null) }
+    val deadline = remember(orderStatus, lostItemUntil) { taxiChatDeadline(orderStatus, lostItemUntil) }
+    var windowClock by remember(orderId, deadline) { mutableStateOf(System.currentTimeMillis()) }
+    val readOnly = !taxiChatCanWrite(orderStatus, deadline, windowClock)
+    LaunchedEffect(orderId, deadline) {
+        val end = deadline ?: return@LaunchedEffect
+        while (true) {
+            windowClock = System.currentTimeMillis()
+            if (windowClock >= end) break
+            delay((end - windowClock).coerceAtMost(15_000))
+        }
+    }
+
+    suspend fun refreshOrder() {
+        ApiClient.getInstantOrder(orderId).onSuccess {
+            role = it.role
+            orderStatus = it.status
+            lostItemUntil = it.lostItemUntil
+        }
+    }
 
     val sendFailMsg = appText("Сообщение не отправлено. Повтори.", "Хәбәр ебәрелмәне. Ҡабатла.")
     val tooFastMsg = appText("Слишком быстро. Подожди минуту и продолжи.",
@@ -76,7 +95,7 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
     LaunchedEffect(orderId, historyTick) {
         historyLoading = true
         historyError = false
-        ApiClient.getInstantOrder(orderId).onSuccess { role = it.role; orderStatus = it.status }
+        refreshOrder()
         ApiClient.getOrderMessages(orderId)
             .onSuccess { messages = it }
             .onFailure { historyError = true }
@@ -90,9 +109,9 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 delay(15_000)
-                ApiClient.getInstantOrder(orderId).onSuccess { role = it.role; orderStatus = it.status }
-                // expired — тоже конечный статус (чат уже read-only): дальше опрашивать нечего.
-                if (orderStatus == "done" || orderStatus == "cancelled" || orderStatus == "expired") break
+                refreshOrder()
+                // Для done вторая сторона ещё может открыть окно «Забыл вещь».
+                if (orderStatus == "cancelled" || orderStatus == "expired") break
             }
         }
     }
@@ -113,15 +132,19 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
                 }
             },
             onConnected = { wsConnected = it },
-            // Сервер не принял сообщение (слишком быстрый поток). Убираем его с экрана и
+            // Сервер отклонил сообщение. Убираем его с экрана и
             // возвращаем текст в поле ввода — иначе оно висело бы как отправленное, а на
             // самом деле не ушло никуда.
-            onRejected = { tempId, _ ->
+            onRejected = { tempId, reason ->
                 scope.launch {
                     val lost = messages.firstOrNull { it.id == tempId }
                     messages = messages.filter { it.id != tempId }
                     if (lost != null && input.isBlank()) input = lost.text
-                    Toast.makeText(context, tooFastMsg, Toast.LENGTH_SHORT).show()
+                    val notice = if (reason == "read_only") {
+                        refreshOrder()
+                        appText("Чат доступен только для чтения", "Чат уҡыу өсөн генә")
+                    } else tooFastMsg
+                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
                 }
             },
         )
@@ -139,23 +162,48 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
         }
     }
 
+    // Чат мог открыться, пока экран уже был открыт и сокет был отклонён сервером.
+    LaunchedEffect(orderId, wsConnected, readOnly, orderStatus, lifecycleOwner) {
+        if (wsConnected || readOnly || orderStatus != "done") return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                ApiClient.getOrderMessages(orderId).onSuccess { messages = it }
+                delay(7_000)
+            }
+        }
+    }
+
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || sending || readOnly) return
+        if (text.isEmpty() || sending || !taxiChatCanWrite(orderStatus, deadline, System.currentTimeMillis())) return
+        val lostItemChat = orderStatus == "done"
         val tempId = tempSeq
         tempSeq -= 1
-        messages = messages + MessageDto(tempId, text, myId)   // оптимистично — сразу в ленту
-        input = ""
-        val viaWs = wsConnected && chatSocket.send(text, tempId)
+        if (!lostItemChat) {
+            messages = messages + MessageDto(tempId, text, myId)
+            input = ""
+        }
+        val viaWs = !lostItemChat && wsConnected && chatSocket.send(text, tempId)
         if (viaWs) return   // эхо WS заменит оптимистичное настоящим
         sending = true
         scope.launch {
             ApiClient.sendOrderMessage(orderId, text)
-                .onSuccess { ApiClient.getOrderMessages(orderId).onSuccess { messages = it } }
+                .onSuccess {
+                    if (lostItemChat) input = ""
+                    ApiClient.getOrderMessages(orderId).onSuccess { messages = it }
+                }
                 .onFailure {
                     messages = messages.filter { it.id != tempId }   // честно: не ушло — не показываем
-                    input = text
-                    Toast.makeText(context, serverSaid(it, sendFailMsg), Toast.LENGTH_LONG).show()
+                    if (input.isBlank()) input = text
+                    if (lostItemChat) {
+                        Toast.makeText(context, appText(
+                            "Не удалось подтвердить отправку. Проверь историю.",
+                            "Ебәреүҙе раҫлап булманы. Яҙышыу тарихын тикшер.",
+                        ), Toast.LENGTH_LONG).show()
+                        refreshOrder()
+                    } else {
+                        Toast.makeText(context, serverSaid(it, sendFailMsg), Toast.LENGTH_LONG).show()
+                    }
                 }
             sending = false
         }
@@ -176,7 +224,7 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
         // клавиатурой висела бы щель высотой с навигационную полосу.
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
             // WS восстанавливается → сообщения уходят по REST, честно показываем (не ошибка).
-            AnimatedVisibility(visible = !wsConnected && !readOnly && !historyLoading) {
+            AnimatedVisibility(visible = !wsConnected && !readOnly && !historyLoading && orderStatus != "done") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         .background(CanonMint, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -188,7 +236,7 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
                 }
             }
             // Поездка завершена → чат только для чтения (сервер новые сообщения не примет).
-            AnimatedVisibility(visible = readOnly) {
+            AnimatedVisibility(visible = readOnly && (orderStatus == "done" || orderStatus == "cancelled" || orderStatus == "expired")) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         .background(CanonSurface, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 8.dp),

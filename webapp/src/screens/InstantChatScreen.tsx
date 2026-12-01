@@ -3,8 +3,7 @@
 //  /taxi-chat/:orderId (зеркало chat.py: /instant/orders/{id}/messages
 //  + WS /ws/instant/{id}/chat).
 //
-//  Писать можно в активном заказе (accepted..onboard); после
-//  завершения/отмены — только чтение истории.
+//  Запись: активный заказ либо открытое окно «Забыл вещь?».
 // ================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -17,7 +16,8 @@ import {
   openOrderChat,
   type ChatMessage,
 } from "../api/chat";
-import { fetchInstantOrder, isUnlocked, type InstantOrder } from "../api/instant";
+import { fetchInstantOrder, type InstantOrder } from "../api/instant";
+import { taxiChatCanWrite, taxiChatDeadline } from "../utils/taxiChatWriteWindow";
 import { SubHeader } from "./ConsentsScreen";
 import { ChatPhotoButton, ChatMessageBody } from "../components/ChatPhoto";
 import { ChatVoiceButton, VoiceBubble } from "../components/ChatVoice";
@@ -27,12 +27,16 @@ import QuickReplies from "../components/QuickReplies";
 import { ChatFlagPlate, ChatSafetyDisclaimer } from "../components/ChatSafety";
 
 export default function InstantChatScreen() {
-  const { appText } = useLang();
-  const navigate = useNavigate();
   const { user } = useAuth();
   const { orderId } = useParams();
   const id = Number(orderId);
   const myId = user?.id ?? -1;
+  return <InstantChat key={`${myId}:${id}`} id={id} myId={myId} />;
+}
+
+function InstantChat({ id, myId }: { id: number; myId: number }) {
+  const { appText } = useLang();
+  const navigate = useNavigate();
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -44,20 +48,42 @@ export default function InstantChatScreen() {
   const [noChat, setNoChat] = useState(false); // чат ещё не открыт (до accept)
   const endRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<ReturnType<typeof openOrderChat> | null>(null);
+  const restSending = useRef(false);
+  const deadline = taxiChatDeadline(order?.status, order?.lost_item_until);
+  const [deadlineTick, setDeadlineTick] = useState(0);
+  useEffect(() => {
+    if (deadline === null) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => setDeadlineTick((value) => value + 1), Math.min(remaining, 15_000));
+    return () => window.clearTimeout(timer);
+  }, [deadline, deadlineTick]);
 
   const upsert = useCallback((m: ChatMessage) => {
     setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
   }, []);
 
-  // Заголовок: имя собеседника из заказа. Отменяем при уходе с экрана —
-  // иначе ответ прилетает в размонтированный компонент.
+  // Обновляем и завершённый заказ: окно может открыть второй участник.
   useEffect(() => {
     if (!id) return;
     const ac = new AbortController();
-    fetchInstantOrder(id, ac.signal)
-      .then(setOrder)
-      .catch(() => {});
-    return () => ac.abort();
+    let timer: number | undefined;
+    async function refresh() {
+      try {
+        const next = await fetchInstantOrder(id, ac.signal);
+        if (ac.signal.aborted) return;
+        setOrder(next);
+        if (next.status !== "done" && !taxiChatCanWrite(next.status, null, 0)) return;
+      } catch {
+        if (ac.signal.aborted) return;
+      }
+      timer = window.setTimeout(refresh, 15_000);
+    }
+    void refresh();
+    return () => {
+      ac.abort();
+      window.clearTimeout(timer);
+    };
   }, [id]);
 
   // История + WS.
@@ -107,45 +133,57 @@ export default function InstantChatScreen() {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages]);
 
-  const readOnly = order ? !isUnlocked(order.status) : false;
+  const canWrite = () => taxiChatCanWrite(order?.status, deadline, Date.now());
+  const readOnly = !canWrite();
+  const lostItemChat = order?.status === "done";
+  const unconfirmedMessage = appText(
+    "Не удалось подтвердить отправку. Проверь историю.",
+    "Ебәреүҙе раҫлап булманы. Яҙышыу тарихын тикшер.",
+  );
   const peer =
     order?.role === "driver"
       ? order?.passenger_name || appText("Пассажир", "Юлаусы")
       : order?.driver_name || appText("Водитель", "Йөрөтөүсе");
 
   // Общая отправка (поле ввода и быстрые ответы): живой сокет, фолбэк — REST.
-  async function sendText(t: string) {
-    if (!t) return;
-    const sentLive = chatRef.current?.send(t);
-    if (!sentLive) {
-      try {
-        const m = await sendOrderMessageRest(id, t);
-        upsert(m);
-      } catch (e) {
-        if (e instanceof ApiError) setText(t);
-      }
+  async function sendText(t: string, fromInput = false) {
+    if (!t || !canWrite() || restSending.current) return;
+    if (fromInput) setText("");
+    const sentLive = !lostItemChat && chatRef.current?.send(t);
+    if (sentLive) return;
+    restSending.current = true;
+    try {
+      const m = await sendOrderMessageRest(id, t);
+      setAttachNote("");
+      upsert(m);
+    } catch {
+      setText((draft) => draft || t);
+      setAttachNote(unconfirmedMessage);
+    } finally {
+      restSending.current = false;
     }
   }
 
-  /** Голос уходит по REST: сокет передаёт только текст, а ссылку надо положить в поле. */
+  /** Голос уходит по REST: сокет передаёт только текст. */
   async function sendVoice(voiceUrl: string) {
+    if (!canWrite() || restSending.current) {
+      setAttachNote(unconfirmedMessage);
+      return;
+    }
+    restSending.current = true;
     try {
       const m = await sendOrderMessageRest(id, "", voiceUrl);
+      setAttachNote("");
       upsert(m);
     } catch {
-      // Запись ушла на сервер, а сообщение с ней — нет. Человек уверен, что
-      // его услышали, поэтому молчать здесь нельзя.
-      setAttachNote(
-        appText("Голосовое не ушло. Запиши ещё раз.", "Тауыш китмәне. Тағы яҙып ҡара.")
-      );
+      setAttachNote(unconfirmedMessage);
+    } finally {
+      restSending.current = false;
     }
   }
 
   async function send() {
-    const t = text.trim();
-    if (!t) return;
-    setText("");
-    await sendText(t);
+    await sendText(text.trim(), true);
   }
 
   return (
@@ -199,18 +237,16 @@ export default function InstantChatScreen() {
             })}
             <div ref={endRef} />
           </div>
-          {readOnly ? (
+          {attachNote && (
+            <div className="chat__queued" role="status">{attachNote}</div>
+          )}
+          {readOnly ? order && (
             <div className="chat__readonly">
               {appText("Поездка завершена — чат доступен только для чтения.", "Сәфәр тамамланды — чат тик уҡыу өсөн.")}
             </div>
           ) : (
             <>
               {/* Быстрые ответы — один тап отправляет готовую фразу */}
-              {attachNote && (
-                <div className="chat__queued" role="status">
-                  {attachNote}
-                </div>
-              )}
               <QuickReplies onPick={(t) => void sendText(t)} />
               <div className="chat__input">
               <input

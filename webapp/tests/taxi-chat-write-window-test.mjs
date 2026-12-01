@@ -1,0 +1,20 @@
+import assert from "node:assert/strict";
+import { taxiChatCanWrite, taxiChatDeadline } from "./.bundles/taxi-chat-write-window.mjs";
+
+const since = "2026-12-01T10:00:00.123456";
+const end = Date.parse("2026-12-01T10:00:00.123Z");
+assert.equal(taxiChatDeadline("done", since), end);
+assert.equal(taxiChatDeadline("done", "2026-12-01T15:00:00.123456+05:00"), end);
+assert.equal(taxiChatDeadline("done", "2026-12-01T07:00:00.123456-03:00"), end);
+assert.equal(taxiChatDeadline("done", "2026-12-01"), null);
+assert.equal(taxiChatDeadline("done", "invalid"), null);
+assert.equal(taxiChatDeadline("cancelled", since), null);
+assert.equal(taxiChatCanWrite("done", end, end - 1), true);
+assert.equal(taxiChatCanWrite("done", end, end), false);
+assert.equal(taxiChatCanWrite("done", null, end), false);
+assert.equal(taxiChatCanWrite("accepted", null, end), true);
+assert.equal(taxiChatCanWrite("arriving", null, end), true);
+assert.equal(taxiChatCanWrite("onboard", null, end), true);
+assert.equal(taxiChatCanWrite("expired", end, end - 1), false);
+assert.equal(taxiChatCanWrite(undefined, null, end), false);
+console.log("✓ Taxi chat: UTC, exact expiry, active orders, and closed statuses");

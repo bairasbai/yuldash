@@ -166,6 +166,7 @@ const ALL_SUITES = [
   { test: "driver-offer-accept-race-test", src: null, out: null, bundle: false },
   // Чат поездки — отдельная страница: непрочитанные, «лента внизу», клавиатура (логика)…
   { test: "trip-chat-test", src: null, out: null, bundle: false },
+  { test: "taxi-chat-write-window-test", src: "src/utils/taxiChatWriteWindow.ts", out: "taxi-chat-write-window.mjs", bundle: true },
   // …и структура: строка ввода прибита к низу экрана, входы из поездки и списка чатов.
   { test: "trip-chat-page-test", src: null, out: null, bundle: false },
   { test: "chat-mutation-unknown-test", src: null, out: null, bundle: false },
