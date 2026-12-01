@@ -59,7 +59,7 @@ def _hidden_receipt(msg: Message, user_id: int, key: Optional[str]):
 # отрицательных, /ws/map — на 2_000_000_000. Чат заказа кладём на 1_500_000_000 + order_id:
 # не пересекается ни с чем (booking_id до этих величин не дорастёт).
 INSTANT_CHAT_KEY_BASE = 1_500_000_000
-# Писать можно ТОЛЬКО в активном заказе (после accept и до done/отмены).
+# Основное окно записи: после accept и до done/отмены.
 ORDER_CHAT_WRITABLE = (InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard)
 # Читать историю можно и после завершения/отмены (read-only) — для споров/чека/забытых вещей.
 ORDER_CHAT_READABLE = ORDER_CHAT_WRITABLE + (InstantOrderStatus.done, InstantOrderStatus.cancelled)
@@ -213,6 +213,16 @@ def _parcel_for_chat(session: Session, parcel_id: int, user_id: int, write: bool
     return parcel
 
 
+def _order_chat_can_write(order: InstantOrder) -> bool:
+    # «Забыл вещь» открывает запись только для завершённого заказа. REST и
+    # WebSocket используют одно окно, чтобы выбор транспорта не менял результат.
+    return order.status in ORDER_CHAT_WRITABLE or (
+        order.status == InstantOrderStatus.done
+        and order.lost_item_until is not None
+        and utcnow() < order.lost_item_until
+    )
+
+
 def _order_for_chat(session: Session, order_id: int, user_id: int, write: bool) -> InstantOrder:
     """Доступ к чату заказа: ТОЛЬКО участники (пассажир + НАЗНАЧЕННЫЙ водитель — кандидат
     с оффером участником ещё не является). Окно статусов: писать — accepted..onboard,
@@ -224,15 +234,8 @@ def _order_for_chat(session: Session, order_id: int, user_id: int, write: bool) 
     is_driver = order.driver_id is not None and user_id == order.driver_id
     if not (is_passenger or is_driver):
         raise herr(403, "Нет доступа к чату этого заказа", "Был заказ яҙышыуына рөхсәт юҡ")
-    allowed = ORDER_CHAT_WRITABLE if write else ORDER_CHAT_READABLE
-    # Забытые вещи: участник завершённого заказа нажал «забыл вещь» → чат снова открыт на запись
-    # до lost_item_until (48ч). Иначе связаться было НЕЧЕМ: телефон виден только пока заказ
-    # активен, а чат после done — только на чтение. Телефон в машине = потерян навсегда.
-    if write and order.status not in allowed:
-        until = getattr(order, "lost_item_until", None)
-        if until is not None and until > utcnow():
-            return order
-    if order.status not in allowed:
+    allowed = _order_chat_can_write(order) if write else order.status in ORDER_CHAT_READABLE
+    if not allowed:
         # До accept — чата ещё нет; после done/отмены запись закрыта (история читается).
         if write and order.status in ORDER_CHAT_READABLE:
             raise herr(409, "Поездка завершена — чат только для чтения",
@@ -420,7 +423,7 @@ async def websocket_endpoint(websocket: WebSocket, booking_id: int):
 async def instant_chat_ws(websocket: WebSocket, order_id: int):
     """WebSocket чата такси-заказа — зеркало booking-чата. Токен ТОЛЬКО первым сообщением
     {"type":"auth","token":...} (query-string утекает в логи прокси). Доступ: участники
-    заказа, писать можно пока заказ активен (accepted..onboard)."""
+    заказа, писать можно в активном заказе или в окне «Забыл вещь»."""
     await websocket.accept()
     token = None
     try:
@@ -475,13 +478,14 @@ async def instant_chat_ws(websocket: WebSocket, order_id: int):
                             await websocket.close(code=1008, reason="Token revoked")
                             break
                 with Session(engine) as session:
+                    o2 = session.get(InstantOrder, order_id)
+                    if o2 is None or (o2.passenger_id, o2.driver_id) != (passenger_id, driver_id):
+                        break
                     if is_blocked(session, user_id, other_id):
                         continue
-                    # Заказ мог завершиться, пока сокет висел: перепроверяем окно записи —
-                    # после done/отмены новые сообщения не принимаем (read-only).
-                    o2 = session.get(InstantOrder, order_id)
-                    if not o2 or o2.status not in ORDER_CHAT_WRITABLE:
-                        break
+                    if not _order_chat_can_write(o2):
+                        await _reject(websocket, payload, reason="read_only", status_code=409)
+                        continue
                     # Анти-флуд (см. пояснение в booking-чате): сокет не должен обходить REST-потолок.
                     if _chat_burst_reached(session, user_id, Message.order_id == order_id):
                         await _reject(websocket, payload)
