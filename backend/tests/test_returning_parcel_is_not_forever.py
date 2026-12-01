@@ -1,22 +1,9 @@
-"""«Везу обратно» — не вечный статус (независимая проверка аудита 2026-08-07).
-
-Из `returning` вели только две двери, и обе ручные: курьер жмёт «Вернул отправителю» либо
-вмешивается админ. Курьер пропал на обратном пути — заявка висит, пока Александр не разберёт
-её руками. Отправителю отмена в этом статусе запрещена, а ночная чистка закрывала только
-`created`.
-
-Для `in_transit` отсутствие автоматики решено осознанно и записано в коде: посылка у человека
-в руках, закрывать её по таймеру вредно. Про `returning` просто не подумали — а там посылка
-едет НАЗАД, отправитель её уже не ждёт, и держать заявку живой смысла нет.
-
-Заодно: `returned` — такой же терминальный статус, как `delivered` и `canceled`
-(`parcels._FINAL_STATUSES`), но в правило ночной чистки его забыли добавить. Возвращённые
-доставки копились в базе вечно.
-"""
+"""Ночная чистка сохраняет ответственность за посылку до явного возврата."""
 from datetime import timedelta
 
 from sqlmodel import Session
 
+from app import cleanup
 from app.cleanup import _rules, close_stale_parcels
 from app.config import settings
 from app.db import engine
@@ -24,9 +11,9 @@ from app.models import ParcelDelivery
 from app.timeutil import utcnow
 
 
-def _parcel(status: str, age_days: int, sender_id: int) -> int:
+def _parcel(status: str, age_days: int, sender_id: int, courier_id: int | None = None) -> int:
     with Session(engine) as s:
-        p = ParcelDelivery(sender_id=sender_id, status=status,
+        p = ParcelDelivery(sender_id=sender_id, courier_id=courier_id, status=status,
                            from_city="Баймак", to_city="Сибай",
                            created_at=utcnow() - timedelta(days=age_days))
         s.add(p)
@@ -35,18 +22,44 @@ def _parcel(status: str, age_days: int, sender_id: int) -> int:
         return p.id
 
 
-def test_stuck_returning_parcel_is_closed(user_factory):
-    """Курьер пропал на обратном пути — заявка не должна висеть до вмешательства человека."""
+def test_old_order_return_started_today_survives_cleanup_and_can_be_confirmed(
+    client, user_factory, monkeypatch,
+):
     sender = user_factory("Отправитель")
-    old = settings.parcel_open_days
-    pid = _parcel("returning", age_days=old + 5, sender_id=sender["id"])
+    courier = user_factory("Курьер")
+    age = settings.parcel_open_days + 5
+    pid = _parcel("in_transit", age, sender["id"], courier["id"])
+    expired = _parcel("created", age, sender["id"])
+    started = client.post(f"/parcels/{pid}/return-start", headers=courier["auth"])
+    assert started.status_code == 200, started.text
 
-    close_stale_parcels()
+    notices = []
+    monkeypatch.setattr(cleanup, "_notify_closed", lambda kind, rows: notices.extend(
+        (kind, parcel_id, uid) for parcel_id, uid in rows
+    ))
+    now = utcnow()
+    assert close_stale_parcels(now) == 1
+    assert close_stale_parcels(now + timedelta(days=1)) == 0
+    assert notices == [("parcel", expired, sender["id"])]
 
     with Session(engine) as s:
-        assert s.get(ParcelDelivery, pid).status == "returned", (
-            "доставка застряла в «везу обратно» — из этого статуса нет автоматического выхода"
+        parcel = s.get(ParcelDelivery, pid)
+        assert (parcel.status, parcel.courier_id, parcel.returned_at) == (
+            "returning", courier["id"], None,
         )
+        assert s.get(ParcelDelivery, expired).status == "canceled"
+
+    first = client.post(f"/parcels/{pid}/return-done", headers=courier["auth"])
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "returned"
+    with Session(engine) as s:
+        closed_at = s.get(ParcelDelivery, pid).returned_at
+        assert closed_at is not None
+
+    again = client.post(f"/parcels/{pid}/return-done", headers=courier["auth"])
+    assert again.status_code == 200, again.text
+    with Session(engine) as s:
+        assert s.get(ParcelDelivery, pid).returned_at == closed_at
 
 
 def test_fresh_returning_parcel_is_left_alone(user_factory):
