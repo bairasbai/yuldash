@@ -759,7 +759,47 @@ def close_stale_parcels(now=None) -> int:
     # Возраст объявления не доказывает возврат. Пока вещь у курьера
     # (in_transit/returning), ни назначение, ни статус здесь не меняем.
     _notify_closed("parcel", victims)
+    _remind_unconfirmed_returns(created_cut)
     return n
+
+
+_RETURN_NOTICE_RU = "Возврат посылки не подтверждён"
+
+
+def _remind_unconfirmed_returns(created_cut) -> None:
+    from sqlmodel import Session, select
+
+    from .models import Notification, ParcelDelivery
+    from .services import push_notification
+
+    def still_waiting(session, parcel_id, sender_id):
+        parcel = session.exec(select(ParcelDelivery).where(
+            ParcelDelivery.id == parcel_id,
+        ).with_for_update()).first()
+        if not parcel or parcel.status != "returning" or parcel.sender_id != sender_id:
+            return False
+        # В пределах обычного срока хранения уведомлений не повторяем напоминание.
+        notice = select(Notification.id).where(
+            Notification.user_id == sender_id,
+            Notification.ref_kind == "parcel",
+            Notification.ref_id == parcel_id,
+            Notification.title_ru == _RETURN_NOTICE_RU,
+        ).limit(1)
+        return session.exec(notice).first() is None
+
+    with Session(engine) as session:
+        rows = session.exec(select(ParcelDelivery.id, ParcelDelivery.sender_id).where(
+            ParcelDelivery.status == "returning", ParcelDelivery.created_at < created_cut,
+        )).all()
+        for parcel_id, sender_id in rows:
+            push_notification(
+                session, sender_id, "system", _RETURN_NOTICE_RU,
+                "Бандеролде кире ҡайтарыу раҫланмаған",
+                "Если посылку ещё не вернули, обратись в поддержку.",
+                "Бандеролде әле кире ҡайтармаһалар, ярҙам хеҙмәтенә мөрәжәғәт ит.",
+                ref_kind="parcel", ref_id=parcel_id,
+                record_if=lambda guarded_session: still_waiting(guarded_session, parcel_id, sender_id),
+            )
 
 
 

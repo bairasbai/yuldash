@@ -592,14 +592,20 @@ def test_обещание_про_пропавшую_посылку_не_врут
                            status="returning", created_at=utcnow() - timedelta(days=400))
         s.add(p)
         s.commit()
+        pid = p.id
 
-    close_stale_parcels()
+    now = utcnow()
+    close_stale_parcels(now)
+    close_stale_parcels(now + timedelta(days=1))
 
     with Session(engine) as s:
+        parcel = s.get(ParcelDelivery, pid)
+        assert (parcel.status, parcel.courier_id, parcel.returned_at) == ("returning", cur["id"], None)
         texts = [(n.title_ru, n.body_ru) for n in
                  s.exec(_sel(Notification).where(Notification.user_id == snd["id"])).all()]
-    assert texts, "отправителю не сказали ничего"
+    assert len(texts) == 1, f"ожидали одно напоминание без закрытия: {texts}"
     joined = " ".join(t + " " + b for t, b in texts).lower()
+    assert "закрыли" not in joined, texts
     assert "никто не взял" not in joined, f"человеку соврали про его вещь: {texts}"
     assert "поддержк" in joined, f"не сказали, куда идти искать: {texts}"
 
