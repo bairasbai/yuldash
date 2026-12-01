@@ -10,18 +10,18 @@
 //  После вручения/возврата/отмены чат остаётся на чтение, но не
 //  на запись — история спора никуда не девается.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchParcelMessages,
   sendParcelMessageRest,
   openParcelChat,
-  type ChatMessage,
 } from "../api/chat";
 import { fetchMyParcels, fetchCarrying, type Parcel } from "../api/parcels";
+import { useRecentChatHistory } from "../utils/useRecentChatHistory";
 import { SubHeader } from "./ConsentsScreen";
 import { ChatPhotoButton, ChatMessageBody } from "../components/ChatPhoto";
 import { ChatVoiceButton, VoiceBubble } from "../components/ChatVoice";
@@ -51,15 +51,20 @@ function ParcelQuickReplies({ onPick }: { onPick: (t: string) => void }) {
 }
 
 export default function ParcelChatScreen() {
-  const { appText } = useLang();
-  const navigate = useNavigate();
   const { user } = useAuth();
   const { parcelId } = useParams();
   const id = Number(parcelId);
   const myId = user?.id ?? -1;
+  const generation = getSessionGeneration();
+  return <ParcelChat key={`${generation}:${myId}:${id}`} id={id} myId={myId} generation={generation} />;
+}
+
+function ParcelChat({ id, myId, generation }: { id: number; myId: number; generation: string }) {
+  const { appText } = useLang();
+  const navigate = useNavigate();
 
   const [parcel, setParcel] = useState<Parcel | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const { messages, upsert, loadHistory } = useRecentChatHistory(generation);
   const [text, setText] = useState("");
   const [live, setLive] = useState(false);
   /** Вложение (голосовое или фото) не ушло — говорим об этом человеку. */
@@ -68,10 +73,6 @@ export default function ParcelChatScreen() {
   const [noChat, setNoChat] = useState(false); // курьер ещё не взял посылку
   const endRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<ReturnType<typeof openParcelChat> | null>(null);
-
-  const upsert = useCallback((m: ChatMessage) => {
-    setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-  }, []);
 
   // Шапка: кто на той стороне. Ищем посылку среди своих и среди тех, что везу.
   useEffect(() => {
@@ -91,11 +92,10 @@ export default function ParcelChatScreen() {
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    fetchParcelMessages(id)
-      .then((list) => {
-        if (!alive) return;
-        setMessages(list);
-        setLoaded(true);
+    const ac = new AbortController();
+    loadHistory((signal) => fetchParcelMessages(id, signal), ac.signal)
+      .then(() => {
+        if (alive) setLoaded(true);
       })
       .catch((e) => {
         if (!alive) return;
@@ -105,7 +105,7 @@ export default function ParcelChatScreen() {
       });
 
     const chat = openParcelChat(id, {
-      onMessage: upsert,
+      onMessage: (message) => { if (alive) upsert(message); },
       onOpen: () => setLive(true),
       onClose: () => setLive(false),
       onError: () => setLive(false),
@@ -113,21 +113,24 @@ export default function ParcelChatScreen() {
     chatRef.current = chat;
     return () => {
       alive = false;
+      ac.abort();
       chat.close();
       chatRef.current = null;
     };
-  }, [id, upsert]);
+  }, [id, loadHistory, upsert]);
 
   // Поллинг-фолбэк без живого WS.
   useEffect(() => {
     if (live || !loaded || noChat) return;
+    const ac = new AbortController();
     const iv = window.setInterval(() => {
-      fetchParcelMessages(id)
-        .then(setMessages)
-        .catch(() => {});
+      loadHistory((signal) => fetchParcelMessages(id, signal), ac.signal).catch(() => {});
     }, 7000);
-    return () => window.clearInterval(iv);
-  }, [live, loaded, noChat, id]);
+    return () => {
+      window.clearInterval(iv);
+      ac.abort();
+    };
+  }, [live, loaded, noChat, id, loadHistory]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
