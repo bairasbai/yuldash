@@ -515,7 +515,7 @@ def settle_courier_waiting(session: Session, parcel, now=None) -> int:
 
     На чьей стороне ждали, решает статус: `accepted` — курьер стоит у отправителя,
     `in_transit` — у получателя, `returning` — снова у отправителя (везёт коробку назад).
-    Ничего не ждали → ноль, счётчик не двигаем.
+    Ничего не ждали → ноль, счётчик не двигаем. Коммит оставляем переходу стадии.
 
     При ВОЗВРАТЕ цену доставки не трогаем: услуга не оказана, платить за неё никто не будет,
     а это число служит потолком компенсации — подними мы его, потолок поехал бы вслед за
@@ -538,7 +538,6 @@ def settle_courier_waiting(session: Session, parcel, now=None) -> int:
             parcel.delivery_price_kop = int(parcel.delivery_price_kop or 0) + добавили
     parcel.waiting_started_at = None
     session.add(parcel)
-    session.commit()
     return добавили
 
 

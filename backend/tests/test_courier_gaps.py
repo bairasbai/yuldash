@@ -269,6 +269,78 @@ def test_admin_can_rescue_stuck_parcel(client, user_factory):
     assert p.status == "returned" and p.commission_kop == 0 and p.commission_paid is True
 
 
+@pytest.mark.parametrize("state", ["in_transit", "returning"])
+def test_admin_cannot_release_parcel_after_pickup(client, user_factory, state):
+    admin = user_factory(name="ГапАдминЗабор", role=UserRole.admin)
+    courier = _make_courier(client, user_factory, name="ГапКурьерЗабор")
+    sender = user_factory(name="ГапОтправительЗабор")
+    pid = _order(client, sender)["id"]
+    assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
+    photo = upload_evidence(client, courier["auth"])
+    assert client.post(f"/parcels/{pid}/status", headers=courier["auth"],
+                       json={"status": "in_transit", "pickup_photo_url": photo}).status_code == 200
+    if state == "returning":
+        assert client.post(f"/parcels/{pid}/return-start", headers=courier["auth"]).status_code == 200
+    before = _parcel(pid)
+    assert before.status == state and before.pickup_photo_url
+    for _ in range(2):
+        response = client.post(f"/admin/parcels/{pid}/release-courier",
+                               headers=admin["auth"], json={"reason": "нужна замена"})
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == "parcel_custody_release_blocked"
+    after = _parcel(pid)
+    assert after.status == state and after.courier_id == courier["id"]
+    assert after.pickup_photo_url == before.pickup_photo_url
+    assert after.accepted_at == before.accepted_at
+    assert after.return_reason == before.return_reason
+    if state == "returning":
+        assert client.post(f"/parcels/{pid}/return-done", headers=courier["auth"]).status_code == 200
+
+
+def test_parcel_pickup_and_waiting_are_committed_together(client, user_factory):
+    from datetime import timedelta
+
+    from sqlalchemy import event
+
+    from app.routers.parcels import ParcelStatusIn, parcel_status
+    from app.timeutil import utcnow
+
+    courier = _make_courier(client, user_factory, name="ГапОжиданиеЗабора")
+    sender = user_factory(name="ГапОжиданиеОтправитель")
+    pid = _order(client, sender)["id"]
+    assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
+    with Session(engine) as session:
+        parcel = session.get(M.ParcelDelivery, pid)
+        parcel.waiting_started_at = utcnow() - timedelta(minutes=10)
+        session.commit()
+    before = _parcel(pid)
+
+    with Session(engine) as session:
+        actor = session.get(M.User, courier["id"])
+
+        def fail_before_pickup_commit(db):
+            if any(isinstance(row, M.ParcelDelivery) and row.status == "in_transit"
+                   for row in db.dirty):
+                raise RuntimeError("synthetic pickup failure")
+
+        event.listen(session, "before_commit", fail_before_pickup_commit)
+        with pytest.raises(RuntimeError, match="synthetic pickup failure"):
+            parcel_status(pid, ParcelStatusIn(status="in_transit"), actor, session)
+        session.rollback()
+
+    after = _parcel(pid)
+    assert after.status == "accepted"
+    assert after.waiting_started_at == before.waiting_started_at
+    assert after.waiting_sender_kop == before.waiting_sender_kop
+    assert after.delivery_price_kop == before.delivery_price_kop
+
+    assert client.post(f"/parcels/{pid}/status", headers=courier["auth"],
+                       json={"status": "in_transit"}).status_code == 200
+    picked_up = _parcel(pid)
+    assert picked_up.status == "in_transit" and picked_up.waiting_started_at is None
+    assert picked_up.waiting_sender_kop > before.waiting_sender_kop
+
+
 def test_admin_cancel_parcel_is_idempotent(client, user_factory):
     admin = user_factory(name="ГапАдмин3", role=UserRole.admin)
     sender = user_factory(name="ГапОтпр8")
