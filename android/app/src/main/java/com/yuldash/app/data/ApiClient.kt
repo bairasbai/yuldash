@@ -1465,12 +1465,8 @@ object ApiClient {
 
     // ---------- Заявки ↔ водители: лента, отклики, принятие ----------
     suspend fun getRequestsFeed(onRoute: Boolean = false): Result<ScannedFeed<RequestFeedDto>> =
-        call("GET", "/requests/feed" + if (onRoute) "?on_route=true" else "", null, auth = true).mapCatching { obj ->
-            val arr = obj.getJSONArray("items")
-            ScannedFeed((0 until arr.length()).map { i ->
-                parseRequestFeedDto(arr.getJSONObject(i))
-            }, partial = obj.optBoolean("_partial", false))
-        }
+        call("GET", "/requests/feed" + if (onRoute) "?on_route=true" else "", null, auth = true)
+            .mapCatching(::parseRequestsFeed)
 
     suspend fun respondToRequest(requestId: Int, price: Int, comment: String, rideId: Int? = null): Result<Unit> =
         call("POST", "/requests/$requestId/respond", JSONObject().put("price", price).put("comment", comment).apply { rideId?.let { put("ride_id", it) } }, auth = true).map { }.onSuccess { Analytics.log("respond_request") }
