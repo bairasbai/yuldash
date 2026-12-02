@@ -17,8 +17,14 @@ import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.RequestTravelerApi
+import com.yuldash.app.data.ResponseDto
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+private data class UnconfirmedResponseAction(val id: Int, val status: String, val error: String) {
+    fun isConfirmed(row: ResponseDto): Boolean =
+        row.id == id && row.status == status && (status != "accepted" || row.acceptedBookingId != null)
+}
 
 // Экран откликов на заявку пассажира вынесен из RidesRequestsChatScreens.kt: обёртка выросла на
 // защите границы входа и роли (поздний ответ чужому аккаунту не применяется), а общий файл расти
@@ -42,10 +48,11 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
     var accepting by remember(requestId, session, ownerRole) { mutableStateOf(false) }
     var travelerFor by remember(requestId, session, ownerRole) { mutableStateOf<Int?>(null) }
     var reloadTick by remember(requestId, session, ownerRole) { mutableStateOf(0) }
-    var pendingFailure by remember(requestId, session, ownerRole) { mutableStateOf<Pair<Int, String>?>(null) }
+    var pendingFailure by remember(requestId, session, ownerRole) { mutableStateOf<UnconfirmedResponseAction?>(null) }
     var acceptingId by remember(requestId, session, ownerRole) { mutableStateOf<Int?>(null) }
     var counterFor by remember(requestId, session, ownerRole) { mutableStateOf<com.yuldash.app.data.ResponseDto?>(null) }
     val failMsg = appText("Не получилось принять", "Ҡабул итеп булманы")
+    val declineFail = appText("Не получилось отказаться.", "Баш тартып булманы.")
     // Своя цена нужна только пустому экрану — но узнать её можно лишь из списка заявок.
     // Молчит сервер — кнопка «Поднять цену» просто не появится, врать цифрой нельзя.
     var myRequest by remember(requestId, session, ownerRole) { mutableStateOf<com.yuldash.app.data.RequestDto?>(null) }
@@ -70,10 +77,8 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
         result.onSuccess { resps = it }.onFailure { error = true }
         loading = false
         if (failure != null && pendingFailure == failure) {
-            val saved = result.getOrNull()?.any {
-                it.id == failure.first && it.status == "accepted" && it.acceptedBookingId != null
-            } == true
-            if (!saved) Toast.makeText(ctx, failure.second, Toast.LENGTH_LONG).show()
+            val saved = result.getOrNull()?.any(failure::isConfirmed) == true
+            if (!saved) Toast.makeText(ctx, failure.error, Toast.LENGTH_LONG).show()
             pendingFailure = null
             accepting = false
         }
@@ -129,7 +134,7 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
                                 accepting = false
                                 travelerFor = id
                             } else {
-                                pendingFailure = id to serverSaid(it, failMsg)
+                                pendingFailure = UnconfirmedResponseAction(id, "accepted", serverSaid(it, failMsg))
                                 reloadTick++
                             }
                         }
@@ -143,9 +148,17 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
                 accepting = true; val id = r.id
                 scope.launch {
                     if (!current()) return@launch
-                    ApiClient.declineResponse(id)
-                        .onFailure { if (current()) Toast.makeText(ctx, (it as? com.yuldash.app.data.ApiException)?.message ?: failMsg, Toast.LENGTH_SHORT).show() }
-                    if (current()) { accepting = false; reloadTick++ }
+                    val result = ApiClient.declineResponse(id)
+                    if (!current()) return@launch
+                    val failure = result.exceptionOrNull()
+                    val code = (failure as? ApiException)?.status
+                    if (failure != null && (code == null || code == 0 || code == 408 || code >= 500)) {
+                        pendingFailure = UnconfirmedResponseAction(id, "declined", declineFail)
+                    } else {
+                        if (failure != null) Toast.makeText(ctx, serverSaid(failure, declineFail), Toast.LENGTH_LONG).show()
+                        accepting = false
+                    }
+                    reloadTick++
                 }
             },
             modifier = Modifier.padding(padding),

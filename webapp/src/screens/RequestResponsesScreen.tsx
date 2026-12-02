@@ -46,7 +46,7 @@ export default function RequestResponsesScreen() {
   const loading = useRef<AbortController | null>(null);
   const acting = useRef<AbortController | null>(null);
   const actionBusy = useRef(false);
-  const unconfirmedAccept = useRef<number | null>(null);
+  const unconfirmedAction = useRef<{ id: number; status: "accepted" | "declined" } | null>(null);
   const current = () => mounted.current && owner.current === ownerKey && generation === getSessionGeneration();
 
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
@@ -67,7 +67,7 @@ export default function RequestResponsesScreen() {
 
   useEffect(() => {
     mounted.current = true;
-    unconfirmedAccept.current = null;
+    unconfirmedAction.current = null;
     setTravelerFor(null);
     setItems([]); setMatches(null); setMatchesPartial(false); setOpenedRide(null); setCounterFor(null); setCounterPrice(""); setError(null); setAccepting(null); setBargaining(false); setDeclining(false);
     return () => { mounted.current = false; loading.current?.abort(); acting.current?.abort(); actionBusy.current = false; };
@@ -88,9 +88,10 @@ export default function RequestResponsesScreen() {
           if (!current() || signal.aborted) return;
           setItems(list);
           setStatus("ready");
-          if (unconfirmedAccept.current !== null && list.some(r => r.id === unconfirmedAccept.current
-            && r.status === "accepted" && isResponseBookingId(r.accepted_booking_id))) {
-            unconfirmedAccept.current = null;
+          const pending = unconfirmedAction.current;
+          if (pending && list.some(r => r.id === pending.id && r.status === pending.status
+            && (pending.status === "declined" || isResponseBookingId(r.accepted_booking_id)))) {
+            unconfirmedAction.current = null;
             setError(null);
           }
         })
@@ -125,7 +126,7 @@ export default function RequestResponsesScreen() {
   async function accept(responseId: number) {
     if (!current() || actionBusy.current) return;
     actionBusy.current = true;
-    unconfirmedAccept.current = null;
+    unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
     setAccepting(responseId);
     setError(null);
@@ -151,7 +152,7 @@ export default function RequestResponsesScreen() {
       );
       setAccepting(null);
       if (!(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status === 409 || e.status >= 500) {
-        unconfirmedAccept.current = responseId;
+        unconfirmedAction.current = { id: responseId, status: "accepted" };
         load();
       }
     } finally { if (acting.current === ac) actionBusy.current = false; }
@@ -162,7 +163,7 @@ export default function RequestResponsesScreen() {
     const value = Number(counterPrice);
     if (!Number.isFinite(value) || value <= 0 || !current() || actionBusy.current) return;
     actionBusy.current = true;
-    unconfirmedAccept.current = null;
+    unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
     setBargaining(true);
     setError(null);
@@ -190,14 +191,17 @@ export default function RequestResponsesScreen() {
   async function refuse(r: ResponseItem) {
     if (!current() || actionBusy.current) return;
     actionBusy.current = true;
-    unconfirmedAccept.current = null;
+    unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
     setDeclining(true);
     setError(null);
     try {
       await declineResponse(r.id, ac.signal);
-    } catch {
+    } catch (e) {
       if (!current() || ac.signal.aborted) return;
+      if (!(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status >= 500) {
+        unconfirmedAction.current = { id: r.id, status: "declined" };
+      }
       setError(appText("Не получилось отказаться.", "Баш тартып булманы."));
     } finally {
       if (current() && !ac.signal.aborted) { setDeclining(false); load(); }

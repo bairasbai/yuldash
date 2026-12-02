@@ -778,6 +778,33 @@ def _notify_storm(s: Session, user_id: int, ref_kind: str, ref_id: "int | None")
     return False
 
 
+def stage_notification(
+    session: Session, user_id: int, ntype: str,
+    title_ru: str, title_ba: str, body_ru: str, body_ba: str,
+    ref_kind: str = "", ref_id: int | None = None,
+) -> Notification:
+    """Добавить запись центра уведомлений в текущую транзакцию."""
+    note = Notification(
+        user_id=user_id, type=ntype,
+        title_ru=(title_ru or "")[:140], title_ba=(title_ba or "")[:140],
+        body_ru=(body_ru or "")[:500], body_ba=(body_ba or "")[:500],
+        ref_kind=ref_kind or "", ref_id=ref_id,
+    )
+    session.add(note)
+    return note
+
+
+def send_recorded_notification(session: Session, note: Notification) -> None:
+    """Доставить push после фиксации записи. Запись уже доступна в центре уведомлений."""
+    try:
+        _send_notification_push(
+            session, note.user_id, note.type, note.title_ru, note.title_ba,
+            note.body_ru, note.body_ba, note.ref_kind, note.ref_id, data=None, urgent=False,
+        )
+    except Exception as exc:  # noqa: BLE001 — внешняя доставка не меняет итог брони
+        log.warning("[NOTIFY] Delivery failed: %s", type(exc).__name__)
+
+
 def push_notification(
     session: Session,
     user_id: int,
@@ -813,26 +840,13 @@ def push_notification(
     на ЯЗЫКЕ ПОЛУЧАТЕЛЯ (User.language, порт из notification-fixes): правило «любая надпись —
     на двух языках» действует и для уведомлений; в ленте оба текста хранятся всегда.
     """
-    # Ночью не звоним по несрочному: запись в Центре уведомлений остаётся, человек увидит её
-    # утром, а телефон молчит (волна 105). Беда, идущая поездка и чужое сообщение проходят.
-    if push and not urgent and ntype not in _LOUD_AT_NIGHT and _is_quiet_hour():
-        push = False
     try:
         with Session(engine) as s:
             if record_if is not None and not record_if(s):
                 return
             if not storm_exempt and _notify_storm(s, user_id, ref_kind, ref_id):
                 return
-            s.add(Notification(
-                user_id=user_id,
-                type=ntype,
-                title_ru=(title_ru or "")[:140],
-                title_ba=(title_ba or "")[:140],
-                body_ru=(body_ru or "")[:500],
-                body_ba=(body_ba or "")[:500],
-                ref_kind=ref_kind or "",
-                ref_id=ref_id,
-            ))
+            stage_notification(s, user_id, ntype, title_ru, title_ba, body_ru, body_ba, ref_kind, ref_id)
             s.commit()
     except Exception as e:  # noqa: BLE001 — уведомление вторично, основную операцию не валим
         if record_if is not None:
@@ -840,39 +854,53 @@ def push_notification(
             return
         log.warning(f"[NOTIFY] db error: {e}")
     if push:
-        # Язык получателя: BA-пользователю пуш уходит на башкирском (клиент пишет выбор
-        # языка в /me/update). Пустой BA-текст → фолбэк на RU (никогда не шлём пустоту).
-        recipient = session.get(User, user_id)
-        if recipient and recipient.language == "ba" and (title_ba or body_ba):
-            title, body = (title_ba or title_ru), (body_ba or body_ru)
-        else:
-            title, body = title_ru, body_ru
-        # data — payload для клиентского роутинга: по нему приложение открывает НУЖНЫЙ экран.
-        #
-        # Раньше его передавали руками, и передавали не везде: из 37 уведомлений с известным
-        # адресатом (`ref_kind` + `ref_id`) адрес несли 18, а 34 приходили пустыми. Тап по
-        # такому пушу открывал просто приложение. «Поддержка Юлдаш ответила» — и ищи свой
-        # тикет сам; «Заявку приняли» — и ищи поездку сам. Для посылок и такси это уже чинили
-        # отдельными заходами (см. комментарии в FcmService.kt), для попуток, поддержки,
-        # споров и долга — нет.
-        #
-        # Чинить 34 места по одному незачем: сервер УЖЕ знает и вид, и номер — он кладёт их
-        # в ленту уведомлений строкой выше. Значит адрес можно собрать здесь, один раз.
-        # Явный `data` (чаты) по-прежнему главнее: там свой тип канала.
-        if not data and ref_kind and ref_id:
-            data = {"type": ref_kind, "id": str(ref_id)}
-        # Чувствительное просим не показывать на заблокированном экране: жалобы, паузы, долги
-        # и документы — не то, что человек хочет читать чужими глазами (волна 110). Флаг идёт
-        # ПОВЕРХ адреса выше: тап по уведомлению должен вести туда же, куда и раньше.
-        if ntype in _PRIVATE_ON_LOCKSCREEN:
-            data = {**(data or {}), "private": "1"}
-        # `data` передаём ПО ИМЕНИ, а не пятым позиционным: тест-двойники и старые обёртки
-        # объявлены как `lambda s, uid, title, body, **kw` — лишний позиционный их ломает.
-        # (Сломал и починил тут же: полный прогон поймал `test_confirm_only_by_driver`.)
-        if data:
-            send_push(session, user_id, title, body, data=data)
-        else:
-            send_push(session, user_id, title, body)
+        _send_notification_push(
+            session, user_id, ntype, title_ru, title_ba, body_ru, body_ba, ref_kind, ref_id,
+            data=data, urgent=urgent,
+        )
+
+
+def _send_notification_push(
+    session: Session, user_id: int, ntype: str,
+    title_ru: str, title_ba: str, body_ru: str, body_ba: str,
+    ref_kind: str, ref_id: int | None, *, data: dict | None, urgent: bool,
+) -> None:
+    # В тихие часы несрочное сообщение остаётся в центре уведомлений.
+    if not urgent and ntype not in _LOUD_AT_NIGHT and _is_quiet_hour():
+        return
+    # Язык получателя: BA-пользователю пуш уходит на башкирском (клиент пишет выбор
+    # языка в /me/update). Пустой BA-текст → фолбэк на RU (никогда не шлём пустоту).
+    recipient = session.get(User, user_id)
+    if recipient and recipient.language == "ba" and (title_ba or body_ba):
+        title, body = (title_ba or title_ru), (body_ba or body_ru)
+    else:
+        title, body = title_ru, body_ru
+    # data — payload для клиентского роутинга: по нему приложение открывает НУЖНЫЙ экран.
+    #
+    # Раньше его передавали руками, и передавали не везде: из 37 уведомлений с известным
+    # адресатом (`ref_kind` + `ref_id`) адрес несли 18, а 34 приходили пустыми. Тап по
+    # такому пушу открывал просто приложение. «Поддержка Юлдаш ответила» — и ищи свой
+    # тикет сам; «Заявку приняли» — и ищи поездку сам. Для посылок и такси это уже чинили
+    # отдельными заходами (см. комментарии в FcmService.kt), для попуток, поддержки,
+    # споров и долга — нет.
+    #
+    # Чинить 34 места по одному незачем: сервер УЖЕ знает и вид, и номер — он кладёт их
+    # в ленту уведомлений строкой выше. Значит адрес можно собрать здесь, один раз.
+    # Явный `data` (чаты) по-прежнему главнее: там свой тип канала.
+    if not data and ref_kind and ref_id:
+        data = {"type": ref_kind, "id": str(ref_id)}
+    # Чувствительное просим не показывать на заблокированном экране: жалобы, паузы, долги
+    # и документы — не то, что человек хочет читать чужими глазами (волна 110). Флаг идёт
+    # ПОВЕРХ адреса выше: тап по уведомлению должен вести туда же, куда и раньше.
+    if ntype in _PRIVATE_ON_LOCKSCREEN:
+        data = {**(data or {}), "private": "1"}
+    # `data` передаём ПО ИМЕНИ, а не пятым позиционным: тест-двойники и старые обёртки
+    # объявлены как `lambda s, uid, title, body, **kw` — лишний позиционный их ломает.
+    # (Сломал и починил тут же: полный прогон поймал `test_confirm_only_by_driver`.)
+    if data:
+        send_push(session, user_id, title, body, data=data)
+    else:
+        send_push(session, user_id, title, body)
 
 
 # ----------------------------- Подписка на маршрут (RouteWatch) -----------------------------

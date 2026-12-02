@@ -15,7 +15,7 @@ from ..flood import TOO_FAST_CREATING, TOO_MANY_REQUESTS, guard_burst, guard_ope
 from ..geo import name_variants
 from ..logs import admin_action, log
 from ..models import (
-    Booking, BookingStatus, DeviceToken, DriverProfile, RequestResponse, Ride, RideCategory,
+    Booking, BookingStatus, DeviceToken, DriverProfile, Notification, RequestResponse, Ride, RideCategory,
     RideRequest, RideStatus, User, UserRole,
 )
 from ..visibility import FEED_MAX, booking_contacts_open, hidden_author_ids, visible_rides
@@ -26,7 +26,7 @@ from ..security import current_user, gen_otp, require_telegram_admin
 from ..services import (
     CITY_COORDS, geocode_city, haversine_km, is_blocked, notify_admin_telegram,
     notify_map_changed, notify_request_watchers, public_rides_payload, push_notification,
-    drivers_bundle, record_pickup_choice, rides_out, users_rating_agg,
+    drivers_bundle, record_pickup_choice, rides_out, send_recorded_notification, stage_notification, users_rating_agg,
 )
 from ..safety_logic import (account_paused, ensure_active, may_ride_together,
                             MSG_WOMEN_ONLY_RESPOND, guard_women_only)
@@ -466,7 +466,10 @@ def edit_request(request_id: int, body: RequestEditIn, user: User = Depends(curr
 def cancel_request(request_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Пассажир отменяет свою заявку → статус `cancelled`. Отменённая уходит из ленты
     водителей (/requests/feed и /requests/near отдают только active). Только владелец (или админ)."""
-    req = session.get(RideRequest, request_id)
+    req = session.exec(
+        select(RideRequest).where(RideRequest.id == request_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
     if not req:
         raise herr(404, "Заявка не найдена", "Заявка табылманы")
     if req.passenger_id != user.id and user.role != UserRole.admin:
@@ -482,11 +485,11 @@ def cancel_request(request_id: int, user: User = Depends(current_user), session:
         raise herr(400, "Заявку уже нельзя отменить", "Заявканы инде кире алып булмай")
     req.status = "cancelled"
     session.add(req)
+    notifications = close_open_responses(session, req, kept_id=None, reason="cancelled")
     session.commit()
     session.refresh(req)
-    # Водители, которые откликнулись, должны узнать: они держат это время под пассажира,
-    # который уже никуда не едет (волна 118).
-    close_open_responses(session, req, kept_id=None, reason="cancelled")
+    for note in notifications:
+        send_recorded_notification(session, note)
     notify_map_changed()   # оранжевый маркер заявки уходит с карты live
     return req if req.passenger_id == user.id else req.model_copy(update={"for_relative_name": None})
 
@@ -1308,8 +1311,8 @@ def decline_response_as_admin(session: Session, response_id: int) -> bool:
 LIVE_RESPONSE_STATUSES = ("offered", "countered")
 
 
-def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | None, reason: str) -> int:
-    """Погасить чужие открытые отклики на заявке и СКАЗАТЬ об этом водителям (волна 118).
+def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | None, reason: str) -> list[Notification]:
+    """Закрыть остальные отклики и записать уведомления в транзакции заявки.
 
     Раньше отклики просто оставались висеть в «offered». Пассажир принял другого или отменил
     заявку — а четверо водителей об этом не узнавали никогда: держали утро свободным, ждали
@@ -1321,15 +1324,14 @@ def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | N
     rows = session.exec(select(RequestResponse).where(
         RequestResponse.request_id == req.id,
         RequestResponse.status.in_(LIVE_RESPONSE_STATUSES),
-    )).all()
+    ).order_by(RequestResponse.id).with_for_update()).all()
     route = f"{req.from_city} → {req.to_city}"
-    закрыто = 0
+    notifications = []
     for r in rows:
         if kept_id is not None and r.id == kept_id:
             continue
         r.status = "closed"
         session.add(r)
-        закрыто += 1
         if reason == "accepted":
             ru = ("Пассажир поехал с другим водителем. Спасибо, что откликнулся — "
                   "освободи это время под другие заказы.")
@@ -1340,14 +1342,12 @@ def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | N
             ru = "Пассажир отменил заявку. Это время снова свободно."
             ba = "Пассажир заявканы кире алды. Был ваҡыт тағы буш."
             title_ru, title_ba = "Заявку отменили", "Заявка кире алынды"
-        push_notification(
+        notifications.append(stage_notification(
             session, r.driver_id, "ride", title_ru, title_ba,
             f"{route}. {ru}", f"{route}. {ba}",
             ref_kind="request", ref_id=req.id,
-        )
-    if закрыто:
-        session.commit()
-    return закрыто
+        ))
+    return notifications
 
 
 def accept_request_response(session: Session, resp: RequestResponse, *, actor: Optional[User] = None,
@@ -1510,9 +1510,6 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     resp.status = "accepted"   # req.status уже выставлен атомарным UPDATE выше
     resp.booking_id = booking.id
     session.add(resp)
-    session.commit()   # атомарно: сбой не оставит «осиротевшую» поездку без брони и не даст принять отклик повторно
-    session.refresh(booking)
-    notify_map_changed()   # заявка исполнена (matched) → её маркер уходит, новая поездка появляется — live
     pax = session.get(User, req.passenger_id)
     pax_name = pax.name if pax else "Пассажир"
     # Маршрут РЕЙСА, а не заявки, и пометка о посадке на остановке БЕЗ названия села — как в пуше
@@ -1523,15 +1520,19 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     route = f"{ride.from_city} → {ride.to_city}"
     stop_ru = " · посадка по пути" if booking.pickup_stop else ""
     stop_ba = " · юл ыңғайында ултыра" if booking.pickup_stop else ""
-    push_notification(
+    accepted_note = stage_notification(
         session, resp.driver_id, "ride",
         "Заявку приняли", "Заявка ҡабул ителде",
         f"{pax_name}: {route}{stop_ru}", f"{pax_name}: {route}{stop_ba}",
         ref_kind="booking", ref_id=booking.id,
     )
-    # Остальные откликнувшиеся держат это время под пассажира, который уже уехал с другим.
-    # Сказать им — не вежливость, а их рабочий вечер (волна 118).
-    close_open_responses(session, req, kept_id=resp.id, reason="accepted")
+    closed_notes = close_open_responses(session, req, kept_id=resp.id, reason="accepted")
+    # После повтора бронь читается из БД. К тому времени отклики и уведомления уже зафиксированы.
+    session.commit()
+    session.refresh(booking)
+    notify_map_changed()
+    for note in [accepted_note, *closed_notes]:
+        send_recorded_notification(session, note)
     return booking
 
 

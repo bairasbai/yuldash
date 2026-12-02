@@ -1,7 +1,7 @@
 """Предложение своего опубликованного рейса не создаёт второй рейс и не теряет участок."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Event
+from threading import Barrier, Event, local
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +12,7 @@ from sqlmodel import Session, select
 
 from app import antifraud
 from app.db import engine
-from app.models import Block, Booking, BookingStatus, RequestResponse, Ride, RideRequest, RideStatus, SafetyProfile, User, UserRole
+from app.models import Block, Booking, BookingStatus, Notification, RequestResponse, Ride, RideRequest, RideStatus, SafetyProfile, User, UserRole
 from app.routers import requests as requests_mod
 from app.timeutil import utcnow
 from test_booking_segments import seed_route
@@ -341,6 +341,117 @@ def test_two_accepted_requests_cannot_take_the_last_seat_twice(client, deal, use
     assert accept(client, other_passenger, second).status_code == 409
     assert stored(rid, other_id, second)[0:3] == (0, "active", "offered")
     assert len(stored(rid, other_id, second)[3]) == 1
+
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="PostgreSQL row locks")
+def test_two_manual_confirmations_race_for_the_last_bound_seat_pg(client, deal, user_factory, monkeypatch):
+    driver, passenger, ride_id, request_id = deal
+    second_passenger = user_factory("Second synthetic passenger", gender="female")
+    with Session(engine) as session:
+        ride, req = session.get(Ride, ride_id), session.get(RideRequest, request_id)
+        ride.seats_left = ride.seats_total = 1
+        second = RideRequest(passenger_id=second_passenger["id"], from_city=req.from_city,
+                             to_city=req.to_city, desired_at=req.desired_at)
+        session.add_all([ride, second])
+        session.commit()
+        second_request = second.id
+
+    first_response = offer(client, driver, request_id, ride_id)
+    second_response = offer(client, driver, second_request, ride_id)
+    ready = Barrier(2)
+    worker = local()
+    check_parties = requests_mod.may_ride_together
+
+    def meet_before_ride_lock(*args, **kwargs):
+        ok = check_parties(*args, **kwargs)
+        if not getattr(worker, 'met', False):
+            worker.met = True
+            ready.wait(timeout=10)
+        return ok
+
+    with monkeypatch.context() as patch:
+        patch.setattr(requests_mod, "may_ride_together", meet_before_ride_lock)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(accept, client, passenger, first_response)
+            second = pool.submit(accept, client, second_passenger, second_response)
+            replies = [first.result(timeout=20), second.result(timeout=20)]
+
+    assert sorted(r.status_code for r in replies) == [200, 409], [r.text for r in replies]
+    winner = 0 if replies[0].status_code == 200 else 1
+    booking_id = replies[winner].json()["booking_id"]
+    arguments = [(passenger, request_id, first_response), (second_passenger, second_request, second_response)]
+    winner_user, winner_request, winner_response = arguments[winner]
+    _, loser_request, loser_response = arguments[1 - winner]
+    assert stored(ride_id, winner_request, winner_response) == (0, "matched", "accepted", [booking_id])
+    assert stored(ride_id, loser_request, loser_response) == (0, "active", "offered", [booking_id])
+    assert accept(client, winner_user, winner_response).json() == {"booking_id": booking_id}
+    with Session(engine) as session:
+        note = session.exec(select(Notification).where(
+            Notification.user_id == driver["id"], Notification.title_ru == "Заявку приняли",
+        )).one()
+        assert note.ref_kind == "booking" and note.ref_id == booking_id
+
+
+@pytest.mark.parametrize("failure_at", ["before_commit", "after_commit"])
+def test_bound_accept_commits_competing_responses_and_inbox_atomically(
+    client, deal, user_factory, monkeypatch, failure_at,
+):
+    driver, passenger, ride_id, request_id = deal
+    other_driver = user_factory("Other synthetic driver", role=UserRole.driver, gender="female")
+    selected = offer(client, driver, request_id, ride_id)
+    second = client.post(f"/requests/{request_id}/respond", headers=other_driver["auth"], json={"price": 460})
+    assert second.status_code == 200, second.text
+    competing = second.json()["id"]
+
+    def notes_and_competing_status():
+        with Session(engine) as session:
+            note_rows = session.exec(select(Notification).where(
+                Notification.user_id.in_([driver["id"], other_driver["id"]]),
+                Notification.title_ru.in_(["Заявку приняли", "Заявку закрыли"]),
+            )).all()
+            return sorted((n.user_id, n.title_ru, n.ref_kind, n.ref_id) for n in note_rows), session.get(
+                RequestResponse, competing,
+            ).status
+
+    def fail_after_commit():
+        raise RuntimeError("simulated stop after commit")
+
+    def stage_then_fail(*args, **kwargs):
+        note = stage(*args, **kwargs)
+        if note.ref_kind == "request":
+            raise RuntimeError("simulated stop before commit")
+        return note
+
+    stage = requests_mod.stage_notification
+    with monkeypatch.context() as patch:
+        if failure_at == "before_commit":
+            patch.setattr(requests_mod, "stage_notification", stage_then_fail)
+        else:
+            patch.setattr(requests_mod, "notify_map_changed", fail_after_commit)
+        with pytest.raises(RuntimeError, match="simulated stop"):
+            accept(client, passenger, selected)
+
+    if failure_at == "before_commit":
+        assert stored(ride_id, request_id, selected) == (3, "active", "offered", [])
+        assert notes_and_competing_status() == ([], "offered")
+    else:
+        after_commit = stored(ride_id, request_id, selected)
+        assert after_commit[:3] == (2, "matched", "accepted")
+        assert len(after_commit[3]) == 1
+        assert len(notes_and_competing_status()[0]) == 2
+        assert notes_and_competing_status()[1] == "closed"
+
+    result = accept(client, passenger, selected)
+    assert result.status_code == 200, result.text
+    booking_id = result.json()["booking_id"]
+    assert stored(ride_id, request_id, selected) == (2, "matched", "accepted", [booking_id])
+    assert notes_and_competing_status() == ([
+        (driver["id"], "Заявку приняли", "booking", booking_id),
+        (other_driver["id"], "Заявку закрыли", "request", request_id),
+    ], "closed")
+    assert accept(client, passenger, selected).json() == {"booking_id": booking_id}
+    assert len(notes_and_competing_status()[0]) == 2
 
 
 def test_existing_live_booking_is_not_merged_with_a_different_request(client, deal):
