@@ -57,6 +57,7 @@ internal fun RideTimetableEditor(
     stops: List<String>,
     departure: String,
     values: List<String>,
+    series: Boolean = false,
     onValues: (List<String>) -> Unit,
 ) {
     if (stops.none(String::isNotBlank)) return
@@ -71,6 +72,9 @@ internal fun RideTimetableEditor(
                     "Бөтә туҡталыштарҙың көнөн һәм ваҡытын күрһәт, йәки бөтә яланды буш ҡалдыр."),
                 style = CanonCaption, color = CanonMuted,
             )
+            if (series) Text(appText("Укажи время остановок для первого рейса. Остальные повторят его расписание.",
+                "Беренсе сәфәрҙең туҡталыш ваҡыттарын күрһәт. Ҡалған сәфәрҙәр шул теҙмә буйынса барасаҡ."),
+                style = CanonCaption, color = CanonMuted)
             stops.forEachIndexed { index, stop ->
                 if (stop.isBlank()) return@forEachIndexed
                 val label = values.getOrNull(index).orEmpty().ifBlank { appText("Указать время", "Ваҡытты күрһәтеү") }
