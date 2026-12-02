@@ -211,6 +211,12 @@ jobs:
           java-version: "21"
           distribution: temurin
           cache: gradle
+      # Robolectric хранит загруженные образы SDK в локальном репозитории Maven.
+      - name: Кэш образов Android для Robolectric
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdks-${{ runner.os }}-${{ hashFiles('android/app/build.gradle.kts', 'android/**/robolectric.properties') }}
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools   # не умолчание «tools …»: причина — у setup-android в android-build
@@ -219,6 +225,8 @@ jobs:
       # build.gradle.kts, не проверялся вообще — то есть «храповик» держался только на том,
       # что кто-то вспомнит запустить его руками. Гейт, который никто не гоняет, не гейт.
       - name: Тесты экранов + порог покрытия (Robolectric + Compose + JaCoCo)
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: chmod +x ./gradlew && ./gradlew :app:jacocoCoverageVerification --no-daemon --stacktrace
       # Имя упавшего теста — В ЛОГ, а не только в артефакт (аудит 2026-08-06).
       # Артефакт надо скачать и распаковать; при разборе из чата или CLI это недоступно, а Gradle
