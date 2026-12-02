@@ -136,7 +136,7 @@ class NearbyWatchButtonInstrumentedTest {
     @Test fun bashkirDark() = journey(AppLanguage.Ba, true)
 
     private fun journey(language: AppLanguage, dark: Boolean) {
-        val follow = if (language == AppLanguage.Ru) "Следить за маршрутом" else "Маршрутты күҙәтеү"
+        val follow = if (language == AppLanguage.Ru) "Следить за маршрутом" else "Маршрутты күҙәтергә"
         val unwatch = if (language == AppLanguage.Ru) "Не следить" else "Күҙәтмәҫкә"
         mounted.value = true
         compose.setContent {

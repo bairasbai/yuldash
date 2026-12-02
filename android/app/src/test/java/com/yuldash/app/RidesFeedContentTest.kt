@@ -1,6 +1,7 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -45,6 +46,7 @@ class RidesFeedContentTest {
     ) = RequestFeedDto(id = id, passengerName = passengerName, from = from, to = to, seats = seats, comment = comment, responded = responded, passengerAvatar = "", prefs = prefs)
 
     @Test fun partialEmptyFeedDoesNotPromiseCompleteSearch() {
+        val filter = mutableStateOf(RequestsFeedFilter.AlongTheWay)
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 RequestsFeedContent(
@@ -53,7 +55,8 @@ class RidesFeedContentTest {
                     feed = emptyList(),
                     onRetry = {},
                     onRespond = {},
-                    selectedFilter = RequestsFeedFilter.AlongTheWay,
+                    selectedFilter = filter.value,
+                    onFilterChange = { filter.value = it },
                     hasOwnRides = true,
                     partial = true,
                 )
@@ -61,6 +64,11 @@ class RidesFeedContentTest {
         }
         composeRule.onNodeWithText("В просмотренной части совпадений нет.", substring = true).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("По твоим маршрутам заявок пока нет").assertDoesNotExist()
+        composeRule.onNodeWithText("Посадка и высадка идут по порядку остановок твоего рейса.").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Все заявки").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(RequestsFeedFilter.All, filter.value) }
+        composeRule.onNodeWithText("Все заявки").assertDoesNotExist()
+        composeRule.onNodeWithText("Сначала — те, кто действительно по пути.").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun partialNonemptyFeedKeepsCardsAndBashkirNotice() {

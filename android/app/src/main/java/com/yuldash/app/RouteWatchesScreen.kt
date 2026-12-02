@@ -174,8 +174,8 @@ internal fun RouteWatchesScreen(
             val failure = result.exceptionOrNull()
             when {
                 failure == null || (failure as? ApiException)?.status == 404 -> {
-                    watches = watches.filterNot { it.id == id }
-                    Toast.makeText(ctx, removedMsg, Toast.LENGTH_SHORT).show()
+                    pending = RouteWatchChange.Remove(id)
+                    reload()
                 }
                 routeWatchOutcomeUnknown(failure) -> {
                     pending = RouteWatchChange.Remove(id)
@@ -239,7 +239,7 @@ internal fun RouteWatchesScreen(
                             "Урын исемендә кәм тигәндә ике хәреф булһын, һандарһыҙ һәм 120 тамғаға тиклем.",
                         )
                         AppButton(
-                            text = appText("Следить за маршрутом", "Маршрутты күҙәтеү"),
+                            text = appText("Следить за маршрутом", "Маршрутты күҙәтергә"),
                             onClick = {
                                 if (!canChange()) return@AppButton
                                 val f = from.trim(); val t = to.trim()
@@ -267,8 +267,8 @@ internal fun RouteWatchesScreen(
                                     if (!current()) return@launch
                                     submitting = false
                                     result
-                                        .onSuccess {
-                                            finishCreate(change)
+                                        .onSuccess { id ->
+                                            pending = change.copy(confirmedId = id)
                                             reload()
                                         }
                                         .onFailure {

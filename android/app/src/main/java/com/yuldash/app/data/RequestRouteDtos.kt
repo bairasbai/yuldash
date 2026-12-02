@@ -76,12 +76,18 @@ internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
     )
 }
 
+internal fun JSONObject.responseBookingId(key: String): Int? {
+    val value = opt(key) as? Number ?: return null
+    val id = value.toInt()
+    return id.takeIf { it > 0 && it.toDouble() == value.toDouble() }
+}
+
 internal fun JSONObject.toResponseDto() = ResponseDto(
     id = optInt("id"), driverId = optInt("driver_id"), driverName = optString("driver_name"),
     driverRating = if (isNull("driver_rating")) null else optDouble("driver_rating"),
     price = optInt("price"), comment = optString("comment"), status = optString("status"),
     driverAvatar = optString("driver_avatar"),
-    acceptedBookingId = (opt("accepted_booking_id") as? Int)?.takeIf { it > 0 && optString("status") == "accepted" },
+    acceptedBookingId = if (optString("status") == "accepted") responseBookingId("accepted_booking_id") else null,
     currentPrice = optInt("current_price"),
     lastOfferBy = optString("last_offer_by").ifBlank { "driver" },
     bargainRounds = optInt("bargain_rounds"),

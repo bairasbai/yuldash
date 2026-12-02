@@ -1,6 +1,7 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -407,7 +408,7 @@ class AdminScreensIntegrationTest {
         ApiClient.saveRole("passenger")
         enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"items":[{"id":7,"driver_id":42,"driver_name":"Динар","driver_rating":4.9,"price":350,"comment":"Довезу с ветерком","status":"pending","driver_avatar":""}]}"""
+                """{"items":[{"id":7,"driver_id":42,"driver_name":"Динар","driver_rating":4.9,"price":350,"current_price":350,"comment":"Довезу с ветерком","status":"offered","can_accept":true,"driver_avatar":""}]}"""
             )
         )
         composeRule.setContent {
@@ -419,7 +420,7 @@ class AdminScreensIntegrationTest {
         waitForText("Динар")
         composeRule.onNodeWithText("Динар").assertExists()
         composeRule.onAllNodesWithText("350 ₽")[0].assertExists()
-        composeRule.onNodeWithText("Принять").assertExists()
+        composeRule.onNodeWithText("Поехать с ним").assertIsEnabled()
     }
 
     @Test

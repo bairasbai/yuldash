@@ -8,7 +8,7 @@ const item = { id: 22, passenger_name: "Тест", from_city: "Ургаза", to
 const apiMock = `export const fetchRequestsFeed=(signal,onRoute)=>{globalThis.__requestRoute.feed.push({signal,onRoute});return Promise.resolve(globalThis.__requestRoute.fetch?.()??globalThis.__requestRoute.items??[]).then(items=>({items,partial:false}))};
   export const respondToRequest=(...args)=>{globalThis.__requestRoute.sent.push(args);return globalThis.__requestRoute.send?.()??Promise.resolve({id:82})};`;
 const clientMock = `export class ApiError extends Error {constructor(status,message='fixture'){super(message);this.status=status;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation;`;
-const mocks = lang => ({ "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
+const mocks = lang => ({ "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__requestRoute.routes.push(a);export const useParams=()=>({id:'22'});`,
   "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,dialogProps:{},close:()=>globalThis.__requestRoute.closed++});`,
   "/utils/format": `export const formatWhen=v=>v??'',pluralRu=(n,s)=>s,priceLabel=v=>String(v);`,
@@ -80,10 +80,10 @@ for (const lang of ["ru", "ba"]) {
     h.generation = "a"; h.feed = []; h.fetch = undefined; h.items = [{ ...item, matched_ride_id: null }];
     const s = mount(Feed); await s.settle(); assert.equal(h.feed[0].onRoute, false);
     assert.ok(text(s.tree).includes(lang === "ru" ? "Крюк ≈ 0 км" : "Урау ≈ 0 км"));
-    assert.ok(!text(s.tree).includes(lang === "ru" ? "По пути" : "Юл ыңғайында"));
-    all(s.tree).find(n => n.type === "input" && n.props.type === "checkbox").props.onChange({ target: { checked: true } });
+    assert.ok(!text(all(s.tree).find(n => n.type === "article")).includes(lang === "ru" ? "По пути" : "Юл ыңғайында"));
+    button(s.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick();
     h.items = []; await s.settle(); assert.equal(h.feed.at(-1).onRoute, true); assert.equal(h.feed[0].signal.aborted, true);
-    assert.ok(text(s.tree).includes(lang === "ru" ? "По твоим маршрутам пока нет заявок" : "Һинең юлдарың буйынса әле заявкалар юҡ"));
+    assert.ok(text(s.tree).includes(lang === "ru" ? "По твоим маршрутам заявок пока нет" : "Һинең юлдарың буйынса әлегә заявкалар юҡ"));
     assert.ok(button(s.tree, lang === "ru" ? "Все заявки" : "Бөтә заявкалар")); s.unmount(); assert.equal(h.feed.at(-1).signal.aborted, true);
   });
   await t.test(`${lang}: без выбора рейса POST закрыт; свой рейс и отдельная поездка отправляют разные тела`, async () => {
@@ -118,15 +118,16 @@ for (const lang of ["ru", "ba"]) {
     fresh.props = { ...fresh.props, item: { ...item, id: 23 } }; fresh.render(); await fresh.settle();
     assert.ok(all(fresh.tree).filter(n => n.type === "input" && n.props.type === "radio").every(n => !n.props.checked)); fresh.unmount();
   });
-  await t.test(`${lang}: «Как повезёшь пассажира?» и «По моим маршрутам» — цвета бренда и подсвеченная выбранная строка`, async () => {
+  await t.test(`${lang}: «Как повезёшь пассажира?» и «По пути» — цвета бренда и выбранный вариант`, async () => {
     h.generation = "a"; h.items = [{ ...item, matched_ride_id: null }]; h.feed = []; h.fetch = undefined;
     const f = mount(Feed); await f.settle();
     const rowOf = (tree, input) => all(tree).find(n => n.type === "label" && all(n).includes(input));
-    let box = all(f.tree).find(n => n.type === "input" && n.props.type === "checkbox");
-    assert.equal(box.props.className, "checkbox"); assert.ok(!rowOf(f.tree, box).props.className.includes("list-row--on"));
-    box.props.onChange({ target: { checked: true } }); h.items = []; await f.settle();
-    box = all(f.tree).find(n => n.type === "input" && n.props.type === "checkbox");
-    assert.ok(rowOf(f.tree, box).props.className.includes("list-row--on"), "включённая галочка подсвечивает строку"); f.unmount();
+    const along = () => button(f.tree, lang === "ru" ? "По пути" : "Юл ыңғайында");
+    assert.equal(along().props["aria-pressed"], false);
+    assert.equal(along().props.className, "afilter");
+    along().props.onClick(); h.items = []; await f.settle();
+    assert.equal(along().props["aria-pressed"], true);
+    assert.ok(along().props.className.includes("is-on")); f.unmount();
     const s = mount(Respond, { item, onClose() {}, onDone() {} }); s.render();
     const radios = () => all(s.tree).filter(n => n.type === "input" && n.props.type === "radio");
     assert.ok(radios().every(r => r.props.className === "checkbox" && !rowOf(s.tree, r).props.className.includes("list-row--on")));
@@ -190,7 +191,7 @@ for (const lang of ["ru", "ba"]) {
       pickup_stop: "Ургаза", dropoff_stop: "Бурибай" };
     h.responses = [response]; h.generation = "a"; h.routes = []; let resolve; h.accept = () => new Promise(r => { resolve = r; });
     const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: { ...mocks(lang), "/api/requests": `
-      export const fetchRequestResponses=(id,signal)=>{globalThis.__requestRoute.responsesSignal=signal;return Promise.resolve(globalThis.__requestRoute.responses)};
+      export const isResponseBookingId=v=>Number.isInteger(v)&&v>0&&v<=2147483647; export const fetchRequestResponses=(id,signal)=>{globalThis.__requestRoute.responsesSignal=signal;return Promise.resolve(globalThis.__requestRoute.responses)};
       export const fetchMatchRides=()=>Promise.resolve({items:[],partial:false}),parseBargainHistory=()=>[];
       export const acceptResponse=(id,signal)=>{globalThis.__requestRoute.acceptSignal=signal;return globalThis.__requestRoute.accept()};
       export const counterOffer=()=>{},declineResponse=()=>{};` } });
@@ -201,11 +202,11 @@ for (const lang of ["ru", "ba"]) {
     h.generation = "b"; resolve({ booking_id: 88 }); await p; assert.equal(h.routes.length, 0);
   });
   const responsesApi = `
-    export const fetchRequestResponses=()=>{globalThis.__requestRoute.responseLoads=(globalThis.__requestRoute.responseLoads??0)+1;return Promise.resolve(globalThis.__requestRoute.responses)};
+    export const isResponseBookingId=v=>Number.isInteger(v)&&v>0&&v<=2147483647; export const fetchRequestResponses=()=>{const h=globalThis.__requestRoute;h.responseLoads=(h.responseLoads??0)+1;return h.responseRead?.()??Promise.resolve(h.responses)};
     export const fetchMatchRides=()=>Promise.resolve({items:[],partial:false}),parseBargainHistory=raw=>globalThis.__requestRoute.parseHistory(raw);
     export const acceptResponse=()=>{globalThis.__requestRoute.responseActions.push('accept');return globalThis.__requestRoute.acceptResult?.()??Promise.resolve({booking_id:88})};
     export const counterOffer=()=>{globalThis.__requestRoute.responseActions.push('counter');return globalThis.__requestRoute.counter()};
-    export const declineResponse=()=>{globalThis.__requestRoute.responseActions.push('decline');return Promise.resolve({ok:true})};`;
+    export const declineResponse=()=>{const h=globalThis.__requestRoute;h.responseActions.push('decline');return h.decline ? h.decline() : Promise.resolve({ok:true})};`;
   const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: { ...mocks(lang), "/api/requests": responsesApi } });
   h.parseHistory = await bundleComponent("src/api/requests.ts", { exportName: "parseBargainHistory",
     mocks: { "./client": "export const apiGet=()=>{},apiPost=()=>{},apiDelete=()=>{};" } });
@@ -308,6 +309,35 @@ for (const lang of ["ru", "ba"]) {
       assert.deepEqual(h.responseActions, ["accept"]);
     } finally { driver.unmount(); globalThis.document = oldDocument; }
   });
+  await t.test(`${lang}: потерянный ответ и неудачная сверка восстанавливаются ручным GET без второго POST`, async () => {
+    h.generation = "a"; h.responseActions = []; h.responseLoads = 0; h.routes = []; h.responses = [offer];
+    const saved = { ...offer, status: "accepted", accepted_booking_id: 88, can_accept: false, can_counter: false };
+    h.responseRead = () => h.responseLoads === 2
+      ? Promise.reject(new TypeError("GET offline")) : Promise.resolve(h.responses);
+    h.acceptResult = () => {
+      h.responses = [saved];
+      return Promise.reject(new TypeError("POST response lost"));
+    };
+    const s = mount(Responses);
+    try {
+      await s.settle();
+      await button(s.tree, lang === "ru" ? "Поехать с ним" : "Уның менән барырға").props.onClick();
+      await s.settle();
+      assert.equal(h.responseLoads, 2);
+      assert.ok(alertText(s.tree));
+      assert.deepEqual(h.responseActions, ["accept"]);
+      assert.deepEqual(h.routes, []);
+      const retry = all(s.tree).find(n => n.type === "ErrorState");
+      assert.ok(retry, "failed verification must offer a manual retry");
+      retry.props.onRetry();
+      await s.settle();
+      assert.equal(h.responseLoads, 3);
+      assert.equal(alertText(s.tree), "", "confirmed booking must clear the old acceptance error");
+      button(s.tree, lang === "ru" ? "Открыть бронь" : "Бронде асыу").props.onClick();
+      assert.deepEqual(h.routes, [["/trip/88"]]);
+      assert.deepEqual(h.responseActions, ["accept"], "retry and opening a booking must only read or navigate");
+    } finally { s.unmount(); h.responseRead = undefined; h.acceptResult = undefined; }
+  });
   await t.test(`${lang}: «Принять», 409 — слова сервера, не «рейс изменился»; список перечитан; в поездку не уходим`, async () => {
     const withdrawn = lang === "ru" ? "Водитель отозвал это предложение" : "Водитель был тәҡдимен кире алды";
     const r = await acceptWith(new h.ApiError(409, withdrawn));
@@ -328,6 +358,21 @@ for (const lang of ["ru", "ba"]) {
     try { assert.ok(alertText(r.s.tree).length > 0); assert.equal(h.responseLoads, 2, "неизвестный исход после 500 требует сверки списка"); } finally { r.done(); }
     r = await acceptWith(new TypeError("Failed to fetch"));
     try { assert.equal(alertText(r.s.tree), lang === "ru" ? "Не получилось принять. Попробуй снова." : "Ҡабул итеп булманы. Ҡабат ҡара."); } finally { r.done(); }
+  });
+  await t.test(`${lang}: пассажир может отказаться в чужой ход и видит подтверждённый итог`, async () => {
+    const waiting = { ...offer, can_accept: false, can_counter: false };
+    h.generation = "a"; h.responses = [waiting]; h.responseActions = [];
+    h.decline = async () => { h.responses = [{ ...waiting, status: "declined" }]; return { ok: true }; };
+    const screen = mount(Responses);
+    try {
+      await screen.settle();
+      assert.equal(button(screen.tree, lang === "ru" ? "Поехать с ним" : "Уның менән барырға").props.disabled, true);
+      await button(screen.tree, lang === "ru" ? "Отказаться" : "Баш тартыу").props.onClick();
+      await screen.settle();
+      assert.ok(text(screen.tree).includes(labels.declined));
+      assertNoResponseActions(screen.tree);
+      assert.deepEqual(h.responseActions, ["decline"]);
+    } finally { screen.unmount(); h.decline = undefined; }
   });
   await t.test(`${lang}: живой отклик сохраняет принятие и свою цену; отказ при обновлении закрывает уже открытую форму`, async () => {
     h.generation = "a"; h.responseActions = []; h.responses = [offer];

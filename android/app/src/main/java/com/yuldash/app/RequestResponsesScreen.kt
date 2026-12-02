@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.RequestTravelerApi
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // Экран откликов на заявку пассажира вынесен из RidesRequestsChatScreens.kt: обёртка выросла на
@@ -41,6 +42,8 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
     var accepting by remember(requestId, session, ownerRole) { mutableStateOf(false) }
     var travelerFor by remember(requestId, session, ownerRole) { mutableStateOf<Int?>(null) }
     var reloadTick by remember(requestId, session, ownerRole) { mutableStateOf(0) }
+    var pendingFailure by remember(requestId, session, ownerRole) { mutableStateOf<Pair<Int, String>?>(null) }
+    var acceptingId by remember(requestId, session, ownerRole) { mutableStateOf<Int?>(null) }
     var counterFor by remember(requestId, session, ownerRole) { mutableStateOf<com.yuldash.app.data.ResponseDto?>(null) }
     val failMsg = appText("Не получилось принять", "Ҡабул итеп булманы")
     // Своя цена нужна только пустому экрану — но узнать её можно лишь из списка заявок.
@@ -58,13 +61,30 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
     val raiseFail = appText("Не получилось поднять цену. Проверь связь.",
                             "Хаҡты күтәреп булманы. Бәйләнеште тикшер.")
     // Сбой загрузки откликов больше не выглядит как «откликов нет» — ошибка + «Повторить».
-    LaunchedEffect(requestId, reloadTick, session, ownerRole) { loading = true; error = false; val result = ApiClient.getRequestResponses(requestId); if (!current()) return@LaunchedEffect; result.onSuccess { resps = it }.onFailure { error = true }; loading = false }
+    LaunchedEffect(requestId, reloadTick, session, ownerRole) {
+        loading = true
+        error = false
+        val failure = pendingFailure
+        val result = ApiClient.getRequestResponses(requestId)
+        if (!isActive || !current()) return@LaunchedEffect
+        result.onSuccess { resps = it }.onFailure { error = true }
+        loading = false
+        if (failure != null && pendingFailure == failure) {
+            val saved = result.getOrNull()?.any {
+                it.id == failure.first && it.status == "accepted" && it.acceptedBookingId != null
+            } == true
+            if (!saved) Toast.makeText(ctx, failure.second, Toast.LENGTH_LONG).show()
+            pendingFailure = null
+            accepting = false
+        }
+    }
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Отклики на заявку", "Заявкаға яуаптар"), onBack) }) { padding ->
         ResponsesContent(
             loading = loading,
             error = error,
             responses = resps,
             accepting = accepting,
+            acceptingId = acceptingId,
             onRetry = { reloadTick++ },
             maxPrice = myRequest?.maxPrice ?: 0,
             // Поднять цену прямо отсюда: заявка редактируется той же ручкой, что и на экране
@@ -90,18 +110,28 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
             onFindRides = onBack,
             onAccept = { r ->
                 if (accepting || !current()) return@ResponsesContent
-                r.acceptedBookingId?.let { onAccepted(it); return@ResponsesContent }
+                if (r.status == "accepted") {
+                    r.acceptedBookingId?.let { onAccepted(it); return@ResponsesContent }
+                    if (!r.canConfirmTraveler) return@ResponsesContent
+                } else if (r.status != "offered" || (!r.canAccept && !r.canConfirmTraveler)) return@ResponsesContent
                 if (r.canConfirmTraveler) { travelerFor = r.id; return@ResponsesContent }
-                accepting = true; val id = r.id
+                val id = r.id
+                accepting = true
+                acceptingId = id
                 scope.launch {
                     if (!current()) return@launch
                     ApiClient.acceptResponse(id)
                         .onSuccess { bid -> if (current()) onAccepted(bid) }
                         .onFailure {
                             if (!current()) return@onFailure
-                            accepting = false
-                            if ((it as? ApiException)?.detailCode == RequestTravelerApi.CONFIRMATION_REQUIRED) travelerFor = id
-                            else { Toast.makeText(ctx, serverSaid(it, failMsg), Toast.LENGTH_LONG).show(); reloadTick++ }
+                            acceptingId = null
+                            if ((it as? ApiException)?.detailCode == RequestTravelerApi.CONFIRMATION_REQUIRED) {
+                                accepting = false
+                                travelerFor = id
+                            } else {
+                                pendingFailure = id to serverSaid(it, failMsg)
+                                reloadTick++
+                            }
                         }
                 }
             },

@@ -37,7 +37,7 @@ function SignedInWatchButton({ owner, route }: { owner: WatchOwner; route: Watch
   const [error, setError] = useState("");
   const [notConfirmed, setNotConfirmed] = useState(false);
   const mutation = useRef(false);
-  const recovery = useRef<{ removedId?: number }>();
+  const recovery = useRef<{ removedId?: number; createdId?: number }>();
   const { from, to, day } = route;
   const { generation, userId } = owner;
 
@@ -49,7 +49,9 @@ function SignedInWatchButton({ owner, route }: { owner: WatchOwner; route: Watch
       const current = matchingRouteWatch(rows, { from, to, day });
       const pending = recovery.current;
       if (pending) {
-        setNotConfirmed(pending.removedId === undefined ? !current : rows.some((row) => row.id === pending.removedId));
+        setNotConfirmed(pending.removedId === undefined
+          ? !matchingRouteWatch(rows, { from, to, day }, "forward", pending.createdId)
+          : rows.some((row) => row.id === pending.removedId));
         recovery.current = undefined;
       }
       setWatch(current);
@@ -61,7 +63,7 @@ function SignedInWatchButton({ owner, route }: { owner: WatchOwner; route: Watch
   }, [from, to, day, generation, userId, reload]);
 
   async function toggle() {
-    if (mutation.current || !isAccountSession(owner)) return;
+    if (mutation.current || phase !== "ready" || recovery.current || !isAccountSession(owner)) return;
     mutation.current = true;
     setBusy(true);
     setError("");
@@ -69,15 +71,19 @@ function SignedInWatchButton({ owner, route }: { owner: WatchOwner; route: Watch
     try {
       if (watch) {
         await deleteRouteWatch(owner, watch.id);
-        if (isAccountSession(owner)) setWatch(undefined);
+        if (!isAccountSession(owner)) return;
+        recovery.current = { removedId: watch.id };
       } else {
         const created = await createRouteWatch(owner, {
           from_city: from.trim(), to_city: to.trim(), direction: "forward", watch_kind: "rides",
           watch_date: day ? `${day}T00:00:00` : null,
         });
         if (!matchingRouteWatch([created], route)) throw new Error("Unexpected route watch identity");
-        if (isAccountSession(owner)) setWatch(created);
+        if (!isAccountSession(owner)) return;
+        recovery.current = { createdId: created.id };
       }
+      setPhase("loading");
+      setReload((n) => n + 1);
     } catch (failure) {
       if (isAccountSession(owner)) {
         const alreadyRemoved = watch && failure instanceof ApiError && failure.status === 404;

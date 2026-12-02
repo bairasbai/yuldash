@@ -12,6 +12,8 @@ import {
   respondToRequest,
   type RequestFeedItem,
 } from "../api/requests";
+import { fetchDriverRides } from "../api/driver";
+import { serverDate } from "../utils/serverTime";
 import { LoadingList, ErrorState } from "../components/States";
 import { useSheetExit } from "../components/useSheetExit";
 import { SubHeader } from "./ConsentsScreen";
@@ -33,6 +35,7 @@ const PREF_LABEL: Record<string, [string, string]> = {
 
 /** По сколько заявок добавляем за раз («Показать ещё»). */
 const PAGE = 30;
+type FeedFilter = "all" | "along" | "today";
 
 export default function RequestsFeedScreen() {
   const { appText, lang } = useLang();
@@ -48,7 +51,9 @@ export default function RequestsFeedScreen() {
   /** Сколько заявок показано сейчас — растёт по кнопке «Показать ещё». */
   const [shown, setShown] = useState(PAGE);
   const [respondTo, setRespondTo] = useState<RequestFeedItem | null>(null);
-  const [onRoute, setOnRoute] = useState(false);
+  const [filter, setFilter] = useState<FeedFilter>("all");
+  const onRoute = filter === "along";
+  const [hasOwnRides, setHasOwnRides] = useState<boolean | null>(null);
   const generation = getSessionGeneration();
   const loading = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -58,13 +63,20 @@ export default function RequestsFeedScreen() {
     const ac = new AbortController(); loading.current = ac;
     const signal = ac.signal;
     setStatus("loading");
-    setItems([]); setPartial(false); setShown(PAGE); setRespondTo(null);
+    setItems([]); setPartial(false); setHasOwnRides(null); setShown(PAGE); setRespondTo(null);
     fetchRequestsFeed(signal, onRoute)
       .then((list) => {
         if (!mounted.current || signal.aborted || generation !== getSessionGeneration()) return;
         setItems(list.items);
         setPartial(list.partial);
         setStatus("ready");
+        if (onRoute && !list.partial && list.items.length === 0) {
+          fetchDriverRides("active", signal).then(rides => {
+            if (mounted.current && !signal.aborted && generation === getSessionGeneration()) {
+              setHasOwnRides(rides.some(ride => ride.status === "active"));
+            }
+          }).catch(() => {}); // An unavailable list cannot establish that the driver has no rides.
+        }
       })
       .catch((e) => {
         if (!mounted.current || signal.aborted || generation !== getSessionGeneration() || e?.name === "AbortError") return;
@@ -78,6 +90,35 @@ export default function RequestsFeedScreen() {
     return () => { mounted.current = false; loading.current?.abort(); };
   }, [load]);
 
+  function selectFilter(next: FeedFilter) {
+    setFilter(next);
+    setShown(PAGE);
+  }
+  const today = new Date().toDateString();
+  const visibleItems = filter === "today"
+    ? items.filter(item => serverDate(item.desired_at)?.toDateString() === today)
+    : onRoute ? items.filter(item => item.matched_ride_id != null) : items;
+
+  function emptyMessage(): [string, string] {
+    if (items.length > 0) return [
+      appText("Подходящих заявок нет", "Ярашлы заявкалар юҡ"),
+      appText("Попробуй другой фильтр.", "Башҡа фильтрҙы һайлап ҡара."),
+    ];
+    if (!onRoute) return [
+      appText("Заявок пока нет", "Әлегә заявкалар юҡ"),
+      appText("Здесь появятся заявки пассажиров.", "Бында пассажир заявкалары күренер"),
+    ];
+    if (hasOwnRides === false) return [
+      appText("Нет опубликованных рейсов", "Баҫтырылған сәфәрҙәр юҡ"),
+      appText("Опубликуй рейс или выбери все заявки для отдельной поездки.", "Сәфәр баҫтыр йәки айырым сәфәр өсөн бөтә заявкаларҙы һайла."),
+    ];
+    return [
+      appText("По твоим маршрутам заявок пока нет", "Һинең юлдарың буйынса әлегә заявкалар юҡ"),
+      appText("Проверяем опубликованные остановки, день и свободные места. Можно выбрать все заявки.", "Баҫтырылған туҡталыштарҙы, көндө һәм буш урындарҙы тикшерәбеҙ. Бөтә заявкаларҙы һайларға була."),
+    ];
+  }
+  const [emptyTitle, emptyDetail] = emptyMessage();
+
   return (
     <>
       <SubHeader
@@ -86,33 +127,41 @@ export default function RequestsFeedScreen() {
         onBack={() => navigate(-1)}
       />
 
-      <label className={"list-row list-row--check" + (onRoute ? " list-row--on" : "")} style={{ minHeight: 48 }}>
-        <span className="list-row__main" style={{ display: "grid", gap: "var(--space-xs)", minWidth: 0, overflowWrap: "anywhere" }}>
-          <span className="list-row__title">{appText("По моим маршрутам", "Минең юлдарым буйынса")}</span>
-          <span className="list-row__sub">{appText("Посадка и высадка идут по порядку остановок твоего рейса.", "Ултырыу һәм төшөү һинең сәфәр туҡталыштары тәртибендә.")}</span>
-        </span>
-        <input type="checkbox" className="checkbox" checked={onRoute} onChange={e => setOnRoute(e.target.checked)} />
-      </label>
+      <p className="sheet__note">{onRoute
+        ? appText("Посадка и высадка идут по порядку остановок твоего рейса.", "Ултырыу һәм төшөү һинең сәфәр туҡталыштары тәртибендә.")
+        : appText("Сначала — те, кто действительно по пути.", "Тәүҙә — ысынлап юл ыңғайында булғандар.")}</p>
+      <div className="afilter-row" role="group" aria-label={appText("Фильтр заявок", "Заявкалар фильтры")}>
+        {([
+          ["all", appText("Все", "Бөтәһе")],
+          ["along", appText("По пути", "Юл ыңғайында")],
+          ["today", appText("Сегодня", "Бөгөн")],
+        ] as const).map(([value, label]) => (
+          <button key={value} type="button" className={"afilter" + (filter === value ? " is-on" : "")}
+            aria-pressed={filter === value} onClick={() => selectFilter(value)}>
+            {label}
+          </button>
+        ))}
+      </div>
 
       {status === "loading" && <LoadingList count={4} />}
       {status === "error" && <ErrorState onRetry={() => load()} />}
       {status === "ready" &&
-        (items.length === 0 ? (
+        (visibleItems.length === 0 ? (
           <div className="state">
             {partial ? <PartialFeedNotice empty /> : (
               <>
                 <div className="state__icon"><IconRequest size={34} /></div>
-                <h2>{onRoute ? appText("По твоим маршрутам пока нет заявок", "Һинең юлдарың буйынса әле заявкалар юҡ") : appText("Пока нет заявок", "Әле заявкалар юҡ")}</h2>
-                <p>{onRoute ? appText("Проверь опубликованные рейсы или посмотри все заявки.", "Баҫылған сәфәрҙәреңде тикшер йәки бөтә заявкаларҙы ҡара.") : appText("Как только кто-то будет искать попутку — покажем здесь.", "Кемдер юлдаш эҙләһә — бында күрһәтәбеҙ.")}</p>
+                <h2>{emptyTitle}</h2>
+                <p>{emptyDetail}</p>
               </>
             )}
-            {onRoute && <button type="button" className="btn-soft" onClick={() => setOnRoute(false)}>{appText("Все заявки", "Бөтә заявкалар")}</button>}
+            {filter !== "all" && <button type="button" className="btn-soft" onClick={() => selectFilter("all")}>{appText("Все заявки", "Бөтә заявкалар")}</button>}
           </div>
         ) : (
           <div>
             {/* Сервер отдаёт до 200 заявок. Рисуем частями — иначе дешёвый телефон
                 строит две сотни карточек сразу и подвисает. */}
-            {items.slice(0, shown).map((it, i) => (
+            {visibleItems.slice(0, shown).map((it, i) => (
               <article
                 key={it.id}
                 className="ride-card"
@@ -185,22 +234,22 @@ export default function RequestsFeedScreen() {
               </article>
             ))}
 
-            {items.length > shown && (
+            {visibleItems.length > shown && (
               <button
                 type="button"
                 className="btn-soft show-more"
                 onClick={() => setShown((n) => n + PAGE)}
               >
                 {appText(
-                  `Показать ещё · осталось ${items.length - shown}`,
-                  `Тағы күрһәтергә · ${items.length - shown} ҡалды`
+                  `Показать ещё · осталось ${visibleItems.length - shown}`,
+                  `Тағы күрһәтергә · ${visibleItems.length - shown} ҡалды`
                 )}
               </button>
             )}
           </div>
         ))}
 
-      {status === "ready" && partial && items.length > 0 && <PartialFeedNotice />}
+      {status === "ready" && partial && visibleItems.length > 0 && <PartialFeedNotice />}
 
       {respondTo && (
         <RespondSheet

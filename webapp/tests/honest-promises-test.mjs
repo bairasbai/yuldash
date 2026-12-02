@@ -98,14 +98,15 @@ for (const lang of ["ru", "ba"]) {
     assert.ok(text(s.tree).includes(lang === "ru" ? "Оплата картой сейчас недоступна" : "Карта менән түләү хәҙер мөмкин түгел"));
     assert.ok(!button(s.tree, lang === "ru" ? "Картой" : "Карта менән")); s.unmount();
   });
-  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/components/PartialFeedNotice", "/utils/format"], mocks: {
+  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/components/PartialFeedNotice", "/utils/format", "/utils/serverTime"], mocks: {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
+    "/api/driver": "export const fetchDriverRides=async()=>{const h=globalThis.__honestPromises;h.ownRideReads++;return h.ownRides??[{status:'active'}];};",
     "/api/requests": "export const fetchRequestsFeed=async()=>({items:globalThis.__honestPromises.feedItems,partial:globalThis.__honestPromises.partial}),respondToRequest=async()=>({});",
   } });
   await t.test(`${lang}: request feed distinguishes all three completed search states`, async () => {
     const Notice = await bundleComponent("src/components/PartialFeedNotice.tsx", { mocks: { "/i18n/lang": langMock(lang) } });
-    const emptyText = lang === "ru" ? "Пока нет заявок" : "Әле заявкалар юҡ";
-    const onRouteText = lang === "ru" ? "По твоим маршрутам пока нет заявок" : "Һинең юлдарың буйынса әле заявкалар юҡ";
+    const emptyText = lang === "ru" ? "Заявок пока нет" : "Әлегә заявкалар юҡ";
+    const onRouteText = lang === "ru" ? "По твоим маршрутам заявок пока нет" : "Һинең юлдарың буйынса әлегә заявкалар юҡ";
     const limitedText = lang === "ru" ? "В просмотренной части совпадений нет" : "Ҡаралған өлөштә тап килгәндәре юҡ";
     const shortText = lang === "ru" ? "Показаны не все результаты" : "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән";
     for (const [partial, items] of [[false, []], [true, []], [true, [{ id: 42, from_city: "Баймак", to_city: "Ургаза", prefs: [], seats: 1 }]]]) {
@@ -116,7 +117,7 @@ for (const lang of ["ru", "ba"]) {
       const notices = all(s.tree).filter(n => typeof n.type === "function" && n.type.name === "PartialFeedNotice");
       assert.equal(notices.length, Number(partial));
       if (partial && items.length === 0) {
-        all(s.tree).find(n => n.type === "input" && n.props.type === "checkbox").props.onChange({ target: { checked: true } });
+        button(s.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick();
         await s.settle();
         assert.ok(!text(s.tree).includes(onRouteText));
         const showAll = button(s.tree, lang === "ru" ? "Все заявки" : "Бөтә заявкалар");
@@ -133,10 +134,57 @@ for (const lang of ["ru", "ba"]) {
       }
     }
   });
+  await t.test(`${lang}: today filters by the device day, keeps the partial notice and resets to all`, async () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const yesterday = new Date(start.getTime() - 1);
+    const tomorrow = new Date(start); tomorrow.setDate(start.getDate() + 1);
+    const place = lang === "ru" ? "Сегодня" : "Бөгөн";
+    const none = lang === "ru" ? "Подходящих заявок нет" : "Ярашлы заявкалар юҡ";
+    const fixture = (id, from_city, desired_at) => ({ id, from_city, to_city: "Ургаза", desired_at, prefs: [], seats: 1 });
+    const outside = [fixture(1, "До полуночи", yesterday.toISOString()), fixture(2, "Завтра", tomorrow.toISOString()),
+      fixture(3, "Нет даты", null), fixture(4, "Неверная дата", "invalid")];
+    for (const partial of [true, false]) {
+      for (const inside of [[], [fixture(5, "Сегодняшняя", start.toISOString().replace(/Z$/, ""))]]) {
+        Object.assign(h, { partial, feedItems: [...outside, ...inside] });
+        const page = mount(Feed); await page.settle();
+        button(page.tree, place).props.onClick(); await page.settle();
+        assert.equal(button(page.tree, place).props["aria-pressed"], true);
+        assert.ok(text(page.tree).includes(lang === "ru" ? "Сначала — те, кто действительно по пути." : "Тәүҙә — ысынлап юл ыңғайында булғандар."));
+        const rows = all(page.tree).filter(n => n.type === "article");
+        assert.equal(rows.length, inside.length);
+        if (inside.length) assert.ok(text(rows[0]).includes("Сегодняшняя"));
+        const notices = all(page.tree).filter(n => n.type?.name === "PartialFeedNotice");
+        assert.equal(notices.length, Number(partial));
+        if (partial) assert.equal(notices[0].props.empty ?? false, !inside.length);
+        assert.equal(text(page.tree).includes(none), !partial && !inside.length);
+        const reset = button(page.tree, inside.length ? (lang === "ru" ? "Все" : "Бөтәһе") : (lang === "ru" ? "Все заявки" : "Бөтә заявкалар"));
+        reset.props.onClick(); await page.settle();
+        assert.equal(all(page.tree).filter(n => n.type === "article").length, outside.length + inside.length);
+        page.unmount();
+      }
+    }
+  });
+  await t.test(`${lang}: only a complete empty route search can explain that the driver has no rides`, async () => {
+    Object.assign(h, { ownRides: [], feedItems: [] });
+    const noRide = lang === "ru" ? "Нет опубликованных рейсов" : "Баҫтырылған сәфәрҙәр юҡ";
+    for (const partial of [true, false]) {
+      h.partial = partial;
+      h.ownRideReads = 0;
+      const page = mount(Feed); await page.settle();
+      button(page.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick(); await page.settle();
+      assert.equal(text(page.tree).includes(noRide), !partial);
+      assert.ok(text(page.tree).includes(lang === "ru" ? "Посадка и высадка идут по порядку остановок" : "Ултырыу һәм төшөү һинең сәфәр туҡталыштары тәртибендә."));
+      assert.equal(h.ownRideReads, partial ? 0 : 1);
+      assert.ok(button(page.tree, lang === "ru" ? "Все заявки" : "Бөтә заявкалар"));
+      page.unmount();
+    }
+    delete h.ownRides;
+  });
   const matchingMocks = {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
     "react-router-dom": "export const useNavigate=()=>()=>{},useParams=()=>({id:'22'});",
-    "/api/requests": "export const fetchMatchRides=async()=>({items:[],partial:globalThis.__honestPromises.partial}),fetchMyRequests=async()=>[{id:22,status:'active',from_city:'Сибай',to_city:'Акъяр',seats:1}],fetchRequestResponses=async()=>[],cancelRequest=async()=>({}),acceptResponse=async()=>({}),counterOffer=async()=>({}),declineResponse=async()=>({}),parseBargainHistory=()=>[];",
+    "/api/requests": "export const fetchMatchRides=async()=>({items:[],partial:globalThis.__honestPromises.partial}),fetchMyRequests=async()=>[{id:22,status:'active',from_city:'Сибай',to_city:'Акъяр',seats:1}],fetchRequestResponses=async()=>[],isResponseBookingId=()=>false,cancelRequest=async()=>({}),acceptResponse=async()=>({}),counterOffer=async()=>({}),declineResponse=async()=>({}),parseBargainHistory=()=>[];",
   };
   const MyRequests = await bundleComponent("src/screens/MyRequestsScreen.tsx", { mocks: matchingMocks });
   const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: matchingMocks });
@@ -157,7 +205,7 @@ for (const lang of ["ru", "ba"]) {
       const responseNotice = all(responses.tree).find(n => n.type === "PartialFeedNotice");
       assert.equal(Boolean(responseNotice), partial);
       if (partial) assert.equal(responseNotice.props.empty, true);
-      assert.equal(text(responses.tree).includes(lang === "ru" ? emptyText : "Әле тап килгәндәр юҡ"), !partial);
+      assert.equal(text(responses.tree).includes(emptyText), !partial);
       responses.unmount();
     }
   });
@@ -170,7 +218,7 @@ await t.test("no configured bot: Telegram button is absent even if cached/server
   assert.ok(!button(s.tree, "Войти через Telegram")); assert.ok(text(s.tree).includes("Вход временно недоступен")); s.unmount();
 });
 
-const apiBuild = await build({ stdin: { contents: "export * from './src/api/client';export {fetchLoginMethods,lastLoginMethods} from './src/api/auth';export {fetchRequestsFeed,fetchMatchRides} from './src/api/requests';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" }, bundle: true, write: false, format: "esm", platform: "node", define: { "import.meta.env": "{}" } });
+const apiBuild = await build({ stdin: { contents: "export * from './src/api/client';export {fetchLoginMethods,lastLoginMethods} from './src/api/auth';export {acceptResponse,fetchRequestsFeed,fetchMatchRides} from './src/api/requests';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" }, bundle: true, write: false, format: "esm", platform: "node", define: { "import.meta.env": "{}" } });
 const api = await import("data:text/javascript;base64," + Buffer.from(apiBuild.outputFiles[0].text).toString("base64"));
 await t.test("public login methods omit Authorization, cache empty/known list and surface transport errors", async () => {
   globalThis.indexedDB = new IDBFactory();
@@ -192,6 +240,29 @@ await t.test("ApiError preserves the code and rejects unrelated/legacy codes dis
   await assert.rejects(api.apiGet("/synthetic", { auth: false }), error => error instanceof api.ApiError && error.status === 403 && error.code === "login_method_disabled" && error.message === "Способ выключен");
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: "phone_required" }), { status: 403 });
   await assert.rejects(api.apiGet("/synthetic", { auth: false }), error => error.code === "");
+});
+await t.test("accepting an offer requires a positive booking ID within the Android integer range", async () => {
+  let attempts = 0;
+  function respond(body) {
+    globalThis.fetch = async (url, init) => {
+      attempts++;
+      assert.equal(new URL(url).pathname, "/responses/9/accept");
+      assert.equal(init.method, "POST");
+      return new Response(body, { status: 200 });
+    };
+  }
+  const invalid = ["{}", "null", '{"booking_id":null}', '{"booking_id":"42"}', '{"booking_id":true}',
+    '{"booking_id":0}', '{"booking_id":-1}', '{"booking_id":42.5}',
+    '{"booking_id":2147483648}', '{"booking_id":4294967297}'];
+  for (const body of invalid) {
+    respond(body);
+    await assert.rejects(api.acceptResponse(9), TypeError, body);
+  }
+  for (const [wire, expected] of [["1", 1], ["42.0", 42], ["2147483647", 2147483647]]) {
+    respond('{"booking_id":' + wire + '}');
+    assert.deepEqual(await api.acceptResponse(9), { booking_id: expected });
+  }
+  assert.equal(attempts, invalid.length + 3);
 });
 await t.test("HTTP header reaches typed feed and matching results without changing JSON list", async () => {
   for (const partial of [false, true]) {

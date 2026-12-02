@@ -110,7 +110,7 @@ class RouteWatchStatusInstrumentedTest {
     private fun checkInlineOutcome(language: AppLanguage, dark: Boolean) {
         declineInlineChange = true
         val ba = language == AppLanguage.Ba
-        val follow = if (ba) "Маршрутты күҙәтеү" else "Следить за маршрутом"
+        val follow = if (ba) "Маршрутты күҙәтергә" else "Следить за маршрутом"
         val note = if (ba) "Яҙылыуҙың үҙгәреүе раҫланманы. Тағы бер тапҡыр ҡара."
             else "Изменение подписки не подтвердилось. Попробуй ещё раз."
         val owner = ApiClient.queueSessionGeneration()

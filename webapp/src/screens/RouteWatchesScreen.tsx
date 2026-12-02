@@ -47,6 +47,8 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
   const [to, setTo] = useState(params.get("to") ?? "");
   const [day, setDay] = useState(params.get("date")?.match(/^\d{4}-\d{2}-\d{2}$/)?.[0] ?? "");
   const [direction, setDirection] = useState<WatchDirection>("forward");
+  const draft = useRef({ from, to, day, direction });
+  draft.current = { from, to, day, direction };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const operation = useRef(false);
@@ -78,16 +80,20 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
     return () => ac.abort();
   }, [load]);
 
-  function finishAdd() {
+  function finishAdd(submitted: typeof draft.current) {
     track("route_watch_create");
-    setFrom("");
-    setTo("");
-    setDirection("forward");
-    setDay("");
+    const editing = draft.current;
+    if (editing.from.trim() === submitted.from && editing.to.trim() === submitted.to
+      && editing.day === submitted.day && editing.direction === submitted.direction) {
+      setFrom("");
+      setTo("");
+      setDirection("forward");
+      setDay("");
+    }
   }
 
   async function add() {
-    if (!from.trim() || !to.trim() || operation.current || !isAccountSession(owner)) return;
+    if (!from.trim() || !to.trim() || status !== "ready" || recovery.current || operation.current || !isAccountSession(owner)) return;
     if (![from.trim(), to.trim()].every(validWatchPlace)) {
       setError(appText("В названии места нужны хотя бы две буквы, без цифр и до 120 знаков.",
         "Урын исемендә кәм тигәндә ике хәреф булһын, һандарһыҙ һәм 120 тамғаға тиклем."));
@@ -96,6 +102,15 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
     operation.current = true;
     setBusy(true);
     setError(null);
+    const submitted = { from: from.trim(), to: to.trim(), day, direction };
+    const verify = (confirmedId?: number) => {
+      recovery.current = (rows) => {
+        const saved = matchingRouteWatch(rows, { from, to, day }, direction, confirmedId);
+        if (saved) finishAdd(submitted);
+        else setError(appText("Подписка не появилась. Попробуй ещё раз.", "Яҙылыу күренмәне. Тағы бер тапҡыр ҡара."));
+      };
+      void load();
+    };
     try {
       const watch = await createRouteWatch(owner, {
         from_city: from.trim(),
@@ -105,16 +120,11 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
         watch_date: day ? `${day}T00:00:00` : null,
       });
       if (!isAccountSession(owner)) return;
-      setWatches((rows) => [watch, ...rows.filter((row) => row.id !== watch.id)]);
-      finishAdd();
+      verify(watch.id);
     } catch (e) {
       if (!isAccountSession(owner)) return;
       if (routeWatchOutcomeUnknown(e)) {
-        recovery.current = (rows) => {
-          if (matchingRouteWatch(rows, { from, to, day }, direction)) finishAdd();
-          else setError(appText("Подписка не появилась. Попробуй ещё раз.", "Яҙылыу күренмәне. Тағы бер тапҡыр ҡара."));
-        };
-        void load();
+        verify();
         return;
       }
       setError(
@@ -129,25 +139,26 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
   }
 
   async function remove(id: number) {
-    if (operation.current || !isAccountSession(owner)) return;
+    if (status !== "ready" || recovery.current || operation.current || !isAccountSession(owner)) return;
     operation.current = true;
     setBusy(true);
     setError(null);
+    const verify = () => {
+      recovery.current = (rows) => {
+        if (rows.some((row) => row.id === id)) {
+          setError(appText("Подписка осталась. Попробуй удалить её ещё раз.",
+            "Яҙылыу ҡалды. Уны тағы бер тапҡыр юйып ҡара."));
+        }
+      };
+      void load();
+    };
     try {
       await deleteRouteWatch(owner, id);
-      if (isAccountSession(owner)) setWatches((rows) => rows.filter((row) => row.id !== id));
+      if (isAccountSession(owner)) verify();
     } catch (failure) {
       if (!isAccountSession(owner)) return;
-      if (failure instanceof ApiError && failure.status === 404) {
-        setWatches((rows) => rows.filter((row) => row.id !== id));
-      } else if (routeWatchOutcomeUnknown(failure)) {
-        recovery.current = (rows) => {
-          if (rows.some((row) => row.id === id)) {
-            setError(appText("Подписка осталась. Попробуй удалить её ещё раз.",
-              "Яҙылыу ҡалды. Уны тағы бер тапҡыр юйып ҡара."));
-          }
-        };
-        void load();
+      if ((failure instanceof ApiError && failure.status === 404) || routeWatchOutcomeUnknown(failure)) {
+        verify();
       } else {
         setError(appText("Не получилось удалить подписку. Попробуй снова.", "Яҙылыуҙы юйып булманы. Ҡабатлап ҡара."));
       }
