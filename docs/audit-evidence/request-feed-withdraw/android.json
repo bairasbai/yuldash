@@ -1,0 +1,83 @@
+{
+  "application_commit": "00dae649f54ec76137a52e99f495d5678545de85",
+  "workflow_commit": "8f0bb7b99779ad8fa7c8284f96d936aadda86167",
+  "job_url": "https://github.com/bairasbai/yuldash/actions/runs/46934368860/job/143651798848",
+  "platform": "AOSP Android 11 (API 30), x86_64, KVM",
+  "transport": "Local MockWebServer on device loopback; active default Android network; non-loopback IPv4/IPv6 blocked for app UIDs",
+  "apk_sha256": {
+    "app": "6022a17a56437c576402a95f354cd749da2f4bf4992ef72eec90ee7267329b33",
+    "test": "a7097d2c8d1dbeb22dd3ed9463f39f81593b534f13abd616171ebe1c19d072fc"
+  },
+  "result": "OK (5 tests)",
+  "withdrawal": [
+    {
+      "language": "Ru",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ],
+      "theme": "dark",
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
+    },
+    {
+      "language": "Ba",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ],
+      "theme": "dark",
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
+    },
+    {
+      "language": "Ru",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ],
+      "theme": "light",
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
+    },
+    {
+      "language": "Ba",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ],
+      "theme": "light",
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
+    }
+  ],
+  "avatar": {
+    "authenticated_feed": true,
+    "requests": [
+      "GET /requests/feed",
+      "GET /media/pax.png"
+    ],
+    "authorization_header_on_photo": "absent",
+    "rendered_pixels": "confirmed"
+  }
+}

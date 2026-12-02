@@ -3,7 +3,8 @@
 //  Пассажир создаёт заявку «ищу попутку», водители откликаются,
 //  пассажир принимает отклик → создаётся бронь (booking_id).
 // ================================================================
-import { apiDelete, apiGet, apiPost } from "./client";
+import { apiCommand, apiDelete, apiGet, apiPost } from "./client";
+import { readListItems, type ListPayload } from "./listPayload";
 import type { Ride, RideCategory } from "./rides";
 
 /** Тело создания заявки. Совпадает 1:1 с RequestIn (только нужные поля). */
@@ -67,6 +68,12 @@ export interface RequestFeedItem {
   responded: boolean;
   my_response_id?: number | null;
   prefs: string[]; // women|child|pets|wheelchair|baggage|nosmoke|ac
+  max_price?: number | null; // целые рубли
+  distance_km?: number | null;
+  category?: string;
+  passenger_rating?: number | null;
+  passenger_rating_count?: number;
+  passenger_verified?: boolean;
   /**
    * Насколько заявка уводит водителя с его маршрута, км. 0 — фактически по пути.
    * null — считать не из чего: нет активных поездок или координат. Тогда молчим,
@@ -87,13 +94,15 @@ export interface RequestFeedItem {
  *  Поля торга аддитивны: сервер считает, чей сейчас ход, — клиент только рисует. */
 export interface ResponseItem {
   id: number;
+  request_id?: number; // Older servers omit this field.
   driver_id: number;
   driver_name: string;
   driver_avatar: string;
   driver_rating?: number | null;
   price: number; // первая цена водителя (историческая)
   comment: string;
-  status: string; // offered | accepted | declined
+  status: string; // offered | accepted | declined | withdrawn | expired
+  accepted_booking_id?: number | null;
   // --- торг ---
   current_price: number; // что сейчас на столе — по ней и создастся поездка
   last_offer_by: string; // driver | passenger — чей ход был последним
@@ -156,11 +165,12 @@ export interface PartialFeed<T> {
 
 async function fetchPartialFeed<T>(path: string, signal?: AbortSignal): Promise<PartialFeed<T>> {
   let partial = false;
-  const items = await apiGet<T[]>(path, {
+  const payload = await apiGet<ListPayload<T>>(path, {
     signal,
     onResponse: (response) => { partial = response.headers.get("X-Yuldash-Partial") === "1"; },
   });
-  return { items, partial };
+  const items = readListItems(payload);
+  return { items, partial: partial || (!Array.isArray(payload) && payload._partial === true) };
 }
 
 export function fetchRequestsFeed(signal?: AbortSignal, onRoute = false): Promise<PartialFeed<RequestFeedItem>> {
@@ -188,9 +198,16 @@ export function fetchRequestResponses(
   return apiGet<ResponseItem[]>(`/requests/${requestId}/responses`, { signal });
 }
 
+/** Booking links use the same positive integer range on Android and the web. */
+export function isResponseBookingId(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
+}
+
 /** Принять отклик → создаётся бронь. Возвращает booking_id. */
-export function acceptResponse(responseId: number, signal?: AbortSignal): Promise<{ booking_id: number }> {
-  return apiPost<{ booking_id: number }>(`/responses/${responseId}/accept`, undefined, { signal });
+export async function acceptResponse(responseId: number, signal?: AbortSignal): Promise<{ booking_id: number }> {
+  const result = await apiPost<{ booking_id?: unknown } | null>(`/responses/${responseId}/accept`, undefined, { signal });
+  if (!isResponseBookingId(result?.booking_id)) throw new TypeError("Invalid accepted booking response");
+  return { booking_id: result.booking_id };
 }
 
 export interface RequestTravelerOffer {
@@ -235,8 +252,13 @@ export function consentToRequestTraveler(responseId: number, version: string, ge
   });
 }
 
+type WithdrawalOwner = { generation: string; userId: number; isCurrent: () => boolean };
+
 /** Мои отклики (водитель): GET /responses/mine — где я предложил цену и где ждут мой ход. */
-export function fetchMyResponses(signal?: AbortSignal): Promise<ResponseItem[]> {
+export function fetchMyResponses(signal?: AbortSignal, owner?: WithdrawalOwner): Promise<ResponseItem[]> {
+  if (owner) return apiCommand<ResponseItem[]>("/responses/mine", owner, {
+    method: "GET", signal, oneShot: true, allowAttempt: async () => owner.isCurrent(),
+  });
   return apiGet<ResponseItem[]>("/responses/mine", { signal });
 }
 
@@ -256,8 +278,12 @@ export function declineResponse(responseId: number, signal?: AbortSignal): Promi
 }
 
 /** Водитель убирает свой отклик совсем. */
-export function withdrawResponse(responseId: number, signal?: AbortSignal): Promise<{ ok: boolean }> {
-  return apiDelete<{ ok: boolean }>(`/responses/${responseId}`, { signal });
+export function withdrawResponse(responseId: number, signal?: AbortSignal, owner?: WithdrawalOwner): Promise<{ ok: boolean }> {
+  const path = `/responses/${responseId}`;
+  if (owner) return apiCommand<{ ok: boolean }>(path, owner, {
+    method: "DELETE", signal, oneShot: true, allowAttempt: async () => owner.isCurrent(),
+  });
+  return apiDelete<{ ok: boolean }>(path, { signal });
 }
 
 /** Подходящие поездки под мою заявку (GET /match/rides?request_id=).

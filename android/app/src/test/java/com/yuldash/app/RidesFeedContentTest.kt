@@ -1,11 +1,16 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import com.yuldash.app.data.RequestFeedDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,12 +46,42 @@ class RidesFeedContentTest {
     ) = RequestFeedDto(id = id, passengerName = passengerName, from = from, to = to, seats = seats, comment = comment, responded = responded, passengerAvatar = "", prefs = prefs)
 
     @Test fun partialEmptyFeedDoesNotPromiseCompleteSearch() {
+        val filter = mutableStateOf(RequestsFeedFilter.AlongTheWay)
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
-                RequestsFeedContent(false, false, emptyList(), {}, {}, partial = true)
+                RequestsFeedContent(
+                    loading = false,
+                    error = false,
+                    feed = emptyList(),
+                    onRetry = {},
+                    onRespond = {},
+                    selectedFilter = filter.value,
+                    onFilterChange = { filter.value = it },
+                    hasOwnRides = true,
+                    partial = true,
+                )
             }
         }
-        composeRule.onNodeWithText("Показаны не все — уточни село или дату").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("В просмотренной части совпадений нет.", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("По твоим маршрутам заявок пока нет").assertDoesNotExist()
+        composeRule.onNodeWithText("Посадка и высадка идут по порядку остановок твоего рейса.").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Все заявки").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(RequestsFeedFilter.All, filter.value) }
+        composeRule.onNodeWithText("Все заявки").assertDoesNotExist()
+        composeRule.onNodeWithText("Сначала — те, кто действительно по пути.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun partialNonemptyFeedKeepsCardsAndBashkirNotice() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ba) {
+                RequestsFeedContent(false, false, listOf(request()), {}, {}, partial = true)
+            }
+        }
+        composeRule.onNodeWithText("Баймак → Сибай").assertIsDisplayed()
+        val notice = "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән."
+        composeRule.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(notice))
+        composeRule.onNodeWithText(notice).assertIsDisplayed()
+        composeRule.onNodeWithText("Ҡаралған өлөштә тап килгәндәре юҡ.", substring = true).assertDoesNotExist()
     }
 
     @Test fun completeFeedHasNoPartialWarning() {
@@ -55,7 +90,9 @@ class RidesFeedContentTest {
                 RequestsFeedContent(false, false, emptyList(), {}, {}, partial = false)
             }
         }
-        composeRule.onNodeWithText("Показаны не все — уточни село или дату").assertDoesNotExist()
+        composeRule.onNodeWithText("Заявок пока нет").assertIsDisplayed()
+        composeRule.onNodeWithText("В просмотренной части совпадений нет.", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Показаны не все результаты.").assertDoesNotExist()
     }
 
     @Test

@@ -16,7 +16,9 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,6 +30,8 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.net.URLDecoder
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -47,6 +51,8 @@ import java.util.concurrent.TimeUnit
 class NearbyVerifiedOnlyMapTest {
     @get:Rule val compose = createComposeRule()
     private val requests = CopyOnWriteArrayList<String>()
+    private val createdWatches = CopyOnWriteArrayList<JSONObject>()
+    @Volatile private var filteredWatchFixture = false
     private lateinit var server: MockWebServer
     @Volatile private var delayedDate: CountDownLatch? = null
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
@@ -55,6 +61,12 @@ class NearbyVerifiedOnlyMapTest {
 
     private fun ride(id: Int) = """{"id":$id,"from_city":"Пункт А","to_city":"Пункт Б","depart_at":"2030-01-02T10:00:00+03:00",""" +
         """"seats_total":3,"seats_left":3,"price":750,"category":"regular","driver_id":$id,"driver_name":"Водитель $id","driver_verified":false}"""
+
+    private fun watchReply(stored: JSONObject): JSONObject {
+        val instant = LocalDate.parse(stored.getString("watch_date").substringBefore('T'))
+            .atStartOfDay(ZoneId.of("Asia/Yekaterinburg")).toInstant()
+        return JSONObject(stored.toString()).put("id", 7).put("watch_date", instant.toString())
+    }
 
     @Before fun setup() {
         ctx.getSharedPreferences("yuldash_settings", Context.MODE_PRIVATE).edit().clear().commit()
@@ -65,6 +77,22 @@ class NearbyVerifiedOnlyMapTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = URLDecoder.decode(request.path.orEmpty(), "UTF-8")
                     requests.add("${request.method} $path")
+                    if (filteredWatchFixture) when (path) {
+                        "/rides/cities" -> return MockResponse().setBody(
+                            """{"from":[{"ru":"Ургаза","ba":"Урғаҙа"}],"to":[{"ru":"Акъяр","ba":"Аҡъяр"}]}""",
+                        )
+                        "/route-watch" -> when (request.method) {
+                            "POST" -> {
+                                val stored = JSONObject(request.body.readUtf8())
+                                createdWatches += stored
+                                return MockResponse().setBody(watchReply(stored).toString())
+                            }
+                            "GET" -> {
+                                val row = createdWatches.singleOrNull()?.let(::watchReply)
+                                return MockResponse().setBody(if (row == null) "[]" else "[$row]")
+                            }
+                        }
+                    }
                     // Карточка «Популярно» — только из настоящих маршрутов сервера (демо-маршрутов нет с 23.10).
                     if (path == "/popular-routes") return MockResponse().setHeader("Content-Type", "application/json")
                         .setBody("""{"items":[{"from_city":"Баймаҡ","to_city":"Сибай","count":5}]}""")
@@ -74,7 +102,8 @@ class NearbyVerifiedOnlyMapTest {
                         return MockResponse().setHeader("Content-Type", "application/json")
                             .setBody("""{"items":[],"count":0}""")
                     }
-                    val body = if ("verified_only=true" in path) """{"items":[],"count":0,"hidden_unverified":2}"""
+                    val body = if (filteredWatchFixture) """{"items":[],"count":0}"""
+                    else if ("verified_only=true" in path) """{"items":[],"count":0,"hidden_unverified":2}"""
                     else """{"items":[${ride(41)},${ride(42)}],"count":2}"""
                     return MockResponse().setHeader("Content-Type", "application/json").setBody(body)
                 }
@@ -112,7 +141,7 @@ class NearbyVerifiedOnlyMapTest {
 
     private fun mount() {
         compose.setContent {
-            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru, LocalPoolingNativeMapEnabled provides false) {
                 MapScreen(
                     rides = emptyList(), activeTrip = null, ads = emptyList(), adStats = emptyMap(),
                     onBookRide = {}, onShareRide = {}, onAdImpression = {}, onAdClick = {}, onSos = {},
@@ -120,6 +149,43 @@ class NearbyVerifiedOnlyMapTest {
                 )
             }
         }
+    }
+
+    @Test fun subscribeFromFilteredFeedSendsSelectedStopsAndDate() {
+        filteredWatchFixture = true
+        AppPrefs.setVerifiedOnly(ctx, false)
+        ApiClient.saveToken("synthetic-route-watch-map")
+        mount()
+        fun click(text: String) {
+            waitFor(text) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick)
+        }
+        click("Откуда")
+        click("Ургаза")
+        click("Готово")
+        click("Куда")
+        click("Акъяр")
+        click("Готово")
+        val date = LocalDate.now().plusDays(1).toString()
+        click("Когда")
+        click("Завтра")
+        waitFor("поиск на дату и по двум остановкам") {
+            nearRequests().any { "date=$date" in it && "from_cities=Ургаза" in it && "to_cities=Акъяр" in it }
+        }
+        waitFor("пустая отфильтрованная выдача") {
+            compose.onAllNodesWithText("Нет поездок с такими условиями. Сними часть фильтров.").fetchSemanticsNodes().isNotEmpty()
+        }
+        waitFor("подписка прочитана") { requests.any { it == "GET /route-watch" } }
+        click("Следить за маршрутом")
+        waitFor("подписка подтверждена") {
+            compose.onAllNodesWithText("Следим · Ургаза → Акъяр").fetchSemanticsNodes().isNotEmpty()
+        }
+        val body = createdWatches.single()
+        assertEquals("Ургаза", body.getString("from_city"))
+        assertEquals("Акъяр", body.getString("to_city"))
+        assertEquals("${date}T00:00:00", body.getString("watch_date"))
+        assertEquals("forward", body.getString("direction"))
+        assertEquals("rides", body.getString("watch_kind"))
     }
 
     @Test fun newPassengerSeesVerifiedOnlyAndCanShowUnverifiedForThisSearch() {

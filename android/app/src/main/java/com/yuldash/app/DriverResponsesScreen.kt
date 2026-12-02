@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,13 +35,11 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Handshake
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -66,6 +63,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.RequestTravelerApi
 import com.yuldash.app.data.ResponseDto
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -82,17 +80,28 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
     var error by remember(session, ownerRole) { mutableStateOf(false) }
     var busy by remember(session, ownerRole) { mutableStateOf(false) }
     var tick by remember(session, ownerRole) { mutableStateOf(0) }
+    var pendingFailure by remember(session, ownerRole) { mutableStateOf<Pair<Int, String>?>(null) }
     var counterFor by remember(session, ownerRole) { mutableStateOf<ResponseDto?>(null) }
     var travelerConsent by remember(session, ownerRole) { mutableStateOf<Triple<Int, String, Int>?>(null) }
     val failMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val waitingMsg = appText("Ждём подтверждения владельца заявки.", "Ғариза хужаһының раҫлауын көтәбеҙ.")
 
     LaunchedEffect(tick, session, ownerRole) {
-        loading = true; error = false
+        loading = true
+        error = false
+        val failure = pendingFailure
         val result = ApiClient.getMyResponses()
-        if (!current()) return@LaunchedEffect
+        if (!isActive || !current()) return@LaunchedEffect
         result.onSuccess { rows = it }.onFailure { error = true }
         loading = false
+        if (failure != null && pendingFailure == failure) {
+            val saved = result.getOrNull()?.any {
+                it.id == failure.first && it.status == "accepted" && it.acceptedBookingId != null
+            } == true
+            if (!saved) Toast.makeText(ctx, failure.second, Toast.LENGTH_LONG).show()
+            pendingFailure = null
+            busy = false
+        }
     }
 
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Мои отклики", "Минең яуаптарым"), onBack) }) { padding ->
@@ -111,6 +120,11 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
             onRetry = { tick++ },
             onAccept = { r ->
                 if (busy || !current()) return@DriverResponsesContent
+                if (r.status == "accepted") {
+                    r.acceptedBookingId?.let(onOpenTrip)
+                    return@DriverResponsesContent
+                }
+                if (r.status != "offered" || !r.canAccept) return@DriverResponsesContent
                 busy = true; val id = r.id
                 scope.launch {
                     if (!current()) return@launch
@@ -128,8 +142,8 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
                                     return@onFailure
                                 }
                             }
-                            Toast.makeText(ctx, serverSaid(failure, failMsg), Toast.LENGTH_LONG).show()
-                            busy = false; tick++
+                            pendingFailure = id to serverSaid(failure, failMsg)
+                            tick++
                         }
                 }
             },
@@ -244,9 +258,6 @@ internal fun DriverResponsesContent(
                 }
             }
             else -> {
-                // Обновление не прошло, но отклики на экране есть — говорим об этом строкой,
-                // а не подменой всего списка карточкой ошибки.
-                if (error) item(key = "stale") { ResponsesStaleNotice(onRetry) }
                 // Каскад появления ограничен: на длинном списке ждать полсекунды нижнюю карточку незачем.
                 itemsIndexed(responses, key = { _, r -> r.id }) { i, r ->
                     DriverResponseCard(r, i.coerceAtMost(6), busy, onAccept, onCounter, onDecline)
@@ -306,45 +317,6 @@ private fun ResponsesLede(myTurn: Int) {
                     }
                 }
             }
-        }
-    }
-}
-
-/**
- * Обновление не прошло, но старые отклики на экране. Прятать их за карточкой ошибки нельзя:
- * человек потеряет и то, что уже видел. Список остаётся, сверху — честная строка с повтором.
- * Вся строка и есть кнопка: тач-цель 48dp, промахнуться нечем.
- */
-@Composable
-private fun ResponsesStaleNotice(onRetry: () -> Unit) {
-    Surface(
-        onClick = onRetry,
-        color = CanonWarnBg,
-        shape = CanonItemShape,
-        modifier = Modifier.fillMaxWidth().heightIn(min = BargainTouch).appearIn(0),
-    ) {
-        Row(
-            Modifier.padding(horizontal = BargainRowPad, vertical = BargainGapTight),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Default.Refresh,
-                // Значок сам несёт действие, подписи рядом у него нет — озвучиваем на двух языках.
-                contentDescription = appText("Повторить", "Ҡабатлау"),
-                tint = CanonWarn,
-                modifier = Modifier.size(BargainIconSmall),
-            )
-            Spacer(Modifier.width(BargainGapTight))
-            Text(
-                appText(
-                    "Не удалось обновить. Показываем последнее, что пришло. Нажми, чтобы повторить.",
-                    "Яңыртып булманы. Һуңғы килгәнде күрһәтәбеҙ. Ҡабатлау өсөн баҫ.",
-                ),
-                color = CanonWarn,
-                fontSize = BargainMeta,
-                lineHeight = BargainMetaLine,
-                fontWeight = FontWeight.Bold,
-            )
         }
     }
 }
@@ -467,7 +439,11 @@ private fun DriverResponseCard(
             Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.padding(BargainRowPad)) { BargainSummary(r) }
             }
-            BargainActions(r, busy, onAccept, onCounter, onDecline)
+            if (r.status == "accepted" && r.acceptedBookingId != null) {
+                AppButton(appText("Открыть бронь", "Бронде асыу"), { onAccept(r) }, enabled = !busy,
+                    style = AppButtonStyle.Secondary)
+            }
+            DriverResponseActions(r, busy, onAccept, onCounter, onDecline)
         }
     }
 }
@@ -541,55 +517,6 @@ private fun DealPill(r: ResponseDto) {
                     fontSize = BargainMeta,
                     lineHeight = BargainMetaLine,
                     fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Что можно сделать с откликом. Иерархия видна с одного взгляда: согласие — золотая кнопка,
- * встречная цена — контурная, «не договорились» — тихая строка, но с честной тач-целью 48dp.
- */
-@Composable
-private fun BargainActions(
-    r: ResponseDto,
-    busy: Boolean,
-    onAccept: (ResponseDto) -> Unit,
-    onCounter: (ResponseDto) -> Unit,
-    onDecline: (ResponseDto) -> Unit,
-) {
-    val canDecline = r.status == "offered" && (r.canAccept || r.canCounter)
-    if (!r.canAccept && !r.canCounter && !canDecline) return
-    Column(verticalArrangement = Arrangement.spacedBy(BargainGapTight)) {
-        if (r.canAccept) {
-            AppButton(
-                text = appText("Согласиться на ${r.onTable} ₽", "${r.onTable} һ менән килешеү"),
-                onClick = { onAccept(r) },
-                style = AppButtonStyle.Accent,
-                icon = Icons.Default.Handshake,
-                enabled = !busy,
-            )
-        }
-        if (r.canCounter) {
-            AppButton(
-                text = appText("Предложить свою цену", "Үҙ хаҡыңды тәҡдим итеү"),
-                onClick = { onCounter(r) },
-                style = AppButtonStyle.Secondary,
-                enabled = !busy,
-            )
-        }
-        if (canDecline) {
-            TextButton(
-                onClick = { onDecline(r) },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = BargainTouch),
-            ) {
-                Text(
-                    appText("Не договорились", "Килешмәнек"),
-                    color = CanonMutedStrong,
-                    fontSize = BargainBody,
-                    lineHeight = BargainBodyLine,
                 )
             }
         }

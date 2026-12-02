@@ -5,7 +5,7 @@ from datetime import timedelta
 from sqlmodel import Session
 
 from app.db import engine
-from app.models import Booking, Ride, RideRequest, RideStatus, User, UserRole
+from app.models import Ride, RideStatus, UserRole
 from app.timeutil import utcnow
 
 
@@ -105,6 +105,11 @@ def test_withdraw_own_pending_response(client, user_factory):
     # Отклик исчез из списка пассажира.
     after = client.get(f"/requests/{request['id']}/responses", headers=passenger["auth"])
     assert all(r["id"] != response_id for r in after.json())
+    mine = client.get("/responses/mine", headers=driver["auth"])
+    assert mine.status_code == 200
+    assert [(r["request_id"], r["status"]) for r in mine.json() if r["id"] == response_id] == [
+        (request["id"], "withdrawn")
+    ]
 
     # Повторный отзыв проходит спокойно (200): строка отклика остаётся в базе следом для
     # потолка темпа — раньше она удалялась, и на этом строился поток пушей пассажиру
@@ -149,6 +154,13 @@ def test_withdraw_accepted_response_conflict(client, user_factory):
     # После accept отозвать нельзя → 409 (поездка уже создана).
     conflict = client.delete(f"/responses/{response_id}", headers=driver["auth"])
     assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "response_already_accepted"
+    mine = client.get("/responses/mine", headers=driver["auth"])
+    assert mine.status_code == 200
+    assert [(r["request_id"], r["status"], r["accepted_booking_id"])
+            for r in mine.json() if r["id"] == response_id] == [
+        (request["id"], "accepted", accepted.json()["booking_id"])
+    ]
 
 
 def test_withdraw_missing_response_404(client, user_factory):

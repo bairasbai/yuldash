@@ -186,14 +186,14 @@ object ApiClient {
         401 -> if (ba) "Сессия бөттө. Яңынан ин." else "Сессия истекла. Войди заново."
         403 -> if (ba) "Был эшкә рөхсәт юҡ." else "Нет доступа к этому действию."
         404 -> if (ba) "Табылманы." else "Не найдено."
-        409 -> if (ba) "Хәл үҙгәргән — экранды яңырт." else "Уже изменилось — обнови экран."
+        409 -> if (ba) "Хәл үҙгәргән — экранды яңырт." else "Состояние изменилось — обнови экран."
         // Файл не влез. Ответ может прийти и не от нашего кода: nginx режет слишком большое
         // тело раньше приложения и отдаёт голый 413 без пояснения. Без своего текста человек
         // видел «Не получилось. Повтори.» — повторял, снова упирался и не понимал, что дело
         // в размере снимка (аудит 2026-08-08, волна 101).
         413 -> if (ba) "Файл артыҡ ҙур. Еңелерәк һүрәт һайла йәки яңынан төшөр."
                else "Файл слишком большой. Выбери фото полегче или сними заново."
-        429 -> if (ba) "Артыҡ йыш. Бер аҙ көт." else "Слишком часто — подожди немного."
+        429 -> if (ba) "Артыҡ йыш. Бер аҙ көт." else "Слишком часто. Подожди немного."
         in 500..599 -> if (ba) "Сервер хатаһы. Аҙаҡ ҡабатла." else "Ошибка сервера. Попробуй позже."
         else -> if (ba) "Булманы. Ҡабатла." else "Не получилось. Повтори."
     }
@@ -1315,10 +1315,12 @@ object ApiClient {
     /**
      * Общий вход доменных HTTP-клиентов (первый — [ContactsApi]): авторизованный запрос входа [owner].
      * [oneShot] — меняющий запрос, который транспорт не повторит молча после потерянного ответа.
+     * [arrayResponse] — ответ должен быть массивом ещё до обёртки в `items`.
      */
     internal suspend fun authorized(method: String, path: String, body: JSONObject?, owner: Long, oneShot: Boolean = false,
-        idempotencyKey: String? = null): Result<JSONObject> =
-        call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey, singleAttemptMutation = oneShot)
+        idempotencyKey: String? = null, arrayResponse: Boolean = false): Result<JSONObject> =
+        call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey,
+            singleAttemptMutation = oneShot, arrayResponse = arrayResponse)
 
     /** Ключ повтора SOS/«застрял» ([SafetyApi]) — только во входе [owner]; null — вход сменился или его нет. */
     internal fun prepareSafetyIntent(owner: Long, body: JSONObject, scope: String): String? =
@@ -1463,12 +1465,8 @@ object ApiClient {
 
     // ---------- Заявки ↔ водители: лента, отклики, принятие ----------
     suspend fun getRequestsFeed(onRoute: Boolean = false): Result<ScannedFeed<RequestFeedDto>> =
-        call("GET", "/requests/feed" + if (onRoute) "?on_route=true" else "", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
-            ScannedFeed((0 until arr.length()).map { i ->
-                parseRequestFeedDto(arr.getJSONObject(i))
-            }, partial = obj.optBoolean("_partial", false))
-        }
+        call("GET", "/requests/feed" + if (onRoute) "?on_route=true" else "", null, auth = true)
+            .mapCatching(::parseRequestsFeed)
 
     suspend fun respondToRequest(requestId: Int, price: Int, comment: String, rideId: Int? = null): Result<Unit> =
         call("POST", "/requests/$requestId/respond", JSONObject().put("price", price).put("comment", comment).apply { rideId?.let { put("ride_id", it) } }, auth = true).map { }.onSuccess { Analytics.log("respond_request") }
@@ -1508,19 +1506,15 @@ object ApiClient {
         }
 
     suspend fun getRequestResponses(requestId: Int): Result<List<ResponseDto>> =
-        call("GET", "/requests/$requestId/responses", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { arr.getJSONObject(it).toResponseDto() }
-        }
+        call("GET", "/requests/$requestId/responses", null, auth = true).mapCatching(::parseResponseList)
 
     /** Водитель: мои отклики — где я предложил цену и где мне ответили встречной.
      *  Без этого списка второй круг торга не работал бы: встречную цену водитель видел бы
      *  только в пуше и, пропустив его, терял бы сделку. */
-    suspend fun getMyResponses(): Result<List<ResponseDto>> =
-        call("GET", "/responses/mine", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { arr.getJSONObject(it).toResponseDto() }
-        }
+    suspend fun getMyResponses(withdrawSession: Long? = null): Result<List<ResponseDto>> =
+        call("GET", "/responses/mine", null, auth = true, expectedGeneration = withdrawSession,
+            retryOnNetwork = withdrawSession == null, withoutAuthReplay = withdrawSession != null,
+            singleRead = withdrawSession != null, arrayResponse = withdrawSession != null).mapCatching(::parseResponseList)
 
     /** Встречная цена: «а за 400 поедешь?». Ходят по очереди, обе стороны, лимит — 3 хода на брата.
      *  409 — сейчас ход другой стороны или торг исчерпан (текст ошибки двуязычный, показываем как есть). */
@@ -1536,11 +1530,15 @@ object ApiClient {
 
     /** Принять цену, которая сейчас на столе → booking_id. Принимает тот, чей ход. */
     suspend fun acceptResponse(responseId: Int): Result<Int> =
-        call("POST", "/responses/$responseId/accept", JSONObject(), auth = true).mapCatching { it.getInt("booking_id").also { id -> require(id > 0) { "Invalid accepted booking response" } } }.onSuccess { Analytics.log("accept_response") }
+        call("POST", "/responses/$responseId/accept", JSONObject(), auth = true).mapCatching {
+            requireNotNull(it.positiveIntId("booking_id")) { "Invalid accepted booking response" }
+        }.onSuccess { Analytics.log("accept_response") }
 
     /** Водитель отзывает свой отклик — пока пассажир его не принял (после accept сервер вернёт 409). */
-    suspend fun deleteResponse(responseId: Int): Result<Unit> =
-        call("DELETE", "/responses/$responseId", null, auth = true).map { }.onSuccess { Analytics.log("withdraw_response") }
+    suspend fun deleteResponse(responseId: Int, session: Long = queueSessionGeneration()): Result<Unit> =
+        call("DELETE", "/responses/$responseId", null, auth = true, expectedGeneration = session,
+            retryOnNetwork = false, withoutAuthReplay = true, singleAttemptMutation = true)
+            .mapCatching { require(it.opt("ok") == true) }.onSuccess { Analytics.log("withdraw_response") }
 
     // ---------- Админ: модерация водителей + жалобы ----------
     suspend fun getPendingDrivers(): Result<List<PendingDriverDto>> =
@@ -2438,8 +2436,8 @@ object ApiClient {
      *  "done"/"cancelled"/"all" — для раздела «Архив» в кабинете. */
     suspend fun getDriverRides(status: String? = null): Result<List<RideDto>> {
         val q = if (status.isNullOrBlank()) "" else "?status=$status"
-        return call("GET", "/driver/rides$q", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
+        return call("GET", "/driver/rides$q", null, auth = true).mapCatching { obj ->
+            val arr = obj.getJSONArray("items")
             (0 until arr.length()).map { arr.getJSONObject(it).toRideDto() }
         }
     }
@@ -3608,6 +3606,7 @@ object ApiClient {
         expectedGeneration: Long? = null,
         idempotencyKey: String? = null,
         singleAttemptMutation: Boolean = false,
+        singleRead: Boolean = false,
         snapshotRead: SnapshotTransportRead? = SnapshotTransportRead.denialFor(path, expectedGeneration ?: queueSessionGeneration(), auth),
         wireBody: String? = null,
         expectedBase: String? = null,
@@ -3619,6 +3618,7 @@ object ApiClient {
         claimBody: (() -> Boolean)? = null,
         navigation: TripNavigationReadGate? = snapshotRead?.navigation,
         bankTestScope: String? = null,
+        arrayResponse: Boolean = false,
     ): Result<JSONObject> {
         val snapshot = requestSession()
         val generation = expectedGeneration ?: snapshot.generation
@@ -3657,7 +3657,7 @@ object ApiClient {
             try {
                 val code: Int
                 val text: String
-                if (navigation != null || singleAttemptMutation || rideshareMutation(method, path)) {
+                if (navigation != null || singleRead || singleAttemptMutation || rideshareMutation(method, path)) {
                     val requestBody = if (idempotent) null else
                         oneShotBody(wireBody ?: body?.toString(), admitWire, claimBody)
                     val headers = Headers.Builder().add("Accept", "application/json").apply {
@@ -3674,7 +3674,7 @@ object ApiClient {
                     val request = Request.Builder().url((expectedBase ?: BASE) + path).method(method, requestBody).headers(headers).build()
                     snapshotRead?.startWire(auth && !usedToken.isNullOrBlank())
                     if (admitWire?.invoke() == false) return@withContext staleSession()
-                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs).newCall(request)
+                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs, singleRead).newCall(request)
                     navigation?.attach(call)
                     navigationCall = call
                     mutationResponse = call.execute()
@@ -3718,12 +3718,15 @@ object ApiClient {
                 }
                 if (sessionBound && !sameSession(generation)) return@withContext staleSession()
                 return@withContext if (code in 200..299) {
+                    val isArray = text.trimStart().startsWith("[")
+                    require(!arrayResponse || isArray) { "Expected JSON array" }
                     val obj = when {
                         text.isBlank() -> JSONObject()
-                        text.trimStart().startsWith("[") -> JSONObject().put("items", JSONArray(text)).apply {
-                            if (conn?.getHeaderField("X-Yuldash-Partial") == "1") put("_partial", true)
-                        }
+                        isArray -> JSONObject().put("items", JSONArray(text))
                         else -> JSONObject(text)
+                    }
+                    if (conn?.getHeaderField("X-Yuldash-Partial") == "1" && (isArray || path.substringBefore('?') == "/requests/feed")) {
+                        obj.put("_partial", true)
                     }
                     testTrace?.invoke("ВЫШЛИ из вызова $method $path успешно (код $code)")
                     if (!idempotent) OfflineTripSnapshotHooks.acceptedPrivateChange(path, snapshotOwner)
@@ -3740,7 +3743,8 @@ object ApiClient {
                     if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true, expectedGeneration = generation,
                         idempotencyKey = idempotencyKey, singleAttemptMutation = singleAttemptMutation, snapshotRead = snapshotRead,
                         wireBody = wireBody, expectedBase = expectedBase, onDeletionConfirmed = onDeletionConfirmed,
-                        admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody, navigation = navigation)
+                        admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody,
+                        navigation = navigation, arrayResponse = arrayResponse)
                     else Result.failure(refreshed.exceptionOrNull()!!)
                 } else if (code == 401 && auth) {
                     // Токен мёртв, а обновить его НЕЧЕМ: refresh пуст (сессия из старой версии,

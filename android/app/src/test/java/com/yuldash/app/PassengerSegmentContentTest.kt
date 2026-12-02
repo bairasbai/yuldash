@@ -7,6 +7,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EventSeat
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import com.yuldash.app.data.parseRequestFeedDto
+import java.io.File
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -31,6 +33,32 @@ class PassengerSegmentContentTest {
     private fun request() = RequestFeedDto(id=5, passengerName="Пассажир", from="Ургаза", to="Бурибай", seats=1, comment="", responded=false,
         matchedRideId=7, matchedRideFromCity="Сибай", matchedRideToCity="Акъяр", matchedRideDepartAt="2030-01-02T10:00:00Z",
         matchedPickupStop="Ургаза", matchedDropoffStop="Бурибай", detourKm=42)
+
+    @Test fun fullFeedCardRussian() = checkFullFeedCard(AppLanguage.Ru)
+    @Test fun fullFeedCardBashkir() = checkFullFeedCard(AppLanguage.Ba)
+
+    private fun checkFullFeedCard(language: AppLanguage) {
+        fun text(ru: String, ba: String) = if (language == AppLanguage.Ru) ru else ba
+        val fixture = File("../../webapp/tests/browser/request-feed-withdraw/full-card.json")
+        val card = parseRequestFeedDto(JSONObject(fixture.readText()))
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides language) {
+                RequestsFeedContent(false, false, listOf(card), {}, {})
+            }
+        }
+        val labels = listOf(
+            "Ургаза → Акъяр", text("По пути · крюк ≈ 39 км", "Юл ыңғайында · урау ≈ 39 км"),
+            text("Рейс: Сибай → Акъяр", "Сәфәр: Сибай → Акъяр"),
+            text("Участок: Ургаза → Акъяр", "Юл өлөшө: Ургаза → Акъяр"),
+            text("Посадка: Ургаза", "Ултырыу: Ургаза"), text("Высадка: Акъяр", "Төшөү: Акъяр"),
+            text("Участок заявки: 500 ₽ за место", "Заявка участкаһы: бер урын 500 ₽"),
+            "2", "750 ₽", "≈ 108 км", text("В больницу", "Дауаханаға"), "Пассажир проверки",
+            text("★ 4.5 · 2 оценки", "★ 4.5 · 2 баһа"), text("Проверен", "Тикшерелгән"),
+            "Встречаемся у остановки.", text("Детское кресло", "Балалар ултырғысы"), text("Багаж", "Йөк"),
+            text("Без курения", "Тәмәке тартмаҫҡа"), text("Отклик отправлен", "Яуап ебәрелде"), text("Отозвать", "Кире алыу"),
+        )
+        labels.forEach { label -> compose.onNodeWithText(label).performScrollTo().assertIsDisplayed() }
+    }
 
     @Test fun changingBoardingClearsBackwardDropoffAndRequiresNewExplicitChoice() {
         val r=ride(); val pickup=mutableStateOf<String?>(null); val dropoff=mutableStateOf<String?>(null)

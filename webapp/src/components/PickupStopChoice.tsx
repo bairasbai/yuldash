@@ -62,14 +62,14 @@ export function DropoffStopChoice({ ride, pickup, picked, onPick, disabled = fal
 }
 
 /** Only pass private booking data here. Public ride cards use the server's match hint. */
-export function BookingSegmentNote({ pickupStop, dropoffStop, rideHasStops, from = "", to = "" }: {
-  pickupStop?: string | null; dropoffStop?: string | null; rideHasStops?: boolean; from?: string; to?: string;
+export function BookingSegmentNote({ pickupStop, dropoffStop, rideHasStops, from = "", to = "", segmentLabel }: {
+  pickupStop?: string | null; dropoffStop?: string | null; rideHasStops?: boolean; from?: string; to?: string; segmentLabel?: string;
 }) {
   const { appText } = useLang();
   const fromPlace = pickupStop === "" ? from : pickupStop;
   const toPlace = dropoffStop === "" ? to : dropoffStop;
   return <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-    {fromPlace && toPlace && <p className="list-row__title">{appText("Участок пассажира", "Юлсының юл өлөшө")}: {fromPlace} → {toPlace}</p>}
+    {fromPlace?.trim() && toPlace?.trim() && <p className="list-row__title">{segmentLabel ?? appText("Участок пассажира", "Юлсының юл өлөшө")}: {fromPlace} → {toPlace}</p>}
     <PickupStopNote pickupStop={pickupStop} rideHasStops={rideHasStops} from={from} />
     {/* Зеркало защиты посадки: про высадку говорим, только если у рейса есть остановки или высадка названа.
         На рейсе без остановок и на старой брони (сервер без поля) «не указано — уточни в чате» было бы ложью. */}

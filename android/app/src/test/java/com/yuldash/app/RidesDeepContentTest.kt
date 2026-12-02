@@ -1,6 +1,7 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -30,7 +31,7 @@ class RidesDeepContentTest {
     val composeRule = createComposeRule()
 
     private fun response(id: Int = 1, name: String = "Ринат", rating: Double? = 4.8, price: Int = 300, comment: String = "Выезжаю в 8 утра") =
-        ResponseDto(id = id, driverId = 10, driverName = name, driverRating = rating, price = price, comment = comment, status = "pending")
+        ResponseDto(id = id, driverId = 10, driverName = name, driverRating = rating, price = price, comment = comment, status = "offered", canAccept = true)
 
     @Test
     fun loading_showsSpinnerNotList() {
@@ -44,7 +45,7 @@ class RidesDeepContentTest {
         // (SkeletonCard). Текста там больше нет, а метки у скелетона тоже нет —
         // проверять его нечем. Поэтому проверяем то, что реально важно и проверяемо:
         // пока грузим, содержимое списка НЕ показано.
-        composeRule.onNodeWithText("Принять").assertDoesNotExist()
+        composeRule.onNodeWithText("Поехать с ним").assertDoesNotExist()
     }
 
     @Test
@@ -106,7 +107,7 @@ class RidesDeepContentTest {
         composeRule.onNodeWithText("Ринат").assertIsDisplayed()
         composeRule.onNodeWithText("Выезжаю в 8 утра").assertIsDisplayed()
         composeRule.onAllNodesWithText("300 ₽")[0].assertIsDisplayed()
-        composeRule.onNodeWithText("Принять").assertIsDisplayed()
+        composeRule.onNodeWithText("Поехать с ним").assertIsDisplayed()
     }
 
     @Test
@@ -118,8 +119,55 @@ class RidesDeepContentTest {
                 ResponsesContent(loading = false, error = false, responses = listOf(r), accepting = false, onRetry = {}, onAccept = { accepted = it })
             }
         }
-        composeRule.onNodeWithText("Принять").performClick()
+        composeRule.onNodeWithText("Поехать с ним").performClick()
         assertEquals(55, accepted?.id)
+    }
+
+    @Test
+    fun acceptedResponseOffersItsSavedBookingLink() {
+        var opened: Int? = null
+        val r = response().copy(status = "accepted", acceptedBookingId = 88)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                ResponsesContent(
+                    loading = false, error = false, responses = listOf(r), accepting = false,
+                    onRetry = {}, onAccept = { opened = it.acceptedBookingId },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Поехать с ним").assertDoesNotExist()
+        composeRule.onNodeWithText("Открыть бронь").performClick()
+        assertEquals(88, opened)
+    }
+
+    @Test
+    fun closedOffersNeverAllowBargainingEvenWithStaleFlags() {
+        val status = androidx.compose.runtime.mutableStateOf("declined")
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                val closed = response().copy(status = status.value, canAccept = true, canCounter = true)
+                ResponsesContent(false, false, listOf(closed), false, {}, {})
+            }
+        }
+        for (state in listOf("declined", "expired", "withdrawn", "accepted")) {
+            composeRule.runOnIdle { status.value = state }
+            for (action in listOf("Поехать с ним", "Своя цена", "Отказаться", "Открыть бронь")) {
+                composeRule.onNodeWithText(action).assertDoesNotExist()
+            }
+        }
+    }
+
+    @Test
+    fun waitingForDriverKeepsDeclineAndDisablesAcceptanceInBashkir() {
+        val waiting = response().copy(canAccept = false, canCounter = false)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ba) {
+                ResponsesContent(false, false, listOf(waiting), false, {}, {})
+            }
+        }
+        composeRule.onNodeWithText("Уның менән барырға").assertIsNotEnabled()
+        composeRule.onNodeWithText("Үҙ хаҡым").assertDoesNotExist()
+        composeRule.onNodeWithText("Баш тартыу").assertExists()
     }
 
     @Test
@@ -131,7 +179,7 @@ class RidesDeepContentTest {
             }
         }
         // Кнопка есть, но disabled (идёт приём) → клик не проходит, колбэк не зовётся.
-        composeRule.onNodeWithText("Принять").performClick()
+        composeRule.onNodeWithText("Поехать с ним").performClick()
         assertEquals(null, accepted)
     }
 }

@@ -2,10 +2,12 @@ package com.yuldash.app
 
 import androidx.compose.runtime.saveable.SaverScope
 import com.yuldash.app.data.RouteWatchDto
+import com.yuldash.app.data.routeWatchLocalDay
 import com.yuldash.app.data.ApiClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -35,6 +37,36 @@ class NearbyWatchRouteTest {
         assertEquals(8, matchingNearbyWatch(other + watch + watch.copy(id = 8), route)?.id)
         assertEquals(5, matchingNearbyWatch(other + watch, route.copy(day = null))?.id)
         assertEquals(9, matchingNearbyWatch(listOf(watch.copy(fromCity = "Straße")), route.copy(from = "STRASSE"))?.id)
+    }
+
+    @Test fun formRecoveryConfirmsOnlyTheChosenDirectionDateAndWatchKind() {
+        val roundTrip = watch.copy(id = 3, direction = "both")
+        val change = RouteWatchChange.Create(route, "both")
+        assertFalse(change.confirmedIn(listOf(watch, roundTrip.copy(watchKind = "both"), roundTrip.copy(watchDate = null))))
+        assertTrue(change.confirmedIn(listOf(watch, roundTrip)))
+        assertFalse(RouteWatchChange.Remove(3).confirmedIn(listOf(watch, roundTrip)))
+        assertTrue(RouteWatchChange.Remove(3).confirmedIn(listOf(watch)))
+    }
+
+    @Test fun acknowledgedIdIsConfirmedEvenWhenAnOlderDuplicateIsTheCurrentWatch() {
+        val rows = listOf(watch.copy(id = 7), watch)
+        assertEquals(7, matchingNearbyWatch(rows, route)?.id)
+        assertEquals(9, matchingNearbyWatch(rows, route, confirmedId = 9)?.id)
+        assertTrue(RouteWatchChange.Create(route, "forward", 9).confirmedIn(rows))
+        assertTrue(RouteWatchChange.Create(route, "forward").confirmedIn(rows))
+    }
+
+    @Test fun acknowledgedIdCannotBorrowTheIdentityOfAnOlderMatchingWatch() {
+        val change = RouteWatchChange.Create(route, "forward", 9)
+        for (foreign in listOf(
+            watch.copy(fromCity = "Сибай"), watch.copy(toCity = "Уфа"),
+            watch.copy(direction = "both"), watch.copy(watchKind = "requests"),
+            watch.copy(watchDate = null), watch.copy(watchDate = "2030-05-02T19:00:00"),
+        )) {
+            val rows = listOf(watch.copy(id = 7), foreign)
+            assertEquals(7, matchingNearbyWatch(rows, route)?.id)
+            assertFalse(change.confirmedIn(rows))
+        }
     }
 
     @Test fun guestDraftContinuesOnlyForTheNextLoginThatOpensWatches() {

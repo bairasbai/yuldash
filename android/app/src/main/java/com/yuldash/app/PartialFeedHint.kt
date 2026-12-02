@@ -6,11 +6,22 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 
 @Composable
-internal fun PartialFeedHint(visible: Boolean) {
+internal fun PartialFeedHint(visible: Boolean, empty: Boolean) {
     AnimatedVisibility(visible, enter = fadeIn(tween(CanonMotion.NORMAL)), exit = fadeOut(tween(CanonMotion.QUICK))) {
-        Text(appText("Показаны не все — уточни село или дату", "Бөтәһе лә күрһәтелмәгән — ауылды йәки көндө аныҡла"),
-            style = CanonCaption, color = CanonMuted)
+        Text(
+            text = if (empty) appText(
+                "В просмотренной части совпадений нет. Поиск проверил не все варианты.",
+                "Ҡаралған өлөштә тап килгәндәре юҡ. Эҙләү бөтә варианттарҙы ла тикшермәне.",
+            ) else appText("Показаны не все результаты.", "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән."),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = CanonCaption,
+            color = CanonMuted,
+        )
     }
 }

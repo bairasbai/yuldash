@@ -1,0 +1,382 @@
+{
+  "browser": "158.0.8127.0",
+  "transport": "intercepted HTTP fixtures",
+  "results": [
+    {
+      "language": "ru",
+      "theme": "light",
+      "cases": [
+        {
+          "scenario": "partial-empty",
+          "status": "В просмотренной части совпадений нет. Поиск проверил не все варианты.",
+          "action": "Все заявки",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "partial-card",
+          "status": "Показаны не все результаты.",
+          "action": "Предложить поездку",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "no-rides",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "Нет опубликованных рейсов",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "active",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "legacy-active",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "http-error",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "change-filter",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "Все",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed-feed-retry",
+          "error": "Не удалось загрузить заявки. Проверь сеть.",
+          "retry": "Повторить",
+          "recovered": "Показаны не все результаты.",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed?on_route=true"
+          ]
+        }
+      ]
+    },
+    {
+      "language": "ru",
+      "theme": "dark",
+      "cases": [
+        {
+          "scenario": "partial-empty",
+          "status": "В просмотренной части совпадений нет. Поиск проверил не все варианты.",
+          "action": "Все заявки",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "partial-card",
+          "status": "Показаны не все результаты.",
+          "action": "Предложить поездку",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "no-rides",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "Нет опубликованных рейсов",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "active",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "legacy-active",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "http-error",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "По твоим маршрутам заявок пока нет",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "change-filter",
+          "visibleWhileHeld": "По твоим маршрутам заявок пока нет",
+          "afterRelease": "Все",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed-feed-retry",
+          "error": "Не удалось загрузить заявки. Проверь сеть.",
+          "retry": "Повторить",
+          "recovered": "Показаны не все результаты.",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed?on_route=true"
+          ]
+        }
+      ]
+    },
+    {
+      "language": "ba",
+      "theme": "light",
+      "cases": [
+        {
+          "scenario": "partial-empty",
+          "status": "Ҡаралған өлөштә тап килгәндәре юҡ. Эҙләү бөтә варианттарҙы ла тикшермәне.",
+          "action": "Бөтә заявкалар",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "partial-card",
+          "status": "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән.",
+          "action": "Сәфәр тәҡдим итеү",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "no-rides",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Баҫтырылған сәфәрҙәр юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "active",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "legacy-active",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "http-error",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "change-filter",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Бөтәһе",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed-feed-retry",
+          "error": "Заявкаларҙы йөкләп булманы. Сетте тикшер.",
+          "retry": "Ҡабатлау",
+          "recovered": "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән.",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed?on_route=true"
+          ]
+        }
+      ]
+    },
+    {
+      "language": "ba",
+      "theme": "dark",
+      "cases": [
+        {
+          "scenario": "partial-empty",
+          "status": "Ҡаралған өлөштә тап килгәндәре юҡ. Эҙләү бөтә варианттарҙы ла тикшермәне.",
+          "action": "Бөтә заявкалар",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "partial-card",
+          "status": "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән.",
+          "action": "Сәфәр тәҡдим итеү",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "no-rides",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Баҫтырылған сәфәрҙәр юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "active",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "legacy-active",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "http-error",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "change-filter",
+          "visibleWhileHeld": "Һинең юлдарың буйынса әлегә заявкалар юҡ",
+          "afterRelease": "Бөтәһе",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /driver/rides",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "malformed-feed-retry",
+          "error": "Заявкаларҙы йөкләп булманы. Сетте тикшер.",
+          "retry": "Ҡабатлау",
+          "recovered": "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән.",
+          "requests": [
+            "GET /requests/feed?on_route=true",
+            "GET /requests/feed?on_route=true"
+          ]
+        }
+      ]
+    }
+  ]
+}

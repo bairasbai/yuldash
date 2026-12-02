@@ -42,10 +42,17 @@ data class ResponseDto(
     val requestDesiredAt: String? = null,
     val rideId: Int? = null, val rideFromCity: String = "", val rideToCity: String = "", val rideDepartAt: String = "",
     val pickupStop: String? = null, val dropoffStop: String? = null,
+    val acceptedBookingId: Int? = null, val requestId: Int? = null,
 ) {
     /** Что показывать как цену: пока торга не было — первое предложение водителя. */
     val onTable: Int get() = if (currentPrice > 0) currentPrice else price
     val haggled: Boolean get() = bargainRounds > 0
+}
+
+internal fun parseRequestsFeed(body: JSONObject): ScannedFeed<RequestFeedDto> {
+    val items = body.getJSONArray("items")
+    val requests = (0 until items.length()).map { index -> parseRequestFeedDto(items.getJSONObject(index)) }
+    return ScannedFeed(requests, partial = body.optBoolean("_partial", false))
 }
 
 /** Заявка в ленте водителя. */
@@ -53,11 +60,11 @@ internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
     val pa = o.optJSONArray("prefs")
     val prefs = if (pa != null) (0 until pa.length()).map { pa.optString(it) } else emptyList()
     return RequestFeedDto(
-        id = o.optInt("id"), passengerName = o.optString("passenger_name"),
+        id = o.positiveIntId("id") ?: 0, passengerName = o.optString("passenger_name"),
         from = o.optString("from_city"), to = o.optString("to_city"),
         seats = o.optInt("seats"), comment = o.optString("comment"),
-        responded = o.optBoolean("responded"), passengerAvatar = o.optString("passenger_avatar"),
-        prefs = prefs, myResponseId = if (o.isNull("my_response_id")) null else o.optInt("my_response_id"),
+        responded = o.opt("responded") == true, passengerAvatar = o.optString("passenger_avatar"),
+        prefs = prefs, myResponseId = o.positiveIntId("my_response_id"),
         detourKm = if (o.isNull("detour_km")) null else o.optInt("detour_km"),
         desiredAt = if (o.isNull("desired_at")) "" else o.optString("desired_at"),
         maxPrice = if (o.isNull("max_price")) null else o.optInt("max_price"),
@@ -67,19 +74,27 @@ internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
         passengerRatingCount = o.optInt("passenger_rating_count"),
         passengerVerified = o.optBoolean("passenger_verified"),
         matchedRideId = if (o.isNull("matched_ride_id")) null else o.optInt("matched_ride_id").takeIf { it > 0 },
-        matchedRideFromCity = o.optString("matched_ride_from_city"), matchedRideToCity = o.optString("matched_ride_to_city"),
-        matchedRideDepartAt = o.optString("matched_ride_depart_at"),
+        matchedRideFromCity = o.opt("matched_ride_from_city") as? String ?: "",
+        matchedRideToCity = o.opt("matched_ride_to_city") as? String ?: "",
+        matchedRideDepartAt = o.opt("matched_ride_depart_at") as? String ?: "",
         matchedPickupStop = if (o.isNull("matched_pickup_stop")) null else o.optString("matched_pickup_stop"),
         matchedDropoffStop = if (o.isNull("matched_dropoff_stop")) null else o.optString("matched_dropoff_stop"),
         matchedSegmentPrice = if (o.isNull("matched_segment_price")) null else o.optInt("matched_segment_price"),
     )
 }
 
+internal fun JSONObject.positiveIntId(key: String): Int? {
+    val value = opt(key) as? Number ?: return null
+    val id = value.toInt()
+    return id.takeIf { it > 0 && it.toDouble() == value.toDouble() }
+}
+
 internal fun JSONObject.toResponseDto() = ResponseDto(
-    id = optInt("id"), driverId = optInt("driver_id"), driverName = optString("driver_name"),
+    id = positiveIntId("id") ?: 0, requestId = positiveIntId("request_id"), driverId = optInt("driver_id"), driverName = optString("driver_name"),
     driverRating = if (isNull("driver_rating")) null else optDouble("driver_rating"),
     price = optInt("price"), comment = optString("comment"), status = optString("status"),
     driverAvatar = optString("driver_avatar"),
+    acceptedBookingId = if (optString("status") == "accepted") positiveIntId("accepted_booking_id") else null,
     currentPrice = optInt("current_price"),
     lastOfferBy = optString("last_offer_by").ifBlank { "driver" },
     bargainRounds = optInt("bargain_rounds"),
@@ -96,9 +111,15 @@ internal fun JSONObject.toResponseDto() = ResponseDto(
     requestMaxPrice = optInt("request_max_price"),
     requestDesiredAt = if (isNull("request_desired_at")) null else optString("request_desired_at").ifBlank { null },
     rideId = if (isNull("ride_id")) null else optInt("ride_id").takeIf { it > 0 },
-    rideFromCity = optString("ride_from_city"), rideToCity = optString("ride_to_city"), rideDepartAt = optString("ride_depart_at"),
+    rideFromCity = opt("ride_from_city") as? String ?: "", rideToCity = opt("ride_to_city") as? String ?: "",
+    rideDepartAt = opt("ride_depart_at") as? String ?: "",
     pickupStop = if (isNull("pickup_stop")) null else optString("pickup_stop"),
     dropoffStop = if (isNull("dropoff_stop")) null else optString("dropoff_stop"),
 )
 
 internal fun parseResponseDto(o: JSONObject): ResponseDto = o.toResponseDto()
+
+internal fun parseResponseList(body: JSONObject): List<ResponseDto> {
+    val rows = body.optJSONArray("items") ?: return emptyList()
+    return (0 until rows.length()).map { rows.getJSONObject(it).toResponseDto() }
+}

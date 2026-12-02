@@ -64,6 +64,38 @@ class SegmentRequestApiTest {
         assertTrue(ApiClient.acceptResponse(9).isFailure); server.takeRequest()
     }
 
+    @Test fun acceptRequiresAPositiveBookingIdInAndroidRange() = runBlocking<Unit> {
+        val invalid = listOf("{}", "null", """{"booking_id":null}""", """{"booking_id":"42"}""",
+            """{"booking_id":true}""", """{"booking_id":0}""", """{"booking_id":-1}""",
+            """{"booking_id":42.5}""", """{"booking_id":2147483648}""", """{"booking_id":4294967297}""")
+        for (body in invalid) {
+            server.enqueue(MockResponse().setBody(body))
+            assertTrue("Unexpected success for $body", ApiClient.acceptResponse(9).isFailure)
+            assertEquals("/responses/9/accept", server.takeRequest().path)
+        }
+        for ((wire, expected) in listOf("1" to 1, "42.0" to 42, "2147483647" to Int.MAX_VALUE)) {
+            server.enqueue(MockResponse().setBody("""{"booking_id":$wire}"""))
+            assertEquals(expected, ApiClient.acceptResponse(9).getOrThrow())
+            assertEquals("/responses/9/accept", server.takeRequest().path)
+        }
+        assertEquals(invalid.size + 3, server.requestCount)
+    }
+
+    @Test fun responseListsOnlyLinkAcceptedOffersWithValidBookingIds() = runBlocking<Unit> {
+        val links = listOf("null", "\"42\"", "true", "0", "-1", "42.5", "2147483648", "4294967297",
+            "1", "42.0", "2147483647")
+        val cases = links.map { """{"status":"accepted","accepted_booking_id":$it}""" } +
+            listOf("""{"status":"accepted"}""", """{"status":"offered","accepted_booking_id":42}""")
+        val expected = listOf(null, null, null, null, null, null, null, null, 1, 42, Int.MAX_VALUE, null, null)
+        val response = cases.joinToString(prefix = "[", postfix = "]")
+        server.enqueue(MockResponse().setBody(response))
+        assertEquals(expected, ApiClient.getRequestResponses(5).getOrThrow().map { it.acceptedBookingId })
+        assertEquals("/requests/5/responses", server.takeRequest().path)
+        server.enqueue(MockResponse().setBody(response))
+        assertEquals(expected, ApiClient.getMyResponses().getOrThrow().map { it.acceptedBookingId })
+        assertEquals("/responses/mine", server.takeRequest().path)
+    }
+
     /** Real JSON transport, including explicit JSON null (not the ordinary string "null"). */
     private val dateVariants: List<Any?> = listOf(null, JSONObject.NULL, "", "2030-01-02T10:00:00Z")
     private fun datedItem(key: String, value: Any?) = JSONObject().put("id", 5).apply {

@@ -57,6 +57,7 @@ import com.yuldash.app.data.RouteWatchDto
 import com.yuldash.app.data.createRouteWatch
 import com.yuldash.app.data.deleteRouteWatch
 import com.yuldash.app.data.getRouteWatches
+import com.yuldash.app.data.routeWatchOutcomeUnknown
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -93,6 +94,8 @@ internal fun RouteWatchesScreen(
     var submitting by remember(owner) { mutableStateOf(false) }
     var deletingId by remember(owner) { mutableStateOf<Int?>(null) }
     var failedDeleteId by remember(owner) { mutableStateOf<Int?>(null) }
+    var deleteError by remember(owner) { mutableStateOf<String?>(null) }
+    var pending by remember(owner) { mutableStateOf<RouteWatchChange?>(null) }
     var createError by remember(owner) { mutableStateOf<String?>(null) }
     var loadVersion by remember(owner) { mutableIntStateOf(0) }
     var reloading by remember(owner) { mutableStateOf(false) }
@@ -102,6 +105,18 @@ internal fun RouteWatchesScreen(
     val savedMsg = appText("Подписка сохранена", "Яҙылыу һаҡланды")
     val failMsg = appText("Не получилось. Проверь сеть и повтори", "Булманы. Сетте тикшереп ҡабатла")
     val removedMsg = appText("Подписка удалена", "Яҙылыу юйылды")
+    val createNotConfirmed = appText("Подписка не появилась. Попробуй ещё раз.", "Яҙылыу күренмәне. Тағы бер тапҡыр ҡара.")
+    val deleteNotConfirmed = appText("Подписка осталась. Попробуй удалить её ещё раз.", "Яҙылыу ҡалды. Уны тағы бер тапҡыр юйып ҡара.")
+
+    fun canChange() = current() && !loading && !error && !submitting && deletingId == null && pending == null
+
+    fun finishCreate(change: RouteWatchChange.Create) {
+        val editing = NearbyWatchRoute(from.trim(), to.trim(), day)
+        if (editing == change.route && bothWays == (change.direction == "both")) {
+            from = ""; to = ""; day = null; bothWays = false
+        }
+        Toast.makeText(ctx, savedMsg, Toast.LENGTH_SHORT).show()
+    }
 
     fun reload() {
         if (!current() || reloading || submitting || deletingId != null) return
@@ -113,7 +128,25 @@ internal fun RouteWatchesScreen(
             val result = ApiClient.getRouteWatches(expectedGeneration = owner)
             if (!current() || version != loadVersion) return@launch
             result
-                .onSuccess { watches = it; error = false }
+                .onSuccess { rows ->
+                    watches = rows
+                    error = false
+                    when (val change = pending) {
+                        null -> Unit
+                        is RouteWatchChange.Create -> {
+                            if (change.confirmedIn(rows)) finishCreate(change)
+                            else createError = createNotConfirmed
+                        }
+                        is RouteWatchChange.Remove -> {
+                            if (change.confirmedIn(rows)) Toast.makeText(ctx, removedMsg, Toast.LENGTH_SHORT).show()
+                            else {
+                                failedDeleteId = change.id
+                                deleteError = deleteNotConfirmed
+                            }
+                        }
+                    }
+                    pending = null
+                }
                 .onFailure { error = true }
             loading = false
             reloading = false
@@ -124,9 +157,11 @@ internal fun RouteWatchesScreen(
     }
 
     fun delete(id: Int) {
-        if (!current() || submitting || deletingId != null || watches.none { it.id == id }) return
+        if (!canChange() || watches.none { it.id == id }) return
         deletingId = id
         failedDeleteId = null
+        deleteError = null
+        createError = null
         // A list read started before this mutation must not restore the removed row afterwards.
         loadVersion++
         reloading = false
@@ -135,15 +170,22 @@ internal fun RouteWatchesScreen(
             if (!current()) return@launch
             val result = ApiClient.deleteRouteWatch(id, expectedGeneration = owner)
             if (!current()) return@launch
-            // The row was ours when tapped. 404 also means the intended absence is reached,
-            // including a committed DELETE whose first acknowledgement was lost.
-            if (result.isSuccess || (result.exceptionOrNull() as? ApiException)?.status == 404) {
-                watches = watches.filterNot { it.id == id }
-                Toast.makeText(ctx, removedMsg, Toast.LENGTH_SHORT).show()
-            } else {
-                failedDeleteId = id
-            }
             deletingId = null
+            val failure = result.exceptionOrNull()
+            when {
+                failure == null || (failure as? ApiException)?.status == 404 -> {
+                    pending = RouteWatchChange.Remove(id)
+                    reload()
+                }
+                routeWatchOutcomeUnknown(failure) -> {
+                    pending = RouteWatchChange.Remove(id)
+                    reload()
+                }
+                else -> {
+                    failedDeleteId = id
+                    deleteError = serverText(failure)
+                }
+            }
         }
     }
 
@@ -197,9 +239,9 @@ internal fun RouteWatchesScreen(
                             "Урын исемендә кәм тигәндә ике хәреф булһын, һандарһыҙ һәм 120 тамғаға тиклем.",
                         )
                         AppButton(
-                            text = appText("Следить за маршрутом", "Маршрутты күҙәтеү"),
+                            text = appText("Следить за маршрутом", "Маршрутты күҙәтергә"),
                             onClick = {
-                                if (!current() || submitting || deletingId != null) return@AppButton
+                                if (!canChange()) return@AppButton
                                 val f = from.trim(); val t = to.trim()
                                 if (f.isBlank() || t.isBlank()) {
                                     Toast.makeText(ctx, needBothMsg, Toast.LENGTH_SHORT).show()
@@ -210,32 +252,38 @@ internal fun RouteWatchesScreen(
                                     return@AppButton
                                 }
                                 val direction = if (bothWays) "both" else "forward"
+                                val change = RouteWatchChange.Create(NearbyWatchRoute(f, t, day), direction)
                                 submitting = true
                                 createError = null
+                                failedDeleteId = null
+                                deleteError = null
                                 loadVersion++
                                 reloading = false
                                 loading = false
                                 scope.launch {
                                     if (!current()) return@launch
                                     val result = ApiClient.createRouteWatch(f, t, direction,
-                                        watchDate = day?.let { "${it}T00:00:00" }, expectedGeneration = owner)
+                                        watchDate = change.route.day?.let { "${it}T00:00:00" }, expectedGeneration = owner)
                                     if (!current()) return@launch
                                     submitting = false
                                     result
-                                        .onSuccess {
-                                            Toast.makeText(ctx, savedMsg, Toast.LENGTH_SHORT).show()
-                                            from = ""; to = ""; day = null; bothWays = false
+                                        .onSuccess { id ->
+                                            pending = change.copy(confirmedId = id)
                                             reload()
                                         }
                                         .onFailure {
-                                            val m = (it as? com.yuldash.app.data.ApiException)?.message ?: failMsg
-                                            createError = serverSaid(it, m)
+                                            if (routeWatchOutcomeUnknown(it)) {
+                                                pending = change
+                                                reload()
+                                            } else {
+                                                createError = serverSaid(it, failMsg)
+                                            }
                                         }
                                 }
                             },
                             icon = Icons.Default.NotificationsActive,
                             loading = submitting,
-                            enabled = deletingId == null,
+                            enabled = canChange(),
                         )
                         createError?.let { Text(it, color = CanonRed, style = CanonBody) }
                     }
@@ -249,12 +297,15 @@ internal fun RouteWatchesScreen(
                 item {
                     AppErrorState(
                         title = appText("Не получилось удалить подписку", "Яҙылыуҙы юйып булманы"),
-                        text = failMsg,
+                        text = deleteError ?: failMsg,
                         onRetry = { delete(id) },
                     )
                 }
             }
             if (error) item { AppErrorState(onRetry = { reload() }) }
+            if (pending != null && loading && watches.isNotEmpty()) item {
+                AppLoading(appText("Проверяем подписку…", "Яҙылыуҙы тикшерәбеҙ…"))
+            }
             when {
                 loading && watches.isEmpty() -> item { AppLoading(appText("Загрузка…", "Йөкләнә…")) }
                 error && watches.isEmpty() -> Unit
@@ -269,7 +320,7 @@ internal fun RouteWatchesScreen(
                     RouteWatchRow(
                         watch = w,
                         deleting = deletingId == w.id,
-                        enabled = !submitting && deletingId == null,
+                        enabled = canChange(),
                         onDelete = { delete(w.id) },
                     )
                 }

@@ -12,6 +12,7 @@ import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchRequestResponses,
+  isResponseBookingId,
   fetchMatchRides,
   acceptResponse,
   counterOffer,
@@ -45,6 +46,7 @@ export default function RequestResponsesScreen() {
   const loading = useRef<AbortController | null>(null);
   const acting = useRef<AbortController | null>(null);
   const actionBusy = useRef(false);
+  const unconfirmedAction = useRef<{ id: number; status: "accepted" | "declined" } | null>(null);
   const current = () => mounted.current && owner.current === ownerKey && generation === getSessionGeneration();
 
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
@@ -60,11 +62,14 @@ export default function RequestResponsesScreen() {
   const [counterFor, setCounterFor] = useState<number | null>(null);
   const [counterPrice, setCounterPrice] = useState("");
   const [bargaining, setBargaining] = useState(false);
+  const [declining, setDeclining] = useState(false);
+  const busy = accepting !== null || bargaining || declining;
 
   useEffect(() => {
     mounted.current = true;
+    unconfirmedAction.current = null;
     setTravelerFor(null);
-    setItems([]); setMatches(null); setMatchesPartial(false); setOpenedRide(null); setCounterFor(null); setCounterPrice(""); setError(null); setAccepting(null); setBargaining(false);
+    setItems([]); setMatches(null); setMatchesPartial(false); setOpenedRide(null); setCounterFor(null); setCounterPrice(""); setError(null); setAccepting(null); setBargaining(false); setDeclining(false);
     return () => { mounted.current = false; loading.current?.abort(); acting.current?.abort(); actionBusy.current = false; };
   }, [ownerKey]);
 
@@ -83,6 +88,12 @@ export default function RequestResponsesScreen() {
           if (!current() || signal.aborted) return;
           setItems(list);
           setStatus("ready");
+          const pending = unconfirmedAction.current;
+          if (pending && list.some(r => r.id === pending.id && r.status === pending.status
+            && (pending.status === "declined" || isResponseBookingId(r.accepted_booking_id)))) {
+            unconfirmedAction.current = null;
+            setError(null);
+          }
         })
         .catch((e) => {
           if (!current() || signal.aborted || e?.name === "AbortError") return;
@@ -115,6 +126,7 @@ export default function RequestResponsesScreen() {
   async function accept(responseId: number) {
     if (!current() || actionBusy.current) return;
     actionBusy.current = true;
+    unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
     setAccepting(responseId);
     setError(null);
@@ -139,7 +151,10 @@ export default function RequestResponsesScreen() {
           : appText("Не получилось принять. Попробуй снова.", "Ҡабул итеп булманы. Ҡабат ҡара.") // DRAFT
       );
       setAccepting(null);
-      if (e instanceof ApiError && e.status === 409) load();
+      if (!(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status === 409 || e.status >= 500) {
+        unconfirmedAction.current = { id: responseId, status: "accepted" };
+        load();
+      }
     } finally { if (acting.current === ac) actionBusy.current = false; }
   }
 
@@ -148,6 +163,7 @@ export default function RequestResponsesScreen() {
     const value = Number(counterPrice);
     if (!Number.isFinite(value) || value <= 0 || !current() || actionBusy.current) return;
     actionBusy.current = true;
+    unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
     setBargaining(true);
     setError(null);
@@ -175,16 +191,22 @@ export default function RequestResponsesScreen() {
   async function refuse(r: ResponseItem) {
     if (!current() || actionBusy.current) return;
     actionBusy.current = true;
+    unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
-    const prev = items;
-    setItems(items.filter((x) => x.id !== r.id)); // оптимистично
+    setDeclining(true);
+    setError(null);
     try {
       await declineResponse(r.id, ac.signal);
-    } catch {
+    } catch (e) {
       if (!current() || ac.signal.aborted) return;
-      setItems(prev);
+      if (!(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status >= 500) {
+        unconfirmedAction.current = { id: r.id, status: "declined" };
+      }
       setError(appText("Не получилось отказаться.", "Баш тартып булманы."));
-    } finally { if (acting.current === ac) actionBusy.current = false; }
+    } finally {
+      if (current() && !ac.signal.aborted) { setDeclining(false); load(); }
+      if (acting.current === ac) actionBusy.current = false;
+    }
   }
 
   return (
@@ -217,6 +239,8 @@ export default function RequestResponsesScreen() {
           <div className="list">
             {items.map((r) => {
               const isAccepted = r.status === "accepted";
+              const bookingId = r.accepted_booking_id;
+              const canOpenBooking = isResponseBookingId(bookingId);
               const isOffered = r.status === "offered";
               return (
                 <div key={r.id} className="offer-card">
@@ -265,7 +289,11 @@ export default function RequestResponsesScreen() {
                   {isAccepted ? (
                     <div className="offer-card__accepted">
                       <IconCheck size={18} /> {appText("Принят", "Ҡабул ителгән")}
-                      {r.can_confirm_traveler && <button type="button" className="btn-soft" onClick={() => setTravelerFor(r.id)}>
+                      {(canOpenBooking || r.can_confirm_traveler) && <button type="button" className="btn-soft" disabled={busy} onClick={() => {
+                        if (!current() || actionBusy.current) return;
+                        if (canOpenBooking) navigate(`/trip/${bookingId}`);
+                        else setTravelerFor(r.id);
+                      }}>
                         {appText("Открыть бронь", "Бронде асыу")}
                       </button>}
                     </div>
@@ -298,7 +326,7 @@ export default function RequestResponsesScreen() {
                           type="button"
                           className="btn-primary"
                           onClick={() => sendCounter(r)}
-                          disabled={bargaining || !counterPrice}
+                          disabled={busy || !counterPrice}
                         >
                           {bargaining
                             ? appText("Отправляем…", "Ебәрәбеҙ…")
@@ -307,6 +335,7 @@ export default function RequestResponsesScreen() {
                         <button
                           type="button"
                           className="btn-ghost"
+                          disabled={busy}
                           onClick={() => {
                             setCounterFor(null);
                             setCounterPrice("");
@@ -322,7 +351,7 @@ export default function RequestResponsesScreen() {
                         type="button"
                         className="btn-primary"
                         onClick={() => r.can_confirm_traveler ? setTravelerFor(r.id) : accept(r.id)}
-                        disabled={accepting != null || (!r.can_accept && !r.can_confirm_traveler)}
+                        disabled={busy || (!r.can_accept && !r.can_confirm_traveler)}
                       >
                         {accepting === r.id
                           ? appText("Принимаем…", "Ҡабул итәбеҙ…")
@@ -332,7 +361,9 @@ export default function RequestResponsesScreen() {
                         <button
                           type="button"
                           className="btn-soft"
+                          disabled={busy}
                           onClick={() => {
+                            if (!current() || actionBusy.current) return;
                             setCounterFor(r.id);
                             setCounterPrice(String(r.current_price || r.price));
                             setError(null);
@@ -353,6 +384,7 @@ export default function RequestResponsesScreen() {
                       type="button"
                       className="link-btn"
                       style={{ marginTop: 8 }}
+                      disabled={busy}
                       onClick={() => refuse(r)}
                     >
                       {appText("Отказаться", "Баш тартыу")}
@@ -380,7 +412,7 @@ export default function RequestResponsesScreen() {
               <p>
                 {appText(
                   "Пока нет совпадений — как появятся, покажем.",
-                  "Әле тап килгәндәр юҡ — булыу менән күрһәтәбеҙ."
+                  "Әлегә тап килгәне юҡ — булыу менән күрһәтербеҙ."
                 )}
               </p>
             </div>

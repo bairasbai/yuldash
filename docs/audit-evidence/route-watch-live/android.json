@@ -1,0 +1,1278 @@
+{
+  "application_commit": "71f05c4e786a42ad18e9338a884a64ddcf7b92ea",
+  "app_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+  "instrumentation_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+  "runner_sha256": {
+    "android-route-watch.py": "6f4b78c82236d21f774afe9c083bc34507c6b3ce4fcaf0e75f0341981681a693",
+    "RouteWatchLiveInstrumentedTest.kt": "5bd3a8f999c0f0cb7a04d6782fefacaa5c422d979c3744685220e09216cec9af"
+  },
+  "results": [
+    {
+      "status": "PASS",
+      "language": "ru",
+      "failure": "after",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "NearbyWatchButton",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 1,
+      "target_id": 2,
+      "target_attempts": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/2",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ru",
+      "failure": "before",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "NearbyWatchButton",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 1,
+      "target_id": 2,
+      "target_attempts": {
+        "POST": 2,
+        "DELETE": 2
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "create_retry",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "delete_retry",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/2",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/2",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "failure": "after",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "NearbyWatchButton",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 1,
+      "target_id": 2,
+      "target_attempts": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/2",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "failure": "before",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "NearbyWatchButton",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 1,
+      "target_id": 2,
+      "target_attempts": {
+        "POST": 2,
+        "DELETE": 2
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "create_retry",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "delete_retry",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 2,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/2",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/2",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 1,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ru",
+      "failure": "after",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "RouteWatchesScreen",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 2,
+      "target_id": 3,
+      "target_attempts": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/3",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ru",
+      "failure": "before",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "RouteWatchesScreen",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 2,
+      "target_id": 3,
+      "target_attempts": {
+        "POST": 2,
+        "DELETE": 2
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "create_retry",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "delete_retry",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/3",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/3",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "failure": "after",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "RouteWatchesScreen",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 2,
+      "target_id": 3,
+      "target_attempts": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/3",
+              "status": 200,
+              "outcome": "response_dropped_after_server"
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "failure": "before",
+      "application_apk_sha256": "b01837124b6196869ecab4c5ce16ac722593e86bba31d7a2f4ed3304b8efdfba",
+      "test_apk_sha256": "01a759f8619fe1286ad05eb8b3631e8e86d5c6c471f34e297e2ef32ae230bfd3",
+      "android_sdk": "30",
+      "ui": "RouteWatchesScreen",
+      "reopen": "Component removed and added back to the Compose tree",
+      "neighbor_setup": [
+        {
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ],
+      "neighbor_id": 2,
+      "target_id": 3,
+      "target_attempts": {
+        "POST": 2,
+        "DELETE": 2
+      },
+      "target_backend_responses": {
+        "POST": 1,
+        "DELETE": 1
+      },
+      "checkpoints": [
+        {
+          "stage": "initial",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "create_retry",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "created",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "POST",
+              "path": "/route-watch",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "created_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        },
+        {
+          "stage": "delete_retry",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            },
+            {
+              "id": 3,
+              "from": "Уфа",
+              "to": "Баймак",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/3",
+              "outcome": "held_before_forward"
+            }
+          ],
+          "route_reads": 2
+        },
+        {
+          "stage": "deleted",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [
+            {
+              "method": "DELETE",
+              "path": "/route-watch/3",
+              "status": 200
+            }
+          ],
+          "route_reads": 1
+        },
+        {
+          "stage": "deleted_reopened",
+          "sqlite": [
+            {
+              "id": 2,
+              "from": "Сибай",
+              "to": "Акъяр",
+              "date": null,
+              "direction": "forward",
+              "kind": "rides"
+            }
+          ],
+          "target_writes": [],
+          "route_reads": 1
+        }
+      ]
+    }
+  ],
+  "completed": 8,
+  "planned": 8,
+  "status": "PASS"
+}

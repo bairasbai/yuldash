@@ -42,9 +42,9 @@ class RequestResponsesInstrumentedTest {
         composeRule.onNodeWithText("128 поездок").assertIsDisplayed()
         composeRule.onNodeWithText("Lada Vesta · белая").assertIsDisplayed()
         composeRule.onNodeWithText("Цена фиксируется после принятия").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Отказать").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Отказаться").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Своя цена").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Принять").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Поехать с ним").performScrollTo().assertIsDisplayed()
         composeRule.waitForIdle()
         holdIfRequested()
     }
@@ -60,9 +60,9 @@ class RequestResponsesInstrumentedTest {
             onAccept = { accepted++ },
         )
 
-        composeRule.onNodeWithText("Отказать").performScrollTo().performClick()
+        composeRule.onNodeWithText("Отказаться").performScrollTo().performClick()
         composeRule.onNodeWithText("Своя цена").performScrollTo().performClick()
-        composeRule.onNodeWithText("Принять").performScrollTo().performClick()
+        composeRule.onNodeWithText("Поехать с ним").performScrollTo().performClick()
 
         assertEquals(1, declined)
         assertEquals(1, countered)
@@ -78,13 +78,26 @@ class RequestResponsesInstrumentedTest {
         composeRule.onNodeWithText("Тәҡдим").assertIsDisplayed()
         composeRule.onNodeWithText("Хаҡ ҡабул иткәндән һуң теркәлә").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Баш тартыу").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Үҙ хаҡың").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Ҡабул итеү").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Үҙ хаҡым").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Уның менән барырға").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun acceptedOfferOpensItsSavedBookingWithoutBargaining() {
+        var opened: Int? = null
+        render(acceptedBookingId = 88, onAccept = { opened = it.acceptedBookingId })
+
+        composeRule.onNodeWithText("Открыть бронь").performScrollTo().performClick()
+        assertEquals(88, opened)
+        composeRule.onNodeWithText("Поехать с ним").assertDoesNotExist()
+        composeRule.onNodeWithText("Своя цена").assertDoesNotExist()
+        composeRule.onNodeWithText("Отказаться").assertDoesNotExist()
     }
 
     private fun render(
         language: AppLanguage = AppLanguage.Ru,
-        onAccept: () -> Unit = {},
+        acceptedBookingId: Int? = null,
+        onAccept: (ResponseDto) -> Unit = {},
         onCounter: () -> Unit = {},
         onDecline: () -> Unit = {},
     ) {
@@ -95,7 +108,8 @@ class RequestResponsesInstrumentedTest {
             driverRating = 4.9,
             price = 500,
             comment = "Буду на месте вовремя",
-            status = "offered",
+            status = if (acceptedBookingId == null) "offered" else "accepted",
+            acceptedBookingId = acceptedBookingId,
             currentPrice = 480,
             lastOfferBy = "driver",
             bargainRounds = 2,
@@ -124,7 +138,7 @@ class RequestResponsesInstrumentedTest {
                             responses = listOf(response),
                             accepting = false,
                             onRetry = {},
-                            onAccept = { onAccept() },
+                            onAccept = onAccept,
                             onCounter = { onCounter() },
                             onDecline = { onDecline() },
                             modifier = Modifier.padding(padding),

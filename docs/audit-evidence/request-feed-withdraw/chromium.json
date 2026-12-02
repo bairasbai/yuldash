@@ -1,0 +1,550 @@
+{
+  "browser": "158.0.8127.0",
+  "transport": "controlled HTTP",
+  "runs": [
+    {
+      "language": "ru",
+      "theme": "light",
+      "checks": [
+        {
+          "scenario": "cancel-button-escape-backdrop",
+          "mutations": 0
+        },
+        {
+          "scenario": "error-manual-retry-and-reopen",
+          "requests": [
+            "GET /requests/feed",
+            "GET /requests/feed?on_route=true",
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "DELETE /responses/7103",
+            "GET /requests/feed?on_route=true"
+          ],
+          "afterReload": "GET /requests/feed"
+        },
+        {
+          "scenario": "response_already_accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "response_terms_changed",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-withdrawn",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "missing-in-limited-history",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "damaged-history-with-matching-row",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "expired-withdraw-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103"
+          ]
+        },
+        {
+          "scenario": "expired-verification-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "sparse-card-and-keyboard-withdrawal",
+          "text": [
+            "Уфа → Баймак",
+            "Время по договорённости",
+            "Рейс",
+            "Место посадки не указано — уточни в чате",
+            "Место высадки не указано — уточни в чате",
+            "Время посадки уточни в чате.",
+            "2",
+            "Мест",
+            "Договоримся",
+            "Бюджет",
+            "Не рассчитано",
+            "По прямой",
+            "Обычная",
+            "Категория",
+            "Т",
+            "Тест",
+            "Новый пассажир",
+            "Отклик отправлен",
+            "Отозвать"
+          ]
+        },
+        {
+          "scenario": "populated-card-from-fastapi",
+          "text": [
+            "Ургаза → Акъяр",
+            "14.01, 10:30",
+            "По пути · крюк ≈ 39 км",
+            "Рейс: Сибай → Акъяр",
+            "Выезд рейса: 14.01, 10:30",
+            "Участок: Ургаза → Акъяр",
+            "Посадка: Ургаза",
+            "Высадка: Акъяр",
+            "Время посадки уточни в чате.",
+            "Участок заявки: 500 ₽ за место",
+            "2",
+            "Мест",
+            "750 ₽",
+            "Бюджет",
+            "≈ 108 км",
+            "По прямой",
+            "В больницу",
+            "Категория",
+            "П",
+            "Пассажир проверки",
+            "★ 4.5 · 2 оценки",
+            "Проверен",
+            "Встречаемся у остановки.",
+            "Детское кресло",
+            "Багаж",
+            "Без курения",
+            "Отклик отправлен",
+            "Отозвать"
+          ]
+        }
+      ]
+    },
+    {
+      "language": "ru",
+      "theme": "dark",
+      "checks": [
+        {
+          "scenario": "cancel-button-escape-backdrop",
+          "mutations": 0
+        },
+        {
+          "scenario": "error-manual-retry-and-reopen",
+          "requests": [
+            "GET /requests/feed",
+            "GET /requests/feed?on_route=true",
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "DELETE /responses/7103",
+            "GET /requests/feed?on_route=true"
+          ],
+          "afterReload": "GET /requests/feed"
+        },
+        {
+          "scenario": "response_already_accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "response_terms_changed",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-withdrawn",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "missing-in-limited-history",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "damaged-history-with-matching-row",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "expired-withdraw-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103"
+          ]
+        },
+        {
+          "scenario": "expired-verification-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "sparse-card-and-keyboard-withdrawal",
+          "text": [
+            "Уфа → Баймак",
+            "Время по договорённости",
+            "Рейс",
+            "Место посадки не указано — уточни в чате",
+            "Место высадки не указано — уточни в чате",
+            "Время посадки уточни в чате.",
+            "2",
+            "Мест",
+            "Договоримся",
+            "Бюджет",
+            "Не рассчитано",
+            "По прямой",
+            "Обычная",
+            "Категория",
+            "Т",
+            "Тест",
+            "Новый пассажир",
+            "Отклик отправлен",
+            "Отозвать"
+          ]
+        },
+        {
+          "scenario": "populated-card-from-fastapi",
+          "text": [
+            "Ургаза → Акъяр",
+            "14.01, 10:30",
+            "По пути · крюк ≈ 39 км",
+            "Рейс: Сибай → Акъяр",
+            "Выезд рейса: 14.01, 10:30",
+            "Участок: Ургаза → Акъяр",
+            "Посадка: Ургаза",
+            "Высадка: Акъяр",
+            "Время посадки уточни в чате.",
+            "Участок заявки: 500 ₽ за место",
+            "2",
+            "Мест",
+            "750 ₽",
+            "Бюджет",
+            "≈ 108 км",
+            "По прямой",
+            "В больницу",
+            "Категория",
+            "П",
+            "Пассажир проверки",
+            "★ 4.5 · 2 оценки",
+            "Проверен",
+            "Встречаемся у остановки.",
+            "Детское кресло",
+            "Багаж",
+            "Без курения",
+            "Отклик отправлен",
+            "Отозвать"
+          ]
+        }
+      ]
+    },
+    {
+      "language": "ba",
+      "theme": "light",
+      "checks": [
+        {
+          "scenario": "cancel-button-escape-backdrop",
+          "mutations": 0
+        },
+        {
+          "scenario": "error-manual-retry-and-reopen",
+          "requests": [
+            "GET /requests/feed",
+            "GET /requests/feed?on_route=true",
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "DELETE /responses/7103",
+            "GET /requests/feed?on_route=true"
+          ],
+          "afterReload": "GET /requests/feed"
+        },
+        {
+          "scenario": "response_already_accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "response_terms_changed",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-withdrawn",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "missing-in-limited-history",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "damaged-history-with-matching-row",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "expired-withdraw-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103"
+          ]
+        },
+        {
+          "scenario": "expired-verification-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "sparse-card-and-keyboard-withdrawal",
+          "text": [
+            "Уфа → Баймак",
+            "Ваҡытты килешеп",
+            "Сәфәр",
+            "Ултырыу урыны күрһәтелмәгән — чатта асыҡла",
+            "Төшөү урыны күрһәтелмәгән — чатта асыҡла",
+            "Ултырыу ваҡытын чатта асыҡла.",
+            "2",
+            "Урын",
+            "Килешербеҙ",
+            "Бюджет",
+            "Иҫәпләнмәгән",
+            "Тура юлдан",
+            "Ғәҙәти",
+            "Төр",
+            "Т",
+            "Тест",
+            "Яңы пассажир",
+            "Яуап ебәрелде",
+            "Кире алыу"
+          ]
+        },
+        {
+          "scenario": "populated-card-from-fastapi",
+          "text": [
+            "Ургаза → Акъяр",
+            "14.01, 10:30",
+            "Юл ыңғайында · урау ≈ 39 км",
+            "Сәфәр: Сибай → Акъяр",
+            "Сәфәрҙең юлға сығыуы: 14.01, 10:30",
+            "Юл өлөшө: Ургаза → Акъяр",
+            "Ултырыу: Ургаза",
+            "Төшөү: Акъяр",
+            "Ултырыу ваҡытын чатта асыҡла.",
+            "Заявка участкаһы: бер урын 500 ₽",
+            "2",
+            "Урын",
+            "750 ₽",
+            "Бюджет",
+            "≈ 108 км",
+            "Тура юлдан",
+            "Дауаханаға",
+            "Төр",
+            "П",
+            "Пассажир проверки",
+            "★ 4.5 · 2 баһа",
+            "Тикшерелгән",
+            "Встречаемся у остановки.",
+            "Балалар ултырғысы",
+            "Йөк",
+            "Тәмәке тартмаҫҡа",
+            "Яуап ебәрелде",
+            "Кире алыу"
+          ]
+        }
+      ]
+    },
+    {
+      "language": "ba",
+      "theme": "dark",
+      "checks": [
+        {
+          "scenario": "cancel-button-escape-backdrop",
+          "mutations": 0
+        },
+        {
+          "scenario": "error-manual-retry-and-reopen",
+          "requests": [
+            "GET /requests/feed",
+            "GET /requests/feed?on_route=true",
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "DELETE /responses/7103",
+            "GET /requests/feed?on_route=true"
+          ],
+          "afterReload": "GET /requests/feed"
+        },
+        {
+          "scenario": "response_already_accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "response_terms_changed",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-withdrawn",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "reconciled-accepted",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine",
+            "GET /requests/feed"
+          ]
+        },
+        {
+          "scenario": "missing-in-limited-history",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "damaged-history-with-matching-row",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "expired-withdraw-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103"
+          ]
+        },
+        {
+          "scenario": "expired-verification-with-usable-refresh",
+          "requests": [
+            "DELETE /responses/7103",
+            "GET /responses/mine"
+          ]
+        },
+        {
+          "scenario": "sparse-card-and-keyboard-withdrawal",
+          "text": [
+            "Уфа → Баймак",
+            "Ваҡытты килешеп",
+            "Сәфәр",
+            "Ултырыу урыны күрһәтелмәгән — чатта асыҡла",
+            "Төшөү урыны күрһәтелмәгән — чатта асыҡла",
+            "Ултырыу ваҡытын чатта асыҡла.",
+            "2",
+            "Урын",
+            "Килешербеҙ",
+            "Бюджет",
+            "Иҫәпләнмәгән",
+            "Тура юлдан",
+            "Ғәҙәти",
+            "Төр",
+            "Т",
+            "Тест",
+            "Яңы пассажир",
+            "Яуап ебәрелде",
+            "Кире алыу"
+          ]
+        },
+        {
+          "scenario": "populated-card-from-fastapi",
+          "text": [
+            "Ургаза → Акъяр",
+            "14.01, 10:30",
+            "Юл ыңғайында · урау ≈ 39 км",
+            "Сәфәр: Сибай → Акъяр",
+            "Сәфәрҙең юлға сығыуы: 14.01, 10:30",
+            "Юл өлөшө: Ургаза → Акъяр",
+            "Ултырыу: Ургаза",
+            "Төшөү: Акъяр",
+            "Ултырыу ваҡытын чатта асыҡла.",
+            "Заявка участкаһы: бер урын 500 ₽",
+            "2",
+            "Урын",
+            "750 ₽",
+            "Бюджет",
+            "≈ 108 км",
+            "Тура юлдан",
+            "Дауаханаға",
+            "Төр",
+            "П",
+            "Пассажир проверки",
+            "★ 4.5 · 2 баһа",
+            "Тикшерелгән",
+            "Встречаемся у остановки.",
+            "Балалар ултырғысы",
+            "Йөк",
+            "Тәмәке тартмаҫҡа",
+            "Яуап ебәрелде",
+            "Кире алыу"
+          ]
+        }
+      ]
+    }
+  ]
+}

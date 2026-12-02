@@ -12,11 +12,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.RequestFeedDto
+import com.yuldash.app.data.ScannedFeed
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal enum class RequestsFeedFilter { All, AlongTheWay, Today }
@@ -32,10 +38,6 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
     fun current() = mounted && ApiClient.isCurrentSession(session) && ApiClient.cachedRole() == ownerRole
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    var feed by remember(session, ownerRole) { mutableStateOf<List<RequestFeedDto>>(emptyList()) }
-    var partial by remember(session, ownerRole) { mutableStateOf(false) }
-    var loading by remember(session, ownerRole) { mutableStateOf(true) }
-    var error by remember(session, ownerRole) { mutableStateOf(false) }
     var target by remember(session, ownerRole) { mutableStateOf<RequestFeedDto?>(null) }
     var price by remember(session, ownerRole) { mutableStateOf("") }
     var departureNote by remember(session, ownerRole) { mutableStateOf("") }
@@ -44,51 +46,74 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
     var bindToRide by remember(session, ownerRole, target?.id) { mutableStateOf<Boolean?>(null) }
     var responding by remember(session, ownerRole) { mutableStateOf(false) }
     var withdrawTarget by remember(session, ownerRole) { mutableStateOf<RequestFeedDto?>(null) }
+    var withdrawFeedback by remember(session, ownerRole, withdrawTarget?.id) { mutableStateOf<String?>(null) }
     var withdrawing by remember(session, ownerRole) { mutableStateOf(false) }
     var tick by remember(session, ownerRole) { mutableIntStateOf(0) }
-    var hasOwnRides by remember(session, ownerRole) { mutableStateOf<Boolean?>(null) }
+    val onRoute = selectedFilter == RequestsFeedFilter.AlongTheWay
+    var feedResult by remember(session, ownerRole, onRoute, tick) { mutableStateOf<Result<ScannedFeed<RequestFeedDto>>?>(null) }
+    var hasOwnRides by remember(session, ownerRole, onRoute, tick) { mutableStateOf<Boolean?>(null) }
     val sent = appText("Отклик отправлен", "Яуап ебәрелде")
     val fail = appText("Не удалось отправить отклик. Проверь сеть и повтори.", "Яуап ебәреп булманы. Сетте тикшереп ҡабатла.")
     val withdrawn = appText("Отклик отозван", "Яуап кире алынды")
     val withdrawFail = appText("Не удалось отозвать. Проверь сеть и повтори.", "Кире алып булманы. Сетте тикшереп ҡабатла.")
+    val withdrawUncertain = appText("Не удалось подтвердить отзыв. Проверь сеть и повтори.", "Яуаптың кире алыныуын раҫлап булманы. Сетте тикшереп ҡабатла.")
     val withdrawTaken = appText("Пассажир уже принял отклик — отозвать нельзя.", "Пассажир яуапты ҡабул иткән — кире алып булмай.")
-    LaunchedEffect(session, ownerRole, selectedFilter, tick) {
+    LaunchedEffect(session, ownerRole, onRoute, tick) {
         if (!current()) return@LaunchedEffect
-        loading = true; error = false
-        val result = ApiClient.getRequestsFeed(onRoute = selectedFilter == RequestsFeedFilter.AlongTheWay)
-        if (!current()) return@LaunchedEffect
-        result.onSuccess { feed = it.items; partial = it.partial }.onFailure { error = true }
-        if (selectedFilter == RequestsFeedFilter.AlongTheWay && result.getOrNull()?.isEmpty() == true) {
+        val result = ApiClient.getRequestsFeed(onRoute = onRoute)
+        if (!isActive || !current()) return@LaunchedEffect
+        feedResult = result
+        val page = result.getOrNull() ?: return@LaunchedEffect
+        if (onRoute && !page.partial && page.items.isEmpty()) {
             val rides = ApiClient.getDriverRides().getOrNull()
-            if (!current()) return@LaunchedEffect
-            hasOwnRides = rides?.any { it.status == "active" }
+            if (isActive && current()) hasOwnRides = rides?.any { it.status == "active" }
         }
-        loading = false
     }
     withdrawTarget?.let { request ->
         AlertDialog(
             onDismissRequest = { if (!withdrawing) withdrawTarget = null }, containerColor = CanonSurface,
             title = { Text(appText("Отозвать отклик?", "Яуапты кире аларғамы?"), style = CanonBodyStrong, color = CanonText) },
             // Последствие словами: пассажир больше не увидит отклик (как было до переноса экрана).
-            text = { Text(appText("Пассажир больше не увидит твой отклик на «${request.from} → ${request.to}».",
-                "Пассажир «${request.from} → ${request.to}» яуабыңды башҡа күрмәйәсәк."), style = CanonBody, color = CanonMuted) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(appText("Пассажир больше не увидит твой отклик на «${request.from} → ${request.to}».",
+                        "Пассажир «${request.from} → ${request.to}» яуабыңды башҡа күрмәйәсәк."), style = CanonBody, color = CanonMuted)
+                    withdrawFeedback?.let {
+                        Text(it, style = CanonBody, color = CanonRed, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
+                }
+            },
             confirmButton = { TextButton(enabled = !withdrawing, onClick = {
                 val id = request.myResponseId ?: return@TextButton
-                if (!current() || withdrawing) return@TextButton
+                if (!current() || withdrawing || withdrawTarget != request) return@TextButton
                 val capturedSession = session
                 withdrawing = true
+                withdrawFeedback = null
                 scope.launch {
                     if (!current() || session != capturedSession) return@launch
-                    val result = ApiClient.deleteResponse(id)
+                    val failure = ApiClient.deleteResponse(id, capturedSession).exceptionOrNull()
+                    if (!current() || session != capturedSession) return@launch
+                    val apiError = failure as? ApiException
+                    val unknown = failure != null && (apiError == null || apiError.status !in 400..499 || apiError.status == 408)
+                    // После потери квитанции читаем список водителя один раз, без повторной отправки DELETE.
+                    val savedStatus = if (unknown) ApiClient.getMyResponses(capturedSession).getOrNull()
+                        ?.singleOrNull { it.id == id }?.takeIf { it.requestId == request.id }?.status else null
                     if (!current() || session != capturedSession) return@launch
                     withdrawing = false
-                    result.onSuccess { withdrawTarget = null; Toast.makeText(ctx, withdrawn, Toast.LENGTH_SHORT).show(); tick++ }
-                        .onFailure { e ->
-                            // 409 — отклик уже приняли: наш текст точнее, диалог закрываем и обновляем ленту.
-                            val taken = (e as? com.yuldash.app.data.ApiException)?.status == 409
-                            Toast.makeText(ctx, if (taken) withdrawTaken else serverSaid(e, withdrawFail), Toast.LENGTH_LONG).show()
-                            if (taken) { withdrawTarget = null; tick++ }
-                        }
+                    val success = failure == null || savedStatus == "withdrawn"
+                    val conflict = apiError?.status == 409
+                    val accepted = savedStatus == "accepted" || (conflict && apiError?.detailCode == "response_already_accepted")
+                    val message = when {
+                        success -> withdrawn
+                        accepted -> withdrawTaken
+                        unknown -> withdrawUncertain
+                        else -> serverSaid(requireNotNull(failure), withdrawFail)
+                    }
+                    if (success || conflict || accepted) {
+                        withdrawTarget = null
+                        Toast.makeText(ctx, message, if (success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                        tick++
+                    } else withdrawFeedback = message
                 }
             }) { Text(if (withdrawing) appText("Отзываем…", "Кире алабыҙ…") else appText("Отозвать", "Кире алыу"), color = CanonRed) } },
             dismissButton = { TextButton(enabled = !withdrawing, onClick = { withdrawTarget = null }) { Text(appText("Оставить", "Ҡалдырыу"), color = CanonMuted) } },
@@ -122,11 +147,12 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
         }
     }
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Заявки пассажиров", "Пассажир заявкалары"), onBack) }) { padding ->
-        RequestsFeedContent(loading, error, feed, onRetry = { tick++ },
+        val page = feedResult?.getOrNull()
+        RequestsFeedContent(loading = feedResult == null, error = feedResult?.isFailure == true, feed = page?.items.orEmpty(), onRetry = { tick++ },
             onRespond = { request -> if (current() && !responding) {
                 target = request; price = request.maxPrice?.takeIf { it > 0 }?.toString().orEmpty(); departureNote = ""; comment = ""; bindToRide = null
             } }, onWithdraw = { if (current()) withdrawTarget = it }, selectedFilter = selectedFilter,
-            onFilterChange = { if (!responding) { selectedFilter = it; target = null; hasOwnRides = null } },
-            modifier = Modifier.padding(padding), hasOwnRides = hasOwnRides, partial = partial)
+            onFilterChange = { if (!responding) { selectedFilter = it; target = null } },
+            modifier = Modifier.padding(padding), hasOwnRides = hasOwnRides, partial = page?.partial == true)
     }
 }

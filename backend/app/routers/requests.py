@@ -15,7 +15,7 @@ from ..flood import TOO_FAST_CREATING, TOO_MANY_REQUESTS, guard_burst, guard_ope
 from ..geo import name_variants
 from ..logs import admin_action, log
 from ..models import (
-    Booking, BookingStatus, DeviceToken, DriverProfile, RequestResponse, Ride, RideCategory,
+    Booking, BookingStatus, DeviceToken, DriverProfile, Notification, RequestResponse, Ride, RideCategory,
     RideRequest, RideStatus, User, UserRole,
 )
 from ..visibility import FEED_MAX, booking_contacts_open, hidden_author_ids, visible_rides
@@ -26,7 +26,7 @@ from ..security import current_user, gen_otp, require_telegram_admin
 from ..services import (
     CITY_COORDS, geocode_city, haversine_km, is_blocked, notify_admin_telegram,
     notify_map_changed, notify_request_watchers, public_rides_payload, push_notification,
-    drivers_bundle, record_pickup_choice, rides_out, users_rating_agg,
+    drivers_bundle, record_pickup_choice, rides_out, send_recorded_notification, stage_notification, users_rating_agg,
 )
 from ..safety_logic import (account_paused, ensure_active, may_ride_together,
                             MSG_WOMEN_ONLY_RESPOND, guard_women_only)
@@ -466,7 +466,10 @@ def edit_request(request_id: int, body: RequestEditIn, user: User = Depends(curr
 def cancel_request(request_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Пассажир отменяет свою заявку → статус `cancelled`. Отменённая уходит из ленты
     водителей (/requests/feed и /requests/near отдают только active). Только владелец (или админ)."""
-    req = session.get(RideRequest, request_id)
+    req = session.exec(
+        select(RideRequest).where(RideRequest.id == request_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
     if not req:
         raise herr(404, "Заявка не найдена", "Заявка табылманы")
     if req.passenger_id != user.id and user.role != UserRole.admin:
@@ -482,11 +485,11 @@ def cancel_request(request_id: int, user: User = Depends(current_user), session:
         raise herr(400, "Заявку уже нельзя отменить", "Заявканы инде кире алып булмай")
     req.status = "cancelled"
     session.add(req)
+    notifications = close_open_responses(session, req, kept_id=None, reason="cancelled")
     session.commit()
     session.refresh(req)
-    # Водители, которые откликнулись, должны узнать: они держат это время под пассажира,
-    # который уже никуда не едет (волна 118).
-    close_open_responses(session, req, kept_id=None, reason="cancelled")
+    for note in notifications:
+        send_recorded_notification(session, note)
     notify_map_changed()   # оранжевый маркер заявки уходит с карты live
     return req if req.passenger_id == user.id else req.model_copy(update={"for_relative_name": None})
 
@@ -978,7 +981,7 @@ def _mutate_response(session, resp, changes, *checks):
     if changed.rowcount != 1:
         session.rollback()
         raise herr(409, "Предложение уже изменилось. Обнови отклики и проверь условия.",
-                   "Тәҡдим үҙгәргән инде. Яуаптарҙы яңырт та шарттарҙы тикшер.")
+                   "Тәҡдим үҙгәргән инде. Яуаптарҙы яңырт та шарттарҙы тикшер.", code="response_terms_changed")
 
 
 def _locked_response(session, response_id):
@@ -1023,6 +1026,7 @@ class CounterIn(BaseModel):
 
 class ResponseOut(BaseModel):
     id: int
+    request_id: int
     driver_id: int
     driver_name: str
     driver_avatar: str = ""
@@ -1030,6 +1034,7 @@ class ResponseOut(BaseModel):
     price: int                       # первая цена водителя (историческая)
     comment: str
     status: str
+    accepted_booking_id: int | None = None
     # --- торг (аддитивно: старый клиент читает только price/status) ---
     current_price: int = 0           # что сейчас на столе
     last_offer_by: str = "driver"    # чей ход был последним
@@ -1074,7 +1079,7 @@ def request_responses(request_id: int, user: User = Depends(current_user), sessi
     ).all()
     driver_ids = {r.driver_id for r in resps}
     drivers, profiles, ratings, trips = drivers_bundle(session, driver_ids)
-    closed_segments = _closed_response_segments(session, resps, user)
+    booking_links, closed_segments = _response_booking_context(session, resps, {req.id: req}, user)
     traveler_rides = _traveler_response_rides(session, resps)
     out: list = []
     for r in resps:
@@ -1083,7 +1088,7 @@ def request_responses(request_id: int, user: User = Depends(current_user), sessi
         out.append(_response_out(
             session, r, req, user, d, avg, cnt,
             profile=profiles.get(r.driver_id), trips_count=trips.get(r.driver_id, 0),
-            hide_segment=r.id in closed_segments,
+            accepted_booking_id=booking_links.get(r.id), hide_segment=r.id in closed_segments,
             traveler_ride=traveler_rides.get(r.ride_id),
         ))
     return out
@@ -1096,25 +1101,39 @@ def _traveler_response_rides(session, responses):
     return {ride.id: ride for ride in session.exec(select(Ride).where(Ride.id.in_(ids))).all()} if ids else {}
 
 
-def _closed_response_segments(session, responses, viewer):
-    """Принятый отклик не даёт водителю вторую дверь к закрытым данным брони. Один запрос пачкой."""
-    candidates = {r.id: r.booking_id for r in responses
-                  if r.driver_id == viewer.id and r.ride_id is not None and r.status == "accepted"}
-    ids = {bid for bid in candidates.values() if bid is not None}
-    visible = set()
+def _response_booking_context(session, responses, requests, viewer):
+    """Восстановление ссылки и окно доступа к участку используют одну пачку броней."""
+    accepted = [r for r in responses if r.status == "accepted" and r.request_id in requests
+                and _bargain_role(r, requests[r.request_id], viewer) is not None]
+    ids = {r.booking_id for r in accepted if r.booking_id is not None}
+    by_id = {}
     if ids:
         rows = session.exec(select(Booking, Ride).join(Ride, Ride.id == Booking.ride_id)
                             .where(Booking.id.in_(ids))).all()
-        visible = {booking.id for booking, ride in rows
-                   if booking.status != BookingStatus.cancelled and (
-                       booking.status != BookingStatus.done or booking_contacts_open(booking, ride))}
-    return {rid for rid, bid in candidates.items() if bid not in visible}
+        by_id = {booking.id: (booking, ride) for booking, ride in rows}
+    links = {}
+    closed_segments = set()
+    for r in accepted:
+        row = by_id.get(r.booking_id)
+        if row:
+            booking, ride = row
+            if (booking.passenger_id != requests[r.request_id].passenger_id or ride.driver_id != r.driver_id
+                    or (r.ride_id is not None and r.ride_id != ride.id)):
+                row = None
+            else:
+                links[r.id] = booking.id
+        if viewer.id == r.driver_id and r.ride_id is not None:
+            if (row is None or row[0].status == BookingStatus.cancelled or
+                    (row[0].status == BookingStatus.done and not booking_contacts_open(*row))):
+                closed_segments.add(r.id)
+    return links, closed_segments
 
 
 def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer: User,
                   d: Optional[User] = None, avg: float = 0.0, cnt: int = 0,
                   profile: Optional[DriverProfile] = None, trips_count: int = 0,
-                  hide_segment: bool = False, traveler_ride: Optional[Ride] = None) -> ResponseOut:
+                  accepted_booking_id: int | None = None, hide_segment: bool = False,
+                  traveler_ride: Optional[Ride] = None) -> ResponseOut:
     """Карточка отклика глазами КОНКРЕТНОГО смотрящего: can_counter/can_accept зависят от того,
     чей сейчас ход. Без этого обе стороны видели бы активные кнопки одновременно и жали их
     вслепую — «принять» свою же цену для торга бессмысленно."""
@@ -1139,9 +1158,10 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
     except (ValueError, TypeError, AttributeError):
         offered_ride = {}
     return ResponseOut(
-        id=r.id, driver_id=r.driver_id, driver_name=(d.name if d and d.name else "Водитель"),
+        id=r.id, request_id=r.request_id, driver_id=r.driver_id, driver_name=(d.name if d and d.name else "Водитель"),
         driver_avatar=(d.avatar_url if d else ""),
         driver_rating=(round(avg, 1) if cnt > 0 else None), price=r.price, comment=r.comment, status=r.status,
+        accepted_booking_id=accepted_booking_id,
         current_price=price_on_table(r), last_offer_by=last,
         bargain_rounds=int(getattr(r, "bargain_rounds", 0) or 0),
         can_counter=my_turn and int(getattr(r, "bargain_rounds", 0) or 0) < _BARGAIN_MAX_TOTAL,
@@ -1184,7 +1204,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
     reqs = {r.id: r for r in session.exec(
         select(RideRequest).where(RideRequest.id.in_({x.request_id for x in resps}))).all()}
     drivers, profiles, ratings, trips = drivers_bundle(session, {user.id})
-    closed_segments = _closed_response_segments(session, resps, user)
+    booking_links, closed_segments = _response_booking_context(session, resps, reqs, user)
     traveler_rides = _traveler_response_rides(session, resps)
     out: list = []
     for r in resps:
@@ -1194,7 +1214,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
             out.append(_response_out(
                 session, r, req, user, drivers.get(user.id), avg, cnt,
                 profile=profiles.get(user.id), trips_count=trips.get(user.id, 0),
-                hide_segment=r.id in closed_segments,
+                accepted_booking_id=booking_links.get(r.id), hide_segment=r.id in closed_segments,
                 traveler_ride=traveler_rides.get(r.ride_id),
             ))
     return out
@@ -1291,8 +1311,8 @@ def decline_response_as_admin(session: Session, response_id: int) -> bool:
 LIVE_RESPONSE_STATUSES = ("offered", "countered")
 
 
-def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | None, reason: str) -> int:
-    """Погасить чужие открытые отклики на заявке и СКАЗАТЬ об этом водителям (волна 118).
+def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | None, reason: str) -> list[Notification]:
+    """Закрыть остальные отклики и записать уведомления в транзакции заявки.
 
     Раньше отклики просто оставались висеть в «offered». Пассажир принял другого или отменил
     заявку — а четверо водителей об этом не узнавали никогда: держали утро свободным, ждали
@@ -1304,15 +1324,14 @@ def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | N
     rows = session.exec(select(RequestResponse).where(
         RequestResponse.request_id == req.id,
         RequestResponse.status.in_(LIVE_RESPONSE_STATUSES),
-    )).all()
+    ).order_by(RequestResponse.id).with_for_update()).all()
     route = f"{req.from_city} → {req.to_city}"
-    закрыто = 0
+    notifications = []
     for r in rows:
         if kept_id is not None and r.id == kept_id:
             continue
         r.status = "closed"
         session.add(r)
-        закрыто += 1
         if reason == "accepted":
             ru = ("Пассажир поехал с другим водителем. Спасибо, что откликнулся — "
                   "освободи это время под другие заказы.")
@@ -1323,14 +1342,12 @@ def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | N
             ru = "Пассажир отменил заявку. Это время снова свободно."
             ba = "Пассажир заявканы кире алды. Был ваҡыт тағы буш."
             title_ru, title_ba = "Заявку отменили", "Заявка кире алынды"
-        push_notification(
+        notifications.append(stage_notification(
             session, r.driver_id, "ride", title_ru, title_ba,
             f"{route}. {ru}", f"{route}. {ba}",
             ref_kind="request", ref_id=req.id,
-        )
-    if закрыто:
-        session.commit()
-    return закрыто
+        ))
+    return notifications
 
 
 def accept_request_response(session: Session, resp: RequestResponse, *, actor: Optional[User] = None,
@@ -1493,9 +1510,6 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     resp.status = "accepted"   # req.status уже выставлен атомарным UPDATE выше
     resp.booking_id = booking.id
     session.add(resp)
-    session.commit()   # атомарно: сбой не оставит «осиротевшую» поездку без брони и не даст принять отклик повторно
-    session.refresh(booking)
-    notify_map_changed()   # заявка исполнена (matched) → её маркер уходит, новая поездка появляется — live
     pax = session.get(User, req.passenger_id)
     pax_name = pax.name if pax else "Пассажир"
     # Маршрут РЕЙСА, а не заявки, и пометка о посадке на остановке БЕЗ названия села — как в пуше
@@ -1506,15 +1520,19 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     route = f"{ride.from_city} → {ride.to_city}"
     stop_ru = " · посадка по пути" if booking.pickup_stop else ""
     stop_ba = " · юл ыңғайында ултыра" if booking.pickup_stop else ""
-    push_notification(
+    accepted_note = stage_notification(
         session, resp.driver_id, "ride",
         "Заявку приняли", "Заявка ҡабул ителде",
         f"{pax_name}: {route}{stop_ru}", f"{pax_name}: {route}{stop_ba}",
         ref_kind="booking", ref_id=booking.id,
     )
-    # Остальные откликнувшиеся держат это время под пассажира, который уже уехал с другим.
-    # Сказать им — не вежливость, а их рабочий вечер (волна 118).
-    close_open_responses(session, req, kept_id=resp.id, reason="accepted")
+    closed_notes = close_open_responses(session, req, kept_id=resp.id, reason="accepted")
+    # После повтора бронь читается из БД. К тому времени отклики и уведомления уже зафиксированы.
+    session.commit()
+    session.refresh(booking)
+    notify_map_changed()
+    for note in [accepted_note, *closed_notes]:
+        send_recorded_notification(session, note)
     return booking
 
 
@@ -1695,14 +1713,13 @@ def accept_response(response_id: int, user: User = Depends(current_user), sessio
 
 @router.delete("/responses/{response_id}")
 def withdraw_response(response_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
-    """Водитель отзывает свой отклик на заявку — пока пассажир его не принял.
-    Только автор отклика; после accept (status=accepted) отозвать нельзя → 409
-    (поездка уже создана, за ней пассажир). Удаляем строку отклика."""
+    """Автор может отозвать отклик до принятия. Сохраняем строку в состоянии withdrawn."""
     _req, resp = _locked_response(session, response_id)
     if resp.driver_id != user.id:   # только свой отклик (даже админ чужой не трогает — это личное действие водителя)
         raise herr(403, "Можно отозвать только свой отклик", "Тик үҙ яуабыңды ғына кире алып була")
     if resp.status == "accepted":
-        raise herr(409, "Отклик уже принят — отозвать нельзя", "Яуап инде ҡабул ителгән — кире алып булмай")
+        raise herr(409, "Отклик уже принят — отозвать нельзя", "Яуап инде ҡабул ителгән — кире алып булмай",
+                   code="response_already_accepted")
     # Помечаем, а не удаляем. Раньше строка стиралась — и вместе с ней исчезал единственный след
     # того, что отклик БЫЛ. На этом держался поток уведомлений: откликнулся (пассажиру пуш) →
     # отозвал → откликнулся снова, и так сорок раз подряд (проверено запросом, аудит 2026-08-12,

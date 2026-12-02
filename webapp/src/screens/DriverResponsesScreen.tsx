@@ -20,8 +20,8 @@ import {
   declineResponse,
   fetchMyResponses,
   getRequestTravelerOffer,
+  isResponseBookingId,
   parseBargainHistory,
-  withdrawResponse,
   type ResponseItem,
 } from "../api/requests";
 import { LoadingList } from "../components/States";
@@ -33,6 +33,7 @@ import ResponseRouteNote from "../components/ResponseRouteNote";
 import { track } from "../analytics";
 
 type Status = "loading" | "error" | "soon" | "ready";
+type ActionError = { message: string; pending?: { responseId: number; status: "accepted" | "declined" } };
 
 export default function DriverResponsesScreen() {
   const { appText, lang } = useLang();
@@ -50,11 +51,11 @@ export default function DriverResponsesScreen() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [counterFor, setCounterFor] = useState<number | null>(null);
   const [price, setPrice] = useState("");
-  const [err, setErr] = useState("");
+  const [err, setErr] = useState<ActionError | null>(null);
   const [travelerOffer, setTravelerOffer] = useState<{ responseId: number; version: string; price: number } | null>(null);
 
   useEffect(() => {
-    mounted.current = true; setRows([]); setCounterFor(null); setPrice(""); setErr(""); setBusyId(null);
+    mounted.current = true; setRows([]); setCounterFor(null); setPrice(""); setErr(null); setBusyId(null);
     setTravelerOffer(null);
     return () => { mounted.current = false; loading.current?.abort(); acting.current?.abort(); inFlight.current = false; };
   }, [generation]);
@@ -67,6 +68,13 @@ export default function DriverResponsesScreen() {
       .then((r) => {
         if (!current() || signal.aborted) return;
         setRows(r);
+        setErr(previous => {
+          const pending = previous?.pending;
+          if (!pending) return previous;
+          const saved = r.find(row => row.id === pending.responseId);
+          if (saved?.status !== pending.status) return previous;
+          return pending.status === "declined" || isResponseBookingId(saved.accepted_booking_id) ? null : previous;
+        });
         setStatus("ready");
       })
       .catch((e) => {
@@ -94,13 +102,12 @@ export default function DriverResponsesScreen() {
     inFlight.current = true;
     const ac = new AbortController(); acting.current = ac;
     setBusyId(r.id);
-    setErr("");
+    setErr(null);
     try {
       if (travelerOffer?.responseId === r.id) {
         await consentToRequestTraveler(r.id, travelerOffer.version, generation, ac.signal);
         if (!current() || ac.signal.aborted) return;
         setTravelerOffer(null);
-        setBusyId(null);
         load();
         return;
       }
@@ -116,7 +123,6 @@ export default function DriverResponsesScreen() {
           if (!current() || ac.signal.aborted) return;
           if (offer.version && offer.price !== undefined && offer.last_offer_by === "passenger") {
             setTravelerOffer({ responseId: r.id, version: offer.version, price: offer.price });
-            setBusyId(null);
             return;
           }
         } catch {
@@ -124,14 +130,19 @@ export default function DriverResponsesScreen() {
         }
       }
       setTravelerOffer(null);
-      setErr(
-        e instanceof ApiError && e.message
+      setErr({
+        message: e instanceof ApiError && e.message
           ? e.message
-          : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
-      );
-      setBusyId(null);
+          : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла."),
+        pending: travelerOffer?.responseId === r.id ? undefined : { responseId: r.id, status: "accepted" },
+      });
       load();
-    } finally { if (acting.current === ac) inFlight.current = false; }
+    } finally {
+      if (acting.current === ac) {
+        inFlight.current = false;
+        if (current()) setBusyId(null);
+      }
+    }
   }
 
   async function sendCounter(r: ResponseItem) {
@@ -140,7 +151,7 @@ export default function DriverResponsesScreen() {
     inFlight.current = true;
     const ac = new AbortController(); acting.current = ac;
     setBusyId(r.id);
-    setErr("");
+    setErr(null);
     try {
       const updated = await counterOffer(r.id, Math.round(value), "", ac.signal);
       if (!current() || ac.signal.aborted) return;
@@ -149,11 +160,10 @@ export default function DriverResponsesScreen() {
       setPrice("");
     } catch (e) {
       if (!current()) return;
-      setErr(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось предложить цену.", "Хаҡ тәҡдим итеп булманы.")
-      );
+      setErr({
+        message: e instanceof ApiError && e.message
+          ? e.message : appText("Не получилось предложить цену.", "Хаҡ тәҡдим итеп булманы."),
+      });
       load();
     } finally {
       if (current()) setBusyId(null);
@@ -162,30 +172,37 @@ export default function DriverResponsesScreen() {
   }
 
   async function refuse(r: ResponseItem) {
-    if (busyId || inFlight.current || !current()) return;
+    if (r.status !== "offered" || inFlight.current || !current()) return;
     inFlight.current = true;
-    const ac = new AbortController(); acting.current = ac; // по этому отклику уже идёт другое действие (торг) — не гоняемся
-    const prev = rows;
-    setRows(rows.filter((x) => x.id !== r.id)); // оптимистично
+    const ac = new AbortController(); acting.current = ac;
+    setBusyId(r.id);
+    setErr(null);
     try {
-      // Пока идёт торг — «отказаться»; после закрытия отклик убирается совсем.
-      if (r.status === "offered") await declineResponse(r.id, ac.signal);
-      else await withdrawResponse(r.id, ac.signal);
+      await declineResponse(r.id, ac.signal);
       if (!current() || ac.signal.aborted) return;
-      track("withdraw_response");
-    } catch {
+      track("decline_response");
+    } catch (e) {
       if (!current() || ac.signal.aborted) return;
-      setRows(prev); // откат
-      setErr(appText("Не получилось отменить отклик.", "Яуапты кире алып булманы."));
-    } finally { if (acting.current === ac) inFlight.current = false; }
+      setErr({
+        message: e instanceof ApiError && e.message
+          ? e.message : appText("Не получилось отказаться от торга.", "Һатыулашыуҙан баш тартып булманы."),
+        pending: { responseId: r.id, status: "declined" },
+      });
+    } finally {
+      if (acting.current === ac) inFlight.current = false;
+      if (current() && !ac.signal.aborted) {
+        setBusyId(null);
+        load();
+      }
+    }
   }
 
   /** Подпись состояния отклика — первым делом в карточке. */
   function statusPill(r: ResponseItem): { text: string; cls: string } {
     if (r.status === "accepted")
-      return { text: appText("Поездка твоя", "Сәфәр һинеке"), cls: "badge--mint" };
-    if (r.status === "declined")
-      return { text: appText("Отказ", "Баш тартылған"), cls: "badge--muted" };
+      return { text: appText("Договорились", "Килештек"), cls: "badge--mint" };
+    if (r.status === "declined" || r.status === "expired")
+      return { text: appText("Не договорились", "Килешмәнек"), cls: "badge--muted" };
     if (r.can_accept || r.can_counter)
       return { text: appText("Твой ход", "Һинең сират"), cls: "badge--gold" };
     return { text: appText("Ждём пассажира", "Юлаусыны көтәбеҙ"), cls: "badge--muted" };
@@ -254,6 +271,10 @@ export default function DriverResponsesScreen() {
             {rows.map((r) => {
               const pill = statusPill(r);
               const live = r.status === "offered";
+              const bookingId = r.accepted_booking_id;
+              const canOpenBooking = r.status === "accepted" && isResponseBookingId(bookingId);
+              const onTable = r.current_price > 0 ? r.current_price : r.price;
+              const amount = onTable.toLocaleString("ru-RU");
               return (
                 <div key={r.id} className="money-row">
                   <div className="money-row__foot" style={{ marginTop: 0 }}>
@@ -270,7 +291,7 @@ export default function DriverResponsesScreen() {
                       {appText("Цена на столе", "Өҫтәлдәге хаҡ")}
                     </span>
                     <span className="bargain-price__value">
-                      {priceLabel(r.current_price || r.price, ru)}
+                      {priceLabel(onTable, ru)}
                     </span>
                   </div>
 
@@ -288,13 +309,18 @@ export default function DriverResponsesScreen() {
                     rounds={r.bargain_rounds}
                   />
 
+                  {canOpenBooking && (
+                    <button type="button" className="btn-soft" disabled={busyId !== null} onClick={() => { if (current() && !inFlight.current) navigate(`/trip/${bookingId}`); }}>
+                      {appText("Открыть бронь", "Бронде асыу")}
+                    </button>
+                  )}
                   {travelerOffer?.responseId === r.id && (
                     <p role="status">{appText("Подтверди встречную цену", "Ҡаршы хаҡты раҫла")} · {priceLabel(travelerOffer.price, ru)}</p>
                   )}
                   {r.traveler_waiting_for_owner && (
                     <div>
                       <p role="status">{appText("Ждём подтверждения владельца заявки.", "Ғариза хужаһының раҫлауын көтәбеҙ.")}</p>
-                      <button type="button" className="btn-soft" onClick={() => load()}>
+                      <button type="button" className="btn-soft" disabled={busyId !== null} onClick={() => { if (!inFlight.current) load(); }}>
                         {appText("Обновить отклики", "Яуаптарҙы яңыртыу")}
                       </button>
                     </div>
@@ -310,7 +336,7 @@ export default function DriverResponsesScreen() {
                     </span>
                   )}
 
-                  {counterFor === r.id ? (
+                  {live && r.can_counter && counterFor === r.id ? (
                     <div style={{ marginTop: 12 }}>
                       <label className="field">
                         <span className="field__label">{appText("Твоя цена, ₽", "Һинең хаҡ, һ")}</span>
@@ -321,7 +347,7 @@ export default function DriverResponsesScreen() {
                           min={0}
                           value={price}
                           onChange={(e) => setPrice(e.target.value)}
-                          placeholder={String(r.current_price || r.price)}
+                          placeholder={String(onTable)}
                         />
                       </label>
                       <div className="act-card__actions" style={{ marginTop: 10 }}>
@@ -329,7 +355,7 @@ export default function DriverResponsesScreen() {
                           type="button"
                           className="btn-primary"
                           onClick={() => sendCounter(r)}
-                          disabled={busyId === r.id || !price}
+                          disabled={busyId !== null || !price}
                         >
                           {busyId === r.id
                             ? appText("Отправляем…", "Ебәрәбеҙ…")
@@ -338,7 +364,9 @@ export default function DriverResponsesScreen() {
                         <button
                           type="button"
                           className="btn-ghost"
+                          disabled={busyId !== null}
                           onClick={() => {
+                            if (inFlight.current) return;
                             setCounterFor(null);
                             setPrice("");
                           }}
@@ -355,22 +383,24 @@ export default function DriverResponsesScreen() {
                             type="button"
                             className="btn-primary"
                             onClick={() => accept(r)}
-                            disabled={busyId === r.id}
+                            disabled={busyId !== null}
                           >
                             <IconCheck size={16} />{" "}
                             {travelerOffer?.responseId === r.id
                               ? appText("Подтвердить цену", "Хаҡты раҫлау")
-                              : appText("Принять цену", "Хаҡты ҡабул итеү")}
+                              : appText(`Согласиться на ${amount} ₽`, `${amount} һ менән килешеү`)}
                           </button>
                         )}
                         {r.can_counter && (
                           <button
                             type="button"
                             className="btn-soft"
+                            disabled={busyId !== null}
                             onClick={() => {
+                              if (!current() || inFlight.current) return;
                               setCounterFor(r.id);
-                              setPrice(String(r.current_price || r.price));
-                              setErr("");
+                              setPrice(String(onTable));
+                              setErr(null);
                             }}
                           >
                             {appText("Своя цена", "Үҙ хаҡым")}
@@ -379,6 +409,7 @@ export default function DriverResponsesScreen() {
                         <button
                           type="button"
                           className="icon-btn"
+                          disabled={busyId !== null}
                           onClick={() => refuse(r)}
                           aria-label={appText("Отказаться от торга", "Һатыулашыуҙан баш тартыу")}
                         >
@@ -393,7 +424,7 @@ export default function DriverResponsesScreen() {
           </div>
         ))}
 
-      {err && <p className="taxi-note">{err}</p>}
+      {err && <p className="taxi-note">{err.message}</p>}
 
       {status === "ready" && rows.length > 0 && (
         <p className="receipt__foot">
