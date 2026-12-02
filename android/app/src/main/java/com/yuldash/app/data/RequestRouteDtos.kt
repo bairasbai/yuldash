@@ -49,6 +49,12 @@ data class ResponseDto(
     val haggled: Boolean get() = bargainRounds > 0
 }
 
+internal fun parseRequestsFeed(body: JSONObject): ScannedFeed<RequestFeedDto> {
+    val items = body.getJSONArray("items")
+    val requests = (0 until items.length()).map { index -> parseRequestFeedDto(items.getJSONObject(index)) }
+    return ScannedFeed(requests, partial = body.optBoolean("_partial", false))
+}
+
 /** Заявка в ленте водителя. */
 internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
     val pa = o.optJSONArray("prefs")

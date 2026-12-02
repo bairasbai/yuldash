@@ -1,0 +1,78 @@
+{
+  "stand": "347d7e12cb944a55b13536858e87803e",
+  "browser": "158.0.8127.0",
+  "language": "ru",
+  "fixture": "FastAPI + SQLite, on-route 2001 active rides",
+  "stages": [
+    {
+      "stage": "before_request",
+      "status": 200,
+      "partial": "1",
+      "exposeHeaders": "X-Yuldash-Partial",
+      "rowCount": 0,
+      "visibleAlert": "В просмотренной части совпадений нет. Поиск проверил не все варианты.",
+      "cards": 0,
+      "row": null
+    },
+    {
+      "stage": "after_request",
+      "status": 200,
+      "partial": "1",
+      "exposeHeaders": "X-Yuldash-Partial",
+      "rowCount": 1,
+      "visibleAlert": "Показаны не все результаты.",
+      "cards": 1,
+      "row": {
+        "request": 1,
+        "matchedRide": 1,
+        "from": "Уфа",
+        "to": "Баймак",
+        "button": "Предложить поездку"
+      }
+    }
+  ],
+  "unexpectedOrigins": [],
+  "getDriverRides": 0,
+  "before": {
+    "driver_role": "driver",
+    "driver_id": 1,
+    "active_rides": 2001,
+    "first_ride": 1,
+    "last_ride": 2001,
+    "requests": []
+  },
+  "after": {
+    "driver_role": "driver",
+    "driver_id": 1,
+    "active_rides": 2001,
+    "first_ride": 1,
+    "last_ride": 2001,
+    "requests": [
+      1
+    ]
+  },
+  "trace": [
+    {
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "method": "GET",
+      "path": "/requests/feed?on_route=true"
+    },
+    {
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "method": "GET",
+      "path": "/requests/feed?on_route=true"
+    }
+  ],
+  "assets": {
+    "RequestsFeedScreen-Djup6s88.js": "1219d09aff6032dffc71a873d7879a4fcfd2a6e7fe2984ae61ebcb58025759d1",
+    "index-Bz7-6XDX.js": "a9d018c369007137b95e2ee8c778ed826126dbf4ac8a0c229d862fe73c0a8b79"
+  },
+  "pwaSrcTree": "01f0923c417550d9cdeb1e29fdba51fa6a259482",
+  "status": "PASS"
+}

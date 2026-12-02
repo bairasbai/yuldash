@@ -158,6 +158,51 @@ def test_partial_header_is_exposed_to_browser(client):
     assert "X-Yuldash-Partial" in response.headers.get("Access-Control-Expose-Headers", "")
 
 
+def test_on_route_feed_marks_partial_for_empty_and_matching_results(client, user_factory, monkeypatch, scan_rows):
+    from app.models import Ride, RideRequest, UserRole
+    from app.routers import requests
+
+    driver = user_factory("RS01 route driver", role=UserRole.driver)
+    passenger = user_factory("RS01 route passenger")
+    scan_rows["drivers"].append(driver["id"])
+    scan_rows["passengers"].append(passenger["id"])
+    # Остальные пассажиры из общей БД набора не относятся к этой выдаче.
+    live_requests = requests.live_request_conds
+    monkeypatch.setattr(requests, "live_request_conds", lambda: [
+        *live_requests(), RideRequest.passenger_id == passenger["id"],
+    ])
+    departure = utcnow() + timedelta(days=4)
+    route = dict(driver_id=driver["id"], from_city="Уфа", to_city="Баймак", depart_at=departure,
+                 seats_total=3, seats_left=3, price=500)
+
+    def feed():
+        response = client.get("/requests/feed", params={"on_route": True}, headers=driver["auth"])
+        assert response.status_code == 200, response.text
+        return response
+
+    with Session(engine) as session:
+        session.add_all([Ride(**route) for _ in range(requests._SCAN_MAX)])
+        session.commit()
+        complete = feed()
+        assert complete.json() == []
+        assert "X-Yuldash-Partial" not in complete.headers
+
+        session.add(Ride(**route))
+        session.commit()
+        empty = feed()
+        assert empty.json() == []
+        assert empty.headers["X-Yuldash-Partial"] == "1"
+
+        match = RideRequest(passenger_id=passenger["id"], from_city="Уфа", to_city="Баймак",
+                            desired_at=departure)
+        session.add(match)
+        session.commit()
+        with_match = feed()
+        assert with_match.headers["X-Yuldash-Partial"] == "1"
+        assert [item["id"] for item in with_match.json()] == [match.id]
+        assert with_match.json()[0]["matched_ride_id"] is not None
+
+
 @pytest.mark.parametrize("count,partial", [(2000, False), (2001, True)])
 def test_match_scan_boundary_is_explicit(client, user_factory, monkeypatch, scan_rows, count, partial):
     from app.models import Ride, RideRequest, UserRole

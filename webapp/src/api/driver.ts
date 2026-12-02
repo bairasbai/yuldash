@@ -7,6 +7,7 @@
 import { driverStep, emitDriverRideTerminal } from "../utils/driverActions";
 import { finishTripPassRide, observeTripPass } from "../utils/offlineTripPass";
 import { apiGet, apiPost, apiDelete, apiUpload } from "./client";
+import { readListItems, type ListPayload } from "./listPayload";
 import * as client from "./client";
 import type { Ride, RideCategory } from "./rides";
 
@@ -139,7 +140,7 @@ export function fetchDriverRides(
   signal?: AbortSignal
 ): Promise<Ride[]> {
   const q = status && status !== "active" ? `?status=${status}` : "";
-  return apiGet<Ride[]>(`/driver/rides${q}`, { signal });
+  return apiGet<ListPayload<Ride>>(`/driver/rides${q}`, { signal }).then(readListItems);
 }
 
 /**

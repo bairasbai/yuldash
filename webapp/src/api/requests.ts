@@ -4,6 +4,7 @@
 //  пассажир принимает отклик → создаётся бронь (booking_id).
 // ================================================================
 import { apiDelete, apiGet, apiPost } from "./client";
+import { readListItems, type ListPayload } from "./listPayload";
 import type { Ride, RideCategory } from "./rides";
 
 /** Тело создания заявки. Совпадает 1:1 с RequestIn (только нужные поля). */
@@ -157,11 +158,12 @@ export interface PartialFeed<T> {
 
 async function fetchPartialFeed<T>(path: string, signal?: AbortSignal): Promise<PartialFeed<T>> {
   let partial = false;
-  const items = await apiGet<T[]>(path, {
+  const payload = await apiGet<ListPayload<T>>(path, {
     signal,
     onResponse: (response) => { partial = response.headers.get("X-Yuldash-Partial") === "1"; },
   });
-  return { items, partial };
+  const items = readListItems(payload);
+  return { items, partial: partial || (!Array.isArray(payload) && payload._partial === true) };
 }
 
 export function fetchRequestsFeed(signal?: AbortSignal, onRoute = false): Promise<PartialFeed<RequestFeedItem>> {

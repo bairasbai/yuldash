@@ -73,7 +73,8 @@ export default function RequestsFeedScreen() {
         if (onRoute && !list.partial && list.items.length === 0) {
           fetchDriverRides("active", signal).then(rides => {
             if (mounted.current && !signal.aborted && generation === getSessionGeneration()) {
-              setHasOwnRides(rides.some(ride => ride.status === "active"));
+              // Older active-list responses omit status, as on Android.
+              setHasOwnRides(rides.some(ride => (ride.status || "active") === "active"));
             }
           }).catch(() => {}); // An unavailable list cannot establish that the driver has no rides.
         }
@@ -144,7 +145,9 @@ export default function RequestsFeedScreen() {
       </div>
 
       {status === "loading" && <LoadingList count={4} />}
-      {status === "error" && <ErrorState onRetry={() => load()} />}
+      {status === "error" && <ErrorState onRetry={load}
+        title={appText("Не удалось загрузить заявки. Проверь сеть.", "Заявкаларҙы йөкләп булманы. Сетте тикшер.")}
+        hint="" retryLabel={appText("Повторить", "Ҡабатлау")} />}
       {status === "ready" &&
         (visibleItems.length === 0 ? (
           <div className="state">
@@ -175,7 +178,8 @@ export default function RequestsFeedScreen() {
                   <span>{it.to_city}</span>
                 </div>
                 <div className="ride-card__meta">
-                  <span>{formatWhen(it.desired_at, ru)}</span>
+                  <span>{it.desired_at ? formatWhen(it.desired_at, ru)
+                    : appText("Время по договорённости", "Ваҡытты килешеп")}</span>
                   <span>
                     {/* «1 место», «2 места», «5 мест»; по-башкирски существительное после числа не меняется. */}
                     <b>{it.seats}</b> {appText(pluralRu(it.seats, "место", "места", "мест"), "урын")}
@@ -191,7 +195,7 @@ export default function RequestsFeedScreen() {
                       {appText(`Крюк ≈ ${it.detour_km} км`, `Урау ≈ ${it.detour_km} км`)}
                     </span>
                   )}
-                  {it.prefs.map((p) =>
+                  {(Array.isArray(it.prefs) ? it.prefs : []).map((p) =>
                     PREF_LABEL[p] ? (
                       <span key={p} className="badge badge--mint">
                         {appText(PREF_LABEL[p][0], PREF_LABEL[p][1])}
@@ -227,7 +231,7 @@ export default function RequestsFeedScreen() {
                       style={{ flex: "none", padding: "0 18px" }}
                       onClick={() => setRespondTo(it)}
                     >
-                      {appText("Откликнуться", "Яуап бирергә")}
+                      {appText("Предложить поездку", "Сәфәр тәҡдим итеү")}
                     </button>
                   )}
                 </div>
