@@ -193,7 +193,7 @@ object ApiClient {
         // в размере снимка (аудит 2026-08-08, волна 101).
         413 -> if (ba) "Файл артыҡ ҙур. Еңелерәк һүрәт һайла йәки яңынан төшөр."
                else "Файл слишком большой. Выбери фото полегче или сними заново."
-        429 -> if (ba) "Артыҡ йыш. Бер аҙ көт." else "Слишком часто — подожди немного."
+        429 -> if (ba) "Артыҡ йыш. Бер аҙ көт." else "Слишком часто. Подожди немного."
         in 500..599 -> if (ba) "Сервер хатаһы. Аҙаҡ ҡабатла." else "Ошибка сервера. Попробуй позже."
         else -> if (ba) "Булманы. Ҡабатла." else "Не получилось. Повтори."
     }
@@ -1514,7 +1514,7 @@ object ApiClient {
     suspend fun getMyResponses(withdrawSession: Long? = null): Result<List<ResponseDto>> =
         call("GET", "/responses/mine", null, auth = true, expectedGeneration = withdrawSession,
             retryOnNetwork = withdrawSession == null, withoutAuthReplay = withdrawSession != null,
-            singleAttemptMutation = withdrawSession != null, arrayResponse = withdrawSession != null).mapCatching(::parseResponseList)
+            singleRead = withdrawSession != null, arrayResponse = withdrawSession != null).mapCatching(::parseResponseList)
 
     /** Встречная цена: «а за 400 поедешь?». Ходят по очереди, обе стороны, лимит — 3 хода на брата.
      *  409 — сейчас ход другой стороны или торг исчерпан (текст ошибки двуязычный, показываем как есть). */
@@ -3606,6 +3606,7 @@ object ApiClient {
         expectedGeneration: Long? = null,
         idempotencyKey: String? = null,
         singleAttemptMutation: Boolean = false,
+        singleRead: Boolean = false,
         snapshotRead: SnapshotTransportRead? = SnapshotTransportRead.denialFor(path, expectedGeneration ?: queueSessionGeneration(), auth),
         wireBody: String? = null,
         expectedBase: String? = null,
@@ -3656,7 +3657,7 @@ object ApiClient {
             try {
                 val code: Int
                 val text: String
-                if (navigation != null || singleAttemptMutation || rideshareMutation(method, path)) {
+                if (navigation != null || singleRead || singleAttemptMutation || rideshareMutation(method, path)) {
                     val requestBody = if (idempotent) null else
                         oneShotBody(wireBody ?: body?.toString(), admitWire, claimBody)
                     val headers = Headers.Builder().add("Accept", "application/json").apply {
@@ -3673,7 +3674,7 @@ object ApiClient {
                     val request = Request.Builder().url((expectedBase ?: BASE) + path).method(method, requestBody).headers(headers).build()
                     snapshotRead?.startWire(auth && !usedToken.isNullOrBlank())
                     if (admitWire?.invoke() == false) return@withContext staleSession()
-                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs, singleRead = idempotent && singleAttemptMutation).newCall(request)
+                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs, singleRead).newCall(request)
                     navigation?.attach(call)
                     navigationCall = call
                     mutationResponse = call.execute()

@@ -182,7 +182,9 @@ export default function RequestsFeedScreen() {
       // A lost reply may follow a committed DELETE. Only the driver's exact stored response can settle it.
       const history = await fetchMyResponses(ac.signal, access).catch(() => null);
       if (!current()) return;
-      const matches = Array.isArray(history) ? history.filter(row => row?.id === target.responseId) : [];
+      const validList = Array.isArray(history) && history.every(row =>
+        row !== null && typeof row === "object" && !Array.isArray(row));
+      const matches = validList ? history.filter(row => row.id === target.responseId) : [];
       const row = matches.length === 1 && matches[0].request_id === target.item.id ? matches[0] : null;
       if (row?.status === "withdrawn") { finish(withdrawn); return; }
       if (row?.status === "accepted") { finish(accepted); return; }

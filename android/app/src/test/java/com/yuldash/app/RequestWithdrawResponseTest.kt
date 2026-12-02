@@ -39,6 +39,7 @@ class RequestWithdrawResponseTest {
     private val feed = "GET /requests/feed"
     private val delete = "DELETE /responses/77"
     private val mine = "GET /responses/mine"
+    @Volatile private var responseIdJson = "77"
     @Volatile private var deleteCode = 200
     @Volatile private var deleteBody = """{"ok":true}"""
     @Volatile private var mineCode = 200
@@ -53,7 +54,7 @@ class RequestWithdrawResponseTest {
                     val wire = "${request.method} ${request.path}"
                     requests += wire
                     return when (wire) {
-                        feed -> MockResponse().setBody("""[{"id":5,"from_city":"Ургаза","to_city":"Бурибай","seats":1,"responded":true,"my_response_id":77}]""")
+                        feed -> MockResponse().setBody("""[{"id":5,"from_city":"Ургаза","to_city":"Бурибай","seats":1,"responded":true,"my_response_id":$responseIdJson}]""")
                         delete -> MockResponse().setResponseCode(deleteCode).setBody(deleteBody)
                         mine -> MockResponse().setResponseCode(mineCode).setHeader("Retry-After", "0").setBody(mineBody)
                         "POST /auth/logout" -> { logout.countDown(); MockResponse().setBody("{}") }
@@ -170,6 +171,18 @@ class RequestWithdrawResponseTest {
         mineBody = """[{"id":77,"status":"withdrawn"}]"""
         checkOutcome(false, false, "Не удалось подтвердить отзыв. Проверь сеть и повтори.", true)
     }
+    @Test fun malformedFeedResponseIdKeepsSentBadgeWithoutWithdrawButton() {
+        responseIdJson = "\"77\""
+        compose.setContent { if (mounted.value) RequestsFeedScreen({}) }
+        compose.waitUntil(20000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodesWithText("Отклик отправлен").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Отклик отправлен").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Отозвать").assertDoesNotExist()
+        assertEquals(listOf(feed), requests.toList())
+    }
+
     @Test fun feedWithdrawalRequiresTypedIdentifiersAndBoolean() {
         for (invalid in listOf(JSONObject.NULL, "77", 0, -1, 77.5, Int.MAX_VALUE.toLong() + 1)) {
             val row = JSONObject().put("id", invalid).put("my_response_id", invalid).put("responded", "true")

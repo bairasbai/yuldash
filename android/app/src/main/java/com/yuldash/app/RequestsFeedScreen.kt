@@ -85,7 +85,7 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
             },
             confirmButton = { TextButton(enabled = !withdrawing, onClick = {
                 val id = request.myResponseId ?: return@TextButton
-                if (!current() || withdrawing) return@TextButton
+                if (!current() || withdrawing || withdrawTarget != request) return@TextButton
                 val capturedSession = session
                 withdrawing = true
                 withdrawFeedback = null
@@ -94,7 +94,7 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
                     val failure = ApiClient.deleteResponse(id, capturedSession).exceptionOrNull()
                     if (!current() || session != capturedSession) return@launch
                     val apiError = failure as? ApiException
-                    val unknown = failure != null && (apiError == null || apiError.status == 408 || apiError.status >= 500)
+                    val unknown = failure != null && (apiError == null || apiError.status !in 400..499 || apiError.status == 408)
                     // После потери квитанции читаем список водителя один раз, без повторной отправки DELETE.
                     val savedStatus = if (unknown) ApiClient.getMyResponses(capturedSession).getOrNull()
                         ?.singleOrNull { it.id == id }?.takeIf { it.requestId == request.id }?.status else null

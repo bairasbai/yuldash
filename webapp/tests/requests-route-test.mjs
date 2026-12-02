@@ -173,7 +173,7 @@ for (const lang of ["ru", "ba"]) {
       [new FeedError(408), [], ""], [new FeedError(503), new Error("offline"), ""],
       [null, [{ ...historyRow, request_id:undefined }], ""], [{ ok: false }, [{ ...historyRow, request_id:99 }], ""],
       [new FeedError(0), [{ ...historyRow, id: "82" }], ""], [undefined, [{ ...historyRow, status:"offered" }], ""],
-      [{}, [historyRow, historyRow], ""],
+      [{}, [historyRow, historyRow], ""], [{}, [null, historyRow], ""],
     ]) {
       const { f, open } = await withdrawalFeed(); const calls = [];
       h.withdraw = async (id, signal) => { calls.push(["delete", id, signal]); if (result instanceof Error) throw result; return result; };
