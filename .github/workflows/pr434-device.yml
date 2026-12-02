@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 00dae649f54ec76137a52e99f495d5678545de85
+          ref: 8d7cd530bd6e48e50f325e6c1b233f5841f99b80
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -28,7 +28,7 @@ jobs:
       - name: Build the two debug APKs
         working-directory: android
         run: bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --max-workers=2
-      - name: Run the five tests on Android 11
+      - name: Run the six tests on Android 11
         shell: bash
         run: |
           set -euo pipefail
@@ -90,7 +90,9 @@ jobs:
           classes=com.yuldash.app.RequestFeedWithdrawInstrumentedTest,com.yuldash.app.RequestFeedAvatarInstrumentedTest
           adb shell am instrument -w -r -e class "$classes" com.yuldash.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/pr434-device.log"
           adb logcat -d -s MockWebServer:I | tail -120
-          grep -F 'OK (5 tests)' "$RUNNER_TEMP/pr434-device.log"
+          grep -F 'OK (6 tests)' "$RUNNER_TEMP/pr434-device.log"
           test "$(grep -c 'withdrawRequests=' "$RUNNER_TEMP/pr434-device.log")" -eq 4
           grep -F 'avatarAuthorization=absent' "$RUNNER_TEMP/pr434-device.log"
           grep -F 'avatarPixels=confirmed' "$RUNNER_TEMP/pr434-device.log"
+          grep -F 'avatarFallback=404=Ә, undecodable=Г, replacement=pixels, blank=?' "$RUNNER_TEMP/pr434-device.log"
+          grep -F 'avatarFallbackRequests=GET /media/missing.png | GET /media/corrupt.png | GET /media/pax.png' "$RUNNER_TEMP/pr434-device.log"
