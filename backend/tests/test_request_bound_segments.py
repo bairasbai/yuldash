@@ -448,3 +448,69 @@ def test_accepted_response_respects_booking_privacy_window(client, deal, closed)
     assert own.status_code == 200, own.text
     own_row = next(r for r in own.json() if r["id"] == respid)
     assert (own_row["pickup_stop"], own_row["dropoff_stop"]) == ("Ургаза", "Бурибай")
+
+
+@pytest.mark.parametrize("cut", ["before_forward", "after_commit"])
+def test_bound_accept_lost_response_recovers_by_reading_both_roles(client, deal, cut):
+    """Cut the selected request at the ASGI boundary, not just at JSON decoding."""
+    from contextlib import closing
+
+    from fastapi.testclient import TestClient
+
+    class ResponseLost(Exception):
+        pass
+
+    driver, passenger, rid, reqid = deal
+    respid = offer(client, driver, reqid, rid)
+    accept_path = f"/responses/{respid}/accept"
+    owner_path = f"/requests/{reqid}/responses"
+    before = stored(rid, reqid, respid)
+    wire = []
+
+    async def cut_accept(scope, receive, send):
+        assert scope["type"] == "http"
+        assert (scope["method"], scope["path"]) == ("POST", accept_path)
+        if cut == "before_forward":
+            raise ResponseLost
+
+        async def hold_response(message):
+            wire.append(message)
+
+        await client.app(scope, receive, hold_response)
+        raise ResponseLost
+
+    with closing(TestClient(cut_accept)) as wire_client, pytest.raises(ResponseLost):
+        wire_client.post(accept_path, headers=passenger["auth"])
+
+    def read_link(restarted, path, actor):
+        response = restarted.get(path, headers=actor["auth"])
+        assert response.status_code == 200, response.text
+        return next(row for row in response.json() if row["id"] == respid)
+
+    with closing(TestClient(client.app)) as restarted:
+        if cut == "before_forward":
+            assert wire == []
+            assert stored(rid, reqid, respid) == before
+            assert read_link(restarted, owner_path, passenger)["accepted_booking_id"] is None
+            assert read_link(restarted, "/responses/mine", driver)["accepted_booking_id"] is None
+            # Only a deliberate retry should accept an offer never forwarded.
+            accepted = accept(restarted, passenger, respid)
+            assert accepted.status_code == 200, accepted.text
+            bid = accepted.json()["booking_id"]
+        else:
+            assert [m["status"] for m in wire if m["type"] == "http.response.start"] == [200]
+            after_cut = stored(rid, reqid, respid)
+            assert after_cut[:3] == (before[0] - 1, "matched", "accepted")
+            (bid,) = after_cut[3]
+
+        for path, actor in ((owner_path, passenger), ("/responses/mine", driver)):
+            row = read_link(restarted, path, actor)
+            assert row["accepted_booking_id"] == bid
+            assert not row["can_accept"]
+
+    assert stored(rid, reqid, respid) == (before[0] - 1, "matched", "accepted", [bid])
+    with Session(engine) as verification:
+        booking = verification.get(Booking, bid)
+        assert (booking.ride_id, booking.pickup_stop, booking.dropoff_stop, booking.price) == (
+            rid, "Ургаза", "Бурибай", 450,
+        )
