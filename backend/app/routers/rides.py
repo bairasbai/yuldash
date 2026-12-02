@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, func, or_, text
 from sqlmodel import Session, select, update
 
-from .. import idempotency, ride_booking_expiry, ride_series, ride_timetable
+from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..config import settings
 from ..db import get_session
@@ -1520,6 +1520,9 @@ def record_ride_departure(
         raise herr(403, "Отметить выезд может только водитель рейса.",
                    "Юлға сығыуҙы ошо рейстың водителе генә билдәләй ала.")
     if ride.actual_departed_at is None:
+        if not ride_booking_policy.uses_v52_policy(ride):
+            raise herr(409, "Отметка выезда пока недоступна.", "Юлға сығыуҙы билдәләү әлегә мөмкин түгел.",
+                       code="ride_departure_unavailable")
         changed = session.execute(
             update(Ride).where(
                 Ride.id == ride_id, Ride.status == RideStatus.active, Ride.actual_departed_at.is_(None),

@@ -4,10 +4,16 @@ from threading import Barrier
 import pytest
 
 from app.db import engine
+from app.config import settings
 from app.models import UserRole
 from app.routers import rides
 
 from test_flows import _publish
+
+
+@pytest.fixture(autouse=True)
+def enable_v52_departure(monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
 
 
 def test_driver_records_actual_departure_once_and_readers_get_only_status(client, user_factory, monkeypatch):
@@ -40,6 +46,23 @@ def test_departure_refused_when_cancelled_before_first_mark(client, user_factory
     response = client.post(path + "/depart", headers=driver["auth"])
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "ride_departure_closed"
+
+
+def test_departure_does_not_change_legacy_booking_when_switch_is_off(client, user_factory, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", False)
+    driver = user_factory("Водитель при выключенной отметке", role=UserRole.driver)
+    passenger = user_factory("Пассажир при выключенной отметке")
+    ride_id = _publish(client, driver, seats=1)["id"]
+    booked = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id})
+    assert booked.status_code == 200, booked.text
+    response = client.post(f"/rides/{ride_id}/depart", headers=driver["auth"])
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "ride_departure_unavailable"
+    after = client.get(f"/rides/{ride_id}").json()
+    assert after["has_departed"] is False
+    assert after["direct_booking_policy_v52"] is False
+    assert after["seats_left"] == 0
+    assert client.get(f"/bookings/{booked.json()['id']}/details", headers=passenger["auth"]).json()["status"] == "pending"
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row lock")

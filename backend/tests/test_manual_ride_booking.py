@@ -129,7 +129,8 @@ def test_two_pending_manual_confirmations_have_one_winner(client, user_factory, 
         assert ride_seats.legs_free(ride) == [ride.seats_total - 1]
 
 
-def test_expired_booking_and_after_start_booking_do_not_take_a_seat(client, user_factory):
+def test_expired_booking_and_after_start_booking_do_not_take_a_seat(client, user_factory, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
     driver = user_factory("Водитель просроченной заявки", role=UserRole.driver)
     first = user_factory("Пассажир после срока")
     second = user_factory("Пассажир после выезда")
@@ -212,7 +213,8 @@ def test_cancelling_unreserved_request_does_not_release_someone_elses_seat(clien
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
-def test_disjoint_segments_can_both_confirm_and_departure_race_is_ordered(client, user_factory):
+def test_disjoint_segments_can_both_confirm_and_departure_race_is_ordered(client, user_factory, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
     driver = user_factory("Водитель двух участков", role=UserRole.driver)
     passengers = [user_factory(f"Пассажир двух участков {i}") for i in range(2)]
     ride = _publish(client, driver, seats=1, frm="Сибай", to="Уфа", waypoints="Баймак")

@@ -25,7 +25,7 @@ from ..db import get_session
 from ..driver_pay_settings import methods_for_driver, passenger_ride, require_driver_method
 from ..errors import herr
 from ..features import guard_delivery_ride
-from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideCategory, RideStatus, User
+from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
 from ..cancel_reason_text import cancel_reason_text
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
@@ -753,7 +753,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if not keyed:
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
-    policy_enabled = settings.rideshare_booking_policy_v52 and ride.category not in (RideCategory.parcel, RideCategory.cargo)
+    policy_enabled = ride_booking_policy.uses_v52_policy(ride)
     booking_time = utcnow()
     passenger_needs_review = body.large_baggage or body.route_detour or body.minor_passenger or body.traveler_name is not None
     requires_manual = policy_enabled and ride_booking_policy.needs_manual_confirmation(
