@@ -74,6 +74,7 @@ def test_stale_response_write_cannot_overwrite_an_accepted_booking(client, user_
         with pytest.raises(HTTPException) as refused:
             requests_mod._mutate_response(stale, old, mutation)
         assert refused.value.status_code == 409
+        assert refused.value.detail["code"] == "response_terms_changed"
     assert_state(rid, reqid, respid, status="accepted", seats=2, price=450)
     for path, person, data in (("counter", passenger, {"price": 300}), ("decline", passenger, None)):
         result = client.post(f"/responses/{respid}/{path}", headers=person["auth"], json=data)
