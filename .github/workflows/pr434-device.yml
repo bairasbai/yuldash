@@ -32,14 +32,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep the APKs while releasing the build intermediates on this disposable runner.
+          apks="$RUNNER_TEMP/pr434-apks"
+          mkdir -p "$apks"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$apks/app.apk"
+          cp android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$apks/test.apk"
+          rm -rf android/app/build
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/pr434-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           sdkmanager 'emulator' 'platform-tools' 'system-images;android-30;default;x86_64'
           echo no | avdmanager create avd --name pr434 --package 'system-images;android-30;default;x86_64'
           sudo setfacl -m "u:$(whoami):rw" /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -avd pr434 -accel on -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emu="$ANDROID_HOME/emulator/emulator"
+          df -h "$ANDROID_AVD_HOME"
+          "$emu" -list-avds | grep -Fx pr434
+          "$emu" -accel-check
+          "$emu" -avd pr434 -accel on -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -partition-size 1024 -cores 2 > "$RUNNER_TEMP/avd.log" 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" || true' EXIT
-          timeout 240 adb wait-for-device
-          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          trap 'tail -80 "$RUNNER_TEMP/avd.log"; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          adb start-server
+          for _ in {1..120}; do
+            kill -0 "$emulator_pid"
+            if [[ "$(timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb root
           timeout 60 adb wait-for-device
           adb shell cmd connectivity airplane-mode enable
@@ -53,10 +70,9 @@ jobs:
           done
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          apks=android/app/build/outputs/apk
-          sha256sum "$apks/debug/app-debug.apk" "$apks/androidTest/debug/app-debug-androidTest.apk"
-          adb install -t "$apks/debug/app-debug.apk"
-          adb install -t "$apks/androidTest/debug/app-debug-androidTest.apk"
+          sha256sum "$apks/app.apk" "$apks/test.apk"
+          adb install -t "$apks/app.apk"
+          adb install -t "$apks/test.apk"
           app_uid=$(adb shell cmd package list packages -U com.yuldash.app | tr -d '\r' | sed -n 's/^package:com\.yuldash\.app uid:\([0-9]*\)$/\1/p')
           [[ "$app_uid" =~ ^1[0-9]{4}$ ]]
           classes=com.yuldash.app.RequestFeedWithdrawInstrumentedTest,com.yuldash.app.RequestFeedAvatarInstrumentedTest
