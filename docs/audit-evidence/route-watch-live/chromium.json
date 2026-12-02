@@ -1,0 +1,1237 @@
+{
+  "productCommit": "2d1ea2123f5b38506481b41e2a1c95323f923891",
+  "runnerSHA256": "2d50c5e99699776d970f112e902bcbbab2c16db6518a19d048831fbd4a6994ea",
+  "stand": "real local FastAPI and SQLite; mock SMS, network faults injected by project wire proxy only; control fixture excluded from counters",
+  "runs": [
+    {
+      "status": "PASS",
+      "language": "ru",
+      "mode": "before-forward",
+      "surface": "quick",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST lost before forwarding",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload before manual retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "manual retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "open lower-case route",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "lower-case route shows saved names",
+          "label": "Следим · Уфа → Баймак",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE lost before forwarding",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload before manual delete retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "manual delete retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 43,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 45,
+          "method": "POST",
+          "path": "/route-watch",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 46,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 55,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 57,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 58,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 66,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 76,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 78,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 79,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 88,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 90,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200
+        },
+        {
+          "n": 91,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 100,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ru",
+      "mode": "after-commit",
+      "surface": "quick",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST committed before response delivery",
+          "databaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reconciled POST",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "open lower-case route",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "lower-case route shows saved names",
+          "label": "Следим · Уфа → Баймак",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE committed before response delivery",
+          "databaseIds": []
+        },
+        {
+          "stage": "reconciled DELETE",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 63,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 66,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 67,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 66
+        },
+        {
+          "n": 68,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 77,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 86,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 89,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 90,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 89
+        },
+        {
+          "n": 91,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 99,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ru",
+      "mode": "before-forward",
+      "surface": "list",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST lost before forwarding",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload before manual retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "manual retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE lost before forwarding",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload before manual delete retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "manual delete retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 42,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 44,
+          "method": "POST",
+          "path": "/route-watch",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 45,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 50,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 52,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 53,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 61,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 65,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 66,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 72,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 75,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200
+        },
+        {
+          "n": 76,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 81,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ru",
+      "mode": "after-commit",
+      "surface": "list",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST committed before response delivery",
+          "databaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reconciled POST",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE committed before response delivery",
+          "databaseIds": []
+        },
+        {
+          "stage": "reconciled DELETE",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 38,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 40,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 41,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 40
+        },
+        {
+          "n": 42,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 49,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 52,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 53,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 52
+        },
+        {
+          "n": 55,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 61,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "mode": "before-forward",
+      "surface": "quick",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST lost before forwarding",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload before manual retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "manual retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "open lower-case route",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "lower-case route shows saved names",
+          "label": "Күҙәтәбеҙ · Уфа → Баймак",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE lost before forwarding",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload before manual delete retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "manual delete retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 46,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 49,
+          "method": "POST",
+          "path": "/route-watch",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 50,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 60,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 61,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 62,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 71,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 80,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 82,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 83,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 93,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 94,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200
+        },
+        {
+          "n": 95,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 102,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "mode": "after-commit",
+      "surface": "quick",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST committed before response delivery",
+          "databaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reconciled POST",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "open lower-case route",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "lower-case route shows saved names",
+          "label": "Күҙәтәбеҙ · Уфа → Баймак",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE committed before response delivery",
+          "databaseIds": []
+        },
+        {
+          "stage": "reconciled DELETE",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 47,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 50,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 51,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 50
+        },
+        {
+          "n": 52,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 62,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 71,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 73,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 74,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 73
+        },
+        {
+          "n": 75,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 85,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "mode": "before-forward",
+      "surface": "list",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 2,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST lost before forwarding",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload before manual retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "manual retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE lost before forwarding",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload before manual delete retry",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "manual delete retry",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 53,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 55,
+          "method": "POST",
+          "path": "/route-watch",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 56,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 62,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 63,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 64,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 72,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 76,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "outcome": "held_before_forward"
+        },
+        {
+          "n": 77,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 82,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 86,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200
+        },
+        {
+          "n": 87,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 92,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "status": "PASS",
+      "language": "ba",
+      "mode": "after-commit",
+      "surface": "list",
+      "controlSubscription": {
+        "from": "Сибай",
+        "to": "Акъяр",
+        "id": 1
+      },
+      "targetSubscription": {
+        "from": "Уфа",
+        "to": "Баймак",
+        "id": 2,
+        "direction": "forward",
+        "kind": "rides",
+        "date": null
+      },
+      "counts": {
+        "POST": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        },
+        "DELETE": {
+          "browserAttempts": 1,
+          "reachedFastAPI": 1
+        }
+      },
+      "chromium": "158.0.8127.0",
+      "build": "/assets/index-BAAlC5Qq.js",
+      "observed": [
+        {
+          "stage": "initial",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "POST committed before response delivery",
+          "databaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reconciled POST",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "reload after create",
+          "apiAndDatabaseIds": [
+            2
+          ]
+        },
+        {
+          "stage": "DELETE committed before response delivery",
+          "databaseIds": []
+        },
+        {
+          "stage": "reconciled DELETE",
+          "apiAndDatabaseIds": []
+        },
+        {
+          "stage": "reload after delete",
+          "apiAndDatabaseIds": []
+        }
+      ],
+      "wire": [
+        {
+          "n": 52,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 55,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 56,
+          "method": "POST",
+          "path": "/route-watch",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 55
+        },
+        {
+          "n": 57,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 66,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 70,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "response_held"
+        },
+        {
+          "n": 71,
+          "method": "DELETE",
+          "path": "/route-watch/2",
+          "status": 200,
+          "outcome": "held_response_dropped",
+          "held": 70
+        },
+        {
+          "n": 72,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        },
+        {
+          "n": 78,
+          "method": "GET",
+          "path": "/route-watch",
+          "status": 200
+        }
+      ]
+    }
+  ],
+  "wrongControlGuard": {
+    "status": "PASS",
+    "runnerExitOnWrongControl": 1,
+    "dataProxyProbeCount": 1,
+    "otherProxyProbeCount": 0,
+    "writesToEitherProxy": 0,
+    "controlCommandsIncludingClear": 0,
+    "browserLaunched": false,
+    "watchRows": 0
+  }
+}
