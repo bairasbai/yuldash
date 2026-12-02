@@ -66,6 +66,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.RequestTravelerApi
 import com.yuldash.app.data.ResponseDto
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -82,17 +83,28 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
     var error by remember(session, ownerRole) { mutableStateOf(false) }
     var busy by remember(session, ownerRole) { mutableStateOf(false) }
     var tick by remember(session, ownerRole) { mutableStateOf(0) }
+    var pendingFailure by remember(session, ownerRole) { mutableStateOf<Pair<Int, String>?>(null) }
     var counterFor by remember(session, ownerRole) { mutableStateOf<ResponseDto?>(null) }
     var travelerConsent by remember(session, ownerRole) { mutableStateOf<Triple<Int, String, Int>?>(null) }
     val failMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val waitingMsg = appText("Ждём подтверждения владельца заявки.", "Ғариза хужаһының раҫлауын көтәбеҙ.")
 
     LaunchedEffect(tick, session, ownerRole) {
-        loading = true; error = false
+        loading = true
+        error = false
+        val failure = pendingFailure
         val result = ApiClient.getMyResponses()
-        if (!current()) return@LaunchedEffect
+        if (!isActive || !current()) return@LaunchedEffect
         result.onSuccess { rows = it }.onFailure { error = true }
         loading = false
+        if (failure != null && pendingFailure == failure) {
+            val saved = result.getOrNull()?.any {
+                it.id == failure.first && it.status == "accepted" && it.acceptedBookingId != null
+            } == true
+            if (!saved) Toast.makeText(ctx, failure.second, Toast.LENGTH_LONG).show()
+            pendingFailure = null
+            busy = false
+        }
     }
 
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Мои отклики", "Минең яуаптарым"), onBack) }) { padding ->
@@ -111,7 +123,11 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
             onRetry = { tick++ },
             onAccept = { r ->
                 if (busy || !current()) return@DriverResponsesContent
-                r.acceptedBookingId?.let { onOpenTrip(it); return@DriverResponsesContent }
+                if (r.status == "accepted") {
+                    r.acceptedBookingId?.let(onOpenTrip)
+                    return@DriverResponsesContent
+                }
+                if (r.status != "offered" || !r.canAccept) return@DriverResponsesContent
                 busy = true; val id = r.id
                 scope.launch {
                     if (!current()) return@launch
@@ -129,8 +145,8 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
                                     return@onFailure
                                 }
                             }
-                            Toast.makeText(ctx, serverSaid(failure, failMsg), Toast.LENGTH_LONG).show()
-                            busy = false; tick++
+                            pendingFailure = id to serverSaid(failure, failMsg)
+                            tick++
                         }
                 }
             },
@@ -561,12 +577,12 @@ private fun BargainActions(
     onCounter: (ResponseDto) -> Unit,
     onDecline: (ResponseDto) -> Unit,
 ) {
-    val canDecline = r.status == "offered" && (r.canAccept || r.canCounter)
-    if (!r.canAccept && !r.canCounter && !canDecline) return
+    if (r.status != "offered") return
     Column(verticalArrangement = Arrangement.spacedBy(BargainGapTight)) {
         if (r.canAccept) {
+            val amount = fmtRub(r.onTable).replace(' ', '\u00A0')
             AppButton(
-                text = appText("Согласиться на ${r.onTable} ₽", "${r.onTable} һ менән килешеү"),
+                text = appText("Согласиться на $amount ₽", "$amount һ менән килешеү"),
                 onClick = { onAccept(r) },
                 style = AppButtonStyle.Accent,
                 icon = Icons.Default.Handshake,
@@ -575,25 +591,23 @@ private fun BargainActions(
         }
         if (r.canCounter) {
             AppButton(
-                text = appText("Предложить свою цену", "Үҙ хаҡыңды тәҡдим итеү"),
+                text = appText("Своя цена", "Үҙ хаҡым"),
                 onClick = { onCounter(r) },
                 style = AppButtonStyle.Secondary,
                 enabled = !busy,
             )
         }
-        if (canDecline) {
-            TextButton(
-                onClick = { onDecline(r) },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = BargainTouch),
-            ) {
-                Text(
-                    appText("Не договорились", "Килешмәнек"),
-                    color = CanonMutedStrong,
-                    fontSize = BargainBody,
-                    lineHeight = BargainBodyLine,
-                )
-            }
+        TextButton(
+            onClick = { onDecline(r) },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = BargainTouch),
+        ) {
+            Text(
+                appText("Отказаться от торга", "Һатыулашыуҙан баш тартыу"),
+                color = CanonMutedStrong,
+                fontSize = BargainBody,
+                lineHeight = BargainBodyLine,
+            )
         }
     }
 }

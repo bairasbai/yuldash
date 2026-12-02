@@ -107,6 +107,7 @@ const ALL_SUITES = [
   { test: "segment-price-test", src: null, out: null, bundle: false },
   { test: "meeting-point-test", src: null, out: null, bundle: false },
   { test: "route-segment-test", src: null, out: null, bundle: false },
+  { test: "driver-response-recovery-test", src: null, out: null, bundle: false },
   { test: "requests-route-test", src: null, out: null, bundle: false },
   { test: "create-ride-stops-test", src: null, out: null, bundle: false },
   { test: "own-front-seat-test", src: null, out: null, bundle: false },

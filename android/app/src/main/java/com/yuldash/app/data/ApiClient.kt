@@ -1538,7 +1538,9 @@ object ApiClient {
 
     /** Принять цену, которая сейчас на столе → booking_id. Принимает тот, чей ход. */
     suspend fun acceptResponse(responseId: Int): Result<Int> =
-        call("POST", "/responses/$responseId/accept", JSONObject(), auth = true).mapCatching { it.getInt("booking_id").also { id -> require(id > 0) { "Invalid accepted booking response" } } }.onSuccess { Analytics.log("accept_response") }
+        call("POST", "/responses/$responseId/accept", JSONObject(), auth = true).mapCatching {
+            requireNotNull(it.responseBookingId("booking_id")) { "Invalid accepted booking response" }
+        }.onSuccess { Analytics.log("accept_response") }
 
     /** Водитель отзывает свой отклик — пока пассажир его не принял (после accept сервер вернёт 409). */
     suspend fun deleteResponse(responseId: Int): Result<Unit> =

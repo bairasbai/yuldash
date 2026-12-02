@@ -2439,6 +2439,7 @@ internal fun ResponsesContent(
     onRaisePrice: ((Int) -> Unit)? = null,
     onFindRides: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    acceptingId: Int? = null,
 ) {
     val context = responses.firstOrNull()
     LazyColumn(
@@ -2503,6 +2504,7 @@ internal fun ResponsesContent(
                 PremiumResponseCard(
                     response = r,
                     accepting = accepting,
+                    acceptingThisOffer = acceptingId == r.id,
                     onAccept = { onAccept(r) },
                     onCounter = { onCounter(r) },
                     onDecline = { onDecline(r) },
@@ -2570,13 +2572,13 @@ private fun ResponseRequestSummary(r: com.yuldash.app.data.ResponseDto) {
 private fun PremiumResponseCard(
     response: com.yuldash.app.data.ResponseDto,
     accepting: Boolean,
+    acceptingThisOffer: Boolean,
     onAccept: () -> Unit,
     onCounter: () -> Unit,
     onDecline: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canTake = response.canConfirmTraveler || response.canAccept || (response.bargainRounds == 0 && response.lastOfferBy == "driver")
-    val canDecline = response.status == "offered" && (canTake || response.canCounter)
+    val canTake = response.canConfirmTraveler || response.canAccept
     val canOpenBooking = response.status == "accepted" && (response.acceptedBookingId != null || response.canConfirmTraveler)
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -2612,7 +2614,14 @@ private fun PremiumResponseCard(
                     Icon(Icons.Default.Shield, contentDescription = null, tint = CanonWarn, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        appText("Цена фиксируется после принятия", "Хаҡ ҡабул иткәндән һуң теркәлә"),
+                        when (response.status) {
+                            "offered" -> appText("Цена фиксируется после принятия", "Хаҡ ҡабул иткәндән һуң теркәлә")
+                            "accepted" -> appText("Принят", "Ҡабул ителгән")
+                            "declined" -> appText("Торг закрыт: по цене не сошлись", "Һатыулашыу ябыҡ: хаҡ буйынса килешмәнек")
+                            "withdrawn" -> appText("Отклик отозван", "Яуап кире алынды")
+                            "expired" -> appText("Заявка закрылась — человек уже уехал", "Заявка ябылған — кеше киткән инде")
+                            else -> appText("Отклик закрыт", "Яуап ябылған")
+                        },
                         color = CanonWarn,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -2622,12 +2631,11 @@ private fun PremiumResponseCard(
             }
             if (canOpenBooking) {
                 TextButton(onClick = onAccept, enabled = !accepting) { Text(appText("Открыть бронь", "Бронде асыу")) }
-            } else if (canTake || response.canCounter || canDecline) {
+            } else if (response.status == "offered") {
                 ResponseActions(
-                    price = response.onTable,
+                    acceptingThisOffer = acceptingThisOffer,
                     canAccept = canTake,
                     canCounter = response.canCounter,
-                    canDecline = canDecline,
                     busy = accepting,
                     onAccept = onAccept,
                     onCounter = onCounter,
@@ -2740,10 +2748,9 @@ private fun ResponseDriverTrust(r: com.yuldash.app.data.ResponseDto) {
 /** Три равноправных решения; при крупном шрифте перестраиваются столбцом без обрезания. */
 @Composable
 private fun ResponseActions(
-    price: Int,
+    acceptingThisOffer: Boolean,
     canAccept: Boolean,
     canCounter: Boolean,
-    canDecline: Boolean,
     busy: Boolean,
     onAccept: () -> Unit,
     onCounter: () -> Unit,
@@ -2752,14 +2759,19 @@ private fun ResponseActions(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val horizontal = maxWidth >= 310.dp && LocalDensity.current.fontScale <= 1.15f
         val actions = buildList<Pair<String, @Composable () -> Unit>> {
-            if (canDecline) add("decline" to {
-                OutlinedButton(
-                    onClick = onDecline,
-                    enabled = !busy,
+            add("accept" to {
+                Button(
+                    onClick = onAccept,
+                    enabled = canAccept && !busy,
                     shape = CanonItemShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
                     contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
-                ) { ResponseActionLabel(appText("Отказать", "Баш тартыу")) }
+                ) {
+                    val label = if (acceptingThisOffer) appText("Принимаем…", "Ҡабул итәбеҙ…")
+                        else appText("Поехать с ним", "Уның менән барырға")
+                    ResponseActionLabel(label, color = CanonOnFilled)
+                }
             })
             if (canCounter) add("counter" to {
                 OutlinedButton(
@@ -2769,17 +2781,16 @@ private fun ResponseActions(
                     border = BorderStroke(1.dp, CanonGreen2),
                     contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
-                ) { ResponseActionLabel(appText("Своя цена", "Үҙ хаҡың"), color = CanonGreen2) }
+                ) { ResponseActionLabel(appText("Своя цена", "Үҙ хаҡым"), color = CanonGreen2) }
             })
-            if (canAccept) add("accept" to {
-                Button(
-                    onClick = onAccept,
+            add("decline" to {
+                OutlinedButton(
+                    onClick = onDecline,
                     enabled = !busy,
                     shape = CanonItemShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
                     contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
-                ) { ResponseActionLabel(appText("Принять", "Ҡабул итеү"), "$price ₽", CanonOnFilled) }
+                ) { ResponseActionLabel(appText("Отказаться", "Баш тартыу")) }
             })
         }
         if (horizontal && actions.size > 1) {
@@ -2797,13 +2808,9 @@ private fun ResponseActions(
 @Composable
 private fun ResponseActionLabel(
     title: String,
-    value: String? = null,
     color: Color = CanonText,
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(title, color = color, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-        value?.let { Text(it, color = color, fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
-    }
+    Text(title, color = color, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
 }
 
 /** Бейдж «на линии» — зелёная точка + текст. Водитель доступен сейчас. */

@@ -189,9 +189,16 @@ export function fetchRequestResponses(
   return apiGet<ResponseItem[]>(`/requests/${requestId}/responses`, { signal });
 }
 
+/** Booking links use the same positive integer range on Android and the web. */
+export function isResponseBookingId(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
+}
+
 /** Принять отклик → создаётся бронь. Возвращает booking_id. */
-export function acceptResponse(responseId: number, signal?: AbortSignal): Promise<{ booking_id: number }> {
-  return apiPost<{ booking_id: number }>(`/responses/${responseId}/accept`, undefined, { signal });
+export async function acceptResponse(responseId: number, signal?: AbortSignal): Promise<{ booking_id: number }> {
+  const result = await apiPost<{ booking_id?: unknown } | null>(`/responses/${responseId}/accept`, undefined, { signal });
+  if (!isResponseBookingId(result?.booking_id)) throw new TypeError("Invalid accepted booking response");
+  return { booking_id: result.booking_id };
 }
 
 export interface RequestTravelerOffer {

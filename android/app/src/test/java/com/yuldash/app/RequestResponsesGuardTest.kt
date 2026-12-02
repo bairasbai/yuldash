@@ -36,11 +36,11 @@ class RequestResponsesGuardTest {
         val screen = source("RidesRequestsChatScreens.kt")
         assertTrue(screen.contains("canAccept = canTake"))
         assertTrue(screen.contains("canCounter = response.canCounter"))
-        assertTrue(screen.contains("canDecline = canDecline"))
+        assertTrue(screen.contains("else if (response.status == \"offered\")"))
         assertTrue(screen.contains("LocalDensity.current.fontScale <= 1.15f"))
-        assertTrue(screen.contains("appText(\"Отказать\", \"Баш тартыу\")"))
-        assertTrue(screen.contains("appText(\"Своя цена\", \"Үҙ хаҡың\")"))
-        assertTrue(screen.contains("appText(\"Принять\", \"Ҡабул итеү\")"))
+        assertTrue(screen.contains("appText(\"Отказаться\", \"Баш тартыу\")"))
+        assertTrue(screen.contains("appText(\"Своя цена\", \"Үҙ хаҡым\")"))
+        assertTrue(screen.contains("appText(\"Поехать с ним\", \"Уның менән барырға\")"))
     }
 
     @Test

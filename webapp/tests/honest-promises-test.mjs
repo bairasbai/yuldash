@@ -136,7 +136,7 @@ for (const lang of ["ru", "ba"]) {
   const matchingMocks = {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
     "react-router-dom": "export const useNavigate=()=>()=>{},useParams=()=>({id:'22'});",
-    "/api/requests": "export const fetchMatchRides=async()=>({items:[],partial:globalThis.__honestPromises.partial}),fetchMyRequests=async()=>[{id:22,status:'active',from_city:'Сибай',to_city:'Акъяр',seats:1}],fetchRequestResponses=async()=>[],cancelRequest=async()=>({}),acceptResponse=async()=>({}),counterOffer=async()=>({}),declineResponse=async()=>({}),parseBargainHistory=()=>[];",
+    "/api/requests": "export const fetchMatchRides=async()=>({items:[],partial:globalThis.__honestPromises.partial}),fetchMyRequests=async()=>[{id:22,status:'active',from_city:'Сибай',to_city:'Акъяр',seats:1}],fetchRequestResponses=async()=>[],isResponseBookingId=()=>false,cancelRequest=async()=>({}),acceptResponse=async()=>({}),counterOffer=async()=>({}),declineResponse=async()=>({}),parseBargainHistory=()=>[];",
   };
   const MyRequests = await bundleComponent("src/screens/MyRequestsScreen.tsx", { mocks: matchingMocks });
   const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: matchingMocks });
@@ -170,7 +170,7 @@ await t.test("no configured bot: Telegram button is absent even if cached/server
   assert.ok(!button(s.tree, "Войти через Telegram")); assert.ok(text(s.tree).includes("Вход временно недоступен")); s.unmount();
 });
 
-const apiBuild = await build({ stdin: { contents: "export * from './src/api/client';export {fetchLoginMethods,lastLoginMethods} from './src/api/auth';export {fetchRequestsFeed,fetchMatchRides} from './src/api/requests';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" }, bundle: true, write: false, format: "esm", platform: "node", define: { "import.meta.env": "{}" } });
+const apiBuild = await build({ stdin: { contents: "export * from './src/api/client';export {fetchLoginMethods,lastLoginMethods} from './src/api/auth';export {acceptResponse,fetchRequestsFeed,fetchMatchRides} from './src/api/requests';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" }, bundle: true, write: false, format: "esm", platform: "node", define: { "import.meta.env": "{}" } });
 const api = await import("data:text/javascript;base64," + Buffer.from(apiBuild.outputFiles[0].text).toString("base64"));
 await t.test("public login methods omit Authorization, cache empty/known list and surface transport errors", async () => {
   globalThis.indexedDB = new IDBFactory();
@@ -192,6 +192,29 @@ await t.test("ApiError preserves the code and rejects unrelated/legacy codes dis
   await assert.rejects(api.apiGet("/synthetic", { auth: false }), error => error instanceof api.ApiError && error.status === 403 && error.code === "login_method_disabled" && error.message === "Способ выключен");
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: "phone_required" }), { status: 403 });
   await assert.rejects(api.apiGet("/synthetic", { auth: false }), error => error.code === "");
+});
+await t.test("accepting an offer requires a positive booking ID within the Android integer range", async () => {
+  let attempts = 0;
+  function respond(body) {
+    globalThis.fetch = async (url, init) => {
+      attempts++;
+      assert.equal(new URL(url).pathname, "/responses/9/accept");
+      assert.equal(init.method, "POST");
+      return new Response(body, { status: 200 });
+    };
+  }
+  const invalid = ["{}", "null", '{"booking_id":null}', '{"booking_id":"42"}', '{"booking_id":true}',
+    '{"booking_id":0}', '{"booking_id":-1}', '{"booking_id":42.5}',
+    '{"booking_id":2147483648}', '{"booking_id":4294967297}'];
+  for (const body of invalid) {
+    respond(body);
+    await assert.rejects(api.acceptResponse(9), TypeError, body);
+  }
+  for (const [wire, expected] of [["1", 1], ["42.0", 42], ["2147483647", 2147483647]]) {
+    respond('{"booking_id":' + wire + '}');
+    assert.deepEqual(await api.acceptResponse(9), { booking_id: expected });
+  }
+  assert.equal(attempts, invalid.length + 3);
 });
 await t.test("HTTP header reaches typed feed and matching results without changing JSON list", async () => {
   for (const partial of [false, true]) {
