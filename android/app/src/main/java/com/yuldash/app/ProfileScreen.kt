@@ -1774,9 +1774,7 @@ internal fun DriverCabinetScreen(
                         .onFailure { Toast.makeText(ctx, serverSaid(it, rideActionFailMsg), Toast.LENGTH_LONG).show() }
                 }
             },
-            onDepartRide = { rideId ->
-                ApiClient.recordRideDeparture(rideId).onSuccess { ridesReload++ }
-            },
+            onDepartRide = { rideId -> ApiClient.recordRideDeparture(rideId).onSuccess { ridesReload++ } },
             onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes ->
                 rateScope.launch {
                     ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes)
@@ -3210,9 +3208,7 @@ internal fun DriverCabinetContent(
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
                     RideDepartureAction(ride, onDepartRide)
-                    // RS-02 А: загрузка по участкам — «Сибай → Ургаза: занято 3 из 3».
                     RideLegsLoad(ride)
-                    // F1: управление рейсом — завершить (брони → done, пассажирам «оцените») или снять (с подтверждением).
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { ride.id.toIntOrNull()?.let(onCompleteRide) },
@@ -3248,8 +3244,6 @@ internal fun DriverCabinetContent(
         val pendingBookings = driverBookings.filter { it.status == "pending" }
         if (pendingBookings.isNotEmpty()) {
             item {
-                // Тот же SectionHeader, что в «Архиве» — единая типографика разделов.
-                // Подпись объясняет, почему это главная кнопка кабинета.
                 SectionHeader(
                     appText("Ждут подтверждения", "Раҫлауҙы көтәләр"),
                     appText(
