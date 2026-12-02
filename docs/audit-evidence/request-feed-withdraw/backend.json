@@ -1,0 +1,23 @@
+{
+  "source_commit": "00dae649f54ec76137a52e99f495d5678545de85",
+  "backend_tree": "4c2a01a86908c705feab21144c426bbc481467c1",
+  "command": "python -B -m pytest -q -rs tests/test_request_feed_premium.py tests/test_ride_history_edges.py tests/test_response_accept_races.py tests/test_request_route_feed.py tests/test_bargain_rounds.py tests/test_request_bound_segments.py tests/journeys/test_journey_request_terminal_paths.py",
+  "working_directory": "backend",
+  "runs": [
+    {
+      "database": "SQLite",
+      "exit": 0,
+      "pytest": [
+        "SKIPPED [1] tests/test_request_bound_segments.py:254: PostgreSQL row locks",
+        "94 passed, 1 skipped, 1 warning in 19.34s"
+      ]
+    },
+    {
+      "database": "PostgreSQL 16.16",
+      "exit": 0,
+      "pytest": [
+        "95 passed, 1 warning in 18.52s"
+      ]
+    }
+  ]
+}

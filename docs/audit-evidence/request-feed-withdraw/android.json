@@ -1,0 +1,113 @@
+{
+  "platform": "AOSP API 30 emulator",
+  "fingerprint": "Android/sdk_phone_x86_64/generic_x86_64:11/RSR1.210722.013.A2/10067904:userdebug/test-keys",
+  "airplane_mode": true,
+  "transport": "On-device loopback MockWebServer with real ApiClient and RequestsFeedScreen",
+  "role": "driver",
+  "apk_sha256": {
+    "application": "a3239c709ff9e1637fe9af96cfa7874be6ec027adee6d5ed0811eff0def9600b",
+    "instrumentation": "89e63b408d635af899e1da6ebc5281845462d5ff9f0b9bacf28b0bd9aa684723"
+  },
+  "instrumentation_sha256": "3f077be737d1910641a0379b00aa65c1e7836a9991249d0fa958f464c1b02244",
+  "instrumentation_log_sha256": "66a7a5049b5ed013526c09c5472943fa4b5f153ae1c9110cb080ad3f041fc534",
+  "jvm": {
+    "com.yuldash.app.FileSizeRatchetTest": {
+      "tests": 4,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    "com.yuldash.app.RequestWithdrawResponseTest": {
+      "tests": 15,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    "com.yuldash.app.RequestsFeedLoadingTest": {
+      "tests": 8,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    "com.yuldash.app.data.ApiClientEndpointContractTest": {
+      "tests": 5,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    }
+  },
+  "runs": [
+    {
+      "language": "ru",
+      "theme": "dark",
+      "viewport": "411x707dp @280dpi, fontScale=1.0",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ]
+    },
+    {
+      "language": "ba",
+      "theme": "dark",
+      "viewport": "411x707dp @280dpi, fontScale=1.0",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ]
+    },
+    {
+      "language": "ru",
+      "theme": "light",
+      "viewport": "411x707dp @280dpi, fontScale=1.0",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ]
+    },
+    {
+      "language": "ba",
+      "theme": "light",
+      "viewport": "411x707dp @280dpi, fontScale=1.0",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ]
+    }
+  ],
+  "source_sha256": {
+    "android/app/src/androidTest/java/com/yuldash/app/RequestFeedHttpDeviceTest.kt": "29e45bf8f74e6eb7b6d0704e676362bdd34cd197e15fb3d9320452d7160421b2",
+    "android/app/src/androidTest/java/com/yuldash/app/RequestFeedWithdrawInstrumentedTest.kt": "3f077be737d1910641a0379b00aa65c1e7836a9991249d0fa958f464c1b02244",
+    "android/app/src/androidTest/java/com/yuldash/app/RequestsFeedPartialInstrumentedTest.kt": "67735ab45473b760be04d4a4f4bce9da71058ad05878c9c577c9d65e5255bfda",
+    "android/app/src/main/java/com/yuldash/app/RequestsFeedScreen.kt": "59a1507935c294b09472ffd5b07ba02fcfb706eff1dc17e8f4977557587b52fe",
+    "android/app/src/main/java/com/yuldash/app/RidesRequestsChatScreens.kt": "c8d10357fbceeffe657b145538605b63dee17100d1bada50ca746e6ab1fe8b85",
+    "android/app/src/main/java/com/yuldash/app/data/ApiClient.kt": "e66762ef73c857dcfd69713ca3c07e3fa1c37effa5cd69dc6d0ca49db9501bc6",
+    "android/app/src/main/java/com/yuldash/app/data/OneShotMutation.kt": "662655d800eb7c851cb34053102a78960cc1ad9b92ca36533315cd48e287f4b8",
+    "android/app/src/main/java/com/yuldash/app/data/RequestRouteDtos.kt": "95c5b531a4e54a2d5f102344966da313d68b0be3eb8fde67de07a536adfe4712",
+    "android/app/src/test/java/com/yuldash/app/RequestWithdrawResponseTest.kt": "72532c828b6824f6ae033a37ce3e65aaaff7ee977c2538d80b45f91720da279b",
+    "android/app/src/test/java/com/yuldash/app/data/ApiClientEndpointContractTest.kt": "9a21399653d3fb94ece6818ee2ce4fb977deee38b18fb1c23340d5fc39676481"
+  }
+}

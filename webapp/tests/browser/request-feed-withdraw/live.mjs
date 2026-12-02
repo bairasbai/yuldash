@@ -74,6 +74,42 @@ async function passengerSees(page, requestId, responseIds) {
   return ids;
 }
 
+// Exercise the two trusted image origins in the signed-in driver UI using controlled feed rows.
+async function checkPassengerAvatars(page) {
+  const relative = "/media/qa-passenger-avatar.png";
+  const addresses = [api + relative, web + "/media/page-passenger-avatar.png"];
+  const rows = [relative, addresses[1], "https://unowned.invalid/photo.png"].map((value, index) => ({
+    ...fullCard, id: 201 + index, passenger_name: "Фото " + (index + 1), passenger_avatar: value,
+  }));
+  const image = readFileSync(resolve(dist, "icon-192.png"));
+  const requests = [];
+  await page.route(api + "/requests/feed", route => route.fulfill({ json: rows }));
+  for (const url of addresses) {
+    await page.route(url, async route => {
+      const request = route.request();
+      requests.push({ url, method: request.method(), authorization: Boolean(await request.headerValue("authorization")) });
+      await route.fulfill({ contentType: "image/png", body: image });
+    });
+  }
+  await page.reload();
+  const cardFor = row => page.getByRole("article").filter({ hasText: row.passenger_name });
+  const decoded = [];
+  for (const [index, url] of addresses.entries()) {
+    const size = await cardFor(rows[index]).locator("img.sm-avatar").evaluate(async img => {
+      await img.decode();
+      return [img.currentSrc, img.naturalWidth, img.naturalHeight];
+    });
+    assert.deepEqual(size, [url, 192, 192]);
+    decoded.push({ url, width: size[1], height: size[2] });
+  }
+  const placeholder = cardFor(rows[2]).locator(".sm-avatar");
+  assert.equal(await placeholder.innerText(), "Ф");
+  assert.equal(await cardFor(rows[2]).locator("img.sm-avatar").count(), 0);
+  assert.deepEqual(requests.map(row => row.url).sort(), [...addresses].sort());
+  assert(requests.every(row => row.method === "GET" && !row.authorization));
+  return { decoded, requests, initial: "Ф" };
+}
+
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined,
     args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] });
@@ -139,6 +175,7 @@ try {
   const full = (await feed.json()).find(row => row.id === 103);
   assert.deepEqual(full, fullCard);
   evidence.fullCard = { response: full, visible: await checkCard(card(full.from_city), full, "ru", true) };
+  evidence.controlledAvatars = await checkPassengerAvatars(page);
   assert.deepEqual(evidence.unexpectedOrigins, []);
   assert.equal(evidence.wire.filter(row => row.method === "DELETE").length, 2);
   const assets = resolve(dist, "assets");

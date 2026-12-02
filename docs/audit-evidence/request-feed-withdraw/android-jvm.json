@@ -1,0 +1,55 @@
+{
+  "application_commit": "00dae649f54ec76137a52e99f495d5678545de85",
+  "task": ":app:testDebugUnitTest",
+  "result": "PASS",
+  "suites": [
+    {
+      "name": "com.yuldash.app.RequestWithdrawResponseTest",
+      "tests": 16,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "xml_sha256": "cd6269dd1d64ebec7b7ef3f392962e0c931a65e864e81ab67c2fd1e776397036"
+    },
+    {
+      "name": "com.yuldash.app.PassengerSegmentContentTest",
+      "tests": 9,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "xml_sha256": "ffb66d2e7920a825e0288912d2c006f57fe3b4d3beaae928886ffecf013ec7b9"
+    },
+    {
+      "name": "com.yuldash.app.RequestsFeedLoadingTest",
+      "tests": 8,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "xml_sha256": "cd812f19208cbf23cb722cab6aee9ca80766b14dff3bc0ebbe1c496e8948344c"
+    },
+    {
+      "name": "com.yuldash.app.data.ApiClientEndpointContractTest",
+      "tests": 5,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "xml_sha256": "521560900156ce11ce2e04bbdcc682f9c11ef3413f23ceaa42f32870d5fe63b8"
+    },
+    {
+      "name": "com.yuldash.app.FileSizeRatchetTest",
+      "tests": 4,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "xml_sha256": "3e6dd80601ccbc6347da514c7a81ab9409b2e1ac2f2e3ee7c672cd8b8fb6ecbb"
+    },
+    {
+      "name": "com.yuldash.app.RequestPassengerAvatarTest",
+      "tests": 2,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "xml_sha256": "ef8157668c9f87622a59ab71d88b3c69dcede0c464126c5a2cb8034329aaca36"
+    }
+  ]
+}
