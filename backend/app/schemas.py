@@ -171,6 +171,7 @@ class RideOut(BaseModel):
     seats_on_segment: Optional[int] = None
     # Занято мест всего — только в выдаче водителю о его рейсе (/driver/rides).
     seats_booked: Optional[int] = None
+    can_edit_stop_timetable: Optional[bool] = None
     # RS-02 Б: цены до каждой остановки (в порядке маршрута) и цена участка запроса в рублях;
     # участок не выбран/неоднозначен — segment_price = полная цена.
     stop_prices: list[StopPriceOut] = []

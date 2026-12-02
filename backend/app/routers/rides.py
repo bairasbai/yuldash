@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictInt
-from sqlalchemy import and_, func, or_, text
+from sqlalchemy import and_, case, func, or_, text
 from sqlmodel import Session, select, update
 
 from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_series, ride_timetable
@@ -1478,14 +1478,23 @@ def my_driver_rides(
     rides = session.exec(q).all()
     out = rides_out(rides, session)
     if rides:
-        # RS-02 А: «занято всего» у своего рейса — одним батчем, не запросом на каждую поездку.
+        # Ручная заявка блокирует правку времени, хотя сама не занимает места.
         booked_rows = session.exec(
-            select(Booking.ride_id, func.sum(Booking.seats))
-            .where(Booking.ride_id.in_([r.id for r in rides]), ride_seats.held_seat_condition())
+            select(Booking.ride_id, func.sum(case((ride_seats.held_seat_condition(), Booking.seats), else_=0)))
+            .where(
+                Booking.ride_id.in_([r.id for r in rides]),
+                Booking.status.in_((BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)),
+            )
             .group_by(Booking.ride_id)
         ).all()
-        booked = {rid: int(total or 0) for rid, total in booked_rows}
-        out = [r.model_copy(update={"seats_booked": booked.get(r.id, 0)}) for r in out]
+        booked = {ride_id: int(total or 0) for ride_id, total in booked_rows}
+        out = [
+            r.model_copy(update={
+                "seats_booked": booked.get(r.id, 0),
+                "can_edit_stop_timetable": r.status == RideStatus.active and not r.has_departed and r.id not in booked,
+            })
+            for r in out
+        ]
     return out
 
 

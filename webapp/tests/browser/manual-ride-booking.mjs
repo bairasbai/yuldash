@@ -44,7 +44,10 @@ async function scenario(browser, lang, theme, driver) {
       } });
       if (path === "/rides/81") return route.fulfill({ json: ride });
       if (path === "/rides/81/tips") return route.fulfill({ json: { all_good: true, tips: [] } });
-      if (path === "/driver/rides") return route.fulfill({ json: [{ ...ride, has_departed: departed }] });
+      if (path === "/driver/rides") return route.fulfill({ json: [{
+        ...ride, has_departed: departed, waypoints: "Баймак", stop_boarding_minutes: [30],
+        seats_booked: 0, can_edit_stop_timetable: false,
+      }] });
       if (path === "/driver/pay-settings") return route.fulfill({ json: { methods: ["cash"], updated_at: null } });
       if (path === "/rides/81/depart" && request.method() === "POST") {
         departureAttempts++;
@@ -70,6 +73,10 @@ async function scenario(browser, lang, theme, driver) {
     page.setDefaultTimeout(12000);
     if (driver) {
       await page.goto(origin + "/driver");
+      await page.getByRole("button", { name: ru ? "Изменить цену и комментарий" : "Хаҡ һәм аңлатма үҙгәртеү" }).click();
+      await page.getByText(ru ? "Время посадки сейчас изменить нельзя." : "Ултырыу ваҡытын хәҙер үҙгәртеп булмай.").waitFor();
+      assert.equal(await page.getByLabel("Баймак", { exact: true }).count(), 0);
+      await page.getByRole("button", { name: ru ? "Отмена" : "Кире алыу", exact: true }).click();
       await page.getByRole("button", { name: ru ? "Отметить выезд" : "Юлға сығыуҙы билдәләү" }).click();
       const confirm = page.getByRole("button", { name: ru ? "Подтвердить выезд" : "Юлға сығыуҙы раҫлау" });
       await confirm.click();

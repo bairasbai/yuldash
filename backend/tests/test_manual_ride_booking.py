@@ -55,6 +55,36 @@ def test_manual_deadline_is_local_to_the_confirmed_stop_and_checks_actual_depart
     assert departed.value.detail["code"] == "manual_booking_ride_departed"
 
 
+def test_timetable_edit_permission_matches_unheld_manual_request(client, user_factory):
+    driver = user_factory("Водитель с остановкой", role=UserRole.driver)
+    passenger = user_factory("Пассажир до остановки")
+    ride_id = _publish(
+        client, driver, frm="Сибай", to="Уфа", waypoints="Баймак", stop_boarding_minutes=[20],
+    )["id"]
+    auth = driver["auth"]
+
+    def driver_ride():
+        response = client.get("/driver/rides", headers=auth)
+        assert response.status_code == 200, response.text
+        return next(ride for ride in response.json() if ride["id"] == ride_id)
+
+    assert driver_ride()["can_edit_stop_timetable"] is True
+    assert client.get(f"/rides/{ride_id}").json().get("can_edit_stop_timetable") is None
+    booking_id = _manual_pending(ride_id, passenger["id"])
+    card = driver_ride()
+    assert card["seats_booked"] == 0
+    assert card["can_edit_stop_timetable"] is False
+    blocked = client.patch(f"/rides/{ride_id}", headers=auth, json={"stop_boarding_minutes": [25]})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"]["code"] == "stop_boarding_times_with_bookings"
+    with Session(engine) as session:
+        session.get(Booking, booking_id).status = BookingStatus.cancelled
+        session.commit()
+    assert driver_ride()["can_edit_stop_timetable"] is True
+    updated = client.patch(f"/rides/{ride_id}", headers=auth, json={"stop_boarding_minutes": [25]})
+    assert updated.status_code == 200, updated.text
+
+
 def test_pending_manual_rows_hold_neither_route_seats_nor_front_seat(client, user_factory):
     driver = user_factory("Водитель ручных заявок", role=UserRole.driver)
     ride_id = _publish(client, driver, seats=2)["id"]

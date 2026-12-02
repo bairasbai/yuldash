@@ -79,6 +79,7 @@ export interface Ride {
   seats_by_leg?: number[];
   seats_on_segment?: number | null;
   seats_booked?: number | null;
+  can_edit_stop_timetable?: boolean | null;
   stop_prices?: StopPrice[];
   stop_boarding_minutes?: number[];
   has_departed?: boolean;

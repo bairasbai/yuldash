@@ -68,6 +68,7 @@ internal data class Ride(
     val departAtIso: String = "",
     val stopBoardingMinutes: List<Int> = emptyList(),
     val hasDeparted: Boolean = false,
+    val canEditStopTimetable: Boolean? = null,
     val directBookingPolicyV52: Boolean = false,
 )
 

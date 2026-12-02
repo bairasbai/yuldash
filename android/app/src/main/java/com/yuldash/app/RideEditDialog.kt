@@ -34,7 +34,7 @@ internal fun RideEditDialog(
     val stopPrices = rememberStopPricesEdit(ride)
     val departure = boardingTimeLabel(ride.departAtIso)
     val bookedSeats = ride.seatsBooked ?: (ride.seatsTotal - ride.seats).coerceAtLeast(0)
-    val canEditTimes = departure.isNotBlank() && bookedSeats == 0 && !ride.hasDeparted
+    val canEditTimes = departure.isNotBlank() && !ride.hasDeparted && (ride.canEditStopTimetable ?: (bookedSeats == 0))
     val originalTimes = ride.stopBoardingMinutes.map { boardingTimeLabel(ride.departAtIso, it) }
     var boardingTimes by rememberSaveable(ride.id) { mutableStateOf(ArrayList(originalTimes)) }
     var invalidTimetable by rememberSaveable(ride.id) { mutableStateOf(false) }
@@ -61,6 +61,9 @@ internal fun RideEditDialog(
                         invalidTimetable = false
                     }
                     if (invalidTimetable) Text(boardingTimetableError(), style = CanonCaption, color = CanonRed)
+                } else if (ride.waypoints.isNotEmpty() && ride.canEditStopTimetable == false) {
+                    Text(appText("Время посадки сейчас изменить нельзя.", "Ултырыу ваҡытын хәҙер үҙгәртеп булмай."),
+                        style = CanonCaption, color = CanonMuted)
                 }
                 OutlinedTextField(
                     value = commentText,

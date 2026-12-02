@@ -29,6 +29,31 @@ class ManualRideBookingDeviceTest {
     @Test fun baLight() = verify(AppLanguage.Ba, false)
     @Test fun baDark() = verify(AppLanguage.Ba, true)
 
+    @Test
+    fun manualRequestWithoutHeldSeatsStillLocksTheTimetable() {
+        var canEditTimes by mutableStateOf(false)
+        compose.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    RideEditDialog(
+                        Ride(
+                            id = "81", from = "Сибай", to = "Уфа", time = "", driver = "", car = "", price = 500,
+                            seats = 1, rating = 4.5, verified = true, boosted = false, seatsBooked = 0,
+                            waypoints = listOf("Баймак"), departAtIso = "2030-04-10T12:00:00+05:00",
+                            canEditStopTimetable = canEditTimes,
+                        ),
+                        onDismiss = {},
+                        onSave = { _, _, _, _, _, _, _, _ -> },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Время посадки сейчас изменить нельзя.").assertExists()
+        compose.onNodeWithText("Время посадки на остановках").assertDoesNotExist()
+        compose.runOnIdle { canEditTimes = true }
+        compose.onNodeWithText("Время посадки на остановках").assertExists()
+    }
+
     private fun verify(language: AppLanguage, dark: Boolean) {
         val ru = language == AppLanguage.Ru
         val ride = Ride(

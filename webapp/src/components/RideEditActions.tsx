@@ -55,7 +55,7 @@ export default function RideEditActions({
   const booked = Math.max(0, ride.seats_booked ?? ((ride.seats_total ?? 0) - (ride.seats_left ?? 0)));
   const stops = (ride.waypoints ?? "").split("|").map((s) => s.trim()).filter(Boolean);
   const departure = serverDate(ride.depart_at);
-  const canEditTimetable = booked === 0 && !ride.has_departed;
+  const canEditTimetable = !ride.has_departed && (ride.can_edit_stop_timetable ?? (booked === 0));
 
   function openEdit() {
     setBoardingTimes(boardingDates(ride.depart_at, ride.stop_boarding_minutes ?? []));
@@ -175,7 +175,9 @@ export default function RideEditActions({
                   `Места уже забронированы (${booked}). Поменять можно комментарий и цену — только вниз: то, на что человек согласился, ухудшать нельзя. Нужно другое время — сними поездку и создай новую.`,
                   `Урындар броньланған (${booked}). Комментарийҙы һәм хаҡты ғына үҙгәртеп була — түбәнгә генә: кеше риза булған шарттарҙы насарайтырға ярамай. Башҡа ваҡыт кәрәкһә — сәфәрҙе алып ташла ла яңыны яһа.`
                 )
-              : appText(
+              : !canEditTimetable
+                ? appText("Время посадки сейчас изменить нельзя.", "Ултырыу ваҡытын хәҙер үҙгәртеп булмай.")
+                : appText(
                   "Броней ещё нет — меняй свободно. Пассажирам с бронью потом уйдёт уведомление.",
                   "Броньдар юҡ әле — иркен үҙгәрт. Броньлағандарға һуңынан хәбәр китә."
                 )}
