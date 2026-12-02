@@ -1,0 +1,65 @@
+name: PR 434 Android device acceptance
+on:
+  push:
+    branches: [qa/pr434-device-run]
+    paths: [.github/workflows/pr434-device.yml]
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      YULDASH_DEBUG_API_BASE_URL: http://127.0.0.1:8000
+      YULDASH_NATIVE_QA_PINNED_API: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 00dae649f54ec76137a52e99f495d5678545de85
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+      - name: Build the two debug APKs
+        working-directory: android
+        run: bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --max-workers=2
+      - name: Run the five tests on Android 11
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'platform-tools' 'system-images;android-30;default;x86_64'
+          echo no | avdmanager create avd --name pr434 --package 'system-images;android-30;default;x86_64'
+          sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd pr434 -accel on -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" || true' EXIT
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb root
+          timeout 60 adb wait-for-device
+          adb shell cmd connectivity airplane-mode enable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          for tool in iptables ip6tables; do
+            adb shell "$tool" -w -I OUTPUT 1 '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
+            adb shell "$tool" -w -C OUTPUT '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
+          done
+          for key in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global "$key" 0
+          done
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          apks=android/app/build/outputs/apk
+          sha256sum "$apks/debug/app-debug.apk" "$apks/androidTest/debug/app-debug-androidTest.apk"
+          adb install -t "$apks/debug/app-debug.apk"
+          adb install -t "$apks/androidTest/debug/app-debug-androidTest.apk"
+          app_uid=$(adb shell cmd package list packages -U com.yuldash.app | tr -d '\r' | sed -n 's/^package:com\.yuldash\.app uid:\([0-9]*\)$/\1/p')
+          [[ "$app_uid" =~ ^1[0-9]{4}$ ]]
+          classes=com.yuldash.app.RequestFeedWithdrawInstrumentedTest,com.yuldash.app.RequestFeedAvatarInstrumentedTest
+          adb shell am instrument -w -r -e class "$classes" com.yuldash.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/pr434-device.log"
+          grep -F 'OK (5 tests)' "$RUNNER_TEMP/pr434-device.log"
+          test "$(grep -c 'withdrawRequests=' "$RUNNER_TEMP/pr434-device.log")" -eq 4
+          grep -F 'avatarAuthorization=absent' "$RUNNER_TEMP/pr434-device.log"
+          grep -F 'avatarPixels=confirmed' "$RUNNER_TEMP/pr434-device.log"
