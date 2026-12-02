@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.acceptResponse
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.RequestTravelerApi
 import com.yuldash.app.data.ResponseDto

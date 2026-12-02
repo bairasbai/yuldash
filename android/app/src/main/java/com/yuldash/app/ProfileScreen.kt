@@ -69,7 +69,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.ChildCare
@@ -186,7 +185,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -3446,94 +3444,7 @@ internal fun DriverCabinetContent(
         }
     }
 
-    // F3: диалог правки поездки. Цена — число; комментарий — свободный текст (напр. «заеду через Темясово»).
-    editing?.let { ride ->
-        var priceText by remember(ride.id) { mutableStateOf(ride.price.toString()) }
-        var commentText by remember(ride.id) { mutableStateOf("") }
-        var backMaxTwo by remember(ride.id) { mutableStateOf(ride.backMaxTwo) }
-        var frontSeatAvailable by remember(ride.id) { mutableStateOf(ride.frontSeatAvailable) }
-        // RS-02 Б: цены остановок (редактор и его состояние — CreateRideStops.kt).
-        val stopPrices = rememberStopPricesEdit(ride)
-        val departure = boardingTimeLabel(ride.departAtIso)
-        val canEditTimes = departure.isNotBlank() && (ride.seatsBooked ?: (ride.seatsTotal - ride.seats).coerceAtLeast(0)) == 0
-        val originalTimes = ride.stopBoardingMinutes.map { boardingTimeLabel(ride.departAtIso, it) }
-        var boardingTimes by rememberSaveable(ride.id) { mutableStateOf(ArrayList(originalTimes)) }
-        var invalidTimetable by rememberSaveable(ride.id) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            containerColor = CanonSurface,
-            shape = CanonCardShape,
-            title = { Text(appText("Изменить поездку", "Сәфәрҙе үҙгәртеү"), fontWeight = FontWeight.Bold, fontSize = 19.sp) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("${ride.from} → ${ride.to}", color = CanonMuted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { s -> priceText = s.filter { it.isDigit() }.take(6) },
-                        label = { Text(appText("Цена, ₽", "Хаҡ, ₽")) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    // RS-02 Б: цены остановок — редактор из CreateRideStops.kt, ошибка ввода внутри него.
-                    RideEditStopPrices(ride, priceText.toIntOrNull() ?: ride.price, stopPrices)
-                    if (canEditTimes) {
-                        RideTimetableEditor(ride.waypoints, departure, boardingTimes) {
-                            boardingTimes = ArrayList(it)
-                            invalidTimetable = false
-                        }
-                        if (invalidTimetable) Text(boardingTimetableError(), style = CanonCaption, color = CanonRed)
-                    }
-                    OutlinedTextField(
-                        value = commentText,
-                        onValueChange = { if (it.length <= 2000) commentText = it },
-                        label = { Text(appText("Комментарий (по желанию)", "Аңлатма (теләк буйынса)")) },
-                        placeholder = { Text(appText("Напр. заеду через Темясово", "Мәҫ. Темәс аша үтәм")) },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        appText("Если поездку уже забронировали — цену можно только снизить.", "Әгәр сәфәр брондалған булһа — хаҡты кәметергә генә була."),
-                        color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp
-                    )
-                    SeatOptionsToggles(backMaxTwo, frontSeatAvailable, { backMaxTwo = it }, { frontSeatAvailable = it })
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val id = ride.id.toIntOrNull()
-                        if (id != null) {
-                            val newPrice = priceText.toIntOrNull()?.takeIf { it != ride.price }
-                            val newComment = commentText.trim().takeIf { it.isNotEmpty() }
-                            // RS-02 Б: цены остановок — только если изменились; [] — свернуть в одну цену.
-                            val basePrice = priceText.toIntOrNull() ?: ride.price
-                            val newStopPrices = stopPrices.editToSend(ride, basePrice)
-                            if (stopPrices.invalid) return@TextButton
-                            val newTimetable = if (canEditTimes && boardingTimes != originalTimes) {
-                                val times = boardingOffsets(departure, boardingTimes)
-                                if (times == null) {
-                                    invalidTimetable = true
-                                    return@TextButton
-                                }
-                                times
-                            } else null
-                            onEditRide(id, newPrice, newComment, backMaxTwo.takeIf { it != ride.backMaxTwo },
-                                frontSeatAvailable.takeIf { it != ride.frontSeatAvailable }, newStopPrices, ride.termsVersion, newTimetable)
-                        }
-                        editing = null
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = CanonGreen2)
-                ) { Text(appText("Сохранить", "Һаҡлау"), fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editing = null }, colors = ButtonDefaults.textButtonColors(contentColor = CanonMuted)) {
-                    Text(appText("Отмена", "Баш тартыу"))
-                }
-            }
-        )
-    }
+    editing?.let { RideEditDialog(it, onDismiss = { editing = null }, onSave = onEditRide) }
 }
 
 /** Карточка прошлой поездки в «Архиве»: маршрут, дата, цена + бейдж статуса (завершена/отменена). */

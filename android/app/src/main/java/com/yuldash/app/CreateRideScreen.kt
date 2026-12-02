@@ -440,12 +440,7 @@ internal fun CreateRideScreen(
             stopPricesEditor = { CreateRideStopPrices(stopPricesStore, from, to, waypoints.filter { it.isNotBlank() }, price.toIntOrNull() ?: 0) },
             stopTimetableEditor = {
                 val departure = if (seriesMode) firstRideDeparture(seriesDates) else dateTime
-                RideTimetableEditor(waypoints, departure, boardingTimes) { boardingTimes = ArrayList(it) }
-                if (seriesMode && departure.isNotBlank() && waypoints.any(String::isNotBlank)) {
-                    Text(appText("Укажи время остановок для первого рейса. Остальные повторят его расписание.",
-                        "Беренсе сәфәрҙең туҡталыш ваҡыттарын күрһәт. Ҡалған сәфәрҙәр шул теҙмә буйынса барасаҡ."),
-                        style = CanonCaption, color = CanonMuted)
-                }
+                RideTimetableEditor(waypoints, departure, boardingTimes, series = seriesMode) { boardingTimes = ArrayList(it) }
             },
             routeChips = { PopularRouteChips(geoRoutes) { f, t -> from = f; to = t } },
             // Погода на маршруте: гололёд и метель водитель должен увидеть ДО публикации рейса,

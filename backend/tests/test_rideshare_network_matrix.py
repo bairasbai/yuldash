@@ -143,6 +143,10 @@ def _action(w):
             actor = pax
         if row == "O02":
             body, w.retry = {"price": 200, "comment": "Встречное предложение"}, 409
+        if row == "O03":
+            offers = _ok(w.client.get(f"/requests/{qid}/responses", headers=pax["auth"]))
+            shown = next(offer for offer in offers if offer["id"] == oid)
+            body = {"offer_version": shown["offer_version"]}
     elif row == "B01":
         path, body, actor = "/bookings", {"ride_id": rid, "seats": 1}, pax
     elif row in {"B02", "B03"}:

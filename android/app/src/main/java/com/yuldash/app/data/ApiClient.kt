@@ -1529,17 +1529,6 @@ object ApiClient {
         call("POST", "/responses/$responseId/decline", JSONObject(), auth = true)
             .map { }.onSuccess { Analytics.log("bargain_decline") }
 
-    /** Принять цену, которая сейчас на столе → booking_id. Принимает тот, чей ход. */
-    suspend fun acceptResponse(responseId: Int, offerVersion: String?): Result<Int> {
-        if (offerVersion.isNullOrBlank()) {
-            return Result.failure(ApiException(409, "", "request_offer_version_required"))
-        }
-        return call("POST", "/responses/$responseId/accept", JSONObject().put("offer_version", offerVersion), auth = true)
-            .mapCatching {
-                requireNotNull(it.positiveIntId("booking_id")) { "Invalid accepted booking response" }
-            }.onSuccess { Analytics.log("accept_response") }
-    }
-
     /** Водитель отзывает свой отклик — пока пассажир его не принял (после accept сервер вернёт 409). */
     suspend fun deleteResponse(responseId: Int, session: Long = queueSessionGeneration()): Result<Unit> =
         call("DELETE", "/responses/$responseId", null, auth = true, expectedGeneration = session,
