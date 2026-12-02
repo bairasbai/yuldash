@@ -48,6 +48,27 @@ class NearbyWatchRouteTest {
         assertTrue(RouteWatchChange.Remove(3).confirmedIn(listOf(watch)))
     }
 
+    @Test fun acknowledgedIdIsConfirmedEvenWhenAnOlderDuplicateIsTheCurrentWatch() {
+        val rows = listOf(watch.copy(id = 7), watch)
+        assertEquals(7, matchingNearbyWatch(rows, route)?.id)
+        assertEquals(9, matchingNearbyWatch(rows, route, confirmedId = 9)?.id)
+        assertTrue(RouteWatchChange.Create(route, "forward", 9).confirmedIn(rows))
+        assertTrue(RouteWatchChange.Create(route, "forward").confirmedIn(rows))
+    }
+
+    @Test fun acknowledgedIdCannotBorrowTheIdentityOfAnOlderMatchingWatch() {
+        val change = RouteWatchChange.Create(route, "forward", 9)
+        for (foreign in listOf(
+            watch.copy(fromCity = "Сибай"), watch.copy(toCity = "Уфа"),
+            watch.copy(direction = "both"), watch.copy(watchKind = "requests"),
+            watch.copy(watchDate = null), watch.copy(watchDate = "2030-05-02T19:00:00"),
+        )) {
+            val rows = listOf(watch.copy(id = 7), foreign)
+            assertEquals(7, matchingNearbyWatch(rows, route)?.id)
+            assertFalse(change.confirmedIn(rows))
+        }
+    }
+
     @Test fun guestDraftContinuesOnlyForTheNextLoginThatOpensWatches() {
         val navigation = RouteWatchNavigation()
         navigation.prepare(20, signedIn = false, route)

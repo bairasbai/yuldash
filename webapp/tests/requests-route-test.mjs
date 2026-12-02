@@ -8,7 +8,7 @@ const item = { id: 22, passenger_name: "Тест", from_city: "Ургаза", to
 const apiMock = `export const fetchRequestsFeed=(signal,onRoute)=>{globalThis.__requestRoute.feed.push({signal,onRoute});return Promise.resolve(globalThis.__requestRoute.fetch?.()??globalThis.__requestRoute.items??[]).then(items=>({items,partial:false}))};
   export const respondToRequest=(...args)=>{globalThis.__requestRoute.sent.push(args);return globalThis.__requestRoute.send?.()??Promise.resolve({id:82})};`;
 const clientMock = `export class ApiError extends Error {constructor(status,message='fixture'){super(message);this.status=status;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation;`;
-const mocks = lang => ({ "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
+const mocks = lang => ({ "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__requestRoute.routes.push(a);export const useParams=()=>({id:'22'});`,
   "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,dialogProps:{},close:()=>globalThis.__requestRoute.closed++});`,
   "/utils/format": `export const formatWhen=v=>v??'',pluralRu=(n,s)=>s,priceLabel=v=>String(v);`,
@@ -80,10 +80,10 @@ for (const lang of ["ru", "ba"]) {
     h.generation = "a"; h.feed = []; h.fetch = undefined; h.items = [{ ...item, matched_ride_id: null }];
     const s = mount(Feed); await s.settle(); assert.equal(h.feed[0].onRoute, false);
     assert.ok(text(s.tree).includes(lang === "ru" ? "Крюк ≈ 0 км" : "Урау ≈ 0 км"));
-    assert.ok(!text(s.tree).includes(lang === "ru" ? "По пути" : "Юл ыңғайында"));
-    all(s.tree).find(n => n.type === "input" && n.props.type === "checkbox").props.onChange({ target: { checked: true } });
+    assert.ok(!text(all(s.tree).find(n => n.type === "article")).includes(lang === "ru" ? "По пути" : "Юл ыңғайында"));
+    button(s.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick();
     h.items = []; await s.settle(); assert.equal(h.feed.at(-1).onRoute, true); assert.equal(h.feed[0].signal.aborted, true);
-    assert.ok(text(s.tree).includes(lang === "ru" ? "По твоим маршрутам пока нет заявок" : "Һинең юлдарың буйынса әле заявкалар юҡ"));
+    assert.ok(text(s.tree).includes(lang === "ru" ? "По твоим маршрутам заявок пока нет" : "Һинең юлдарың буйынса әлегә заявкалар юҡ"));
     assert.ok(button(s.tree, lang === "ru" ? "Все заявки" : "Бөтә заявкалар")); s.unmount(); assert.equal(h.feed.at(-1).signal.aborted, true);
   });
   await t.test(`${lang}: без выбора рейса POST закрыт; свой рейс и отдельная поездка отправляют разные тела`, async () => {
@@ -118,15 +118,16 @@ for (const lang of ["ru", "ba"]) {
     fresh.props = { ...fresh.props, item: { ...item, id: 23 } }; fresh.render(); await fresh.settle();
     assert.ok(all(fresh.tree).filter(n => n.type === "input" && n.props.type === "radio").every(n => !n.props.checked)); fresh.unmount();
   });
-  await t.test(`${lang}: «Как повезёшь пассажира?» и «По моим маршрутам» — цвета бренда и подсвеченная выбранная строка`, async () => {
+  await t.test(`${lang}: «Как повезёшь пассажира?» и «По пути» — цвета бренда и выбранный вариант`, async () => {
     h.generation = "a"; h.items = [{ ...item, matched_ride_id: null }]; h.feed = []; h.fetch = undefined;
     const f = mount(Feed); await f.settle();
     const rowOf = (tree, input) => all(tree).find(n => n.type === "label" && all(n).includes(input));
-    let box = all(f.tree).find(n => n.type === "input" && n.props.type === "checkbox");
-    assert.equal(box.props.className, "checkbox"); assert.ok(!rowOf(f.tree, box).props.className.includes("list-row--on"));
-    box.props.onChange({ target: { checked: true } }); h.items = []; await f.settle();
-    box = all(f.tree).find(n => n.type === "input" && n.props.type === "checkbox");
-    assert.ok(rowOf(f.tree, box).props.className.includes("list-row--on"), "включённая галочка подсвечивает строку"); f.unmount();
+    const along = () => button(f.tree, lang === "ru" ? "По пути" : "Юл ыңғайында");
+    assert.equal(along().props["aria-pressed"], false);
+    assert.equal(along().props.className, "afilter");
+    along().props.onClick(); h.items = []; await f.settle();
+    assert.equal(along().props["aria-pressed"], true);
+    assert.ok(along().props.className.includes("is-on")); f.unmount();
     const s = mount(Respond, { item, onClose() {}, onDone() {} }); s.render();
     const radios = () => all(s.tree).filter(n => n.type === "input" && n.props.type === "radio");
     assert.ok(radios().every(r => r.props.className === "checkbox" && !rowOf(s.tree, r).props.className.includes("list-row--on")));

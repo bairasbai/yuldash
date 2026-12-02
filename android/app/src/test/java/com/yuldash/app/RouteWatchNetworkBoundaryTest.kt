@@ -90,6 +90,7 @@ class RouteWatchNetworkBoundaryTest {
                             !exists -> reply(404, "{}")
                             deletion == "unavailable" -> reply(503, "{}")
                             deletion == "lost-ack" -> { exists = false; reply(503, "{}") }
+                            deletion == "already-gone" -> { exists = false; reply(404, "{}") }
                             deletion == "false-ack" -> reply(200, """{"ok":false}""")
                             else -> { exists = false; reply(200, """{"ok":true}""") }
                         }
@@ -220,6 +221,69 @@ class RouteWatchNetworkBoundaryTest {
         assertEquals(2, count("GET"))
         assertTrue(shown("Уфа"))
     }
+
+    @Test fun successfulCreateStillRequiresTheSameSubscriptionInTheList() {
+        exists = false
+        applyCreate = false
+        mount()
+        invoke(action("Следить за маршрутом"))
+        await { shown("Подписка не появилась. Попробуй ещё раз.") }
+        assertEquals(1, count("POST"))
+        assertEquals(2, count("GET"))
+        assertTrue(shown("Сибай"))
+        assertTrue(shown("Уфа"))
+        assertEquals(null, ShadowToast.getTextOfLatestToast())
+    }
+
+    @Test fun successfulCreateKeepsTheFormUntilAValidReadConfirmsTheAcknowledgedId() {
+        exists = false
+        mount()
+        brokenList = "{}"
+        val add = action("Следить за маршрутом")
+        invoke(add)
+        await { count("GET") == 2 && shown("Что-то пошло не так") }
+        invoke(add)
+        settle()
+        assertEquals(1, count("POST"))
+        assertEquals(null, ShadowToast.getTextOfLatestToast())
+        brokenList = null
+        invoke(action("Повторить"))
+        await { ShadowToast.getTextOfLatestToast() == "Подписка сохранена" }
+        assertEquals(3, count("GET"))
+        assertEquals(1, count("POST"))
+    }
+
+    @Test fun successfulCreateDoesNotAcceptADifferentIdForTheSameRoute() {
+        exists = false
+        mount()
+        brokenList = """[{"id":8,"from_city":"Сибай","to_city":"Уфа","direction":"forward"}]"""
+        invoke(action("Следить за маршрутом"))
+        await { shown("Подписка не появилась. Попробуй ещё раз.") }
+        assertEquals(1, count("POST"))
+        assertEquals(2, count("GET"))
+        assertEquals(null, ShadowToast.getTextOfLatestToast())
+    }
+
+    private fun deleteNeedsValidRead(alreadyGone: Boolean) {
+        if (alreadyGone) deletion = "already-gone"
+        mount()
+        brokenList = "{}"
+        val remove = action("Удалить", true)
+        invoke(remove)
+        await { count("GET") == 2 && shown("Что-то пошло не так") }
+        invoke(remove)
+        settle()
+        assertEquals(1, count("DELETE"))
+        assertEquals(null, ShadowToast.getTextOfLatestToast())
+        brokenList = null
+        invoke(action("Повторить"))
+        await { ShadowToast.getTextOfLatestToast() == "Подписка удалена" }
+        assertEquals(3, count("GET"))
+        assertEquals(1, count("DELETE"))
+    }
+
+    @Test fun successfulDeleteWithUnreadableListOnlyRetriesTheRead() = deleteNeedsValidRead(false)
+    @Test fun alreadyRemovedSubscriptionWithUnreadableListOnlyRetriesTheRead() = deleteNeedsValidRead(true)
 
     @Test fun falseDeleteAcknowledgementPreservesTheSubscriptionAfterReadBack() {
         deletion = "false-ack"

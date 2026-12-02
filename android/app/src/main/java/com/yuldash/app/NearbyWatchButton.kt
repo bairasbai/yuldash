@@ -77,12 +77,12 @@ internal fun nearbyWatchRoute(
     day,
 )
 
-internal fun matchingNearbyWatch(watches: List<RouteWatchDto>, route: NearbyWatchRoute, direction: String = "forward"): RouteWatchDto? {
+internal fun matchingNearbyWatch(watches: List<RouteWatchDto>, route: NearbyWatchRoute, direction: String = "forward", confirmedId: Int? = null): RouteWatchDto? {
     if (!route.hasPlaces) return null
     val from = routeWatchPlaceKey(route.from.orEmpty())
     val to = routeWatchPlaceKey(route.to.orEmpty())
     return watches.filter {
-        it.watchKind == "rides" && it.direction == direction &&
+        (confirmedId == null || it.id == confirmedId) && it.watchKind == "rides" && it.direction == direction &&
             routeWatchPlaceKey(it.fromCity) == from && routeWatchPlaceKey(it.toCity) == to &&
             (if (it.watchDate == null) route.day == null else routeWatchLocalDay(it.watchDate)?.let { day -> day == route.day } == true)
     }.minByOrNull { it.id }
@@ -96,15 +96,13 @@ internal sealed interface RouteWatchChange {
 }
 
 internal fun RouteWatchChange.confirmedIn(rows: List<RouteWatchDto>): Boolean = when (this) {
-    is RouteWatchChange.Create -> matchingNearbyWatch(rows, route, direction)?.let {
-        confirmedId == null || it.id == confirmedId
-    } == true
+    is RouteWatchChange.Create -> matchingNearbyWatch(rows, route, direction, confirmedId) != null
     is RouteWatchChange.Remove -> rows.none { it.id == id }
 }
 
 @Composable
 internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: () -> Boolean, onOpen: () -> Unit) {
-    val follow = appText("Следить за маршрутом", "Маршрутты күҙәтеү")
+    val follow = appText("Следить за маршрутом", "Маршрутты күҙәтергә")
     val canFollow = route.hasPlaces && validRouteWatchPlace(route.from.orEmpty().trim()) && validRouteWatchPlace(route.to.orEmpty().trim())
     if (!ApiClient.isLoggedIn() || !canFollow) {
         AppButton(follow, { if (accepts()) ApiClient.runIfUnchangedSession(owner, onOpen) },
@@ -149,7 +147,9 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
         if (status == "ready") error?.let { Text(it, color = CanonRed, style = CanonCaption) }
         AppButton(
             text = when {
+                status == "loading" -> appText("Проверяем подписку…", "Яҙылыуҙы тикшерәбеҙ…")
                 status == "error" -> appText("Повторить", "Ҡабатлау")
+                busy -> appText("Сохраняем…", "Һаҡлайбыҙ…")
                 watch != null -> appText("Не следить", "Күҙәтмәҫкә")
                 else -> follow
             },

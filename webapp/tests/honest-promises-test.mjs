@@ -98,14 +98,15 @@ for (const lang of ["ru", "ba"]) {
     assert.ok(text(s.tree).includes(lang === "ru" ? "Оплата картой сейчас недоступна" : "Карта менән түләү хәҙер мөмкин түгел"));
     assert.ok(!button(s.tree, lang === "ru" ? "Картой" : "Карта менән")); s.unmount();
   });
-  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/components/PartialFeedNotice", "/utils/format"], mocks: {
+  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/components/PartialFeedNotice", "/utils/format", "/utils/serverTime"], mocks: {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
+    "/api/driver": "export const fetchDriverRides=async()=>{const h=globalThis.__honestPromises;h.ownRideReads++;return h.ownRides??[{status:'active'}];};",
     "/api/requests": "export const fetchRequestsFeed=async()=>({items:globalThis.__honestPromises.feedItems,partial:globalThis.__honestPromises.partial}),respondToRequest=async()=>({});",
   } });
   await t.test(`${lang}: request feed distinguishes all three completed search states`, async () => {
     const Notice = await bundleComponent("src/components/PartialFeedNotice.tsx", { mocks: { "/i18n/lang": langMock(lang) } });
-    const emptyText = lang === "ru" ? "Пока нет заявок" : "Әле заявкалар юҡ";
-    const onRouteText = lang === "ru" ? "По твоим маршрутам пока нет заявок" : "Һинең юлдарың буйынса әле заявкалар юҡ";
+    const emptyText = lang === "ru" ? "Заявок пока нет" : "Әлегә заявкалар юҡ";
+    const onRouteText = lang === "ru" ? "По твоим маршрутам заявок пока нет" : "Һинең юлдарың буйынса әлегә заявкалар юҡ";
     const limitedText = lang === "ru" ? "В просмотренной части совпадений нет" : "Ҡаралған өлөштә тап килгәндәре юҡ";
     const shortText = lang === "ru" ? "Показаны не все результаты" : "Бөтә һөҙөмтәләр ҙә күрһәтелмәгән";
     for (const [partial, items] of [[false, []], [true, []], [true, [{ id: 42, from_city: "Баймак", to_city: "Ургаза", prefs: [], seats: 1 }]]]) {
@@ -116,7 +117,7 @@ for (const lang of ["ru", "ba"]) {
       const notices = all(s.tree).filter(n => typeof n.type === "function" && n.type.name === "PartialFeedNotice");
       assert.equal(notices.length, Number(partial));
       if (partial && items.length === 0) {
-        all(s.tree).find(n => n.type === "input" && n.props.type === "checkbox").props.onChange({ target: { checked: true } });
+        button(s.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick();
         await s.settle();
         assert.ok(!text(s.tree).includes(onRouteText));
         const showAll = button(s.tree, lang === "ru" ? "Все заявки" : "Бөтә заявкалар");
@@ -132,6 +133,53 @@ for (const lang of ["ru", "ba"]) {
         assert.ok(text(n.tree).includes(items.length === 0 ? limitedText : shortText)); n.unmount();
       }
     }
+  });
+  await t.test(`${lang}: today filters by the device day, keeps the partial notice and resets to all`, async () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const yesterday = new Date(start.getTime() - 1);
+    const tomorrow = new Date(start); tomorrow.setDate(start.getDate() + 1);
+    const place = lang === "ru" ? "Сегодня" : "Бөгөн";
+    const none = lang === "ru" ? "Подходящих заявок нет" : "Ярашлы заявкалар юҡ";
+    const fixture = (id, from_city, desired_at) => ({ id, from_city, to_city: "Ургаза", desired_at, prefs: [], seats: 1 });
+    const outside = [fixture(1, "До полуночи", yesterday.toISOString()), fixture(2, "Завтра", tomorrow.toISOString()),
+      fixture(3, "Нет даты", null), fixture(4, "Неверная дата", "invalid")];
+    for (const partial of [true, false]) {
+      for (const inside of [[], [fixture(5, "Сегодняшняя", start.toISOString().replace(/Z$/, ""))]]) {
+        Object.assign(h, { partial, feedItems: [...outside, ...inside] });
+        const page = mount(Feed); await page.settle();
+        button(page.tree, place).props.onClick(); await page.settle();
+        assert.equal(button(page.tree, place).props["aria-pressed"], true);
+        assert.ok(text(page.tree).includes(lang === "ru" ? "Сначала — те, кто действительно по пути." : "Тәүҙә — ысынлап юл ыңғайында булғандар."));
+        const rows = all(page.tree).filter(n => n.type === "article");
+        assert.equal(rows.length, inside.length);
+        if (inside.length) assert.ok(text(rows[0]).includes("Сегодняшняя"));
+        const notices = all(page.tree).filter(n => n.type?.name === "PartialFeedNotice");
+        assert.equal(notices.length, Number(partial));
+        if (partial) assert.equal(notices[0].props.empty ?? false, !inside.length);
+        assert.equal(text(page.tree).includes(none), !partial && !inside.length);
+        const reset = button(page.tree, inside.length ? (lang === "ru" ? "Все" : "Бөтәһе") : (lang === "ru" ? "Все заявки" : "Бөтә заявкалар"));
+        reset.props.onClick(); await page.settle();
+        assert.equal(all(page.tree).filter(n => n.type === "article").length, outside.length + inside.length);
+        page.unmount();
+      }
+    }
+  });
+  await t.test(`${lang}: only a complete empty route search can explain that the driver has no rides`, async () => {
+    Object.assign(h, { ownRides: [], feedItems: [] });
+    const noRide = lang === "ru" ? "Нет опубликованных рейсов" : "Баҫтырылған сәфәрҙәр юҡ";
+    for (const partial of [true, false]) {
+      h.partial = partial;
+      h.ownRideReads = 0;
+      const page = mount(Feed); await page.settle();
+      button(page.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick(); await page.settle();
+      assert.equal(text(page.tree).includes(noRide), !partial);
+      assert.ok(text(page.tree).includes(lang === "ru" ? "Посадка и высадка идут по порядку остановок" : "Ултырыу һәм төшөү һинең сәфәр туҡталыштары тәртибендә."));
+      assert.equal(h.ownRideReads, partial ? 0 : 1);
+      assert.ok(button(page.tree, lang === "ru" ? "Все заявки" : "Бөтә заявкалар"));
+      page.unmount();
+    }
+    delete h.ownRides;
   });
   const matchingMocks = {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
@@ -157,7 +205,7 @@ for (const lang of ["ru", "ba"]) {
       const responseNotice = all(responses.tree).find(n => n.type === "PartialFeedNotice");
       assert.equal(Boolean(responseNotice), partial);
       if (partial) assert.equal(responseNotice.props.empty, true);
-      assert.equal(text(responses.tree).includes(lang === "ru" ? emptyText : "Әле тап килгәндәр юҡ"), !partial);
+      assert.equal(text(responses.tree).includes(emptyText), !partial);
       responses.unmount();
     }
   });

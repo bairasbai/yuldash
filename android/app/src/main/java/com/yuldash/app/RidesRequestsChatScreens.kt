@@ -2200,7 +2200,13 @@ internal fun RequestsFeedContent(
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
     ) {
         item(key = "intro") {
-            Text(appText("Сначала — те, кто действительно по пути.", "Тәүҙә — ысынлап юл ыңғайында булғандар."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp)
+            Text(
+                if (selectedFilter == RequestsFeedFilter.AlongTheWay) appText(
+                    "Посадка и высадка идут по порядку остановок твоего рейса.",
+                    "Ултырыу һәм төшөү һинең сәфәр туҡталыштары тәртибендә.",
+                ) else appText("Сначала — те, кто действительно по пути.", "Тәүҙә — ысынлап юл ыңғайында булғандар."),
+                style = CanonCaption, color = CanonMuted,
+            )
         }
         item(key = "filters") {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2230,6 +2236,15 @@ internal fun RequestsFeedContent(
             }
         }
         item(key = "partial") { PartialFeedHint(visible = !loading && !error && partial, empty = visibleFeed.isEmpty()) }
+        if (!loading && !error && visibleFeed.isEmpty() && selectedFilter != RequestsFeedFilter.All) {
+            item(key = "reset-filter") {
+                AppButton(
+                    text = appText("Все заявки", "Бөтә заявкалар"),
+                    onClick = { onFilterChange(RequestsFeedFilter.All) },
+                    style = AppButtonStyle.Secondary,
+                )
+            }
+        }
     }
 }
 
