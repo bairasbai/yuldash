@@ -7,7 +7,7 @@
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 from .models import RideCategory, RideStatus
 
@@ -52,6 +52,7 @@ class RideIn(BaseModel):
     # RS-02 Б: цена ДО каждой остановки в порядке частей waypoints, целые рубли (D7).
     # Пусто — одна цена на весь маршрут. Выходные объекты {stop, price} обратно не посылаются.
     stop_prices: list[int] = Field(default_factory=list)
+    stop_boarding_minutes: list[StrictInt] = Field(default_factory=list)
     receiver_name: Optional[str] = Field(None, max_length=120)   # посылка: кому отдать
     parcel_size: Optional[str] = Field(None, max_length=80)      # посылка: габарит/вес
     partner_id: Optional[int] = None  # F22: клиника-назначение (для category=hospital), опционально
@@ -166,6 +167,7 @@ class RideOut(BaseModel):
     # RS-02 Б: цены до каждой остановки (в порядке маршрута) и цена участка запроса в рублях;
     # участок не выбран/неоднозначен — segment_price = полная цена.
     stop_prices: list[StopPriceOut] = []
+    stop_boarding_minutes: list[int] = Field(default_factory=list)
     segment_price: Optional[int] = None
     status: RideStatus
     boosted: bool = False             # активный Boost (для подсветки/бейджа на клиенте)

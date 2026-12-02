@@ -2,7 +2,7 @@ from datetime import date as date_type, datetime
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, UniqueConstraint, false, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, Text, UniqueConstraint, false, text
 from sqlmodel import SQLModel, Field
 
 from . import chat_receipt_models  # noqa: F401 — registers per-message chat receipts
@@ -463,6 +463,8 @@ class Ride(SQLModel, table=True):
     # waypoints (split_raw), «» — одна цена на весь маршрут, как раньше. Пример: waypoints
     # «Ургаза», price 500, stop_prices_json «[300]» → Сибай→Ургаза 300 ₽, Ургаза→Акъяр 200 ₽.
     stop_prices_json: str = ""
+    # Минуты от планового выезда до посадки на каждой остановке в порядке маршрута.
+    stop_boarding_minutes_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     category: RideCategory = RideCategory.regular
     comment: str = ""
     pickup: str = ""                  # где водитель забирает (точка сбора, текст)
