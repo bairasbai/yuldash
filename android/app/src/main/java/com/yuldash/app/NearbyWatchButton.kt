@@ -136,8 +136,9 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-        if (watch != null && status == "ready") {
-            val places = "${route.from} → ${route.to}"
+        val savedWatch = watch
+        if (savedWatch != null && status == "ready") {
+            val places = "${savedWatch.fromCity} → ${savedWatch.toCity}"
             Text(appText("Следим · $places", "Күҙәтәбеҙ · $places"), color = CanonMuted, style = CanonCaption)
         }
         if (status == "error") Text(

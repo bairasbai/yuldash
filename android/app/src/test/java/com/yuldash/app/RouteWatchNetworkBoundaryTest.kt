@@ -366,13 +366,17 @@ class RouteWatchNetworkBoundaryTest {
         assertEquals(2, count("POST"))
     }
 
-    private fun mountInline(initial: String = "Следить за маршрутом") {
+    private fun mountInline(
+        initial: String = "Следить за маршрутом",
+        route: NearbyWatchRoute = NearbyWatchRoute("Сибай", "Уфа", null),
+        lang: AppLanguage = AppLanguage.Ru,
+    ) {
         compose.setContent {
             val owner = ApiClient.sessionChanges.collectAsState().value
-            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            CompositionLocalProvider(LocalAppLanguage provides lang) {
                 YuldashTheme {
                     if (mounted.value) key(owner) {
-                        NearbyWatchButton(NearbyWatchRoute("Сибай", "Уфа", null),
+                        NearbyWatchButton(route,
                             owner, accepts = { mounted.value }, onOpen = { error("Unexpected route watch navigation") })
                     }
                 }
@@ -384,6 +388,20 @@ class RouteWatchNetworkBoundaryTest {
     }
 
     private fun pressInline(text: String) = compose.onNode(hasText(text) and hasClickAction()).performClick()
+
+    private fun checkSavedRouteLabel(lang: AppLanguage, stop: String, label: String) {
+        mountInline(stop, NearbyWatchRoute("  сИбАй ", " уфа  ", null), lang)
+        compose.onNodeWithText(label).assertExists()
+        assertEquals(1, count("GET"))
+        assertEquals(0, count("POST"))
+        assertEquals(0, count("DELETE"))
+    }
+
+    @Test fun inlineShowsSavedPlaceNamesInRussian() =
+        checkSavedRouteLabel(AppLanguage.Ru, "Не следить", "Следим · Сибай → Уфа")
+
+    @Test fun inlineShowsSavedPlaceNamesInBashkir() =
+        checkSavedRouteLabel(AppLanguage.Ba, "Күҙәтмәҫкә", "Күҙәтәбеҙ · Сибай → Уфа")
 
     @Test fun inlineCreateNotConfirmedAfterSuccessfulRead() {
         exists = false

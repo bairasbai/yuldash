@@ -51,6 +51,17 @@ for (const lang of ["ru", "ba"]) {
   const Inline = await bundleComponent("src/components/WatchRouteButton.tsx", { mocks });
   const Full = await bundleComponent("src/screens/RouteWatchesScreen.tsx", { mocks });
 
+  await t.test(`${lang} inline: shows saved place names when the search uses different case and spaces`, async () => {
+    reset([saved]);
+    const page = await inner(Inline, { route: { from: "  сИбАй ", to: " уфа  ", day: null } });
+    try {
+      const status = all(page.tree).find(n => n.props?.role === "status");
+      assert.equal(text(status), lang === "ru" ? "Следим · Сибай → Уфа" : "Күҙәтәбеҙ · Сибай → Уфа");
+      assert(button(page.tree, labels.stop));
+      assert.deepEqual(h.calls, ["GET"]);
+    } finally { page.unmount(); }
+  });
+
   for (const surface of ["inline", "screen"]) {
     const show = () => inner(surface === "inline" ? Inline : Full, surface === "inline" ? { route } : {});
     const actionOf = (page, remove = false) => remove && surface === "screen"
