@@ -34,7 +34,7 @@ internal fun RideEditDialog(
     val stopPrices = rememberStopPricesEdit(ride)
     val departure = boardingTimeLabel(ride.departAtIso)
     val bookedSeats = ride.seatsBooked ?: (ride.seatsTotal - ride.seats).coerceAtLeast(0)
-    val canEditTimes = departure.isNotBlank() && bookedSeats == 0
+    val canEditTimes = departure.isNotBlank() && bookedSeats == 0 && !ride.hasDeparted
     val originalTimes = ride.stopBoardingMinutes.map { boardingTimeLabel(ride.departAtIso, it) }
     var boardingTimes by rememberSaveable(ride.id) { mutableStateOf(ArrayList(originalTimes)) }
     var invalidTimetable by rememberSaveable(ride.id) { mutableStateOf(false) }
