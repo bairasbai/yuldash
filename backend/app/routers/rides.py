@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, text
+from sqlalchemy import and_, case, func, or_, text, update
 from sqlmodel import Session, select
 
 from .. import idempotency, ride_series
@@ -606,10 +606,11 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         raise herr(403, "Это не твоя поездка", "Был һинең сәфәрең түгел")
     if ride.status != RideStatus.active:
         raise herr(400, "Менять можно только активную поездку", "Тик актив сәфәрҙе генә үҙгәртеп була")
+    live_statuses = (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)
     live = session.exec(select(Booking).where(
         Booking.ride_id == ride_id,
-        Booking.status.in_((BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)),
-    )).all()
+        Booking.status.in_(live_statuses),
+    ).order_by(Booking.id)).all()
     changed: list[tuple[str, str]] = []   # что изменилось: (по-русски, по-башкирски)
     # RS-02 Б: новый клиент правит только по свежей версии условий (под тем же замком).
     if body.expected_terms_version is not None and ride.terms_version != body.expected_terms_version:
@@ -618,6 +619,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     # Классификация не пишет в БД. Журнал вызываем только после commit правки.
     comment_changed = body.comment is not None and body.comment != ride.comment
     comment_flag = moderate_text(body.comment, check_contact=False) if comment_changed else ""
+    new_booking_prices: list[tuple[int, int]] = []
     new_stop_prices: Optional[list] = None
     if body.stop_prices is not None:
         probe = SimpleNamespace(price=body.price if body.price is not None else ride.price,
@@ -641,19 +643,12 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
                 raise herr(409, "С бронями цену можно только снижать — у кого-то из пассажиров она бы выросла",
                            "Актив брондар менән хаҡты кәметергә генә була — кемдеңдер хаҡы ҙураясаҡ",
                            code="price_up_with_bookings")
+            new_booking_prices.append((b.id, новая * b.seats))
         if body.price is not None and body.price != ride.price:
             ride.price = body.price
         if new_stop_prices is not None:
             ride.stop_prices_json = json.dumps(new_stop_prices) if new_stop_prices else ""
         changed.append(("цена", "хаҡ"))
-        # Скидку доводим до тех, кому она сделана (волна 119): цена брони — её участок × места.
-        # И в договорённость об оплате: квитанция и карта берут именно её (ревью 2026-10-13).
-        for b in live:
-            b.price = ride_seats._segment_price(parts, новая_полная, новые_цены,
-                                                b.pickup_stop, b.dropoff_stop) * b.seats
-            if b.pay_amount is not None and b.pay_amount > b.price:
-                b.pay_amount = b.price
-            session.add(b)
     if comment_changed:
         ride.comment = body.comment
         changed.append(("комментарий", "аңлатма"))
@@ -710,6 +705,14 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         changed.append(SEATS_CHANGED)
     if not changed:
         return public_ride_payload(ride_out(ride, session), full=True)   # нечего менять; свой рейс — свой текст
+    # D7: скидка применяется к текущим суммам брони в БД. Водитель мог только что записать
+    # меньшую оплату отдельной командой; снимок live не используется для пересчёта суммы.
+    for booking_id, calculated in new_booking_prices:
+        price = case((Booking.price > calculated, calculated), else_=Booking.price)
+        session.exec(update(Booking).where(Booking.id == booking_id, Booking.status.in_(live_statuses)).values(
+            price=price,
+            pay_amount=case((Booking.pay_amount > price, price), else_=Booking.pay_amount),
+        ).execution_options(synchronize_session=False))
     # Любая правка цены/мест/опций/времени — рост версии условий (RS-02 А3): бронь по устаревшей
     # версии получит 409 и перечитает. Остатки — чистый пересчёт из живых броней под новое число
     # мест; снимок и версия пишутся одной CAS в том же commit, что остальные поля.
