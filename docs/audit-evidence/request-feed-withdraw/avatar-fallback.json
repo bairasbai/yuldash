@@ -1,0 +1,119 @@
+{
+  "product_commit": "8d7cd530bd6e48e50f325e6c1b233f5841f99b80",
+  "independent_chromium": {
+    "status": "PASS",
+    "stand": "4973655b2572410eb8bbf0ef3b9622b2",
+    "browser": "158.0.8127.0",
+    "unexpectedOrigins": [],
+    "brokenAvatars": {
+      "initials": [
+        "Һ",
+        "А"
+      ],
+      "replacedRequestId": 204,
+      "decoded": [
+        "http://127.0.0.1:56267/media/replaced-passenger.png",
+        192,
+        192
+      ],
+      "lateErrorKeptReplacement": true,
+      "requests": [
+        {
+          "path": "/media/missing-passenger.png",
+          "status": 404,
+          "method": "GET",
+          "authorization": false
+        },
+        {
+          "path": "/media/corrupt-passenger.png",
+          "status": 200,
+          "method": "GET",
+          "authorization": false
+        },
+        {
+          "path": "/media/replaced-passenger.png",
+          "status": 200,
+          "method": "GET",
+          "authorization": false
+        },
+        {
+          "path": "/media/corrupt-passenger.png",
+          "status": 200,
+          "method": "GET",
+          "authorization": false
+        }
+      ]
+    },
+    "assets": {
+      "RequestsFeedScreen-hzM4dty5.js": "a964a439472c685349fc124b34ce91b3649d7f96f2415accb22c0082b27792c3",
+      "index-BdDIKggS.js": "bb88aae6e437c666b66d97d9a99b1c68ddc64197f9f9c2f5411cc2f12885dd9d"
+    }
+  },
+  "android_device": {
+    "source_commit": "8d7cd530bd6e48e50f325e6c1b233f5841f99b80",
+    "workflow_commit": "286c904d5343222965b187640e6ea7e14ea72796",
+    "job_url": "https://github.com/bairasbai/yuldash/actions/runs/46938505767/job/143666385451",
+    "workflow_url": "https://github.com/bairasbai/yuldash/blob/286c904d5343222965b187640e6ea7e14ea72796/.github/workflows/pr434-device.yml",
+    "run_id": 46938505767,
+    "job_id": 143666385451,
+    "conclusion": "success",
+    "platform": "Android 11 / API 30, AOSP x86_64",
+    "kvm": "KVM (version 12) is installed and usable.",
+    "network": {
+      "airplane_mode": false,
+      "active_default_network": 100,
+      "egress": "Both IPv4 and IPv6 OUTPUT rules were checked to reject non-loopback traffic for UIDs 10000–19999 before instrumenting; the application UID fell in this range."
+    },
+    "apk_sha256_before_install": {
+      "application": "d0f31153746774b8d440b9f8e246b2ffb119db5639159861997a2cb2597bab11",
+      "instrumentation": "b18c6ce01120ce1526293e3640a26d1c83400befbbcc8c23a19f87b49e819942"
+    },
+    "runner_seconds": 14.533,
+    "successful_tests": [
+      "russianDark",
+      "bashkirDark",
+      "russianLight",
+      "bashkirLight",
+      "publicPassengerAvatarLoadsInsideAuthenticatedFeed",
+      "failedPhotosShowInitialAndChangedCardLoadsValidPhoto"
+    ],
+    "withdraw_cases": [
+      [
+        "ru",
+        "dark"
+      ],
+      [
+        "ba",
+        "dark"
+      ],
+      [
+        "ru",
+        "light"
+      ],
+      [
+        "ba",
+        "light"
+      ]
+    ],
+    "withdraw_viewport": [
+      "320x616dp @160dpi, fontScale=1.0"
+    ],
+    "withdraw_requests_per_case": [
+      "GET /requests/feed",
+      "DELETE /responses/7103",
+      "GET /responses/mine",
+      "DELETE /responses/7103",
+      "GET /responses/mine",
+      "GET /requests/feed",
+      "DELETE /responses/8104",
+      "GET /requests/feed"
+    ],
+    "avatar": {
+      "avatarAuthorization": "absent",
+      "avatarPixels": "confirmed",
+      "avatarRequests": "GET /requests/feed | GET /media/pax.png",
+      "avatarFallback": "404=Ә, undecodable=Г, replacement=pixels, blank=?",
+      "avatarFallbackRequests": "GET /media/missing.png | GET /media/corrupt.png | GET /media/pax.png"
+    }
+  }
+}

@@ -143,7 +143,7 @@ async function checkBrokenPassengerAvatars(page) {
   const initials = [];
   for (const row of rows) {
     const card = cardFor(row);
-    await card.locator(".sm-avatar").scrollIntoViewIfNeeded();
+    await card.locator(".request-card__passenger").scrollIntoViewIfNeeded();
     await card.locator("span.sm-avatar").waitFor();
     initials.push(await card.locator("span.sm-avatar").innerText());
     assert.equal(await card.locator("img.sm-avatar").count(), 0);

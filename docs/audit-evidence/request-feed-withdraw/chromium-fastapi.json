@@ -1,6 +1,6 @@
 {
   "status": "PASS",
-  "stand": "841994890fd34a4c8cec1c7bb2565f94",
+  "stand": "377d1224cab04652b0139ca77832c044",
   "roles": [
     {
       "role": "driver",
@@ -236,6 +236,16 @@
       "role": "driver",
       "method": "GET",
       "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
     }
   ],
   "unexpectedOrigins": [],
@@ -306,32 +316,71 @@
   "controlledAvatars": {
     "decoded": [
       {
-        "url": "http://127.0.0.1:56961/media/qa-passenger-avatar.png",
+        "url": "http://127.0.0.1:56627/media/qa-passenger-avatar.png",
         "width": 192,
         "height": 192
       },
       {
-        "url": "http://127.0.0.1:40405/media/page-passenger-avatar.png",
+        "url": "http://127.0.0.1:49669/media/page-passenger-avatar.png",
         "width": 192,
         "height": 192
       }
     ],
     "requests": [
       {
-        "url": "http://127.0.0.1:56961/media/qa-passenger-avatar.png",
+        "url": "http://127.0.0.1:56627/media/qa-passenger-avatar.png",
         "method": "GET",
         "authorization": false
       },
       {
-        "url": "http://127.0.0.1:40405/media/page-passenger-avatar.png",
+        "url": "http://127.0.0.1:49669/media/page-passenger-avatar.png",
         "method": "GET",
         "authorization": false
       }
     ],
     "initial": "Ф"
   },
+  "brokenAvatars": {
+    "initials": [
+      "Һ",
+      "А"
+    ],
+    "replacedRequestId": 204,
+    "decoded": [
+      "http://127.0.0.1:56627/media/replaced-passenger.png",
+      192,
+      192
+    ],
+    "lateErrorKeptReplacement": true,
+    "requests": [
+      {
+        "path": "/media/missing-passenger.png",
+        "status": 404,
+        "method": "GET",
+        "authorization": false
+      },
+      {
+        "path": "/media/corrupt-passenger.png",
+        "status": 200,
+        "method": "GET",
+        "authorization": false
+      },
+      {
+        "path": "/media/replaced-passenger.png",
+        "status": 200,
+        "method": "GET",
+        "authorization": false
+      },
+      {
+        "path": "/media/corrupt-passenger.png",
+        "status": 200,
+        "method": "GET",
+        "authorization": false
+      }
+    ]
+  },
   "assets": {
-    "RequestsFeedScreen-hgdwgf7b.js": "6e1dac6d5e56795c84c0873bb6f2c22611352ce466620fe9021dbd8d2eeced66",
-    "index-CYoe5DHS.js": "a47df6d3343619f44df03ae1b133abc0269d51e5d1ede440e3cd89e8188a4597"
+    "RequestsFeedScreen-B_3lAt7E.js": "56670e16935944302cc69205936802f605ea11247283405af03a63d2d239a8c9",
+    "index-Dmz3nzIN.js": "f2951ccb8dd2e1693b9930e2504bf3e6a3d9815412f397eeac38447948479e7c"
   }
 }
