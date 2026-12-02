@@ -1257,13 +1257,21 @@ def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
     return _parcel_for_courier(parcel, session)
 
 
+def _lock_parcel_for_pickup_or_release(session: Session, parcel_id: int) -> ParcelDelivery | None:
+    return session.exec(
+        select(ParcelDelivery).where(ParcelDelivery.id == parcel_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).one_or_none()
+
+
 @router.post("/parcels/{parcel_id}/status")
 def parcel_status(parcel_id: int, body: ParcelStatusIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Курьер двигает статус accepted→in_transit→delivered. Только courier_id==me (иначе 404, IDOR закрыт).
 
     delivered требует code (получатель называет курьеру при передаче): совпал → delivered + delivered_at;
     не совпал → 422. Сбор fee_kop по delivered учитывается доходом платформы (statement в /admin/parcels)."""
-    parcel = session.get(ParcelDelivery, parcel_id)
+    # Сверяем назначение и стадию под тем же замком, что и снятие курьера.
+    parcel = _lock_parcel_for_pickup_or_release(session, parcel_id)
     if not parcel or parcel.courier_id != user.id:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     new_status = (body.status or "").strip()
@@ -1385,9 +1393,7 @@ def parcel_release(parcel_id: int, body: Optional[ParcelReasonIn] = None,
 
     Только до того, как курьер забрал коробку (_RELEASE_STATUSES): дальше это уже не «не смогу
     везти», а «уехал с чужой посылкой» — там работают возврат и спор."""
-    parcel = session.exec(
-        select(ParcelDelivery).where(ParcelDelivery.id == parcel_id).with_for_update()
-    ).one_or_none()
+    parcel = _lock_parcel_for_pickup_or_release(session, parcel_id)
     if not parcel or parcel.courier_id != user.id:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     if parcel.status not in _RELEASE_STATUSES:
@@ -1891,13 +1897,19 @@ def admin_cancel_parcel(parcel_id: int, body: Optional[ParcelReasonIn] = None,
 @router.post("/admin/parcels/{parcel_id}/release-courier")
 def admin_release_courier(parcel_id: int, body: Optional[ParcelReasonIn] = None,
                           user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
-    """Снять курьера с доставки: он пропал, не отвечает, физически не может довезти.
-    Посылка возвращается в общий список и её сможет взять другой курьер."""
-    parcel = session.get(ParcelDelivery, parcel_id)
+    """Снять назначенного курьера и вернуть заявку в поиск только до забора."""
+    parcel = _lock_parcel_for_pickup_or_release(session, parcel_id)
     if not parcel:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     if parcel.status in _FINAL_STATUSES:
         raise herr(409, "Доставка уже завершена", "Доставка инде тамамланған")
+    if parcel.status in ("in_transit", "returning"):
+        raise herr(409, "Посылка у курьера. Продолжите возврат или разберите случай в поддержке.",
+                   "Бандероль курьерҙа. Кире ҡайтарыуҙы дауам итегеҙ йәки хәлде ярҙам хеҙмәтендә тикшерегеҙ.",
+                   code="parcel_custody_release_blocked")
+    if parcel.status not in _RELEASE_STATUSES or parcel.courier_id is None:
+        raise herr(409, "Нет назначения, которое можно снять", "Алып ташларлыҡ тәғәйенләү юҡ",
+                   code="parcel_release_no_assignment")
     prev_courier = parcel.courier_id
     reason = ((body.reason if body else "") or "").strip()[:200]
     parcel.courier_id = None
