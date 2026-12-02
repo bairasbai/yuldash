@@ -122,7 +122,7 @@ for (const lang of ["ru", "ba"]) {
         assert.equal(text(within("request-card__fare")[0]),a("Участок заявки: 0 ₽ за место","Заявка участкаһы: бер урын 0 ₽"));
         assert.deepEqual(within("request-card__metric").map(text),[a("1Мест","1Урын"),"1250 ₽Бюджет",a("≈ 8.4 кмПо прямой","≈ 8.4 кмТура юлдан"),a("В больницуКатегория","ДауаханағаТөр")]);
         assert.ok(text(within("request-card__passenger")[0]).includes(a("★ 4.7 · 22 оценки","★ 4.7 · 22 баһа")));
-        assert.equal(all(card).find(n=>n.type==="SmallAvatar").props.src,"https://api.example.test/media/avatar.jpg");
+        assert.equal(all(card).find(n=>n.type==="RequestFeedPassengerAvatar").props.src,"https://api.example.test/media/avatar.jpg");
         assert.equal(text(within("request-card__verified")[0]),a("Проверен","Тикшерелгән"));
         assert.deepEqual(all(within("request-card__prefs")[0]).filter(n=>n.type==="span").map(text),
           [a("Детское кресло","Балалар ултырғысы"),a("Багаж","Йөк"),a("Без курения","Тәмәке тартмаҫҡа")]);
@@ -150,7 +150,7 @@ for (const lang of ["ru", "ba"]) {
         assert.deepEqual(within("request-card__metric").map(text),[a("1Мест","1Урын"),a("ДоговоримсяБюджет","КилешербеҙБюджет"),
           a("Не рассчитаноПо прямой","ИҫәпләнмәгәнТура юлдан"),a("ОбычнаяКатегория","ҒәҙәтиТөр")]);
         assert.ok(text(card).includes(a("Новый пассажир","Яңы пассажир"))); assert.equal(within("request-card__verified").length,0);
-        assert.equal(all(card).find(n=>n.type==="SmallAvatar").props.src,undefined);
+        assert.equal(all(card).find(n=>n.type==="RequestFeedPassengerAvatar").props.src,undefined);
         const response=mount(Note,{response:{ride_id:7,ride_from_city:from,ride_to_city:to}});
         try {
           response.render();const title=all(response.tree).find(n=>n.props.className==="list-row__title");
@@ -588,6 +588,27 @@ for (const lang of ["ru", "ba"]) {
     } finally { s.unmount(); h.counter = undefined; }
   });
 }
+
+await t.test("смена фото сохраняет ключ карточки и меняет ключ изображения на новый адрес", async () => {
+  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { mocks: mocks("ru") });
+  const row = { ...item, passenger_avatar: "/media/old.png" };
+  h.generation = "a"; h.role = "driver"; h.fetch = undefined; h.items = [row];
+  const screen = mount(Feed);
+  try {
+    await screen.settle();
+    const checkKeys = expected => {
+      const card = all(screen.tree).find(node => node.type === "article");
+      const avatar = all(card).find(node => node.type === "RequestFeedPassengerAvatar");
+      assert.equal(card.key, row.id);
+      assert.equal(avatar.props.src, expected);
+      assert.equal(avatar.key, expected);
+    };
+    checkKeys("https://api.example.test/media/old.png");
+    row.passenger_avatar = "/media/new.png";
+    screen.render();
+    checkKeys("https://api.example.test/media/new.png");
+  } finally { screen.unmount(); }
+});
 
 await t.test("аватар карточки использует собственный API или сайт, включая раздельные origin", async () => {
   const url = await bundleComponent("src/utils/requestPassengerAvatar.ts", { exportName: "requestPassengerAvatar" });

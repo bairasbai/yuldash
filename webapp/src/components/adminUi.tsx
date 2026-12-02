@@ -103,10 +103,12 @@ export function AdminStatCard({ label, value }: { label: string; value: string }
 }
 
 /** Кружок с первой буквой имени (SmallAvatar): мятный фон, зелёная буква, либо фото. */
-export function SmallAvatar({ src, name, size = 42 }: { src?: string | null; name: string; size?: number }) {
+export function SmallAvatar({ src, name, size = 42, onError }: {
+  src?: string | null; name: string; size?: number; onError?: () => void;
+}) {
   const initial = (name.trim().charAt(0) || "?").toUpperCase();
   const style = { width: size, height: size };
-  if (src) return <img className="sm-avatar" src={src} alt="" style={style} loading="lazy" />;
+  if (src) return <img className="sm-avatar" src={src} alt="" style={style} loading="lazy" onError={onError} />;
   return (
     <span className="sm-avatar" style={style} aria-hidden>
       {initial}

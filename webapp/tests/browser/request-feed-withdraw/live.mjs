@@ -110,6 +110,68 @@ async function checkPassengerAvatars(page) {
   return { decoded, requests, initial: "Ф" };
 }
 
+async function checkBrokenPassengerAvatars(page) {
+  const missing = "/media/missing-passenger.png";
+  const corrupt = "/media/corrupt-passenger.png";
+  const replacement = "/media/replaced-passenger.png";
+  const rows = [
+    { ...fullCard, id: 204, passenger_name: "һылыу", passenger_avatar: missing },
+    { ...fullCard, id: 205, passenger_name: "Айгөл", passenger_avatar: corrupt },
+  ];
+  // The same driver sees the same request IDs after refreshing the feed via its route filter.
+  await page.route(api + "/requests/feed*", route => route.fulfill({ json: rows }));
+  const requests = [];
+  for (const [path, status, body] of [
+    [missing, 404, ""], [corrupt, 200, "invalid image bytes"],
+    [replacement, 200, readFileSync(resolve(dist, "icon-192.png"))],
+  ]) {
+    await page.route(api + path, async route => {
+      const req = route.request();
+      requests.push({ path, status, method: req.method(), authorization: Boolean(await req.headerValue("authorization")) });
+      await route.fulfill({ status, contentType: "image/png", body });
+    });
+  }
+  await page.addInitScript(missingPath => {
+    document.addEventListener("error", event => {
+      if (event.target instanceof HTMLImageElement && new URL(event.target.src).pathname === missingPath) {
+        window.failedPassengerImage = event.target;
+      }
+    }, true);
+  }, missing);
+  await page.reload();
+  const cardFor = row => page.getByRole("article").filter({ hasText: row.passenger_name });
+  const initials = [];
+  for (const row of rows) {
+    const card = cardFor(row);
+    await card.locator(".sm-avatar").scrollIntoViewIfNeeded();
+    await card.locator("span.sm-avatar").waitFor();
+    initials.push(await card.locator("span.sm-avatar").innerText());
+    assert.equal(await card.locator("img.sm-avatar").count(), 0);
+  }
+  assert.deepEqual(initials, ["Һ", "А"]);
+  assert.deepEqual(requests.map(row => row.path).sort(), [missing, corrupt].sort());
+
+  rows[0].passenger_avatar = replacement;
+  await button(page, "По пути").click();
+  const avatar = cardFor(rows[0]).locator("img.sm-avatar");
+  await avatar.scrollIntoViewIfNeeded();
+  const decoded = await avatar.evaluate(async image => {
+    await image.decode();
+    return [image.currentSrc, image.naturalWidth, image.naturalHeight];
+  });
+  assert.deepEqual(decoded, [api + replacement, 192, 192]);
+  // Deliver a late error from the previous image after the replacement has decoded.
+  await page.evaluate(() => {
+    const old = window.failedPassengerImage;
+    if (!(old instanceof HTMLImageElement) || old.isConnected) throw new Error("Expected the detached 404 image");
+    old.dispatchEvent(new Event("error"));
+  });
+  assert.equal(await avatar.getAttribute("src"), api + replacement);
+  assert.equal(requests.filter(row => row.path === replacement).length, 1);
+  assert(requests.every(row => row.method === "GET" && !row.authorization));
+  return { initials, replacedRequestId: rows[0].id, decoded, lateErrorKeptReplacement: true, requests };
+}
+
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined,
     args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] });
@@ -176,6 +238,7 @@ try {
   assert.deepEqual(full, fullCard);
   evidence.fullCard = { response: full, visible: await checkCard(card(full.from_city), full, "ru", true) };
   evidence.controlledAvatars = await checkPassengerAvatars(page);
+  evidence.brokenAvatars = await checkBrokenPassengerAvatars(page);
   assert.deepEqual(evidence.unexpectedOrigins, []);
   assert.equal(evidence.wire.filter(row => row.method === "DELETE").length, 2);
   const assets = resolve(dist, "assets");

@@ -2335,7 +2335,7 @@ private fun PremiumPassengerRequestCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SmallAvatarContent(requestPassengerAvatar(request.passengerAvatar), request.passengerName, 46)
+                RequestFeedPassengerAvatar(request.passengerAvatar, request.passengerName)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(request.passengerName, color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2861,17 +2861,6 @@ internal fun WomanDriverBadge() {
 @Composable
 internal fun SmallAvatar(url: String, initial: String, size: Int = 44) {
     SmallAvatarContent(ownImageModel(url), initial, size)
-}
-
-@Composable
-private fun SmallAvatarContent(photo: String?, initial: String, size: Int) {
-    Box(Modifier.size(size.dp).background(CanonMint, CircleShape), contentAlignment = Alignment.Center) {
-        if (photo == null) {
-            Text(initial.take(1).uppercase().ifBlank { "?" }, color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = (size / 2.6f).sp)
-        } else {
-            coil.compose.AsyncImage(model = photo, contentDescription = null, modifier = Modifier.size(size.dp).clip(CircleShape), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-        }
-    }
 }
 
 @Composable

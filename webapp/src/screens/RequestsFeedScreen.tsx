@@ -24,7 +24,7 @@ import { useSheetExit } from "../components/useSheetExit";
 import { SubHeader } from "./ConsentsScreen";
 import { IconRequest } from "../components/Icons";
 import { RequestFeedIcon, type RequestFeedIconName } from "../components/RequestFeedIcon";
-import { SmallAvatar } from "../components/adminUi";
+import { RequestFeedPassengerAvatar } from "../components/RequestFeedPassengerAvatar";
 import { AmenityIcon } from "../components/amenityIcons";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { dayMonthClock, formatWhen, pluralRu, requestFareLabel, routeCityNames } from "../utils/format";
@@ -280,6 +280,7 @@ export default function RequestsFeedScreen() {
             {/* Сервер отдаёт до 200 заявок. Рисуем частями — иначе дешёвый телефон
                 строит две сотни карточек сразу и подвисает. */}
             {visibleItems.slice(0, shown).map((it, i) => {
+              const photo = it.passenger_avatar ? requestPassengerAvatar(it.passenger_avatar, API_BASE, window.location.href) : undefined;
               const matched = validRequestId(it.matched_ride_id);
               const rideCities = routeCityNames(it.matched_ride_from_city, it.matched_ride_to_city);
               const rideTime = dayMonthClock(it.matched_ride_depart_at);
@@ -334,8 +335,7 @@ export default function RequestsFeedScreen() {
                   ))}
                 </div>
                 <div className="request-card__passenger">
-                  <SmallAvatar src={it.passenger_avatar ? requestPassengerAvatar(it.passenger_avatar, API_BASE, window.location.href) : undefined}
-                    name={it.passenger_name || ""} size={46} />
+                  <RequestFeedPassengerAvatar key={photo} src={photo} name={it.passenger_name || ""} />
                   <div className="request-card__name"><strong>{it.passenger_name}</strong>
                     <span>{hasRating
                       ? `★ ${rating.toFixed(1)} · ` + appText(`${count} ${pluralRu(count, "оценка", "оценки", "оценок")}`, `${count} баһа`)
