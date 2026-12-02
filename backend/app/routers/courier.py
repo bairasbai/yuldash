@@ -1440,7 +1440,11 @@ def courier_goods_cost(order_id: int, body: GoodsCostIn, user: User = Depends(cu
     именно эту сумму + доставку. Только назначенный курьер (courier_id==me, иначе 404 — IDOR закрыт),
     только buy_bring (иначе 409), только до вручения (иначе 409). Сумма > 0 и ≤ потолок (иначе 422).
     Возвращает блок settlement — «к оплате получателем» (товар + доставка = итого)."""
-    parcel = session.get(ParcelDelivery, order_id)
+    # Сверяем назначение под тем же замком, которым пользуется таймер снятия.
+    parcel = session.exec(
+        select(ParcelDelivery).where(ParcelDelivery.id == order_id)
+        .execution_options(populate_existing=True).with_for_update()
+    ).one_or_none()
     if not parcel or parcel.courier_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if (getattr(parcel, "delivery_type", "poputka") or "poputka") != "buy_bring":
