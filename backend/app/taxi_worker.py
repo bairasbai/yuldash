@@ -19,8 +19,7 @@
    посылка, принятая курьером, который пропал, висела «в пути» вечно — закрыть или переназначить
    её мог только админ вручную. Бабушка из Темясово ждёт лекарство и не понимает, что делать.
    Теперь: курьер взял и не тронулся с места — снимаем его, посылка возвращается в общий список;
-   везёт слишком долго — закрываем разбор и говорим обеим сторонам честно, БЕЗ потери следа,
-   кто вёз (courier_id на закрытой посылке остаётся — иначе спор потом не с кем разбирать).
+   после забора таймер не отменяет посылку: курьеру остаётся штатный путь возврата.
 
 Запуск (systemd-таймер, см. deploy/yuldash-taxi-worker.*):
     python -m app.taxi_worker            # реальный прогон
@@ -286,35 +285,21 @@ def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
 # Посылка на руках у курьера. `returning` сюда НЕ входит намеренно: коробку физически везут
 # обратно отправителю, и «закрыть» такую доставку из фона значило бы соврать обоим — этот
 # случай остаётся админу.
-_PARCEL_STUCK_STATUSES = ("accepted", "in_transit")
-# Закрытая ветка: дальше посылка сама не двинется.
-_PARCEL_FINAL = ("delivered", "canceled", "returned")
-
-
 def _last_parcel_move_at(p: ParcelDelivery):
-    """Момент последнего осмысленного движения посылки.
-
-    Отдельной отметки времени у перехода в `in_transit` в модели нет, поэтому берём принятие
-    заказа (а до него — создание). Это консервативно: курьер, взявший посылку три дня назад
-    и не закрывший её, попадает в разбор, даже если статус двигал."""
+    """Время назначения до забора; у старых строк может отсутствовать accepted_at."""
     return (p.accepted_at or p.created_at)
 
 
 def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
-    """Посылка у курьера без движения дольше parcel_stuck_hours → разводим ситуацию.
+    """Освободить только просроченное назначение до забора.
 
-    Два разных случая — два разных честных исхода:
-      • `accepted` (взял, но так и не поехал) → снимаем курьера, посылка возвращается в общий
-        список. Отправитель ничего не теряет: её сможет взять другой;
-      • `in_transit` (коробка уехала с ним) → возвращать в список нечего, закрываем разбор
-        как «отменена» и говорим обеим сторонам прямо. courier_id НЕ обнуляем: след «кто вёз»
-        — единственное, по чему потом можно открыть спор и найти посылку.
-    Денег не двигаем и страйков не ставим (Модель А): пропавшая связь — не доказанная вина.
+    Возраст назначения не подтверждает, что товар после забора возвращён, отменён
+    или даже давно не движется. Активный путь возврата и денежные поля не меняем.
     """
     cutoff = utcnow() - timedelta(hours=settings.parcel_stuck_hours)
     rows = session.exec(
         select(ParcelDelivery).where(
-            ParcelDelivery.status.in_(_PARCEL_STUCK_STATUSES),
+            ParcelDelivery.status == "accepted",
             ParcelDelivery.created_at <= cutoff,         # грубый предфильтр по индексу
         ).limit(500)
     ).all()
@@ -327,41 +312,28 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
             continue
         try:
             fresh = session.exec(
-                select(ParcelDelivery).where(ParcelDelivery.id == p.id).with_for_update()
+                select(ParcelDelivery).where(
+                    ParcelDelivery.id == p.id, ParcelDelivery.status == "accepted",
+                ).execution_options(populate_existing=True).with_for_update()
             ).first()
-            if (not fresh or fresh.status in _PARCEL_FINAL
-                    or fresh.status not in _PARCEL_STUCK_STATUSES
-                    or _last_parcel_move_at(fresh) > cutoff):
-                continue                                # успели закрыть/сдвинуть параллельно
+            if not fresh or _last_parcel_move_at(fresh) > cutoff:
+                continue
             prev_courier = fresh.courier_id
             route = f"{fresh.from_city} → {fresh.to_city}"
-            released = fresh.status == "accepted"
-            if released:
-                fresh.courier_id = None
-                fresh.status = "created"
-                fresh.accepted_at = None
-                fresh.pickup_photo_url = ""             # фото относилось к снятому курьеру
-                fresh.return_reason = "stuck_timeout"
-            else:
-                fresh.status = "canceled"               # courier_id оставляем — это след «кто вёз»
-                fresh.return_reason = "stuck_timeout"
+            fresh.courier_id = None
+            fresh.status = "created"
+            fresh.accepted_at = None
+            fresh.pickup_photo_url = ""                 # фото относилось к снятому курьеру
+            fresh.return_reason = "stuck_timeout"
             session.add(fresh)
             session.commit()
             session.refresh(fresh)
             handled.append(fresh.id)
-            if released:
-                title = ("Ищем другого курьера", "Башҡа курьер эҙләйбеҙ")
-                body_sender = (f"{route} · курьер долго не выходил на связь. Посылка снова в поиске.",
-                               f"{route} · курьер оҙаҡ бәйләнешкә сыҡманы. Бандероль яңынан эҙләүҙә.")
-                body_courier = (f"{route} · мы сняли тебя с доставки: долго не было движения.",
-                                f"{route} · һине доставканан алдыҡ: оҙаҡ хәрәкәт булманы.")
-            else:
-                title = ("Доставка закрыта", "Доставка ябылды")
-                body_sender = (f"{route} · долго не было связи, доставку закрыли автоматически. "
-                               "Свяжись напрямую или напиши в поддержку.",
-                               f"{route} · оҙаҡ бәйләнеш булманы, доставка автоматик ябылды. "
-                               "Туранан-тура бәйлән йәки ярҙамға яҙ.")
-                body_courier = body_sender
+            title = ("Ищем другого курьера", "Башҡа курьер эҙләйбеҙ")
+            body_sender = (f"{route} · курьер долго не выходил на связь. Посылка снова в поиске.",
+                           f"{route} · курьер оҙаҡ бәйләнешкә сыҡманы. Бандероль яңынан эҙләүҙә.")
+            body_courier = (f"{route} · мы сняли тебя с доставки: долго не было движения.",
+                            f"{route} · һине доставканан алдыҡ: оҙаҡ хәрәкәт булманы.")
             for uid, body in ((fresh.sender_id, body_sender), (prev_courier, body_courier)):
                 if not uid:
                     continue

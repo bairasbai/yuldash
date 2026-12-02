@@ -7,8 +7,7 @@
 
 Правила, которые проверяем:
   • «взял, но так и не поехал» (accepted) → курьера снимаем, посылка возвращается в общий список;
-  • «уехал с коробкой» (in_transit) → возвращать в список нечего, закрываем разбор, но СЛЕД
-    «кто вёз» (courier_id) сохраняем — иначе потом не с кем разбираться;
+  • «уехал с коробкой» (in_transit) → сохраняем назначение и возможность штатного возврата;
   • свежая посылка не трогается;
   • --dry-run ничего не меняет;
   • ошибка одной посылки не валит прогон;
@@ -69,18 +68,33 @@ def test_accepted_but_never_moved_releases_courier(client, user_factory):
         assert all(n.title_ru and n.title_ba for n in notes), "уведомления — на двух языках"
 
 
-def test_in_transit_is_closed_but_keeps_who_carried_it(client, user_factory):
-    """Коробка уехала с курьером → закрываем разбор, но НЕ теряем, кто её вёз."""
+def test_timeout_after_pickup_preserves_ordinary_return(client, user_factory):
+    from app.cleanup import close_stale_parcels
+
     sender = user_factory("ОтправительКоробки")
     courier = user_factory("УехалИПропал")
-    pid = _parcel(sender["id"], courier["id"], "in_transit", settings.parcel_stuck_hours + 1)
+    age = max(settings.parcel_stuck_hours + 1, (settings.parcel_open_days + 1) * 24)
+    pid = _parcel(sender["id"], courier["id"], "accepted", age)
+    photo = "/media/parcel_pickup_1.jpg"
+    pickup = client.post(f"/parcels/{pid}/status", headers=courier["auth"],
+                         json={"status": "in_transit", "pickup_photo_url": photo})
+    assert pickup.status_code == 200, pickup.text
 
-    assert pid in _run()
-
+    _run()
     with Session(engine) as s:
         p = s.get(ParcelDelivery, pid)
-        assert p.status == "canceled"
-        assert p.courier_id == courier["id"], "след «кто вёз» обязан остаться"
+        assert (p.status, p.courier_id, p.returned_at) == ("in_transit", courier["id"], None)
+        assert p.pickup_photo_url == photo
+        assert not p.return_reason
+        assert (p.cancel_fee_kop or 0, p.return_fee_kop or 0) == (0, 0)
+
+    started = client.post(f"/parcels/{pid}/return-start", headers=courier["auth"])
+    assert started.status_code == 200, started.text
+    close_stale_parcels()
+    with Session(engine) as s:
+        p = s.get(ParcelDelivery, pid)
+        assert (p.status, p.courier_id, p.returned_at) == ("returning", courier["id"], None)
+        assert p.pickup_photo_url == photo
 
 
 def test_fresh_parcel_is_not_touched(client, user_factory):
