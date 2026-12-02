@@ -59,10 +59,22 @@ jobs:
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb root
           timeout 60 adb wait-for-device
-          adb shell cmd connectivity airplane-mode enable
-          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           for tool in iptables ip6tables; do
             adb shell "$tool" -w -I OUTPUT 1 '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
+            adb shell "$tool" -w -C OUTPUT '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
+          done
+          # The authenticated feed and image server are reachable on loopback. Keep Android's
+          # network online for image loaders; the verified UID rules independently isolate the app.
+          adb shell cmd connectivity airplane-mode disable
+          adb shell svc wifi enable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 0
+          for _ in {1..30}; do
+            if adb shell dumpsys connectivity | grep -E 'Active default network: [0-9]+' > "$RUNNER_TEMP/pr434-network"; then break; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/pr434-network"
+          test -s "$RUNNER_TEMP/pr434-network"
+          for tool in iptables ip6tables; do
             adb shell "$tool" -w -C OUTPUT '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
           done
           for key in window_animation_scale transition_animation_scale animator_duration_scale; do
@@ -77,6 +89,7 @@ jobs:
           [[ "$app_uid" =~ ^1[0-9]{4}$ ]]
           classes=com.yuldash.app.RequestFeedWithdrawInstrumentedTest,com.yuldash.app.RequestFeedAvatarInstrumentedTest
           adb shell am instrument -w -r -e class "$classes" com.yuldash.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/pr434-device.log"
+          adb logcat -d -s MockWebServer:I | tail -120
           grep -F 'OK (5 tests)' "$RUNNER_TEMP/pr434-device.log"
           test "$(grep -c 'withdrawRequests=' "$RUNNER_TEMP/pr434-device.log")" -eq 4
           grep -F 'avatarAuthorization=absent' "$RUNNER_TEMP/pr434-device.log"
