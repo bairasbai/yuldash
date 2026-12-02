@@ -2335,7 +2335,7 @@ private fun PremiumPassengerRequestCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SmallAvatar(request.passengerAvatar, request.passengerName, 46)
+                SmallAvatarContent(requestPassengerAvatar(request.passengerAvatar), request.passengerName, 46)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(request.passengerName, color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2860,7 +2860,11 @@ internal fun WomanDriverBadge() {
  *  сервер выдала бы его хозяину IP и город каждого, кто открыл карточку (см. `ownImageModel`). */
 @Composable
 internal fun SmallAvatar(url: String, initial: String, size: Int = 44) {
-    val photo = ownImageModel(url)
+    SmallAvatarContent(ownImageModel(url), initial, size)
+}
+
+@Composable
+private fun SmallAvatarContent(photo: String?, initial: String, size: Int) {
     Box(Modifier.size(size.dp).background(CanonMint, CircleShape), contentAlignment = Alignment.Center) {
         if (photo == null) {
             Text(initial.take(1).uppercase().ifBlank { "?" }, color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = (size / 2.6f).sp)
