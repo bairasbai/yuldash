@@ -15,6 +15,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ThreadContextElement
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -33,12 +36,27 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h1400dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RequestsFeedLoadingTest {
-    @get:Rule val compose = createComposeRule()
+    // The HTTP call runs in withContext(IO). Its parent is the screen effect which consumes the result.
+    private class RequestContext : ThreadContextElement<Job?>, AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<RequestContext>
+        private val job = ThreadLocal<Job?>()
+
+        override fun updateThreadContext(context: CoroutineContext) = job.get().also { job.set(context[Job]) }
+        override fun restoreThreadContext(context: CoroutineContext, oldState: Job?) = job.set(oldState)
+        @OptIn(ExperimentalCoroutinesApi::class)
+        fun caller() = checkNotNull(job.get()?.parent)
+    }
+
+    private val requestContext = RequestContext()
+    private val driverReaders = CopyOnWriteArrayList<Job>()
+    @get:Rule val compose = createComposeRule(effectContext = requestContext)
     private val mounted = mutableStateOf(true)
     private val paths = CopyOnWriteArrayList<String>()
     private val transport = CopyOnWriteArrayList<String>()
@@ -52,7 +70,10 @@ class RequestsFeedLoadingTest {
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         ApiClient.saveToken("synthetic-feed-driver")
         ApiClient.saveRole("driver")
-        ApiClient.testTrace = { transport.add(it) }
+        ApiClient.testTrace = { event ->
+            if (event == "вошли в вызов GET /driver/rides") driverReaders.add(requestContext.caller())
+            transport.add(event)
+        }
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -191,7 +212,9 @@ class RequestsFeedLoadingTest {
         mount()
         repeat(2) { index ->
             switchToAlong(AppLanguage.Ru)
-            waitFor { reads("/driver/rides") == index + 1 }
+            waitFor { driverReaders.getOrNull(index)?.isCompleted == true }
+            compose.waitForIdle()
+            assertEquals(index + 1, reads("/driver/rides"))
             visible("По твоим маршрутам заявок пока нет")
             compose.onNodeWithText("Нет опубликованных рейсов").assertDoesNotExist()
             compose.onNodeWithText("Все").performClick()

@@ -181,6 +181,32 @@ for (const lang of ["ru", "ba"]) {
     }
     delete h.ownRides;
   });
+  await t.test(`${lang}: legacy route cards without preferences or time keep the offer action`, async () => {
+    const card = { id: 7, matched_ride_id: 9, from_city: "Уфа", to_city: "Баймак", seats: 2 };
+    for (const item of [card, { ...card, prefs: null }]) {
+      Object.assign(h, { partial: true, feedItems: [item] });
+      const page = mount(Feed);
+      try {
+        await page.settle();
+        button(page.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick();
+        await page.settle();
+        const row = all(page.tree).find(node => node.type === "article");
+        assert.ok(text(row).includes(lang === "ru" ? "Время по договорённости" : "Ваҡытты килешеп"));
+        assert.ok(button(row, lang === "ru" ? "Предложить поездку" : "Сәфәр тәҡдим итеү"));
+      } finally { page.unmount(); }
+    }
+  });
+  await t.test(`${lang}: a legacy driver ride without status cannot establish that there are no rides`, async () => {
+    Object.assign(h, { partial: false, feedItems: [], ownRides: [{ id: 17 }], ownRideReads: 0 });
+    const page = mount(Feed);
+    try {
+      await page.settle();
+      button(page.tree, lang === "ru" ? "По пути" : "Юл ыңғайында").props.onClick();
+      await page.settle();
+      assert.equal(h.ownRideReads, 1);
+      assert.ok(text(page.tree).includes(lang === "ru" ? "По твоим маршрутам заявок пока нет" : "Һинең юлдарың буйынса әлегә заявкалар юҡ"));
+    } finally { page.unmount(); delete h.ownRides; }
+  });
   const matchingMocks = {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
     "react-router-dom": "export const useNavigate=()=>()=>{},useParams=()=>({id:'22'});",
