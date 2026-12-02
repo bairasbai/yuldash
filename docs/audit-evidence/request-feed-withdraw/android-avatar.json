@@ -1,0 +1,26 @@
+{
+  "source_commit": "00dae649f54ec76137a52e99f495d5678545de85",
+  "platform": "isolated AOSP Android 11 API 30 x86_64 emulator",
+  "renderer": "ANGLE with Mesa Lavapipe",
+  "fingerprint": "Android/sdk_phone_x86_64/generic_x86_64:11/RSR1.210722.013.A2/10067904:userdebug/test-keys",
+  "apk_sha256": {
+    "com.yuldash.app": "66d1525d60263c7e4cc4f2c5772381184b5d4e8db2774ac9b1c2ce923dbaa0ab",
+    "com.yuldash.app.test": "c5c0ca8ba7f8b2520ea6b8b54aeedb9d99622c5e0d1c93a4a512cad14451d931"
+  },
+  "case": "publicPassengerAvatarLoadsInsideAuthenticatedFeed",
+  "logical_network": "Before instrumentation, Wi-Fi was connected with NET_CAPABILITY_INTERNET and airplane mode disabled. Both IPv4 and IPv6 OUTPUT chains denied off-loopback traffic for application UIDs 10000–19999.",
+  "app_uid": 10130,
+  "test_uid": 10131,
+  "tests": 1,
+  "failures": 0,
+  "requests": [
+    "GET /requests/feed",
+    "GET /media/pax.png"
+  ],
+  "authenticated_feed": true,
+  "avatar_authorization": "absent",
+  "avatar_pixels": "confirmed",
+  "raw_runner_output_sha256": "43397ce3d26e2926ac7dd69fcf620951bc7ba1702bc1d5112c148570fc999f80",
+  "elapsed_seconds": 57.456,
+  "physical_display": "540x960 @210dpi"
+}

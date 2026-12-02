@@ -49,6 +49,11 @@ export function pluralRu(n: number, one: string, few: string, many: string): str
   return many;
 }
 
+/** Названные города рейса. Стрелка имеет смысл только между двумя пунктами. */
+export function routeCityNames(from?: string | null, to?: string | null): string {
+  return [from?.trim(), to?.trim()].filter(Boolean).join(" → ");
+}
+
 /** «14:30» — время суток. Цифры одинаковы в обоих языках. */
 export function hhmm(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -108,8 +113,13 @@ export function priceLabel(price: number, ru = true): string {
 }
 
 /** Копейки → «1 200 ₽» (деньги на бэке хранятся в копейках). */
-export function rubLabel(kop: number): string {
-  return `${Math.round((kop || 0) / 100).toLocaleString("ru-RU")} ₽`;
+export function rubLabel(kop: number, useGrouping = true): string {
+  return `${Math.round((kop || 0) / 100).toLocaleString("ru-RU", { useGrouping })} ₽`;
+}
+
+/** Суммы в заявке попутки сервер передаёт в целых рублях. */
+export function requestFareLabel(rubles: number): string {
+  return rubLabel(rubles * 100, false);
 }
 
 /**

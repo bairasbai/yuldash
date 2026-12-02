@@ -1,0 +1,386 @@
+{
+  "status": "PASS",
+  "stand": "377d1224cab04652b0139ca77832c044",
+  "roles": [
+    {
+      "role": "driver",
+      "id": 1
+    },
+    {
+      "role": "passenger",
+      "id": 2
+    }
+  ],
+  "stages": [
+    {
+      "mode": "direct",
+      "phase": "kept",
+      "sqlite": [
+        [
+          7100,
+          102,
+          1,
+          "offered"
+        ],
+        [
+          7101,
+          101,
+          1,
+          "offered"
+        ]
+      ],
+      "passengerTarget": [
+        7101
+      ],
+      "passengerNeighbor": [
+        7100
+      ]
+    },
+    {
+      "mode": "direct",
+      "phase": "withdrawn-and-reloaded",
+      "sqlite": [
+        [
+          7100,
+          102,
+          1,
+          "offered"
+        ],
+        [
+          7101,
+          101,
+          1,
+          "withdrawn"
+        ]
+      ],
+      "driverRequests": [
+        "DELETE /responses/7101",
+        "GET /requests/feed"
+      ],
+      "passengerTarget": [],
+      "passengerNeighbor": [
+        7100
+      ]
+    },
+    {
+      "mode": "lost-after-commit",
+      "phase": "kept",
+      "sqlite": [
+        [
+          7100,
+          102,
+          1,
+          "offered"
+        ],
+        [
+          7101,
+          101,
+          1,
+          "withdrawn"
+        ],
+        [
+          7102,
+          101,
+          1,
+          "offered"
+        ]
+      ],
+      "passengerTarget": [
+        7102
+      ],
+      "passengerNeighbor": [
+        7100
+      ]
+    },
+    {
+      "mode": "lost-after-commit",
+      "phase": "withdrawn-and-reloaded",
+      "sqlite": [
+        [
+          7100,
+          102,
+          1,
+          "offered"
+        ],
+        [
+          7101,
+          101,
+          1,
+          "withdrawn"
+        ],
+        [
+          7102,
+          101,
+          1,
+          "withdrawn"
+        ]
+      ],
+      "driverRequests": [
+        "DELETE /responses/7102",
+        "GET /responses/mine",
+        "GET /requests/feed"
+      ],
+      "passengerTarget": [],
+      "passengerNeighbor": [
+        7100
+      ]
+    }
+  ],
+  "wire": [
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/near"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/near"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "POST",
+      "path": "/requests/101/respond"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/101/responses"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/102/responses"
+    },
+    {
+      "role": "driver",
+      "method": "DELETE",
+      "path": "/responses/7101"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/101/responses"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/102/responses"
+    },
+    {
+      "role": "driver",
+      "method": "POST",
+      "path": "/requests/101/respond"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/101/responses"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/102/responses"
+    },
+    {
+      "role": "driver",
+      "method": "DELETE",
+      "path": "/responses/7102"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/responses/mine"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/101/responses"
+    },
+    {
+      "role": "passenger",
+      "method": "GET",
+      "path": "/requests/102/responses"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    },
+    {
+      "role": "driver",
+      "method": "GET",
+      "path": "/requests/feed"
+    }
+  ],
+  "unexpectedOrigins": [],
+  "browser": "158.0.8127.0",
+  "fullCard": {
+    "response": {
+      "id": 103,
+      "passenger_name": "Пассажир проверки",
+      "passenger_avatar": "",
+      "from_city": "Ургаза",
+      "to_city": "Акъяр",
+      "desired_at": "2099-01-14T05:30:00",
+      "seats": 2,
+      "comment": "Встречаемся у остановки.",
+      "responded": true,
+      "my_response_id": 9105,
+      "prefs": [
+        "child",
+        "baggage",
+        "nosmoke"
+      ],
+      "detour_km": 39,
+      "max_price": 750,
+      "distance_km": 108.1,
+      "category": "hospital",
+      "passenger_rating": 4.5,
+      "passenger_rating_count": 2,
+      "passenger_verified": true,
+      "matched_ride_id": 31,
+      "matched_ride_from_city": "Сибай",
+      "matched_ride_to_city": "Акъяр",
+      "matched_ride_depart_at": "2099-01-14T05:30:00",
+      "matched_pickup_stop": "Ургаза",
+      "matched_dropoff_stop": "Акъяр",
+      "matched_segment_price": 500
+    },
+    "visible": [
+      "Ургаза → Акъяр",
+      "14.01, 10:30",
+      "По пути · крюк ≈ 39 км",
+      "Рейс: Сибай → Акъяр",
+      "Выезд рейса: 14.01, 10:30",
+      "Участок: Ургаза → Акъяр",
+      "Посадка: Ургаза",
+      "Высадка: Акъяр",
+      "Время посадки уточни в чате.",
+      "Участок заявки: 500 ₽ за место",
+      "2",
+      "Мест",
+      "750 ₽",
+      "Бюджет",
+      "≈ 108 км",
+      "По прямой",
+      "В больницу",
+      "Категория",
+      "П",
+      "Пассажир проверки",
+      "★ 4.5 · 2 оценки",
+      "Проверен",
+      "Встречаемся у остановки.",
+      "Детское кресло",
+      "Багаж",
+      "Без курения",
+      "Отклик отправлен",
+      "Отозвать"
+    ]
+  },
+  "controlledAvatars": {
+    "decoded": [
+      {
+        "url": "http://127.0.0.1:56627/media/qa-passenger-avatar.png",
+        "width": 192,
+        "height": 192
+      },
+      {
+        "url": "http://127.0.0.1:49669/media/page-passenger-avatar.png",
+        "width": 192,
+        "height": 192
+      }
+    ],
+    "requests": [
+      {
+        "url": "http://127.0.0.1:56627/media/qa-passenger-avatar.png",
+        "method": "GET",
+        "authorization": false
+      },
+      {
+        "url": "http://127.0.0.1:49669/media/page-passenger-avatar.png",
+        "method": "GET",
+        "authorization": false
+      }
+    ],
+    "initial": "Ф"
+  },
+  "brokenAvatars": {
+    "initials": [
+      "Һ",
+      "А"
+    ],
+    "replacedRequestId": 204,
+    "decoded": [
+      "http://127.0.0.1:56627/media/replaced-passenger.png",
+      192,
+      192
+    ],
+    "lateErrorKeptReplacement": true,
+    "requests": [
+      {
+        "path": "/media/missing-passenger.png",
+        "status": 404,
+        "method": "GET",
+        "authorization": false
+      },
+      {
+        "path": "/media/corrupt-passenger.png",
+        "status": 200,
+        "method": "GET",
+        "authorization": false
+      },
+      {
+        "path": "/media/replaced-passenger.png",
+        "status": 200,
+        "method": "GET",
+        "authorization": false
+      },
+      {
+        "path": "/media/corrupt-passenger.png",
+        "status": 200,
+        "method": "GET",
+        "authorization": false
+      }
+    ]
+  },
+  "assets": {
+    "RequestsFeedScreen-B_3lAt7E.js": "56670e16935944302cc69205936802f605ea11247283405af03a63d2d239a8c9",
+    "index-Dmz3nzIN.js": "f2951ccb8dd2e1693b9930e2504bf3e6a3d9815412f397eeac38447948479e7c"
+  }
+}

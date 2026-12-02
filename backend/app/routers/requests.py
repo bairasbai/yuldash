@@ -978,7 +978,7 @@ def _mutate_response(session, resp, changes, *checks):
     if changed.rowcount != 1:
         session.rollback()
         raise herr(409, "Предложение уже изменилось. Обнови отклики и проверь условия.",
-                   "Тәҡдим үҙгәргән инде. Яуаптарҙы яңырт та шарттарҙы тикшер.")
+                   "Тәҡдим үҙгәргән инде. Яуаптарҙы яңырт та шарттарҙы тикшер.", code="response_terms_changed")
 
 
 def _locked_response(session, response_id):
@@ -1023,6 +1023,7 @@ class CounterIn(BaseModel):
 
 class ResponseOut(BaseModel):
     id: int
+    request_id: int
     driver_id: int
     driver_name: str
     driver_avatar: str = ""
@@ -1154,7 +1155,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
     except (ValueError, TypeError, AttributeError):
         offered_ride = {}
     return ResponseOut(
-        id=r.id, driver_id=r.driver_id, driver_name=(d.name if d and d.name else "Водитель"),
+        id=r.id, request_id=r.request_id, driver_id=r.driver_id, driver_name=(d.name if d and d.name else "Водитель"),
         driver_avatar=(d.avatar_url if d else ""),
         driver_rating=(round(avg, 1) if cnt > 0 else None), price=r.price, comment=r.comment, status=r.status,
         accepted_booking_id=accepted_booking_id,
@@ -1711,14 +1712,13 @@ def accept_response(response_id: int, user: User = Depends(current_user), sessio
 
 @router.delete("/responses/{response_id}")
 def withdraw_response(response_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
-    """Водитель отзывает свой отклик на заявку — пока пассажир его не принял.
-    Только автор отклика; после accept (status=accepted) отозвать нельзя → 409
-    (поездка уже создана, за ней пассажир). Удаляем строку отклика."""
+    """Автор может отозвать отклик до принятия. Сохраняем строку в состоянии withdrawn."""
     _req, resp = _locked_response(session, response_id)
     if resp.driver_id != user.id:   # только свой отклик (даже админ чужой не трогает — это личное действие водителя)
         raise herr(403, "Можно отозвать только свой отклик", "Тик үҙ яуабыңды ғына кире алып була")
     if resp.status == "accepted":
-        raise herr(409, "Отклик уже принят — отозвать нельзя", "Яуап инде ҡабул ителгән — кире алып булмай")
+        raise herr(409, "Отклик уже принят — отозвать нельзя", "Яуап инде ҡабул ителгән — кире алып булмай",
+                   code="response_already_accepted")
     # Помечаем, а не удаляем. Раньше строка стиралась — и вместе с ней исчезал единственный след
     # того, что отклик БЫЛ. На этом держался поток уведомлений: откликнулся (пассажиру пуш) →
     # отозвал → откликнулся снова, и так сорок раз подряд (проверено запросом, аудит 2026-08-12,

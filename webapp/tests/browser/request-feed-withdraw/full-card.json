@@ -1,0 +1,31 @@
+{
+  "id": 103,
+  "passenger_name": "Пассажир проверки",
+  "passenger_avatar": "",
+  "from_city": "Ургаза",
+  "to_city": "Акъяр",
+  "desired_at": "2099-01-14T05:30:00",
+  "seats": 2,
+  "comment": "Встречаемся у остановки.",
+  "responded": true,
+  "my_response_id": 9105,
+  "prefs": [
+    "child",
+    "baggage",
+    "nosmoke"
+  ],
+  "detour_km": 39,
+  "max_price": 750,
+  "distance_km": 108.1,
+  "category": "hospital",
+  "passenger_rating": 4.5,
+  "passenger_rating_count": 2,
+  "passenger_verified": true,
+  "matched_ride_id": 31,
+  "matched_ride_from_city": "Сибай",
+  "matched_ride_to_city": "Акъяр",
+  "matched_ride_depart_at": "2099-01-14T05:30:00",
+  "matched_pickup_stop": "Ургаза",
+  "matched_dropoff_stop": "Акъяр",
+  "matched_segment_price": 500
+}

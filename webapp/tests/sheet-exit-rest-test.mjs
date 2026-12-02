@@ -230,8 +230,9 @@ const Respond = await load(
   autoStubs(
     "screens/RequestsFeedScreen.tsx",
     [
-      [/\/api\/client$/, `export class ApiError extends Error { constructor(m) { super(m); } } export const getSessionGeneration=()=>"test-owner";`],
-      [/\/api\/requests$/, `export const fetchRequestsFeed = () => (globalThis.__restExit.feed ? Promise.resolve({items:globalThis.__restExit.feed,partial:false}) : new Promise(() => {})); export const respondToRequest = (...a) => globalThis.__restExit.api("respond", ...a);`],
+      [/\/api\/client$/, `export class ApiError extends Error { constructor(m) { super(m); } } export const getSessionGeneration=()=>"test-owner",isAccountSession=()=>true,API_BASE="https://api.example.test";`],
+      [/\/auth\/AuthProvider$/, `export const useAuth=()=>({user:{id:8,role:'driver'}});`],
+      [/\/api\/requests$/, `export const withdrawResponse=async()=>({ok:true}),fetchMyResponses=async()=>[];export const fetchRequestsFeed = () => (globalThis.__restExit.feed ? Promise.resolve({items:globalThis.__restExit.feed,partial:false}) : new Promise(() => {})); export const respondToRequest = (...a) => globalThis.__restExit.api("respond", ...a);`],
       [/\/analytics$/, `export const track = (n) => globalThis.__restExit.calls.push(["track", n]);`],
       [/^react-router-dom$/, `export const useNavigate = () => () => {};`],
       [/\/useScrollMemory$/, `export const useScrollMemory = () => {};`],
@@ -941,15 +942,16 @@ await test("лента заявок: «место» склоняется по-р
   h.feed = seats.map((n, i) => ({ ...feedItem, id: 100 + i, seats: n }));
   const screen = mount(Respond.default, {});
   await settle(screen);
-  /** Подпись мест на каждой карточке: <span><b>N</b> место</span>. */
-  const shown = () =>
-    flat(screen.tree)
-      .filter((n) => n.type === "article")
-      .map((a) => text(flat(a).find((n) => n.type === "span" && [n.props.children].flat().some((c) => c?.type === "b"))));
-  assert.deepEqual(shown(), ["1 место", "2 места", "4 места", "5 мест", "11 мест", "12 мест", "21 место", "22 места", "25 мест"]);
+  // На экране число и заголовок отдельны, полная подпись группы сохраняет склонение для чтения.
+  const cells = () => flat(screen.tree).filter(n => n.type === "article")
+    .map(card => flat(card).find(n => n.props?.className === "request-card__metric"));
+  const labels = () => cells().map(cell => cell.props["aria-label"]);
+  assert.deepEqual(labels(), ["1 место", "2 места", "4 места", "5 мест", "11 мест", "12 мест", "21 место", "22 места", "25 мест"]);
+  assert.deepEqual(cells().map(text), seats.map(n => `${n}Мест`));
   h.lang = "ba";
   screen.render();
-  assert.deepEqual(shown(), seats.map((n) => `${n} урын`), "по-башкирски после числа существительное не меняется");
+  assert.deepEqual(labels(), seats.map(n => `${n} урын`));
+  assert.deepEqual(cells().map(text), seats.map(n => `${n}Урын`));
   h.lang = "ru";
 });
 

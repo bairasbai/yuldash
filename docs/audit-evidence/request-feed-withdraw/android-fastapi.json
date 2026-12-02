@@ -1,0 +1,611 @@
+{
+  "product_commit": "57fee38e3adccc7e7f4a642005f6e1cb985e221d",
+  "fixture_commit": "57fee38e3adccc7e7f4a642005f6e1cb985e221d",
+  "workflow_commit": "15378573934edc09fe2e80beb78596643d027768",
+  "run_id": 46948661133,
+  "job_id": 143703757212,
+  "job_url": "https://github.com/bairasbai/yuldash/actions/runs/46948661133/job/143703757212",
+  "workflow_url": "https://github.com/bairasbai/yuldash/blob/15378573934edc09fe2e80beb78596643d027768/.github/workflows/pr434-device.yml",
+  "source": "Four WITHDRAW_EVIDENCE records from the Android 11 job log, one fresh FastAPI/SQLite stand per case.",
+  "conclusion": "success",
+  "runs": [
+    {
+      "result": "PASS",
+      "stand": "850544d1ba0f44639e1c8f66bb0a0fa2",
+      "trial": "925926e6aea2c590",
+      "language": "ru",
+      "failure": "direct",
+      "android": {
+        "api_level": "30",
+        "apk_sha256": {
+          "com.yuldash.app": "254723e7f1182a8171da3c3a8c851c118cca133f25ac16f0ff0d57eba2cd983a",
+          "com.yuldash.app.test": "80f0f37b411a580c16c98269142e93f22ec410e4cd9be778d95ae1fbc7623796"
+        },
+        "app_uid": 10130,
+        "first_output_rules": {
+          "iptables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp-port-unreachable",
+          "ip6tables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp6-port-unreachable"
+        }
+      },
+      "screen": "RequestsFeedScreen",
+      "checkpoints": [
+        {
+          "stage": "kept",
+          "guest_and_auth_requests": [
+            {
+              "method": "GET",
+              "path": "/__qa/stand",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/health/ready",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/config/features",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/request-code",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/verify",
+              "status": 200
+            }
+          ],
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "offered"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [
+              7101
+            ],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "withdrawn",
+          "android_requests": [
+            {
+              "method": "DELETE",
+              "path": "/responses/7101",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "reopened",
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "result": "PASS",
+      "stand": "01ba9702d2934c87bdbc0d18b349b1d1",
+      "trial": "ba783fe8299bf666",
+      "language": "ru",
+      "failure": "after",
+      "android": {
+        "api_level": "30",
+        "apk_sha256": {
+          "com.yuldash.app": "254723e7f1182a8171da3c3a8c851c118cca133f25ac16f0ff0d57eba2cd983a",
+          "com.yuldash.app.test": "80f0f37b411a580c16c98269142e93f22ec410e4cd9be778d95ae1fbc7623796"
+        },
+        "app_uid": 10130,
+        "first_output_rules": {
+          "iptables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp-port-unreachable",
+          "ip6tables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp6-port-unreachable"
+        }
+      },
+      "screen": "RequestsFeedScreen",
+      "checkpoints": [
+        {
+          "stage": "kept",
+          "guest_and_auth_requests": [
+            {
+              "method": "GET",
+              "path": "/__qa/stand",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/health/ready",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/config/features",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/request-code",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/verify",
+              "status": 200
+            }
+          ],
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "offered"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [
+              7101
+            ],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "withdrawn",
+          "android_requests": [
+            {
+              "method": "DELETE",
+              "path": "/responses/7101",
+              "status": 200,
+              "outcome": "response_dropped_after_server",
+              "fault": "ba783fe8299bf666"
+            },
+            {
+              "method": "GET",
+              "path": "/responses/mine",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "reopened",
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "result": "PASS",
+      "stand": "58f39fef07a44fe48689b715ce3732a2",
+      "trial": "6862b9b2b845e589",
+      "language": "ba",
+      "failure": "direct",
+      "android": {
+        "api_level": "30",
+        "apk_sha256": {
+          "com.yuldash.app": "254723e7f1182a8171da3c3a8c851c118cca133f25ac16f0ff0d57eba2cd983a",
+          "com.yuldash.app.test": "80f0f37b411a580c16c98269142e93f22ec410e4cd9be778d95ae1fbc7623796"
+        },
+        "app_uid": 10130,
+        "first_output_rules": {
+          "iptables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp-port-unreachable",
+          "ip6tables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp6-port-unreachable"
+        }
+      },
+      "screen": "RequestsFeedScreen",
+      "checkpoints": [
+        {
+          "stage": "kept",
+          "guest_and_auth_requests": [
+            {
+              "method": "GET",
+              "path": "/__qa/stand",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/health/ready",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/config/features",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/request-code",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/verify",
+              "status": 200
+            }
+          ],
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "offered"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [
+              7101
+            ],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "withdrawn",
+          "android_requests": [
+            {
+              "method": "DELETE",
+              "path": "/responses/7101",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "reopened",
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "result": "PASS",
+      "stand": "428ae3fed1024663b17670a4b9043720",
+      "trial": "797487b9957b4767",
+      "language": "ba",
+      "failure": "after",
+      "android": {
+        "api_level": "30",
+        "apk_sha256": {
+          "com.yuldash.app": "254723e7f1182a8171da3c3a8c851c118cca133f25ac16f0ff0d57eba2cd983a",
+          "com.yuldash.app.test": "80f0f37b411a580c16c98269142e93f22ec410e4cd9be778d95ae1fbc7623796"
+        },
+        "app_uid": 10130,
+        "first_output_rules": {
+          "iptables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp-port-unreachable",
+          "ip6tables": "-A OUTPUT ! -o lo -m owner --uid-owner 10000-19999 -j REJECT --reject-with icmp6-port-unreachable"
+        }
+      },
+      "screen": "RequestsFeedScreen",
+      "checkpoints": [
+        {
+          "stage": "kept",
+          "guest_and_auth_requests": [
+            {
+              "method": "GET",
+              "path": "/__qa/stand",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/health/ready",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/config/features",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/request-code",
+              "status": 200
+            },
+            {
+              "method": "POST",
+              "path": "/auth/verify",
+              "status": 200
+            }
+          ],
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "offered"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [
+              7101
+            ],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "withdrawn",
+          "android_requests": [
+            {
+              "method": "DELETE",
+              "path": "/responses/7101",
+              "status": 200,
+              "outcome": "response_dropped_after_server",
+              "fault": "797487b9957b4767"
+            },
+            {
+              "method": "GET",
+              "path": "/responses/mine",
+              "status": 200
+            },
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        },
+        {
+          "stage": "reopened",
+          "android_requests": [
+            {
+              "method": "GET",
+              "path": "/requests/feed",
+              "status": 200
+            }
+          ],
+          "sqlite_id_request_driver_status": [
+            [
+              7100,
+              102,
+              2,
+              "offered"
+            ],
+            [
+              7101,
+              101,
+              2,
+              "withdrawn"
+            ]
+          ],
+          "passenger_response_ids": {
+            "101": [],
+            "102": [
+              7100
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
