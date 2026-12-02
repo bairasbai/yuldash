@@ -3,7 +3,7 @@
 //  Пассажир создаёт заявку «ищу попутку», водители откликаются,
 //  пассажир принимает отклик → создаётся бронь (booking_id).
 // ================================================================
-import { apiDelete, apiGet, apiPost } from "./client";
+import { apiCommand, apiDelete, apiGet, apiPost } from "./client";
 import { readListItems, type ListPayload } from "./listPayload";
 import type { Ride, RideCategory } from "./rides";
 
@@ -88,13 +88,14 @@ export interface RequestFeedItem {
  *  Поля торга аддитивны: сервер считает, чей сейчас ход, — клиент только рисует. */
 export interface ResponseItem {
   id: number;
+  request_id?: number; // Older servers omit this field.
   driver_id: number;
   driver_name: string;
   driver_avatar: string;
   driver_rating?: number | null;
   price: number; // первая цена водителя (историческая)
   comment: string;
-  status: string; // offered | accepted | declined
+  status: string; // offered | accepted | declined | withdrawn | expired
   accepted_booking_id?: number | null;
   // --- торг ---
   current_price: number; // что сейчас на столе — по ней и создастся поездка
@@ -245,8 +246,13 @@ export function consentToRequestTraveler(responseId: number, version: string, ge
   });
 }
 
+type WithdrawalOwner = { generation: string; userId: number; isCurrent: () => boolean };
+
 /** Мои отклики (водитель): GET /responses/mine — где я предложил цену и где ждут мой ход. */
-export function fetchMyResponses(signal?: AbortSignal): Promise<ResponseItem[]> {
+export function fetchMyResponses(signal?: AbortSignal, owner?: WithdrawalOwner): Promise<ResponseItem[]> {
+  if (owner) return apiCommand<ResponseItem[]>("/responses/mine", owner, {
+    method: "GET", signal, oneShot: true, allowAttempt: async () => owner.isCurrent(),
+  });
   return apiGet<ResponseItem[]>("/responses/mine", { signal });
 }
 
@@ -266,8 +272,12 @@ export function declineResponse(responseId: number, signal?: AbortSignal): Promi
 }
 
 /** Водитель убирает свой отклик совсем. */
-export function withdrawResponse(responseId: number, signal?: AbortSignal): Promise<{ ok: boolean }> {
-  return apiDelete<{ ok: boolean }>(`/responses/${responseId}`, { signal });
+export function withdrawResponse(responseId: number, signal?: AbortSignal, owner?: WithdrawalOwner): Promise<{ ok: boolean }> {
+  const path = `/responses/${responseId}`;
+  if (owner) return apiCommand<{ ok: boolean }>(path, owner, {
+    method: "DELETE", signal, oneShot: true, allowAttempt: async () => owner.isCurrent(),
+  });
+  return apiDelete<{ ok: boolean }>(path, { signal });
 }
 
 /** Подходящие поездки под мою заявку (GET /match/rides?request_id=).

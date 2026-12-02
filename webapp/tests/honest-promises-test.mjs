@@ -28,7 +28,7 @@ await t.test("cache: unknown methods and duplicates cannot create extra login bu
   cacheLoginMethods({ setItem() { throw Error("blocked"); } }, ["sms"]);
 });
 
-const clientMock = `export class ApiError extends Error {constructor(status,message='fixture',code=''){super(message);this.status=status;this.code=code;}}globalThis.__honestPromises.ApiError=ApiError;
+const clientMock = `export const isAccountSession=()=>true;export class ApiError extends Error {constructor(status,message='fixture',code=''){super(message);this.status=status;this.code=code;}}globalThis.__honestPromises.ApiError=ApiError;
 export const getSessionGeneration=()=>'guest',apiPost=async()=>({});`;
 const authMock = `export const TELEGRAM_BOT='fixture',lastLoginMethods=()=>globalThis.__honestPromises.cached??['telegram'];
 export const fetchLoginMethods=async()=>{const h=globalThis.__honestPromises;h.loads++;if(h.offline)throw Error('offline');return h.held?h.held.promise:h.methods;};
@@ -101,7 +101,8 @@ for (const lang of ["ru", "ba"]) {
   const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/components/PartialFeedNotice", "/utils/format", "/utils/serverTime"], mocks: {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
     "/api/driver": "export const fetchDriverRides=async()=>{const h=globalThis.__honestPromises;h.ownRideReads++;return h.ownRides??[{status:'active'}];};",
-    "/api/requests": "export const fetchRequestsFeed=async()=>({items:globalThis.__honestPromises.feedItems,partial:globalThis.__honestPromises.partial}),respondToRequest=async()=>({});",
+    "/auth/AuthProvider": "export const useAuth=()=>({user:{id:8,role:'driver'}});",
+    "/api/requests": "export const fetchMyResponses=async()=>[],withdrawResponse=async()=>({ok:true}),fetchRequestsFeed=async()=>({items:globalThis.__honestPromises.feedItems,partial:globalThis.__honestPromises.partial}),respondToRequest=async()=>({});",
   } });
   await t.test(`${lang}: request feed distinguishes all three completed search states`, async () => {
     const Notice = await bundleComponent("src/components/PartialFeedNotice.tsx", { mocks: { "/i18n/lang": langMock(lang) } });

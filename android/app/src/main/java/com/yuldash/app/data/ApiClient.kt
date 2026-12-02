@@ -186,7 +186,7 @@ object ApiClient {
         401 -> if (ba) "Сессия бөттө. Яңынан ин." else "Сессия истекла. Войди заново."
         403 -> if (ba) "Был эшкә рөхсәт юҡ." else "Нет доступа к этому действию."
         404 -> if (ba) "Табылманы." else "Не найдено."
-        409 -> if (ba) "Хәл үҙгәргән — экранды яңырт." else "Уже изменилось — обнови экран."
+        409 -> if (ba) "Хәл үҙгәргән — экранды яңырт." else "Состояние изменилось — обнови экран."
         // Файл не влез. Ответ может прийти и не от нашего кода: nginx режет слишком большое
         // тело раньше приложения и отдаёт голый 413 без пояснения. Без своего текста человек
         // видел «Не получилось. Повтори.» — повторял, снова упирался и не понимал, что дело
@@ -1506,19 +1506,15 @@ object ApiClient {
         }
 
     suspend fun getRequestResponses(requestId: Int): Result<List<ResponseDto>> =
-        call("GET", "/requests/$requestId/responses", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { arr.getJSONObject(it).toResponseDto() }
-        }
+        call("GET", "/requests/$requestId/responses", null, auth = true).mapCatching(::parseResponseList)
 
     /** Водитель: мои отклики — где я предложил цену и где мне ответили встречной.
      *  Без этого списка второй круг торга не работал бы: встречную цену водитель видел бы
      *  только в пуше и, пропустив его, терял бы сделку. */
-    suspend fun getMyResponses(): Result<List<ResponseDto>> =
-        call("GET", "/responses/mine", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { arr.getJSONObject(it).toResponseDto() }
-        }
+    suspend fun getMyResponses(withdrawSession: Long? = null): Result<List<ResponseDto>> =
+        call("GET", "/responses/mine", null, auth = true, expectedGeneration = withdrawSession,
+            retryOnNetwork = withdrawSession == null, withoutAuthReplay = withdrawSession != null,
+            singleAttemptMutation = withdrawSession != null, arrayResponse = withdrawSession != null).mapCatching(::parseResponseList)
 
     /** Встречная цена: «а за 400 поедешь?». Ходят по очереди, обе стороны, лимит — 3 хода на брата.
      *  409 — сейчас ход другой стороны или торг исчерпан (текст ошибки двуязычный, показываем как есть). */
@@ -1535,12 +1531,14 @@ object ApiClient {
     /** Принять цену, которая сейчас на столе → booking_id. Принимает тот, чей ход. */
     suspend fun acceptResponse(responseId: Int): Result<Int> =
         call("POST", "/responses/$responseId/accept", JSONObject(), auth = true).mapCatching {
-            requireNotNull(it.responseBookingId("booking_id")) { "Invalid accepted booking response" }
+            requireNotNull(it.positiveIntId("booking_id")) { "Invalid accepted booking response" }
         }.onSuccess { Analytics.log("accept_response") }
 
     /** Водитель отзывает свой отклик — пока пассажир его не принял (после accept сервер вернёт 409). */
-    suspend fun deleteResponse(responseId: Int): Result<Unit> =
-        call("DELETE", "/responses/$responseId", null, auth = true).map { }.onSuccess { Analytics.log("withdraw_response") }
+    suspend fun deleteResponse(responseId: Int, session: Long = queueSessionGeneration()): Result<Unit> =
+        call("DELETE", "/responses/$responseId", null, auth = true, expectedGeneration = session,
+            retryOnNetwork = false, withoutAuthReplay = true, singleAttemptMutation = true)
+            .mapCatching { require(it.opt("ok") == true) }.onSuccess { Analytics.log("withdraw_response") }
 
     // ---------- Админ: модерация водителей + жалобы ----------
     suspend fun getPendingDrivers(): Result<List<PendingDriverDto>> =
@@ -3675,7 +3673,7 @@ object ApiClient {
                     val request = Request.Builder().url((expectedBase ?: BASE) + path).method(method, requestBody).headers(headers).build()
                     snapshotRead?.startWire(auth && !usedToken.isNullOrBlank())
                     if (admitWire?.invoke() == false) return@withContext staleSession()
-                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs).newCall(request)
+                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs, singleRead = idempotent && singleAttemptMutation).newCall(request)
                     navigation?.attach(call)
                     navigationCall = call
                     mutationResponse = call.execute()

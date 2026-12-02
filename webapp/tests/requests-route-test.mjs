@@ -5,22 +5,25 @@ const t = checker();
 const h = globalThis.__requestRoute = { generation: "a", sent: [], feed: [], routes: [], done: [], closed: 0 };
 const item = { id: 22, passenger_name: "Тест", from_city: "Ургаза", to_city: "Бурибай", seats: 1, prefs: [], responded: false,
   matched_ride_id: 7, matched_ride_from_city: "Сибай", matched_ride_to_city: "Акъяр", matched_ride_depart_at: "2030-01-02T10:00:00Z", matched_pickup_stop: "Ургаза", matched_dropoff_stop: "Бурибай", detour_km: 0 };
-const apiMock = `export const fetchRequestsFeed=(signal,onRoute)=>{globalThis.__requestRoute.feed.push({signal,onRoute});return Promise.resolve(globalThis.__requestRoute.fetch?.()??globalThis.__requestRoute.items??[]).then(items=>({items,partial:false}))};
+const apiMock = `export const withdrawResponse=(...args)=>globalThis.__requestRoute.withdraw(...args);
+  export const fetchMyResponses=(...args)=>globalThis.__requestRoute.history(...args);
+  export const fetchRequestsFeed=(signal,onRoute)=>{globalThis.__requestRoute.feed.push({signal,onRoute});return Promise.resolve(globalThis.__requestRoute.fetch?.()??globalThis.__requestRoute.items??[]).then(items=>({items,partial:false}))};
   export const respondToRequest=(...args)=>{globalThis.__requestRoute.sent.push(args);return globalThis.__requestRoute.send?.()??Promise.resolve({id:82})};`;
-const clientMock = `export class ApiError extends Error {constructor(status,message='fixture'){super(message);this.status=status;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation;`;
-const mocks = lang => ({ "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
+const clientMock = `export class ApiError extends Error {constructor(status,message='fixture',code=''){super(message);this.status=status;this.code=code;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation; export const isAccountSession=o=>o.userId===8&&o.generation===getSessionGeneration();`;
+const mocks = lang => ({ "/auth/AuthProvider": "export const useAuth=()=>({user:{id:8,role:globalThis.__requestRoute.role??'driver'}});", "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__requestRoute.routes.push(a);export const useParams=()=>({id:'22'});`,
   "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,dialogProps:{},close:()=>globalThis.__requestRoute.closed++});`,
   "/utils/format": `export const formatWhen=v=>v??'',pluralRu=(n,s)=>s,priceLabel=v=>String(v);`,
 });
 for (const lang of ["ru", "ba"]) {
   const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { mocks: mocks(lang) });
+  const FeedError = h.ApiError;
   const Respond = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { mocks: mocks(lang), exportName: "RespondSheet" });
   const Note = await bundleComponent("src/components/ResponseRouteNote.tsx", { mocks: mocks(lang) });
   const createClient = `export class ApiError extends Error {};
     export const getSessionGeneration=()=>globalThis.__requestRoute.generation;
     export const apiPost=async(path,body)=>{globalThis.__requestRoute.created.push({path,body});return{id:91}};
-    export const apiGet=async()=>[],apiDelete=async()=>{};`;
+    export const apiGet=async()=>[],apiDelete=async()=>{},apiCommand=async()=>{};`;
   const CreateRequest = await bundleComponent("src/screens/CreateRequestScreen.tsx", {
     real: ["/api/requests", "/components/StopSuggestField"],
     mocks: { ...mocks(lang), "/api/client": createClient, "./client": createClient,
@@ -85,6 +88,130 @@ for (const lang of ["ru", "ba"]) {
     h.items = []; await s.settle(); assert.equal(h.feed.at(-1).onRoute, true); assert.equal(h.feed[0].signal.aborted, true);
     assert.ok(text(s.tree).includes(lang === "ru" ? "По твоим маршрутам заявок пока нет" : "Һинең юлдарың буйынса әлегә заявкалар юҡ"));
     assert.ok(button(s.tree, lang === "ru" ? "Все заявки" : "Бөтә заявкалар")); s.unmount(); assert.equal(h.feed.at(-1).signal.aborted, true);
+  });
+  const a = (ru, ba) => lang === "ru" ? ru : ba;
+  const withdrawLabel = a("Отозвать", "Кире алыу");
+  const offered = { ...item, responded: true, my_response_id: 82 };
+  const historyRow = { id: 82, request_id: item.id, status: "withdrawn" };
+  const dialog = s => all(s.tree).find(n => n.type === "AlertDialog");
+  const notice = s => text(all(s.tree).find(n => n.props?.role === "status"));
+  async function withdrawalFeed(items = [offered]) {
+    h.feed = []; h.items = items; h.fetch = undefined; h.generation = "driver-session"; h.role = "driver";
+    const calls = { del: [], history: [] };
+    h.withdraw = async (...args) => { calls.del.push(args); return { ok: true }; };
+    h.history = async (...args) => { calls.history.push(args); return []; };
+    const f = mount(Feed); await f.settle();
+    return { f, calls, open: async () => { button(f.tree, withdrawLabel).props.onClick(); await f.settle(); return dialog(f).props; } };
+  }
+  await t.test(`${lang}: отозвать можно только свой действительный ID, в том числе сразу после отправки`, async () => {
+    const { f, calls, open } = await withdrawalFeed([item, ...[null, 0, -3, 1.4, "82", 2_147_483_648].map((id, n) => ({
+      ...offered, id: 50 + n, my_response_id: id,
+    })), { ...offered, id: 0 }, { ...item, id: 60, my_response_id: 88 }, { ...offered, responded: "true" }]);
+    try {
+      assert.equal(button(f.tree, withdrawLabel), undefined);
+      assert.ok(text(f.tree).includes(a("Отклик отправлен", "Яуап ебәрелде")));
+      button(f.tree, a("Предложить поездку", "Сәфәр тәҡдим итеү")).props.onClick(); await f.settle();
+      const sheet = all(f.tree).find(n => n.type?.name === "RespondSheet");
+      sheet.props.onDone(182); sheet.props.onClose(); await f.settle();
+      const first = await open();
+      assert.equal(first.title, a("Отозвать отклик?", "Яуапты кире аларғамы?"));
+      assert.ok(first.text.includes("Ургаза → Бурибай"));
+      assert.equal(first.dismiss.label, a("Оставить", "Ҡалдырыу"));
+      first.dismiss.onClick(); await f.settle(); assert.equal(dialog(f), undefined);
+      const reopened = await open();
+      first.onClose(); await f.settle(); assert.ok(dialog(f), "old close cannot dismiss a reopened dialog");
+      await first.confirm.onClick(); assert.equal(calls.del.length, 0, "old confirmation is stale");
+      h.items = [item];
+      await reopened.confirm.onClick(); await f.settle();
+      assert.deepEqual(calls.del.map(([id]) => id), [182]);
+      assert.equal(calls.history.length, 0); assert.equal(h.feed.length, 2);
+      assert.equal(notice(f), a("Отклик отозван", "Яуап кире алынды"));
+      assert.equal(button(f.tree, withdrawLabel), undefined);
+    } finally { f.unmount(); }
+  });
+  await t.test(`${lang}: двойное подтверждение даёт один DELETE, окно и активный фильтр переживают ожидание`, async () => {
+    const { f, open } = await withdrawalFeed();
+    try {
+      button(f.tree, a("По пути", "Юл ыңғайында")).props.onClick(); await f.settle();
+      let release; const sends = [];
+      h.withdraw = (...args) => { sends.push(args); return new Promise(r => { release = r; }); };
+      const d = await open(); const first = d.confirm.onClick();
+      await d.confirm.onClick(); d.onClose(); d.dismiss.onClick(); await f.settle();
+      assert.equal(dialog(f).props.dismiss.disabled, true);
+      assert.equal(dialog(f).props.confirm.disabled, true);
+      assert.equal(dialog(f).props.confirm.label, a("Отзываем…", "Кире алабыҙ…"));
+      assert.equal(sends.length, 1); assert.equal(sends[0][0], 82);
+      h.items = [item]; release({ ok:true }); await first; await f.settle();
+      assert.equal(dialog(f), undefined); assert.equal(h.feed.at(-1).onRoute, true);
+    } finally { f.unmount(); }
+  });
+  await t.test(`${lang}: 409 различает принятие и изменение условий; отказ 403 оставляет диалог`, async () => {
+    const accepted = a("Пассажир уже принял отклик — отозвать нельзя.", "Пассажир яуапты ҡабул иткән — кире алып булмай.");
+    const changed = a("Предложение уже изменилось.", "Тәҡдим үҙгәргән инде.");
+    for (const [error, message] of [[new FeedError(409, "server", "response_already_accepted"), accepted],
+      [new FeedError(409, changed, "response_terms_changed"), changed], [new FeedError(409, changed), changed],
+      [new FeedError(409, ""), a("Состояние изменилось — обнови экран.", "Хәл үҙгәргән — экранды яңырт.")],
+      [new FeedError(403, "denied"), "denied"]]) {
+      const { f, calls, open } = await withdrawalFeed();
+      try {
+        h.withdraw = async () => { throw error; };
+        await (await open()).confirm.onClick(); await f.settle();
+        assert.equal(calls.history.length, 0);
+        if (error.status === 409) {
+          assert.equal(dialog(f), undefined); assert.equal(notice(f), message); assert.equal(h.feed.length, 2);
+        } else {
+          assert.equal(text(dialog(f)), message); assert.equal(dialog(f).props.confirm.disabled, false); assert.equal(h.feed.length, 1);
+        }
+      } finally { f.unmount(); }
+    }
+  });
+  await t.test(`${lang}: при неизвестном исходе сверяется только точный отклик, без второго DELETE`, async () => {
+    const unclear = a("Не удалось подтвердить отзыв. Проверь сеть и повтори.", "Яуаптың кире алыныуын раҫлап булманы. Сетте тикшереп ҡабатла.");
+    for (const [result, rows, expected] of [
+      [new TypeError("interrupted"), [historyRow], a("Отклик отозван", "Яуап кире алынды")],
+      [{ ok:"true" }, [{ ...historyRow, status:"accepted" }], a("Пассажир уже принял отклик — отозвать нельзя.", "Пассажир яуапты ҡабул иткән — кире алып булмай.")],
+      [new FeedError(408), [], ""], [new FeedError(503), new Error("offline"), ""],
+      [null, [{ ...historyRow, request_id:undefined }], ""], [{ ok: false }, [{ ...historyRow, request_id:99 }], ""],
+      [new FeedError(0), [{ ...historyRow, id: "82" }], ""], [undefined, [{ ...historyRow, status:"offered" }], ""],
+      [{}, [historyRow, historyRow], ""],
+    ]) {
+      const { f, open } = await withdrawalFeed(); const calls = [];
+      h.withdraw = async (id, signal) => { calls.push(["delete", id, signal]); if (result instanceof Error) throw result; return result; };
+      h.history = async signal => { calls.push(["history", signal]); if (rows instanceof Error) throw rows; return rows; };
+      try {
+        await (await open()).confirm.onClick(); await f.settle();
+        assert.deepEqual(calls.map(([kind]) => kind), ["delete", "history"]);
+        assert.equal(calls[0][1], 82); assert.equal(calls[0][2], calls[1][1]);
+        assert.equal(notice(f), expected);
+        if (expected) { assert.equal(dialog(f), undefined); assert.equal(h.feed.length, 2); }
+        else {
+          assert.equal(h.feed.length, 1); assert.equal(text(dialog(f)), unclear);
+          const d = dialog(f).props; assert.equal(d.confirm.disabled, false);
+          h.withdraw = async () => ({ ok:true }); await d.confirm.onClick(); await f.settle();
+          assert.equal(dialog(f), undefined); assert.equal(h.feed.length, 2);
+        }
+      } finally { f.unmount(); }
+    }
+  });
+  await t.test(`${lang}: поздний DELETE/GET после смены роли, аккаунта или ухода не трогает новую ленту`, async () => {
+    for (const phase of ["delete", "history"]) for (const change of ["unmount", "account", "role"]) {
+      const { f, open } = await withdrawalFeed();
+      let release, signal; let reads = 0;
+      const held = s => { signal = s; return new Promise(r => { release = r; }); };
+      h.withdraw = async (_id, s) => phase === "delete" ? held(s) : null;
+      h.history = async s => { reads++; return held(s); };
+      try {
+        const d = await open(); const p = d.confirm.onClick(); await f.settle();
+        if (change === "unmount") f.unmount();
+        else { if (change === "role") h.role = "passenger"; else h.generation = "new-account"; h.items=[]; f.render(); await f.settle(); }
+        assert.equal(signal.aborted, true);
+        const loads = h.feed.length; release(phase === "delete" ? null : [historyRow]); await p; await f.settle();
+        assert.equal(reads, phase === "delete" ? 0 : 1);
+        assert.equal(h.feed.length, loads); assert.equal(notice(f), "");
+        if (change !== "unmount") assert.equal(dialog(f), undefined);
+      } finally { f.unmount(); }
+    }
+    h.role = "driver";
   });
   await t.test(`${lang}: без выбора рейса POST закрыт; свой рейс и отдельная поездка отправляют разные тела`, async () => {
     for (const choice of [0, 1]) {
@@ -209,7 +336,7 @@ for (const lang of ["ru", "ba"]) {
     export const declineResponse=()=>{const h=globalThis.__requestRoute;h.responseActions.push('decline');return h.decline ? h.decline() : Promise.resolve({ok:true})};`;
   const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: { ...mocks(lang), "/api/requests": responsesApi } });
   h.parseHistory = await bundleComponent("src/api/requests.ts", { exportName: "parseBargainHistory",
-    mocks: { "./client": "export const apiGet=()=>{},apiPost=()=>{},apiDelete=()=>{};" } });
+    mocks: { "./client": "export const apiGet=()=>{},apiPost=()=>{},apiDelete=()=>{},apiCommand=()=>{};" } });
   const Trail = await bundleComponent("src/components/BargainTrail.tsx", { mocks: { "/i18n/lang": langMock(lang) } });
   const offer = { id: 32, driver_id: 8, driver_name: "Тест", status: "offered", price: 700, current_price: 600,
     can_accept: true, can_counter: true, bargain_rounds: 1, bargain_history: "d:700,p:600" };
@@ -396,11 +523,21 @@ for (const lang of ["ru", "ba"]) {
 
 await t.test("API: on_route=true идёт на сервер; ride_id присутствует только при явной привязке, AbortSignal передаётся", async () => {
   h.api = [];
-  const opts = { mocks: { "./client": `export const apiGet=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve([])};export const apiPost=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve({})};export const apiDelete=()=>{};` } };
+  const opts = { mocks: { "./client": `export const apiGet=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve([])};export const apiPost=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve({})};export const apiDelete=()=>{},apiCommand=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve([])};` } };
   const feed = await bundleComponent("src/api/requests.ts", { ...opts, exportName: "fetchRequestsFeed" });
   const respond = await bundleComponent("src/api/requests.ts", { ...opts, exportName: "respondToRequest" });
   const ac = new AbortController(); await feed(ac.signal, true); assert.equal(h.api[0][0], "/requests/feed?on_route=true"); assert.equal(h.api[0][1].signal, ac.signal);
   await respond(22, 500, "", 7, ac.signal); assert.deepEqual(h.api[1][1], { price: 500, comment: "", ride_id: 7 }); assert.equal(h.api[1][2].signal, ac.signal);
   await respond(22, 500, ""); assert.deepEqual(h.api[2][1], { price: 500, comment: "" }); assert.ok(!("ride_id" in h.api[2][1]));
+  const del = await bundleComponent("src/api/requests.ts", { ...opts, exportName: "withdrawResponse" });
+  const history = await bundleComponent("src/api/requests.ts", { ...opts, exportName: "fetchMyResponses" });
+  let allowed = true;
+  const owner = { generation: "driver-session", userId: 8, isCurrent: () => allowed };
+  await del(82, ac.signal, owner); await history(ac.signal, owner);
+  assert.deepEqual(h.api.slice(3).map(([path, account, options]) => [path, account, options.method, options.signal, options.oneShot]), [
+    ["/responses/82", owner, "DELETE", ac.signal, true], ["/responses/mine", owner, "GET", ac.signal, true],
+  ]);
+  assert.equal(await h.api[3][2].allowAttempt(), true); allowed = false;
+  assert.equal(await h.api[3][2].allowAttempt(), false); assert.equal(await h.api[4][2].allowAttempt(), false);
 });
 t.done();

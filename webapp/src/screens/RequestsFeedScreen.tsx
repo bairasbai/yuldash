@@ -6,9 +6,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import AlertDialog from "../components/AlertDialog";
+import { ApiError, getSessionGeneration, isAccountSession } from "../api/client";
 import {
   fetchRequestsFeed,
+  fetchMyResponses,
+  withdrawResponse,
   respondToRequest,
   type RequestFeedItem,
 } from "../api/requests";
@@ -17,7 +21,7 @@ import { serverDate } from "../utils/serverTime";
 import { LoadingList, ErrorState } from "../components/States";
 import { useSheetExit } from "../components/useSheetExit";
 import { SubHeader } from "./ConsentsScreen";
-import { IconArrow, IconRequest, IconCheck } from "../components/Icons";
+import { IconArrow, IconRequest, IconCheckCircle } from "../components/Icons";
 import { formatWhen, pluralRu } from "../utils/format";
 import { useScrollMemory } from "../utils/useScrollMemory";
 import { track } from "../analytics";
@@ -37,6 +41,18 @@ const PREF_LABEL: Record<string, [string, string]> = {
 const PAGE = 30;
 type FeedFilter = "all" | "along" | "today";
 
+type Withdrawal = {
+  item: RequestFeedItem;
+  responseId: number;
+  userId: number;
+  owner: string;
+  controller?: AbortController;
+};
+
+function validRequestId(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
+}
+
 export default function RequestsFeedScreen() {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
@@ -55,11 +71,23 @@ export default function RequestsFeedScreen() {
   const onRoute = filter === "along";
   const [hasOwnRides, setHasOwnRides] = useState<boolean | null>(null);
   const generation = getSessionGeneration();
+  const { user } = useAuth();
+  const owner = JSON.stringify([generation, user?.id, user?.role]);
+  const feedOwner = useRef<string | null>(null);
+  const activeWithdrawal = useRef<Withdrawal | null>(null);
+  const [withdrawal, setWithdrawal] = useState<Withdrawal | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawError, setWithdrawError] = useState("");
+  const [notice, setNotice] = useState<{ owner: string; message: string } | null>(null);
   const loading = useRef<AbortController | null>(null);
   const mounted = useRef(true);
 
   const load = useCallback(() => {
     loading.current?.abort();
+    feedOwner.current = null;
+    activeWithdrawal.current?.controller?.abort();
+    activeWithdrawal.current = null;
+    setWithdrawal(null); setWithdrawError(""); setWithdrawing(false);
     const ac = new AbortController(); loading.current = ac;
     const signal = ac.signal;
     setStatus("loading");
@@ -67,6 +95,7 @@ export default function RequestsFeedScreen() {
     fetchRequestsFeed(signal, onRoute)
       .then((list) => {
         if (!mounted.current || signal.aborted || generation !== getSessionGeneration()) return;
+        feedOwner.current = owner;
         setItems(list.items);
         setPartial(list.partial);
         setStatus("ready");
@@ -83,13 +112,85 @@ export default function RequestsFeedScreen() {
         if (!mounted.current || signal.aborted || generation !== getSessionGeneration() || e?.name === "AbortError") return;
         setStatus("error");
       });
-  }, [onRoute, generation]);
+  }, [onRoute, generation, owner]);
 
   useEffect(() => {
     mounted.current = true;
+    setNotice(null);
     load();
-    return () => { mounted.current = false; loading.current?.abort(); };
+    return () => {
+      mounted.current = false;
+      loading.current?.abort();
+      activeWithdrawal.current?.controller?.abort();
+      activeWithdrawal.current = null;
+      feedOwner.current = null;
+    };
   }, [load]);
+
+  function openWithdrawal(item: RequestFeedItem) {
+    if (!mounted.current || generation !== getSessionGeneration() || owner !== feedOwner.current ||
+        activeWithdrawal.current || item.responded !== true || !validRequestId(item.id) || !validRequestId(item.my_response_id) ||
+        !user || !isAccountSession({ generation, userId: user.id })) return;
+    const target = { item, responseId: item.my_response_id, userId: user.id, owner };
+    activeWithdrawal.current = target;
+    setWithdrawal(target); setWithdrawError(""); setNotice(null);
+  }
+
+  function dismissWithdrawal(target: Withdrawal) {
+    if (activeWithdrawal.current !== target || target.controller) return;
+    activeWithdrawal.current = null;
+    setWithdrawal(null); setWithdrawError("");
+  }
+
+  async function confirmWithdrawal(target: Withdrawal) {
+    const account = { generation, userId: target.userId };
+    const current = () => mounted.current && activeWithdrawal.current === target &&
+      target.owner === feedOwner.current && isAccountSession(account);
+    if (!current() || target.controller) return;
+    const ac = new AbortController();
+    const access = { ...account, isCurrent: current };
+    target.controller = ac;
+    setWithdrawing(true); setWithdrawError("");
+    const withdrawn = appText("Отклик отозван", "Яуап кире алынды");
+    const accepted = appText("Пассажир уже принял отклик — отозвать нельзя.", "Пассажир яуапты ҡабул иткән — кире алып булмай.");
+    function finish(message: string) {
+      load();
+      setNotice({ owner, message });
+    }
+    try {
+      try {
+        const result = await withdrawResponse(target.responseId, ac.signal, access);
+        if (!current()) return;
+        if (result?.ok === true) { finish(withdrawn); return; }
+      } catch (error) {
+        if (!current()) return;
+        if (error instanceof ApiError && error.status === 409) {
+          const message = error.code === "response_already_accepted" ? accepted :
+            error.message || appText("Состояние изменилось — обнови экран.", "Хәл үҙгәргән — экранды яңырт.");
+          finish(message); return;
+        }
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+          if (error.status === 401) {
+            setWithdrawError(appText("Сессия истекла. Войди заново.", "Сессия бөттө. Яңынан ин."));
+            return;
+          }
+          setWithdrawError(error.message || appText("Не удалось отозвать. Проверь сеть и повтори.", "Кире алып булманы. Сетте тикшереп ҡабатла."));
+          return;
+        }
+      }
+
+      // A lost reply may follow a committed DELETE. Only the driver's exact stored response can settle it.
+      const history = await fetchMyResponses(ac.signal, access).catch(() => null);
+      if (!current()) return;
+      const matches = Array.isArray(history) ? history.filter(row => row?.id === target.responseId) : [];
+      const row = matches.length === 1 && matches[0].request_id === target.item.id ? matches[0] : null;
+      if (row?.status === "withdrawn") { finish(withdrawn); return; }
+      if (row?.status === "accepted") { finish(accepted); return; }
+      setWithdrawError(appText("Не удалось подтвердить отзыв. Проверь сеть и повтори.", "Яуаптың кире алыныуын раҫлап булманы. Сетте тикшереп ҡабатла."));
+    } finally {
+      if (current()) { target.controller = undefined; setWithdrawing(false); }
+    }
+  }
 
   function selectFilter(next: FeedFilter) {
     setFilter(next);
@@ -144,6 +245,7 @@ export default function RequestsFeedScreen() {
         ))}
       </div>
 
+      {notice?.owner === owner && <p className="notice" role="status">{notice.message}</p>}
       {status === "loading" && <LoadingList count={4} />}
       {status === "error" && <ErrorState onRetry={load}
         title={appText("Не удалось загрузить заявки. Проверь сеть.", "Заявкаларҙы йөкләп булманы. Сетте тикшер.")}
@@ -220,11 +322,7 @@ export default function RequestsFeedScreen() {
                     </span>
                     <div className="ride-card__driver-name">{it.passenger_name}</div>
                   </div>
-                  {it.responded ? (
-                    <span className="badge badge--mint">
-                      <IconCheck size={14} /> {appText("Ты откликнулся", "Яуап бирҙең")}
-                    </span>
-                  ) : (
+                  {it.responded !== true && (
                     <button
                       type="button"
                       className="btn-soft"
@@ -235,6 +333,13 @@ export default function RequestsFeedScreen() {
                     </button>
                   )}
                 </div>
+                {it.responded === true && <div className="request-feed__response">
+                  <span className="request-feed__sent"><IconCheckCircle size={18} /> {appText("Отклик отправлен", "Яуап ебәрелде")}</span>
+                  {validRequestId(it.id) && validRequestId(it.my_response_id) &&
+                    <button type="button" className="btn-ghost danger-text" onClick={() => openWithdrawal(it)}>
+                      {appText("Отозвать", "Кире алыу")}
+                    </button>}
+                </div>}
               </article>
             ))}
 
@@ -255,6 +360,18 @@ export default function RequestsFeedScreen() {
 
       {status === "ready" && partial && visibleItems.length > 0 && <PartialFeedNotice />}
 
+      {withdrawal?.owner === owner && <AlertDialog modal
+        title={appText("Отозвать отклик?", "Яуапты кире аларғамы?")}
+        descriptionId="request-feed-withdraw-description"
+        text={appText(`Пассажир больше не увидит твой отклик на «${withdrawal.item.from_city} → ${withdrawal.item.to_city}».`,
+          `Пассажир «${withdrawal.item.from_city} → ${withdrawal.item.to_city}» яуабыңды башҡа күрмәйәсәк.`)}
+        dismiss={{ label: appText("Оставить", "Ҡалдырыу"), tone: "muted", disabled: withdrawing, onClick: () => dismissWithdrawal(withdrawal) }}
+        confirm={{ label: withdrawing ? appText("Отзываем…", "Кире алабыҙ…") : appText("Отозвать", "Кире алыу"),
+          tone: "danger", disabled: withdrawing, onClick: () => confirmWithdrawal(withdrawal) }}
+        onClose={() => dismissWithdrawal(withdrawal)}
+      >
+        {withdrawError && <p className="auth__error" role="alert">{withdrawError}</p>}
+      </AlertDialog>}
       {respondTo && (
         <RespondSheet
           key={`${generation}:${respondTo.id}`}

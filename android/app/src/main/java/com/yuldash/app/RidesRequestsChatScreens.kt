@@ -2372,7 +2372,7 @@ private fun PremiumPassengerRequestCard(
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(7.dp))
                         Text(appText("Отклик отправлен", "Яуап ебәрелде"), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        if (request.myResponseId != null) TextButton(onClick = onWithdraw) { Text(appText("Отозвать", "Кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        if (request.id > 0 && request.myResponseId != null) TextButton(onClick = onWithdraw) { Text(appText("Отозвать", "Кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                     }
                 }
             } else {

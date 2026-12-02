@@ -4,7 +4,7 @@
 //  или зелёное — по смыслу действия, «отмена» всегда зелёная. Янтарное — «Позвать помощь»
 //  (Android RoadsideHelp.kt: CanonWarn — не тревога, но и не обычное действие).
 // ================================================================
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 export type AlertTone = "danger" | "green" | "warn";
 
@@ -12,6 +12,7 @@ export default function AlertDialog({
   title,
   text,
   descriptionId,
+  modal = false,
   children,
   confirm,
   dismiss,
@@ -20,24 +21,34 @@ export default function AlertDialog({
   title: string;
   text?: string;
   descriptionId?: string;
+  /** Keep keyboard focus and background actions inside a native modal until it closes. */
+  modal?: boolean;
   children?: ReactNode;
   confirm?: { label: string; tone?: AlertTone; onClick: () => void; disabled?: boolean; busy?: boolean };
   dismiss?: { label: string; onClick: () => void; disabled?: boolean; tone?: "green" | "muted" };
   /** Тап по затемнению и Esc. */
   onClose: () => void;
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [modal]);
+  useEffect(() => {
+    if (modal) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [modal, onClose]);
 
-  return (
-    <div className="adlg-backdrop" onClick={onClose} role="presentation">
-      <div className="adlg" role="alertdialog" aria-modal="true" aria-label={title}
-        aria-describedby={text ? descriptionId : undefined} onClick={(e) => e.stopPropagation()}>
+  const semantics = { role: "alertdialog", "aria-modal": true, "aria-label": title,
+    "aria-describedby": text ? descriptionId : undefined } as const;
+  const panel = (
+      <div className="adlg" {...(modal ? {} : semantics)} onClick={(e) => e.stopPropagation()}>
         <h2 className="adlg__title">{title}</h2>
         {text && <p className="adlg__text" id={descriptionId}>{text}</p>}
         {children}
@@ -61,6 +72,12 @@ export default function AlertDialog({
           </div>
         )}
       </div>
-    </div>
   );
+
+  return modal ? (
+    <dialog ref={dialogRef} className="adlg-backdrop adlg-backdrop--native" {...semantics}
+      onCancel={event => { event.preventDefault(); onClose(); }} onClick={onClose}>
+      {panel}
+    </dialog>
+  ) : <div className="adlg-backdrop" onClick={onClose} role="presentation">{panel}</div>;
 }

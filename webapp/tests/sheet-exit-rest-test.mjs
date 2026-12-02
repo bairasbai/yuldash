@@ -230,8 +230,9 @@ const Respond = await load(
   autoStubs(
     "screens/RequestsFeedScreen.tsx",
     [
-      [/\/api\/client$/, `export class ApiError extends Error { constructor(m) { super(m); } } export const getSessionGeneration=()=>"test-owner";`],
-      [/\/api\/requests$/, `export const fetchRequestsFeed = () => (globalThis.__restExit.feed ? Promise.resolve({items:globalThis.__restExit.feed,partial:false}) : new Promise(() => {})); export const respondToRequest = (...a) => globalThis.__restExit.api("respond", ...a);`],
+      [/\/api\/client$/, `export class ApiError extends Error { constructor(m) { super(m); } } export const getSessionGeneration=()=>"test-owner",isAccountSession=()=>true;`],
+      [/\/auth\/AuthProvider$/, `export const useAuth=()=>({user:{id:8,role:'driver'}});`],
+      [/\/api\/requests$/, `export const withdrawResponse=async()=>({ok:true}),fetchMyResponses=async()=>[];export const fetchRequestsFeed = () => (globalThis.__restExit.feed ? Promise.resolve({items:globalThis.__restExit.feed,partial:false}) : new Promise(() => {})); export const respondToRequest = (...a) => globalThis.__restExit.api("respond", ...a);`],
       [/\/analytics$/, `export const track = (n) => globalThis.__restExit.calls.push(["track", n]);`],
       [/^react-router-dom$/, `export const useNavigate = () => () => {};`],
       [/\/useScrollMemory$/, `export const useScrollMemory = () => {};`],
