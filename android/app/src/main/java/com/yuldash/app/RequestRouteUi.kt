@@ -72,7 +72,9 @@ internal fun BoundResponseRouteNote(response: ResponseDto) {
 private fun RouteOfferSummary(from: String, to: String, depart: String, pickup: String?, dropoff: String?) {
     Surface(color = CanonMint, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-            Text(appText("Рейс: $from → $to", "Сәфәр: $from → $to"), style = CanonBodyStrong, color = CanonText)
+            val cities = listOf(from, to).filter(String::isNotBlank).joinToString(" → ")
+            Text(if (cities.isEmpty()) appText("Рейс", "Сәфәр") else appText("Рейс: $cities", "Сәфәр: $cities"),
+                style = CanonBodyStrong, color = CanonText)
             if (depart.isNotBlank()) Text(appText("Выезд рейса: ${formatDepart(depart)}", "Сәфәрҙең юлға сығыуы: ${formatDepart(depart)}"), style = CanonCaption, color = CanonMutedStrong)
             BookingSegmentNote(pickup, dropoff, true, from, to)
             Text(appText("Время посадки уточни в чате.", "Ултырыу ваҡытын чатта асыҡла."), style = CanonCaption, color = CanonMutedStrong)

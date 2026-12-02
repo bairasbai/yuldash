@@ -3,6 +3,7 @@ package com.yuldash.app
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.parseRequestFeedDto
+import com.yuldash.app.data.parseResponseDto
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -181,6 +183,29 @@ class RequestWithdrawResponseTest {
         compose.onNodeWithText("Отклик отправлен").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Отозвать").assertDoesNotExist()
         assertEquals(listOf(feed), requests.toList())
+    }
+
+    @Test fun missingRouteEndpointsHaveNoLiteralNullOrArrowAndSingleCityStillDisplays() {
+        val dto = parseRequestFeedDto(JSONObject("""{"id":5,"matched_ride_id":31,"matched_ride_from_city":null,"matched_ride_to_city":null,"matched_ride_depart_at":null}"""))
+        assertEquals("", dto.matchedRideFromCity)
+        assertEquals("", dto.matchedRideToCity)
+        assertEquals("", dto.matchedRideDepartAt)
+        val response = parseResponseDto(JSONObject("""{"ride_id":31,"ride_from_city":null,"ride_to_city":null,"ride_depart_at":null}"""))
+        assertEquals("", response.rideFromCity)
+        assertEquals("", response.rideToCity)
+        assertEquals("", response.rideDepartAt)
+        compose.setContent {
+            Column {
+                MatchedRequestRouteNote(dto)
+                MatchedRequestRouteNote(dto.copy(matchedRideFromCity = "Сибай"))
+                MatchedRequestRouteNote(dto.copy(matchedRideToCity = "Акъяр"))
+            }
+        }
+        compose.onNodeWithText("Рейс").assertExists()
+        compose.onNodeWithText("Рейс: Сибай").assertExists()
+        compose.onNodeWithText("Рейс: Акъяр").assertExists()
+        compose.onNodeWithText("→", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("null", substring = true).assertDoesNotExist()
     }
 
     @Test fun feedWithdrawalRequiresTypedIdentifiersAndBoolean() {

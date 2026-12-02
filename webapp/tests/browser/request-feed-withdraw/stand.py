@@ -20,11 +20,12 @@ ROOT = HERE.parents[3]
 
 
 def fixture(phase, run_id, driver_id, passenger_id):
-    from datetime import timedelta
+    from datetime import datetime, timedelta
     from sqlmodel import Session, select
     from app.config import settings
     from app.db import engine
-    from app.models import RequestResponse, RideRequest, User, UserRole
+    from app.models import Booking, BookingStatus, Rating, RequestResponse, Ride, RideCategory, RideRequest, RideStatus, User, UserRole
+    from app.services import CITY_COORDS
     from app.timeutil import utcnow
 
     db = Path(os.environ["STAND_DB"]).resolve()
@@ -51,6 +52,36 @@ def fixture(phase, run_id, driver_id, passenger_id):
                                         desired_at=utcnow() + timedelta(days=3)))
             session.flush()
             session.add(RequestResponse(id=7100, request_id=102, driver_id=driver.id, price=800, current_price=800))
+            session.commit()
+        elif phase == "full-card":
+            # A real feed response with a priced intermediate pickup, aggregated passenger rating, and preferences.
+            passenger.verified = True
+            session.add(passenger)
+            for stars, days_ago in [(4, 40), (5, 3)]:
+                day = utcnow() - timedelta(days=days_ago)
+                past = Ride(driver_id=driver.id, from_city="Сибай", to_city="Акъяр", depart_at=day,
+                            seats_total=2, seats_left=1, status=RideStatus.done)
+                session.add(past)
+                session.flush()
+                booking = Booking(ride_id=past.id, passenger_id=passenger.id, status=BookingStatus.done)
+                session.add(booking)
+                session.flush()
+                session.add(Rating(booking_id=booking.id, rater_id=driver.id, ratee_id=passenger.id, stars=stars, created_at=day))
+            depart = datetime(2099, 1, 14, 5, 30)
+            km = CITY_COORDS
+            ride = Ride(id=31, driver_id=driver.id, from_city="Сибай", to_city="Акъяр", waypoints="Ургаза",
+                        from_lat=km["Сибай"][0], from_lng=km["Сибай"][1],
+                        to_lat=km["Акъяр"][0], to_lng=km["Акъяр"][1],
+                        depart_at=depart, price=700, stop_prices_json="[200]", seats_total=3, seats_left=3,
+                        category=RideCategory.hospital, child_seat=True, baggage=True)
+            request = RideRequest(id=103, passenger_id=passenger.id, from_city="Ургаза", to_city="Акъяр",
+                                  from_lat=km["Ургаза"][0], from_lng=km["Ургаза"][1],
+                                  to_lat=km["Акъяр"][0], to_lng=km["Акъяр"][1],
+                                  desired_at=depart, seats=2, max_price=750, category=RideCategory.hospital,
+                                  child_seat=True, baggage=True, non_smoking=True, comment="Встречаемся у остановки.")
+            session.add_all([ride, request])
+            session.flush()
+            session.add(RequestResponse(id=9105, request_id=request.id, driver_id=driver.id, price=500, current_price=500))
             session.commit()
         elif phase != "read":
             raise ValueError(phase)

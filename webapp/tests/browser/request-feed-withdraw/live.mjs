@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
+import { checkCard, fullCard } from "./card.mjs";
 import { checkPwaStand, verifyPwaClient } from "../../../../tools/rideshare_e2e/lib/pwa-preflight.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -25,7 +26,7 @@ const reply = (page, path, method) => page.waitForResponse(r => r.url() === api 
 let browser;
 
 async function login(name, phone, role) {
-  const ctx = await browser.newContext({ serviceWorkers: "block", locale: "ru-RU", viewport: { width: 390, height: 844 } });
+  const ctx = await browser.newContext({ serviceWorkers: "block", locale: "ru-RU", timezoneId: "Asia/Yekaterinburg", viewport: { width: 390, height: 844 } });
   await verifyPwaClient(ctx, stand, evidence.unexpectedOrigins);
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
@@ -82,7 +83,7 @@ try {
   const page = driver.page;
   const neighbor = [7100, 102, driver.id, "offered"];
   assert.deepEqual(fixture("prepare", driver.id, passenger.id), [neighbor]);
-  const card = city => page.getByRole("article").filter({ has: page.getByText(city, { exact: true }) });
+  const card = city => page.getByRole("article").filter({ hasText: city });
   const dialog = page.getByRole("alertdialog", { name: "Отозвать отклик?" });
   const target = card("Уфа"), other = card("Сибай"), completed = [neighbor];
   await page.goto(web + "/requests-feed");
@@ -132,6 +133,12 @@ try {
       passengerTarget: await passengerSees(passenger.page, 101, []),
       passengerNeighbor: await passengerSees(passenger.page, 102, [7100]) });
   }
+  fixture("full-card", driver.id, passenger.id);
+  const [feed] = await Promise.all([reply(page, "/requests/feed", "GET"), page.reload()]);
+  assert.equal(feed.status(), 200);
+  const full = (await feed.json()).find(row => row.id === 103);
+  assert.deepEqual(full, fullCard);
+  evidence.fullCard = { response: full, visible: await checkCard(card(full.from_city), full, "ru", true) };
   assert.deepEqual(evidence.unexpectedOrigins, []);
   assert.equal(evidence.wire.filter(row => row.method === "DELETE").length, 2);
   const assets = resolve(dist, "assets");

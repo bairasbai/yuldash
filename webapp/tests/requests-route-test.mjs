@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { all, bundleComponent, button, checker, langMock, mount, text } from "./shallow-harness.mjs";
 
 const t = checker();
+globalThis.window = { ...globalThis.window, location: { href: "https://pwa.example.test/requests-feed" } };
 const h = globalThis.__requestRoute = { generation: "a", sent: [], feed: [], routes: [], done: [], closed: 0 };
 const item = { id: 22, passenger_name: "Тест", from_city: "Ургаза", to_city: "Бурибай", seats: 1, prefs: [], responded: false,
   matched_ride_id: 7, matched_ride_from_city: "Сибай", matched_ride_to_city: "Акъяр", matched_ride_depart_at: "2030-01-02T10:00:00Z", matched_pickup_stop: "Ургаза", matched_dropoff_stop: "Бурибай", detour_km: 0 };
@@ -9,11 +11,12 @@ const apiMock = `export const withdrawResponse=(...args)=>globalThis.__requestRo
   export const fetchMyResponses=(...args)=>globalThis.__requestRoute.history(...args);
   export const fetchRequestsFeed=(signal,onRoute)=>{globalThis.__requestRoute.feed.push({signal,onRoute});return Promise.resolve(globalThis.__requestRoute.fetch?.()??globalThis.__requestRoute.items??[]).then(items=>({items,partial:false}))};
   export const respondToRequest=(...args)=>{globalThis.__requestRoute.sent.push(args);return globalThis.__requestRoute.send?.()??Promise.resolve({id:82})};`;
-const clientMock = `export class ApiError extends Error {constructor(status,message='fixture',code=''){super(message);this.status=status;this.code=code;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation; export const isAccountSession=o=>o.userId===8&&o.generation===getSessionGeneration();`;
+const clientMock = `export class ApiError extends Error {constructor(status,message='fixture',code=''){super(message);this.status=status;this.code=code;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation; export const isAccountSession=o=>o.userId===8&&o.generation===getSessionGeneration(); export const API_BASE="https://api.example.test";`;
 const mocks = lang => ({ "/auth/AuthProvider": "export const useAuth=()=>({user:{id:8,role:globalThis.__requestRoute.role??'driver'}});", "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__requestRoute.routes.push(a);export const useParams=()=>({id:'22'});`,
   "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,dialogProps:{},close:()=>globalThis.__requestRoute.closed++});`,
-  "/utils/format": `export const formatWhen=v=>v??'',pluralRu=(n,s)=>s,priceLabel=v=>String(v);`,
+  "/utils/requestPassengerAvatar": `export * from ${JSON.stringify(fileURLToPath(new URL("../src/utils/requestPassengerAvatar.ts", import.meta.url)))};`,
+  "/utils/format": `export {dayMonthClock,pluralRu,requestFareLabel,routeCityNames} from ${JSON.stringify(fileURLToPath(new URL("../src/utils/format.ts", import.meta.url)))};export const formatWhen=v=>v??'',priceLabel=v=>String(v);`,
 });
 for (const lang of ["ru", "ba"]) {
   const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { mocks: mocks(lang) });
@@ -91,6 +94,71 @@ for (const lang of ["ru", "ba"]) {
   });
   const a = (ru, ba) => lang === "ru" ? ru : ba;
   const withdrawLabel = a("Отозвать", "Кире алыу");
+  await t.test(`${lang}: полная карточка показывает маршрут, участок, четыре показателя и сведения пассажира в порядке Android`, async () => {
+    h.generation = "a"; h.fetch = undefined;
+    const rich = { ...item, desired_at:"2030-01-02T10:34:00Z", max_price:1250, distance_km:8.4, category:"hospital",
+      passenger_name:"Гульназ", passenger_avatar:"/media/avatar.jpg", passenger_rating:4.7, passenger_rating_count:22,
+      passenger_verified:true, comment:"С коляской", matched_segment_price:0, prefs:["child","baggage","nosmoke","unknown"] };
+    for (const responded of [false,true]) {
+      h.items = [{ ...rich, responded, my_response_id:82 }];
+      const f = mount(Feed);
+      try {
+        await f.settle();
+        const card = all(f.tree).find(n => n.type === "article");
+        const within = css => all(card).filter(n => (n.props.className || "").split(" ").includes(css));
+        const sections = all(card).filter(n => [ "request-card__head","request-card__ride","request-card__fare","request-card__metrics",
+          "request-card__passenger","request-card__comment","request-card__prefs","request-feed__response","request-card__offer" ]
+          .some(name => (n.props.className || "").split(" ").includes(name)));
+        assert.deepEqual(sections.map(n => n.props.className.split(" ").at(-1)), ["request-card__head","request-card__ride","request-card__fare",
+          "request-card__metrics","request-card__passenger","request-card__comment","request-card__prefs",responded ? "request-feed__response" : "request-card__offer"]);
+        assert.equal(text(all(card).find(n=>n.type==="h2")),"Ургаза → Бурибай");
+        assert.match(text(within("request-card__head")[0]), /02\.01, \d\d:34/);
+        assert.equal(text(within("request-card__detour")[0]),a("По пути · крюк ≈ 0 км","Юл ыңғайында · урау ≈ 0 км"));
+        assert.ok(text(within("request-card__ride")[0]).includes(a("Рейс: Сибай → Акъяр","Сәфәр: Сибай → Акъяр")));
+        assert.ok(text(within("request-card__ride")[0]).includes(a("Выезд рейса: 02.01, ","Сәфәрҙең юлға сығыуы: 02.01, ")));
+        const segment = all(card).find(n=>n.type==="BookingSegmentNote").props;
+        assert.deepEqual([segment.pickupStop, segment.dropoffStop, segment.rideHasStops, segment.segmentLabel],
+          ["Ургаза","Бурибай",true,a("Участок","Юл өлөшө")]);
+        assert.equal(text(within("request-card__fare")[0]),a("Участок заявки: 0 ₽ за место","Заявка участкаһы: бер урын 0 ₽"));
+        assert.deepEqual(within("request-card__metric").map(text),[a("1Мест","1Урын"),"1250 ₽Бюджет",a("≈ 8.4 кмПо прямой","≈ 8.4 кмТура юлдан"),a("В больницуКатегория","ДауаханағаТөр")]);
+        assert.ok(text(within("request-card__passenger")[0]).includes(a("★ 4.7 · 22 оценки","★ 4.7 · 22 баһа")));
+        assert.equal(all(card).find(n=>n.type==="SmallAvatar").props.src,"https://api.example.test/media/avatar.jpg");
+        assert.equal(text(within("request-card__verified")[0]),a("Проверен","Тикшерелгән"));
+        assert.deepEqual(all(within("request-card__prefs")[0]).filter(n=>n.type==="span").map(text),
+          [a("Детское кресло","Балалар ултырғысы"),a("Багаж","Йөк"),a("Без курения","Тәмәке тартмаҫҡа")]);
+        assert.ok(button(card, responded ? withdrawLabel : a("Предложить поездку","Сәфәр тәҡдим итеү")));
+      } finally { f.unmount(); }
+    }
+  });
+  await t.test(`${lang}: старые поля, один известный город и один конец участка не придумывают маршрут или рейтинг`, async () => {
+    h.generation="a"; h.fetch=undefined;
+    for (const [from,to,expected] of [[null,null,""],["Сибай",null,": Сибай"],[null,"Акъяр",": Акъяр"]]) {
+      h.items=[{ ...item, seats:0, max_price:0, category:"unrecognized", distance_km:null, passenger_rating:4.9, passenger_rating_count:0,
+        passenger_avatar:"https://unowned.invalid/p.jpg", detour_km:null, matched_ride_from_city:from, matched_ride_to_city:to,
+        matched_pickup_stop:null, matched_dropoff_stop:"Акъяр", matched_ride_depart_at:null, matched_segment_price:null }];
+      const f=mount(Feed);
+      try {
+        await f.settle(); const card=all(f.tree).find(n=>n.type==="article");
+        const within = css=>all(card).filter(n=>n.props.className===css);
+        const ride=within("request-card__ride")[0];
+        assert.equal(text(all(ride).find(n=>n.type==="strong")),a("Рейс","Сәфәр")+expected);
+        assert.ok(!text(ride).includes("→")); assert.ok(!text(ride).includes(a("Выезд рейса","Сәфәрҙең юлға сығыуы")));
+        assert.ok(text(ride).includes(a("Время посадки уточни в чате.","Ултырыу ваҡытын чатта асыҡла.")));
+        const segment=all(ride).find(n=>n.type==="BookingSegmentNote").props;
+        assert.equal(segment.pickupStop,null); assert.equal(segment.dropoffStop,"Акъяр");
+        assert.equal(within("request-card__fare").length,0); assert.equal(within("request-card__detour").length,0);
+        assert.deepEqual(within("request-card__metric").map(text),[a("1Мест","1Урын"),a("ДоговоримсяБюджет","КилешербеҙБюджет"),
+          a("Не рассчитаноПо прямой","ИҫәпләнмәгәнТура юлдан"),a("ОбычнаяКатегория","ҒәҙәтиТөр")]);
+        assert.ok(text(card).includes(a("Новый пассажир","Яңы пассажир"))); assert.equal(within("request-card__verified").length,0);
+        assert.equal(all(card).find(n=>n.type==="SmallAvatar").props.src,undefined);
+        const response=mount(Note,{response:{ride_id:7,ride_from_city:from,ride_to_city:to}});
+        try {
+          response.render();const title=all(response.tree).find(n=>n.props.className==="list-row__title");
+          assert.equal(text(title),expected ? a("Рейс водителя","Йөрөтөүсенең сәфәре")+expected : a("Рейс","Сәфәр"));
+        } finally { response.unmount(); }
+      } finally { f.unmount(); }
+    }
+  });
   const offered = { ...item, responded: true, my_response_id: 82 };
   const historyRow = { id: 82, request_id: item.id, status: "withdrawn" };
   const dialog = s => all(s.tree).find(n => n.type === "AlertDialog");
@@ -521,6 +589,17 @@ for (const lang of ["ru", "ba"]) {
   });
 }
 
+await t.test("аватар карточки использует собственный API или сайт, включая раздельные origin", async () => {
+  const url = await bundleComponent("src/utils/requestPassengerAvatar.ts", { exportName: "requestPassengerAvatar" });
+  const web = "https://pwa.example.test/requests-feed", api = "https://api.example.test";
+  assert.equal(url("/media/p.jpg", api, web), api + "/media/p.jpg");
+  assert.equal(url("/media/p.jpg", "/api", web), "https://pwa.example.test/media/p.jpg");
+  for (const absolute of [api + "/media/p.jpg", "https://pwa.example.test/media/p.jpg"]) assert.equal(url(absolute, api, web), absolute);
+  for (const invalid of [null, "", "https://third.example.test/p.jpg", "//third.example.test/p.jpg", "data:image/png;base64,AA",
+    "https://person@api.example.test/p.jpg", "https://api.example.test:8443/p.jpg", "http://api.example.test/p.jpg"]) {
+    assert.equal(url(invalid, api, web), undefined);
+  }
+});
 await t.test("API: on_route=true идёт на сервер; ride_id присутствует только при явной привязке, AbortSignal передаётся", async () => {
   h.api = [];
   const opts = { mocks: { "./client": `export const apiGet=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve([])};export const apiPost=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve({})};export const apiDelete=()=>{},apiCommand=(...a)=>{globalThis.__requestRoute.api.push(a);return Promise.resolve([])};` } };

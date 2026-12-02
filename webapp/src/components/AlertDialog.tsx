@@ -13,6 +13,7 @@ export default function AlertDialog({
   text,
   descriptionId,
   modal = false,
+  panelClassName,
   children,
   confirm,
   dismiss,
@@ -23,6 +24,7 @@ export default function AlertDialog({
   descriptionId?: string;
   /** Keep keyboard focus and background actions inside a native modal until it closes. */
   modal?: boolean;
+  panelClassName?: string;
   children?: ReactNode;
   confirm?: { label: string; tone?: AlertTone; onClick: () => void; disabled?: boolean; busy?: boolean };
   dismiss?: { label: string; onClick: () => void; disabled?: boolean; tone?: "green" | "muted" };
@@ -52,7 +54,7 @@ export default function AlertDialog({
   const semantics = { role: "alertdialog", "aria-modal": true, "aria-label": title,
     "aria-describedby": text ? descriptionId : undefined } as const;
   const panel = (
-      <div className="adlg" {...(modal ? {} : semantics)} onClick={(e) => e.stopPropagation()}>
+      <div className={panelClassName ? `adlg ${panelClassName}` : "adlg"} {...(modal ? {} : semantics)} onClick={(e) => e.stopPropagation()}>
         <h2 className="adlg__title">{title}</h2>
         {text && <p className="adlg__text" id={descriptionId}>{text}</p>}
         {children}

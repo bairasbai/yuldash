@@ -68,6 +68,12 @@ export interface RequestFeedItem {
   responded: boolean;
   my_response_id?: number | null;
   prefs: string[]; // women|child|pets|wheelchair|baggage|nosmoke|ac
+  max_price?: number | null; // целые рубли
+  distance_km?: number | null;
+  category?: string;
+  passenger_rating?: number | null;
+  passenger_rating_count?: number;
+  passenger_verified?: boolean;
   /**
    * Насколько заявка уводит водителя с его маршрута, км. 0 — фактически по пути.
    * null — считать не из чего: нет активных поездок или координат. Тогда молчим,

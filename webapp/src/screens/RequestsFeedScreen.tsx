@@ -8,7 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { useAuth } from "../auth/AuthProvider";
 import AlertDialog from "../components/AlertDialog";
-import { ApiError, getSessionGeneration, isAccountSession } from "../api/client";
+import { ApiError, getSessionGeneration, isAccountSession, API_BASE } from "../api/client";
 import {
   fetchRequestsFeed,
   fetchMyResponses,
@@ -17,24 +17,36 @@ import {
   type RequestFeedItem,
 } from "../api/requests";
 import { fetchDriverRides } from "../api/driver";
+import { requestPassengerAvatar } from "../utils/requestPassengerAvatar";
 import { serverDate } from "../utils/serverTime";
 import { LoadingList, ErrorState } from "../components/States";
 import { useSheetExit } from "../components/useSheetExit";
 import { SubHeader } from "./ConsentsScreen";
-import { IconArrow, IconRequest, IconCheckCircle } from "../components/Icons";
-import { formatWhen, pluralRu } from "../utils/format";
+import { IconRequest } from "../components/Icons";
+import { RequestFeedIcon, type RequestFeedIconName } from "../components/RequestFeedIcon";
+import { SmallAvatar } from "../components/adminUi";
+import { AmenityIcon } from "../components/amenityIcons";
+import { BookingSegmentNote } from "../components/PickupStopChoice";
+import { dayMonthClock, formatWhen, pluralRu, requestFareLabel, routeCityNames } from "../utils/format";
 import { useScrollMemory } from "../utils/useScrollMemory";
 import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
 
 const PREF_LABEL: Record<string, [string, string]> = {
   women: ["Только женщины", "Тик ҡатын-ҡыҙ"],
-  child: ["Детское кресло", "Бала урыны"],
-  pets: ["С питомцем", "Хайуан менән"],
+  child: ["Детское кресло", "Балалар ултырғысы"],
+  pets: ["С животным", "Хайуан менән"],
   wheelchair: ["Коляска", "Коляска"],
-  baggage: ["Багаж", "Багаж"],
-  nosmoke: ["Не курить", "Тартмаҫҡа"],
+  baggage: ["Багаж", "Йөк"],
+  nosmoke: ["Без курения", "Тәмәке тартмаҫҡа"],
   ac: ["Кондиционер", "Кондиционер"],
+};
+
+const CATEGORIES: Record<string, [string, string]> = {
+  urgent: ["Срочно", "Ашығыс"],
+  hospital: ["В больницу", "Дауаханаға"],
+  parcel: ["Посылка", "Бандероль"],
+  cargo: ["Груз", "Йөк"],
 };
 
 /** По сколько заявок добавляем за раз («Показать ещё»). */
@@ -54,8 +66,7 @@ function validRequestId(value: unknown): value is number {
 }
 
 export default function RequestsFeedScreen() {
-  const { appText, lang } = useLang();
-  const ru = lang !== "ba";
+  const { appText } = useLang();
   const navigate = useNavigate();
 
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
@@ -268,82 +279,90 @@ export default function RequestsFeedScreen() {
           <div>
             {/* Сервер отдаёт до 200 заявок. Рисуем частями — иначе дешёвый телефон
                 строит две сотни карточек сразу и подвисает. */}
-            {visibleItems.slice(0, shown).map((it, i) => (
-              <article
-                key={it.id}
-                className="ride-card"
-                style={{ animationDelay: `${Math.min(i, 8) * 40}ms` }}
-              >
-                <div className="ride-card__route">
-                  <span>{it.from_city}</span>
-                  <span className="ride-card__arrow">
-                    <IconArrow size={20} />
-                  </span>
-                  <span>{it.to_city}</span>
-                </div>
-                <div className="ride-card__meta">
-                  <span>{it.desired_at ? formatWhen(it.desired_at, ru)
-                    : appText("Время по договорённости", "Ваҡытты килешеп")}</span>
-                  <span>
-                    {/* «1 место», «2 места», «5 мест»; по-башкирски существительное после числа не меняется. */}
-                    <b>{it.seats}</b> {appText(pluralRu(it.seats, "место", "места", "мест"), "урын")}
-                  </span>
-                  {/* Насколько заявка уводит с твоего маршрута. Без этого водитель
-                      читал каждую заявку руками — и уставал от тех, что в другую сторону. */}
-                  {/* «По пути» — зелёным, крюк — спокойно серым, без осуждения. */}
-                  {it.matched_ride_id && <span className="badge badge--mint">{appText("По пути", "Юл ыңғайында")}</span>}
-                  {it.detour_km != null && (
-                    <span
-                      className="badge badge--muted"
-                    >
-                      {appText(`Крюк ≈ ${it.detour_km} км`, `Урау ≈ ${it.detour_km} км`)}
-                    </span>
-                  )}
-                  {(Array.isArray(it.prefs) ? it.prefs : []).map((p) =>
-                    PREF_LABEL[p] ? (
-                      <span key={p} className="badge badge--mint">
-                        {appText(PREF_LABEL[p][0], PREF_LABEL[p][1])}
-                      </span>
-                    ) : null
-                  )}
-                </div>
-                {!!it.matched_ride_id && <p className="sheet__note">{appText("Твой рейс", "Һинең сәфәрең")}: {it.matched_ride_from_city} → {it.matched_ride_to_city}
-                  {it.matched_ride_depart_at ? ` · ${formatWhen(it.matched_ride_depart_at, ru)}` : ""}
-                  <br />{it.matched_pickup_stop} → {it.matched_dropoff_stop}
-                  {/* RS-02 Б: цена участка заявки на твоём рейсе — видна до отклика. */}
-                  {it.matched_segment_price != null && <> · {appText(`${it.matched_segment_price} ₽ за место`, `бер урын ${it.matched_segment_price} ₽`)}</>}</p>}
-                {it.comment && (
-                  <p className="sheet__comment" style={{ marginTop: 10 }}>
-                    {it.comment}
-                  </p>
-                )}
-                <div className="ride-card__foot">
-                  <div className="ride-card__driver">
-                    <span className="ride-card__avatar" aria-hidden>
-                      {(it.passenger_name || "?").trim().charAt(0).toUpperCase()}
-                    </span>
-                    <div className="ride-card__driver-name">{it.passenger_name}</div>
+            {visibleItems.slice(0, shown).map((it, i) => {
+              const matched = validRequestId(it.matched_ride_id);
+              const rideCities = routeCityNames(it.matched_ride_from_city, it.matched_ride_to_city);
+              const rideTime = dayMonthClock(it.matched_ride_depart_at);
+              const desiredTime = dayMonthClock(it.desired_at);
+              const seats = Math.max(1, it.seats || 1);
+              const count = it.passenger_rating_count ?? 0;
+              const rating = it.passenger_rating;
+              const hasRating = typeof rating === "number" && Number.isFinite(rating) && count > 0;
+              const category = it.category ?? "";
+              const [categoryRu, categoryBa] = Object.prototype.hasOwnProperty.call(CATEGORIES, category)
+                ? CATEGORIES[category] : ["Обычная", "Ғәҙәти"];
+              const metrics: { label: string; value: string | number; icon: RequestFeedIconName; description?: string }[] = [
+                { label: appText("Мест", "Урын"), value: seats, icon: "EventSeat",
+                  description: appText(`${seats} ${pluralRu(seats, "место", "места", "мест")}`, `${seats} урын`) },
+                { label: appText("Бюджет", "Бюджет"), value: it.max_price != null && it.max_price > 0
+                  ? requestFareLabel(it.max_price) : appText("Договоримся", "Килешербеҙ"), icon: "Payments" },
+                { label: appText("По прямой", "Тура юлдан"), value: it.distance_km != null && Number.isFinite(it.distance_km)
+                  ? `≈ ${it.distance_km.toFixed(it.distance_km < 10 ? 1 : 0)} км` : appText("Не рассчитано", "Иҫәпләнмәгән"), icon: "Route" },
+                { label: appText("Категория", "Төр"), value: appText(categoryRu, categoryBa), icon: "Badge" },
+              ];
+              const prefs = Array.isArray(it.prefs) ? it.prefs.filter(key => Object.prototype.hasOwnProperty.call(PREF_LABEL, key)) : [];
+              return <article key={it.id} className="ride-card request-card" style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}>
+                <header className="request-card__head">
+                  <h2>{routeCityNames(it.from_city, it.to_city)}</h2>
+                  <p>{desiredTime ? <><RequestFeedIcon name="Schedule" size={17} />{desiredTime}</>
+                    : appText("Время по договорённости", "Ваҡытты килешеп")}</p>
+                  {it.detour_km != null && <span className={"request-card__detour" + (matched ? " is-along" : "")}>
+                    <RequestFeedIcon name={matched ? "CheckCircle" : "AltRoute"} size={17} />
+                    {matched ? appText(`По пути · крюк ≈ ${it.detour_km} км`, `Юл ыңғайында · урау ≈ ${it.detour_km} км`)
+                      : appText(`Крюк ≈ ${it.detour_km} км`, `Урау ≈ ${it.detour_km} км`)}
+                  </span>}
+                </header>
+                {matched && <>
+                  <div className="request-card__ride">
+                    <strong>{rideCities ? appText(`Рейс: ${rideCities}`, `Сәфәр: ${rideCities}`) : appText("Рейс", "Сәфәр")}</strong>
+                    {rideTime && <p>{appText(`Выезд рейса: ${rideTime}`, `Сәфәрҙең юлға сығыуы: ${rideTime}`)}</p>}
+                    <BookingSegmentNote pickupStop={it.matched_pickup_stop} dropoffStop={it.matched_dropoff_stop}
+                      rideHasStops from={it.matched_ride_from_city?.trim()} to={it.matched_ride_to_city?.trim()}
+                      segmentLabel={appText("Участок", "Юл өлөшө")} />
+                    <p>{appText("Время посадки уточни в чате.", "Ултырыу ваҡытын чатта асыҡла.")}</p>
                   </div>
-                  {it.responded !== true && (
-                    <button
-                      type="button"
-                      className="btn-soft"
-                      style={{ flex: "none", padding: "0 18px" }}
-                      onClick={() => setRespondTo(it)}
-                    >
-                      {appText("Предложить поездку", "Сәфәр тәҡдим итеү")}
-                    </button>
-                  )}
+                  {it.matched_segment_price != null && <p className="request-card__fare">
+                    {appText(`Участок заявки: ${requestFareLabel(it.matched_segment_price)} за место`,
+                      `Заявка участкаһы: бер урын ${requestFareLabel(it.matched_segment_price)}`)}
+                  </p>}
+                </>}
+                <div className="request-card__metrics">
+                  {metrics.map(({ label, value, icon, description }) => (
+                    <div className="request-card__metric" key={label} role="group" aria-label={description ?? label}>
+                      <RequestFeedIcon name={icon} size={20} /><strong>{value}</strong><span>{label}</span>
+                    </div>
+                  ))}
                 </div>
-                {it.responded === true && <div className="request-feed__response">
-                  <span className="request-feed__sent"><IconCheckCircle size={18} /> {appText("Отклик отправлен", "Яуап ебәрелде")}</span>
+                <div className="request-card__passenger">
+                  <SmallAvatar src={it.passenger_avatar ? requestPassengerAvatar(it.passenger_avatar, API_BASE, window.location.href) : undefined}
+                    name={it.passenger_name || ""} size={46} />
+                  <div className="request-card__name"><strong>{it.passenger_name}</strong>
+                    <span>{hasRating
+                      ? `★ ${rating.toFixed(1)} · ` + appText(`${count} ${pluralRu(count, "оценка", "оценки", "оценок")}`, `${count} баһа`)
+                      : appText("Новый пассажир", "Яңы пассажир")}</span>
+                  </div>
+                  {it.passenger_verified === true && <span className="request-card__verified">
+                    <RequestFeedIcon name="Verified" size={16} />{appText("Проверен", "Тикшерелгән")}
+                  </span>}
+                </div>
+                {it.comment?.trim() && <p className="request-card__comment">{it.comment}</p>}
+                {prefs.length > 0 && <div className="request-card__prefs">
+                  {prefs.map(key => <span className="badge badge--mint" key={key}>
+                    {key === "nosmoke" ? <RequestFeedIcon name="SmokeFree" size={14} />
+                      : <AmenityIcon amenity={key === "wheelchair" ? "accessible" : key} size={14} />}{appText(...PREF_LABEL[key])}
+                  </span>)}
+                </div>}
+                {it.responded === true ? <div className="request-feed__response">
+                  <span className="request-feed__sent"><RequestFeedIcon name="CheckCircle" size={18} />{appText("Отклик отправлен", "Яуап ебәрелде")}</span>
                   {validRequestId(it.id) && validRequestId(it.my_response_id) &&
                     <button type="button" className="btn-ghost danger-text" onClick={() => openWithdrawal(it)}>
                       {appText("Отозвать", "Кире алыу")}
                     </button>}
-                </div>}
-              </article>
-            ))}
+                </div> : <button type="button" className="btn-primary request-card__offer" onClick={() => setRespondTo(it)}>
+                  {appText("Предложить поездку", "Сәфәр тәҡдим итеү")}
+                </button>}
+              </article>;
+            })}
 
             {visibleItems.length > shown && (
               <button
@@ -362,7 +381,7 @@ export default function RequestsFeedScreen() {
 
       {status === "ready" && partial && visibleItems.length > 0 && <PartialFeedNotice />}
 
-      {withdrawal?.owner === owner && <AlertDialog modal
+      {withdrawal?.owner === owner && <AlertDialog modal panelClassName="request-withdraw-dialog"
         title={appText("Отозвать отклик?", "Яуапты кире аларғамы?")}
         descriptionId="request-feed-withdraw-description"
         text={appText(`Пассажир больше не увидит твой отклик на «${withdrawal.item.from_city} → ${withdrawal.item.to_city}».`,
