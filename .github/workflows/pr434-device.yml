@@ -1,4 +1,4 @@
-name: PR 434 Android device acceptance
+name: PR 434 Android withdrawal with FastAPI
 on:
   push:
     branches: [qa/pr434-device-run]
@@ -11,11 +11,11 @@ jobs:
     timeout-minutes: 45
     env:
       YULDASH_DEBUG_API_BASE_URL: http://127.0.0.1:8000
-      YULDASH_NATIVE_QA_PINNED_API: 'false'
+      YULDASH_NATIVE_QA_PINNED_API: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8d7cd530bd6e48e50f325e6c1b233f5841f99b80
+          ref: 57fee38e3adccc7e7f4a642005f6e1cb985e221d
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -25,10 +25,20 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install local FastAPI stand dependencies
+        run: python -m pip install -r backend/requirements.txt
       - name: Build the two debug APKs
         working-directory: android
         run: bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --max-workers=2
-      - name: Run the six tests on Android 11
+      - name: Verify driver withdrawals against FastAPI and SQLite on Android 11
         shell: bash
         run: |
           set -euo pipefail
@@ -63,20 +73,11 @@ jobs:
             adb shell "$tool" -w -I OUTPUT 1 '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
             adb shell "$tool" -w -C OUTPUT '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
           done
-          # The authenticated feed and image server are reachable on loopback. Keep Android's
-          # network online for image loaders; the verified UID rules independently isolate the app.
-          adb shell cmd connectivity airplane-mode disable
-          adb shell svc wifi enable
-          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 0
-          for _ in {1..30}; do
-            if adb shell dumpsys connectivity | grep -E 'Active default network: [0-9]+' > "$RUNNER_TEMP/pr434-network"; then break; fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/pr434-network"
-          test -s "$RUNNER_TEMP/pr434-network"
-          for tool in iptables ip6tables; do
-            adb shell "$tool" -w -C OUTPUT '!' -o lo -m owner --uid-owner 10000-19999 -j REJECT
-          done
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put global mobile_data 0
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           for key in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$key" 0
           done
@@ -87,12 +88,17 @@ jobs:
           adb install -t "$apks/test.apk"
           app_uid=$(adb shell cmd package list packages -U com.yuldash.app | tr -d '\r' | sed -n 's/^package:com\.yuldash\.app uid:\([0-9]*\)$/\1/p')
           [[ "$app_uid" =~ ^1[0-9]{4}$ ]]
-          classes=com.yuldash.app.RequestFeedWithdrawInstrumentedTest,com.yuldash.app.RequestFeedAvatarInstrumentedTest
-          adb shell am instrument -w -r -e class "$classes" com.yuldash.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/pr434-device.log"
-          adb logcat -d -s MockWebServer:I | tail -120
-          grep -F 'OK (6 tests)' "$RUNNER_TEMP/pr434-device.log"
-          test "$(grep -c 'withdrawRequests=' "$RUNNER_TEMP/pr434-device.log")" -eq 4
-          grep -F 'avatarAuthorization=absent' "$RUNNER_TEMP/pr434-device.log"
-          grep -F 'avatarPixels=confirmed' "$RUNNER_TEMP/pr434-device.log"
-          grep -F 'avatarFallback=404=Ә, undecodable=Г, replacement=pixels, blank=?' "$RUNNER_TEMP/pr434-device.log"
-          grep -F 'avatarFallbackRequests=GET /media/missing.png | GET /media/corrupt.png | GET /media/pax.png' "$RUNNER_TEMP/pr434-device.log"
+          mkdir -p "$RUNNER_TEMP/withdraw-evidence"
+          for language in ru ba; do
+            for mode in direct after; do
+              report="$RUNNER_TEMP/withdraw-evidence/$language-$mode.json"
+              python tools/rideshare_e2e/android-request-withdraw.py --serial emulator-5554 --apk "$apks/app.apk" --test-apk "$apks/test.apk" --language "$language" --failure "$mode" --output "$report"
+              python -c 'import json,sys; print("WITHDRAW_EVIDENCE=" + json.dumps(json.load(open(sys.argv[1])), ensure_ascii=False, separators=(",", ":")))' "$report"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-withdraw-fastapi
+          path: ${{ runner.temp }}/withdraw-evidence/*.json
+          if-no-files-found: ignore
