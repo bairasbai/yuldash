@@ -137,7 +137,7 @@ for (const lang of ["ru", "ba"]) {
   });
 
   const Form = await bundleComponent("src/screens/CreateRideScreen.tsx", {
-    real: ["/StopSuggestField", "/seatOptions", "/components/RideSeriesFields"], mocks: {
+    real: ["/StopSuggestField", "/seatOptions", "/components/RideSeriesFields", "/utils/rideTimetable"], mocks: {
       "/api/geo": geoMock, "/api/client": clientMock, "/i18n/lang": langMock(lang),
       "/features": "export const useFeatures=()=>({parcels:true});export const getFeatures=useFeatures;",
       "/WeatherWarningCard": "export default 'Weather';export const useRouteWeather=()=>null;",
@@ -152,6 +152,19 @@ for (const lang of ["ru", "ba"]) {
   });
   const stops = (tree) => all(tree).filter((node) => typeof node.type === "function" && node.type.name === "StopSuggestField");
   const publish = (tree) => button(tree, L("Опубликовать", "Баҫтырырға"));
+  await t.test(`${lang}: время остановки из черновика переживает полночь, прошлое время не уходит в сеть`, async () => {
+    for (const [pickup, expected] of [["2030-01-03T00:10", [30]], ["2030-01-02T23:30", null]]) {
+      fresh();
+      Object.assign(fixture.draft, { when: "2030-01-02T23:40", boardingTimes: [pickup] });
+      const h = mount(Form);
+      try {
+        h.render(); await h.settle();
+        await publish(h.tree).props.onClick(); await h.settle();
+        if (expected) assert.deepEqual(fixture.published[0]?.stop_boarding_minutes, expected);
+        else assert.deepEqual(fixture.published, []);
+      } finally { h.unmount(); }
+    }
+  });
   await t.test(`${lang}: несколько дат из черновика используют одну публикацию серии`, async () => {
     for (const days of [["2030-01-02"], ["2030-01-02", "2030-01-04"]]) {
       fresh();

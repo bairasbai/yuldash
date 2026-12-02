@@ -133,6 +133,26 @@ def test_timetable_series_preserves_offsets_and_replays_same_rides(client, timet
     assert all(item["already"] for item in replay.json()["items"])
 
 
+def test_keyed_publication_replays_and_recovers_timetable(client, timetable):
+    driver, data = timetable
+    key = "cmd1_" + uuid4().hex
+    headers = {**driver["auth"], "Idempotency-Key": key}
+    body = {**data, "stop_boarding_minutes": [25, 65]}
+    first = client.post("/rides/commands/v1", headers=headers, json=body)
+    assert first.status_code == 200, first.text
+    ride_id = first.json()["id"]
+    assert first.json()["stop_boarding_minutes"] == [25, 65]
+
+    replay = client.post("/rides", headers=headers, json=body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == ride_id
+    assert replay.json()["stop_boarding_minutes"] == [25, 65]
+    receipt = client.get(f"/command-intents/{key}", headers=driver["auth"]).json()
+    assert receipt["state"] == "applied"
+    assert receipt["current"]["id"] == ride_id
+    assert receipt["current"]["stop_boarding_minutes"] == [25, 65]
+
+
 def test_timetable_changes_bound_offer_snapshot_but_legacy_shape_is_stable(client, timetable):
     driver, data = timetable
     ride_id = _publish(client, driver, data)

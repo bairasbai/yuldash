@@ -2458,7 +2458,8 @@ object ApiClient {
     /** F3: правка своей поездки (null = поле не менять). POST-алиас /edit: HttpURLConnection не умеет PATCH.
      *  С активными бронями сервер разрешит только комментарий и цену ВНИЗ (иначе 409 с понятным текстом). */
     suspend fun editRide(rideId: Int, price: Int? = null, comment: String? = null, backMaxTwo: Boolean? = null, frontSeatAvailable: Boolean? = null,
-                         stopPrices: List<Int>? = null, expectedTermsVersion: Long? = null): Result<Unit> {
+                         stopPrices: List<Int>? = null, expectedTermsVersion: Long? = null,
+                         stopBoardingMinutes: List<Int>? = null): Result<Unit> {
         val body = JSONObject()
         price?.let { body.put("price", it) }
         comment?.let { body.put("comment", it) }
@@ -2466,6 +2467,7 @@ object ApiClient {
         // RS-02 Б: цены остановок (null — не трогать, пустой список — одна цена) и версия условий,
         // которую видел водитель (stale → 409 ride_terms_changed).
         stopPrices?.let { body.put("stop_prices", JSONArray(it)) }
+        stopBoardingMinutes?.let { body.put("stop_boarding_minutes", JSONArray(it)) }
         expectedTermsVersion?.let { body.put("expected_terms_version", it) }
         return call("POST", "/rides/$rideId/edit", body, auth = true).map { }
     }

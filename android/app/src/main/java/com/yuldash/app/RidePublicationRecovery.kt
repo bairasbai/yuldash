@@ -36,6 +36,7 @@ internal fun rememberRidePublication(
 ): RidePublicationUi {
     val publishScope = rememberCoroutineScope()
     val errPublish = appText("Не удалось опубликовать. Проверь сеть и повтори.", "Баҫтырып булманы. Селтәрҙе тикшереп ҡабатла.")
+    val timetableError = boardingTimetableError()
     val stopErrors = rideStopErrorMessages()
     val session = ApiClient.queueSessionGeneration()
     var publishing by remember(session) { mutableStateOf(false) }
@@ -127,7 +128,11 @@ internal fun rememberRidePublication(
                     prepareRidePublicationBody(body, if (draft.stopLanguage == "ba") AppLanguage.Ba else AppLanguage.Ru)
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
-                    publishError = if (error is RideStopException) stopErrors.getValue(error.problem) else serverSaid(error, errPublish)
+                    publishError = when (error) {
+                        is RideStopException -> stopErrors.getValue(error.problem)
+                        is RideTimetableInputException -> timetableError
+                        else -> serverSaid(error, errPublish)
+                    }
                     return@launch
                 }
                 if (!ApiClient.isCurrentSession(session) || rideCategoryClosed(categorySent)) return@launch
@@ -167,9 +172,18 @@ internal fun rememberRidePublication(
 
 private fun JSONArray.strings(): List<String> = List(length()) { getString(it) }
 
-internal suspend fun prepareRidePublicationBody(body: JSONObject, language: AppLanguage): Boolean {
-    val stops = resolveRideStops(body.getJSONArray("waypoints").strings(), body.getString("from_city"),
+internal suspend fun prepareRidePublicationBody(
+    body: JSONObject, language: AppLanguage, boardingDeparture: String = body.getString("depart_at"),
+): Boolean {
+    val enteredStops = body.getJSONArray("waypoints").strings()
+    val stops = resolveRideStops(enteredStops, body.getString("from_city"),
         body.getString("to_city"), language)
+    body.optJSONArray("boarding_times")?.let { values ->
+        val times = enteredStops.indices.filter { enteredStops[it].isNotBlank() }.map { values.optString(it) }
+        val offsets = boardingOffsets(boardingDeparture, times) ?: throw RideTimetableInputException()
+        if (offsets.isNotEmpty()) body.put("stop_boarding_minutes", JSONArray(offsets))
+        body.remove("boarding_times")
+    }
     val prices = if (body.getBoolean("stop_prices_enabled") && stops.isNotEmpty()) {
         val inputs = body.getJSONArray("stop_prices").strings().filter { it.isNotBlank() }
         stopPricesInputValid(body.getInt("price"), stops.size, inputs) ?: return false

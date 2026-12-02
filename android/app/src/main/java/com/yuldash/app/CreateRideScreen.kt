@@ -315,6 +315,7 @@ internal fun CreateRideScreen(
     // на месте, когда ребёнок уже стоит у дороги.
     var noMinors by rememberSaveable { mutableStateOf(template?.noMinors ?: false) }
     var waypoints by rememberSaveable { mutableStateOf(template?.waypoints.orEmpty()) }
+    var boardingTimes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var recurrence by rememberSaveable { mutableStateOf("none") }
     var seriesDates by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var category by rememberSaveable { mutableStateOf(template?.category ?: "regular") }
@@ -359,6 +360,7 @@ internal fun CreateRideScreen(
         .put("partner_id", (if (category == "hospital") partnerId else null) ?: JSONObject.NULL)
         .put("stop_prices_enabled", stopPricesStore.enabled)
         .put("stop_prices", JSONArray(if (stopPricesStore.enabled) stopPricesStore.values else emptyList<String>()))
+        .apply { if (boardingTimes.any(String::isNotBlank)) put("boarding_times", JSONArray(boardingTimes)) }
 
     var publishedRide by remember { mutableStateOf<Ride?>(null) }
     val series = if (onSeriesPublished != null) {
@@ -415,7 +417,11 @@ internal fun CreateRideScreen(
             onWomenOnly = { womenOnly = it }, onChildSeat = { childSeat = it },
             onPetsAllowed = { petsAllowed = it }, onBaggage = { baggage = it },
             onAirConditioner = { airConditioner = it }, onSmoking = { smoking = it },
-            onOnlyTrusted = { onlyTrusted = it }, onQuiet = { quiet = it }, onNoMinors = { noMinors = it }, onWaypointsChange = { waypoints = it },
+            onOnlyTrusted = { onlyTrusted = it }, onQuiet = { quiet = it }, onNoMinors = { noMinors = it },
+            onWaypointsChange = { updated ->
+                boardingTimes = ArrayList(updated.map { name -> boardingTimes.getOrNull(waypoints.indexOf(name)).orEmpty() })
+                waypoints = updated
+            },
             onPublish = if (seriesMode) checkNotNull(series).publish else publication.publish,
             publishLabel = if (seriesMode) appText("Опубликовать серию", "Серияны баҫтырырға") else publication.label,
             publicationEnabled = !hasSeries && (series == null || series.ready) && publication.ready &&
@@ -432,6 +438,15 @@ internal fun CreateRideScreen(
                 }, endpoints = listOf(from, to))
             },
             stopPricesEditor = { CreateRideStopPrices(stopPricesStore, from, to, waypoints.filter { it.isNotBlank() }, price.toIntOrNull() ?: 0) },
+            stopTimetableEditor = {
+                val departure = if (seriesMode) firstRideDeparture(seriesDates) else dateTime
+                RideTimetableEditor(waypoints, departure, boardingTimes) { boardingTimes = ArrayList(it) }
+                if (seriesMode && departure.isNotBlank() && waypoints.any(String::isNotBlank)) {
+                    Text(appText("Укажи время остановок для первого рейса. Остальные повторят его расписание.",
+                        "Беренсе сәфәрҙең туҡталыш ваҡыттарын күрһәт. Ҡалған сәфәрҙәр шул теҙмә буйынса барасаҡ."),
+                        style = CanonCaption, color = CanonMuted)
+                }
+            },
             routeChips = { PopularRouteChips(geoRoutes) { f, t -> from = f; to = t } },
             // Погода на маршруте: гололёд и метель водитель должен увидеть ДО публикации рейса,
             // а не когда на него уже сели люди. Города резолвит сервер — клиенту геокодер
@@ -562,6 +577,7 @@ internal fun CreateRideFormContent(
     stopField: (@Composable (Int) -> Unit)? = null,
     // RS-02 Б: редактор «Цена до каждой остановки» (умный слот — состояние и сеть у обёртки).
     stopPricesEditor: (@Composable () -> Unit)? = null,
+    stopTimetableEditor: (@Composable () -> Unit)? = null,
     publishLabel: String? = null,
     publicationEnabled: Boolean = true,
     publicationNotice: (@Composable () -> Unit)? = null,
@@ -770,6 +786,7 @@ internal fun CreateRideFormContent(
             CreateRideStopsEditor(waypoints, onWaypointsChange, stopField)
         }
         stopPricesEditor?.let { item { it() } }   // RS-02 Б: цена до каждой остановки
+        stopTimetableEditor?.let { item { it() } }
         item {
             Surface(color = CanonSurface, shape = CanonItemShape, border = BorderStroke(1.dp, CanonBorder)) {
                 Column(Modifier.padding(vertical = 4.dp)) {

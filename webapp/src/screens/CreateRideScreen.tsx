@@ -39,6 +39,8 @@ import { ReturnRideAction, useReturnRideAction } from "../components/ReturnRideA
 import { RIDE_DRAFT, type ReturnRideDraft } from "../utils/rideTemplate";
 import RideSeriesFields, { rideSeriesDepartures } from "../components/RideSeriesFields";
 import RideSeriesRecovery from "../components/RideSeriesRecovery";
+import RideTimetableFields from "../components/RideTimetableFields";
+import { boardingOffsets } from "../utils/rideTimetable";
 
 type Amenity =
   | "baggage"
@@ -124,6 +126,10 @@ export default function CreateRideScreen() {
    * названий объявление проезжает мимо него.
    */
   const [waypoints, setWaypoints] = useState<string[]>(initialReturnDraft?.waypoints ?? []);
+  const [boardingTimes, setBoardingTimes] = useState<string[]>([]);
+  const timetableDeparture = seriesMode
+    ? (seriesDays.length && seriesTime ? seriesDays[0] + "T" + seriesTime : "")
+    : when;
   const [partnerId, setPartnerId] = useState<number | null>(initialReturnDraft?.partnerId ?? null);
   // RS-02 Б: цена до каждой остановки (выключена — одна цена за весь маршрут, как раньше).
   const [stopPricesOn, setStopPricesOn] = useState(initialReturnDraft?.stopPricesOn ?? false);
@@ -165,7 +171,7 @@ export default function CreateRideScreen() {
   const draft = { from, to, when, seats, price, category, amen, onlyTrusted, recurrence, comment, pickup, pickupPointId,
     ...(seriesMode ? { seriesMode, seriesDays, seriesTime } : {}),
     receiverName, parcelSize, waypoints, partnerId, backMaxTwo, frontSeatAvailable, stopPricesOn, stopPriceValues,
-    returnTemplate };
+    ...(boardingTimes.some(Boolean) ? { boardingTimes } : {}), returnTemplate };
   const draftSnapshot = JSON.stringify(draft);
   const latestDraft = useRef(draftSnapshot);
   latestDraft.current = draftSnapshot;
@@ -199,6 +205,7 @@ export default function CreateRideScreen() {
       // RS-02 Б: вписанные цены остановок тоже переживают выгрузку вкладки.
       if (typeof d.stopPricesOn === "boolean") setStopPricesOn(d.stopPricesOn);
       if (Array.isArray(d.stopPriceValues)) setStopPriceValues(d.stopPriceValues.map(String));
+      if (Array.isArray(d.boardingTimes)) setBoardingTimes(d.boardingTimes.map(value => typeof value === "string" ? value : ""));
     }
   );
   const [completed, setDone] = useState<{ owner: BookingCommandOwner; id: number; recurrence: Recur }>();
@@ -286,6 +293,13 @@ export default function CreateRideScreen() {
     const singleWhen = seriesMode && !submittingSeries ? seriesDays[0] + "T" + seriesTime : when;
     const wallTime = submittingSeries ? 0 : Date.parse(singleWhen + "Z");
     const utcOffsetMinutes = submittingSeries ? 0 : command?.utcOffsetMinutes ?? (new Date(singleWhen).getTime() - wallTime) / 60_000;
+    const stopTimes = waypoints.flatMap((name, index) => name.trim() ? [boardingTimes[index] ?? ""] : []);
+    const timetable = stopTimes.some(Boolean) ? boardingOffsets(timetableDeparture, stopTimes) : [];
+    if (timetable === null) {
+      setError(appText("Укажи время каждой остановки по порядку, после выезда.",
+                       "Һәр туҡталыштың ваҡытын сығыуҙан һуң, тәртип буйынса күрһәт."));
+      return;
+    }
     const selectedStops = await resolveRideStops(waypoints, from.trim(), to.trim(), stopLanguage === "ba");
     if (request.signal.aborted || !isCurrentBookingOwner(owner) ||
         ((category === "parcel" || category === "cargo") && !getFeatures().parcels)) return;
@@ -320,6 +334,7 @@ export default function CreateRideScreen() {
       // что и приложение, иначе одна и та же поездка выглядела бы по-разному.
       waypoints: selectedStops.join(" | ") || undefined,
     };
+    if (timetable.length) body.stop_boarding_minutes = timetable;
     // RS-02 Б: цены остановок (включены) — проверка до сети, сервер перепроверяет.
     if (stopPricesOn && selectedStops.length) {
       const total = body.price ?? 0;
@@ -601,6 +616,8 @@ export default function CreateRideScreen() {
           {appText("Заполни заново время, место встречи и комментарий для обратной поездки.",
             "Кире сәфәр өсөн ваҡытты, осрашыу урынын һәм аңлатманы яңынан яҙ.")}
           {returnTemplate.dropped.includes("stop_prices") && " " + appText("Проверь цены остановок.", "Туҡталыш хаҡтарын тикшер.")}
+          {returnTemplate.dropped.includes("stop_boarding_minutes") && " " + appText("Укажи новое время посадки на остановках.",
+                                                                                      "Туҡталыштарҙа ултырыуҙың яңы ваҡытын күрһәт.")}
         </p>}
         {/* Подсказки из справочника: одно написание на всех. «Темясово»
             человек напишет пятью способами, и заявка не совпадёт ни с одной поездкой. */}
@@ -808,9 +825,10 @@ export default function CreateRideScreen() {
             <div key={i} className="trip-stops__row" style={{ background: "transparent", padding: 0, marginTop: 8 }}>
               <StopSuggestField
                 value={w}
-                onChange={(value) =>
-                  setWaypoints((prev) => prev.map((x, j) => (j === i ? value : x)))
-                }
+                onChange={(value) => {
+                  setWaypoints((prev) => prev.map((x, j) => (j === i ? value : x)));
+                  if (value !== w) setBoardingTimes(prev => prev.map((time, j) => j === i ? "" : time));
+                }}
                 endpoints={[from, to]}
                 describedBy={STOPS_RULE_ID}
               />
@@ -818,7 +836,10 @@ export default function CreateRideScreen() {
                 type="button"
                 className="trip-stops__del"
                 style={{ minHeight: 48, minWidth: 48 }}
-                onClick={() => setWaypoints((prev) => prev.filter((_, j) => j !== i))}
+                onClick={() => {
+                  setWaypoints((prev) => prev.filter((_, j) => j !== i));
+                  setBoardingTimes(prev => prev.filter((_, j) => j !== i));
+                }}
               >
                 {appText("Убрать", "Алып ташлау")}
               </button>
@@ -835,6 +856,17 @@ export default function CreateRideScreen() {
             </button>
           )}
         </div>
+
+        <RideTimetableFields
+          stops={waypoints.flatMap((name, index) => name.trim() ? [{ name, index }] : [])}
+          departure={timetableDeparture}
+          values={boardingTimes}
+          onChange={(index, value) => setBoardingTimes(prev => waypoints.map((_, i) => i === index ? value : (prev[i] ?? "")))}
+        />
+        {seriesMode && stopNames.length > 0 && timetableDeparture && (
+          <p className="sheet__note">{appText("Укажи время остановок для первого рейса. Остальные повторят его расписание.",
+                                             "Беренсе сәфәрҙең туҡталыш ваҡыттарын күрһәт. Ҡалған сәфәрҙәр шул теҙмә буйынса барасаҡ.")}</p>
+        )}
 
         {/* RS-02 Б: цена до каждой остановки — попутчик платит только за свой путь. */}
         {stopNames.length > 0 && (

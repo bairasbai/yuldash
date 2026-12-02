@@ -155,6 +155,10 @@ internal fun RideReturnTemplateNotice(template: RideReturnTemplate) {
     if ("stop_prices" in template.dropped) {
         Text(appText("Проверь цены остановок.", "Туҡталыш хаҡтарын тикшер."), color = CanonText, style = CanonBody)
     }
+    if ("stop_boarding_minutes" in template.dropped) {
+        Text(appText("Укажи новое время посадки на остановках.", "Туҡталыштарҙа ултырыуҙың яңы ваҡытын күрһәт."),
+            color = CanonText, style = CanonBody)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

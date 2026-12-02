@@ -80,6 +80,7 @@ export interface Ride {
   seats_on_segment?: number | null;
   seats_booked?: number | null;
   stop_prices?: StopPrice[];
+  stop_boarding_minutes?: number[];
   segment_price?: number | null;
 }
 
@@ -151,6 +152,7 @@ export interface RideEditInput {
   front_seat_available?: boolean;
   /** RS-02 Б: цены до остановок в порядке маршрута (целые рубли); [] — одна цена; не слать — не менять. */
   stop_prices?: number[];
+  stop_boarding_minutes?: number[];
   /** RS-02 А/Б: версия условий, которую видел клиент; stale → 409 ride_terms_changed. */
   expected_terms_version?: number;
 }

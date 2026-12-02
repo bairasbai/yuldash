@@ -69,6 +69,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.ChildCare
@@ -185,6 +186,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -1774,9 +1776,9 @@ internal fun DriverCabinetScreen(
                         .onFailure { Toast.makeText(ctx, serverSaid(it, rideActionFailMsg), Toast.LENGTH_LONG).show() }
                 }
             },
-            onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion ->
+            onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes ->
                 rateScope.launch {
-                    ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion)
+                    ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes)
                         .onSuccess {
                             Toast.makeText(ctx, editSavedMsg, Toast.LENGTH_SHORT).show()
                             ridesReload++
@@ -2944,7 +2946,7 @@ internal fun DriverCabinetContent(
     onCancelRide: (Int) -> Unit = {},     // F1: снять поездку (id) — сервер уведомит пассажиров
     onCompleteRide: (Int) -> Unit = {},   // F1: завершить рейс (id)
     // id, цена, текст, «сзади двое», «переднее», цены остановок (RS-02 Б), версия условий; null — не менялось
-    onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?) -> Unit = { _, _, _, _, _, _, _ -> },
+    onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?) -> Unit = { _, _, _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
     debt: com.yuldash.app.data.DriverDebtDto? = null,
     onDeclareDebtPaid: () -> Unit = {},
@@ -3446,13 +3448,18 @@ internal fun DriverCabinetContent(
         var frontSeatAvailable by remember(ride.id) { mutableStateOf(ride.frontSeatAvailable) }
         // RS-02 Б: цены остановок (редактор и его состояние — CreateRideStops.kt).
         val stopPrices = rememberStopPricesEdit(ride)
+        val departure = boardingTimeLabel(ride.departAtIso)
+        val canEditTimes = departure.isNotBlank() && (ride.seatsBooked ?: (ride.seatsTotal - ride.seats).coerceAtLeast(0)) == 0
+        val originalTimes = ride.stopBoardingMinutes.map { boardingTimeLabel(ride.departAtIso, it) }
+        var boardingTimes by rememberSaveable(ride.id) { mutableStateOf(ArrayList(originalTimes)) }
+        var invalidTimetable by rememberSaveable(ride.id) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { editing = null },
             containerColor = CanonSurface,
             shape = CanonCardShape,
             title = { Text(appText("Изменить поездку", "Сәфәрҙе үҙгәртеү"), fontWeight = FontWeight.Bold, fontSize = 19.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("${ride.from} → ${ride.to}", color = CanonMuted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     OutlinedTextField(
                         value = priceText,
@@ -3464,6 +3471,13 @@ internal fun DriverCabinetContent(
                     )
                     // RS-02 Б: цены остановок — редактор из CreateRideStops.kt, ошибка ввода внутри него.
                     RideEditStopPrices(ride, priceText.toIntOrNull() ?: ride.price, stopPrices)
+                    if (canEditTimes) {
+                        RideTimetableEditor(ride.waypoints, departure, boardingTimes) {
+                            boardingTimes = ArrayList(it)
+                            invalidTimetable = false
+                        }
+                        if (invalidTimetable) Text(boardingTimetableError(), style = CanonCaption, color = CanonRed)
+                    }
                     OutlinedTextField(
                         value = commentText,
                         onValueChange = { if (it.length <= 2000) commentText = it },
@@ -3491,8 +3505,16 @@ internal fun DriverCabinetContent(
                             val basePrice = priceText.toIntOrNull() ?: ride.price
                             val newStopPrices = stopPrices.editToSend(ride, basePrice)
                             if (stopPrices.invalid) return@TextButton
+                            val newTimetable = if (canEditTimes && boardingTimes != originalTimes) {
+                                val times = boardingOffsets(departure, boardingTimes)
+                                if (times == null) {
+                                    invalidTimetable = true
+                                    return@TextButton
+                                }
+                                times
+                            } else null
                             onEditRide(id, newPrice, newComment, backMaxTwo.takeIf { it != ride.backMaxTwo },
-                                frontSeatAvailable.takeIf { it != ride.frontSeatAvailable }, newStopPrices, ride.termsVersion)
+                                frontSeatAvailable.takeIf { it != ride.frontSeatAvailable }, newStopPrices, ride.termsVersion, newTimetable)
                         }
                         editing = null
                     },
