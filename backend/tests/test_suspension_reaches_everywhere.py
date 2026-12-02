@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
 import fakeredis
@@ -205,7 +206,7 @@ def test_отстранённый_не_принимает_цену_и_не_со�
                        json={"price": 400}).status_code == 200
 
     _suspend(drv["id"])
-    r = client.post(f"/responses/{resp_id}/accept", headers=drv["auth"])
+    r = accept_displayed_offer(client, resp_id, drv["auth"])
     assert r.status_code == 403, f"пауза обойдена, поездка создана: {r.status_code} {r.text[:200]}"
 
 
@@ -223,7 +224,7 @@ def test_пассажир_не_доводит_сделку_за_отстранё
     resp_id = resp.json()["id"]
 
     _suspend(drv["id"])            # ход сейчас пассажирский: принять может он
-    r = client.post(f"/responses/{resp_id}/accept", headers=pax["auth"])
+    r = accept_displayed_offer(client, resp_id, pax["auth"])
     assert r.status_code == 409, f"пассажир довёл сделку за отстранённого: {r.status_code} {r.text[:200]}"
     detail = r.json()["detail"]
     assert detail["ru"] and detail["ba"]

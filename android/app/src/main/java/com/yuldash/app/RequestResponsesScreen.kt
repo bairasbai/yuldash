@@ -125,7 +125,7 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
                 acceptingId = id
                 scope.launch {
                     if (!current()) return@launch
-                    ApiClient.acceptResponse(id)
+                    ApiClient.acceptResponse(id, r.offerVersion)
                         .onSuccess { bid -> if (current()) onAccepted(bid) }
                         .onFailure {
                             if (!current()) return@onFailure

@@ -1,5 +1,6 @@
 """F6 — история поездок водителя (фильтр статусов) + отзыв отклика (withdraw)."""
 
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
 from sqlmodel import Session
@@ -148,7 +149,7 @@ def test_withdraw_accepted_response_conflict(client, user_factory):
         f"/requests/{request['id']}/respond", headers=driver["auth"], json={"price": 300}
     ).json()["id"]
 
-    accepted = client.post(f"/responses/{response_id}/accept", headers=passenger["auth"])
+    accepted = accept_displayed_offer(client, response_id, passenger["auth"])
     assert accepted.status_code == 200
 
     # После accept отозвать нельзя → 409 (поездка уже создана).

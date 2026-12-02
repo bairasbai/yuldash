@@ -1,5 +1,6 @@
 """Regression tests for passenger request matching and response flows."""
 
+from offer_consent_support import accept_displayed_offer
 from sqlmodel import Session, select
 
 from app import automatch
@@ -99,10 +100,12 @@ def test_request_response_acceptance_flow(client, user_factory):
     assert responses.json()[0]["id"] == response_id
     assert responses.json()[0]["driver_name"] == "RequestDriver"
 
-    accepted = client.post(f"/responses/{response_id}/accept", headers=passenger["auth"])
+    accepted = accept_displayed_offer(client, response_id, passenger["auth"])
     assert accepted.status_code == 200
     booking_id = accepted.json()["booking_id"]
-    assert client.post(f"/responses/{response_id}/accept", headers=passenger["auth"]).status_code == 400
+    repeated = client.post(f"/responses/{response_id}/accept", headers=passenger["auth"])
+    assert repeated.status_code == 200
+    assert repeated.json() == accepted.json()
 
     with Session(engine) as session:
         booking = session.get(Booking, booking_id)
@@ -175,6 +178,8 @@ def test_admin_telegram_callback_accepts_request_response(client, user_factory, 
     passenger = user_factory("TgRespPassenger")
     driver = user_factory("TgRespDriver", role=UserRole.driver, gender="female")
     request = _create_request(client, passenger)
+    telegram = []
+    monkeypatch.setattr("app.routers.requests.notify_admin_telegram", lambda message, **data: telegram.append(data))
     response_id = client.post(
         f"/requests/{request['id']}/respond", headers=driver["auth"], json={"price": 300, "comment": "еду"},
     ).json()["id"]
@@ -192,9 +197,17 @@ def test_admin_telegram_callback_accepts_request_response(client, user_factory, 
     with Session(engine) as s:
         assert s.get(RequestResponse, response_id).status == "offered"
 
-    # Админ жмёт ✅ Принять → поездка создана, заявка закрыта.
+    old_button = client.post("/telegram/webhook", headers=headers, json={"callback_query": {
+        "id": "legacy", "from": {"id": 5141534025}, "data": f"resp:ok:{response_id}",
+    }})
+    assert old_button.status_code == 200
+    with Session(engine) as s:
+        assert s.get(RequestResponse, response_id).status == "offered"
+
+    callback = telegram[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    assert callback.startswith(f"resp:ok:{response_id}:") and len(callback.encode()) <= 64
     approved = client.post("/telegram/webhook", headers=headers, json={"callback_query": {
-        "id": "r1", "from": {"id": 5141534025}, "data": f"resp:ok:{response_id}",
+        "id": "r1", "from": {"id": 5141534025}, "data": callback,
         "message": {"message_id": 31, "chat": {"id": 5141534025}}}})
     assert approved.status_code == 200
     with Session(engine) as s:

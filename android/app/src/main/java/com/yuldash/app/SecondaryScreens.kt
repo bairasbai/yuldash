@@ -1824,7 +1824,7 @@ internal fun AdminResponsesScreen(onBack: () -> Unit) {
                             Text(r.driverName, color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             r.driverRating?.let { Spacer(Modifier.width(4.dp)); Text("★ $it", color = CanonMuted, fontSize = 14.sp) }
                             Spacer(Modifier.weight(1f))
-                            if (r.price > 0) Text("${r.price} ₽", color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                            if (r.onTable > 0) Text("${r.onTable} ₽", color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                         }
                         if (r.comment.isNotBlank()) Text(r.comment, color = CanonMuted, fontSize = 14.sp)
                         if (r.status == "accepted") {
@@ -1837,9 +1837,12 @@ internal fun AdminResponsesScreen(onBack: () -> Unit) {
                                     // — операция с местами в машине, а кнопка на время запроса не гасла
                                     // (аудит 2026-08-07). Гасим только нажатую карточку, не весь список.
                                     if (accepting.add(id)) scope.launch {
-                                        ApiClient.acceptResponse(id)
+                                        ApiClient.acceptResponse(id, r.offerVersion)
                                             .onSuccess { Toast.makeText(ctx, acceptedMsg, Toast.LENGTH_LONG).show(); load() }
-                                            .onFailure { Toast.makeText(ctx, serverSaid(it, acceptErr), Toast.LENGTH_LONG).show() }
+                                            .onFailure {
+                                                if ((it as? com.yuldash.app.data.ApiException)?.detailCode == "response_terms_changed") load()
+                                                Toast.makeText(ctx, serverSaid(it, acceptErr), Toast.LENGTH_LONG).show()
+                                            }
                                         accepting.remove(id)
                                     }
                                 },

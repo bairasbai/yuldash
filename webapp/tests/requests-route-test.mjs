@@ -388,7 +388,7 @@ for (const lang of ["ru", "ba"]) {
     const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: { ...mocks(lang), "/api/requests": `
       export const isResponseBookingId=v=>Number.isInteger(v)&&v>0&&v<=2147483647; export const fetchRequestResponses=(id,signal)=>{globalThis.__requestRoute.responsesSignal=signal;return Promise.resolve(globalThis.__requestRoute.responses)};
       export const fetchMatchRides=()=>Promise.resolve({items:[],partial:false}),parseBargainHistory=()=>[];
-      export const acceptResponse=(id,signal)=>{globalThis.__requestRoute.acceptSignal=signal;return globalThis.__requestRoute.accept()};
+      export const acceptResponse=(id,offerVersion,signal)=>{globalThis.__requestRoute.acceptSignal=signal;return globalThis.__requestRoute.accept()};
       export const counterOffer=()=>{},declineResponse=()=>{};` } });
     const s = mount(Responses); await s.settle();
     assert.deepEqual(all(s.tree).find(n => n.type === "ResponseRouteNote").props.response, response);

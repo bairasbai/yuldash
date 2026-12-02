@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import threading
 
+from offer_consent_support import accept_displayed_offer
 from sqlmodel import Session, select
 
 from app.db import engine
@@ -185,7 +186,7 @@ def test_заявку_нельзя_закрыть_двумя_откликами(
         resp_ids.append(rr.json()["id"])
 
     codes = _together(
-        lambda rid: client.post(f"/responses/{rid}/accept", headers=pax["auth"]).status_code,
+        lambda rid: accept_displayed_offer(client, rid, pax["auth"]).status_code,
         resp_ids,
     )
 

@@ -128,7 +128,7 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
                 busy = true; val id = r.id
                 scope.launch {
                     if (!current()) return@launch
-                    ApiClient.acceptResponse(id)
+                    ApiClient.acceptResponse(id, r.offerVersion)
                         .onSuccess { bid -> if (current()) { busy = false; tick++; onOpenTrip(bid) } }
                         .onFailure { failure ->
                             if (!current()) return@onFailure

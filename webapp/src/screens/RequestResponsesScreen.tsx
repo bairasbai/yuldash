@@ -123,7 +123,8 @@ export default function RequestResponsesScreen() {
     return () => ac.abort();
   }, [requestId, generation]);
 
-  async function accept(responseId: number) {
+  async function accept(response: ResponseItem) {
+    const responseId = response.id;
     if (!current() || actionBusy.current) return;
     actionBusy.current = true;
     unconfirmedAction.current = null;
@@ -131,7 +132,7 @@ export default function RequestResponsesScreen() {
     setAccepting(responseId);
     setError(null);
     try {
-      const res = await acceptResponse(responseId, ac.signal);
+      const res = await acceptResponse(responseId, response.offer_version, ac.signal);
       if (!current() || ac.signal.aborted) return;
       navigate(`/trip/${res.booking_id}`);
     } catch (e) {
@@ -168,11 +169,11 @@ export default function RequestResponsesScreen() {
     setBargaining(true);
     setError(null);
     try {
-      const updated = await counterOffer(r.id, Math.round(value), "", ac.signal);
+      await counterOffer(r.id, Math.round(value), "", ac.signal);
       if (!current() || ac.signal.aborted) return;
-      setItems((prev) => prev.map((x) => (x.id === r.id ? updated : x)));
       setCounterFor(null);
       setCounterPrice("");
+      load();
     } catch (e) {
       if (!current()) return;
       setError(
@@ -350,7 +351,7 @@ export default function RequestResponsesScreen() {
                       <button
                         type="button"
                         className="btn-primary"
-                        onClick={() => r.can_confirm_traveler ? setTravelerFor(r.id) : accept(r.id)}
+                        onClick={() => r.can_confirm_traveler ? setTravelerFor(r.id) : accept(r)}
                         disabled={busy || (!r.can_accept && !r.can_confirm_traveler)}
                       >
                         {accepting === r.id

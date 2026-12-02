@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
 import pytest
@@ -76,7 +77,7 @@ def test_старый_отклик_на_посылку_не_принять(clien
     resp_id = r.json()["id"]
 
     monkeypatch.setattr(settings, "parcels_enabled", False)
-    r = client.post(f"/responses/{resp_id}/accept", headers=pax["auth"])
+    r = accept_displayed_offer(client, resp_id, pax["auth"])
     assert r.status_code == 403, f"посылка поехала мимо выключателя через приём отклика: {r.text}"
 
 

@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+from offer_consent_support import accept_displayed_offer
 from app.models import UserRole
 
 from test_api import _ride
@@ -93,9 +94,9 @@ def test_принять_два_отклика_на_одну_заявку_нел�
     r2 = client.post(f"/requests/{rid}/respond", headers=d2["auth"], json={"price": 450})
     assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
 
-    first = client.post(f"/responses/{r1.json()['id']}/accept", headers=passenger["auth"])
+    first = accept_displayed_offer(client, r1.json()['id'], passenger["auth"])
     assert first.status_code == 200, first.text
-    second = client.post(f"/responses/{r2.json()['id']}/accept", headers=passenger["auth"])
+    second = accept_displayed_offer(client, r2.json()['id'], passenger["auth"])
     assert second.status_code != 200, (
         "приняли второй отклик на ту же заявку — к пассажиру поедут два водителя"
     )

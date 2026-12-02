@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+from offer_consent_support import accept_displayed_offer
 from app.models import UserRole
 
 from boarding_helpers import board
@@ -152,7 +153,7 @@ def test_нельзя_принять_отклик_по_чужой_заявке(c
     assert resp.status_code == 200, resp.text
 
     outsider = user_factory("ForeignAcceptOutsider")
-    r = client.post(f"/responses/{resp.json()['id']}/accept", headers=outsider["auth"])
+    r = accept_displayed_offer(client, resp.json()['id'], outsider["auth"])
     assert r.status_code in (401, 403, 404), f"посторонний закрыл чужую заявку: {r.status_code}"
 
 

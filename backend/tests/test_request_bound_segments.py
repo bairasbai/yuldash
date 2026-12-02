@@ -1,5 +1,6 @@
 """Предложение своего опубликованного рейса не создаёт второй рейс и не теряет участок."""
 from concurrent.futures import ThreadPoolExecutor
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 from threading import Barrier, Event, local
 from types import SimpleNamespace
@@ -34,7 +35,7 @@ def offer(client, driver, reqid, rid):
 
 
 def accept(client, passenger, respid):
-    return client.post(f"/responses/{respid}/accept", headers=passenger["auth"])
+    return accept_displayed_offer(client, respid, passenger["auth"])
 
 
 def stored(rid, reqid, respid):
@@ -452,6 +453,62 @@ def test_bound_accept_commits_competing_responses_and_inbox_atomically(
     ], "closed")
     assert accept(client, passenger, selected).json() == {"booking_id": booking_id}
     assert len(notes_and_competing_status()[0]) == 2
+
+
+
+@pytest.mark.parametrize("taker_role", ["passenger", "driver"])
+@pytest.mark.parametrize("new_price", [450, 500])
+def test_ordinary_accept_checks_offer_version_from_the_card(client, deal, taker_role, new_price):
+    driver, passenger, ride_id, request_id = deal
+    response_id = offer(client, driver, request_id, ride_id)
+    accept_url = f"/responses/{response_id}/accept"
+    counter_url = f"/responses/{response_id}/counter"
+    taker = passenger if taker_role == "passenger" else driver
+    counterpart = driver if taker_role == "passenger" else passenger
+    cards = f"/requests/{request_id}/responses" if taker_role == "passenger" else "/responses/mine"
+
+    def counter(actor, price):
+        result = client.post(counter_url, headers=actor["auth"], json={"price": price})
+        assert result.status_code == 200, result.text
+
+    def card():
+        result = client.get(cards, headers=taker["auth"])
+        assert result.status_code == 200, result.text
+        return next(row for row in result.json() if row["id"] == response_id)
+
+    if taker_role == "driver":
+        counter(passenger, 450)
+    previous = card()
+    assert previous["can_accept"] and previous["current_price"] == 450
+    missing = client.post(accept_url, headers=taker["auth"])
+    assert missing.status_code == 409
+    assert missing.json()["detail"]["code"] == "request_offer_version_required"
+    counter(taker, 475)
+    counter(counterpart, new_price)
+
+    old_body = {"offer_version": previous["offer_version"]}
+    rejected = client.post(accept_url, headers=taker["auth"], json=old_body)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "response_terms_changed"
+    assert stored(ride_id, request_id, response_id) == (3, "active", "offered", [])
+    with Session(engine) as session:
+        assert session.exec(select(Notification.id).where(
+            Notification.user_id == driver["id"], Notification.title_ru == "Заявку приняли",
+        )).first() is None
+
+    updated = card()
+    assert updated["current_price"] == new_price
+    assert updated["offer_version"] != previous["offer_version"]
+    accepted = client.post(accept_url, headers=taker["auth"], json={"offer_version": updated["offer_version"]})
+    assert accepted.status_code == 200, accepted.text
+    booking_id = accepted.json()["booking_id"]
+    assert stored(ride_id, request_id, response_id) == (2, "matched", "accepted", [booking_id])
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        assert (booking.price, booking.pickup_stop, booking.dropoff_stop) == (new_price, "Ургаза", "Бурибай")
+    for repeated in (old_body, {}):
+        retry = client.post(accept_url, headers=taker["auth"], json=repeated)
+        assert retry.status_code == 200 and retry.json() == accepted.json()
 
 
 def test_existing_live_booking_is_not_merged_with_a_different_request(client, deal):

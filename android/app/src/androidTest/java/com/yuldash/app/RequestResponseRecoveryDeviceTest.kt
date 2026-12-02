@@ -46,7 +46,7 @@ class RequestResponseRecoveryDeviceTest : RequestFeedHttpDeviceTest() {
         return """
             [{"id":7,"driver_id":42,"driver_name":"Синтетический водитель",
             "price":450,"current_price":450,"status":"$status","last_offer_by":"$lastOffer",
-            "can_accept":$active,"can_counter":$active,"bargain_rounds":1,
+            "can_accept":$active,"can_counter":$active,"bargain_rounds":1,"offer_version":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "request_from_city":"Уфа","request_to_city":"Баймак"$booking}]
         """.trimIndent()
     }

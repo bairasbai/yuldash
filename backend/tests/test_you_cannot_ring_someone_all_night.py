@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
 import pytest
@@ -107,7 +108,7 @@ def test_отозванный_отклик_пассажиру_не_виден_и
 
     listed = client.get(f"/requests/{req_id}/responses", headers=pax["auth"]).json()
     assert all(r["id"] != resp_id for r in listed)
-    assert client.post(f"/responses/{resp_id}/accept", headers=pax["auth"]).status_code == 409
+    assert accept_displayed_offer(client, resp_id, pax["auth"]).status_code == 409
 
 
 def test_водитель_может_вернуться_к_заявке(client, user_factory):

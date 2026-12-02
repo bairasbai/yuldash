@@ -93,6 +93,7 @@ export interface RequestFeedItem {
 /** Отклик водителя на мою заявку (GET /requests/{id}/responses).
  *  Поля торга аддитивны: сервер считает, чей сейчас ход, — клиент только рисует. */
 export interface ResponseItem {
+  offer_version?: string | null;
   id: number;
   request_id?: number; // Older servers omit this field.
   driver_id: number;
@@ -204,8 +205,15 @@ export function isResponseBookingId(value: unknown): value is number {
 }
 
 /** Принять отклик → создаётся бронь. Возвращает booking_id. */
-export async function acceptResponse(responseId: number, signal?: AbortSignal): Promise<{ booking_id: number }> {
-  const result = await apiPost<{ booking_id?: unknown } | null>(`/responses/${responseId}/accept`, undefined, { signal });
+export async function acceptResponse(
+  responseId: number, offerVersion: string | null | undefined, signal?: AbortSignal,
+): Promise<{ booking_id: number }> {
+  if (typeof offerVersion !== "string" || !/^[0-9a-f]{32}$/.test(offerVersion)) {
+    throw new TypeError("Missing displayed offer version");
+  }
+  const result = await apiPost<{ booking_id?: unknown } | null>(
+    `/responses/${responseId}/accept`, { offer_version: offerVersion }, { signal },
+  );
   if (!isResponseBookingId(result?.booking_id)) throw new TypeError("Invalid accepted booking response");
   return { booking_id: result.booking_id };
 }
@@ -268,8 +276,8 @@ export function counterOffer(
   price: number,
   comment = "",
   signal?: AbortSignal
-): Promise<ResponseItem> {
-  return apiPost<ResponseItem>(`/responses/${responseId}/counter`, { price, comment }, { signal });
+): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>(`/responses/${responseId}/counter`, { price, comment }, { signal });
 }
 
 /** Отказаться от торга (обе стороны). */

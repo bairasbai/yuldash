@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+from offer_consent_support import accept_displayed_offer
 import pytest
 
 import app.services as svc
@@ -113,7 +114,7 @@ def test_кому_не_повезло_узнаёт_об_этом(client, зая�
     pax, _, ильдар, rid, o1, o2 = заявка_с_откликами
     пуши.clear()
 
-    assert client.post(f"/responses/{o1}/accept", headers=pax["auth"]).status_code == 200
+    assert accept_displayed_offer(client, o1, pax["auth"]).status_code == 200
 
     адресаты = [uid for uid, _ in пуши]
     assert ильдар["id"] in адресаты, (
