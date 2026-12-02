@@ -76,6 +76,7 @@ data class BookingDetailsDto(
     val canRate: Boolean = false,
     val myStars: Int = 0,
     val traveler: PrivateBookingTraveler? = null,
+    val manualRequestExpiresAt: String? = null,
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
@@ -114,6 +115,7 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         rideId = o.optInt("ride_id"),
         role = o.optString("role"),
         status = o.optString("status"),
+        manualRequestExpiresAt = o.optString("manual_request_expires_at", "").ifBlank { null },
         contactUnlocked = o.optBoolean("contact_unlocked"),
         fromCity = o.optString("from_city"),
         toCity = o.optString("to_city"),

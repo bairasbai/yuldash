@@ -1599,10 +1599,11 @@ def front_seats_taken(session: Session, ride_ids) -> set:
     ids = [i for i in ride_ids if i is not None]
     if not ids:
         return set()
+    from .ride_seats import held_seat_condition
     return set(session.exec(select(Booking.ride_id).where(
         Booking.ride_id.in_(ids),
         Booking.front_seat == True,  # noqa: E712
-        Booking.status.in_((BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)),
+        held_seat_condition(),
     )).all())
 
 
@@ -1623,6 +1624,9 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
         stop_prices=stop_prices_out(ride),   # RS-02 Б: единая форма [{stop, price}]; сырой JSON — нет
         stop_boarding_minutes=boarding_minutes(ride),
         has_departed=ride.actual_departed_at is not None,
+        direct_booking_policy_v52=settings.rideshare_booking_policy_v52 and ride.category not in (
+            RideCategory.parcel, RideCategory.cargo,
+        ),
         segment_price=ride.price,            # участок не выбран — полная цена; в ленте перекрывается
         **ride.model_dump(exclude={"actual_departed_at", "created_at", "women_only"}),
         # Отметка «только женщины» — не поле, а ОБЕЩАНИЕ, и держится оно на подтверждении

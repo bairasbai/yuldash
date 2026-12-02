@@ -55,6 +55,7 @@ export default function RideEditActions({
   const booked = Math.max(0, ride.seats_booked ?? ((ride.seats_total ?? 0) - (ride.seats_left ?? 0)));
   const stops = (ride.waypoints ?? "").split("|").map((s) => s.trim()).filter(Boolean);
   const departure = serverDate(ride.depart_at);
+  const canEditTimetable = booked === 0 && !ride.has_departed;
 
   function openEdit() {
     setBoardingTimes(boardingDates(ride.depart_at, ride.stop_boarding_minutes ?? []));
@@ -91,7 +92,7 @@ export default function RideEditActions({
           if (nums.join() !== current.join()) body.stop_prices = nums;
         }
       }
-      if (booked === 0 && stops.length && departure) {
+      if (canEditTimetable && stops.length && departure) {
         const current = ride.stop_boarding_minutes ?? [];
         const original = boardingDates(ride.depart_at, current);
         const values = stops.map((_, index) => boardingTimes[index] ?? "");
@@ -149,7 +150,7 @@ export default function RideEditActions({
     <>
       {sheet === "none" && editOnly && (
         <button type="button" className="driver-ride__outlined driver-ride__outlined--wide" onClick={openEdit}>
-          {stops.length && !booked ? appText("Исправить поездку", "Сәфәрҙе төҙәтеү")
+          {stops.length && canEditTimetable ? appText("Исправить поездку", "Сәфәрҙе төҙәтеү")
             : appText("Изменить цену и комментарий", "Хаҡ һәм аңлатма үҙгәртеү")}
         </button>
       )}
@@ -241,7 +242,7 @@ export default function RideEditActions({
               placeholder={appText("«Выезжаю от автовокзала»", "«Автовокзалдан сығам»")}
             />
           </label>
-          {booked === 0 && departure && <RideTimetableFields
+          {canEditTimetable && departure && <RideTimetableFields
             stops={stops.map((name, index) => ({ name, index }))}
             departure={toDateTimeInput(departure)}
             values={boardingTimes}

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, func, or_, text
 from sqlmodel import Session, select, update
 
-from .. import idempotency, ride_series, ride_timetable
+from .. import idempotency, ride_booking_expiry, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..config import settings
 from ..db import get_session
@@ -54,7 +54,7 @@ from ..services import (
     stash_boost_credit,
     geocode_city, haversine_km, notify_map_changed, notify_route_watchers, public_ride_payload,
     public_rides_payload, push_notification, record_pickup_choice, ride_out,
-    rides_out,
+    rides_out, send_recorded_notification,
 )
 
 router = APIRouter(tags=["rides"])
@@ -669,6 +669,9 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
             raise herr(400, "Время выезда уже прошло", "Сығыу ваҡыты үтеп киткән")
     depart_changed = body.depart_at is not None and body.depart_at != ride.depart_at
     if depart_changed:
+        if ride.actual_departed_at is not None:
+            raise herr(409, "Рейс уже выехал. Время выезда изменить нельзя.",
+                       "Рейс юлға сыҡҡан инде. Сығыу ваҡытын үҙгәртеп булмай.", code="ride_departure_closed")
         if live:
             raise herr(409, "С активными бронями время не меняют — отмените рейс и создайте новый", "Актив брондар менән ваҡытты үҙгәртеп булмай — рейсты кире алып, яңыһын төҙө")
         if ride.stop_boarding_minutes_json and body.stop_boarding_minutes is None:
@@ -681,6 +684,10 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         timetable_json = ride_timetable.encode(ride, body.stop_boarding_minutes)
         timetable_changed = timetable_json != ride.stop_boarding_minutes_json
         if timetable_changed:
+            if ride.actual_departed_at is not None:
+                raise herr(409, "Рейс уже выехал. Время остановок изменить нельзя.",
+                           "Рейс юлға сыҡҡан инде. Туҡталыш ваҡытын үҙгәртеп булмай.",
+                           code="ride_departure_closed")
             if live:
                 raise herr(409, "При активных бронях нельзя изменить время остановок.",
                            "Актив брондар булғанда туҡталыштарҙың ваҡытын үҙгәртеп булмай.",
@@ -693,7 +700,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     new_front = ride.front_seat_available if body.front_seat_available is None else body.front_seat_available
     new_back = ride.back_max_two if body.back_max_two is None else body.back_max_two
     if new_front != ride.front_seat_available:
-        if not new_front and any(b.front_seat for b in live):
+        if not new_front and any(b.front_seat and ride_seats.holds_seat(b) for b in live):
             raise herr(409, "Переднее место уже обещано пассажиру — договорись с ним в чате",
                        "Алғы урын юлсыға вәғәҙә ителгән — уның менән чатта һөйләш")
         ride.front_seat_available = new_front
@@ -1474,8 +1481,7 @@ def my_driver_rides(
         # RS-02 А: «занято всего» у своего рейса — одним батчем, не запросом на каждую поездку.
         booked_rows = session.exec(
             select(Booking.ride_id, func.sum(Booking.seats))
-            .where(Booking.ride_id.in_([r.id for r in rides]),
-                   Booking.status.in_((BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)))
+            .where(Booking.ride_id.in_([r.id for r in rides]), ride_seats.held_seat_condition())
             .group_by(Booking.ride_id)
         ).all()
         booked = {rid: int(total or 0) for rid, total in booked_rows}
@@ -1523,8 +1529,11 @@ def record_ride_departure(
         if ride.actual_departed_at is None:
             raise herr(409, "Поездка уже закрыта.", "Сәфәр ябылған инде.", code="ride_departure_closed")
         if changed:
+            notices = ride_booking_expiry.close_pending_at_departure(session, ride, ride.actual_departed_at)
             session.commit()
             notify_map_changed()
+            for note in notices:
+                send_recorded_notification(session, note)
     return RideDepartureOut(id=ride_id, actual_departed_at=ride.actual_departed_at)
 
 

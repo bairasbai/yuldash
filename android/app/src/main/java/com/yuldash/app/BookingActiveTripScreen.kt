@@ -326,6 +326,8 @@ internal fun BookingScreen(
     initialMinor: Boolean = false,
     initialForAnother: Boolean = false,
     initialPayMethod: String = "negotiate",
+    largeBaggage: Boolean = false, onLargeBaggageChange: (Boolean) -> Unit = {},
+    routeDetour: Boolean = false, onRouteDetourChange: (Boolean) -> Unit = {},
     trustedContacts: List<TrustedContact> = emptyList(),
     onTrustedContacts: () -> Unit = {},
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
@@ -640,16 +642,7 @@ internal fun BookingScreen(
             }
             passengerCancellation?.content?.let { content -> item(key = "passenger-cancellation") { content() } }
             if (bookingPending) {
-                item {
-                    InfoCard(
-                        title = appText("Ждём ответа водителя", "Йөрөтөүсенең яуабын көтәбеҙ"),
-                        text = appText(
-                            "Водитель уже получил запрос. Пока он решает, бронь можно отменить.",
-                            "Йөрөтөүсе һорауҙы алды. Ул ҡарар иткәнсе бронде кире алырға була.",
-                        ),
-                        icon = Icons.Default.Schedule,
-                    )
-                }
+                item { PendingBookingNotice(details?.manualRequestExpiresAt) }
             } else if (bookingCancelled) {
                 item { BookingCancelledCard(declined = details?.declined == true) }   // RideshareDecline.kt
                 if (bookingId != null && details?.role == "passenger") item(key = "passenger-trip-status") {
@@ -806,6 +799,9 @@ internal fun BookingScreen(
             }
             if (!canRepeatOriginal) bookingSeatAndTermsItems(ride, bookingId, details, frontSeat, onFrontSeatChange, canCreateBooking, onGuestBooking != null)
             if (bookingId == null && !canRepeatOriginal) {
+                if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
+                    ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy)
+                }
                 if (ride.category !in setOf("parcel", "cargo") && (!ride.womenOnly || forAnother)) item {
                     BookingTravelerChoice(forAnother, travelerName, ride.womenOnly, onGuestBooking != null,
                         !bookingBusy, onChecked = {

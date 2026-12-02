@@ -1776,6 +1776,9 @@ internal fun DriverCabinetScreen(
                         .onFailure { Toast.makeText(ctx, serverSaid(it, rideActionFailMsg), Toast.LENGTH_LONG).show() }
                 }
             },
+            onDepartRide = { rideId ->
+                ApiClient.recordRideDeparture(rideId).onSuccess { ridesReload++ }
+            },
             onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes ->
                 rateScope.launch {
                     ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes)
@@ -2947,6 +2950,7 @@ internal fun DriverCabinetContent(
     onCompleteRide: (Int) -> Unit = {},   // F1: завершить рейс (id)
     // id, цена, текст, «сзади двое», «переднее», цены остановок (RS-02 Б), версия условий; null — не менялось
     onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onDepartRide: suspend (Int) -> Result<Unit> = { Result.success(Unit) },
     modifier: Modifier = Modifier,
     debt: com.yuldash.app.data.DriverDebtDto? = null,
     onDeclareDebtPaid: () -> Unit = {},
@@ -3207,6 +3211,7 @@ internal fun DriverCabinetContent(
                         onSecondary = onCreateRide
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
+                    RideDepartureAction(ride, onDepartRide)
                     // RS-02 А: загрузка по участкам — «Сибай → Ургаза: занято 3 из 3».
                     RideLegsLoad(ride)
                     // F1: управление рейсом — завершить (брони → done, пассажирам «оцените») или снять (с подтверждением).
@@ -3280,6 +3285,7 @@ internal fun DriverCabinetContent(
                             PendingGuardianContactAction(b, boardingOwner)
                         }
                         BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity)
+                        ManualBookingDriverDetails(b)
                         PassengerMeetingPoint(b)   // RS-03 А: «место указано» — водитель знает до подтверждения
                         if (b.seats > 0) {
                             Text(   // RS-02 А: сколько мест и за сколько — видно ДО подтверждения («1 место · 300 ₽»).

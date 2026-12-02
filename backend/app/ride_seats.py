@@ -24,6 +24,19 @@ from .ride_stops import is_end, is_start, parse_stops, split_raw
 LIVE = (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)
 
 
+def holds_seat(booking: Booking) -> bool:
+    return booking.status in LIVE and (
+        booking.status != BookingStatus.pending or booking.manual_request_expires_at is None
+    )
+
+
+def held_seat_condition():
+    return or_(
+        Booking.status.in_((BookingStatus.confirmed, BookingStatus.onboard)),
+        (Booking.status == BookingStatus.pending) & Booking.manual_request_expires_at.is_(None),
+    )
+
+
 def legs_count(ride) -> int:
     return len(parse_stops(ride)) + 1
 
@@ -88,7 +101,7 @@ def occupancy_snapshot(session, ride, proposed_stops: Optional[Sequence[str]] = 
     legs = [total] * (len(stops) + 1)
     rows = session.exec(
         select(Booking.seats, Booking.pickup_stop, Booking.dropoff_stop)
-        .where(Booking.ride_id == ride.id, Booking.status.in_(LIVE))
+        .where(Booking.ride_id == ride.id, held_seat_condition())
     ).all()
     for seats, pickup, dropoff in rows:
         a, b = _span_on_stops(stops, pickup, dropoff)
@@ -157,6 +170,17 @@ def take(session, ride, sp: Tuple[int, int], seats: int, expected_terms_version:
     for i in range(a, b):
         new_legs[i] -= seats
     return _write_cas(session, ride, new_legs, extra_where=extra_where)
+
+
+def check_manual_request(session, ride: Ride, *, extra_where=()) -> bool:
+    """Сериализует создание заявки без записи остатка или изменения версии условий."""
+    changed = session.execute(
+        update(Ride).where(
+            Ride.id == ride.id, Ride.terms_version == ride.terms_version, Ride.leg_free == ride.leg_free,
+            Ride.actual_departed_at.is_(None), *extra_where,
+        ).values(terms_version=Ride.terms_version).execution_options(synchronize_session=False)
+    ).rowcount
+    return changed == 1
 
 
 def release(session, ride_id: int, sp: Tuple[int, int], seats: int) -> None:

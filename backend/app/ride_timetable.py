@@ -16,11 +16,11 @@ INVALID_TIMETABLE = (
 )
 
 
-def _valid(ride, minutes: list[int]) -> bool:
+def _valid(ride, minutes: list[int], entry=None) -> bool:
     if not minutes:
         return True
     stops = split_raw(ride.waypoints)
-    if len(minutes) != len(stops) or stops != parse_stops(ride):
+    if len(minutes) != len(stops) or stops != parse_stops(ride, entry):
         return False
     previous = 0
     for value in minutes:
@@ -40,7 +40,7 @@ def encode(ride, minutes: list[int]) -> str:
     return json.dumps(minutes) if minutes else ""
 
 
-def boarding_minutes(ride) -> list[int]:
+def boarding_minutes(ride, entry=None) -> list[int]:
     raw = getattr(ride, "stop_boarding_minutes_json", "")
     if not raw:
         return []
@@ -48,4 +48,4 @@ def boarding_minutes(ride) -> list[int]:
         minutes = json.loads(raw)
     except (TypeError, ValueError):
         return []
-    return minutes if isinstance(minutes, list) and _valid(ride, minutes) else []
+    return minutes if isinstance(minutes, list) and _valid(ride, minutes, entry) else []

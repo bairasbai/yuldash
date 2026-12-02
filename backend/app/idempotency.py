@@ -21,6 +21,7 @@ from .errors import herr
 from .logs import log
 from .meeting_points import booking_public_dto
 from .models import Booking, BookingStatus, CommandReceipt, Ride, RideStatus, User, UserRole
+from .ride_booking_policy import FINAL_REFUSALS as MANUAL_BOOKING_FINAL_REFUSALS
 from .services import is_blocked, ride_out
 from .timeutil import utcnow
 
@@ -305,6 +306,7 @@ class BookingTravelerConflict(HTTPException):
 
 
 _FINAL_REFUSALS = {
+    **MANUAL_BOOKING_FINAL_REFUSALS,
     "pay_method_not_accepted": METHOD_NOT_ACCEPTED,
     "guardian_phone_invalid": GUARDIAN_PHONE_INVALID,
     "booking_traveler_women_only": TRAVELER_WOMEN_ONLY,

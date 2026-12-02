@@ -1,0 +1,72 @@
+package com.yuldash.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.yuldash.app.data.DriverBookingDto
+
+@Composable
+internal fun ManualBookingOptions(
+    largeBaggage: Boolean,
+    onLargeBaggageChange: (Boolean) -> Unit,
+    routeDetour: Boolean,
+    onRouteDetourChange: (Boolean) -> Unit,
+    enabled: Boolean,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+        ManualBookingToggle(appText("Крупный багаж", "Ҙур багаж"), largeBaggage, enabled, onLargeBaggageChange)
+        ManualBookingToggle(appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк"), routeDetour, enabled, onRouteDetourChange)
+        if (largeBaggage || routeDetour) Text(
+            appText("Водитель должен подтвердить заявку. Место будет за тобой после подтверждения.",
+                "Йөрөтөүсе заявканы раҫларға тейеш. Урын раҫлауҙан һуң һиңә ҡала."),
+            style = CanonCaption, color = CanonMuted,
+        )
+    }
+}
+
+@Composable
+private fun ManualBookingToggle(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = CanonSpace.huge), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.weight(1f), style = CanonBody, color = CanonText)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange, modifier = Modifier.semantics {
+            contentDescription = label
+        })
+    }
+}
+
+@Composable
+internal fun PendingBookingNotice(expiresAt: String?) {
+    val text = if (expiresAt == null) appText(
+        "Водитель уже получил запрос. Пока он решает, бронь можно отменить.",
+        "Йөрөтөүсе һорауҙы алды. Ул ҡарар иткәнсе бронде кире алырға була.",
+    ) else appText(
+        "Место будет за тобой после подтверждения. Ждём ответ до ${formatDepart(expiresAt)}.",
+        "Урын раҫлауҙан һуң һиңә ҡала. Яуапты ${formatDepart(expiresAt)} ҡәҙәр көтәбеҙ.",
+    )
+    InfoCard(
+        title = appText("Ждём ответа водителя", "Йөрөтөүсенең яуабын көтәбеҙ"),
+        text = text,
+        icon = Icons.Default.Schedule,
+    )
+}
+
+@Composable
+internal fun ManualBookingDriverDetails(booking: DriverBookingDto) {
+    booking.manualRequestExpiresAt?.let { expiresAt ->
+        val date = formatDepart(expiresAt)
+        Text(appText("Подтверди до $date", "$date ҡәҙәр раҫла"), style = CanonCaption, color = CanonMuted)
+    }
+    if (booking.largeBaggage) Text(appText("Крупный багаж", "Ҙур багаж"), style = CanonCaption, color = CanonMuted)
+    if (booking.routeDetour) Text(appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк"), style = CanonCaption, color = CanonMuted)
+}

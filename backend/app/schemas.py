@@ -127,6 +127,7 @@ class RideOut(BaseModel):
     to_city: str
     depart_at: datetime
     has_departed: bool = False
+    direct_booking_policy_v52: bool = False
     seats_total: int
     seats_left: int
     price: int

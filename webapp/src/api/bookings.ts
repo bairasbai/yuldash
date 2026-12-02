@@ -25,6 +25,8 @@ export type DriverPhase = "" | "departed" | "arriving";
 
 export interface CreateBookingInput {
   ride_id: number;
+  large_baggage?: boolean;
+  route_detour?: boolean;
   /** Start by from_city name, or a published stop. Empty/absent on a route with stops means unknown. */
   pickup_stop?: string;
   dropoff_stop?: string;
@@ -66,7 +68,13 @@ export interface MeetingPointInput {
 }
 
 /** Полная строка брони (ответ POST /bookings). */
-export interface BookingRow {
+interface ManualBookingFields {
+  manual_request_expires_at?: string | null;
+  large_baggage?: boolean;
+  route_detour?: boolean;
+}
+
+export interface BookingRow extends ManualBookingFields {
   id: number;
   ride_id: number;
   pickup_stop?: string | null;
@@ -87,7 +95,7 @@ export interface BookingRow {
 }
 
 /** Детали брони — экран Booking (GET /bookings/{id}/details). */
-export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow {
+export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
   driver_pay_methods?: DriverPayMethod[];
   card_payment?: false;
   /** Сервер разрешил оценку; чужие звёзды не раскрываются. */
@@ -463,7 +471,7 @@ export async function fetchReceipt(id: number, signal?: AbortSignal): Promise<Tr
  * версия, ждавшая `{ items }`, всегда получала undefined, и блок «Ждут твоего ответа»
  * молчал бы при живых бронях.
  */
-export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWindow {
+export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
   from_city?: string;
   to_city?: string;
   pickup_stop?: string | null;

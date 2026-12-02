@@ -10,7 +10,7 @@ export const BOOKING_RETRY_WINDOW = 24 * 60 * 60 * 1000;
 
 const publicBookingFields = new Set([
   "ride_id", "pickup_stop", "dropoff_stop", "seats", "expected_price", "expected_terms_version",
-  "pay_method", "pay_amount", "front_seat",
+  "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour",
 ]);
 
 function optionalUnsignedInteger(value: number | undefined): boolean {
@@ -20,7 +20,8 @@ function optionalUnsignedInteger(value: number | undefined): boolean {
 function publicBookingSelection(body: CreateBookingInput): PublicBookingSelection | undefined {
   if (Object.entries(body).some(([field, value]) => value !== undefined && !publicBookingFields.has(field))) return;
   const { pickup_stop: pickup, dropoff_stop: dropoff, seats, expected_price: price,
-    pay_method: payMethod, pay_amount: payAmount, front_seat: frontSeat } = body;
+    pay_method: payMethod, pay_amount: payAmount, front_seat: frontSeat,
+    large_baggage: largeBaggage, route_detour: routeDetour } = body;
   const place = (value: unknown) => typeof value === "string" && value.length <= 120 && /\p{L}/u.test(value) &&
     /^[\p{L} .()\-]+$/u.test(value);
   if (!pickup || !dropoff || pickup === dropoff || !place(pickup) || !place(dropoff) ||
@@ -28,11 +29,14 @@ function publicBookingSelection(body: CreateBookingInput): PublicBookingSelectio
       !optionalUnsignedInteger(price) || !optionalUnsignedInteger(payAmount) ||
       !optionalUnsignedInteger(body.expected_terms_version) ||
       (payMethod !== undefined && !["cash", "sbp", "negotiate"].includes(payMethod)) ||
-      (frontSeat !== undefined && typeof frontSeat !== "boolean")) return;
-  return { version: 1, pickup, dropoff, seats, price, payMethod, payAmount, frontSeat };
+      [frontSeat, largeBaggage, routeDetour].some(value => value !== undefined && typeof value !== "boolean")) return;
+  return { version: 1, pickup, dropoff, seats, price, payMethod, payAmount, frontSeat,
+    ...(largeBaggage !== undefined && { largeBaggage }), ...(routeDetour !== undefined && { routeDetour }) };
 }
 
-const publicSelectionFields = new Set(["version", "pickup", "dropoff", "seats", "price", "payMethod", "payAmount", "frontSeat"]);
+const publicSelectionFields = new Set([
+  "version", "pickup", "dropoff", "seats", "price", "payMethod", "payAmount", "frontSeat", "largeBaggage", "routeDetour",
+]);
 
 export async function restorePublicBookingInput(command: BookingCommand): Promise<CreateBookingInput | undefined> {
   const selection = command.publicSelection;
@@ -45,6 +49,8 @@ export async function restorePublicBookingInput(command: BookingCommand): Promis
     ride_id: command.rideId, seats: selection.seats, pay_method: selection.payMethod, pay_amount: selection.payAmount,
     front_seat: selection.frontSeat, pickup_stop: selection.pickup, dropoff_stop: selection.dropoff,
     expected_price: selection.price, expected_terms_version: command.expectedTermsVersion ?? undefined,
+    ...(selection.largeBaggage !== undefined && { large_baggage: selection.largeBaggage }),
+    ...(selection.routeDetour !== undefined && { route_detour: selection.routeDetour }),
   };
   if (!publicBookingSelection(body)) return;
   const { payloadHash } = await commandFingerprint(BOOKING_COMMAND_SCOPE, command.rideId, body);

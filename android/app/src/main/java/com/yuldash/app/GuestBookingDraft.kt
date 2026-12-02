@@ -1,5 +1,7 @@
 package com.yuldash.app
 
+import com.yuldash.app.data.ApiClient
+
 /** Only public choices travel through sign-in. Contacts and exact points belong to the signed-in form. */
 internal data class GuestBookingDraft(
     val rideId: Int,
@@ -12,6 +14,8 @@ internal data class GuestBookingDraft(
     val minor: Boolean,
     val forAnother: Boolean = false,
     val payMethod: String = "negotiate",
+    val largeBaggage: Boolean = false,
+    val routeDetour: Boolean = false,
 ) {
     fun restore(ride: Ride): RestoredGuestBooking {
         val validSegment = segmentReady(ride, pickup, dropoff)
@@ -26,6 +30,8 @@ internal data class GuestBookingDraft(
             minor = minor && !minorsUnavailable,
             forAnother = forAnother,
             payMethod = if (payMethodUnavailable) "negotiate" else payMethod,
+            largeBaggage = largeBaggage,
+            routeDetour = routeDetour,
             review = GuestBookingReview(
                 routeChanged = !validSegment || route != routePlaces(ride),
                 frontUnavailable = frontUnavailable,
@@ -46,6 +52,8 @@ internal data class RestoredGuestBooking(
     val review: GuestBookingReview?,
     val forAnother: Boolean = false,
     val payMethod: String = "negotiate",
+    val largeBaggage: Boolean = false,
+    val routeDetour: Boolean = false,
 )
 
 internal data class GuestBookingReview(
@@ -76,3 +84,24 @@ internal data class OpenGuestBooking(
     val revision: Long,
     val choices: RestoredGuestBooking,
 )
+
+internal fun withGuestBookingRide(
+    ride: Ride?,
+    generation: Long,
+    isCurrent: () -> Boolean,
+    action: (Ride, Int) -> Unit,
+) {
+    ride ?: return
+    val rideId = ride.id.toIntOrNull()?.takeIf { it > 0 } ?: return
+    ApiClient.runIfUnchangedSession(generation) {
+        if (isCurrent() && !ApiClient.isLoggedIn()) action(ride, rideId)
+    }
+}
+
+internal fun YuldashViewModel.openGuestBookingLogin(draft: GuestBookingDraft, generation: Long, beforeOpen: () -> Unit) {
+    navigateLocally {
+        beforeOpen()
+        guestBookingLogin.value = GuestBookingLogin(draft, generation, privateNavigationRevision)
+        screen.value = Screen.Login
+    }
+}

@@ -115,6 +115,8 @@ export default function RideSheet({
   );
   const [payAmount, setPayAmount] = useState("");
   const [payMethodsStatus, setPayMethodsStatus] = useState<"ready" | "loading" | "error">("ready");
+  const [largeBaggage, setLargeBaggage] = useState(initialGuestOptions?.largeBaggage ?? false);
+  const [routeDetour, setRouteDetour] = useState(initialGuestOptions?.routeDetour ?? false);
   const eff = freshRide ?? ride;
   const driverPayMethods = eff.driver_pay_methods;
   const payMethods: readonly PayMethod[] = [...(driverPayMethods?.length ? driverPayMethods : ["cash", "sbp"] as const), "negotiate"];
@@ -142,6 +144,7 @@ export default function RideSheet({
       bookingInFlight.current = false; setBusy(false);
       setMinor(false); setGuardName(""); setGuardPhone(""); setFrontSeat(false); setError(null);
       setForAnother(false); setTravelerName(""); setConflictBookingId(undefined);
+      setLargeBaggage(false); setRouteDetour(false);
       setSeats((sameOwner ? initialSeats : undefined) ?? loadFilters()?.seats ?? 1);
       setMeetPickup(null); setMeetDropoff(null); setFreshRide(null);
       setPayMethod("negotiate"); setPayAmount(""); setPayMethodsStatus("ready");
@@ -275,6 +278,7 @@ export default function RideSheet({
       const guestBookingNonce = authStatus === "guest"
         ? rememberGuestBookingDraft(ride.id, {
           seats, pickupStop, dropoffStop, meeting: meetPickup, alighting: meetDropoff, frontSeat, minor, forAnother, payMethod,
+          largeBaggage, routeDetour,
         }, ownerGeneration)
         : undefined;
       // All guest choices travel only inside the bounded, one-use draft, never independently in history.
@@ -335,6 +339,8 @@ export default function RideSheet({
         ...(forAnother ? { traveler_name: travelerName.trim().replace(/\s+/gu, " ") } : {}),
         // Только когда просили: обычная бронь уходит тем же телом, что и раньше.
         ...(frontSeat ? { front_seat: true } : {}),
+        ...(eff.direct_booking_policy_v52 && largeBaggage ? { large_baggage: true } : {}),
+        ...(eff.direct_booking_policy_v52 && routeDetour ? { route_detour: true } : {}),
         pickup_stop: pickupStop!,
         dropoff_stop: dropoffStop!,
         // RS-03 А: точки встречи/высадки по желанию; clear не шлём вовсе при создании.
@@ -572,6 +578,26 @@ export default function RideSheet({
           <button type="button" className="btn-ghost" onClick={() => { setFrontSeat(false); setError(null); }}>
             {appText("Выбрать место сзади", "Арттағы урынды һайлау")}
           </button>
+        )}
+
+        {eff.direct_booking_policy_v52 && !ownBooking && !unresolved && !conflictBookingId && (
+          <fieldset style={{ border: 0, padding: 0 }}>
+            <legend className="field__label">{appText("Условия поездки", "Сәфәр шарттары")}</legend>
+            <label className="list-row list-row--check">
+              <span className="list-row__title">{appText("Крупный багаж", "Ҙур багаж")}</span>
+              <input type="checkbox" className="checkbox" checked={largeBaggage} disabled={busy}
+                onChange={e => { setLargeBaggage(e.target.checked); setError(null); }} />
+            </label>
+            <label className="list-row list-row--check">
+              <span className="list-row__title">{appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк")}</span>
+              <input type="checkbox" className="checkbox" checked={routeDetour} disabled={busy}
+                onChange={e => { setRouteDetour(e.target.checked); setError(null); }} />
+            </label>
+            {(largeBaggage || routeDetour) && <p className="sheet__note">
+              {appText("Водитель должен подтвердить заявку. Место будет за тобой после подтверждения.",
+                "Йөрөтөүсе заявканы раҫларға тейеш. Урын раҫлауҙан һуң һиңә ҡала.")}
+            </p>}
+          </fieldset>
         )}
 
         {!parcelCategory && !ownBooking && !unresolved && !conflictBookingId && (

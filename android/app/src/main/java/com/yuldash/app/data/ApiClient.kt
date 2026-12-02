@@ -1041,9 +1041,10 @@ object ApiClient {
         previousKey: String? = null, retry: Boolean = false,
         onPrepared: ((String, String) -> Unit)? = null,
         travelerName: String? = null,
+        largeBaggage: Boolean = false, routeDetour: Boolean = false,
     ): Result<BookingCreatedDto> = BookingCommandApi.book(rideId,
         bookingPayload(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone,
-            frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName),
+            frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName, largeBaggage, routeDetour),
         expectedGeneration, previousKey, retry, onPrepared)
 
     internal suspend fun bookingCommandRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null,
@@ -2454,6 +2455,9 @@ object ApiClient {
     /** F1: завершить рейс целиком (поездка → done, подтверждённые брони → done). */
     suspend fun completeRide(rideId: Int): Result<Unit> =
         OfflineTripSnapshotHooks.rideTerminal(rideId) { generation -> call("POST", "/rides/$rideId/complete", JSONObject(), auth = true, expectedGeneration = generation) }
+
+    suspend fun recordRideDeparture(rideId: Int): Result<Unit> =
+        call("POST", "/rides/$rideId/depart", null, auth = true).map { }
 
     /** F3: правка своей поездки (null = поле не менять). POST-алиас /edit: HttpURLConnection не умеет PATCH.
      *  С активными бронями сервер разрешит только комментарий и цену ВНИЗ (иначе 409 с понятным текстом). */

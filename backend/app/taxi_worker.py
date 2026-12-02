@@ -35,7 +35,7 @@ from datetime import timedelta
 from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
-from . import ads_expire, promo_ride, sos_escalate, winter_escalate
+from . import ads_expire, promo_ride, ride_booking_expiry, sos_escalate, winter_escalate
 from .config import settings
 from .db import engine
 from .logs import log
@@ -411,6 +411,7 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
     # вообще. Пишем ему и даём Александру сводку (волна 178).
     ("people_waiting", lambda s, d: waiting_on_us.remind_waiting_people(s, d), []),
     # ---------- потом то, от чего зависит ЗАКАЗ ----------
+    ("rideshare_requests_expired", ride_booking_expiry.expire_due, 0),
     ("scheduled_activated", lambda s, d: activate_due_scheduled(s, d), []),
     ("stuck_closed", lambda s, d: close_stuck_orders(s, d), []),
     ("waits_retried", lambda s, d: retry_waiting_orders(s, d), []),
@@ -465,6 +466,7 @@ def main():
     }
     for key, label in labels.items():
         print(f"  {label}: {len(res[key])}")
+    print(f"  истекло ручных заявок попутки: {res['rideshare_requests_expired']}")
     print("=== Готово ===")
 
 

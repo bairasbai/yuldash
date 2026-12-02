@@ -15,7 +15,7 @@ from sqlmodel import Session, select
 from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
-from .. import ride_seats         # RS-02 А: единственная дверь записи свободных мест
+from .. import ride_booking_policy, ride_seats
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -25,7 +25,7 @@ from ..db import get_session
 from ..driver_pay_settings import methods_for_driver, passenger_ride, require_driver_method
 from ..errors import herr
 from ..features import guard_delivery_ride
-from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
+from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideCategory, RideStatus, User
 from ..cancel_reason_text import cancel_reason_text
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
@@ -314,6 +314,8 @@ def _clean_pay_amount(amount: Optional[int]) -> Optional[int]:
 class BookIn(BaseModel):
     ride_id: int
     seats: int = 1
+    large_baggage: bool = False
+    route_detour: bool = False
     # Договорённость об оплате (НЕ платёж): как решили платить + сумма (опц.).
     # Способ по умолчанию — «договоримся»; сумма по умолчанию — из цены поездки.
     pay_method: Optional[PayMethod] = None
@@ -419,7 +421,7 @@ def _front_seat_is_taken(session: Session, ride_id: int) -> bool:
     return session.exec(select(Booking.id).where(
         Booking.ride_id == ride_id,
         Booking.front_seat == True,  # noqa: E712
-        Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard]),
+        ride_seats.held_seat_condition(),
     )).first() is not None
 
 
@@ -428,6 +430,9 @@ class BookingDetailsOut(BaseModel):
     ride_id: int
     role: str
     status: str
+    manual_request_expires_at: Optional[datetime] = None
+    large_baggage: bool = False
+    route_detour: bool = False
     contact_unlocked: bool
     completed_contact_remaining_ms: Optional[int] = None
     from_city: str
@@ -518,6 +523,13 @@ def _booking_retry(existing, body, pickup_stop, dropoff_stop, meet=None, alight=
         )
     ):
         raise idempotency.BookingTravelerConflict(existing)
+    if (body.large_baggage and not existing.large_baggage) or (body.route_detour and not existing.route_detour):
+        raise _pickup_refusal(
+            409, "booking_manual_options_conflict",
+            "У тебя уже есть бронь с другими условиями. Открой её, чтобы связаться с водителем.",
+            "Һинең башҡа шарттар менән бронең бар инде. Йөрөтөүсе менән бәйләнешкә сығыр өсөн уны ас.",
+            booking_id=existing.id,
+        )
     # Сохраняем прежние конфликты переднего места и обеих точек маршрута. В отказе — номер своей
     # брони (`booking_id`): приложение и сайт открывают её, а не оставляют человека с отказом.
     if body.front_seat and not existing.front_seat:
@@ -741,6 +753,14 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if not keyed:
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
+    policy_enabled = settings.rideshare_booking_policy_v52 and ride.category not in (RideCategory.parcel, RideCategory.cargo)
+    booking_time = utcnow()
+    passenger_needs_review = body.large_baggage or body.route_detour or body.minor_passenger or body.traveler_name is not None
+    requires_manual = policy_enabled and ride_booking_policy.needs_manual_confirmation(
+        ride, booking_time, passenger_needs_review=passenger_needs_review,
+    )
+    manual_until = ride_booking_policy.manual_request_deadline(ride, pickup_stop, booking_time, entry) if requires_manual else None
+    instant = policy_enabled and not requires_manual
     # RS-02 Б: цена за место на СВОЁМ участке, которую человек видел перед бронью, — сверяем
     # с актуальной под тем же замком, до любого списания мест.
     seg_price = ride_seats.segment_price(ride, pickup_stop, dropoff_stop)
@@ -810,6 +830,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     booking = Booking(
         ride_id=ride.id, passenger_id=user.id, seats=body.seats,
         price=total_price, boarding_code=gen_otp(),
+        status=BookingStatus.confirmed if instant else BookingStatus.pending,
+        confirmed_at=booking_time if instant else None,
+        manual_request_expires_at=manual_until,
+        large_baggage=body.large_baggage, route_detour=body.route_detour,
         pay_method=pay_method, pay_amount=pay_amount,
         minor_passenger=bool(body.minor_passenger),
         minor_guardian_name=guardian_name, minor_guardian_phone=guardian_phone,
@@ -845,13 +869,15 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
             traveler_constraints.append(Ride.no_minors.is_(False))
     while True:
         require_driver_method(session, ride, pay_method)
-        reserved = ride_seats.take(
-            session, ride, span_here, body.seats,
-            extra_where=[~select(Booking.id).where(
-                Booking.ride_id == body.ride_id, Booking.passenger_id == user.id,
-                Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard]),
-            ).exists(), *traveler_constraints],
-        )
+        no_other_booking = ~select(Booking.id).where(
+            Booking.ride_id == body.ride_id, Booking.passenger_id == user.id,
+            Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard]),
+        ).exists()
+        conditions = (Ride.status == RideStatus.active, no_other_booking, *traveler_constraints)
+        if requires_manual:
+            reserved = ride_seats.check_manual_request(session, ride, extra_where=conditions)
+        else:
+            reserved = ride_seats.take(session, ride, span_here, body.seats, extra_where=conditions)
         if reserved:
             break
         if not keyed:
@@ -873,6 +899,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
                             .execution_options(populate_existing=True)).first()
         if ride is None or ride.status != RideStatus.active:
             raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
+        if requires_manual and ride.actual_departed_at is not None:
+            raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
         _guard_other_traveler(ride, body)
         if body.traveler_name is not None:
             # Версия подтверждает и маршрут, и условия допуска. Не занимаем место на новом снимке.
@@ -888,8 +916,20 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if (pickup_stop and pickup_stop not in свежие) or (dropoff_stop and dropoff_stop not in свежие):
             raise herr(409, "Остановки в этой поездке только что изменились — выбери заново",
                        "Туҡталыштар хәҙер генә үҙгәрҙе — яңынан һайла", code="ride_terms_changed")
+        if policy_enabled:
+            fresh_manual = ride_booking_policy.needs_manual_confirmation(
+                ride, booking_time, passenger_needs_review=passenger_needs_review,
+            )
+            fresh_deadline = ride_booking_policy.manual_request_deadline(
+                ride, pickup_stop, booking_time, entry,
+            ) if fresh_manual else None
+            if fresh_manual != requires_manual or fresh_deadline != manual_until:
+                raise herr(409, "Условия поездки изменились — обнови и попробуй ещё раз",
+                           "Сәфәр шарттары үҙгәрҙе — яңырт та тағы ҡабатла", code="ride_terms_changed")
         if ride_seats.free_on(ride, span_here) < body.seats:
             raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
+    if manual_until is not None and utcnow() >= manual_until:
+        raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
     session.add(booking)
     try:
         if keyed:
@@ -920,7 +960,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
 
 
 def _notify_new_booking(session: Session, booking: Booking, ride: Ride, user: User, meeting_set: bool) -> None:
-    notify_map_changed()   # места убыли → если 0, поездка уходит с карты live
+    if ride_seats.holds_seat(booking):
+        notify_map_changed()
     # Уведомление + push водителю о новой брони.
     #
     # У поездки «только женщины» напоминаем водителю, что решение за ним. Сервер эту отметку
@@ -941,6 +982,10 @@ def _notify_new_booking(session: Session, booking: Booking, ride: Ride, user: Us
     women_hint_ba = " · «тик ҡатын-ҡыҙ» сәфәре — тура килһә, раҫла" if ride.women_only else ""
     front_ru = " · просит переднее место" if booking.front_seat else ""
     front_ba = " · алғы урынды һорай" if booking.front_seat else ""
+    baggage_ru = " · крупный багаж" if booking.large_baggage else ""
+    baggage_ba = " · ҙур багаж" if booking.large_baggage else ""
+    detour_ru = " · нужен заезд" if booking.route_detour else ""
+    detour_ba = " · юлдан ситкә инеү кәрәк" if booking.route_detour else ""
     # Садится на остановке — пометка БЕЗ названия села (P3): пуш «Новая бронь» не прячется на
     # экране блокировки, а название села пассажирки — не для чужих глаз у телефона водителя.
     # Само место водитель видит в приложении (`/driver/bookings`, детали брони).
@@ -953,8 +998,8 @@ def _notify_new_booking(session: Session, booking: Booking, ride: Ride, user: Us
     push_notification(
         session, ride.driver_id, "booking",
         "Новая бронь", "Яңы бронь",
-        f"{pax_ru}: {route}, мест {booking.seats}{stop_ru}{front_ru}{minor_ru}{women_hint_ru}{meet_ru}",
-        f"{pax_ba}: {route}, {booking.seats} урын{stop_ba}{front_ba}{minor_ba}{women_hint_ba}{meet_ba}",
+        f"{pax_ru}: {route}, мест {booking.seats}{stop_ru}{front_ru}{minor_ru}{women_hint_ru}{meet_ru}{baggage_ru}{detour_ru}",
+        f"{pax_ba}: {route}, {booking.seats} урын{stop_ba}{front_ba}{minor_ba}{women_hint_ba}{meet_ba}{baggage_ba}{detour_ba}",
         ref_kind="booking", ref_id=booking.id,
     )
 
@@ -1047,6 +1092,9 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "ride_id": ride.id,
         "role": "driver" if ride.driver_id == user.id else "passenger",
         "status": booking.status.value if hasattr(booking.status, "value") else booking.status,
+        "manual_request_expires_at": booking.manual_request_expires_at,
+        "large_baggage": booking.large_baggage,
+        "route_detour": booking.route_detour,
         "contact_unlocked": unlocked,
         "completed_contact_remaining_ms": _completed_contact_remaining_ms(booking, ride, now) if unlocked else None,
         "from_city": ride.from_city,
@@ -1410,13 +1458,16 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         if not keyed:
             booking, ride = _lock_meeting_transition(session, booking, ride)
         # Потерянный ответ можно повторить, но повтор не создаёт новое уведомление.
-        # pending→done остаётся легитимным: водитель завершает поездку напрямую.
+        # Старая pending уже занимала место. Новая ручная заявка сначала требует подтверждения.
         if booking.status == BookingStatus.done:
             if keyed:
                 return idempotency.booking_applied(session, booking, ride, user.id)
             return {"ok": True, "status": "done"}
         if booking.status == BookingStatus.cancelled:
             raise herr(409, "Поездка не активна", "Сәфәр актив түгел", code="trip_inactive" if keyed else None)
+        if booking.status == BookingStatus.pending and not ride_seats.holds_seat(booking):
+            raise herr(409, "Сначала подтверди заявку.", "Тәүҙә заявканы раҫла.",
+                       code="manual_booking_not_confirmed")
         # Только начавшаяся поездка, иначе поддельное завершение рисовало бы бейдж доверия.
         if ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
@@ -1908,14 +1959,17 @@ def confirm_booking(booking_id: int, user: User = Depends(current_user), session
 
 
 def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bool = False):
-    get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
-    booking, ride = get_booking(session, booking_id, user)
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
         raise herr(403, "Подтвердить бронь может только водитель", "Броньды тик водитель генә раҫлай ала")
     if keyed and is_blocked(session, user.id, booking.passenger_id):
         raise herr(403, "Недоступно", "Мөмкин түгел")
     if booking.status == BookingStatus.confirmed:
         return _booking_result(session, booking, ride, user.id, keyed)
+    if booking.status == BookingStatus.cancelled and booking.cancel_reason in (
+        "manual_booking_ride_departed", "manual_booking_window_closed",
+    ):
+        raise herr(*ride_booking_policy.FINAL_REFUSALS[booking.cancel_reason], code=booking.cancel_reason)
     # Подтверждать можно ТОЛЬКО ожидающую бронь: нельзя откатить onboard→confirmed или воскресить cancelled/done.
     if booking.status != BookingStatus.pending:
         raise herr(400, "Эту бронь уже нельзя подтвердить", "Был бронде инде раҫлап булмай",
@@ -1935,14 +1989,38 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     # второй стороне не сообщаем.
     if not keyed and is_blocked(session, user.id, booking.passenger_id):
         raise herr(403, "Недоступно", "Мөмкин түгел")
+    if ride.actual_departed_at is not None:
+        raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
+    now = utcnow()
+    manual_until = booking.manual_request_expires_at
+    predicates = [
+        Booking.id == booking.id,
+        Booking.status == BookingStatus.pending,
+        select(Ride.id).where(Ride.id == ride.id, Ride.actual_departed_at.is_(None)).exists(),
+    ]
+    if manual_until is not None:
+        if now >= manual_until or ride.status != RideStatus.active:
+            raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
+        if booking.front_seat and (not ride.front_seat_available or _front_seat_is_taken(session, ride.id)):
+            raise herr(409, *FRONT_SEAT_TAKEN, code="front_seat_taken")
+        if not ride_seats.take(
+            session, ride, ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop), booking.seats,
+            extra_where=(Ride.status == RideStatus.active, Ride.actual_departed_at.is_(None)),
+        ):
+            raise herr(*ride_booking_policy.SEATS_TAKEN, code="manual_booking_seats_taken")
+        predicates.append(Booking.manual_request_expires_at > now)
     # Условный UPDATE (приёмка #189): статус читался без замка, и отмена пассажира в ту же секунду
     # «воскресала» подтверждением — бронь confirmed, а её места уже вернулись в продажу.
-    moved = session.execute(update(Booking).where(
-        Booking.id == booking.id, Booking.status == BookingStatus.pending,
-    ).values(status=BookingStatus.confirmed, confirmed_at=utcnow())   # confirmed_at — доказательство встречи (волна 158)
+    moved = session.execute(update(Booking).where(*predicates)
+        .values(status=BookingStatus.confirmed, confirmed_at=now)   # confirmed_at — доказательство встречи (волна 158)
         .execution_options(synchronize_session=False)).rowcount
     if not keyed:
-        session.commit()
+        if manual_until is not None and not moved:
+            session.rollback()
+        else:
+            session.commit()
+    elif manual_until is not None and not moved:
+        raise herr(409, "Бронь уже изменилась — обнови экран", "Бронь үҙгәргән инде — экранды яңырт")
     session.refresh(booking)
     if not moved:
         if booking.status == BookingStatus.confirmed:
@@ -1952,6 +2030,8 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         created_at = booking.created_at
 
         def after_commit():
+            if manual_until is not None:
+                notify_map_changed()
             _notify_booking_confirmed(
                 session, booking, ride,
                 record_if=_booking_notice_guard(booking_id, created_at, status=BookingStatus.confirmed),
@@ -1961,6 +2041,8 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
             session, booking, ride, user.id, after_commit=after_commit,
         )
     _notify_booking_confirmed(session, booking, ride)
+    if manual_until is not None:
+        notify_map_changed()
     return _booking_out(session, booking, ride, user.id)
 
 
@@ -2137,9 +2219,10 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
                                    background=background, keyed=keyed)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;
         # статус брони уже сменили выше, поэтому нетронутый снимок пересчитается из живых броней.
-        ride_seats.release(session, ride.id,
-                           ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop),
-                           booking.seats)
+        if ride_seats.holds_seat(booking):
+            ride_seats.release(session, ride.id,
+                               ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop),
+                               booking.seats)
         if keyed:
             session.refresh(booking)
             return idempotency.booking_applied(
@@ -2523,6 +2606,9 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
             "from_city": ride.from_city if ride else "",
             "to_city": ride.to_city if ride else "",
             "status": b.status,
+            "manual_request_expires_at": b.manual_request_expires_at,
+            "large_baggage": b.large_baggage,
+            "route_detour": b.route_detour,
             "completed_contact_remaining_ms": _completed_contact_remaining_ms(b, ride, now) if stop_visible else None,
             # 0 = ещё не оценивал. Иначе — сколько звёзд поставил (оценку можно изменить).
             "my_stars": my_stars.get(b.id, 0),
