@@ -511,6 +511,23 @@ def test_ordinary_accept_checks_offer_version_from_the_card(client, deal, taker_
         assert retry.status_code == 200 and retry.json() == accepted.json()
 
 
+
+def test_displayed_offer_matches_the_existing_booking_price_ceiling(client, deal):
+    driver, passenger, ride_id, request_id = deal
+    reply = client.post(f"/requests/{request_id}/respond", headers=driver["auth"],
+                        json={"ride_id": ride_id, "price": 1_000_000})
+    assert reply.status_code == 200, reply.text
+    shown = client.get(f"/requests/{request_id}/responses", headers=passenger["auth"]).json()[0]
+    assert shown["price"] == 1_000_000
+    assert shown["current_price"] == 100_000
+    accepted = client.post(f"/responses/{shown['id']}/accept", headers=passenger["auth"],
+                           json={"offer_version": shown["offer_version"]})
+    assert accepted.status_code == 200, accepted.text
+    with Session(engine) as session:
+        booking = session.get(Booking, accepted.json()["booking_id"])
+        assert booking.price == shown["current_price"] * shown["request_seats"]
+
+
 def test_existing_live_booking_is_not_merged_with_a_different_request(client, deal):
     driver, passenger, rid, reqid = deal
     respid = offer(client, driver, reqid, rid)

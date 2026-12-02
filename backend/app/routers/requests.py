@@ -917,7 +917,8 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
     # Журнал модерации сам коммитит. К этому моменту отклик уже сохранён под блокировками.
     moderate_open_text(body.comment, user.id, place="response", session=session)
     session.refresh(resp)
-    price_s = f", {body.price}₽" if body.price else ""
+    shown_price = accepted_response_price(resp)
+    price_s = f", {shown_price}₽" if shown_price else ""
     drv_name = user.name or "Водитель"
     route = f"{req.from_city} → {req.to_city}"
     push_notification(
@@ -1187,7 +1188,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
         driver_avatar=(d.avatar_url if d else ""),
         driver_rating=(round(avg, 1) if cnt > 0 else None), price=r.price, comment=r.comment, status=r.status,
         accepted_booking_id=accepted_booking_id,
-        current_price=price_on_table(r), last_offer_by=last,
+        current_price=accepted_response_price(r), last_offer_by=last,
         bargain_rounds=int(getattr(r, "bargain_rounds", 0) or 0),
         can_counter=my_turn and int(getattr(r, "bargain_rounds", 0) or 0) < _BARGAIN_MAX_TOTAL,
         can_accept=my_turn,
