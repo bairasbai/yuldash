@@ -982,7 +982,7 @@ def _response_terms(resp):
 
 def _displayed_offer_version(req, resp) -> str:
     data = (
-        req.id, resp.id, _response_terms(resp),
+        req.id, resp.id, accepted_response_price(resp), _response_terms(resp),
         tuple(getattr(req, field) for field in _DISPLAYED_REQUEST_FIELDS),
         tuple(getattr(resp, field) for field in _DISPLAYED_RESPONSE_FIELDS),
     )
