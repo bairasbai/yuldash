@@ -1,46 +1,32 @@
 {
-  "platform": "AOSP API 30 emulator",
-  "fingerprint": "Android/sdk_phone_x86_64/generic_x86_64:11/RSR1.210722.013.A2/10067904:userdebug/test-keys",
-  "airplane_mode": true,
-  "transport": "On-device loopback MockWebServer with real ApiClient and RequestsFeedScreen",
-  "role": "driver",
+  "application_commit": "00dae649f54ec76137a52e99f495d5678545de85",
+  "workflow_commit": "8f0bb7b99779ad8fa7c8284f96d936aadda86167",
+  "job_url": "https://github.com/bairasbai/yuldash/actions/runs/46934368860/job/143651798848",
+  "platform": "AOSP Android 11 (API 30), x86_64, KVM",
+  "transport": "Local MockWebServer on device loopback; active default Android network; non-loopback IPv4/IPv6 blocked for app UIDs",
   "apk_sha256": {
-    "application": "a3239c709ff9e1637fe9af96cfa7874be6ec027adee6d5ed0811eff0def9600b",
-    "instrumentation": "89e63b408d635af899e1da6ebc5281845462d5ff9f0b9bacf28b0bd9aa684723"
+    "app": "6022a17a56437c576402a95f354cd749da2f4bf4992ef72eec90ee7267329b33",
+    "test": "a7097d2c8d1dbeb22dd3ed9463f39f81593b534f13abd616171ebe1c19d072fc"
   },
-  "instrumentation_sha256": "3f077be737d1910641a0379b00aa65c1e7836a9991249d0fa958f464c1b02244",
-  "instrumentation_log_sha256": "66a7a5049b5ed013526c09c5472943fa4b5f153ae1c9110cb080ad3f041fc534",
-  "jvm": {
-    "com.yuldash.app.FileSizeRatchetTest": {
-      "tests": 4,
-      "errors": 0,
-      "failures": 0,
-      "skipped": 0
-    },
-    "com.yuldash.app.RequestWithdrawResponseTest": {
-      "tests": 15,
-      "errors": 0,
-      "failures": 0,
-      "skipped": 0
-    },
-    "com.yuldash.app.RequestsFeedLoadingTest": {
-      "tests": 8,
-      "errors": 0,
-      "failures": 0,
-      "skipped": 0
-    },
-    "com.yuldash.app.data.ApiClientEndpointContractTest": {
-      "tests": 5,
-      "errors": 0,
-      "failures": 0,
-      "skipped": 0
-    }
-  },
-  "runs": [
+  "result": "OK (5 tests)",
+  "withdrawal": [
     {
-      "language": "ru",
+      "language": "Ru",
+      "requests": [
+        "GET /requests/feed",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "DELETE /responses/7103",
+        "GET /responses/mine",
+        "GET /requests/feed",
+        "DELETE /responses/8104",
+        "GET /requests/feed"
+      ],
       "theme": "dark",
-      "viewport": "411x707dp @280dpi, fontScale=1.0",
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
+    },
+    {
+      "language": "Ba",
       "requests": [
         "GET /requests/feed",
         "DELETE /responses/7103",
@@ -50,27 +36,12 @@
         "GET /requests/feed",
         "DELETE /responses/8104",
         "GET /requests/feed"
-      ]
-    },
-    {
-      "language": "ba",
+      ],
       "theme": "dark",
-      "viewport": "411x707dp @280dpi, fontScale=1.0",
-      "requests": [
-        "GET /requests/feed",
-        "DELETE /responses/7103",
-        "GET /responses/mine",
-        "DELETE /responses/7103",
-        "GET /responses/mine",
-        "GET /requests/feed",
-        "DELETE /responses/8104",
-        "GET /requests/feed"
-      ]
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
     },
     {
-      "language": "ru",
-      "theme": "light",
-      "viewport": "411x707dp @280dpi, fontScale=1.0",
+      "language": "Ru",
       "requests": [
         "GET /requests/feed",
         "DELETE /responses/7103",
@@ -80,12 +51,12 @@
         "GET /requests/feed",
         "DELETE /responses/8104",
         "GET /requests/feed"
-      ]
+      ],
+      "theme": "light",
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
     },
     {
-      "language": "ba",
-      "theme": "light",
-      "viewport": "411x707dp @280dpi, fontScale=1.0",
+      "language": "Ba",
       "requests": [
         "GET /requests/feed",
         "DELETE /responses/7103",
@@ -95,19 +66,18 @@
         "GET /requests/feed",
         "DELETE /responses/8104",
         "GET /requests/feed"
-      ]
+      ],
+      "theme": "light",
+      "viewport": "320x616dp @160dpi, fontScale=1.0"
     }
   ],
-  "source_sha256": {
-    "android/app/src/androidTest/java/com/yuldash/app/RequestFeedHttpDeviceTest.kt": "29e45bf8f74e6eb7b6d0704e676362bdd34cd197e15fb3d9320452d7160421b2",
-    "android/app/src/androidTest/java/com/yuldash/app/RequestFeedWithdrawInstrumentedTest.kt": "3f077be737d1910641a0379b00aa65c1e7836a9991249d0fa958f464c1b02244",
-    "android/app/src/androidTest/java/com/yuldash/app/RequestsFeedPartialInstrumentedTest.kt": "67735ab45473b760be04d4a4f4bce9da71058ad05878c9c577c9d65e5255bfda",
-    "android/app/src/main/java/com/yuldash/app/RequestsFeedScreen.kt": "59a1507935c294b09472ffd5b07ba02fcfb706eff1dc17e8f4977557587b52fe",
-    "android/app/src/main/java/com/yuldash/app/RidesRequestsChatScreens.kt": "c8d10357fbceeffe657b145538605b63dee17100d1bada50ca746e6ab1fe8b85",
-    "android/app/src/main/java/com/yuldash/app/data/ApiClient.kt": "e66762ef73c857dcfd69713ca3c07e3fa1c37effa5cd69dc6d0ca49db9501bc6",
-    "android/app/src/main/java/com/yuldash/app/data/OneShotMutation.kt": "662655d800eb7c851cb34053102a78960cc1ad9b92ca36533315cd48e287f4b8",
-    "android/app/src/main/java/com/yuldash/app/data/RequestRouteDtos.kt": "95c5b531a4e54a2d5f102344966da313d68b0be3eb8fde67de07a536adfe4712",
-    "android/app/src/test/java/com/yuldash/app/RequestWithdrawResponseTest.kt": "72532c828b6824f6ae033a37ce3e65aaaff7ee977c2538d80b45f91720da279b",
-    "android/app/src/test/java/com/yuldash/app/data/ApiClientEndpointContractTest.kt": "9a21399653d3fb94ece6818ee2ce4fb977deee38b18fb1c23340d5fc39676481"
+  "avatar": {
+    "authenticated_feed": true,
+    "requests": [
+      "GET /requests/feed",
+      "GET /media/pax.png"
+    ],
+    "authorization_header_on_photo": "absent",
+    "rendered_pixels": "confirmed"
   }
 }
