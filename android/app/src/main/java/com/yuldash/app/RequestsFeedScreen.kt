@@ -17,6 +17,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.RequestFeedDto
+import com.yuldash.app.data.ScannedFeed
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal enum class RequestsFeedFilter { All, AlongTheWay, Today }
@@ -32,10 +34,6 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
     fun current() = mounted && ApiClient.isCurrentSession(session) && ApiClient.cachedRole() == ownerRole
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    var feed by remember(session, ownerRole) { mutableStateOf<List<RequestFeedDto>>(emptyList()) }
-    var partial by remember(session, ownerRole) { mutableStateOf(false) }
-    var loading by remember(session, ownerRole) { mutableStateOf(true) }
-    var error by remember(session, ownerRole) { mutableStateOf(false) }
     var target by remember(session, ownerRole) { mutableStateOf<RequestFeedDto?>(null) }
     var price by remember(session, ownerRole) { mutableStateOf("") }
     var departureNote by remember(session, ownerRole) { mutableStateOf("") }
@@ -46,24 +44,24 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
     var withdrawTarget by remember(session, ownerRole) { mutableStateOf<RequestFeedDto?>(null) }
     var withdrawing by remember(session, ownerRole) { mutableStateOf(false) }
     var tick by remember(session, ownerRole) { mutableIntStateOf(0) }
-    var hasOwnRides by remember(session, ownerRole) { mutableStateOf<Boolean?>(null) }
+    val onRoute = selectedFilter == RequestsFeedFilter.AlongTheWay
+    var feedResult by remember(session, ownerRole, onRoute, tick) { mutableStateOf<Result<ScannedFeed<RequestFeedDto>>?>(null) }
+    var hasOwnRides by remember(session, ownerRole, onRoute, tick) { mutableStateOf<Boolean?>(null) }
     val sent = appText("Отклик отправлен", "Яуап ебәрелде")
     val fail = appText("Не удалось отправить отклик. Проверь сеть и повтори.", "Яуап ебәреп булманы. Сетте тикшереп ҡабатла.")
     val withdrawn = appText("Отклик отозван", "Яуап кире алынды")
     val withdrawFail = appText("Не удалось отозвать. Проверь сеть и повтори.", "Кире алып булманы. Сетте тикшереп ҡабатла.")
     val withdrawTaken = appText("Пассажир уже принял отклик — отозвать нельзя.", "Пассажир яуапты ҡабул иткән — кире алып булмай.")
-    LaunchedEffect(session, ownerRole, selectedFilter, tick) {
+    LaunchedEffect(session, ownerRole, onRoute, tick) {
         if (!current()) return@LaunchedEffect
-        loading = true; error = false
-        val result = ApiClient.getRequestsFeed(onRoute = selectedFilter == RequestsFeedFilter.AlongTheWay)
-        if (!current()) return@LaunchedEffect
-        result.onSuccess { feed = it.items; partial = it.partial }.onFailure { error = true }
-        if (selectedFilter == RequestsFeedFilter.AlongTheWay && result.getOrNull()?.isEmpty() == true) {
+        val result = ApiClient.getRequestsFeed(onRoute = onRoute)
+        if (!isActive || !current()) return@LaunchedEffect
+        feedResult = result
+        val page = result.getOrNull() ?: return@LaunchedEffect
+        if (onRoute && !page.partial && page.items.isEmpty()) {
             val rides = ApiClient.getDriverRides().getOrNull()
-            if (!current()) return@LaunchedEffect
-            hasOwnRides = rides?.any { it.status == "active" }
+            if (isActive && current()) hasOwnRides = rides?.any { it.status == "active" }
         }
-        loading = false
     }
     withdrawTarget?.let { request ->
         AlertDialog(
@@ -122,11 +120,12 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
         }
     }
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Заявки пассажиров", "Пассажир заявкалары"), onBack) }) { padding ->
-        RequestsFeedContent(loading, error, feed, onRetry = { tick++ },
+        val page = feedResult?.getOrNull()
+        RequestsFeedContent(loading = feedResult == null, error = feedResult?.isFailure == true, feed = page?.items.orEmpty(), onRetry = { tick++ },
             onRespond = { request -> if (current() && !responding) {
                 target = request; price = request.maxPrice?.takeIf { it > 0 }?.toString().orEmpty(); departureNote = ""; comment = ""; bindToRide = null
             } }, onWithdraw = { if (current()) withdrawTarget = it }, selectedFilter = selectedFilter,
-            onFilterChange = { if (!responding) { selectedFilter = it; target = null; hasOwnRides = null } },
-            modifier = Modifier.padding(padding), hasOwnRides = hasOwnRides, partial = partial)
+            onFilterChange = { if (!responding) { selectedFilter = it; target = null } },
+            modifier = Modifier.padding(padding), hasOwnRides = hasOwnRides, partial = page?.partial == true)
     }
 }

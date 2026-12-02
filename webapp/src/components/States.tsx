@@ -88,21 +88,24 @@ export function ErrorState({
   onRetry,
   title,
   hint,
+  retryLabel,
 }: {
   onRetry: () => void;
   title?: string;
   hint?: string;
+  retryLabel?: string;
 }) {
   const { t } = useLang();
+  const detail = hint ?? t("errorHint");
   return (
     <div className="state">
       <div className="state__icon state__icon--danger">
         <YuTripList size={36} />
       </div>
       <h2>{title ?? t("errorTitle")}</h2>
-      <p>{hint ?? t("errorHint")}</p>
+      {detail && <p>{detail}</p>}
       <button type="button" className="btn-primary" onClick={onRetry}>
-        {t("retry")}
+        {retryLabel ?? t("retry")}
       </button>
     </div>
   );

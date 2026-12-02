@@ -2267,6 +2267,7 @@ private fun RequestFeedFilterChip(filter: RequestsFeedFilter, selected: Boolean,
     val background by animateColorAsState(if (selected) CanonMint else CanonSurface, label = "requestFilterBg")
     val foreground by animateColorAsState(if (selected) CanonGreen2 else CanonMutedStrong, label = "requestFilterText")
     Surface(
+        selected = selected,
         onClick = onClick,
         color = background,
         shape = CanonItemShape,

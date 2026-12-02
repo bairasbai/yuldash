@@ -60,6 +60,24 @@ class LoginAndPartialApiTest {
         assertFalse(complete.partial)
     }
 
+    @Test fun requestsFeedReadsLegacyEnvelopeWithEitherPartialSignal() = runBlocking {
+        server.enqueue(MockResponse().setHeader("X-Yuldash-Partial", "1").setBody("""{"items":[]}"""))
+        assertTrue(ApiClient.getRequestsFeed(true).getOrThrow().partial)
+        server.enqueue(MockResponse().setBody("""{"items":[],"_partial":true}"""))
+        assertTrue(ApiClient.getRequestsFeed(true).getOrThrow().partial)
+        server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+        assertFalse(ApiClient.getRequestsFeed(true).getOrThrow().partial)
+    }
+
+    @Test fun invalidListsCannotEstablishAnEmptyFeedOrMissingRides() = runBlocking {
+        for (body in listOf("{}", """{"items":null}""", """{"items":{}}""", "[null]")) {
+            server.enqueue(MockResponse().setBody(body))
+            assertTrue("feed: $body", ApiClient.getRequestsFeed(true).isFailure)
+            server.enqueue(MockResponse().setBody(body))
+            assertTrue("rides: $body", ApiClient.getDriverRides().isFailure)
+        }
+    }
+
     @Test fun matchingRidesPreservesPartialEvenForEmptyResult() = runBlocking {
         server.enqueue(MockResponse().setHeader("X-Yuldash-Partial", "1").setBody("[]"))
         val result = ApiClient.matchRides(7).getOrThrow()

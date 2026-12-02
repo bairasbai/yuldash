@@ -218,7 +218,7 @@ await t.test("no configured bot: Telegram button is absent even if cached/server
   assert.ok(!button(s.tree, "Войти через Telegram")); assert.ok(text(s.tree).includes("Вход временно недоступен")); s.unmount();
 });
 
-const apiBuild = await build({ stdin: { contents: "export * from './src/api/client';export {fetchLoginMethods,lastLoginMethods} from './src/api/auth';export {acceptResponse,fetchRequestsFeed,fetchMatchRides} from './src/api/requests';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" }, bundle: true, write: false, format: "esm", platform: "node", define: { "import.meta.env": "{}" } });
+const apiBuild = await build({ stdin: { contents: "export * from './src/api/client';export {fetchLoginMethods,lastLoginMethods} from './src/api/auth';export {acceptResponse,fetchRequestsFeed,fetchMatchRides} from './src/api/requests';export {fetchDriverRides} from './src/api/driver';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" }, bundle: true, write: false, format: "esm", platform: "node", define: { "import.meta.env": "{}" } });
 const api = await import("data:text/javascript;base64," + Buffer.from(apiBuild.outputFiles[0].text).toString("base64"));
 await t.test("public login methods omit Authorization, cache empty/known list and surface transport errors", async () => {
   globalThis.indexedDB = new IDBFactory();
@@ -269,6 +269,22 @@ await t.test("HTTP header reaches typed feed and matching results without changi
     globalThis.fetch = async () => new Response(JSON.stringify([{ id: 42 }]), { status: 200, headers: partial ? { "X-Yuldash-Partial": "1" } : {} });
     assert.deepEqual(await api.fetchRequestsFeed(undefined, true), { items: [{ id: 42 }], partial });
     assert.deepEqual(await api.fetchMatchRides(7), { items: [{ id: 42 }], partial });
+  }
+});
+
+await t.test("malformed request feeds and driver ride lists reject without becoming empty results", async () => {
+  for (const body of [{}, { items: null }, { items: {} }, [null], [42], null]) {
+    globalThis.fetch = async () => new Response(JSON.stringify(body));
+    await assert.rejects(api.fetchRequestsFeed(undefined, true), TypeError);
+    await assert.rejects(api.fetchDriverRides(), TypeError);
+  }
+  for (const header of [false, true]) for (const flag of [false, true]) {
+    const rows = [{ id: 17 }];
+    globalThis.fetch = async () => new Response(JSON.stringify({ items: rows, _partial: flag }), {
+      headers: header ? { "X-Yuldash-Partial": "1" } : {},
+    });
+    assert.deepEqual(await api.fetchRequestsFeed(undefined, true), { items: rows, partial: header || flag });
+    assert.deepEqual(await api.fetchDriverRides(), rows);
   }
 });
 

@@ -1465,8 +1465,8 @@ object ApiClient {
 
     // ---------- Заявки ↔ водители: лента, отклики, принятие ----------
     suspend fun getRequestsFeed(onRoute: Boolean = false): Result<ScannedFeed<RequestFeedDto>> =
-        call("GET", "/requests/feed" + if (onRoute) "?on_route=true" else "", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
+        call("GET", "/requests/feed" + if (onRoute) "?on_route=true" else "", null, auth = true).mapCatching { obj ->
+            val arr = obj.getJSONArray("items")
             ScannedFeed((0 until arr.length()).map { i ->
                 parseRequestFeedDto(arr.getJSONObject(i))
             }, partial = obj.optBoolean("_partial", false))
@@ -2442,8 +2442,8 @@ object ApiClient {
      *  "done"/"cancelled"/"all" — для раздела «Архив» в кабинете. */
     suspend fun getDriverRides(status: String? = null): Result<List<RideDto>> {
         val q = if (status.isNullOrBlank()) "" else "?status=$status"
-        return call("GET", "/driver/rides$q", null, auth = true).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
+        return call("GET", "/driver/rides$q", null, auth = true).mapCatching { obj ->
+            val arr = obj.getJSONArray("items")
             (0 until arr.length()).map { arr.getJSONObject(it).toRideDto() }
         }
     }
@@ -3727,10 +3727,11 @@ object ApiClient {
                     require(!arrayResponse || isArray) { "Expected JSON array" }
                     val obj = when {
                         text.isBlank() -> JSONObject()
-                        isArray -> JSONObject().put("items", JSONArray(text)).apply {
-                            if (conn?.getHeaderField("X-Yuldash-Partial") == "1") put("_partial", true)
-                        }
+                        isArray -> JSONObject().put("items", JSONArray(text))
                         else -> JSONObject(text)
+                    }
+                    if (conn?.getHeaderField("X-Yuldash-Partial") == "1" && (isArray || path.substringBefore('?') == "/requests/feed")) {
+                        obj.put("_partial", true)
                     }
                     testTrace?.invoke("ВЫШЛИ из вызова $method $path успешно (код $code)")
                     if (!idempotent) OfflineTripSnapshotHooks.acceptedPrivateChange(path, snapshotOwner)
