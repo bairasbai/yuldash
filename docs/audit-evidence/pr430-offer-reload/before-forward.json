@@ -1,0 +1,97 @@
+{
+  "sha": "c8466c2ce0f36f2c6c3300df3c066be2bf8da5eb",
+  "states": {
+    "initial": {
+      "seats": 3,
+      "offer": {
+        "status": "offered",
+        "booking_id": null
+      },
+      "bookings": []
+    },
+    "afterBreak": {
+      "seats": 3,
+      "offer": {
+        "status": "offered",
+        "booking_id": null
+      },
+      "bookings": []
+    },
+    "afterReload": {
+      "seats": 3,
+      "offer": {
+        "status": "offered",
+        "booking_id": null
+      },
+      "bookings": []
+    },
+    "afterRetry": {
+      "seats": 2,
+      "offer": {
+        "status": "accepted",
+        "booking_id": 1
+      },
+      "bookings": [
+        {
+          "id": 1,
+          "seats": 1,
+          "passenger_id": 1,
+          "price": 450,
+          "pickup_stop": "Ургаза",
+          "dropoff_stop": "Бурибай"
+        }
+      ]
+    },
+    "afterRoleReads": {
+      "seats": 2,
+      "offer": {
+        "status": "accepted",
+        "booking_id": 1
+      },
+      "bookings": [
+        {
+          "id": 1,
+          "seats": 1,
+          "passenger_id": 1,
+          "price": 450,
+          "pickup_stop": "Ургаза",
+          "dropoff_stop": "Бурибай"
+        }
+      ]
+    }
+  },
+  "blockedExternal": [],
+  "roles": {
+    "passenger": {
+      "booking": 1,
+      "rubles": 450
+    },
+    "driver": {
+      "booking": 1,
+      "rubles": 450
+    }
+  },
+  "actions": [
+    "first click",
+    "reload",
+    "manual retry"
+  ],
+  "chromium": "158.0.8127.0",
+  "acceptWire": [
+    {
+      "n": 39,
+      "method": "POST",
+      "path": "/responses/1/accept",
+      "outcome": "held_before_forward",
+      "client": "browser"
+    },
+    {
+      "n": 50,
+      "method": "POST",
+      "path": "/responses/1/accept",
+      "status": 200,
+      "client": "browser"
+    }
+  ],
+  "status": "PASS"
+}

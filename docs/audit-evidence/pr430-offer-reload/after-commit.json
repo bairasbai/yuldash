@@ -1,0 +1,118 @@
+{
+  "sha": "c8466c2ce0f36f2c6c3300df3c066be2bf8da5eb",
+  "states": {
+    "initial": {
+      "seats": 3,
+      "offer": {
+        "status": "offered",
+        "booking_id": null
+      },
+      "bookings": []
+    },
+    "serverCommittedWhileHeld": {
+      "seats": 2,
+      "offer": {
+        "status": "accepted",
+        "booking_id": 1
+      },
+      "bookings": [
+        {
+          "id": 1,
+          "seats": 1,
+          "passenger_id": 1,
+          "price": 450,
+          "pickup_stop": "Ургаза",
+          "dropoff_stop": "Бурибай"
+        }
+      ]
+    },
+    "afterLostResponse": {
+      "seats": 2,
+      "offer": {
+        "status": "accepted",
+        "booking_id": 1
+      },
+      "bookings": [
+        {
+          "id": 1,
+          "seats": 1,
+          "passenger_id": 1,
+          "price": 450,
+          "pickup_stop": "Ургаза",
+          "dropoff_stop": "Бурибай"
+        }
+      ]
+    },
+    "afterReload": {
+      "seats": 2,
+      "offer": {
+        "status": "accepted",
+        "booking_id": 1
+      },
+      "bookings": [
+        {
+          "id": 1,
+          "seats": 1,
+          "passenger_id": 1,
+          "price": 450,
+          "pickup_stop": "Ургаза",
+          "dropoff_stop": "Бурибай"
+        }
+      ]
+    },
+    "afterRoleReads": {
+      "seats": 2,
+      "offer": {
+        "status": "accepted",
+        "booking_id": 1
+      },
+      "bookings": [
+        {
+          "id": 1,
+          "seats": 1,
+          "passenger_id": 1,
+          "price": 450,
+          "pickup_stop": "Ургаза",
+          "dropoff_stop": "Бурибай"
+        }
+      ]
+    }
+  },
+  "blockedExternal": [],
+  "roles": {
+    "passenger": {
+      "booking": 1,
+      "rubles": 450
+    },
+    "driver": {
+      "booking": 1,
+      "rubles": 450
+    }
+  },
+  "actions": [
+    "accept once",
+    "lose held success response",
+    "reload"
+  ],
+  "chromium": "158.0.8127.0",
+  "acceptWire": [
+    {
+      "n": 38,
+      "method": "POST",
+      "path": "/responses/1/accept",
+      "status": 200,
+      "outcome": "response_held",
+      "client": "browser"
+    },
+    {
+      "n": 39,
+      "method": "POST",
+      "path": "/responses/1/accept",
+      "status": 200,
+      "outcome": "held_response_dropped",
+      "client": "browser",
+      "held": 38
+    }
+  ],
+  "status": "PASS"
+}
