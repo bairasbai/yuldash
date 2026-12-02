@@ -41,6 +41,7 @@ import kotlin.coroutines.coroutineContext
 import java.net.InetAddress
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.*
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
@@ -91,7 +92,7 @@ class HomeBookingNavigationTest {
     private var existing = false
     @Volatile private var status = "pending"
     private var withResponses = false
-    private var accepted = false
+    @Volatile private var accepted = false
     @Before fun setup() {
         cleanupGuard.requireHealthy()
         check(ApiClient.testTrace == null)
@@ -145,7 +146,14 @@ class HomeBookingNavigationTest {
                         path == "/bookings/mine" && accepted -> """{"items":[{"id":44,"ride_id":8,"status":"confirmed","seats":1,"price":900,"from_city":"Новый пункт А","to_city":"Новый пункт Б","driver_name":"Новый водитель"}]}"""
                         path == "/bookings/mine" && existing -> """{"items":[{"id":42,"ride_id":7,"status":"$status","seats":1,"price":750,"from_city":"Пункт А","to_city":"Пункт Б","driver_name":"Тестовый водитель"}]}"""
                         path == "/requests/mine" && withResponses -> """{"items":[{"id":43,"from_city":"Новый пункт А","to_city":"Новый пункт Б","seats":1,"max_price":900,"status":"active","category":"regular"}]}"""
-                        path == "/requests/43/responses" -> """{"items":[{"id":61,"driver_id":10,"driver_name":"Новый водитель","price":900,"current_price":900,"status":"pending","can_accept":true,"last_offer_by":"driver"}]}"""
+                        path == "/requests/43/responses" -> {
+                            val response = JSONObject("""{"id":61,"driver_id":10,"driver_name":"Новый водитель","price":900,"current_price":900,"last_offer_by":"driver"}""")
+                            val booked = accepted
+                            response.put("status", if (booked) "accepted" else "offered")
+                            response.put("can_accept", !booked)
+                            if (booked) response.put("accepted_booking_id", 44)
+                            JSONObject().put("items", JSONArray().put(response)).toString()
+                        }
                         path == "/responses/61/accept" -> { accepted=true; """{"booking_id":44}""" }
                         path == "/bookings/42/details" -> """{"booking_id":42,"ride_id":7,"role":"passenger","status":"$status","from_city":"Пункт А","to_city":"Пункт Б","depart_at":"2030-01-02T10:00:00+03:00","seats":1,"price":750,"contact_unlocked":${status == "confirmed"}}"""
                         path == "/bookings/42/boarding-code" && status == "confirmed" -> """{"code":"1234"}"""
@@ -482,7 +490,7 @@ class HomeBookingNavigationTest {
     }
     @Test fun acceptedResponseFromHomeReplacesPreviousBookingRide() {
         withResponses=true; openExisting(); back(); assertEquals("42",vm.selectedRide.value?.id)
-        click("Заявка"); click("Посмотреть отклики"); click("Принять")
+        click("Заявка"); click("Посмотреть отклики"); click("Поехать с ним")
         await { vm.screen.value==Screen.ActiveTrip && vm.activeBookingId.value==44 }; pump(1500)
         assertEquals(1,posts("/responses/61/accept")); assertEquals(bookingLinkStubRide(44),vm.selectedRide.value)
         assertEquals("Новый пункт А",vm.activeTrip.value?.from); assertEquals("Новый пункт Б",vm.activeTrip.value?.to)
@@ -522,7 +530,7 @@ class HomeBookingNavigationTest {
         back()
         click("Заявка")
         click("Посмотреть отклики")
-        click("Принять")
+        click("Поехать с ним")
         await { vm.screen.value == Screen.ActiveTrip && vm.activeBookingId.value == 44 }
         assertEquals(1, posts("/responses/61/accept"))
         await { currentRouteReady() }

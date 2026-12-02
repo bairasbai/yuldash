@@ -42,7 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -488,7 +487,7 @@ private fun DriverResponseCard(
                 AppButton(appText("Открыть бронь", "Бронде асыу"), { onAccept(r) }, enabled = !busy,
                     style = AppButtonStyle.Secondary)
             }
-            BargainActions(r, busy, onAccept, onCounter, onDecline)
+            DriverResponseActions(r, busy, onAccept, onCounter, onDecline)
         }
     }
 }
@@ -564,50 +563,6 @@ private fun DealPill(r: ResponseDto) {
                     fontWeight = FontWeight.Bold,
                 )
             }
-        }
-    }
-}
-
-/** Согласие, встречная цена и отказ с доступной областью нажатия. */
-@Composable
-private fun BargainActions(
-    r: ResponseDto,
-    busy: Boolean,
-    onAccept: (ResponseDto) -> Unit,
-    onCounter: (ResponseDto) -> Unit,
-    onDecline: (ResponseDto) -> Unit,
-) {
-    if (r.status != "offered") return
-    Column(verticalArrangement = Arrangement.spacedBy(BargainGapTight)) {
-        if (r.canAccept) {
-            val amount = fmtRub(r.onTable).replace(' ', '\u00A0')
-            AppButton(
-                text = appText("Согласиться на $amount ₽", "$amount һ менән килешеү"),
-                onClick = { onAccept(r) },
-                style = AppButtonStyle.Accent,
-                icon = Icons.Default.Handshake,
-                enabled = !busy,
-            )
-        }
-        if (r.canCounter) {
-            AppButton(
-                text = appText("Своя цена", "Үҙ хаҡым"),
-                onClick = { onCounter(r) },
-                style = AppButtonStyle.Secondary,
-                enabled = !busy,
-            )
-        }
-        TextButton(
-            onClick = { onDecline(r) },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = BargainTouch),
-        ) {
-            Text(
-                appText("Отказаться от торга", "Һатыулашыуҙан баш тартыу"),
-                color = CanonMutedStrong,
-                fontSize = BargainBody,
-                lineHeight = BargainBodyLine,
-            )
         }
     }
 }
