@@ -93,7 +93,7 @@ class RequestResponseRecoveryDeviceTest : RequestFeedHttpDeviceTest() {
 
         click(decline)
         waitFor(declined)
-        compose.onNodeWithText(declined).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(declined)[0].performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(decline).assertDoesNotExist()
         assertEquals(listOf(
             "GET /requests/9/responses", "POST /responses/7/decline", "GET /requests/9/responses",
