@@ -31,6 +31,7 @@
 import sys
 from datetime import timedelta
 
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
@@ -297,9 +298,18 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
     или даже давно не движется. Активный путь возврата и денежные поля не меняем.
     """
     cutoff = utcnow() - timedelta(hours=settings.parcel_stuck_hours)
+    # Покупку можно зафиксировать до отметки «забрал». Не снимаем курьера, который
+    # уже потратил свои деньги; проверка действует и до лимита, и под замком.
+    releasable = (
+        ParcelDelivery.status == "accepted",
+        or_(
+            func.coalesce(ParcelDelivery.delivery_type, "") != "buy_bring",
+            func.coalesce(ParcelDelivery.goods_actual_kop, 0) <= 0,
+        ),
+    )
     rows = session.exec(
         select(ParcelDelivery).where(
-            ParcelDelivery.status == "accepted",
+            *releasable,
             ParcelDelivery.created_at <= cutoff,         # грубый предфильтр по индексу
         ).limit(500)
     ).all()
@@ -313,7 +323,7 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
         try:
             fresh = session.exec(
                 select(ParcelDelivery).where(
-                    ParcelDelivery.id == p.id, ParcelDelivery.status == "accepted",
+                    ParcelDelivery.id == p.id, *releasable,
                 ).execution_options(populate_existing=True).with_for_update()
             ).first()
             if not fresh or _last_parcel_move_at(fresh) > cutoff:

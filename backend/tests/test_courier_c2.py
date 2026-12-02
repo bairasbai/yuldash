@@ -330,3 +330,55 @@ def test_courier_commission_sbp_by_default(client, user_factory, monkeypatch):
     assert body["method"] == "sbp_manual"
     assert body["status"] == "pending"
     assert body["payee"]["phone"] == "+79990001122"
+
+
+def test_timeout_does_not_remove_courier_after_recorded_purchase(client, user_factory):
+    from datetime import timedelta
+
+    from sqlmodel import Session, select
+
+    from app import taxi_worker
+    from app.db import engine
+    from app.models import Notification, ParcelDelivery
+    from app.timeutil import utcnow
+
+    courier = _make_courier(client, user_factory)
+    sender = user_factory(name="Два заказа из магазина")
+    purchased = _order(client, sender)
+    assert purchased.status_code == 200, purchased.text
+    purchased_id = purchased.json()["id"]
+    assert _accept(client, courier, purchased_id).status_code == 200
+    expense = client.post(f"/courier/orders/{purchased_id}/goods-cost", headers=courier["auth"],
+                          json={"actual_kop": 180_000})
+    assert expense.status_code == 200, expense.text
+    unpaid = _order(client, sender, description="Другой товар")
+    assert unpaid.status_code == 200, unpaid.text
+    unpaid_id = unpaid.json()["id"]
+    assert _accept(client, courier, unpaid_id).status_code == 200
+
+    with Session(engine) as s:
+        old = utcnow() - timedelta(hours=settings.parcel_stuck_hours + 1)
+        for pid in (purchased_id, unpaid_id):
+            parcel = s.get(ParcelDelivery, pid)
+            assert parcel.status == "accepted"
+            parcel.created_at = parcel.accepted_at = old
+        s.commit()
+
+    with Session(engine) as s:
+        preview = taxi_worker.close_stuck_parcels(s, dry_run=True)
+        handled = taxi_worker.close_stuck_parcels(s)
+    assert unpaid_id in preview and unpaid_id in handled
+
+    with Session(engine) as s:
+        bought = s.get(ParcelDelivery, purchased_id)
+        assert (bought.status, bought.courier_id, bought.goods_actual_kop) == (
+            "accepted", courier["id"], 180_000,
+        )
+        assert purchased_id not in preview and purchased_id not in handled
+        assert not bought.return_reason
+        assert s.exec(select(Notification.id).where(
+            Notification.ref_kind == "parcel", Notification.ref_id == purchased_id,
+            Notification.title_ru == "Ищем другого курьера",
+        )).first() is None
+        released = s.get(ParcelDelivery, unpaid_id)
+        assert (released.status, released.courier_id, released.goods_actual_kop) == ("created", None, 0)
