@@ -18,6 +18,11 @@ class StopPriceOut(BaseModel):
     price: int
 
 
+class RideDepartureOut(BaseModel):
+    id: int
+    actual_departed_at: datetime
+
+
 class RideIn(BaseModel):
     from_city: str = Field(..., max_length=120)   # города — короткие; отсекаем мусорную строку в БД
     to_city: str = Field(..., max_length=120)
@@ -121,6 +126,7 @@ class RideOut(BaseModel):
     from_city: str
     to_city: str
     depart_at: datetime
+    has_departed: bool = False
     seats_total: int
     seats_left: int
     price: int

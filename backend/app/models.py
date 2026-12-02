@@ -447,6 +447,7 @@ class Ride(SQLModel, table=True):
     from_city: str = Field(index=True)
     to_city: str = Field(index=True)
     depart_at: datetime = Field(index=True)   # сортировка выдачи /rides по времени выезда
+    actual_departed_at: Optional[datetime] = None  # Факт выезда всего рейса, фиксируется водителем.
     # Обычная легковая — 4 пассажирских места: 1 спереди + 3 сзади (решение Александра,
     # 2026-10-14). Раньше по умолчанию было 3. Это значение только для новых поездок без
     # явного числа; старые строки в базе не трогаем.

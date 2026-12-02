@@ -14,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, func, or_, text
-from sqlmodel import Session, select
+from sqlmodel import Session, select, update
 
 from .. import idempotency, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
@@ -33,7 +33,7 @@ from .. import ride_seats               # RS-02 А: места по участк
 from ..ride_stops import MAX_STOPS, parse_stops, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
-from ..schemas import RideIn, RideOut, RideSeriesIn, RideSeriesOut, RideTemplateOut
+from ..schemas import RideDepartureOut, RideIn, RideOut, RideSeriesIn, RideSeriesOut, RideTemplateOut
 from .. import stop_search
 from ..security import current_user, current_user_optional
 from ..timeutil import RIDE_PAST_GRACE_HOURS, client_dt_to_utc, utcnow
@@ -224,7 +224,7 @@ def seat_cap(back_max_two: bool, front_seat_available: bool) -> int:
 
 @router.post("/rides/commands/v1", response_model=RideOut,
              dependencies=[Depends(idempotency.require_wire_command)])
-@router.post("/rides", response_model=Ride, response_model_exclude={"stop_boarding_minutes_json"})
+@router.post("/rides", response_model=Ride, response_model_exclude={"actual_departed_at", "stop_boarding_minutes_json"})
 def create_ride(body: RideIn, user: User = Depends(current_user), session: Session = Depends(get_session),
                 keyed_body: idempotency.KeyedBody = None):
     if keyed_body is None:
@@ -1499,6 +1499,33 @@ def _live_bookings(session: Session, ride_id: int) -> list:
         Booking.ride_id == ride_id,
         Booking.status.notin_((BookingStatus.cancelled, BookingStatus.done)),  # type: ignore[attr-defined]
     ).with_for_update().execution_options(populate_existing=True)).all()
+
+
+@router.post("/rides/{ride_id}/depart", response_model=RideDepartureOut)
+def record_ride_departure(
+    ride_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
+):
+    """Фактический выезд всего рейса отмечает водитель. Повтор возвращает исходное время."""
+    ensure_active(session, user.id)
+    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()).first()
+    if ride is None:
+        raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
+    if ride.driver_id != user.id:
+        raise herr(403, "Отметить выезд может только водитель рейса.",
+                   "Юлға сығыуҙы ошо рейстың водителе генә билдәләй ала.")
+    if ride.actual_departed_at is None:
+        changed = session.execute(
+            update(Ride).where(
+                Ride.id == ride_id, Ride.status == RideStatus.active, Ride.actual_departed_at.is_(None),
+            ).values(actual_departed_at=utcnow()).execution_options(synchronize_session=False)
+        ).rowcount
+        session.refresh(ride)
+        if ride.actual_departed_at is None:
+            raise herr(409, "Поездка уже закрыта.", "Сәфәр ябылған инде.", code="ride_departure_closed")
+        if changed:
+            session.commit()
+            notify_map_changed()
+    return RideDepartureOut(id=ride_id, actual_departed_at=ride.actual_departed_at)
 
 
 @router.post("/rides/{ride_id}/commands/v1/cancel", response_model=RideOut,

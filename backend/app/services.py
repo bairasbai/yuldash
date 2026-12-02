@@ -1622,8 +1622,9 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
         seats_by_leg=legs_free(ride),   # RS-02 А: загрузка по участкам без имён; сырой leg_free — нет
         stop_prices=stop_prices_out(ride),   # RS-02 Б: единая форма [{stop, price}]; сырой JSON — нет
         stop_boarding_minutes=boarding_minutes(ride),
+        has_departed=ride.actual_departed_at is not None,
         segment_price=ride.price,            # участок не выбран — полная цена; в ленте перекрывается
-        **ride.model_dump(exclude={"created_at", "women_only"}),
+        **ride.model_dump(exclude={"actual_departed_at", "created_at", "women_only"}),
         # Отметка «только женщины» — не поле, а ОБЕЩАНИЕ, и держится оно на подтверждении
         # модератора. Подтверждение сгорает (отклонили документы, переписали пол), а отметка
         # в базе остаётся — и карточка продолжала обещать то, чего никто уже не проверял
