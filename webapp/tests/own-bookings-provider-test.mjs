@@ -81,6 +81,7 @@ const mocks = {
   // Карточка «Поездку отменили в пути» (23.10.2026) — свой набор cancelled-in-transit-test; здесь только заглушка.
   cancelledintransit: `export default "cancelledintransit";`,
   notificationRating: `export default "notificationRating";`,
+  detourReport: `export default "detourReport";`,
 };
 const icons = [...readFileSync(root+"src/components/Icons.tsx","utf8").matchAll(/export (?:const|function) (Icon\w+)/g)].map(m=>m[1]);
 mocks.icons=icons.map(name=>`export const ${name}="icon";`).join("\n");
@@ -100,6 +101,7 @@ const suffixes = {
   "/components/DriverBoarding":"driverboarding", "/components/BoardingWait":"boardingwait", "/components/DriverBoardedDispute":"driverboardeddispute",
   "/components/PassengerScheduleOffer":"schedule",
   "/components/CancelledInTransitCard":"cancelledintransit", "/components/NotificationRating":"notificationRating",
+  "/components/AgreedDetourReport":"detourReport",
 };
 const result=await build({
   stdin:{contents:`export {OwnBookingsProvider,useOwnBooking,useRefreshOwnBookings} from "./src/booking/OwnBookingsProvider.tsx";

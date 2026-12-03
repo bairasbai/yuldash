@@ -55,28 +55,44 @@ def _time(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _report_rejection(booking: Booking, ride: Ride, kind: str, now: datetime) -> tuple[str, str, str] | None:
+    departed = ride.actual_departed_at
+    if departed is None or (kind == "dropoff" and booking.onboard_at is None):
+        return ("detour_case_not_started", "Обращение по этому заезду пока недоступно.",
+                "Был өҫтәмә инеү буйынса мөрәжәғәт әлегә мөмкин түгел.")
+    if booking.status in (BookingStatus.done, BookingStatus.cancelled):
+        ended = booking.done_at if booking.status == BookingStatus.done else booking.cancelled_at
+        if ended is None or ended < departed or now >= ended + PROBLEM_REPORT_WINDOW:
+            return ("detour_case_window_closed", "Срок обращения по этому заезду истёк.",
+                    "Был өҫтәмә инеү буйынса мөрәжәғәт ваҡыты үтте.")
+    elif booking.status not in (BookingStatus.confirmed, BookingStatus.onboard):
+        return ("detour_case_not_started", "Сначала нужна подтверждённая бронь.", "Тәүҙә раҫланған бронь кәрәк.")
+    return None
+
+
+def report_options(booking: Booking, ride: Ride, now: datetime) -> list[dict]:
+    terms = rideshare_detour.agreements(booking)
+    return [
+        {"kind": kind, "proposal_id": terms[kind]["proposal_id"], "proposal_version": terms[kind]["proposal_version"]}
+        for kind in ("pickup", "dropoff")
+        if kind in terms and _report_rejection(booking, ride, kind, now) is None
+    ]
+
+
 def snapshot(booking: Booking, ride: Ride, reference: DetourReference, now: datetime) -> str:
     term = rideshare_detour.visible_agreements(booking).get(reference.kind)
     _require_current(term is not None and term["proposal_id"] == reference.proposal_id
                      and term["proposal_version"] == reference.proposal_version)
-    departed = ride.actual_departed_at
-    if departed is None or (reference.kind == "dropoff" and booking.onboard_at is None):
-        raise herr(409, "Обращение по этому заезду пока недоступно.",
-                   "Был өҫтәмә инеү буйынса мөрәжәғәт әлегә мөмкин түгел.", code="detour_case_not_started")
-    if booking.status in (BookingStatus.done, BookingStatus.cancelled):
-        ended = booking.done_at if booking.status == BookingStatus.done else booking.cancelled_at
-        if ended is None or ended < departed or now >= ended + PROBLEM_REPORT_WINDOW:
-            raise herr(409, "Срок обращения по этому заезду истёк.",
-                       "Был өҫтәмә инеү буйынса мөрәжәғәт ваҡыты үтте.", code="detour_case_window_closed")
-    elif booking.status not in (BookingStatus.confirmed, BookingStatus.onboard):
-        raise herr(409, "Сначала нужна подтверждённая бронь.", "Тәүҙә раҫланған бронь кәрәк.",
-                   code="detour_case_not_started")
+    rejection = _report_rejection(booking, ride, reference.kind, now)
+    if rejection is not None:
+        code, ru, ba = rejection
+        raise herr(409, ru, ba, code=code)
     return json.dumps({
         "proposal_hash": _digest(reference.proposal_id),
         "kind": reference.kind,
         "proposal_version": reference.proposal_version,
         "agreed_at": term["confirmed_at"],
-        "departed_at": _time(departed),
+        "departed_at": _time(ride.actual_departed_at),
         "boarded_at": _time(booking.onboard_at),
         "cancelled_at": _time(booking.cancelled_at),
         "completed_at": _time(booking.done_at),

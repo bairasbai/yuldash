@@ -25,6 +25,12 @@ export function fetchStanding(signal?: AbortSignal): Promise<Standing> {
   return apiGet<Standing>("/me/standing", { signal });
 }
 
+export interface DetourReference {
+  kind: "pickup" | "dropoff";
+  proposal_id: string;
+  proposal_version: number;
+}
+
 export interface DetourContext {
   kind: "pickup" | "dropoff";
   proposal_version: number;
@@ -107,6 +113,7 @@ export function createIncident(body: {
   booking_id?: number;
   order_id?: number;
   evidence_urls?: string[];
-}): Promise<Incident> {
-  return apiPost<Incident>("/incidents", body);
+  detour?: DetourReference;
+}, options?: { signal?: AbortSignal; _generation?: string }): Promise<Incident> {
+  return apiPost<Incident>("/incidents", body, options);
 }

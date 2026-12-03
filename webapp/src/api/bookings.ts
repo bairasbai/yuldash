@@ -8,6 +8,7 @@
 import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
 import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
 import type { TripPassOwner } from "../utils/tripPass";
+import type { DetourReference } from "./incidents";
 import { emitDriverAction } from "../utils/driverActions";
 import { readContactClock, setCompletedContactDeadline, type CompletedContactWindow } from "../utils/completedBookingPrivacy";
 
@@ -214,6 +215,7 @@ export interface BoardingUndoTerms {
 }
 
 export interface TripState extends BoardingUndoTerms, ControlCallTerms {
+  detour_report_options?: DetourReference[];
   role: "driver" | "passenger";
   status: BookingStatus;
   driver_phase: DriverPhase;

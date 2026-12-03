@@ -10,9 +10,10 @@ from sqlmodel import Session, select
 from app.config import settings
 from app.db import engine
 from app.incident_escalate import escalate_silent_incidents
-from app.models import Booking, BookingStatus, Incident, Notification, SafetyProfile, UserRole
+from app.models import Booking, BookingStatus, Incident, Notification, Ride, SafetyProfile, UserRole
 from app.rideshare_detour_cases import CONFIRMED, INCIDENT_TYPE
 from app.timeutil import utcnow
+from app.visibility import PROBLEM_REPORT_WINDOW
 from test_cancel_in_transit_honest import _board
 from test_rideshare_detour_agreement import trip as trip
 from test_rideshare_detour_completion import two_detours as two_detours
@@ -190,6 +191,99 @@ def test_detour_enters_review_directly_and_is_outside_silence_escalation(client,
     with Session(engine) as session:
         assert iid not in escalate_silent_incidents(session, dry_run=True)
     assert _notice_count(iid) == 3
+
+def _report_options(client, actor, bid):
+    return client.get(f"/bookings/{bid}/role", headers=actor["auth"])
+
+
+def test_booking_role_exposes_only_reportable_agreements_to_its_passenger(client, two_detours, user_factory, monkeypatch):
+    driver, passenger, rid, bid = two_detours
+    neighbor = user_factory("Пассажир соседней брони")
+    another = client.post("/bookings", headers=neighbor["auth"], json={
+        "ride_id": rid, "pickup_stop": "Ургаза", "dropoff_stop": "Бурибай",
+    })
+    assert another.status_code == 200, another.text
+    neighbor_bid = another.json()["id"]
+
+    pickup = _form(client, driver, passenger, bid)
+    dropoff = _form(client, driver, passenger, bid, "dropoff")
+    assert "detour_report_options" not in _report_options(client, passenger, bid).json()
+    assert _file(client, passenger, pickup).status_code == 409
+    _depart(client, driver, rid)
+    monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
+    assert _report_options(client, passenger, bid).json()["detour_report_options"] == [pickup["detour"]]
+    assert _file(client, passenger, dropoff).status_code == 409
+    assert "detour_report_options" not in _report_options(client, driver, bid).json()
+    assert "detour_report_options" not in _report_options(client, neighbor, neighbor_bid).json()
+    assert _report_options(client, neighbor, bid).status_code == 403
+    assert _file(client, neighbor, pickup).status_code == 403
+    assert _file(client, driver, pickup).status_code == 403
+
+    _board(client, driver, bid)
+    response = _report_options(client, passenger, bid)
+    assert response.status_code == 200, response.text
+    assert response.json()["detour_report_options"] == [pickup["detour"], dropoff["detour"]]
+    assert response.json()["peer_id"] == driver["id"]
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("terminal", [BookingStatus.done, BookingStatus.cancelled])
+def test_lost_intake_reply_replays_at_expiry_without_advertising_new_option(client, two_detours, monkeypatch, terminal):
+    driver, passenger, rid, bid = two_detours
+    pickup = _form(client, driver, passenger, bid)
+    dropoff = _form(client, driver, passenger, bid, "dropoff")
+    _depart(client, driver, rid)
+    _board(client, driver, bid)
+    ended_at = utcnow()
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.status = terminal
+        if terminal == BookingStatus.done:
+            booking.done_at = ended_at
+        else:
+            booking.cancelled_at = ended_at
+        session.add(booking)
+        session.commit()
+
+    edge = ended_at + PROBLEM_REPORT_WINDOW
+    point = edge - timedelta(microseconds=1)
+    monkeypatch.setattr("app.routers.incidents.utcnow", lambda: point)
+    monkeypatch.setattr("app.routers.bookings.utcnow", lambda: point)
+    assert _report_options(client, passenger, bid).json()["detour_report_options"] == [pickup["detour"], dropoff["detour"]]
+    first = _file(client, passenger, pickup)
+    assert first.status_code == 200, first.text
+
+    point = edge
+    assert "detour_report_options" not in _report_options(client, passenger, bid).json()
+    assert _file(client, passenger, dropoff).json()["detail"]["code"] == "detour_case_window_closed"
+    repeated = _file(client, passenger, pickup)
+    assert repeated.status_code == 200 and repeated.json()["id"] == first.json()["id"]
+    assert _notice_count(first.json()["id"]) == 1
+
+
+@pytest.mark.parametrize("after_departure", [False, True])
+def test_cancellation_before_boarding_uses_the_actual_departure_boundary(client, two_detours, after_departure):
+    driver, passenger, rid, bid = two_detours
+    pickup = _form(client, driver, passenger, bid)
+    now = utcnow()
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.status = BookingStatus.cancelled
+        booking.cancelled_at = now - timedelta(minutes=1 if after_departure else 3)
+        ride = session.get(Ride, rid)
+        ride.actual_departed_at = now - timedelta(minutes=2)
+        session.add(booking)
+        session.add(ride)
+        session.commit()
+    role = _report_options(client, passenger, bid).json()
+    assert role["cancelled_in_transit"] is False
+    result = _file(client, passenger, pickup)
+    if after_departure:
+        assert role["detour_report_options"] == [pickup["detour"]]
+        assert result.status_code == 200
+    else:
+        assert "detour_report_options" not in role
+        assert result.json()["detail"]["code"] == "detour_case_window_closed"
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")

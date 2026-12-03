@@ -16,7 +16,7 @@ from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
 from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
-from .. import rideshare_detour, rideshare_disruption, rideshare_replacement
+from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption, rideshare_replacement
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -1347,7 +1347,8 @@ def _alone_with_driver(session: Session, booking: Booking, ride: Ride, user: Use
 
 
 @router.get("/bookings/{booking_id}/role")
-def booking_role(booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+def booking_role(booking_id: int, response: Response, user: User = Depends(current_user),
+                 session: Session = Depends(get_session)):
     """Роль текущего юзера в брони — водитель/пассажир. Экран активной поездки показывает
     нужные кнопки статуса (водитель: «выехал/подъезжаю/сел/завершить»; пассажир — после отметки
     водителя «доехал/завершить», до неё — «Водитель отметит посадку»)."""
@@ -1356,6 +1357,8 @@ def booking_role(booking_id: int, user: User = Depends(current_user), session: S
     # «водитель выехал/подъезжает» (раньше это приходило только пушем, в UI не обновлялось).
     is_driver = ride.driver_id == user.id
     in_transit = cancelled_in_transit(booking)
+    response.headers["Cache-Control"] = "no-store"
+    detour_options = [] if is_driver else rideshare_detour_cases.report_options(booking, ride, utcnow())
     return {
         "alone_with_driver": _alone_with_driver(session, booking, ride, user),
         "role": "driver" if is_driver else "passenger",
@@ -1367,6 +1370,7 @@ def booking_role(booking_id: int, user: User = Depends(current_user), session: S
         # Вторая сторона брони: пассажиру — водитель, водителю — пассажир. Пассажир, который ждёт
         # отметки «Сел», открывает по ней «Сообщить о проблеме» (разбор POST /incidents).
         "peer_id": booking.passenger_id if is_driver else ride.driver_id,
+        **({"detour_report_options": detour_options} if detour_options else {}),
         # Сколько секунд водитель ещё может отменить свою отметку «Сел» (пассажиру всегда 0).
         "boarding_undo_sec": _boarding_undo_request_left(booking) if is_driver else 0,
         **_boarding_undo_fields(booking),
