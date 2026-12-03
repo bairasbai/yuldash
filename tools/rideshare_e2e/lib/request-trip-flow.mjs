@@ -26,14 +26,16 @@ async function createPwaRequest(page, fromChoice, toChoice) {
 
 async function sendAndroidOffer(price, passenger) {
   await AF.openDriverCabinet();
-  await A.scrollTap("Заявки пассажиров");
-  await A.scrollTo(passenger);
-  await A.scrollTap("Предложить поездку");
-  await A.scrollTap("Место в моём рейсе");
+  const nearBottom = { bottom: 0.96 };
+  await A.scrollTap(/^Заявки пассажиров(?:$|[,\s])/, { ...nearBottom, max: 14 });
+  await A.waitFor("Заявки пассажиров", { timeout: 20000 });
+  await A.scrollTo(passenger, nearBottom);
+  await A.scrollTap("Предложить поездку", nearBottom);
+  await A.scrollTap("Место в моём рейсе", nearBottom);
   await A.scrollTap("Твоя цена, ₽");
   A.typeText(String(price));
   A.hideKeyboard();
-  await A.scrollTap("Отправить предложение");
+  await A.scrollTap("Отправить предложение", nearBottom);
   await A.waitFor("Отклик отправлен", { timeout: 25000 });
 }
 
@@ -79,7 +81,9 @@ export async function acceptTripRequest(sc, { pair, page, ride, driverAcc, passA
       await AF.nav("Заявка");
       await A.scrollTap("Посмотреть отклики");
       await A.scrollTo(`${price} ₽`);
-      await A.scrollTap("Поехать с ним");
+      const accept = /^Поехать\s+с\s+ним$/;
+      await A.scrollTo(accept, { bottom: 0.96 });
+      await A.tapEnabledText(accept);
       await A.waitFor("Моя поездка", { timeout: 20000 });
     } else {
       await page.goto(P.PWA + "/requests/" + request.id + "/responses");
@@ -90,12 +94,13 @@ export async function acceptTripRequest(sc, { pair, page, ride, driverAcc, passA
   });
 
   const accepted = q1("SELECT status, booking_id FROM requestresponse WHERE id = ?", offer.id);
-  const booked = q1("SELECT id, ride_id, status, seats, price, pickup_stop, dropoff_stop FROM booking WHERE id = ?", accepted.booking_id);
+  const booked = q1("SELECT id, ride_id, status, seats, price, pickup_stop, dropoff_stop, confirmed_at FROM booking WHERE id = ?", accepted.booking_id);
   const matchedRequest = q1("SELECT status FROM riderequest WHERE id = ?", request.id);
   sc.check(accepted.status === "accepted" && matchedRequest.status === "matched" && booked?.ride_id === ride.id &&
     booked.status === "confirmed" && booked.seats === 1 && booked.price === price &&
     booked.pickup_stop === pickup && booked.dropoff_stop === dropoff,
     "acceptance confirms exactly the agreed booking in the existing ride", { booking_id: booked?.id });
+  sc.check(Boolean(booked.confirmed_at), "accepted request stores booking confirmation time");
   const after = counts();
   sc.check(after.rides === before.rides && after.bookings === before.bookings + 1 && after.payments === before.payments && after.ledger === before.ledger,
     "acceptance adds one booking and no ride or payment entries", { before, after });

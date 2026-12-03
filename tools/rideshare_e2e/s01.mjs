@@ -1,6 +1,6 @@
 // W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [request-trip|passport-confirmed|passport-onboard]
+// node s01.mjs A|B [runTag] [pilot] [request-trip|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { acceptTripRequest, verifyRequestTripCompletion } from "./lib/request-trip-flow.mjs";
@@ -14,7 +14,9 @@ if (viaRequest && process.argv[4] !== "pilot") {
   throw new Error("The request trip requires the isolated pilot");
 }
 const probe = viaRequest ? undefined : process.argv[5];
-const passportStages = { "passport-confirmed": "confirmed", "passport-onboard": "onboard" };
+const passportStages = {
+  "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
+};
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
@@ -253,6 +255,21 @@ await runScenario(sc, async () => {
       await P.shot(page, "pwa-passenger-after-reload.png");
     }
   });
+
+  if (passportStages[probe] === "online-restart") {
+    await sc.step("the online restart saves the boarding code", async () => {
+      const code = await A.scrollTo(/^\d{6}$/);
+      sc.check(code.text === b.boarding_code, "online restart displays the code for the same booking");
+      const warning = "Код не сохранён на телефоне";
+      const initialWarning = await A.has(warning);
+      await sleep(8000);
+      await A.swipeDown(0.4);
+      const finalWarning = await A.has(warning);
+      A.screencap("android-passport-online-restart");
+      sc.check(!initialWarning && !finalWarning, "the online restart displays no passport save warning");
+    });
+    return verifyColdPassport(b, route);
+  }
 
   // 9. Completion
   await sc.step("driver completes the trip", async () => {
