@@ -1,20 +1,23 @@
 // W1-E2E-01 — main trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [passport-confirmed|passport-onboard]
+// node s01.mjs A|B [runTag] [pilot] [decision-decline|decision-cancel|passport-confirmed|passport-onboard]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
+import { driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
 const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:/g, "");
 A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
-const probe = process.argv[5];
+const decision = ["decision-decline", "decision-cancel"].includes(process.argv[5]) ? process.argv[5] : undefined;
+if (decision && process.argv[4] !== "pilot") throw new Error("The decision probe requires the isolated pilot");
+const probe = decision ? undefined : process.argv[5];
 const passportStages = { "passport-confirmed": "confirmed", "passport-onboard": "onboard" };
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
-const requirement = probe ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(probe && { probe }) });
+const requirement = decision ? "W1-E2E-03" : probe ? "W1-E2E-04" : "W1-E2E-01";
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(probe && { probe }), ...(decision && { decision }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -147,6 +150,10 @@ await runScenario(sc, async () => {
     }
   });
 
+  if (decision === "decision-decline") {
+    return driverDeclines(sc, { pair, page, ride, booking: b, passenger: passAcc.firstName });
+  }
+
   // 4. Confirmation by the driver
   await sc.step("driver confirms", async () => {
     if (pair === "A") await P.driverDecide(page, { passenger: passAcc.firstName, action: "Подтвердить" });
@@ -154,6 +161,10 @@ await runScenario(sc, async () => {
   });
   b = booking(ride.id, pid);
   sc.check(b.status === "confirmed" && !!b.confirmed_at, "booking confirmed in DB", { status: b.status });
+
+  if (decision === "decision-cancel") {
+    return passengerCancels(sc, { pair, page, ride, booking: b, route, cardText: `${PRICE} ₽` });
+  }
 
   // 5. Passenger sees confirmation, phone and boarding code
   await sc.step("passenger sees confirmation, phone and boarding code", async () => {
