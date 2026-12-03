@@ -1,5 +1,6 @@
 package com.yuldash.app
 
+import android.util.Base64
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,6 +20,7 @@ import com.yuldash.app.ui.theme.YuldashTheme
 import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,11 +35,19 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
     @Volatile private var statement = ""
     @Volatile private var appeal = ""
     @Volatile private var savedResolution = ""
+    @Volatile private var evidenceServed = false
 
     override fun reply(request: RecordedRequest): MockResponse = when ("${request.method} ${request.path}") {
         "GET /admin/incidents?status=under_review" -> json(
             if (driverStatus == "resolved") "[]" else "[${incident("under_review", photo = true)}]",
         )
+        "GET /secure/evidence/qa-moderation.jpg" -> {
+            if (request.getHeader("Authorization") == "Bearer synthetic-request-feed-driver") {
+                val png = Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNQmxkKRAwQCgAdggRR5eANFAAAAABJRU5ErkJggg==", Base64.DEFAULT)
+                evidenceServed = true
+                MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(png))
+            } else MockResponse().setResponseCode(401)
+        }
         "POST /admin/incidents/72/resolve" -> {
             decisions += JSONObject(request.body.readUtf8())
             if (conflictFirst && revision == 7) {
@@ -90,6 +100,7 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(openPhoto))
         compose.onNodeWithText(openPhoto).performClick()
         val closePhoto = if (ru) "Закрыть фото" else "Фотоны ябыу"
+        compose.waitUntil(6000) { evidenceServed }
         compose.onNodeWithContentDescription(closePhoto).assertExists().performClick()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(approve))
         compose.onNodeWithText(approve).performClick()

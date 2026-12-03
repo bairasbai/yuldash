@@ -1182,8 +1182,9 @@ private fun EvidenceViewer(photos: List<String>, startAt: Int, onClose: () -> Un
             Modifier.fillMaxSize().background(CanonScrim).clickable(onClick = onClose),
             contentAlignment = Alignment.Center,
         ) {
+            val url = photos[at].let { if (it.startsWith("/secure/evidence/")) ApiClient.apiBase().trimEnd('/') + it else it }
             coil.compose.AsyncImage(
-                model = authedImageRequest(ctx, photos[at], token),
+                model = authedImageRequest(ctx, url, token),
                 contentDescription = appText("Фото ${at + 1} из ${photos.size}",
                     "Фото ${at + 1} / ${photos.size}"),
                 contentScale = ContentScale.Fit,
@@ -1224,7 +1225,6 @@ private fun EvidenceViewer(photos: List<String>, startAt: Int, onClose: () -> Un
         }
     }
 }
-
 /** Стрелка листания в просмотре: погашенная — не кликается и видно, что дальше некуда. */
 @Composable
 private fun ViewerArrow(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
