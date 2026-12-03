@@ -1831,6 +1831,9 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
                    "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                    code="trip_not_started" if keyed else None)
     affected = _live_bookings(session, ride_id)
+    if user.id == ride.driver_id:
+        for booking in affected:
+            rideshare_detour.require_completion(booking)
     now = utcnow()
     schedule_notices = ride_reschedule.expire_bookings(session, ride, affected, now)
     for booking in affected:

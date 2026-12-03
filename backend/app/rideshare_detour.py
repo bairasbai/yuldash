@@ -11,6 +11,7 @@ from .timeutil import utcnow
 
 
 EmergencyCause = Literal["accident", "breakdown", "impassable_road"]
+DetourKind = Literal["pickup", "dropoff"]
 
 
 def enabled(booking: Booking, ride: Ride) -> bool:
@@ -57,6 +58,62 @@ def require_fallback(booking: Booking, ride: Ride, kind: str, choice: str, point
 
 def agreements(booking: Booking) -> dict:
     return json.loads(booking.detour_agreements_json) if booking.detour_agreements_json else {}
+
+
+def boarding_token(booking: Booking) -> str | None:
+    return booking.onboard_at.isoformat() if booking.onboard_at is not None else None
+
+
+def _fulfilled_at(term: dict, boarding: str | None) -> str | None:
+    if boarding is not None and term.get("fulfilled_boarding_at") == boarding:
+        return term.get("fulfilled_at")
+    return None
+
+
+def visible_agreements(booking: Booking) -> dict:
+    terms = agreements(booking)
+    boarding = boarding_token(booking)
+    for term in terms.values():
+        if _fulfilled_at(term, boarding) is None:
+            term.pop("fulfilled_at", None)
+        term.pop("fulfilled_boarding_at", None)
+    return terms
+
+
+def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_id: str,
+                       proposal_version: int, expected_boarding: str) -> str:
+    terms = agreements(booking)
+    term = terms.get(kind)
+    if (term is None or term["proposal_id"] != proposal_id
+            or term["proposal_version"] != proposal_version):
+        raise herr(409, "Условия заезда изменились. Обнови бронь.",
+                   "Өҫтәмә инеү шарттары үҙгәрҙе. Бронде яңырт.", code="detour_fulfillment_stale")
+    boarding = boarding_token(booking)
+    previous = _fulfilled_at(term, boarding)
+    if previous is not None and expected_boarding == boarding:
+        return previous
+    if booking.status != BookingStatus.onboard or boarding is None or ride.status != RideStatus.active:
+        raise herr(409, "Подтверждение заезда доступно после посадки в активном рейсе.",
+                   "Өҫтәмә инеүҙе әүҙем рейсҡа ултырғандан һуң раҫлап була.", code="detour_fulfillment_onboard")
+    if boarding != expected_boarding:
+        raise herr(409, "Отметка посадки изменилась. Обнови бронь.",
+                   "Ултырыу билдәһе үҙгәрҙе. Бронде яңырт.", code="detour_fulfillment_stale")
+    if kind == "dropoff" and ride.actual_departed_at is None:
+        raise herr(409, "Подтверждение высадки доступно после выезда.",
+                   "Төшөүҙе юлға сыҡҡандан һуң раҫлап була.", code="detour_fulfillment_before_departure")
+
+    fulfilled_at = utcnow().isoformat()
+    term.update(fulfilled_at=fulfilled_at, fulfilled_boarding_at=boarding)
+    booking.detour_agreements_json = json.dumps(terms, ensure_ascii=False, sort_keys=True)
+    return fulfilled_at
+
+
+def require_completion(booking: Booking) -> None:
+    boarding = boarding_token(booking)
+    if any(_fulfilled_at(term, boarding) is None for term in agreements(booking).values()):
+        raise herr(409, "Пассажир ещё не подтвердил заезд. Если нужна помощь, обратись в поддержку.",
+                   "Юлсы өҫтәмә инеүҙе әле раҫламаны. Ярҙәм кәрәк булһа, ярҙам хеҙмәтенә мөрәжәғәт ит.",
+                   code="detour_fulfillment_required")
 
 
 def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int) -> str:

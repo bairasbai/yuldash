@@ -93,7 +93,7 @@ def test_agreement_needs_both_parties_and_explicit_confirmation(client, trip, us
     assert client.get(path, headers=driver["auth"]).json() == state
 
     monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
-    assert client.get(path, headers=driver["auth"]).status_code == 404
+    assert client.get(path, headers=driver["auth"]).json() == state
     plain = _propose(client, passenger, bid, {"clear": True}, version=2, fallback=None)
     assert plain.status_code == 409 and plain.json()["detail"]["code"] == "detour_agreed_point"
     with Session(engine) as session:

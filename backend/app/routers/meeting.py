@@ -25,7 +25,7 @@ from ..errors import herr
 from ..meeting_points import MeetingIn
 from ..models import Booking, BookingStatus, Ride, User
 from ..security import current_user
-from ..services import booking_and_ride_for_user, push_notification
+from ..services import booking_and_ride_for_user, lock_booking_and_ride_for_user, push_notification
 from ..timeutil import utcnow
 
 router = APIRouter(tags=["meeting"])
@@ -54,6 +54,13 @@ class WithdrawIn(BaseModel):
     base_version: int
 
 
+class DetourFulfillmentIn(BaseModel):
+    kind: rideshare_detour.DetourKind
+    proposal_id: str = Field(min_length=1, max_length=40)
+    proposal_version: int = Field(ge=1, strict=True)
+    boarding_at: str = Field(min_length=1, max_length=40)
+
+
 def _dto(session, booking_id: int, ride: Ride, viewer_id: int, **extra):
     booking = session.get(Booking, booking_id)   # свежее из базы, не старый ORM
     return {**meeting_points.booking_public_dto(session, booking, ride, viewer_id), **extra}
@@ -80,13 +87,32 @@ def _push(session, user_id: int, title_ru: str, title_ba: str, body_ru: str, bod
 @router.get("/bookings/{booking_id}/detour")
 def detour_state(booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
-    if booking.status not in LIVE or not rideshare_detour.enabled(booking, ride):
+    terms = rideshare_detour.visible_agreements(booking)
+    if booking.status not in LIVE or not (terms or rideshare_detour.enabled(booking, ride)):
         raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
                    code="detour_unavailable")
-    return {
-        "fallbacks": rideshare_detour.fallback_options(booking, ride),
-        "agreements": rideshare_detour.agreements(booking),
-    }
+    state = {"fallbacks": rideshare_detour.fallback_options(booking, ride), "agreements": terms}
+    if terms and booking.onboard_at is not None:
+        state["boarding_at"] = rideshare_detour.boarding_token(booking)
+    return state
+
+
+@router.post("/bookings/{booking_id}/detour/fulfilled")
+def confirm_detour_fulfillment(
+    booking_id: int, body: DetourFulfillmentIn, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    if booking.passenger_id != user.id:
+        raise herr(403, "Выполнение заезда подтверждает пассажир этой брони.",
+                   "Өҫтәмә инеүҙе ошо брондағы юлсы раҫлай.", code="detour_fulfillment_passenger_required")
+    ride_reschedule.lock_sqlite_ride(session, ride.id)
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+    fulfilled_at = rideshare_detour.record_fulfillment(
+        booking, ride, body.kind, body.proposal_id, body.proposal_version, body.boarding_at,
+    )
+    session.commit()
+    return {"kind": body.kind, "fulfilled_at": fulfilled_at}
 
 
 @router.post("/bookings/{booking_id}/meeting-point")

@@ -1487,6 +1487,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         return _mark_boarded(session, booking, ride, keyed=keyed)
     if body.status == "done":
         if not keyed:
+            ride_reschedule.lock_sqlite_ride(session, ride.id)
             booking, ride = _lock_meeting_transition(session, booking, ride)
         ride_reschedule.require_answer(booking)
         ride_control_call.require_resolved(booking)
@@ -1501,6 +1502,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         if booking.status == BookingStatus.pending and not ride_seats.holds_seat(booking):
             raise herr(409, "Сначала подтверди заявку.", "Тәүҙә заявканы раҫла.",
                        code="manual_booking_not_confirmed")
+        rideshare_detour.require_completion(booking)
         # Только начавшаяся поездка, иначе поддельное завершение рисовало бы бейдж доверия.
         if ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
