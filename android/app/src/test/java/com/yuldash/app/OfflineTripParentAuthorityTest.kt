@@ -320,9 +320,16 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         compose.onNode(availableThanks).performClick()
         awaitUi { posts(w).count { it.path == "/bookings/${w.id}/thanks" } == 1 &&
             compose.onAllNodes(tag(w, "rideshareThanksRetry")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(tag(w, "rideshareThanksRetry")).performClick()
-        awaitUi { compose.onAllNodes(tag(w, "rideshareThanksError")).fetchSemanticsNodes().isEmpty() &&
-            compose.onAllNodes(tag(w, "rideshareThanksLoading")).fetchSemanticsNodes().isEmpty() }
+        val readThanksStatus = "/bookings/${w.id}/tip"
+        fun thanksStatusReads() = requests.count { it.method == "GET" && it.requestUrl?.encodedPath == readThanksStatus }
+        val retryThanks = tag(w, "rideshareThanksRetry") and hasClickAction() and isEnabled()
+        scroll(w, hasTestTag("rideshareThanksRetry"))
+        awaitUi { compose.onAllNodes(retryThanks).fetchSemanticsNodes().isNotEmpty() }
+        val initialReads = thanksStatusReads()
+        compose.onNode(retryThanks).performClick()
+        awaitUi { thanksStatusReads() > initialReads }
+        scroll(w, hasText("Сказать «Рәхмәт»"))
+        awaitUi { compose.onAllNodes(availableThanks).fetchSemanticsNodes().isNotEmpty() }
         scroll(w, hasTestTag("rideshareLostItem"))
         compose.onNode(tag(w, "rideshareLostItem")).performClick()
         awaitUi { posts(w).count { it.path == "/bookings/${w.id}/lost-item" } == 1 &&
