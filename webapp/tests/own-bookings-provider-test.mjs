@@ -72,6 +72,7 @@ const mocks = {
   driverloc: `export default "driverloc";`,
   driverboarding: `export default "driverboarding";`,
   boardingwait: `export default "boardingwait";`,
+  schedule: `export default "schedule";`,
   driverboardeddispute: `export default "driverboardeddispute";`,
   outbox: `export const enqueue=async()=>{};`,
   refusalhook: `export const useBookingRefusal=()=>{};`,
@@ -94,6 +95,7 @@ const suffixes = {
   "/components/ShareTripCard":"share", "/components/TripChatCard":"tripchat",
   "/components/OfflineTripFallback":"offlinefallback", "/components/OfflineTripPass":"offline", "/utils/outbox":"outbox", "/utils/useBookingRefusal":"refusalhook", "/components/DriverLocationShare":"driverloc",
   "/components/DriverBoarding":"driverboarding", "/components/BoardingWait":"boardingwait", "/components/DriverBoardedDispute":"driverboardeddispute",
+  "/components/PassengerScheduleOffer":"schedule",
   "/components/CancelledInTransitCard":"cancelledintransit", "/components/NotificationRating":"notificationRating",
 };
 const result=await build({

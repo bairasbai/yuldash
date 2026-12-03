@@ -95,8 +95,22 @@ export interface BookingRow extends ManualBookingFields {
 }
 
 /** Детали брони — экран Booking (GET /bookings/{id}/details). */
+export interface BookingScheduleOffer {
+  version: number;
+  agreed_depart_at: string;
+  new_depart_at: string;
+  new_pickup_at: string;
+  reply_until: string;
+  holds_seat: boolean;
+}
+
+export function answerBookingSchedule(id: number, version: number, accept: boolean, generation: string) {
+  return apiPost(`/bookings/${id}/reschedule-answer`, { version, accept }, { _generation: generation });
+}
+
 export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
   overbooking_report_driver_id?: number | null;
+  schedule_offer?: BookingScheduleOffer | null;
   driver_pay_methods?: DriverPayMethod[];
   card_payment?: false;
   /** Сервер разрешил оценку; чужие звёзды не раскрываются. */

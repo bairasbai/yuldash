@@ -628,6 +628,9 @@ class Booking(SQLModel, table=True):
     # освобождается само, без отдельного кода в каждой двери. Прод — миграция bw_seat_options.
     __table_args__ = (
         Index("ix_booking_status_rate_reminded", "status", "rate_reminded"),
+        Index("ix_booking_pending_schedule_due", "schedule_offer_pickup_at", "ride_id",
+              sqlite_where=text("schedule_offer_state = 'pending'"),
+              postgresql_where=text("schedule_offer_state = 'pending'")),
         Index(
             "uq_booking_front_seat_live", "ride_id", unique=True,
             sqlite_where=text(FRONT_SEAT_LIVE_WHERE), postgresql_where=text(FRONT_SEAT_LIVE_WHERE),
@@ -636,6 +639,11 @@ class Booking(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     ride_id: int = Field(index=True, foreign_key="ride.id")
     passenger_id: int = Field(index=True, foreign_key="user.id")
+    schedule_agreed_depart_at: Optional[datetime] = None
+    schedule_offer_version: Optional[int] = None
+    schedule_offer_depart_at: Optional[datetime] = None
+    schedule_offer_pickup_at: Optional[datetime] = None
+    schedule_offer_state: Optional[str] = None
     seats: int = 1
     price: int = 0
     status: BookingStatus = BookingStatus.pending

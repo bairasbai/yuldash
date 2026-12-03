@@ -94,7 +94,7 @@ function deepLink(n: AppNotification): string | null {
   }
 }
 
-const TRIP_NOTICE_TYPES = ["booking", "ride", "ride_seat_review", "taxi", "instant"];
+const TRIP_NOTICE_TYPES = ["booking", "ride_reschedule", "ride", "ride_seat_review", "taxi", "instant"];
 
 function matchesTab(n: AppNotification, tab: Tab): boolean {
   switch (tab) {
@@ -119,6 +119,7 @@ function matchesTab(n: AppNotification, tab: Tab): boolean {
 function TypeIcon({ n }: { n: AppNotification }) {
   if (n.ref_kind === "support") return <IconChat size={20} />;
   switch (n.type) {
+    case "ride_reschedule":
     case "booking":
       return <IconCar size={20} />;
     case "ride":

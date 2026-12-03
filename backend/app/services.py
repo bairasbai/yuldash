@@ -794,12 +794,12 @@ def stage_notification(
     return note
 
 
-def send_recorded_notification(session: Session, note: Notification) -> None:
+def send_recorded_notification(session: Session, note: Notification, *, urgent: bool = False) -> None:
     """Доставить push после фиксации записи. Запись уже доступна в центре уведомлений."""
     try:
         _send_notification_push(
             session, note.user_id, note.type, note.title_ru, note.title_ba,
-            note.body_ru, note.body_ba, note.ref_kind, note.ref_id, data=None, urgent=False,
+            note.body_ru, note.body_ba, note.ref_kind, note.ref_id, data=None, urgent=urgent,
         )
     except Exception as exc:  # noqa: BLE001 — внешняя доставка не меняет итог брони
         log.warning("[NOTIFY] Delivery failed: %s", type(exc).__name__)

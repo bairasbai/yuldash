@@ -71,6 +71,8 @@ internal data class Ride(
     val boardingClosed: Boolean = false,
     val seatReview: com.yuldash.app.data.RideSeatReviewDto? = null,
     val canEditStopTimetable: Boolean? = null,
+    val canPriceNewBookingsOnly: Boolean = false,
+    val canReschedule: Boolean = false,
     val directBookingPolicyV52: Boolean = false,
 )
 

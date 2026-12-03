@@ -36,6 +36,7 @@ import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
 import BoardingWait from "../components/BoardingWait";
+import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import ShareTripCard from "../components/ShareTripCard";
 function shouldRefreshDetails(details: BookingDetails): boolean {
   return details.status === "pending" || details.status === "confirmed" || details.status === "onboard" ||
@@ -203,6 +204,9 @@ export default function BookingScreen() {
 
           {d.status !== "cancelled" && completedAccess && <BookingTraveler name={d.traveler_name}
             deadline={d.travelerNameDeadline} />}
+          {d.role === "passenger" && d.schedule_offer && <PassengerScheduleOffer
+            key={`${bookingId}:${d.schedule_offer.version}`} id={bookingId} offer={d.schedule_offer}
+            onChanged={() => { load(); refreshOwnBookings(); }} />}
           <div className="info-list">
             <div className="info-row">
               <span className="info-row__k">{appText("Водитель", "Йөрөтөүсе")}</span>

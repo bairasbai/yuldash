@@ -12,12 +12,13 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 from sqlalchemy import and_, case, func, or_, text
 from sqlmodel import Session, select, update
 
-from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_seat_review, ride_series, ride_timetable
+from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_reschedule, ride_seat_review, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
+from ..booking_payment import check_direct_payment_allowed, lock_booking_payment
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -591,6 +592,12 @@ class RideEditIn(BaseModel):
     # RS-02 А/Б: версия условий, которую видел клиент. Новый клиент обязан прислать;
     # несовпадение — 409 ride_terms_changed, ничего не пишется.
     expected_terms_version: Optional[int] = None
+    price_new_bookings_only: StrictBool = False
+
+
+def _can_price_new_bookings_only(ride: Ride) -> bool:
+    return (settings.rideshare_future_booking_price_enabled and ride.status == RideStatus.active
+            and ride.actual_departed_at is None and ride.category not in (RideCategory.parcel, RideCategory.cargo))
 
 
 @router.patch("/rides/{ride_id}", response_model=RideOut)
@@ -600,7 +607,8 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
 
     Правила честности перед пассажирами:
     - без живых броней — можно всё (цена/комментарий/время/места);
-    - есть живые брони — только комментарий и цену ВНИЗ (условия «купленного» не ухудшаем);
+    - живые брони получают снижение по D7, а повышенная цена применяется только к новым броням;
+      повышение требует включённой функции и явного согласия редактора на эту политику;
       время/места при бронях менять нельзя (409) — отмени рейс (пассажиры получат push) и создай новый.
     Пассажиров с бронью уведомляем «Поездка обновлена» — пуш и запись в Центре уведомлений, на двух языках."""
     ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()).first()
@@ -620,6 +628,8 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     if body.expected_terms_version is not None and ride.terms_version != body.expected_terms_version:
         raise herr(409, "Условия поездки изменились — обнови и попробуй ещё раз",
                    "Сәфәр шарттары үҙгәрҙе — яңырт та тағы кабатла", code="ride_terms_changed")
+    price_for_new_bookings = (body.price_new_bookings_only and body.expected_terms_version is not None
+                              and _can_price_new_bookings_only(ride))
     # Классификация не пишет в БД. Журнал вызываем только после commit правки.
     comment_changed = body.comment is not None and body.comment != ride.comment
     comment_flag = moderate_text(body.comment, check_contact=False) if comment_changed else ""
@@ -633,21 +643,21 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         новая_полная = body.price if body.price is not None else ride.price
         новые_цены = new_stop_prices if new_stop_prices is not None else ride_seats.parse_stop_prices(ride)
         parts = split_raw(ride.waypoints)
-        # С живыми бронями цену можно только снижать — и полную (cum конца — это она),
-        # и участок КАЖДОЙ брони (RS-02 Б): водитель не поднимет цену ни целиком,
-        # ни перестановкой цен остановок.
-        if live and новая_полная > ride.price:
+        # Старые редакторы сохраняют защиту RS-02 Б. Новый редактор меняет
+        # цену будущих броней и применяет D7 к подешевевшим участкам прежних.
+        if live and новая_полная > ride.price and not price_for_new_bookings:
             raise herr(409, "С бронями цену можно только снижать — у кого-то из пассажиров она бы выросла",
                        "Актив брондар менән хаҡты кәметергә генә була — кемдеңдер хаҡы ҙураясаҡ",
                        code="price_up_with_bookings")
         for b in live:
             старая = ride_seats.segment_price(ride, b.pickup_stop, b.dropoff_stop)
             новая = ride_seats._segment_price(parts, новая_полная, новые_цены, b.pickup_stop, b.dropoff_stop)
-            if новая > старая:
+            if новая > старая and not price_for_new_bookings:
                 raise herr(409, "С бронями цену можно только снижать — у кого-то из пассажиров она бы выросла",
                            "Актив брондар менән хаҡты кәметергә генә була — кемдеңдер хаҡы ҙураясаҡ",
                            code="price_up_with_bookings")
-            new_booking_prices.append((b.id, новая * b.seats))
+            if not price_for_new_bookings or новая < старая:
+                new_booking_prices.append((b.id, новая * b.seats))
         if body.price is not None and body.price != ride.price:
             ride.price = body.price
         if new_stop_prices is not None:
@@ -730,10 +740,19 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         ride.seats_total = new_total
         changed.append(SEATS_CHANGED)
     if not changed:
-        return public_ride_payload(ride_out(ride, session), full=True)   # нечего менять; свой рейс — свой текст
+        return _driver_edit_response(ride, session)
     # D7: скидка применяется к текущим суммам брони в БД. Водитель мог только что записать
     # меньшую оплату отдельной командой; снимок live не используется для пересчёта суммы.
+    discounted_bookings: set[int] = set()
     for booking_id, calculated in new_booking_prices:
+        current = lock_booking_payment(session, booking_id)
+        if current is None or current.status not in live_statuses:
+            continue
+        new_price = min(current.price, calculated)
+        if current.price == new_price and (current.pay_amount is None or current.pay_amount <= new_price):
+            continue
+        check_direct_payment_allowed(session, booking_id)
+        discounted_bookings.add(booking_id)
         price = case((Booking.price > calculated, calculated), else_=Booking.price)
         session.exec(update(Booking).where(Booking.id == booking_id, Booking.status.in_(live_statuses)).values(
             price=price,
@@ -761,9 +780,14 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     # пассажирка с башкирским в приложении читала русский текст, а не дошёл пуш (телефон выключен,
     # нет сети) — о новой цене или времени она узнавала только у машины (аудит BlaBlaCar, 17.10.2026).
     route = f"{ride.from_city} → {ride.to_city}"
-    what_ru = ", ".join(ru for ru, _ba in changed)
-    what_ba = ", ".join(ba for _ru, ba in changed)
     for b in live:
+        updates = changed
+        if price_for_new_bookings and b.id not in discounted_bookings:
+            updates = [item for item in changed if item[0] != "цена"]
+        if not updates:
+            continue
+        what_ru = ", ".join(ru for ru, _ba in updates)
+        what_ba = ", ".join(ba for _ru, ba in updates)
         push_notification(
             session, b.passenger_id, "booking",
             "Поездка обновлена", "Сәфәр яңыртылды",
@@ -771,7 +795,15 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
             f"{route}: үҙгәртелде — {what_ba}. Ентекләп ҡара.",
             ref_kind="booking", ref_id=b.id,
         )
-    return public_ride_payload(ride_out(ride, session), full=True)  # свой рейс — свой текст
+    return _driver_edit_response(ride, session)
+
+
+def _driver_edit_response(ride: Ride, session: Session) -> RideOut:
+    item = ride_out(ride, session).model_copy(update={
+        "can_price_new_bookings_only": _can_price_new_bookings_only(ride),
+        "can_reschedule": ride_reschedule.can_propose(ride),
+    })
+    return public_ride_payload(item, full=True)
 
 
 @router.get("/rides", response_model=List[RideOut])
@@ -1505,6 +1537,8 @@ def my_driver_rides(
             r.model_copy(update={
                 "seats_booked": booked.get(r.id, 0),
                 "can_edit_stop_timetable": r.status == RideStatus.active and not r.has_departed and r.id not in booked,
+                "can_price_new_bookings_only": _can_price_new_bookings_only(ride),
+                "can_reschedule": ride_reschedule.can_propose(ride),
                 "seat_review": ride_seat_review.for_driver(ride, now),
             })
             for ride, r in zip(rides, out, strict=True)
@@ -1729,6 +1763,7 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
     """Водитель завершает рейс целиком: поездка → done, подтверждённые/в-пути брони → done,
     ожидающие (pending) → cancelled (рейс кончился — «висящих» заявок не оставляем).
     Идемпотентно: повторное завершение — no-op."""
+    ride_reschedule.lock_sqlite_ride(session, ride_id)
     ride = _ride_owned(session, ride_id, user)
     if ride.status == RideStatus.done:
         return _ride_terminal_result(session, ride, keyed)
@@ -1747,12 +1782,17 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
                    "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                    code="trip_not_started" if keyed else None)
     affected = _live_bookings(session, ride_id)
+    now = utcnow()
+    schedule_notices = ride_reschedule.expire_bookings(session, ride, affected, now)
+    for booking in affected:
+        ride_reschedule.require_answer(booking)
     ride.status = RideStatus.done
     session.add(ride)
     completed: list[Booking] = []
     dropped: list[Booking] = []      # брони, которые водитель так и не подтвердил
-    now = utcnow()
     for b in affected:
+        if b.status == BookingStatus.cancelled:
+            continue
         for field, value in meeting_points.clear_proposal_on_transition(b).items():
             setattr(b, field, value)
         if b.status == BookingStatus.pending:
@@ -1777,15 +1817,16 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
         session.flush()
         return idempotency.Applied(
             ride.id, ride.created_at, idempotency.ride_command_dto(session, ride),
-            lambda: _notify_ride_completed(session, ride, affected, completed, dropped),
+            lambda: _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices),
         )
     session.commit()
-    _notify_ride_completed(session, ride, affected, completed, dropped)
+    _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices)
     return _ride_terminal_result(session, ride, keyed)
 
 
 def _notify_ride_completed(session: Session, ride: Ride, affected: list[Booking],
-                           completed: list[Booking], dropped: list[Booking]) -> None:
+                           completed: list[Booking], dropped: list[Booking], schedule_notices: list) -> None:
+    ride_reschedule.deliver(session, schedule_notices)
     for b in affected:
         trip_wake.poke(b.id)             # каналы координат этих броней закрываются сразу
     session.refresh(ride)

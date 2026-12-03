@@ -38,6 +38,7 @@ import {
 import type { Ride } from "../api/rides";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import RideEditActions from "../components/RideEditActions";
+import RideRescheduleAction from "../components/RideRescheduleAction";
 import RideDepartureAction from "../components/RideDepartureAction";
 import RideCloseBoardingAction from "../components/RideCloseBoardingAction";
 import RideSeatReviewAction from "../components/RideSeatReviewAction";
@@ -557,6 +558,13 @@ export default function DriverCabinetScreen() {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, boarding_closed: true } : item));
                   }} />
                   <RideSeatReviewAction ride={r} />
+                  <RideRescheduleAction ride={r} onChanged={next => {
+                    setRides(prev => prev.map(item => item.id === r.id ? {
+                      ...item, depart_at: next.depart_at, stop_boarding_minutes: next.stop_boarding_minutes,
+                      terms_version: next.terms_version, can_reschedule: next.can_reschedule,
+                    } : item));
+                    setPassengersReload(value => value + 1);
+                  }} />
                   <RideDepartureAction ride={r} onRecorded={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, has_departed: true } : item));
                     setPassengersReload(value => value + 1);

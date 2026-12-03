@@ -9,8 +9,8 @@
 //  (сверка с Android, 2026-08-30).
 //
 //  Честность перед пассажирами держит сервер, и мы говорим о ней
-//  вслух: пока броней нет — меняется всё; когда есть — только
-//  комментарий и цена ВНИЗ. Условия «купленного» не ухудшают.
+//  вслух: цена оформленной брони защищена. Доступность
+//  изменения цены будущих броней подтверждает сервер.
 // ================================================================
 import { useState } from "react";
 import { useLang } from "../i18n/lang";
@@ -113,6 +113,8 @@ export default function RideEditActions({
       }
       // RS-02 А/Б: версия условий, которую видел водитель (stale → 409 ride_terms_changed).
       body.expected_terms_version = ride.terms_version;
+      if (ride.can_price_new_bookings_only && ride.terms_version != null
+          && (body.price != null || body.stop_prices != null)) body.price_new_bookings_only = true;
       const r = await editRide(ride.id, body);
       setSheet("none");
       onChanged(r);
@@ -170,7 +172,12 @@ export default function RideEditActions({
         <div className="act-card">
           <div className="act-card__title">{appText("Исправить поездку", "Сәфәрҙе төҙәтеү")}</div>
           <p className="act-card__text">
-            {booked > 0
+            {ride.can_price_new_bookings_only
+              ? appText(
+                  "Повышенная цена действует только для новых броней. При снижении цена уже оформленной брони может стать меньше.",
+                  "Юғарыраҡ хаҡ яңы броньдарға ғына ҡағыла. Хаҡ төшһә, элекке бронь да осһоҙораҡ була ала."
+                )
+              : booked > 0
               ? appText(
                   `Места уже забронированы (${booked}). Поменять можно комментарий и цену — только вниз: то, на что человек согласился, ухудшать нельзя. Нужно другое время — сними поездку и создай новую.`,
                   `Урындар броньланған (${booked}). Комментарийҙы һәм хаҡты ғына үҙгәртеп була — түбәнгә генә: кеше риза булған шарттарҙы насарайтырға ярамай. Башҡа ваҡыт кәрәкһә — сәфәрҙе алып ташла ла яңыны яһа.`

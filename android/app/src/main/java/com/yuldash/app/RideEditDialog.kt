@@ -25,8 +25,14 @@ import androidx.compose.ui.text.style.TextOverflow
 internal fun RideEditDialog(
     ride: Ride,
     onDismiss: () -> Unit,
-    onSave: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?) -> Unit,
+    onSave: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?, Boolean) -> Unit,
+    onRescheduled: () -> Unit = {},
 ) {
+    var reschedule by rememberSaveable(ride.id) { mutableStateOf(false) }
+    if (reschedule) {
+        DriverScheduleDialog(ride, onDismiss = { reschedule = false }, onChanged = onRescheduled)
+        return
+    }
     var priceText by remember(ride.id) { mutableStateOf(ride.price.toString()) }
     var commentText by remember(ride.id) { mutableStateOf("") }
     var backMaxTwo by remember(ride.id) { mutableStateOf(ride.backMaxTwo) }
@@ -55,6 +61,9 @@ internal fun RideEditDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 RideEditStopPrices(ride, priceText.toIntOrNull() ?: ride.price, stopPrices)
+                if (ride.canReschedule) TextButton(onClick = { reschedule = true }) {
+                    Text(appText("Перенести выезд", "Сығыу ваҡытын үҙгәртеү"), style = CanonButton)
+                }
                 if (canEditTimes) {
                     RideTimetableEditor(ride.waypoints, departure, boardingTimes) {
                         boardingTimes = ArrayList(it)
@@ -75,7 +84,10 @@ internal fun RideEditDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    appText("Если поездку уже забронировали — цену можно только снизить.", "Әгәр сәфәр брондалған булһа — хаҡты кәметергә генә була."),
+                    if (ride.canPriceNewBookingsOnly) appText(
+                        "Повышенная цена действует только для новых броней.",
+                        "Юғарыраҡ хаҡ яңы броньдарға ғына ҡағыла.",
+                    ) else appText("Если поездку уже забронировали — цену можно только снизить.", "Әгәр сәфәр брондалған булһа — хаҡты кәметергә генә була."),
                     color = CanonMuted, style = CanonCaption,
                 )
                 SeatOptionsToggles(backMaxTwo, frontSeatAvailable, { backMaxTwo = it }, { frontSeatAvailable = it })
@@ -97,7 +109,7 @@ internal fun RideEditDialog(
                         } else null
                         onSave(id, price?.takeIf { it != ride.price }, commentText.trim().takeIf { it.isNotEmpty() },
                             backMaxTwo.takeIf { it != ride.backMaxTwo }, frontSeatAvailable.takeIf { it != ride.frontSeatAvailable },
-                            newStopPrices, ride.termsVersion, newTimetable)
+                            newStopPrices, ride.termsVersion, newTimetable, ride.canPriceNewBookingsOnly)
                     }
                     onDismiss()
                 },

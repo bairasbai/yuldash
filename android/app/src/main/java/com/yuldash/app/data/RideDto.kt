@@ -57,6 +57,8 @@ data class RideDto(
     val boardingClosed: Boolean = false,
     val seatReview: RideSeatReviewDto? = null,
     val canEditStopTimetable: Boolean? = null,
+    val canPriceNewBookingsOnly: Boolean = false,
+    val canReschedule: Boolean = false,
     val directBookingPolicyV52: Boolean = false,
 )
 
@@ -76,6 +78,8 @@ internal fun JSONObject.toRideDto(): RideDto {
     boardingClosed = optBoolean("boarding_closed"),
     seatReview = optJSONObject("seat_review")?.toRideSeatReviewDto(),
     canEditStopTimetable = if (isNull("can_edit_stop_timetable")) null else optBoolean("can_edit_stop_timetable"),
+    canPriceNewBookingsOnly = optBoolean("can_price_new_bookings_only"),
+    canReschedule = optBoolean("can_reschedule"),
     directBookingPolicyV52 = optBoolean("direct_booking_policy_v52"),
     stopBoardingMinutes = optJSONArray("stop_boarding_minutes")?.let { times ->
         List(times.length()) { times.optInt(it) }.takeIf { values ->

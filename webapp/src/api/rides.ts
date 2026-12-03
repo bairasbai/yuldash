@@ -86,6 +86,8 @@ export interface Ride {
   seats_on_segment?: number | null;
   seats_booked?: number | null;
   can_edit_stop_timetable?: boolean | null;
+  can_price_new_bookings_only?: boolean | null;
+  can_reschedule?: boolean | null;
   stop_prices?: StopPrice[];
   stop_boarding_minutes?: number[];
   has_departed?: boolean;
@@ -155,6 +157,7 @@ export function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
  */
 export interface RideEditInput {
   price?: number;
+  price_new_bookings_only?: boolean;
   comment?: string;
   depart_at?: string; // ISO
   seats_total?: number;
@@ -171,6 +174,12 @@ export interface RideEditInput {
 /** POST /rides/{id}/edit — правка своей поездки. Пассажирам с бронью уйдёт уведомление. */
 export function editRide(id: number, body: RideEditInput): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/edit`, body);
+}
+
+export function rescheduleRide(id: number, body: {
+  depart_at: string; expected_terms_version: number; stop_boarding_minutes?: number[];
+}): Promise<Ride> {
+  return apiPost<Ride>(`/rides/${id}/reschedule`, body);
 }
 
 export function confirmRideSeatReview(id: number, version: number): Promise<RideSeatReview> {
