@@ -18,7 +18,7 @@
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -101,7 +101,8 @@ def test_numbered_stops_publish_search_book_and_reverse(client, user_factory):
     driver = user_factory("Нумерованные остановки", role=UserRole.driver)
     passenger = user_factory("Пассажир с остановки")
     stops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"]
-    depart = utcnow() + timedelta(days=37)
+    # At 20:00 UTC the local calendar is already on the next day in Bashkortostan.
+    depart = (utcnow() + timedelta(days=37)).replace(hour=20, minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
     ride = _publish(client, driver, "numbered", waypoints=" | ".join(stops),
                     frm="Сибай", to="Кусеево", depart=depart.isoformat(), pin=False)
 
