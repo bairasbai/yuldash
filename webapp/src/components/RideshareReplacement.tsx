@@ -4,6 +4,7 @@ import { getSessionGeneration, isAccountSession } from "../api/client";
 import { fetchReplacementRides, type ReplacementRideChoice } from "../api/rideshareReplacement";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
+import { serverDate } from "../utils/serverTime";
 import { ErrorState } from "./States";
 
 const pickupTimeInUfa = new Intl.DateTimeFormat("ru-RU", {
@@ -59,6 +60,7 @@ function ReplacementSearch({ bookingId, generation, userId }: { bookingId: numbe
       {result !== "error" && result?.state === "ready" && result.items.length > 0 && <>
         <h2 className="list-row__title">{appText("Подходящие поездки", "Уңайлы сәфәрҙәр")}</h2>
         {result.items.map(ride => {
+          const pickup = serverDate(ride.pickup_at);
           const replacementRide: ReplacementRideChoice = {
             owner: generation, rideId: ride.ride_id, seats: result.seats,
             fromCity: ride.from_city, toCity: ride.to_city, pickupStop: ride.pickup_stop, dropoffStop: ride.dropoff_stop,
@@ -67,10 +69,10 @@ function ReplacementSearch({ bookingId, generation, userId }: { bookingId: numbe
             onClick={event => { if (!isAccountSession(owner)) event.preventDefault(); }}>
             <div className="list-row__main">
               <div className="list-row__title">{ride.from_city} → {ride.to_city}</div>
-              <div className="list-row__sub">
-                {appText("Посадка", "Ултырыу")} <time dateTime={ride.pickup_at}>{pickupTimeInUfa.format(new Date(ride.pickup_at))}</time>{" "}
+              {pickup && <div className="list-row__sub">
+                {appText("Посадка", "Ултырыу")} <time dateTime={ride.pickup_at}>{pickupTimeInUfa.format(pickup)}</time>{" "}
                 {appText("по Уфе", "Өфө буйынса")}
-              </div>
+              </div>}
             </div>
           </Link>;
         })}

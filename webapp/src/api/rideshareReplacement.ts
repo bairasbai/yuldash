@@ -1,4 +1,5 @@
 import { apiCommand } from "./client";
+import { serverDate } from "../utils/serverTime";
 
 export interface ReplacementRide {
   ride_id: number;
@@ -35,7 +36,7 @@ export async function fetchReplacementRides(
         !item || !Number.isSafeInteger(item.ride_id) || item.ride_id < 1 ||
         typeof item.from_city !== "string" || !item.from_city.trim() ||
         typeof item.to_city !== "string" || !item.to_city.trim() ||
-        typeof item.pickup_at !== "string" || !Number.isFinite(Date.parse(item.pickup_at)) ||
+        typeof item.pickup_at !== "string" || !serverDate(item.pickup_at) ||
         typeof item.pickup_stop !== "string" || typeof item.dropoff_stop !== "string")) {
     throw new Error("Invalid replacement ride response");
   }
