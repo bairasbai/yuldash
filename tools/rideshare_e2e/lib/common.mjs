@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { spawnSync } from "node:child_process";
 import { checkPwaStand } from "./pwa-preflight.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -45,7 +46,17 @@ export async function api(path, { method = "GET", body, token, headers = {} } = 
 }
 
 export function db() { return new DatabaseSync(DB_PATH, { readOnly: true }); }
-export function q(sql, ...params) { const d = db(); try { return d.prepare(sql).all(...params); } finally { d.close(); } }
+export function q(sql, ...params) {
+  if (process.env.RSACC_PG_URL) {
+    const result = spawnSync(process.env.RSACC_QA_PYTHON, ["-B", join(here, "..", "qa_pg_read.py")], {
+      input: JSON.stringify({ sql, params }), encoding: "utf8", timeout: 6000, windowsHide: true,
+    });
+    if (result.error || result.status !== 0) throw new Error("Reading the synthetic PostgreSQL database failed", { cause: result.error });
+    return JSON.parse(result.stdout);
+  }
+  const database = db();
+  try { return database.prepare(sql).all(...params); } finally { database.close(); }
+}
 export function q1(sql, ...params) { return q(sql, ...params)[0]; }
 
 /** Wait for a NEW TgAuth row created by the client (after `afterId`), imitate the bot. */

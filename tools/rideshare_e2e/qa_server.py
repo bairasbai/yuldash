@@ -40,7 +40,10 @@ socket.socket.connect_ex = guard(socket.socket.connect_ex, connection_host)
 
 import uvicorn
 from fastapi import Request
+from sqlalchemy import text
 from sqlmodel import Session
+
+from qa_pg_read import QA_PORT, postgres_database_name
 
 from app.config import settings
 from app.db import engine
@@ -60,11 +63,37 @@ if (
     or any((settings.firebase_credentials, settings.sentry_dsn, settings.redis_url))
     or settings.telegram_bot_token != telegram_token
     or settings.telegram_webhook_secret != telegram_secret
-    or engine.dialect.name != "sqlite"
-    or Path(engine.url.database).resolve() != database
     or database.exists()
 ):
-    raise RuntimeError("The local stand requires a fresh SQLite database and mock providers")
+    raise RuntimeError("The local stand requires fresh data and mock providers")
+
+pg_url = os.environ.get("RSACC_PG_URL", "")
+if pg_url:
+    pg_name = postgres_database_name(pg_url)
+    if engine.url.render_as_string(hide_password=False) != pg_url:
+        raise RuntimeError("The stand requires the selected PostgreSQL QA database")
+else:
+    if engine.dialect.name != "sqlite" or Path(engine.url.database).resolve() != database:
+        raise RuntimeError("The stand requires the selected local SQLite file")
+    pg_name = None
+
+
+def verify_postgres(connection):
+    name, address, port_number = connection.execute(text(
+        "SELECT current_database(), host(inet_server_addr()), inet_server_port()"
+    )).one()
+    if (name, address, port_number) != (pg_name, "127.0.0.1", QA_PORT):
+        raise RuntimeError("The stand is connected to a different PostgreSQL database")
+
+
+if pg_name:
+    with engine.connect() as connection:
+        verify_postgres(connection)
+        populated = connection.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')"
+        )).scalar_one()
+        if populated:
+            raise RuntimeError("The selected PostgreSQL QA database is not empty")
 
 run_id = uuid4().hex
 app_lifespan = app.router.lifespan_context
@@ -80,6 +109,9 @@ async def qa_lifespan(application):
                 if session.get(AppSetting, key) is None:
                     session.add(AppSetting(key=key))
             session.commit()
+        if pg_name:
+            with database.open("x", encoding="utf-8") as marker:
+                marker.write(run_id)
         yield
 
 
@@ -101,11 +133,17 @@ async def identify_probe(request: Request, call_next):
 @app.get("/__qa/stand", include_in_schema=False)
 def qa_stand():
     with engine.connect() as connection:
-        current = next(row.file for row in connection.exec_driver_sql("PRAGMA database_list") if row.name == "main")
-    if Path(current).resolve() != database:
-        raise RuntimeError("The stand is connected to a different database")
+        if pg_name:
+            verify_postgres(connection)
+            if database.read_text(encoding="utf-8") != run_id:
+                raise RuntimeError("The PostgreSQL stand marker does not match this run")
+        else:
+            current = next(row.file for row in connection.exec_driver_sql("PRAGMA database_list") if row.name == "main")
+            if Path(current).resolve() != database:
+                raise RuntimeError("The stand is connected to a different SQLite database")
     return {
         "run_id": run_id, "database": str(database), "sms": "mock",
+        **({"postgres_database": pg_name} if pg_name else {}),
         "external": "blocked", "telegram_mock": bool(telegram_secret), "bank_mock": bool(bank_control_key),
     }
 
