@@ -36,7 +36,7 @@ export async function driverDeclines(sc, { pair, page, ride, booking, passenger 
       await A.waitFor("Отклонить бронь?");
     } else {
       await P.driverDecide(page, { passenger, action: "Отклонить" });
-      await page.getByRole("dialog").getByText("Отклонить бронь?", { exact: true }).waitFor();
+      await page.getByRole("alertdialog", { name: "Отклонить бронь?", exact: true }).waitFor({ timeout: 20000 });
     }
     sc.check(currentBooking(booking.id)?.status === "pending" && (await cancelWrites(offset, booking.id)).length === 0,
       "opening the decline dialog leaves the pending booking untouched");
@@ -70,7 +70,8 @@ export async function passengerCancels(sc, { pair, page, ride, booking, route, c
     } else {
       await P.openMyTrip(page, { route, cardText });
       await P.click(page, P.btn(page, /^Отменить поездку$/), "open cancellation conditions");
-      await page.getByRole("dialog").getByRole("button", { name: "Планы поменялись", exact: true }).click();
+      const confirmation = page.getByRole("alertdialog", { name: "Отменить поездку?", exact: true });
+      await confirmation.getByRole("button", { name: "Планы поменялись", exact: true }).click();
     }
     sc.check(currentBooking(booking.id)?.status === "confirmed" && (await cancelWrites(offset, booking.id)).length === 0,
       "reading conditions and choosing a reason leaves the booking confirmed");
