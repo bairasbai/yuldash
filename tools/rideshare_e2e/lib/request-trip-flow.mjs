@@ -169,9 +169,9 @@ export async function acceptTripRequest(sc, { pair, page, ride, driverAcc, passA
   return before;
 }
 
-export function verifyRequestTripCompletion(sc, before) {
+export function verifyRequestTripCompletion(sc, before, stage = "completion") {
   const after = counts();
   sc.check(after.rides === before.rides && after.bookings === before.bookings + 1 &&
     after.payments === before.payments && after.ledger === before.ledger,
-    "completion retains one agreed booking and does not add a ride or payment entries", { before, after });
+    `${stage} retains one agreed booking and does not add a ride or payment entries`, { before, after });
 }

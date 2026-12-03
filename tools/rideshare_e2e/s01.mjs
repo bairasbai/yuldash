@@ -4,7 +4,7 @@
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { acceptTripRequest, verifyRequestTripCompletion } from "./lib/request-trip-flow.mjs";
-import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
+import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
 const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:/g, "");
@@ -89,6 +89,39 @@ async function verifyColdPassport(b, route) {
   });
   const current = booking(b.ride_id, b.passenger_id);
   sc.check(current?.id === b.id && current.status === b.status, "reading the passport leaves the booking unchanged", { route });
+}
+
+async function verifyRecoveredRequestRestart({ b, page, route, passengerName, before }) {
+  const offset = await wireFrom();
+  const acceptPath = `/responses/${sc.facts.offer_id}/accept`;
+  await sc.step("both clients reopen the recovered booking after restart", async () => {
+    const previousPid = A.pid();
+    A.forceStop();
+    A.launch();
+    await A.waitFor("Поездки", { timeout: 45000 });
+    const newPid = A.pid();
+    sc.check(previousPid && newPid && previousPid !== newPid, "Android reopened in a new process");
+    await page.reload();
+    if (pair === "A") {
+      await AF.openMyBooking({ route, status: "Подтверждена", cardText: `${PRICE} ₽` });
+      const code = await A.waitFor(/^\d{6}$/, { timeout: 20000 });
+      sc.check(code.text === b.boarding_code, "Android reload shows the code for the same booking");
+      await P.driverOpenTrip(page, { passenger: passengerName });
+    } else {
+      await AF.driverCardAction({ passenger: passengerName, action: /^Открыть поездку$/ });
+      await A.waitFor("Моя поездка", { timeout: 20000 });
+      await P.openMyTrip(page, { route, cardText: `${PRICE} ₽` });
+      const code = await page.locator("text=/^\\d{6}$/").first().innerText();
+      sc.check(code.trim() === b.boarding_code, "PWA reload shows the code for the same booking");
+    }
+    const recovered = booking(b.ride_id, b.passenger_id);
+    sc.check(recovered?.id === b.id && recovered.status === "confirmed" && recovered.pickup_stop === b.pickup_stop &&
+      recovered.dropoff_stop === b.dropoff_stop && recovered.price === b.price,
+      "restart keeps the original confirmed booking, both stops and the accepted price");
+    sc.check(!(await wireSince(offset)).some((e) => e.method === "POST" && e.path === acceptPath),
+      "restart does not send another offer acceptance");
+    verifyRequestTripCompletion(sc, before, "restart");
+  });
 }
 
 await runScenario(sc, async () => {
@@ -190,6 +223,7 @@ await runScenario(sc, async () => {
     }
   });
 
+  if (acceptFault) return verifyRecoveredRequestRestart({ b, page, route, passengerName: passAcc.firstName, before: requestBaseline });
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
 
   // 6. Chat both ways
