@@ -6,7 +6,6 @@
 И повтор брони после потерянного ответа молча отдавал старую бронь, даже если человек теперь отметил
 «едет подросток»: водитель не узнавал о ребёнке.
 """
-import pytest
 from sqlmodel import Session
 
 from app import services
@@ -93,8 +92,6 @@ def test_seats_conflict_names_the_own_booking(client, user_factory):
     assert _seats_left(ride_id) == 1
 
 
-@pytest.mark.skipif(engine.dialect.name == "postgresql",
-                    reason="на Postgres «Не пришёл» держит строку замком — отмена ждёт; гонка возможна только без замков (SQLite)")
 def test_no_show_and_cancel_in_the_same_second_return_seats_once(client, user_factory, monkeypatch):
     """Водитель жмёт «Не пришёл», пассажир в ту же секунду — «Отменить» (приёмка #189): места возвращаются
     один раз, причина отмены пассажира не затирается «неявкой»."""
@@ -118,20 +115,24 @@ def test_no_show_and_cancel_in_the_same_second_return_seats_once(client, user_fa
     assert client.post("/bookings", headers=other["auth"], json={"ride_id": ride_id, "seats": 1}).status_code == 200
     assert _seats_left(ride_id) == 1
 
-    real_wait_left = bookings_mod.no_show_wait_left
-    calls = {"n": 0}
+    real_lock = bookings_mod.ride_reschedule.lock_sqlite_ride
+    cancellations = []
 
-    def cancel_after_the_lock(*args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 2:   # вторая проверка — уже после перечитывания под «замком»
-            reply = client.post(f"/bookings/{bid}/cancel", headers=passenger["auth"], json={"reason": "plans_changed"})
-            assert reply.status_code == 200, reply.text
-        return real_wait_left(*args, **kwargs)
+    def cancel_before_lock(session, locked_ride_id):
+        assert locked_ride_id == ride_id
+        # Водитель уже прочитал подтверждённую бронь. Пассажир выигрывает захват
+        # до повторного чтения водителем. Вложенная отмена использует настоящее блокирование.
+        monkeypatch.setattr(bookings_mod.ride_reschedule, "lock_sqlite_ride", real_lock)
+        cancelled = client.post(f"/bookings/{bid}/cancel", headers=passenger["auth"], json={"reason": "plans_changed"})
+        assert cancelled.status_code == 200, cancelled.text
+        cancellations.append(cancelled.json()["id"])
+        real_lock(session, locked_ride_id)
 
-    monkeypatch.setattr(bookings_mod, "no_show_wait_left", cancel_after_the_lock)
+    monkeypatch.setattr(bookings_mod.ride_reschedule, "lock_sqlite_ride", cancel_before_lock)
     reply = client.post(f"/bookings/{bid}/no-show", headers=driver["auth"])
     assert reply.status_code == 200, reply.text
-    assert calls["n"] == 2
+    assert cancellations == [bid]
+    assert reply.json()["status"] == "cancelled"
     with Session(engine) as s:
         b = s.get(Booking, bid)
         assert b.status == BookingStatus.cancelled and b.no_show is False and b.cancel_reason == "plans_changed"
