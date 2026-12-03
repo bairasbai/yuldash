@@ -5451,6 +5451,9 @@ object ApiClient {
             respondentId = optInt("respondent_id"),
             respondentName = optString("respondent_name"),
             respondentPhone = optString("respondent_phone"),
+            disruptionRevision = nInt(this, "disruption_revision"),
+            disruptionAt = nStr(this, "disruption_at"),
+            disruptionPickupAt = nStr(this, "disruption_pickup_at"),
         )
     }
 
@@ -5543,19 +5546,19 @@ object ApiClient {
                 (0 until arr.length()).map { arr.getJSONObject(it).toIncidentDto() }
             }
 
-    /** Админ: решение по спору. resolution: dismissed|warning|strike|suspend|ban|mutual_resolved;
-     *  fault: none|reporter|respondent|both|unclear. Наказание всегда ложится на обвинённого —
-     *  сервер отвергает «вина заявителя» вместе со страйком (иначе накажем невиновного). */
+    /** Админ: решение по спору. Для позднего срыва сервер проверяет версию материалов. */
     suspend fun adminResolveIncident(
         id: Int, resolution: String, fault: String, note: String,
         compensationKop: Int = 0, strike: Boolean = false, suspendDays: Int? = null,
         excludeRating: Boolean = false, shield: Boolean = false,
+        expectedDisruptionRevision: Int? = null,
     ): Result<IncidentDto> {
         val body = JSONObject()
             .put("resolution", resolution).put("fault", fault).put("note", note.take(2000))
             .put("compensation_kop", compensationKop).put("strike", strike)
             .put("exclude_rating", excludeRating).put("shield", shield)
         if (suspendDays != null) body.put("suspend_days", suspendDays)
+        if (expectedDisruptionRevision != null) body.put("expected_disruption_revision", expectedDisruptionRevision)
         return call("POST", "/admin/incidents/$id/resolve", body, auth = true).map { it.toIncidentDto() }
     }
 
@@ -7308,6 +7311,9 @@ data class IncidentDto(
     val respondentId: Int = 0,
     val respondentName: String = "",
     val respondentPhone: String = "",
+    val disruptionRevision: Int? = null,
+    val disruptionAt: String? = null,
+    val disruptionPickupAt: String? = null,
 ) {
     /** Спор ещё живой — по нему можно что-то сделать. */
     val isActive: Boolean get() = status == "open" || status == "awaiting_response" ||

@@ -21,6 +21,7 @@ import { LoadingList } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconChevron, IconShield, IconWarn } from "../components/Icons";
 import { formatWhen } from "../utils/format";
+import { LATE_DISRUPTION_TITLE, LATE_DISRUPTION_TYPE } from "../utils/lateDisruption";
 
 type Status = "loading" | "error" | "soon" | "ready";
 
@@ -259,6 +260,7 @@ export default function FairnessCenterScreen() {
             <div className="list" style={{ marginTop: 10 }}>
               {incidents.map((i) => {
                 const mine = waitsForMe(i);
+                const disruption = i.type === LATE_DISRUPTION_TYPE;
                 return (
                   <button
                     key={i.id}
@@ -276,9 +278,11 @@ export default function FairnessCenterScreen() {
                       </span>
                     </div>
                     <div className="money-row__date">
-                      {i.my_role === "reporter"
-                        ? appText(`Ты открыл · ${i.other_name}`, `Һин астың · ${i.other_name}`)
-                        : appText(`Открыл ${i.other_name}`, `${i.other_name} асҡан`)}
+                      {disruption
+                        ? appText(...LATE_DISRUPTION_TITLE)
+                        : i.my_role === "reporter"
+                          ? appText(`Ты открыл · ${i.other_name}`, `Һин астың · ${i.other_name}`)
+                          : appText(`Открыл ${i.other_name}`, `${i.other_name} асҡан`)}
                       {" · "}
                       {formatWhen(i.created_at, ru)}
                     </div>

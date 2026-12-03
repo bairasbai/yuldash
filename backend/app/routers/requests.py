@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, text, update
 from sqlmodel import Session, select
 
+from .. import rideshare_disruption
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -896,6 +897,8 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
         if dup.ride_id != body.ride_id:
             raise herr(409, "Отклик уже отправлен с другим рейсом. Отзови его перед новым предложением.",
                        "Яуап икенсе рейс менән ебәрелгән инде. Яңы тәҡдимдән алда уны кире ал.")
+        if dup.ride_id is None and dup.status in LIVE_RESPONSE_STATUSES:
+            rideshare_disruption.require_publication(session, user.id, req.category, lock=True)
         return {"ok": True, "id": dup.id}     # идемпотентно — повторный отклик не плодим
     bound_ride, section = None, None
     if body.ride_id is not None:
@@ -904,6 +907,8 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
         if bound_ride is None:
             raise herr(403, "Предложить можно только свой рейс", "Тик үҙ рейсыңды ғына тәҡдим итеп була")
         section = _bound_section(session, req, user, bound_ride)
+    else:
+        rideshare_disruption.require_publication(session, user.id, req.category, lock=True)
     # current_price = цена НА СТОЛЕ: пока торга не было, это первое предложение водителя.
     resp = RequestResponse(request_id=request_id, driver_id=user.id, price=body.price,
                            comment=body.comment, current_price=body.price, last_offer_by="driver",
@@ -1104,6 +1109,10 @@ def request_responses(request_id: int, user: User = Depends(current_user), sessi
                                       RequestResponse.status != "withdrawn")
         .order_by(RequestResponse.id.desc())
     ).all()
+    restrictions = rideshare_disruption.active_restrictions(
+        session, utcnow(), {r.driver_id for r in resps if r.ride_id is None},
+    )
+    resps = [r for r in resps if not rideshare_disruption.blocks_offer(r, req, restrictions)]
     driver_ids = {r.driver_id for r in resps}
     drivers, profiles, ratings, trips = drivers_bundle(session, driver_ids)
     booking_links, closed_segments = _response_booking_context(session, resps, {req.id: req}, user)
@@ -1160,7 +1169,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
                   d: Optional[User] = None, avg: float = 0.0, cnt: int = 0,
                   profile: Optional[DriverProfile] = None, trips_count: int = 0,
                   accepted_booking_id: int | None = None, hide_segment: bool = False,
-                  traveler_ride: Optional[Ride] = None) -> ResponseOut:
+                  traveler_ride: Optional[Ride] = None, publication_restricted: bool = False) -> ResponseOut:
     """Карточка отклика глазами КОНКРЕТНОГО смотрящего: can_counter/can_accept зависят от того,
     чей сейчас ход. Без этого обе стороны видели бы активные кнопки одновременно и жали их
     вслепую — «принять» свою же цену для торга бессмысленно."""
@@ -1169,7 +1178,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
     car = " ".join(x for x in [profile.car_make, profile.car_model] if x).strip() if profile else ""
     role = _bargain_role(r, req, viewer)
     last = (getattr(r, "last_offer_by", "") or "driver")
-    live = r.status == "offered" and req.status == "active"
+    live = r.status == "offered" and req.status == "active" and not publication_restricted
     version = None
     if (role and live and request_traveler_mode(req) != "self" and
             (r.traveler_owner_waiting or r.traveler_driver_consent) and (r.ride_id is None or traveler_ride)):
@@ -1233,6 +1242,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
     drivers, profiles, ratings, trips = drivers_bundle(session, {user.id})
     booking_links, closed_segments = _response_booking_context(session, resps, reqs, user)
     traveler_rides = _traveler_response_rides(session, resps)
+    restrictions = rideshare_disruption.active_restrictions(session, utcnow(), {user.id})
     out: list = []
     for r in resps:
         req = reqs.get(r.request_id)
@@ -1243,6 +1253,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
                 profile=profiles.get(user.id), trips_count=trips.get(user.id, 0),
                 accepted_booking_id=booking_links.get(r.id), hide_segment=r.id in closed_segments,
                 traveler_ride=traveler_rides.get(r.ride_id),
+                publication_restricted=rideshare_disruption.blocks_offer(r, req, restrictions),
             ))
     return out
 
@@ -1266,6 +1277,8 @@ def counter_offer(response_id: int, body: CounterIn,
         raise herr(409, "Торг уже закрыт", "Һатыулашыу инде ябылған")
     if req.status != "active":
         raise herr(409, "Заявка уже закрыта", "Заявка инде ябылған")
+    if resp.ride_id is None:
+        rideshare_disruption.require_publication(session, resp.driver_id, req.category, lock=True, disclose=role == "driver")
     if (getattr(resp, "last_offer_by", "") or "driver") == role:
         raise herr(409, "Сейчас ход другой стороны — дождись ответа",
                    "Хәҙер икенсе яҡтың сираты — яуабын көт")
@@ -1469,6 +1482,10 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
         )).first() is not None:
             raise herr(409, "У пассажира уже есть бронь в этом рейсе. Сначала разберитесь с ней в чате.",
                        "Юлсының был рейста броне бар инде. Тәүҙә уның тураһында чатта килешегеҙ.")
+    if bound_ride is None:
+        rideshare_disruption.require_publication(
+            session, resp.driver_id, req.category, lock=True, disclose=role == "driver",
+        )
     traveler_fields = {}
     if traveler is not None:
         if bound_ride is None and traveler_request_departure(req, resp) <= utcnow():
@@ -1600,8 +1617,10 @@ def _traveler_offer(session: Session, response_id: int, user: User):
         _bound_section(session, req, driver, ride)
         if resp.route_snapshot != request_segments.snapshot(ride, req):
             raise _ride_no_longer_fits()
-    elif traveler_request_departure(req, resp) <= utcnow():
-        raise _ride_no_longer_fits()
+    else:
+        rideshare_disruption.require_publication(session, resp.driver_id, req.category, lock=True, disclose=role == "driver")
+        if traveler_request_departure(req, resp) <= utcnow():
+            raise _ride_no_longer_fits()
     return req, resp, role, ride, traveler_offer_version(req, resp, ride)
 
 

@@ -65,24 +65,6 @@ import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.IncidentDto
 import kotlinx.coroutines.launch
 
-/*
- * ════════════════════════════════════════════════════════════════════════════
- *  Админ: разбор споров «Справедливости»
- * ════════════════════════════════════════════════════════════════════════════
- *  Здесь спор закрывает ЧЕЛОВЕК — это принцип, а не недоделка: автоматика не отличит
- *  «нахамил» от «был резок, потому что испугался». Экран показывает обе версии рядом,
- *  телефоны сторон (чтобы можно было просто позвонить и разобраться по-соседски) и
- *  требует написать объяснение — его увидят ОБА участника одинаковым текстом.
- *
- *  Правило сервера, которое здесь отражено кнопками: наказание всегда ложится на обвинённого.
- *  «Виноват заявитель» + страйк сервер отвергает (иначе накажем невиновного) — для лживого
- *  заявителя заводится ВСТРЕЧНЫЙ спор, где он вторая сторона.
- *
- *  Дизайн: тяжёлый спор и апелляция — красная полоса, обычный — жёлтая (ждёт разбора),
- *  решённый — мятная. «Пока без объяснения» — жёлтый значок ожидания, а не пустая строка.
- *  Типографика: 20 / 16 / 13 / 11. Сетка 4dp: поля 16, шаг 12, микро-шаг 4.
- */
-
 private val adminIncidentTabs = listOf("under_review", "awaiting_response", "appealed", "resolved")
 
 @Composable
@@ -93,7 +75,6 @@ private fun adminTabLabel(key: String): String = when (key) {
     else -> appText("Решённые", "Хәл ителгән")
 }
 
-/** Иконка вкладки по смыслу: щит — разбор, часы — ожидание, сигнал — апелляция, галочка — архив. */
 private fun adminTabIcon(key: String): ImageVector = when (key) {
     "under_review" -> Icons.Default.Shield
     "awaiting_response" -> Icons.Default.Schedule
@@ -101,7 +82,6 @@ private fun adminTabIcon(key: String): ImageVector = when (key) {
     else -> Icons.Default.CheckCircle
 }
 
-/** Одна строка про то, что вообще лежит в этой вкладке — чтобы не гадать спросонья. */
 @Composable
 private fun adminTabHint(key: String): String = when (key) {
     "under_review" -> appText("Обе версии есть — решение за тобой.", "Ике версия ла бар — ҡарар һиндә.")
@@ -140,9 +120,6 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Разбор споров", "Бәхәстәрҙе ҡарау"), onBack) },
     ) { padding ->
-        // Обновление жестом. Эти данные меняют ПОЛЬЗОВАТЕЛИ: приходит новая жалоба,
-        // сигнал SOS, заявка таксиста, помеченный текст. Админ сидит на экране и ждёт —
-        // а обновить его было нечем, только выйти и зайти обратно.
         AppPullRefresh(
             refreshing = loading && list.isNotEmpty(),
             onRefresh = { reload++ },
@@ -153,7 +130,6 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
         ) {
-            // Четыре состояния спора — одной строкой, а не сеткой 2×2: взгляд идёт слева направо.
             item(key = "inc-tabs") {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -179,8 +155,6 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            // Список споров не обновился, прежние остались: новый спор не появился, и его
-            // разберут с опозданием — просто потому, что экран об этом промолчал.
             if (error && list.isNotEmpty()) {
                 item(key = "stale") { AppStaleStrip(onRetry = { reload++ }) }
             }
@@ -196,7 +170,6 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
                     )
                 }
                 else -> itemsIndexed(list, key = { _, inc -> inc.id }) { i, inc ->
-                    // Решённый спор уходит из вкладки не рывком, а плавно — соседние карточки подъезжают.
                     Box(Modifier.animateItem().appearIn(i.coerceAtMost(6))) {
                         AdminIncidentCard(
                             inc = inc,
@@ -215,18 +188,19 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
         ResolveIncidentDialog(
             inc = target,
             onDismiss = { resolveTarget = null },
-            onResolved = { resolveTarget = null; reload++ },
+            onReload = {
+                if (target.isDriverDisruption) { loading = true; list = emptyList() }
+                resolveTarget = null
+                reload++
+            },
         )
     }
 }
 
-/** Тон карточки: цвет полосы, акцент и иконка. Тревожное (тяжёлое, апелляция) — красное,
- *  ждущее разбора — жёлтое, закрытое — мятное. */
 private data class IncidentTone(val bg: Color, val fg: Color, val icon: ImageVector, val word: String)
 
 @Composable
 private fun incidentTone(inc: IncidentDto): IncidentTone = when {
-    // Живая апелляция важнее пометки «решено»: человек ждёт, что его перечитают.
     inc.status == "appealed" || inc.appealStatus == "requested" ->
         IncidentTone(CanonDangerBg, CanonRed, Icons.Default.Report, appText("Апелляция", "Ялыу"))
     inc.status == "resolved" || inc.status == "closed" ->
@@ -237,11 +211,10 @@ private fun incidentTone(inc: IncidentDto): IncidentTone = when {
         IncidentTone(CanonWarnBg, CanonWarn, Icons.Default.Shield, "")
 }
 
-/** Чем кончилась апелляция — иначе «Апелляция» висит красным и после того, как её разобрали. */
 @Composable
 private fun appealStatusSuffix(status: String): String = when (status) {
-    "accepted" -> appText(" · принята", " · ҡабул ителгән")
-    "rejected" -> appText(" · отклонена", " · кире ҡағылған")
+    "accepted", "overturned" -> appText(" · принята", " · ҡабул ителгән")
+    "rejected", "upheld" -> appText(" · отклонена", " · кире ҡағылған")
     else -> ""
 }
 
@@ -255,7 +228,6 @@ private fun AdminIncidentCard(
     val tone = incidentTone(inc)
     AppCard {
         Column {
-            // ── Полоса состояния: суть спора и его вес видно раньше, чем прочитал текст.
             Row(
                 modifier = Modifier.fillMaxWidth().background(tone.bg).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -281,24 +253,33 @@ private fun AdminIncidentCard(
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
 
-                // ── Две версии рядом. Пустое объяснение — это ожидание, а не «ничего не было».
+                inc.disruptionAt?.let {
+                    Text(appText("Отмена", "Кире алыу") + " · " + formatDepart(it), color = CanonMuted, style = CanonCaption)
+                }
+                inc.disruptionPickupAt?.let {
+                    Text(
+                        appText("Плановая посадка", "План буйынса ултырыу") + " · " + formatDepart(it),
+                        color = CanonMuted, style = CanonCaption,
+                    )
+                }
                 AdminSideBlock(
-                    who = appText("Заявитель: ", "Ялыусы: ") + inc.reporterName,
-                    phone = inc.reporterPhone,
-                    text = inc.description,
+                    who = if (inc.isSystemIncident) incidentSystemSourceLabel()
+                        else appText("Заявитель: ", "Ялыусы: ") + inc.reporterName,
+                    phone = if (inc.isSystemIncident) "" else inc.reporterPhone,
+                    text = inc.description.takeUnless { inc.isSystemIncident && it.isBlank() },
                     photos = inc.evidenceUrls.size,
                     onCall = onCallReporter,
                 )
                 AdminSideBlock(
-                    who = appText("Вторая сторона: ", "Икенсе яҡ: ") + inc.respondentName,
+                    who = (if (inc.isDriverDisruption) appText("Водитель: ", "Йөрөтөүсе: ")
+                        else appText("Вторая сторона: ", "Икенсе яҡ: ")) + inc.respondentName,
                     phone = inc.respondentPhone,
                     text = inc.respondentStatement,
-                    photos = inc.respondentEvidenceUrls.size,
+                    photos = if (inc.isDriverDisruption) 0 else inc.respondentEvidenceUrls.size,
                     onCall = onCallRespondent,
                 )
-
+                if (inc.isDriverDisruption && inc.respondentEvidenceUrls.isNotEmpty()) AdminDisruptionEvidence(inc.respondentEvidenceUrls)
                 if (inc.appealText.isNotBlank()) {
-                    // Красная только ЖИВАЯ апелляция. Разобранная — обычный блок истории.
                     val liveAppeal = inc.status == "appealed" || inc.appealStatus == "requested"
                     Surface(
                         color = if (liveAppeal) CanonDangerBg else CanonBg,
@@ -317,9 +298,7 @@ private fun AdminIncidentCard(
                 }
 
                 if (inc.resolution.isNotBlank()) {
-                    // Спор закрыт — карточка спокойная, но само НАКАЗАНИЕ не должно выглядеть
-                    // как «всё хорошо»: у него жёлтый тон и знак внимания.
-                    val punished = inc.resolution in listOf("warning", "strike", "suspend", "ban")
+                    val punished = inc.resolution in listOf("warning", "strike", "suspend", "ban", DRIVER_DISRUPTION_CONFIRMED)
                     Surface(color = if (punished) CanonWarnBg else CanonMint, shape = CanonItemShape) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -331,7 +310,8 @@ private fun AdminIncidentCard(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    incidentResolutionLabel(inc.resolution),
+                                    if (inc.isDriverDisruption) driverDisruptionResolutionLabel(inc.resolution)
+                                    else incidentResolutionLabel(inc.resolution),
                                     color = if (punished) CanonWarn else CanonGreen2,
                                     fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 )
@@ -343,7 +323,7 @@ private fun AdminIncidentCard(
                     }
                 }
 
-                if (inc.status != "closed") {
+                if (inc.status != "closed" && !(inc.isDriverDisruption && inc.status == "resolved")) {
                     AppButton(
                         text = if (inc.status == "resolved") appText("Пересмотреть решение", "Ҡарарҙы ҡабат ҡарау")
                         else appText("Принять решение", "Ҡарар ҡабул итеү"),
@@ -357,9 +337,8 @@ private fun AdminIncidentCard(
     }
 }
 
-/** Версия одной стороны: кто, кнопка звонка (48dp — по-соседски проще позвонить), текст, фото. */
 @Composable
-private fun AdminSideBlock(who: String, phone: String, text: String, photos: Int, onCall: () -> Unit) {
+private fun AdminSideBlock(who: String, phone: String, text: String?, photos: Int, onCall: () -> Unit) {
     Surface(color = CanonBg, shape = CanonItemShape, border = BorderStroke(1.dp, CanonBorder)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -385,8 +364,7 @@ private fun AdminSideBlock(who: String, phone: String, text: String, photos: Int
                     }
                 }
             }
-            if (text.isBlank()) {
-                // Ожидание — жёлтым. Пустая строка молчит, а это важная часть картины.
+            if (text != null && text.isBlank()) {
                 Surface(color = CanonWarnBg, shape = CircleShape) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -400,7 +378,7 @@ private fun AdminSideBlock(who: String, phone: String, text: String, photos: Int
                         )
                     }
                 }
-            } else {
+            } else if (text != null) {
                 Text(text, color = CanonText, fontSize = 16.sp, lineHeight = 23.sp)
             }
             if (photos > 0) {
@@ -416,8 +394,6 @@ private fun AdminSideBlock(who: String, phone: String, text: String, photos: Int
         }
     }
 }
-
-// ─────────────────────────── Решение по спору ───────────────────────────
 
 private data class ResolutionUi(val key: String, val ru: String, val ba: String, val strike: Boolean)
 
@@ -439,8 +415,6 @@ private val faultOptions = listOf(
     FaultUi("unclear", "Не ясно", "Асыҡ түгел"),
 )
 
-/** Человеческое название вынесенного решения. Только для показа: в карточке раньше светился
- *  сырой ключ сервера («strike»), а админ читает не по-английски. */
 @Composable
 private fun incidentResolutionLabel(key: String): String = when (key) {
     "dismissed" -> appText("Не подтвердилось", "Раҫланманы")
@@ -453,7 +427,7 @@ private fun incidentResolutionLabel(key: String): String = when (key) {
 }
 
 @Composable
-private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onResolved: () -> Unit) {
+private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onReload: () -> Unit) {
     val scope = rememberCoroutineScope()
     var resolution by remember { mutableStateOf("") }
     var fault by remember { mutableStateOf("respondent") }
@@ -461,11 +435,12 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRes
     var suspendDays by remember { mutableStateOf("3") }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
+    var stale by remember { mutableStateOf(false) }
 
+    val refresh = inc.isDriverDisruption && (stale || inc.disruptionRevision == null)
+    val refreshHint = appText("Обнови материалы перед решением.", "Ҡарар алдынан мәғлүмәтте яңырт.")
     val errFallback = appText("Не получилось сохранить решение. Проверь сеть.", "Ҡарарҙы һаҡлап булманы. Селтәрҙе тикшер.")
     val chosen = resolutionOptions.firstOrNull { it.key == resolution }
-    // Сервер отвергнет «виноват заявитель» вместе с наказанием — предупреждаем ДО отправки,
-    // чтобы админ не ловил 422 вслепую.
     val conflict = fault == "reporter" && chosen != null &&
         chosen.key in listOf("warning", "strike", "suspend")
     val canSave = !busy && resolution.isNotBlank() && note.isNotBlank() && !conflict
@@ -475,36 +450,40 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRes
         containerColor = CanonSurface,
         title = {
             Text(
-                appText("Решение по спору #${inc.id}", "#${inc.id} бәхәс буйынса ҡарар"),
+                if (inc.isDriverDisruption) incidentTypeLabel(inc.type)
+                else appText("Решение по спору #${inc.id}", "#${inc.id} бәхәс буйынса ҡарар"),
                 color = CanonText, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp,
             )
         },
         text = {
-            // Вариантов много — без прокрутки на маленьком экране кнопка «Сохранить» уезжает за край.
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Кто есть кто — иначе «Вторая сторона» ниже это просто слово без лица.
                 Surface(color = CanonBg, shape = CanonItemShape, border = BorderStroke(1.dp, CanonBorder)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            appText("Заявитель: ", "Ялыусы: ") + inc.reporterName,
+                            if (inc.isSystemIncident) incidentSystemSourceLabel()
+                            else appText("Заявитель: ", "Ялыусы: ") + inc.reporterName,
                             color = CanonMutedStrong, fontSize = 14.sp, lineHeight = 20.sp,
                         )
                         Text(
-                            appText("Вторая сторона: ", "Икенсе яҡ: ") + inc.respondentName,
+                            (if (inc.isDriverDisruption) appText("Водитель: ", "Йөрөтөүсе: ")
+                                else appText("Вторая сторона: ", "Икенсе яҡ: ")) + inc.respondentName,
                             color = CanonMutedStrong, fontSize = 14.sp, lineHeight = 20.sp,
                         )
                     }
                 }
                 Text(appText("Что решаем", "Нимә хәл итәбеҙ"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    resolutionOptions.forEach { r ->
+                    if (inc.isDriverDisruption) {
+                        for (key in listOf(DRIVER_DISRUPTION_CONFIRMED, "dismissed")) {
+                            ChoiceRow(driverDisruptionResolutionLabel(key), resolution == key) { resolution = key }
+                        }
+                    } else resolutionOptions.forEach { r ->
                         ChoiceRow(appText(r.ru, r.ba), resolution == r.key) { resolution = r.key }
                     }
                 }
-                // Наказание — не рядовой выбор: говорим вслух, что оно останется в истории человека.
                 AnimatedVisibility(visible = chosen?.strike == true) {
                     Surface(color = CanonWarnBg, shape = CanonItemShape) {
                         Row(
@@ -524,10 +503,12 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRes
                     }
                 }
 
-                Text(appText("Кто виноват", "Кем ғәйепле"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    faultOptions.forEach { f ->
-                        ChoiceRow(appText(f.ru, f.ba), fault == f.key) { fault = f.key }
+                if (!inc.isDriverDisruption) {
+                    Text(appText("Кто виноват", "Кем ғәйепле"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        faultOptions.forEach { f ->
+                            ChoiceRow(appText(f.ru, f.ba), fault == f.key) { fault = f.key }
+                        }
                     }
                 }
 
@@ -544,13 +525,22 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRes
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it.take(2000) },
-                    label = { Text(appText("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма"), fontSize = 14.sp) },
+                    label = {
+                        Text(
+                            if (inc.isDriverDisruption) appText("Объяснение для водителя", "Йөрөтөүсе өсөн аңлатма")
+                            else appText("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма"),
+                            style = CanonCaption,
+                        )
+                    },
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                     shape = CanonItemShape,
                 )
                 Text(
-                    appText(
+                    if (inc.isDriverDisruption) appText(
+                        "Проверь объяснение водителя и учти уважительные причины, например ДТП, поломку или закрытие дороги.",
+                        "Йөрөтөүсе аңлатмаһын тикшер. Юл фажиғәһе, ватылыу йәки юл ябылыуы кеүек етди сәбәптәрҙе иҫәпкә ал.",
+                    ) else appText(
                         "Этот текст увидят оба участника — напиши так, чтобы решение было понятно и тому, кто с ним не согласен.",
                         "Был текстты ике ҡатнашыусы ла күрә — килешмәгән кешегә лә аңлайышлы итеп яҙ.",
                     ),
@@ -574,40 +564,50 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRes
                         }
                     }
                 }
-                err?.let {
-                    Text(it, color = CanonRed, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
+                (err ?: refreshHint.takeIf { refresh })?.let {
+                    Text(it, color = CanonRed, style = CanonCaption, fontWeight = FontWeight.Bold)
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = canSave,
+                enabled = !busy && (refresh || canSave),
                 modifier = Modifier.heightIn(min = 48.dp),
-                onClick = {
+                onClick = action@{
+                    if (refresh) { onReload(); return@action }
                     busy = true; err = null
                     scope.launch {
                         ApiClient.adminResolveIncident(
                             inc.id,
                             resolution = resolution,
-                            fault = fault,
+                            fault = when {
+                                !inc.isDriverDisruption -> fault
+                                resolution == DRIVER_DISRUPTION_CONFIRMED -> "respondent"
+                                else -> "none"
+                            },
                             note = note,
                             strike = chosen?.strike == true,
                             suspendDays = if (resolution == "suspend") suspendDays.toIntOrNull() ?: 3 else null,
+                            expectedDisruptionRevision = inc.disruptionRevision.takeIf { inc.isDriverDisruption },
                         )
-                            .onSuccess { onResolved() }
-                            .onFailure { err = (it as? ApiException)?.message ?: errFallback }
+                            .onSuccess { onReload() }
+                            .onFailure {
+                                val refusal = it as? ApiException
+                                stale = inc.isDriverDisruption && refusal?.status == 409
+                                err = refusal?.message ?: errFallback
+                            }
                         busy = false
                     }
                 },
             ) {
-                // Пока сохраняем — крутится спиннер, а не «мёртвая» кнопка.
                 AnimatedContent(targetState = busy, label = "resolveBusy") { saving ->
                     if (saving) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), color = CanonGreen2, strokeWidth = 2.dp)
                     } else {
                         Text(
-                            appText("Сохранить решение", "Ҡарарҙы һаҡлау"),
-                            color = if (canSave) CanonGreen2 else CanonMuted,
+                            if (refresh) appText("Обновить разбор", "Тикшереүҙе яңыртыу")
+                            else appText("Сохранить решение", "Ҡарарҙы һаҡлау"),
+                            color = if (refresh || canSave) CanonGreen2 else CanonMuted,
                             fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         )
                     }

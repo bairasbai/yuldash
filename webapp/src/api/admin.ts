@@ -739,7 +739,7 @@ export interface AdminIncident {
   severe: boolean;
   status: string;
   reporter_role: string;
-  reporter_id: number | null; // null = сторона удалила аккаунт, спор обезличен
+  reporter_id: number | null; // null у системного дела или после обезличивания
   reporter_name: string;
   reporter_phone: string;
   respondent_id: number | null;
@@ -760,6 +760,9 @@ export interface AdminIncident {
   evidence_urls: string[];
   respondent_evidence_urls: string[];
   booking_route: string | null;
+  disruption_revision?: number | null;
+  disruption_at?: string | null;
+  disruption_pickup_at?: string | null;
 }
 
 export function fetchAdminIncidents(
@@ -775,7 +778,7 @@ export function fetchAdminIncidents(
 export function resolveIncident(
   id: number,
   body: {
-    resolution: string; // dismissed | warning | strike | suspend | ban | mutual_resolved
+    resolution: string; // dismissed | warning | strike | suspend | ban | mutual_resolved | late_disruption_confirmed
     fault?: string; // none | reporter | respondent | both | unclear
     note?: string;
     compensation_kop?: number;
@@ -783,6 +786,7 @@ export function resolveIncident(
     suspend_days?: number | null;
     exclude_rating?: boolean;
     shield?: boolean;
+    expected_disruption_revision?: number;
   }
 ): Promise<AdminIncident> {
   return apiPost<AdminIncident>(`/admin/incidents/${id}/resolve`, body);

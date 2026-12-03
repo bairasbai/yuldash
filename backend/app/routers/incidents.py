@@ -16,12 +16,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlmodel import Session, select
 
-from .. import rideshare_overbooking
+from .. import rideshare_disruption, rideshare_overbooking
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
 from ..errors import herr
-from ..antifraud import moderate_open_text
+from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..models import Booking, Incident, InstantOrder, ParcelDelivery, Ride, User, UserRole
 from ..safety_logic import (
     INCIDENT_TYPES, SEVERE_TYPES, active_incidents_count, apply_incident_resolution,
@@ -31,7 +31,7 @@ from ..safety_logic import (
 )
 from ..security import current_user, require_telegram_admin
 from ..services import (EVIDENCE_DIR, booking_and_ride_for_user, notify_admin_telegram,
-                        push_notification, user_rating)
+                        push_notification, send_recorded_notification, user_rating)
 from ..storage import get_storage
 from ..timeutil import utcnow
 from ..workday import local_now
@@ -71,6 +71,7 @@ class ResolveIn(BaseModel):
     suspend_days: Optional[int] = Field(None, ge=1, le=3650)
     exclude_rating: bool = False
     shield: bool = False
+    expected_disruption_revision: Optional[int] = Field(None, ge=0)
 
 
 class IncidentOut(BaseModel):
@@ -128,6 +129,9 @@ class AdminIncidentOut(BaseModel):
     evidence_urls: List[str] = []
     respondent_evidence_urls: List[str] = []
     booking_route: Optional[str] = None
+    disruption_revision: Optional[int] = None
+    disruption_at: Optional[datetime] = None
+    disruption_pickup_at: Optional[datetime] = None
 
 
 # ----------------------------- Хелперы -----------------------------
@@ -143,6 +147,8 @@ def _route_for(session: Session, booking_id: Optional[int]) -> Optional[str]:
 
 def _context_route(session: Session, inc: Incident) -> Optional[str]:
     """Человеческая подпись спора: маршрут поездки, доставки или такси-заказа — что заполнено."""
+    if inc.disruption_route:
+        return inc.disruption_route
     if inc.booking_id:
         return _route_for(session, inc.booking_id)
     if inc.parcel_id:
@@ -187,7 +193,7 @@ def _incident_out(session: Session, inc: Incident, viewer: User) -> IncidentOut:
         compensation_kop=inc.compensation_kop, appeal_text=inc.appeal_text, appeal_status=inc.appeal_status,
         created_at=inc.created_at, updated_at=inc.updated_at, resolved_at=inc.resolved_at,
         # other_id может быть None: вторая сторона удалила аккаунт (спор обезличен, но жив).
-        my_role=my_role, other_name=_party_name(session, other_id),
+        my_role=my_role, other_name="" if inc.reporter_role == "system" and other_id is None else _party_name(session, other_id),
         evidence_urls=urls_from_csv(inc.evidence_urls),
         respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
         booking_route=_context_route(session, inc),
@@ -377,6 +383,8 @@ def respond_incident(incident_id: int, body: RespondIn,
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if user.id != inc.respondent_id:
         raise herr(403, "Объясниться может только вторая сторона", "Аңлатманы тик икенсе яҡ бирә ала")
+    if inc.type == rideshare_disruption.INCIDENT_TYPE:
+        return _respond_to_disruption(session, incident_id, body, user)
     if inc.status in ("resolved", "closed"):
         raise herr(409, "Спор уже закрыт", "Бәхәс ябылған инде")
     inc.respondent_statement = clamp(body.statement, 2000)
@@ -404,12 +412,43 @@ def respond_incident(incident_id: int, body: RespondIn,
     return _incident_out(session, inc, user)
 
 
+def _respond_to_disruption(session: Session, incident_id: int, body: RespondIn, driver: User) -> IncidentOut:
+    inc = rideshare_disruption.lock_incident(session, incident_id)
+    if inc is None or inc.respondent_id != driver.id:
+        raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    if inc.status not in rideshare_disruption.REVIEWABLE:
+        raise herr(409, "По разбору уже принято решение", "Тикшереү буйынса ҡарар ҡабул ителгән инде")
+    statement = clamp(body.statement, 2000)
+    evidence = inc.respondent_evidence_urls
+    if body.evidence_urls is not None:
+        guard_own_evidence(body.evidence_urls, driver.id, already=evidence)
+        evidence = csv_from_urls(body.evidence_urls)
+    if not statement and not evidence:
+        raise herr(422, "Расскажи, что случилось", "Ни булғанын һөйлә")
+    if inc.responded_at and statement == inc.respondent_statement and evidence == inc.respondent_evidence_urls:
+        return _incident_out(session, inc, driver)
+    inc.respondent_statement = statement
+    inc.respondent_evidence_urls = evidence
+    inc.responded_at = inc.updated_at = utcnow()
+    inc.status = "under_review"
+    inc.disruption_revision += 1
+    session.add(inc)
+    session.commit()
+    record_open_text_flag(moderate_text(statement), driver.id, place="incident_reply", ref_id=incident_id, session=session)
+    return _incident_out(session, inc, driver)
+
+
 @router.post("/incidents/{incident_id}/appeal", response_model=IncidentOut)
 def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTasks,
                     user: User = Depends(current_user), session: Session = Depends(get_session)):
     inc = session.get(Incident, incident_id)
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    disruption = inc.type == rideshare_disruption.INCIDENT_TYPE
+    if disruption:
+        inc = rideshare_disruption.lock_incident(session, incident_id)
+        if inc is None:
+            raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if user.id not in (inc.reporter_id, inc.respondent_id):
         raise herr(403, "Обжаловать может только участник спора", "Тик бәхәс ҡатнашыусыһы ялыу бирә ала")
     # Апелляция — только на ВЫНЕСЕННОЕ решение и только один раз. Без гейтов: «обжаловать» можно
@@ -420,6 +459,12 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
     if inc.appeal_status:
         raise herr(409, "Апелляция по этому спору уже подана", "Был бәхәс буйынса ялыу бирелгән инде")
     inc.appeal_text = clamp(body.text, 2000)
+    if disruption:
+        if inc.resolution != rideshare_disruption.CONFIRMED:
+            raise herr(409, "Разбор закрыт без нарушения", "Тикшереү ҡағиҙә боҙоуһыҙ ябылды")
+        if not inc.appeal_text:
+            raise herr(422, "Напиши причину апелляции", "Ялыуҙың сәбәбен яҙ")
+        inc.disruption_revision += 1
     inc.appeal_status = "requested"
     inc.status = "appealed"
     inc.updated_at = utcnow()
@@ -539,7 +584,7 @@ def secure_evidence(name: str, user: User = Depends(current_user), session: Sess
 
 
 # ----------------------------- Инциденты: админ -----------------------------
-@router.get("/admin/incidents", response_model=List[AdminIncidentOut])
+@router.get("/admin/incidents", response_model=List[AdminIncidentOut], response_model_exclude_unset=True)
 def admin_incidents(status: Optional[str] = None, user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     q = select(Incident).order_by(Incident.id.desc())
     if status:
@@ -558,7 +603,7 @@ def admin_incidents(status: Optional[str] = None, user: User = Depends(require_t
             id=inc.id, booking_id=inc.booking_id, type=inc.type, severe=inc.type in SEVERE_TYPES,
             status=inc.status, reporter_role=inc.reporter_role,
             reporter_id=inc.reporter_id,
-            reporter_name=(_name(rep) if inc.reporter_id is not None else _GONE_NAME),
+            reporter_name=("" if inc.reporter_role == "system" else _name(rep) if rep else _GONE_NAME),
             reporter_phone=(rep.phone if rep else ""),
             respondent_id=inc.respondent_id,
             respondent_name=(_name(resp) if inc.respondent_id is not None else _GONE_NAME),
@@ -571,8 +616,38 @@ def admin_incidents(status: Optional[str] = None, user: User = Depends(require_t
             evidence_urls=urls_from_csv(inc.evidence_urls),
             respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
             booking_route=_context_route(session, inc),
+            **({
+                "disruption_revision": inc.disruption_revision,
+                "disruption_at": inc.disruption_at,
+                "disruption_pickup_at": inc.disruption_pickup_at,
+            } if inc.type == rideshare_disruption.INCIDENT_TYPE else {}),
         ))
     return out
+
+
+def _resolve_disruption(session: Session, incident_id: int, body: ResolveIn, moderator: User) -> IncidentOut:
+    inc = rideshare_disruption.lock_incident(session, incident_id)
+    if inc is None:
+        raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    if body.expected_disruption_revision != inc.disruption_revision:
+        raise herr(409, "Разбор изменился. Открой его заново.", "Тикшереү үҙгәрҙе. Уны яңынан ас.",
+                   code="disruption_revision_changed")
+    if inc.status not in (*rideshare_disruption.REVIEWABLE, "appealed"):
+        raise herr(409, "Спор уже решён", "Бәхәс хәл ителгән инде")
+    if (body.resolution, body.fault) not in (
+        (rideshare_disruption.CONFIRMED, "respondent"), (rideshare_disruption.DISMISSED, "none"),
+    ) or body.strike or body.suspend_days or body.exclude_rating or body.shield or body.compensation_kop:
+        raise herr(422, "Выбери решение по отмене поездки", "Сәфәрҙе кире алыу буйынса ҡарарҙы һайла")
+    note = clamp(body.note, 2000)
+    if not note:
+        raise herr(422, "Объясни решение", "Ҡарарҙы аңлат")
+    notice = rideshare_disruption.resolve(session, inc, body.resolution, note, moderator.id)
+    session.commit()
+    admin_action(moderator.id, "incident.resolve", incident_id=incident_id, fault=body.fault,
+                 resolution=body.resolution, target_user=inc.respondent_id)
+    if notice is not None:
+        send_recorded_notification(session, notice)
+    return _incident_out(session, inc, moderator)
 
 
 @router.post("/admin/incidents/{incident_id}/resolve", response_model=IncidentOut)
@@ -593,6 +668,8 @@ def resolve_incident(incident_id: int, body: ResolveIn,
     ).first()
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    if inc.type == rideshare_disruption.INCIDENT_TYPE:
+        return _resolve_disruption(session, incident_id, body, user)
     # Идемпотентность: уже решённый спор повторно не «дорешать» (двойной тап/ретрай иначе добавил бы страйк дважды).
     if inc.status in ("resolved", "closed"):
         raise herr(409, "Спор уже решён", "Бәхәс хәл ителгән инде")

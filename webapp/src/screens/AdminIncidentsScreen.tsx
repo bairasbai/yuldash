@@ -25,7 +25,15 @@ import { RideCardSkeleton, ErrorState, EmptyStateCard } from "../components/Stat
 import { NearbyChip } from "../components/adminUi";
 import { SettingSwitchRow } from "../components/cabinetUi";
 import { IconCheck, IconClock, IconPhone, IconShield, IconUsers, IconWarn } from "../components/Icons";
-import { formatWhen } from "../utils/format";
+import { dayMonthClock, formatWhen } from "../utils/format";
+import {
+  LATE_DISRUPTION_DESCRIPTION,
+  LATE_DISRUPTION_RESOLUTIONS,
+  LATE_DISRUPTION_TITLE,
+  LATE_DISRUPTION_TYPE,
+  lateDisruptionAppealSuffix,
+  lateDisruptionResolutionLabel,
+} from "../utils/lateDisruption";
 
 type State = "loading" | "error" | "ready";
 /**
@@ -150,7 +158,7 @@ export default function AdminIncidentsScreen() {
   const [filter, setFilter] = useState<Filter>("under_review");
   const [state, setState] = useState<State>("loading");
   const [rows, setRows] = useState<AdminIncident[]>([]);
-  const [openFor, setOpenFor] = useState<number | null>(null);
+  const [openFor, setOpenFor] = useState<{ id: number; disruptionRevision: number | null } | null>(null);
   const [resolution, setResolution] = useState("");
   const [fault, setFault] = useState("respondent");
   const [note, setNote] = useState("");
@@ -158,6 +166,7 @@ export default function AdminIncidentsScreen() {
   const [shield, setShield] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [err, setErr] = useState("");
+  const [staleDecision, setStaleDecision] = useState(false);
 
   const load = useCallback((f: Filter, signal?: AbortSignal) => {
     setState("loading");
@@ -220,7 +229,8 @@ export default function AdminIncidentsScreen() {
   }
 
   function openResolve(i: AdminIncident) {
-    setOpenFor(i.id);
+    setOpenFor({ id: i.id, disruptionRevision: i.disruption_revision ?? null });
+    setStaleDecision(false);
     setResolution("");
     setFault("respondent");
     setNote("");
@@ -230,24 +240,36 @@ export default function AdminIncidentsScreen() {
   }
 
   async function decide(i: AdminIncident) {
-    const chosen = RESOLUTIONS.find((r) => r.key === resolution);
-    if (!chosen || !note.trim()) return; // причина обязательна — это правило, а не поле формы
+    const disruption = i.type === LATE_DISRUPTION_TYPE;
+    const noteText = note.trim();
+    const revision = openFor?.disruptionRevision;
+    if (busyId !== null || openFor?.id !== i.id || !noteText) return;
+    const decision = disruption
+      ? lateDisruptionChoice && revision != null && !staleDecision && {
+          resolution: lateDisruptionChoice.key,
+          fault: lateDisruptionChoice.fault,
+          note: noteText,
+          expected_disruption_revision: revision,
+        }
+      : chosen && !conflict && {
+          resolution,
+          fault,
+          note: noteText,
+          strike: chosen.strike,
+          suspend_days: resolution === "suspend" ? Math.max(1, Number(days) || 3) : null,
+          shield,
+        };
+    if (!decision) return;
     setBusyId(i.id);
     setErr("");
     try {
-      await resolveIncident(i.id, {
-        resolution,
-        fault,
-        note: note.trim(),
-        strike: chosen.strike,
-        suspend_days: resolution === "suspend" ? Math.max(1, Number(days) || 3) : null,
-        shield,
-      });
+      await resolveIncident(i.id, decision);
       setOpenFor(null);
       setNote("");
       setShield(false);
       load(filter);
     } catch (e) {
+      if (disruption && e instanceof ApiError && e.status === 409) setStaleDecision(true);
       setErr(
         e instanceof ApiError && e.message
           ? e.message
@@ -259,9 +281,10 @@ export default function AdminIncidentsScreen() {
   }
 
   const chosen = RESOLUTIONS.find((r) => r.key === resolution);
+  const lateDisruptionChoice = LATE_DISRUPTION_RESOLUTIONS.find((r) => r.key === resolution);
   // Сервер отвергнет «виноват заявитель» вместе с наказанием — предупреждаем ДО отправки.
   const conflict = fault === "reporter" && !!chosen && ["warning", "strike", "suspend"].includes(chosen.key);
-  const canSave = busyId === null && !!resolution && !!note.trim() && !conflict;
+  const requiresReload = staleDecision || openFor?.disruptionRevision == null;
 
   return (
     <>
@@ -298,12 +321,18 @@ export default function AdminIncidentsScreen() {
             const t = tone(i);
             const liveAppeal = i.status === "appealed" || i.appeal_status === "requested";
             const punished = PUNISHED.has(i.resolution);
+            const disruption = i.type === LATE_DISRUPTION_TYPE;
+            const canSave = busyId === null && !!note.trim() &&
+              (disruption ? !!lateDisruptionChoice && !requiresReload : !!chosen && !conflict);
+            const cancelledAt = disruption ? dayMonthClock(i.disruption_at) : "";
+            const plannedPickup = disruption ? dayMonthClock(i.disruption_pickup_at) : "";
+            const respondent = (disruption ? appText("Водитель: ", "Йөрөтөүсе: ") : appText("Вторая сторона: ", "Икенсе яҡ: ")) + i.respondent_name;
             return (
               <article key={i.id} className="inc-card" style={{ animationDelay: `calc(var(--cascade-in) * ${Math.min(idx, 6)})` }}>
                 {/* Полоса состояния: суть спора и его вес видно раньше, чем прочитал текст. */}
                 <div className={"inc-card__strip " + t.cls}>
                   {t.icon}
-                  <strong>{typeLabel(i.type)}</strong>
+                  <strong>{disruption ? appText(...LATE_DISRUPTION_TITLE) : typeLabel(i.type)}</strong>
                   {t.word && <small>{t.word}</small>}
                 </div>
                 <div className="inc-card__body">
@@ -311,16 +340,39 @@ export default function AdminIncidentsScreen() {
                     #{i.id} · {i.booking_route || appText("Без маршрута", "Маршрутһыҙ")} · {formatWhen(i.created_at, ru)}
                   </span>
 
-                  {/* Две версии рядом. Пустое объяснение — это ожидание, а не «ничего не было». */}
-                  <SideBlock who={appText("Заявитель: ", "Ялыусы: ") + i.reporter_name} phone={i.reporter_phone} text={i.description} photos={i.evidence_urls} />
-                  <SideBlock who={appText("Вторая сторона: ", "Икенсе яҡ: ") + i.respondent_name} phone={i.respondent_phone} text={i.respondent_statement} photos={i.respondent_evidence_urls} />
+                  {cancelledAt && (
+                    <div className="info-row">
+                      <span className="info-row__k">{appText("Отмена", "Кире алыу")}</span>
+                      <span className="info-row__v">{cancelledAt}</span>
+                    </div>
+                  )}
+                  {plannedPickup && (
+                    <div className="info-row">
+                      <span className="info-row__k">{appText("Посадка по плану", "План буйынса ултырыу")}</span>
+                      <span className="info-row__v">{plannedPickup}</span>
+                    </div>
+                  )}
+
+                  {disruption ? (
+                    <SideBlock
+                      who={appText("Зафиксировано Юлдашем", "Юлдаш теркәгән")}
+                      phone=""
+                      text={i.description || appText(...LATE_DISRUPTION_DESCRIPTION)}
+                      photos={i.evidence_urls}
+                    />
+                  ) : (
+                    <SideBlock who={appText("Заявитель: ", "Ялыусы: ") + i.reporter_name} phone={i.reporter_phone} text={i.description} photos={i.evidence_urls} />
+                  )}
+                  <SideBlock who={respondent} phone={i.respondent_phone} text={i.respondent_statement} photos={i.respondent_evidence_urls} />
 
                   {i.appeal_text && (
                     /* Красная только ЖИВАЯ апелляция. Разобранная — обычный блок истории. */
                     <div className={"inc-appeal" + (liveAppeal ? " is-live" : "")}>
                       <small>
                         {appText("Апелляция", "Ялыу")}
-                        {i.appeal_status === "accepted" ? appText(" · принята", " · ҡабул ителгән") : i.appeal_status === "rejected" ? appText(" · отклонена", " · кире ҡағылған") : ""}
+                        {disruption
+                          ? lateDisruptionAppealSuffix(i.appeal_status, appText)
+                          : i.appeal_status === "accepted" ? appText(" · принята", " · ҡабул ителгән") : i.appeal_status === "rejected" ? appText(" · отклонена", " · кире ҡағылған") : ""}
                       </small>
                       <p>{i.appeal_text}</p>
                     </div>
@@ -330,40 +382,42 @@ export default function AdminIncidentsScreen() {
                     /* Спор закрыт — карточка спокойная, но само НАКАЗАНИЕ не должно выглядеть как «всё хорошо». */
                     <div className={"inc-resolution" + (punished ? " is-punished" : "")}>
                       <small>
-                        {punished ? <IconWarn size={16} /> : <IconCheck size={16} />} {resolutionLabel(i.resolution)}
+                        {punished ? <IconWarn size={16} /> : <IconCheck size={16} />}{" "}
+                        {disruption ? lateDisruptionResolutionLabel(i.resolution, appText) : resolutionLabel(i.resolution)}
                       </small>
                       {i.resolution_note && <p>{i.resolution_note}</p>}
                     </div>
                   )}
 
-                  {i.status !== "closed" && openFor !== i.id && (
+                  {i.status !== "closed" && !(disruption && i.status === "resolved") && openFor?.id !== i.id && (
                     <button
                       type="button"
                       className={i.status === "resolved" ? "btn-soft" : "btn-primary inc-card__act"}
                       onClick={() => openResolve(i)}
+                      disabled={busyId !== null}
                     >
                       <IconCheck size={20} />{" "}
                       {i.status === "resolved" ? appText("Пересмотреть решение", "Ҡарарҙы ҡабат ҡарау") : appText("Принять решение", "Ҡарар ҡабул итеү")}
                     </button>
                   )}
 
-                  {openFor === i.id && (
+                  {openFor?.id === i.id && (
                     /* ResolveIncidentDialog — в вебе карточкой под спором, содержимое то же. */
                     <div className="inc-resolve">
                       <h3>{appText(`Решение по спору #${i.id}`, `#${i.id} бәхәс буйынса ҡарар`)}</h3>
                       {/* Кто есть кто — иначе «Вторая сторона» ниже это просто слово без лица. */}
                       <div className="inc-resolve__who">
-                        <span>{appText("Заявитель: ", "Ялыусы: ") + i.reporter_name}</span>
-                        <span>{appText("Вторая сторона: ", "Икенсе яҡ: ") + i.respondent_name}</span>
+                        {!disruption && <span>{appText("Заявитель: ", "Ялыусы: ") + i.reporter_name}</span>}
+                        <span>{respondent}</span>
                       </div>
                       <strong className="inc-resolve__label">{appText("Что решаем", "Нимә хәл итәбеҙ")}</strong>
-                      <div className="inc-resolve__choices" role="radiogroup">
-                        {RESOLUTIONS.map((r) => (
+                      <div className="inc-resolve__choices" role="radiogroup" aria-label={appText("Что решаем", "Нимә хәл итәбеҙ")}>
+                        {(disruption ? LATE_DISRUPTION_RESOLUTIONS : RESOLUTIONS).map((r) => (
                           <ChoiceRow key={r.key} label={appText(r.ru, r.ba)} selected={resolution === r.key} onClick={() => setResolution(r.key)} />
                         ))}
                       </div>
                       {/* Наказание — не рядовой выбор: говорим вслух, что оно останется в истории человека. */}
-                      {chosen?.strike && (
+                      {!disruption && chosen?.strike && (
                         <p className="inc-resolve__warn">
                           <IconWarn size={16} />{" "}
                           {appText(
@@ -372,13 +426,24 @@ export default function AdminIncidentsScreen() {
                           )}
                         </p>
                       )}
-                      <strong className="inc-resolve__label">{appText("Кто виноват", "Кем ғәйепле")}</strong>
-                      <div className="inc-resolve__choices" role="radiogroup">
-                        {FAULTS.map((f) => (
-                          <ChoiceRow key={f.key} label={appText(f.ru, f.ba)} selected={fault === f.key} onClick={() => setFault(f.key)} />
-                        ))}
-                      </div>
-                      {resolution === "suspend" && (
+                      {disruption ? (
+                        <p className="dl-hint">
+                          {appText(
+                            "Учти объяснение водителя. ДТП, поломка или закрытие дороги могут быть уважительной причиной. После двух подтверждённых срывов на разных рейсах за 30 дней публикация новых поездок приостанавливается на 3 дня.",
+                            "Йөрөтөүсе аңлатмаһын иҫәпкә ал. Авария, машинаның ватылауы йәки юлдың ябылыуы етди сәбәп була ала. 30 көн эсендә ике айырым сәфәрҙең етди сәбәпһеҙ өҙөлөүе раҫланһа, яңы сәфәрҙәр тураһында иғлан биреү 3 көнгә туҡтатыла."
+                          )}
+                        </p>
+                      ) : (
+                        <>
+                          <strong className="inc-resolve__label">{appText("Кто виноват", "Кем ғәйепле")}</strong>
+                          <div className="inc-resolve__choices" role="radiogroup">
+                            {FAULTS.map((f) => (
+                              <ChoiceRow key={f.key} label={appText(f.ru, f.ba)} selected={fault === f.key} onClick={() => setFault(f.key)} />
+                            ))}
+                          </div>
+                        </>
+                      )}
+                      {!disruption && resolution === "suspend" && (
                         <label className="field">
                           <span className="field__label">{appText("Пауза, дней", "Пауза, көн")}</span>
                           <input
@@ -390,17 +455,21 @@ export default function AdminIncidentsScreen() {
                         </label>
                       )}
                       {/* Есть только в вебе: щит рейтинга — спорная оценка перестаёт влиять на средний балл. */}
-                      <div className="acard__switch">
-                        <SettingSwitchRow
-                          icon={<IconShield size={24} />}
-                          title={appText("Щит рейтинга", "Рейтинг ҡалҡаны")}
-                          subtitle={appText("Снять спорную оценку со среднего — защита оболганного", "Бәхәсле баһаны уртасанан алыу — ғәйепләнгәнде яҡлау")}
-                          checked={shield}
-                          onChange={setShield}
-                        />
-                      </div>
+                      {!disruption && (
+                        <div className="acard__switch">
+                          <SettingSwitchRow
+                            icon={<IconShield size={24} />}
+                            title={appText("Щит рейтинга", "Рейтинг ҡалҡаны")}
+                            subtitle={appText("Снять спорную оценку со среднего — защита оболганного", "Бәхәсле баһаны уртасанан алыу — ғәйепләнгәнде яҡлау")}
+                            checked={shield}
+                            onChange={setShield}
+                          />
+                        </div>
+                      )}
                       <label className="field">
-                        <span className="field__label">{appText("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма")}</span>
+                        <span className="field__label">
+                          {disruption ? appText("Объяснение для водителя", "Йөрөтөүсе өсөн аңлатма") : appText("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма")}
+                        </span>
                         <textarea
                           className="field__input field__area"
                           rows={3}
@@ -410,12 +479,14 @@ export default function AdminIncidentsScreen() {
                         />
                       </label>
                       <p className="dl-hint">
-                        {appText(
-                          "Этот текст увидят оба участника — напиши так, чтобы решение было понятно и тому, кто с ним не согласен.",
-                          "Был текстты ике ҡатнашыусы ла күрә — килешмәгән кешегә лә аңлайышлы итеп яҙ."
-                        )}
+                        {disruption
+                          ? appText("Водитель увидит это объяснение вместе с решением.", "Йөрөтөүсе был аңлатманы ҡарар менән бергә күрәсәк.")
+                          : appText(
+                              "Этот текст увидят оба участника — напиши так, чтобы решение было понятно и тому, кто с ним не согласен.",
+                              "Был текстты ике ҡатнашыусы ла күрә — килешмәгән кешегә лә аңлайышлы итеп яҙ."
+                            )}
                       </p>
-                      {conflict && (
+                      {!disruption && conflict && (
                         <p className="inc-resolve__conflict">
                           <IconWarn size={16} />{" "}
                           {appText(
@@ -424,14 +495,28 @@ export default function AdminIncidentsScreen() {
                           )}
                         </p>
                       )}
-                      {err && <div className="auth__error">{err}</div>}
+                      {err && <div className="auth__error" role="alert">{err}</div>}
+                      {disruption && requiresReload && (
+                        <p className="dl-hint">
+                          {appText("Обнови разбор и проверь материалы перед решением.", "Ҡарауҙы яңырт һәм ҡарар алдынан материалдарҙы тикшер.")}
+                        </p>
+                      )}
                       <div className="settings-confirm__row">
                         <button type="button" className="btn-ghost settings-confirm__muted" onClick={() => setOpenFor(null)} disabled={busyId === i.id}>
                           {appText("Отмена", "Кире алыу")}
                         </button>
-                        <button type="button" className="btn-ghost inc-resolve__save" onClick={() => decide(i)} disabled={!canSave}>
-                          {busyId === i.id ? appText("Сохраняем…", "Һаҡлайбыҙ…") : appText("Сохранить решение", "Ҡарарҙы һаҡлау")}
-                        </button>
+                        {disruption && requiresReload ? (
+                          <button type="button" className="btn-ghost inc-resolve__save" onClick={() => {
+                            setOpenFor(null);
+                            load(filter);
+                          }}>
+                            {appText("Обновить разбор", "Ҡарауҙы яңыртыу")}
+                          </button>
+                        ) : (
+                          <button type="button" className="btn-ghost inc-resolve__save" onClick={() => decide(i)} disabled={!canSave}>
+                            {busyId === i.id ? appText("Сохраняем…", "Һаҡлайбыҙ…") : appText("Сохранить решение", "Ҡарарҙы һаҡлау")}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
