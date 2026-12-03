@@ -15,6 +15,7 @@ from sqlalchemy import event
 from sqlmodel import Session, select
 
 from app import ride_seats
+from app.config import settings
 from app.db import engine
 from app.models import Booking, BookingStatus, Ride, UserRole
 from test_segment_seats import _book, _mkride, _pax, _state
@@ -194,6 +195,47 @@ def test_ride_discount_preserves_lower_existing_booking(client, user_factory, me
         for booking_id, agreement in zip(booking_ids, expected_agreements):
             booking = _booking(booking_id)
             assert (booking.price, booking.pay_amount) == (expected_price, agreement)
+
+
+def test_manual_request_discount_keeps_deadline_and_reserves_only_at_confirmation(client, user_factory, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    driver = _pax(user_factory, "Manual discount driver", role=UserRole.driver)
+    passenger = _pax(user_factory, "Manual discount passenger")
+    ride = _post_ride(client, driver, price=700, waypoints="Ургаза", stop_boarding_minutes=[20])
+    assert ride.status_code == 200, ride.text
+    ride_id = ride.json()["id"]
+    ride_path = f"/rides/{ride_id}"
+    request = client.post("/bookings", headers=passenger["auth"], json={
+        "ride_id": ride_id, "pickup_stop": "Ургаза", "dropoff_stop": "Акъяр", "large_baggage": True,
+    })
+    assert request.status_code == 200, request.text
+    assert request.json()["status"] == "pending"
+    booking_id = request.json()["id"]
+    deadline = _booking(booking_id).manual_request_expires_at
+    assert deadline is not None
+
+    agreement = client.post(f"/bookings/{booking_id}/pay-agreement", headers=driver["auth"], json={"pay_amount": 350})
+    assert agreement.status_code == 200, agreement.text
+    rejected = client.patch(ride_path, headers=driver["auth"], json={"price": 450, "stop_boarding_minutes": [25]})
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["detail"]["code"] == "stop_boarding_times_with_bookings"
+    assert client.get(ride_path).json()["price"] == 700
+    assert _booking(booking_id).price == 700
+
+    edited = client.patch(ride_path, headers=driver["auth"], json={"price": 400})
+    assert edited.status_code == 200, edited.text
+    pending = _booking(booking_id)
+    assert (pending.price, pending.pay_amount) == (400, 350)
+    assert pending.manual_request_expires_at == deadline
+    assert pending.status == BookingStatus.pending
+    assert client.get(ride_path).json()["seats_left"] == 3
+
+    confirmed = client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
+    assert confirmed.status_code == 200, confirmed.text
+    booking = _booking(booking_id)
+    assert booking.status == BookingStatus.confirmed
+    assert (booking.price, booking.pay_amount) == (400, 350)
+    assert client.get(ride_path).json()["seats_left"] == 2
 
 
 def test_stop_discount_caps_group_price_and_leaves_terminal_bookings_unchanged(client, user_factory):
