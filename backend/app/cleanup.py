@@ -991,7 +991,7 @@ def scrub_meeting_points(now=None) -> int:
     )
     has_point = ("meet_lat IS NOT NULL OR meet_note != '' OR meet_landmark_id IS NOT NULL "
                  "OR alight_lat IS NOT NULL OR alight_note != '' OR alight_landmark_id IS NOT NULL "
-                 "OR meet_proposal != ''")
+                 "OR meet_proposal != '' OR detour_agreements_json != ''")
     where = (
         f"({has_point}) AND NOT ({blocked_sql}) AND ("
         "(status = 'cancelled' AND confirmed_at IS NULL) "
@@ -1006,7 +1006,7 @@ def scrub_meeting_points(now=None) -> int:
     wipe = text(
         "UPDATE booking SET meet_lat=NULL, meet_lng=NULL, alight_lat=NULL, alight_lng=NULL, "
         "meet_note='', alight_note='', meet_landmark_id=NULL, alight_landmark_id=NULL, "
-        f"meet_proposal='' WHERE id IN :ids AND ({where})"
+        f"meet_proposal='', detour_agreements_json='' WHERE id IN :ids AND ({where})"
     ).bindparams(bindparam("ids", expanding=True))
     while True:
         with engine.begin() as conn:

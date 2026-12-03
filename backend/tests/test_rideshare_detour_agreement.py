@@ -1,0 +1,237 @@
+"""Consent on a detour uses the private meeting-point command and the ride's departure lock."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from threading import Barrier
+
+import pytest
+from sqlmodel import Session
+
+from app.config import settings
+from app.db import engine
+from app.models import Booking, BookingStatus, Ride, UserRole
+from app.ride_stops import stop_point
+from app.rideshare_detour import fallback_options
+from app.timeutil import utcnow
+from test_flows import _publish
+
+
+@pytest.fixture
+def trip(client, user_factory, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", True)
+    driver = user_factory("Водитель заезда", role=UserRole.driver)
+    passenger = user_factory("Пассажир заезда")
+    ride = _publish(client, driver, frm="Сибай", to="Акъяр",
+                    waypoints="Ургаза | Бурибай", stop_boarding_minutes=[20, 40])
+    created = client.post("/bookings", headers=passenger["auth"], json={
+        "ride_id": ride["id"], "pickup_stop": "Ургаза", "dropoff_stop": "Бурибай", "route_detour": True,
+    })
+    assert created.status_code == 200, created.text
+    booking_id = created.json()["id"]
+    with Session(engine) as session:
+        stop = stop_point(session.get(Ride, ride["id"]), "Ургаза")
+        assert stop is not None
+    return driver, passenger, ride["id"], booking_id, {"lat": stop.lat, "lng": stop.lng}
+
+
+def _confirm(client, driver, bid):
+    response = client.post(f"/bookings/{bid}/confirm", headers=driver["auth"])
+    assert response.status_code == 200, response.text
+
+
+def _propose(client, passenger, bid, point, *, version=0, proposal_id="detour-1", fallback="Ургаза", kind="pickup"):
+    body = {"kind": kind, "point": point, "base_version": version, "proposal_id": proposal_id}
+    if fallback is not None:
+        body["detour_fallback"] = fallback
+    return client.post(f"/bookings/{bid}/meeting-point", headers=passenger["auth"], json=body)
+
+
+def _agree(client, driver, bid, *, version=1, proposal_id="detour-1", explicit=True):
+    body = {"proposal_id": proposal_id, "base_version": version, "accept": True}
+    if explicit:
+        body["confirm_detour"] = True
+    return client.post(f"/bookings/{bid}/meeting-point/answer", headers=driver["auth"], json=body)
+
+
+def test_agreement_needs_both_parties_and_explicit_confirmation(client, trip, user_factory, monkeypatch):
+    driver, passenger, rid, bid, point = trip
+    outsider = user_factory("Посторонний")
+    path = f"/bookings/{bid}/detour"
+    assert client.get(path, headers=outsider["auth"]).status_code == 403
+    assert client.get(path, headers=driver["auth"]).status_code == 404
+    assert _propose(client, passenger, bid, point).json()["detail"]["code"] == "detour_booking_unconfirmed"
+    _confirm(client, driver, bid)
+
+    wrong_stop = _propose(client, passenger, bid, point, fallback="Бурибай")
+    assert wrong_stop.status_code == 409 and wrong_stop.json()["detail"]["code"] == "detour_fallback_changed"
+    no_point = _propose(client, passenger, bid, {"note": "У магазина"})
+    assert no_point.status_code == 400 and no_point.json()["detail"]["code"] == "detour_point_required"
+    original = client.get(path, headers=driver["auth"]).json()
+    assert original == {"fallbacks": {"pickup": "Ургаза", "dropoff": "Бурибай"}, "agreements": {}}
+    proposed = _propose(client, passenger, bid, point)
+    assert proposed.status_code == 200, proposed.text
+    assert proposed.json()["meeting_proposal"]["detour_fallback"] == "Ургаза"
+    assert proposed.json()["pickup_lat"] is None
+    assert _propose(client, passenger, bid, point).json()["already"] is True
+    assert client.get(path, headers=driver["auth"]).json()["agreements"] == {}
+    assert _agree(client, passenger, bid).status_code == 403
+
+    legacy = _agree(client, driver, bid, explicit=False)
+    assert legacy.status_code == 409 and legacy.json()["detail"]["code"] == "detour_consent_required"
+    stale = _agree(client, driver, bid, version=0)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "meeting_point_stale"
+    accepted = _agree(client, driver, bid)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["pickup_lat"] == point["lat"]
+    assert accepted.json()["meeting_version"] == 2
+    state = client.get(path, headers=driver["auth"]).json()
+    assert state == client.get(path, headers=passenger["auth"]).json()
+    assert state["agreements"]["pickup"]["fallback"] == "Ургаза"
+    assert state["agreements"]["pickup"]["proposal_version"] == 1
+    assert _agree(client, driver, bid).json()["already"] is True
+    assert client.get(path, headers=driver["auth"]).json() == state
+
+    monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
+    assert client.get(path, headers=driver["auth"]).status_code == 404
+    plain = _propose(client, passenger, bid, {"clear": True}, version=2, fallback=None)
+    assert plain.status_code == 409 and plain.json()["detail"]["code"] == "detour_agreed_point"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.meet_lat == point["lat"] and booking.meet_version == 2
+        assert booking.price == booking.pay_amount == 300 and not booking.paid
+
+
+def test_cannot_accept_pending_terms_after_departure(client, trip):
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    assert _propose(client, passenger, bid, point).status_code == 200
+    departure = client.post(f"/rides/{rid}/depart", headers=driver["auth"])
+    assert departure.status_code == 200, departure.text
+    answer = _agree(client, driver, bid)
+    assert answer.status_code == 409 and answer.json()["detail"]["code"] == "detour_departed"
+    replaced = _propose(client, passenger, bid, point, version=1, proposal_id="replacement")
+    assert replaced.status_code == 409 and replaced.json()["detail"]["code"] == "detour_departed"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.detour_agreements_json == "" and booking.meet_lat is None
+
+
+def test_legacy_and_detour_commands_can_alternate_without_overwriting_agreement(client, trip, monkeypatch):
+    driver, passenger, rid, bid, pickup = trip
+    _confirm(client, driver, bid)
+    with Session(engine) as session:
+        stop = stop_point(session.get(Ride, rid), "Бурибай")
+        assert stop is not None
+        dropoff = {"lat": stop.lat, "lng": stop.lng}
+    legacy = _propose(client, passenger, bid, dropoff, kind="dropoff", proposal_id="ordinary", fallback=None)
+    assert legacy.status_code == 200, legacy.text
+    assert _agree(client, driver, bid, explicit=False, proposal_id="ordinary").status_code == 200
+
+    offered = _propose(client, passenger, bid, dropoff, version=2, kind="dropoff", fallback="Бурибай")
+    assert offered.status_code == 200, offered.text
+    monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
+    blocked = _agree(client, driver, bid, version=3)
+    assert blocked.status_code == 404 and blocked.json()["detail"]["code"] == "detour_unavailable"
+    disabled = _propose(client, passenger, bid, dropoff, version=3, kind="dropoff", fallback="Бурибай")
+    assert disabled.status_code == 404
+    monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", True)
+    assert _agree(client, driver, bid, version=3).status_code == 200
+
+    unrelated = _propose(client, passenger, bid, pickup, version=4, proposal_id="pickup", fallback=None)
+    assert unrelated.status_code == 200, unrelated.text
+    assert _agree(client, driver, bid, version=5, explicit=False, proposal_id="pickup").status_code == 200
+    alternate = {**dropoff, "lat": dropoff["lat"] + 0.001}
+    revised = _propose(client, passenger, bid, alternate, version=6, proposal_id="new", kind="dropoff",
+                       fallback="Бурибай")
+    assert revised.status_code == 200, revised.text
+    assert revised.json()["dropoff_lat"] == dropoff["lat"]
+    updated = _agree(client, driver, bid, version=7, proposal_id="new")
+    assert updated.status_code == 200 and updated.json()["dropoff_lat"] == alternate["lat"]
+    signed = client.get(f"/bookings/{bid}/detour", headers=driver["auth"]).json()["agreements"]
+    assert set(signed) == {"dropoff"} and signed["dropoff"]["proposal_version"] == 7
+
+
+def test_fallback_route_ends_and_unknown_legacy_stops():
+    ride = Ride(from_city="Сибай", to_city="Акъяр", depart_at=utcnow(), driver_id=1)
+    booking = Booking(ride_id=1, passenger_id=2)
+    assert fallback_options(booking, ride) == {"pickup": "Сибай", "dropoff": "Акъяр"}
+    ride.waypoints = "Ургаза"
+    assert fallback_options(booking, ride) == {}
+    booking.pickup_stop, booking.dropoff_stop = "", "Ургаза"
+    assert fallback_options(booking, ride) == {"pickup": "Сибай", "dropoff": "Ургаза"}
+
+
+def test_agreement_is_private_and_scrubbed_with_the_exact_point(client, trip, monkeypatch):
+    from app import cleanup
+
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    assert _propose(client, passenger, bid, point).status_code == 200
+    assert _agree(client, driver, bid).status_code == 200
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        ride = session.get(Ride, rid)
+        booking.status = BookingStatus.done
+        ride.depart_at = utcnow() - timedelta(days=settings.meeting_point_keep_days + 1)
+        session.add_all((booking, ride))
+        session.commit()
+    for actor in (driver, passenger):
+        assert client.get(f"/bookings/{bid}/detour", headers=actor["auth"]).status_code == 404
+    monkeypatch.setattr(cleanup, "DRY", False)
+    assert cleanup.scrub_meeting_points() >= 1
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.detour_agreements_json == "" and booking.meet_lat is None
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+def test_parallel_answers_apply_agreement_once(client, trip):
+    driver, passenger, _, bid, point = trip
+    _confirm(client, driver, bid)
+    assert _propose(client, passenger, bid, point).status_code == 200
+    barrier = Barrier(2)
+
+    def answer():
+        barrier.wait(timeout=10)
+        return _agree(client, driver, bid)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(answer) for _ in range(2)]
+        answers = [request.result(timeout=20) for request in requests]
+    assert [reply.status_code for reply in answers] == [200, 200]
+    assert sorted(bool(reply.json().get("already")) for reply in answers) == [False, True]
+    assert {reply.json()["meeting_version"] for reply in answers} == {2}
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("attempt", range(4))
+def test_detour_answer_serializes_with_recording_departure(client, trip, attempt):
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    assert _propose(client, passenger, bid, point).status_code == 200
+    barrier = Barrier(2)
+
+    def answer():
+        barrier.wait(timeout=10)
+        return _agree(client, driver, bid)
+
+    def depart():
+        barrier.wait(timeout=10)
+        return client.post(f"/rides/{rid}/depart", headers=driver["auth"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answer_request = pool.submit(answer)
+        departure_request = pool.submit(depart)
+        accepted = answer_request.result(timeout=20)
+        departure = departure_request.result(timeout=20)
+    assert departure.status_code == 200, departure.text
+    if accepted.status_code == 409:
+        assert accepted.json()["detail"]["code"] == "detour_departed"
+        assert client.get(f"/bookings/{bid}/detour", headers=driver["auth"]).json()["agreements"] == {}
+    else:
+        assert accepted.status_code == 200, accepted.text
+        agreement = client.get(f"/bookings/{bid}/detour", headers=driver["auth"]).json()["agreements"]["pickup"]
+        assert datetime.fromisoformat(agreement["confirmed_at"]) <= datetime.fromisoformat(
+            departure.json()["actual_departed_at"],
+        )

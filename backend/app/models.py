@@ -728,6 +728,8 @@ class Booking(SQLModel, table=True):
     # {proposal_id UUID, kind, point={lat,lng,note,landmark_id,clear}, created_at, author_id}.
     # Пусто — предложения нет. Публично — только безопасные поля (без author_id).
     meet_proposal: str = ""
+    # Versions and route stops only. The exact points use the existing meeting retention policy.
+    detour_agreements_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     meet_changes: int = 0              # прямые смены + новые предложения; потолок config.meeting_point_max_changes
     # Когда поездку закрыл человек: «Завершить» водителя, «Завершил» пассажира, «Завершить рейс».
     # От неё (и от выезда, и от «Сел») считается окно «Сообщить о проблеме» пассажира после поездки
