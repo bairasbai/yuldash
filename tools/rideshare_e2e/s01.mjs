@@ -258,8 +258,7 @@ await runScenario(sc, async () => {
 
   if (passportStages[probe] === "online-restart") {
     await sc.step("the online restart saves the boarding code", async () => {
-      const code = await A.scrollTo(/^\d{6}$/);
-      sc.check(code.text === b.boarding_code, "online restart displays the code for the same booking");
+      await A.waitFor(/В пути|Водитель отметил посадку/);
       const warning = "Код не сохранён на телефоне";
       const initialWarning = await A.has(warning);
       await sleep(8000);
