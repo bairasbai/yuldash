@@ -387,10 +387,10 @@ class AccessibilityDeep4ContentTest {
     }
 
     @Test
-    fun passenger_submit_disabledWhenTimeBlank() {
-        // Пустая дата → форма невалидна → кнопка «Создать заявку» disabled.
-        composeRule.setContent { PassengerContent(time = "") }
-        composeRule.onNodeWithTag("passenger_submit_btn").assertIsNotEnabled()
+    fun passenger_canSubmitWithBudgetAndWithoutTime() {
+        composeRule.setContent { PassengerContent(time = "", price = "350") }
+        composeRule.onNodeWithText("350 ₽").assertIsDisplayed()
+        composeRule.onNodeWithTag("passenger_submit_btn").assertIsEnabled()
     }
 
     @Test
