@@ -44,7 +44,3 @@ def planned_pickup(ride: Ride, booking: Booking, entry=None) -> datetime | None:
     if offsets and booking.pickup_stop in stops:
         return ride.depart_at + timedelta(minutes=offsets[stops.index(booking.pickup_stop)])
     return ride.depart_at + timedelta(hours=(place.travel_km or 0) / settings.stop_expected_kmh)
-
-
-def reset(booking: Booking) -> dict:
-    return {"control_call_at": None, "control_call_epoch": booking.control_call_epoch + 1}

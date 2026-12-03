@@ -1794,7 +1794,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
         Booking.schedule_offer_state.is_distinct_from("pending"),
     ).values(status=BookingStatus.onboard, onboard_at=utcnow(), boarding_undo_request_id=None,
              boarding_undo_requested_at=None, boarding_undo_answer=None,
-             **ride_control_call.reset(booking),
+             control_call_at=None, control_call_epoch=Booking.control_call_epoch + 1,
              # RS-03 Б: посадка снимает предложение ПОСАДКИ (высадку сохраняет).
              **meeting_points.clear_proposal_on_transition(booking, only_kind="pickup"))).rowcount
     if not keyed:

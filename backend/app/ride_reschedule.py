@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 from sqlmodel import Session, select, update
 
-from . import meeting_points, ride_control_call, ride_seats, ride_timetable, trip_wake
+from . import meeting_points, ride_seats, ride_timetable, trip_wake
 from .booking_payment import check_direct_payment_allowed
 from .config import settings
 from .driver_pay_settings import passenger_ride
@@ -144,8 +144,8 @@ def propose(session: Session, ride: Ride, depart_at: datetime, minutes: list[int
         booking.driver_phase = ""
         booking.arriving_at = None
         booking.arrival_verified = False
-        for field, value in ride_control_call.reset(booking).items():
-            setattr(booking, field, value)
+        booking.control_call_at = None
+        booking.control_call_epoch += 1
         if booking.manual_request_expires_at is not None and booking.status == BookingStatus.pending:
             booking.manual_request_expires_at = min(booking.manual_request_expires_at, pickup_at - timedelta(minutes=10))
         if answer_required:
