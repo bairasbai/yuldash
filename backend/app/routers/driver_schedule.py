@@ -16,7 +16,9 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
+from ..config import settings
 from ..db import get_session
+from ..features import guard_rideshare
 from ..errors import herr
 from ..visibility import visible_schedules
 from ..models import DriverSchedule, User
@@ -85,6 +87,7 @@ class PublicScheduleOut(BaseModel):
 @router.post("/driver/schedule", response_model=DriverSchedule)
 def create_schedule(body: ScheduleIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Создать регулярный маршрут водителя."""
+    guard_rideshare()
     from_city = body.from_city.strip()
     to_city = body.to_city.strip()
     if not from_city or not to_city:
@@ -140,6 +143,8 @@ def public_schedules(driver_id: int, session: Session = Depends(get_session),
     недельный график передвижений человека, и правила «кому его показывать» те же, что
     у поездок. Заблокированный больше не видит, снятый с линии больше не рекламируется.
     """
+    if not settings.rideshare_enabled:
+        return []
     rows = session.exec(
         select(DriverSchedule)
         .where(DriverSchedule.driver_id == driver_id)

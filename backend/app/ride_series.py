@@ -10,6 +10,7 @@ from sqlmodel import Session, select
 
 from . import idempotency
 from .errors import herr
+from .features import RIDESHARE_OFF_TEXT, RIDESHARE_UNAVAILABLE
 from .flood import TOO_MANY_RIDES
 from .idempotency import Command, CommandInput, Scope
 from .ride_timetable import INVALID_TIMETABLE
@@ -26,6 +27,7 @@ DATE_KEY_SUFFIX_LENGTH = 13
 
 
 REFUSALS = {
+    RIDESHARE_UNAVAILABLE: RIDESHARE_OFF_TEXT,
     "stop_boarding_times_invalid": INVALID_TIMETABLE,
     BLOCKED_CODE: (
         409, "Новые поездки Попутки временно недоступны. Решение есть в разделе «Разборы».",

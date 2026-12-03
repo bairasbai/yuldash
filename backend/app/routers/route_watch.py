@@ -19,6 +19,7 @@ from sqlmodel import Session, select
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
+from ..features import guard_rideshare
 from ..models import DeviceToken, RouteWatch, User, WebPushSubscription
 from ..security import current_user
 from ..stop_search import stop_searchable
@@ -92,6 +93,8 @@ def create_route_watch(
     session: Session = Depends(get_session),
 ):
     """Создать подписку или вернуть активную подписку на те же места, направление, вид и день."""
+    if not settings.parcels_enabled:
+        guard_rideshare()
     frm, to = body.from_city.strip(), body.to_city.strip()
     if any(not stop_searchable(place) or sum(ch.isalpha() for ch in place) < 2 for place in (frm, to)):
         raise herr(400, "Название места — буквами, без цифр", "Урын исеме хәрефтәр менән, һандарһыҙ",

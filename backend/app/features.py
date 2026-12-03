@@ -16,13 +16,20 @@
 Такси и курьер свои замки уже имеют (app/taxi.py, routers/courier.py) — здесь только их
 флаги в общей сводке, чтобы клиенту хватало одного запроса.
 
-Попутки не выключаются никогда: это сердце Юлдаша, флага у них нет намеренно.
+Выключатель попутки закрывает новые обязательства. Действующие поездки, помощь и история остаются доступны.
 """
 from __future__ import annotations
 
 from .config import settings
 from .errors import herr
 from .models import RideCategory
+
+DELIVERY_RIDE_CATEGORIES = (RideCategory.parcel, RideCategory.cargo)
+RIDESHARE_UNAVAILABLE = "rideshare_unavailable"
+RIDESHARE_OFF_TEXT = (
+    403, "Новые попутки пока недоступны. Свои поездки можно открыть в профиле.",
+    "Яңы юлдаш сәфәрҙәре әлегә мөмкин түгел. Үҙ сәфәрҙәреңде профилдә аса алаһың.",
+)
 
 # Тексты отказа — оба языка (башкирский — черновик, финал за Александром, docs/tasks.md).
 # Тон тот же, что у такси: не «запрещено», а «скоро, а пока — попутка».
@@ -43,16 +50,32 @@ MSG_BUSINESS_OFF = (
 def features_state() -> dict:
     """Что включено прямо сейчас. Ключи постоянные — на них завязаны клиенты.
 
-    `rides` всегда True: попутки не выключаются. Остальные — ровно флаги из настроек,
-    без городов (такси по городам уточняет /instant/availability)."""
+    Флаги берутся из настроек, без городов (такси по городам уточняет /instant/availability)."""
     return {
-        "rides": True,
+        "rides": bool(settings.rideshare_enabled),
         "taxi": bool(settings.taxi_enabled),
         "courier": bool(settings.courier_enabled),
         "parcels": bool(settings.parcels_enabled),
         "ads": bool(settings.ads_enabled),
         "business": bool(settings.business_enabled),
     }
+
+
+def rideshare_off_for(category: RideCategory) -> bool:
+    return not settings.rideshare_enabled and category not in DELIVERY_RIDE_CATEGORIES
+
+
+def guard_rideshare(category: RideCategory = RideCategory.regular) -> None:
+    if rideshare_off_for(category):
+        raise herr(*RIDESHARE_OFF_TEXT, code=RIDESHARE_UNAVAILABLE)
+
+
+def delivery_categories_when_open() -> tuple[RideCategory, ...]:
+    return DELIVERY_RIDE_CATEGORIES if settings.parcels_enabled else ()
+
+
+def ride_market_visible(category: RideCategory) -> bool:
+    return settings.rideshare_enabled or category in delivery_categories_when_open()
 
 
 def guard_parcels() -> None:
@@ -63,8 +86,13 @@ def guard_parcels() -> None:
 
 def guard_delivery_ride(category: RideCategory) -> None:
     """Новые поездки с посылками и грузом подчиняются выключателю посылок."""
-    if category in (RideCategory.parcel, RideCategory.cargo):
+    if category in DELIVERY_RIDE_CATEGORIES:
         guard_parcels()
+
+
+def guard_ride_creation(category: RideCategory) -> None:
+    guard_rideshare(category)
+    guard_delivery_ride(category)
 
 
 def guard_ads() -> None:

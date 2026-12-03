@@ -10,6 +10,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select, update
 
+from .config import settings
+from .features import delivery_categories_when_open
 from .models import Notification, Ride, RideStatus, RouteWatch, User
 from .route_watch_models import RouteWatchEvent, RouteWatchNotice
 from .timeutil import RIDE_PAST_GRACE_HOURS, local_date, utcnow
@@ -91,6 +93,8 @@ def _rides(session: Session, ride_ids: Sequence[int], now: datetime) -> list[Rid
         Ride.id.in_(ride_ids), Ride.status == RideStatus.active,
         Ride.depart_at >= now - timedelta(hours=RIDE_PAST_GRACE_HOURS),
     ).order_by(Ride.depart_at, Ride.id)
+    if not settings.rideshare_enabled:
+        query = query.where(Ride.category.in_(delivery_categories_when_open()))
     paused = suspended_user_ids(session)
     if paused:
         query = query.where(Ride.driver_id.not_in(paused))

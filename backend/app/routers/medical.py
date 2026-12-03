@@ -13,6 +13,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends
 from sqlmodel import Session, select
 
+from ..config import settings
 from ..db import get_session
 from ..errors import herr
 from ..models import MedicalPartner, Ride, RideStatus, User
@@ -59,6 +60,8 @@ def rides_to_partner(partner_id: int, user: User = Depends(current_user), sessio
     partner = session.get(MedicalPartner, partner_id)
     if not partner or not partner.active:
         raise herr(404, "Клиника не найдена", "Клиника табылманы")
+    if not settings.rideshare_enabled:
+        return {"partner": partner, "count": 0, "items": []}
     q = select(Ride).where(
         Ride.partner_id == partner_id,
         Ride.status == RideStatus.active,
