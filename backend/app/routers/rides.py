@@ -30,7 +30,7 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
 from .. import meeting_points
-from .. import rideshare_overbooking, rideshare_replacement, ride_seats
+from .. import rideshare_disruption, rideshare_overbooking, rideshare_replacement, ride_seats
 from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
@@ -456,6 +456,8 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     # это тот же самый тап. «Исправил и опубликовал заново» отличается хотя бы одним полем
     # и проходит как новая поездка. Лочим строку водителя: иначе два запроса пройдут SELECT
     # одновременно и оба вставят.
+    if rideshare_disruption.enabled() and session.get_bind().dialect.name == "sqlite":
+        rideshare_disruption.lock_driver(session, user.id)
     driver_lock = select(User).where(User.id == user.id).with_for_update()
     if series is not None and body.women_only:
         driver = session.exec(driver_lock.execution_options(populate_existing=True)).first()
@@ -469,6 +471,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
             current = {"id": twin.id, "already": True} if series is not None else idempotency.ride_command_dto(session, twin)
             return idempotency.Applied(twin.id, twin.created_at, current)
         return twin
+    rideshare_disruption.require_publication(session, user.id, body.category, lock=False)
     if keyed:
         if series is None:
             workday_mod.guard_publish_ride(session, user.id)
@@ -1670,7 +1673,7 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     """Водитель снимает поездку (сломался/передумал). Каскад: все живые брони → cancelled,
     каждому пассажиру push «Поездка отменена» (он увидит альтернативы в /rides/near).
     Идемпотентно: повторная отмена — no-op. Завершённую отменить нельзя."""
-    if settings.rideshare_replacement_enabled:
+    if settings.rideshare_replacement_enabled or rideshare_disruption.enabled():
         ride_reschedule.lock_sqlite_ride(session, ride_id)
     ride = _ride_owned(session, ride_id, user)
     if ride.status == RideStatus.cancelled:
@@ -1700,7 +1703,10 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
                               .execution_options(populate_existing=True)).first()
         if driver is not None and stash_boost_credit(driver, ride, now):
             session.add(driver)
+    disruption_notice = None
     for b in affected:
+        if disruption_notice is None and user.id == ride.driver_id:
+            disruption_notice = rideshare_disruption.record(session, b, ride, now)
         b.replacement_snapshot_json = rideshare_replacement.capture(b, ride, now)
         for field, value in meeting_points.clear_proposal_on_transition(b).items():
             setattr(b, field, value)
@@ -1717,14 +1723,16 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
         b.cancelled_by = user.id
         b.cancel_reason = "not_going"
         session.add(b)
+    def notify():
+        if disruption_notice is not None:
+            send_recorded_notification(session, disruption_notice)
+        _notify_ride_cancelled(session, ride, affected, background)
+
     if keyed:
         session.flush()
-        return idempotency.Applied(
-            ride.id, ride.created_at, idempotency.ride_command_dto(session, ride),
-            lambda: _notify_ride_cancelled(session, ride, affected, background),
-        )
+        return idempotency.Applied(ride.id, ride.created_at, idempotency.ride_command_dto(session, ride), notify)
     session.commit()
-    _notify_ride_cancelled(session, ride, affected, background)
+    notify()
     return _ride_terminal_result(session, ride, keyed)
 
 

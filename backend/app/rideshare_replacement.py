@@ -52,7 +52,7 @@ class ReplacementOut(BaseModel):
     items: list[Candidate]
 
 
-def _agreed_pickup(ride: Ride, booking: Booking, entry: dict) -> datetime | None:
+def agreed_pickup(ride: Ride, booking: Booking, entry: dict) -> datetime | None:
     if ride_reschedule.pending(booking):
         # Старые предложения могли сохранить только согласованный выезд. Не переносим на него
         # новые промежуточные времена, которых пассажир ещё не видел.
@@ -77,7 +77,7 @@ def capture(booking: Booking, ride: Ride, now: datetime) -> str | None:
     if not settings.rideshare_replacement_enabled or booking.status != BookingStatus.confirmed or not passenger_ride(ride):
         return None
     entry = snapshot_cached()
-    pickup_at = _agreed_pickup(ride, booking, entry)
+    pickup_at = agreed_pickup(ride, booking, entry)
     if pickup_at is not None and not timedelta() <= pickup_at - now <= LATE_WINDOW:
         return None
     if pickup_at is None and ride.depart_at is not None and ride.depart_at > now + LATE_WINDOW and not ride_reschedule.pending(booking):

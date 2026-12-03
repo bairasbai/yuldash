@@ -628,9 +628,12 @@ private fun IncidentRow(inc: IncidentDto, onClick: () -> Unit) {
                 Text(
                     // Порядок слов строим отдельно для каждого языка: в башкирском сказуемое
                     // идёт в конец, «Асҡан: Айгөл» звучит как машинный перевод.
-                    if (inc.myRole == "reporter")
-                        appText("Ты открыл · " + inc.otherName, "Һин астың · " + inc.otherName)
-                    else appText("Открыл " + inc.otherName, inc.otherName + " асҡан"),
+                    when {
+                        inc.isSystemIncident -> incidentSystemSourceLabel()
+                        inc.myRole == "reporter" ->
+                            appText("Ты открыл · " + inc.otherName, "Һин астың · " + inc.otherName)
+                        else -> appText("Открыл " + inc.otherName, inc.otherName + " асҡан")
+                    },
                     color = CanonMutedStrong,
                     fontSize = FairMeta,
                     lineHeight = FairMetaLine,
@@ -733,14 +736,19 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                 }
                 else -> {
                     item(key = "header") { Box(Modifier.appearIn(0)) { IncidentHeaderCard(i) } }
-                    item(key = "side-reporter") {
-                        Box(Modifier.appearIn(1)) {
-                            IncidentSideCard(
-                                title = if (i.myRole == "reporter") appText("Твоя версия", "Һинең версия")
-                                else appText("Версия ${i.otherName}", "${i.otherName} версияһы"),
-                                text = i.description,
-                                photos = i.evidenceUrls,
-                            )
+                    if (!i.isSystemIncident || i.description.isNotBlank() || i.evidenceUrls.isNotEmpty()) {
+                        item(key = "side-reporter") {
+                            Box(Modifier.appearIn(1)) {
+                                IncidentSideCard(
+                                    title = when {
+                                        i.isSystemIncident -> incidentTypeLabel(i.type)
+                                        i.myRole == "reporter" -> appText("Твоя версия", "Һинең версия")
+                                        else -> appText("Версия ${i.otherName}", "${i.otherName} версияһы")
+                                    },
+                                    text = i.description,
+                                    photos = i.evidenceUrls,
+                                )
+                            }
                         }
                     }
                     if (i.respondentStatement.isNotBlank()) {
@@ -781,7 +789,10 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                             lineHeight = FairTitleLine,
                                         )
                                         Text(
-                                            appText(
+                                            if (i.isDriverDisruption) appText(
+                                                "Расскажи, почему пришлось отменить бронь или рейс. Объяснение прочитает модератор.",
+                                                "Ни өсөн бронде йәки рейсты кире алырға тура килгәнен һөйлә. Аңлатманы модератор уҡый.",
+                                            ) else appText(
                                                 "Мы не решаем ничего, пока не услышим тебя. Пиши спокойно и по делу — читать будет человек.",
                                                 "Һине ишетмәйенсә бер нәмә лә хәл итмәйбеҙ. Тыныс һәм эшлекле яҙ — уны кеше уҡыясаҡ.",
                                             ),
@@ -1070,7 +1081,8 @@ private fun IncidentHeaderCard(i: IncidentDto) {
                 Text(it, color = CanonMutedStrong, fontSize = FairBody, lineHeight = FairBodyLine)
             }
             Text(
-                appText("Вторая сторона: ", "Икенсе яҡ: ") + i.otherName + " · " + formatDepart(i.createdAt),
+                (if (i.isSystemIncident) incidentSystemSourceLabel()
+                else appText("Вторая сторона: ", "Икенсе яҡ: ") + i.otherName) + " · " + formatDepart(i.createdAt),
                 color = CanonMuted,
                 fontSize = FairMeta,
                 lineHeight = FairMetaLine,
@@ -1229,10 +1241,13 @@ private fun IncidentVerdictCard(i: IncidentDto) {
     AppCard {
         Column(Modifier.padding(FairCardPad), verticalArrangement = Arrangement.spacedBy(FairGap)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusBadge(Icons.Default.CheckCircle, CanonGreen2, CanonMint)
+                val disruptionConfirmed = i.isDriverDisruption && i.resolution == DRIVER_DISRUPTION_CONFIRMED
+                if (disruptionConfirmed) StatusBadge(Icons.Default.Report, CanonWarn, CanonWarnBg)
+                else StatusBadge(Icons.Default.CheckCircle, CanonGreen2, CanonMint)
                 Spacer(Modifier.width(FairGap))
                 Text(
-                    appText("Решение", "Ҡарар"),
+                    if (i.isDriverDisruption) driverDisruptionResolutionLabel(i.resolution)
+                    else appText("Решение", "Ҡарар"),
                     color = CanonText,
                     fontWeight = FontWeight.Bold,
                     fontSize = FairTitle,
@@ -1245,6 +1260,13 @@ private fun IncidentVerdictCard(i: IncidentDto) {
                 fontSize = FairBody,
                 lineHeight = FairBodyLine,
             )
+            if (i.isDriverDisruption && i.appealStatus in listOf("upheld", "overturned")) {
+                Text(
+                    if (i.appealStatus == "upheld") appText("Решение осталось в силе", "Ҡарар үҙ көсөндә ҡалды")
+                    else appText("Решение изменено по апелляции", "Ялыу буйынса ҡарар үҙгәртелде"),
+                    color = CanonMutedStrong, style = CanonCaption,
+                )
+            }
             if (i.compensationKop > 0) {
                 Surface(color = CanonMint, shape = CanonItemShape) {
                     Column(

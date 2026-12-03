@@ -16,7 +16,7 @@ from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
 from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
-from .. import rideshare_replacement
+from .. import rideshare_disruption, rideshare_replacement
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -2211,7 +2211,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Итог был такой: места возвращались из устаревшего seats_left → в поездке «освобождалось»
         # больше мест, чем есть в машине (аудит 2026-08-07).
         if not keyed:
-            if settings.rideshare_replacement_enabled:
+            if settings.rideshare_replacement_enabled or rideshare_disruption.enabled():
                 ride_reschedule.lock_sqlite_ride(session, ride.id)
             ride = session.exec(select(Ride).where(Ride.id == booking.ride_id)
                                 .with_for_update().execution_options(populate_existing=True)).first()
@@ -2292,22 +2292,25 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
                 raise herr(409, "Бронь уже изменилась — обнови экран", "Бронь үҙгәргән инде — экранды яңырт")
             return _cancel_booking(booking_id, body, user, session, attempts=attempts - 1,
                                    background=background, keyed=keyed)
+        disruption_notice = (rideshare_disruption.record(session, booking, ride, when)
+                             if user.id == ride.driver_id and _raw_reason != "no_show" else None)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;
         # статус брони уже сменили выше, поэтому нетронутый снимок пересчитается из живых броней.
         if ride_seats.holds_seat(booking):
             ride_seats.release(session, ride.id,
                                ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop),
                                booking.seats)
+        def notify():
+            if disruption_notice is not None:
+                send_recorded_notification(session, disruption_notice)
+            _notify_booking_cancelled(session, booking, ride, user.id, declined, причина_код, background)
+
         if keyed:
             session.refresh(booking)
-            return idempotency.booking_applied(
-                session, booking, ride, user.id,
-                after_commit=lambda: _notify_booking_cancelled(session, booking, ride, user.id,
-                                                              declined, причина_код, background),
-            )
+            return idempotency.booking_applied(session, booking, ride, user.id, after_commit=notify)
         session.commit()
         session.refresh(booking)
-        _notify_booking_cancelled(session, booking, ride, user.id, declined, причина_код, background)
+        notify()
     return _booking_result(session, booking, ride, user.id, keyed)
 
 

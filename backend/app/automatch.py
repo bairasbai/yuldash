@@ -19,6 +19,7 @@ from datetime import timedelta
 
 from sqlmodel import Session, select
 
+from . import rideshare_disruption
 from .config import settings
 from .db import engine
 from .models import DeviceToken, RequestResponse, RideRequest
@@ -108,6 +109,9 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
         RequestResponse.request_id.in_(request_ids), RequestResponse.status == "offered",
     )).all():
         offers_by_request.setdefault(o.request_id, []).append(o)
+    restrictions = rideshare_disruption.active_restrictions(
+        session, utcnow(), {o.driver_id for offers in offers_by_request.values() for o in offers if o.ride_id is None},
+    )
     for req in active:
         # Только пассажир БЕЗ приложения: сам принять не может → это «помощь». Есть приложение → выбирает сам.
         if req.passenger_id in with_device:
@@ -116,7 +120,10 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
         # Отстранённого и заблокированного отсеиваем ЗДЕСЬ, а не полагаемся на отказ при приёме:
         # иначе один негодный отклик уводил бы всю заявку в except ниже, и человек без приложения
         # остался бы без машины при живых честных откликах (аудит 2026-08-12, волна 46).
-        offers = [o for o in offers if may_ride_together(session, req.passenger_id, o.driver_id)]
+        offers = [
+            o for o in offers if not rideshare_disruption.blocks_offer(o, req, restrictions)
+            and may_ride_together(session, req.passenger_id, o.driver_id)
+        ]
         needs_traveler = request_traveler_mode(req) != "self"
         if needs_traveler:
             offers = [o for o in offers if (o.last_offer_by or "driver") == "driver"]
@@ -129,7 +136,9 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
             if not dry_run:
                 for best in _rank_responses(session, offers):
                     if request_traveler_waiting(session, best.id):
+                        session.rollback()
                         break
+                    session.rollback()
             continue
         best = _best_response(session, offers)
         if dry_run:
@@ -138,6 +147,7 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
         try:
             accept_request_response(session, best)
         except Exception as e:  # заявка уже закрыта/ошибка — пропускаем одну, не роняем весь проход
+            session.rollback()
             print(f"  заявка #{req.id}: пропуск ({type(e).__name__}: {e})")
             continue
         matched.append((req.id, best.id))

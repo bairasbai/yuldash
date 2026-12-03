@@ -13,6 +13,7 @@ from .errors import herr
 from .flood import TOO_MANY_RIDES
 from .idempotency import Command, CommandInput, Scope
 from .ride_timetable import INVALID_TIMETABLE
+from .rideshare_disruption import BLOCKED_CODE
 from .logs import log
 from .models import CommandReceipt
 from .schemas import RideSeriesIn, RideSeriesItem, RideSeriesOut
@@ -26,6 +27,10 @@ DATE_KEY_SUFFIX_LENGTH = 13
 
 REFUSALS = {
     "stop_boarding_times_invalid": INVALID_TIMETABLE,
+    BLOCKED_CODE: (
+        409, "Новые поездки Попутки временно недоступны. Решение есть в разделе «Разборы».",
+        "Попутканың яңы сәфәрҙәре ваҡытлыса мөмкин түгел. Ҡарар «Тикшереүҙәр» бүлегендә бар.",
+    ),
     "time_passed": (400, "Время выезда уже прошло", "Сығыу ваҡыты үтеп киткән"),
     "rest_block": (403, "После смены доступна одна попутка домой.", "Сменанан һуң өйгә бер юлдаш сәфәре мөмкин."),
     "too_many_rides": (429, *TOO_MANY_RIDES),

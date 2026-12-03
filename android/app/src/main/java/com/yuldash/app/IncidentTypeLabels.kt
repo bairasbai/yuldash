@@ -1,6 +1,7 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.Composable
+import com.yuldash.app.data.IncidentDto
 
 // Типы споров — ровно те, что принимает сервер (safety_logic.INCIDENT_TYPES).
 // Неизвестный тип он отвергнет, поэтому список здесь и там должен совпадать.
@@ -31,8 +32,26 @@ internal val incidentTypesParcel = listOf(
     IncidentTypeUi("wrong_contents", "Внутри не то", "Эсендә башҡа нәмә"),
 )
 
+private const val DRIVER_DISRUPTION_TYPE = "rideshare_driver_disruption"
+internal const val DRIVER_DISRUPTION_CONFIRMED = "late_disruption_confirmed"
+
+internal val IncidentDto.isDriverDisruption: Boolean get() = type == DRIVER_DISRUPTION_TYPE
+internal val IncidentDto.isSystemIncident: Boolean get() = reporterRole == "system"
+
 @Composable
-internal fun incidentTypeLabel(key: String): String =
-    (incidentTypesRide + incidentTypesParcel + overbookingIncident).firstOrNull { it.key == key }
+internal fun incidentSystemSourceLabel(): String = appText("Случай зарегистрировал Юлдаш", "Осраҡты Юлдаш теркәгән")
+
+@Composable
+internal fun driverDisruptionResolutionLabel(resolution: String): String = when (resolution) {
+    DRIVER_DISRUPTION_CONFIRMED -> appText("Срыв подтверждён", "Һуңлап кире алыу раҫланды")
+    "dismissed" -> appText("Срыв не засчитан", "Һуңлап кире алыу иҫәпкә алынманы")
+    else -> appText("Решение принято", "Ҡарар ҡабул ителде")
+}
+
+@Composable
+internal fun incidentTypeLabel(key: String): String = when (key) {
+    DRIVER_DISRUPTION_TYPE -> appText("Поздняя отмена водителем", "Йөрөтөүсе һуңлап кире алған")
+    else -> (incidentTypesRide + incidentTypesParcel + overbookingIncident).firstOrNull { it.key == key }
         ?.let { appText(it.ru, it.ba) }
         ?: appText("Спор", "Бәхәс")
+}

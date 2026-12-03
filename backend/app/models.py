@@ -920,6 +920,7 @@ class Incident(SQLModel, table=True):
     """Система «Справедливость»: спор по поездке с ДВУСТОРОННИМ разбором (в отличие от анонимной
     Report). Обе стороны слышимы (due process): заявитель описывает, обвинённый объясняется, админ
     решает соразмерно по лестнице и объясняет обеим. Дополняет Report, не заменяет. См. docs/trust-safety.md."""
+    __table_args__ = (Index("uq_incident_disruption_ride", "disruption_ride_id", unique=True),)
     id: Optional[int] = Field(default=None, primary_key=True)
     booking_id: Optional[int] = Field(default=None, index=True, foreign_key="booking.id")
     # Спор по доставке (аудит 2026-07-26): «груз разбит/потерян» — та же машина разбора, что
@@ -958,6 +959,14 @@ class Incident(SQLModel, table=True):
     resolved_by: Optional[int] = Field(default=None, foreign_key="user.id")
     overbooking_rank_at: Optional[datetime] = None
     overbooking_rank_ride_id: Optional[int] = None  # группа решений сохраняется после обезличивания брони
+    disruption_ride_id: Optional[int] = None
+    disruption_at: Optional[datetime] = None
+    disruption_pickup_at: Optional[datetime] = None
+    disruption_route: Optional[str] = None
+    disruption_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    disruption_confirmed_at: Optional[datetime] = None
+    disruption_restriction_at: Optional[datetime] = None
+    disruption_partner_id: Optional[int] = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     resolved_at: Optional[datetime] = None

@@ -105,6 +105,7 @@ class Settings(BaseSettings):
     rideshare_schedule_change_enabled: bool = False
     rideshare_control_call_enabled: bool = False
     rideshare_replacement_enabled: bool = False
+    rideshare_disruption_enabled: bool = False
     order_stuck_hours: int = 6               # заказ «в пути» дольше N часов → авто-закрытие (телефон сел)
     order_offer_stale_min: int = 3           # оффер висит дольше N минут без ответа → двигаем дальше
     order_wait_max_min: int = 20             # сколько максимум ждём машину в очереди «рядом никого»

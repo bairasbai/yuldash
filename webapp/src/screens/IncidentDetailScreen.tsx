@@ -22,6 +22,13 @@ import { LoadingList } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconHeart, IconShield, IconWarn } from "../components/Icons";
 import { formatWhen, rubLabel } from "../utils/format";
+import {
+  LATE_DISRUPTION_DESCRIPTION,
+  LATE_DISRUPTION_TITLE,
+  LATE_DISRUPTION_TYPE,
+  lateDisruptionAppealSuffix,
+  lateDisruptionResolutionLabel,
+} from "../utils/lateDisruption";
 import { incidentStatusLabel } from "./FairnessCenterScreen";
 
 type Status = "loading" | "error" | "ready";
@@ -105,14 +112,19 @@ export default function IncidentDetailScreen() {
     }
   }
 
+  const disruption = inc?.type === LATE_DISRUPTION_TYPE;
   const canRespond = inc?.status === "awaiting_response" && inc.my_role === "respondent";
   const canPeace =
-    inc != null && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
-  const canAppeal = inc?.status === "resolved" && !inc.appeal_text;
+    inc != null && !disruption && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
+  const canAppeal = inc?.status === "resolved" && !inc.appeal_text &&
+    (!disruption || (inc.my_role === "respondent" && !inc.appeal_status));
 
   return (
     <>
-      <SubHeader title={appText("Разбор спора", "Бәхәсте ҡарау")} onBack={() => navigate(-1)} />
+      <SubHeader
+        title={status === "ready" && disruption ? appText(...LATE_DISRUPTION_TITLE) : appText("Разбор спора", "Бәхәсте ҡарау")}
+        onBack={() => navigate(-1)}
+      />
 
       {status === "loading" && <LoadingList count={2} />}
 
@@ -137,8 +149,8 @@ export default function IncidentDetailScreen() {
               {incidentStatusLabel(inc.status, appText)}
             </div>
             <p className="act-card__text" style={{ marginBottom: 0 }}>
-              {appText("Вторая сторона: ", "Икенсе яҡ: ")}
-              {inc.other_name} · {formatWhen(inc.created_at, ru)}
+              {!disruption && <>{appText("Вторая сторона: ", "Икенсе яҡ: ")}{inc.other_name} · </>}
+              {formatWhen(inc.created_at, ru)}
               {inc.booking_route && (
                 <>
                   <br />
@@ -150,13 +162,15 @@ export default function IncidentDetailScreen() {
 
           {/* Версия заявителя */}
           <h2 className="section-title">
-            {inc.my_role === "reporter"
-              ? appText("Твоя версия", "Һинең версия")
-              : appText(`Версия ${inc.other_name}`, `${inc.other_name} версияһы`)}
+            {disruption
+              ? appText("Зафиксировано Юлдашем", "Юлдаш теркәгән")
+              : inc.my_role === "reporter"
+                ? appText("Твоя версия", "Һинең версия")
+                : appText(`Версия ${inc.other_name}`, `${inc.other_name} версияһы`)}
           </h2>
           <div className="money-row" style={{ marginTop: 8 }}>
             <p style={{ margin: 0 }}>
-              {inc.description || appText("Без описания", "Тасуирламаһыҙ")}
+              {inc.description || (disruption ? appText(...LATE_DISRUPTION_DESCRIPTION) : appText("Без описания", "Тасуирламаһыҙ"))}
             </p>
             {inc.evidence_urls.filter(evidenceSrc).length > 0 && (
               <div className="doc-photos" style={{ marginTop: 10 }}>
@@ -224,14 +238,17 @@ export default function IncidentDetailScreen() {
           )}
 
           {/* Решение */}
-          {inc.status === "resolved" && (
+          {(inc.status === "resolved" || (disruption && inc.status === "appealed" && !!inc.resolution)) && (
             <>
               <h2 className="section-title">{appText("Решение", "Ҡарар")}</h2>
               <div className="act-card act-card--mint">
-                <p className="act-card__text" style={{ margin: 0 }}>
-                  {inc.resolution_note || appText("Решение принято.", "Ҡарар ҡабул ителде.")}
-                </p>
-                {inc.compensation_kop > 0 && (
+                {disruption && <div className="act-card__title">{lateDisruptionResolutionLabel(inc.resolution, appText)}</div>}
+                {(!disruption || !!inc.resolution_note) && (
+                  <p className="act-card__text" style={{ margin: 0 }}>
+                    {inc.resolution_note || appText("Решение принято.", "Ҡарар ҡабул ителде.")}
+                  </p>
+                )}
+                {!disruption && inc.compensation_kop > 0 && (
                   <div className="info-row" style={{ marginTop: 10 }}>
                     <span className="info-row__k">{appText("Компенсация", "Компенсация")}</span>
                     <span className="info-row__v">{rubLabel(inc.compensation_kop)}</span>
@@ -252,6 +269,7 @@ export default function IncidentDetailScreen() {
             <div className="act-card">
               <div className="act-card__title">
                 <IconWarn size={18} /> {appText("Апелляция", "Ялыу")}
+                {disruption && lateDisruptionAppealSuffix(inc.appeal_status, appText)}
               </div>
               <p className="act-card__text" style={{ marginBottom: 0 }}>
                 {inc.appeal_text}
