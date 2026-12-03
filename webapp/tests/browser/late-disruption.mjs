@@ -232,12 +232,131 @@ async function scenario(browser, lang, theme) {
   }
 }
 
+async function detourAdminScenario(browser, lang, theme) {
+  const t = (ru, ba) => lang === "ru" ? ru : ba;
+  const reported = "Высадили у поворота.";
+  const title = t("Согласованный заезд сорвался", "Килешелгән өҫтәмә инеү өҙөлдө");
+  const explanation = "Проверены отметки и версия водителя.";
+  const availableAt = "2030-04-10T08:00:00";
+  let detour = {
+    id: 84, type: "rideshare_agreed_detour", status: "under_review", booking_id: 106,
+    reporter_name: "Пассажир", respondent_name: "Водитель", booking_route: routeName,
+    reporter_phone: "", respondent_phone: "", description: reported, respondent_statement: statement,
+    evidence_urls: [], respondent_evidence_urls: [], appeal_text: "", appeal_status: "",
+    severe: false, resolution: "", created_at: availableAt,
+    detour_context: {
+      kind: "dropoff", proposal_version: 4, agreed_at: availableAt, departed_at: availableAt,
+      boarded_at: availableAt, cancelled_at: "2030-04-10T09:00:00",
+      completed_at: null, passenger_confirmed_at: null,
+      driver_reported_emergency: "detour_emergency_impassable_road",
+    },
+  };
+  const sent = [];
+  const { context, page } = await authenticatedPage(browser, "admin", lang, theme, ({ path, query, method, request }) => {
+    if (path === adminPath && method === "GET") {
+      return { json: query.get("status") === detour.status ? [detour] : [] };
+    }
+    if (path === adminPath + "/84/resolve" && method === "POST") {
+      const body = request.postDataJSON();
+      sent.push(body);
+      if (body.expected_detour_revision !== detour.detour_revision) {
+        return { status: 409, json: { detail: staleMessage } };
+      }
+      const appealStatus = detour.status !== "appealed" ? ""
+        : body.resolution === detour.resolution ? "upheld" : "overturned";
+      detour = {
+        ...detour, status: "resolved", resolution: body.resolution, resolution_note: body.note,
+        detour_revision: detour.detour_revision + 1, appeal_status: appealStatus,
+      };
+      return { json: detour };
+    }
+  });
+  try {
+    await page.goto(origin + adminPath);
+    const card = page.locator("article").filter({ hasText: title });
+    const open = card.getByRole("button", { name: t("Принять решение", "Ҡарар ҡабул итеү"), exact: true });
+    const refresh = card.getByRole("button", { name: t("Обновить разбор", "Ҡарауҙы яңыртыу"), exact: true });
+    const save = card.getByRole("button", { name: t("Сохранить решение", "Ҡарарҙы һаҡлау"), exact: true });
+    const confirm = card.getByRole("radio", { name: t("Подтвердить нарушение", "Ҡағиҙә боҙолоуын раҫларға") });
+    const dismiss = card.getByRole("radio", { name: t("Нарушение не подтвердилось", "Ҡағиҙә боҙолоуы раҫланманы") });
+    const firstConfirmed = lang === "ru";
+    const overturned = theme === "light";
+    const secondConfirmed = overturned ? !firstConfirmed : firstConfirmed;
+    const first = firstConfirmed ? confirm : dismiss;
+    const second = secondConfirmed ? confirm : dismiss;
+    const noteBox = card.getByRole("textbox", { name: t("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма") });
+
+    await card.getByText(reported).waitFor();
+    await card.getByText(t("Для высадки", "Төшөү өсөн")).waitFor();
+    await card.getByText(t("Причина со слов водителя", "Йөрөтөүсе һүҙҙәре буйынса сәбәп")).waitFor();
+    await card.getByText(t("Проезд закрыт", "Юл ябыҡ")).waitFor();
+    assert.equal(await card.getByText(t("Нет отметки", "Билдә юҡ"), { exact: true }).count(), 2);
+    await open.click();
+    assert.equal(await card.getByRole("radio").count(), 2);
+    assert.equal(await card.getByRole("switch").count(), 0);
+    await refresh.waitFor();
+    assert.equal(await save.count(), 0);
+    assert.equal(sent.length, 0);
+    detour = { ...detour, detour_revision: 0 };
+    await refresh.click();
+    await open.click();
+    await first.click();
+    assert.equal(await save.isDisabled(), true);
+    await noteBox.fill(explanation);
+    detour = { ...detour, respondent_statement: "Поступило новое объяснение.", detour_revision: 1 };
+    await save.click();
+    const conflict = card.getByRole("alert");
+    await conflict.waitFor();
+    assert.equal(await conflict.textContent(), staleMessage[lang]);
+    assert.equal(await save.count(), 0);
+    await refresh.click();
+    await card.getByText(detour.respondent_statement).waitFor();
+    await open.click();
+    assert.equal(await noteBox.inputValue(), "");
+    await first.click();
+    await noteBox.fill(explanation);
+    await save.click();
+    await card.waitFor({ state: "hidden" });
+
+    await page.getByRole("button", { name: t("Решённые", "Хәл ителгән"), exact: true }).click();
+    await card.getByText(explanation).waitFor();
+    assert.equal(await card.getByRole("button", { name: t("Пересмотреть решение", "Ҡарарҙы ҡабат ҡарау") }).count(), 0);
+
+    detour = { ...detour, status: "appealed", appeal_status: "requested", appeal_text: appealText, detour_revision: 3 };
+    await page.getByRole("button", { name: t("Апелляции", "Ялыуҙар"), exact: true }).click();
+    await card.getByText(appealText).waitFor();
+    await open.click();
+    await second.click();
+    await noteBox.fill(explanation);
+    await save.click();
+    await card.waitFor({ state: "hidden" });
+    assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+    const decision = (confirmed, revision) => ({
+      resolution: confirmed ? "detour_violation_confirmed" : "dismissed",
+      fault: confirmed ? "respondent" : "none", note: explanation, expected_detour_revision: revision,
+    });
+    assert.deepEqual(sent, [decision(firstConfirmed, 0), decision(firstConfirmed, 1), decision(secondConfirmed, 3)]);
+    await page.getByRole("button", { name: t("Решённые", "Хәл ителгән"), exact: true }).click();
+    await card.getByText(overturned
+      ? t("Апелляция · прежнее решение отменено", "Ялыу · элекке ҡарар ғәмәлдән сығарылды")
+      : t("Апелляция · решение оставлено в силе", "Ялыу · ҡарар үҙ көсөндә ҡалды"), { exact: true }).waitFor();
+    await card.getByText(secondConfirmed
+      ? t("Нарушение подтверждено", "Ҡағиҙә боҙолоуы раҫланды")
+      : t("Не подтвердилось", "Раҫланманы"), { exact: true }).waitFor();
+    console.log("Detour review", lang, theme, "missing/stale revision, verdict and appeal", detour.appeal_status);
+  } finally {
+    await context.close();
+  }
+}
+
 let browser;
 try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
   for (const lang of ["ru", "ba"])
-    for (const theme of ["light", "dark"])
+    for (const theme of ["light", "dark"]) {
       await scenario(browser, lang, theme);
+      await detourAdminScenario(browser, lang, theme);
+    }
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));

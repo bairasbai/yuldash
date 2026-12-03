@@ -731,6 +731,18 @@ export function handleSos(id: number, note = ""): Promise<{ ok: boolean; status:
 }
 
 // ----------------------------- 20. Разбор споров -----------------------------
+export interface DetourContext {
+  kind: "pickup" | "dropoff";
+  proposal_version: number;
+  agreed_at: string;
+  departed_at: string;
+  boarded_at: string | null;
+  cancelled_at: string | null;
+  completed_at: string | null;
+  passenger_confirmed_at: string | null;
+  driver_reported_emergency: string | null;
+}
+
 /** Спор глазами админа: обе версии, телефоны сторон (чтобы позвонить), фото. */
 export interface AdminIncident {
   id: number;
@@ -763,6 +775,8 @@ export interface AdminIncident {
   disruption_revision?: number | null;
   disruption_at?: string | null;
   disruption_pickup_at?: string | null;
+  detour_context?: DetourContext;
+  detour_revision?: number;
 }
 
 export function fetchAdminIncidents(
@@ -787,6 +801,7 @@ export function resolveIncident(
     exclude_rating?: boolean;
     shield?: boolean;
     expected_disruption_revision?: number;
+    expected_detour_revision?: number;
   }
 ): Promise<AdminIncident> {
   return apiPost<AdminIncident>(`/admin/incidents/${id}/resolve`, body);
