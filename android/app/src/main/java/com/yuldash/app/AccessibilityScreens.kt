@@ -750,8 +750,8 @@ internal fun CreatePassengerRequestScreen(
     onMyTrips: () -> Unit = onBack,
 ) {
     val submitOwner = remember { ApiClient.queueSessionGeneration() }
-    var from by remember { mutableStateOf("Баймаҡ") }
-    var to by remember { mutableStateOf("Сибай") }
+    var from by remember { mutableStateOf("") }
+    var to by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("") }
     var seats by remember { mutableStateOf("1") }
     var category by remember { mutableStateOf("regular") }
@@ -885,7 +885,6 @@ internal fun CreatePassengerRequestScreen(
 }
 
 /**
- * Чистая валидация формы «Заявка пассажира»: обязательны маршрут (откуда/куда), дата/время и цена.
  * У обычной заявки обязательны обе точки маршрута. Время и потолок бюджета пассажир указывает по желанию.
  */
 internal fun passengerRequestValid(from: String, to: String): Boolean =
