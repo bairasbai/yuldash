@@ -39,6 +39,7 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
     await changeSyntheticTime("UPDATE ride SET depart_at = ? WHERE id = ? AND status = 'active'", minutesAgo(45), ride.id);
     await openTrip();
     if (android) {
+      await A.scrollTap(/^Я выехал$/);
       await A.scrollTap(/^Подъезжаю$/);
       await A.scrollTap(/^Контрольный звонок$/);
       const deadline = Date.now() + 12000;
@@ -52,6 +53,7 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
       A.back();
       await A.scrollTo("Подтвердить попытку звонка");
     } else {
+      await P.click(page, P.btn(page, /^Я выехал$/), "depart toward the booked stop");
       await P.click(page, P.btn(page, /^Подъезжаю$/).first(), "arrive for the booked stop");
       await P.click(page, P.btn(page, /^Контрольный звонок$/), "open the passenger contact");
       // Exercise the real link handler without handing the synthetic number to the host OS.
@@ -77,8 +79,9 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
       Boolean(state().control_call_at) && state().status === "confirmed", "one successful confirmation starts waiting");
     if (android) {
       await A.scrollTo(/^Не пришёл — можно отметить с /);
-      const action = A.actionNode(A.find(A.dump(), "Не пришёл"));
-      sc.check(action?.enabled !== "true", "Android disables no-show before the waiting period ends");
+      const label = await A.scrollTo(/^Не пришёл$/);
+      sc.check(label.enabled === "false" || label.parent?.enabled === "false",
+        "Android displays a disabled no-show action before the waiting period ends");
     } else {
       const action = P.btn(page, /^Не пришёл$/);
       await action.waitFor({ timeout: 20000 });
