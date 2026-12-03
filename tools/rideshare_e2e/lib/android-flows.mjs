@@ -307,9 +307,8 @@ export async function openMyBooking({ route, status = null, action = /^(Откр
   for (let i = 0; i < 12; i++) {
     const nodes = A.dump();
     for (const r of nodes.filter((n) => n.text === route)) {
-      if (cardText && !below(nodes, r, cardText instanceof RegExp ? cardText : containsRe(cardText), 520)) continue;
-      if (status && !below(nodes, r, status, 400)) continue;
-      const act = below(nodes, r, action, 900);
+      const price = typeof cardText === "string" ? containsRe(cardText) : cardText;
+      const act = A.tripCardAction(nodes, r, { action, status, price });
       if (!act || act.box[3] > h * 0.88) continue;
       A.tapXY(...A.center(act));
       await sleep(2000);
