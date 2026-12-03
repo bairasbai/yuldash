@@ -3,6 +3,7 @@ import { all, button, bundleComponent, checker, langMock, mount, ofType, text } 
 
 const t = checker();
 globalThis.window ??= { setTimeout, clearTimeout };
+globalThis.document ??= { addEventListener() {}, removeEventListener() {} };
 const towns = [
   { id: 1, name_ru: "Берёзовка", name_ba: "Ҡайынлыҡ", district: "Иглинский р-н", kind: "village", region: "РБ" },
   { id: 2, name_ru: "Берёзовка", name_ba: "Ҡайынлыҡ", district: "Уфимский р-н", kind: "village", region: "РБ" },
@@ -89,6 +90,27 @@ await t.test("русское и башкирское имя той же запи
 });
 
 for (const lang of ["ru", "ba"]) {
+  const City = await bundleComponent("src/components/CityField.tsx", {
+    mocks: { "/api/geo": geoMock, "/i18n/lang": langMock(lang) },
+  });
+  await t.test(`${lang}: публикация сохраняет район выбранного села, остальные формы сохраняют прежнее название`, async () => {
+    for (const keepVillageDistrict of [false, true]) {
+      fresh();
+      const picked = [];
+      const h = mount(City, { label: "Куда", value: lang === "ru" ? "Бер" : "Ҡай", keepVillageDistrict,
+        onChange: value => picked.push(value) });
+      try {
+        h.render(); await h.settle();
+        await new Promise(resolve => setTimeout(resolve, 280)); await h.settle();
+        const options = all(h.tree).filter(node => node.type === "button" && node.props.className === "city-field__item");
+        assert.equal(options.length, 2);
+        options.find(node => text(node).includes("Уфимский р-н")).props.onClick();
+        const name = lang === "ru" ? "Берёзовка" : "Ҡайынлыҡ";
+        assert.deepEqual(picked, [keepVillageDistrict ? `${name} (Уфимский р-н)` : name]);
+      } finally { h.unmount(); }
+    }
+  });
+
   const L = (ru, ba) => lang === "ba" ? ba : ru;
   const Field = await bundleComponent("src/components/StopSuggestField.tsx", {
     mocks: { "/api/geo": geoMock, "/api/client": clientMock, "/i18n/lang": langMock(lang) },

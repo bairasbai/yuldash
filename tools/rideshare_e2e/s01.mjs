@@ -1,6 +1,6 @@
 // W1-E2E-01 — main trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag]
+// node s01.mjs A|B [runTag] [pilot]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
@@ -10,8 +10,18 @@ const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:
 A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
 const sc = new Scenario(`W1-E2E-01-${pair}-${tag}`, { requirement: "W1-E2E-01", pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger" });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
-const R = { from: "Уфа", to: "Мелеуз", stops: ["Стерлитамак", "Салават"], pickup: "Стерлитамак", dropoff: "Салават" };
-const MSG1 = (pair === "A" ? "Здравствуйте! Я у автовокзала в Стерлитамаке" : "Добрый день! Буду у автовокзала Стерлитамака") + `, рейс за ${PRICE} ₽`;
+const pilot = process.argv[4] === "pilot";
+const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
+const R = pilot
+  ? pair === "A"
+    ? { from: "Сибай", to: "Кусеево", stops: pilotStops }
+    : { from: "Кусеево", to: "Сибай", stops: [...pilotStops].reverse() }
+  : { from: "Уфа", to: "Мелеуз", stops: ["Стерлитамак", "Салават"], pickupChip: "Автовокзал Южный" };
+const [pickup, dropoff] = R.stops;
+// The route filters show the catalog labels, while booking stores the exact stop strings.
+const [fromChoice, toChoice] = R.stops.map((stop) => pilot ? stop.split("(")[0].trim() : stop);
+const section = `${pickup} → ${dropoff}`;
+const MSG1 = `Здравствуйте! Встречаемся на остановке ${pickup}, рейс за ${PRICE} ₽`;
 const MSG2 = (pair === "A" ? "Вижу вас, подъезжаю через пять минут" : "Хорошо, жду вас у входа") + `, рейс за ${PRICE} ₽`;
 let pwa;
 
@@ -31,39 +41,43 @@ await runScenario(sc, async () => {
 
   // 1. Publication
   await sc.step("publish ride with two stops", async () => {
-    if (pair === "A") await P.publishRide(page, { from: R.from, to: R.to, pickupChip: "Автовокзал Южный", departAt: depart.date, seats: 3, price: PRICE, stops: R.stops });
+    if (pair === "A") await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date, seats: 3, price: PRICE, stops: R.stops });
     else await AF.publishRide({ from: R.from, to: R.to, stops: R.stops, hh: depart.hh, mm: depart.mm, day: depart.day, seats: 3, price: PRICE });
   });
   const ride = lastRideOf(driverAcc);
   sc.facts.ride_id = ride.id;
+  const storedPlace = (name) => pilot && name === "Кусеево" ? "Кусеево (Баймакский р-н)" : name;
+  const route = `${storedPlace(R.from)} → ${storedPlace(R.to)}`;
+  sc.check(ride.from_city === storedPlace(R.from) && ride.to_city === storedPlace(R.to),
+    "the correct endpoints and direction are stored", { expected: route, stored: [ride.from_city, ride.to_city] });
   const storedDeparture = new Date(ride.depart_at.replace(" ", "T") + "Z");
   sc.check(Math.abs(storedDeparture.getTime() - depart.date.getTime()) < 60_000,
     "published departure matches the planned minute", { stored: ride.depart_at, planned: depart.date.toISOString() });
-  sc.check(ride.price === PRICE && ride.waypoints === "Стерлитамак | Салават" && ride.seats_left === 3 && ride.status === "active",
+  sc.check(ride.price === PRICE && ride.waypoints === R.stops.join(" | ") && ride.seats_left === 3 && ride.status === "active",
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
 
   // 2-3. Search by stops, choose pickup and dropoff, book
   await sc.step("search by stops and open the card", async () => {
     if (pair === "A") {
-      const card = await AF.searchAndOpen({ from: R.pickup, to: R.dropoff, cardText: `${PRICE} ₽` });
+      const card = await AF.searchAndOpen({ from: fromChoice, to: toChoice, cardText: `${PRICE} ₽` });
       sc.facts.android_card = card;
       const nodes = A.dump();
       sc.check(!A.find(nodes, "Позвонить"), "Android: no call button before booking");
       const note = await A.scrollTo(/^Телефон откроется после подтверждения/).catch(() => null);
       sc.check(!!note, "Android: «phone opens after confirmation» note on ride details");
     } else {
-      const seg = await P.searchRide(page, { from: R.pickup, to: R.dropoff, routeText: "Уфа → Мелеуз", cardText: `${PRICE} ₽` });
-      sc.check(/Твой участок: Стерлитамак → Салават/.test(seg), "PWA card shows the passenger segment", { seg: seg.replace(/\s+/g, " ").slice(0, 120) });
+      const seg = await P.searchRide(page, { from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽` });
+      sc.check(seg.includes(`Твой участок: ${section}`), "PWA card shows the passenger segment", { seg: seg.replace(/\s+/g, " ").slice(0, 120) });
     }
   });
   await sc.step("choose pickup/dropoff and book", async () => {
-    if (pair === "A") await AF.chooseStopsAndBook({ pickup: R.pickup, dropoff: R.dropoff });
-    else await P.bookRide(page, { pickup: R.pickup, dropoff: R.dropoff });
+    if (pair === "A") await AF.chooseStopsAndBook({ pickup, dropoff });
+    else await P.bookRide(page, { pickup, dropoff });
   });
   const pid = userIdOf(passAcc);
   let b = booking(ride.id, pid);
   sc.facts.booking_id = b?.id;
-  sc.check(b && b.status === "pending" && b.pickup_stop === R.pickup && b.dropoff_stop === R.dropoff && b.seats === 1,
+  sc.check(b && b.status === "pending" && b.pickup_stop === pickup && b.dropoff_stop === dropoff && b.seats === 1,
     "booking pending with chosen pickup and dropoff", { booking_id: b?.id, status: b?.status, pickup: b?.pickup_stop, dropoff: b?.dropoff_stop });
 
   // contacts closed before confirmation (both sides)
@@ -90,13 +104,13 @@ await runScenario(sc, async () => {
   // 5. Passenger sees confirmation, phone and boarding code
   await sc.step("passenger sees confirmation, phone and boarding code", async () => {
     if (pair === "A") {
-      await AF.openMyBooking({ route: "Уфа → Мелеуз", status: "Подтверждена", action: /^Открыть поездку$/, cardText: `${PRICE} ₽` });
+      await AF.openMyBooking({ route, status: "Подтверждена", action: /^Открыть поездку$/, cardText: `${PRICE} ₽` });
       await A.waitFor("Позвонить", { timeout: 30000 });
       const code = await A.waitFor(/^\d{6}$/, { timeout: 20000 });
       sc.check(code.text === b.boarding_code, "Android shows the same boarding code as the server", {});
       A.screencap("android-passenger-confirmed-trip");
     } else {
-      await P.openMyTrip(page, { route: "Уфа → Мелеуз", cardText: `${PRICE} ₽` });
+      await P.openMyTrip(page, { route, cardText: `${PRICE} ₽` });
       await page.getByText("Код посадки").first().waitFor({ timeout: 30000 });
       const shown = await page.locator("text=/^\\d{6}$/").first().innerText();
       sc.check(shown.trim() === b.boarding_code, "PWA shows the same boarding code as the server");
@@ -151,7 +165,7 @@ await runScenario(sc, async () => {
     const after = A.pid();
     sc.check(before && after && before !== after, "Android process really restarted", { before, after });
     if (pair === "A") {
-      await AF.openMyBooking({ route: "Уфа → Мелеуз", status: "В пути", cardText: `${PRICE} ₽` });
+      await AF.openMyBooking({ route, status: "В пути", cardText: `${PRICE} ₽` });
       A.screencap("android-after-restart");
       await page.reload(); await sleep(2500);
       await P.openDriverCabinet(page);
@@ -161,7 +175,7 @@ await runScenario(sc, async () => {
       await A.scrollTo(/Пассажир в машине|В пути/);
       A.screencap("android-after-restart");
       await page.reload(); await sleep(2500);
-      await P.openMyTrip(page, { route: "Уфа → Мелеуз", cardText: `${PRICE} ₽` });
+      await P.openMyTrip(page, { route, cardText: `${PRICE} ₽` });
       await page.getByText(/В пути|Едем|Ты в машине|Водитель отметил посадку/).first().waitFor({ timeout: 20000 });
       await P.shot(page, "pwa-passenger-after-reload.png");
     }
@@ -178,7 +192,7 @@ await runScenario(sc, async () => {
   // 10-11. Two ratings and both receipts
   await sc.step("passenger rates driver and opens receipt", async () => {
     if (pair === "A") {
-      const seen = await AF.passengerRateAndReceipt({ stars: 5, route: "Уфа → Мелеуз", cardText: `${PRICE} ₽`, expect: ["Стерлитамак → Салават", `${PRICE} ₽`, driverAcc.firstName] });
+      const seen = await AF.passengerRateAndReceipt({ stars: 5, route, cardText: `${PRICE} ₽`, expect: [section, `${PRICE} ₽`, driverAcc.firstName] });
       sc.check(true, "Android receipt shows segment, price and driver", { lines: seen.length });
     }
     else await P.passengerRateAndReceipt(page, { stars: 5, bookingId: b.id });
@@ -193,8 +207,8 @@ await runScenario(sc, async () => {
 
   // 12. History on both sides
   await sc.step("history on both sides", async () => {
-    if (pair === "A") { await AF.passengerHistory({ route: "Уфа → Мелеуз" }); await P.driverArchive(page, { route: "Уфа → Мелеуз" }); }
-    else { await AF.driverArchive({ route: "Уфа → Мелеуз" }); await P.passengerHistory(page, { route: "Уфа → Мелеуз" }); }
+    if (pair === "A") { await AF.passengerHistory({ route }); await P.driverArchive(page, { route }); }
+    else { await AF.driverArchive({ route }); await P.passengerHistory(page, { route }); }
   });
   const rideAfter = q1("SELECT seats_left, status FROM ride WHERE id = ?", ride.id);
   const others = q("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id)[0].n;

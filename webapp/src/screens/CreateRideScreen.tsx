@@ -630,6 +630,7 @@ export default function CreateRideScreen() {
           label={appText("Откуда", "Ҡайҙан")}
           value={from}
           onChange={setFrom}
+          keepVillageDistrict
           placeholder={appText("Город или село", "Ҡала йәки ауыл")}
         />
 
@@ -637,6 +638,7 @@ export default function CreateRideScreen() {
           label={appText("Куда", "Ҡайҙа")}
           value={to}
           onChange={setTo}
+          keepVillageDistrict
           placeholder={appText("Город или село", "Ҡала йәки ауыл")}
         />
 

@@ -1,6 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actionNode, checkedNode, find, parse, stopOption } from "./lib/android.mjs";
+import { actionNode, checkedNode, find, parse, stopOption, tripCardAction } from "./lib/android.mjs";
+
+test("the action stays attached to its trip card when the stop labels make it tall", () => {
+  const nodes = parse(`
+    <node bounds="[0,0][120,1800]">
+      <node bounds="[0,0][120,1050]">
+        <node bounds="[0,0][120,950]">
+          <node text="Сибай → Кусеево" bounds="[0,15][120,80]" />
+          <node text="Подтверждена" bounds="[0,160][120,185]" />
+          <node text="1 место · 510 ₽" bounds="[0,800][120,825]" />
+        </node>
+        <node clickable="true" enabled="true" bounds="[0,950][120,1040]">
+          <node text="Открыть поездку" bounds="[0,960][120,1030]" />
+        </node>
+      </node>
+      <node bounds="[0,1050][120,1800]">
+        <node text="Сибай → Кусеево" bounds="[0,1120][120,1150]" />
+        <node text="520 ₽" bounds="[0,1350][120,1370]" />
+        <node text="Открыть поездку" clickable="true" enabled="true" bounds="[0,1500][120,1560]" />
+      </node>
+    </node>`);
+  const first = find(nodes, "Сибай → Кусеево");
+  const second = find(nodes, "Сибай → Кусеево", { index: 1 });
+  const wanted = { action: "Открыть поездку", price: /510 ₽/, status: "Подтверждена" };
+  assert.deepEqual(tripCardAction(nodes, first, wanted).box, [0, 950, 120, 1040]);
+  assert.equal(tripCardAction(nodes, first, { ...wanted, price: /520 ₽/ }), null);
+  assert.equal(tripCardAction(nodes, second, wanted), null);
+});
 
 test("a checked stop remains selected when its row is no longer clickable", () => {
   const nodes = parse(`

@@ -273,7 +273,7 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
     }
     if (!target || target.box[3] >= height * 0.72) throw new Error("Stop field has no room for suggestions");
     A.tapXY(...A.center(target)); await sleep(400);
-    A.typeText(s);
+    A.typeText(s.split("(")[0].trim());
     await sleep(1800);
     const after = A.dump();
     const edit = after.filter((n) => n.class === "android.widget.EditText" && n.focused === "true")[0];
@@ -307,9 +307,8 @@ export async function openMyBooking({ route, status = null, action = /^(Откр
   for (let i = 0; i < 12; i++) {
     const nodes = A.dump();
     for (const r of nodes.filter((n) => n.text === route)) {
-      if (cardText && !below(nodes, r, cardText instanceof RegExp ? cardText : containsRe(cardText), 520)) continue;
-      if (status && !below(nodes, r, status, 400)) continue;
-      const act = below(nodes, r, action, 900);
+      const price = typeof cardText === "string" ? containsRe(cardText) : cardText;
+      const act = A.tripCardAction(nodes, r, { action, status, price });
       if (!act || act.box[3] > h * 0.88) continue;
       A.tapXY(...A.center(act));
       await sleep(2000);

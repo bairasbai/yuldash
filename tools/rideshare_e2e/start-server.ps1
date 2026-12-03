@@ -17,7 +17,7 @@ if (Test-Path -LiteralPath $DbPath) { throw 'Choose a fresh SQLite file for this
 $dbDir = Split-Path -Parent $DbPath
 if (-not (Test-Path -LiteralPath $dbDir -PathType Container)) { throw 'Create the test database directory first' }
 $envs = [ordered]@{
-  ENV='dev'; DATABASE_URL=('sqlite:///' + ($DbPath -replace '\\','/')); SMS_PROVIDER='mock'; SEED_DEMO='false';
+  ENV='dev'; DATABASE_URL=('sqlite:///' + ($DbPath -replace '\\','/')); SMS_PROVIDER='mock'; SEED_DEMO='false'; RIDESHARE_ENABLED='true';
   TELEGRAM_BOT_TOKEN=''; TELEGRAM_WEBHOOK_SECRET=''; ADMIN_TELEGRAM_CHAT_ID=''; ADMIN_PHONES='';
   FIREBASE_CREDENTIALS=''; SENTRY_DSN=''; VAPID_PRIVATE_KEY=''; VAPID_PUBLIC_KEY='';
   YANDEX_GEOCODER_KEY=''; YANDEX_ROUTER_KEY=''; YANDEX_WEATHER_KEY=''; YANDEX_VISION_KEY='';

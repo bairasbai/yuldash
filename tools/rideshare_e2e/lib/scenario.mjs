@@ -18,11 +18,11 @@ function distHash(dir) {
 export function provenance({ android = true } = {}) {
   const head = execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"]).toString().trim();
   const dirty = execFileSync("git", ["-C", REPO, "status", "--porcelain", "--untracked-files=no"]).toString().trim();
-  const out = { head, tracked_dirty: dirty.length > 0, pwa_dist_sha256: distHash(join(REPO, "webapp", "dist")) };
+  const out = { head, tracked_dirty: dirty.length > 0, pwa_dist_sha256: distHash(process.env.RSACC_PWA_DIST || join(REPO, "webapp", "dist")) };
   if (android) {
     const apkPath = A.sh(`pm path ${A.PKG}`, { quiet: true }).split("\n").find((l) => l.startsWith("package:"))?.slice(8).trim();
     out.installed_apk_sha256 = apkPath ? A.sh(`sha256sum ${apkPath}`, { quiet: true }).split(/\s+/)[0] : null;
-    out.built_apk_sha256 = sha256File(join(REPO, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"));
+    out.built_apk_sha256 = sha256File(process.env.RSACC_ANDROID_APK || join(REPO, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"));
     out.apk_matches_build = out.installed_apk_sha256 === out.built_apk_sha256;
     out.android_serial = A.SERIAL;
     out.android_display = A.sh("wm size", { quiet: true }).trim().replace(/\n/g, "; ") + " / " + A.sh("wm density", { quiet: true }).trim().replace(/\n/g, "; ");

@@ -90,6 +90,24 @@ function matches(n, want) {
   const vals = [n.text || "", n["content-desc"] || ""];
   return vals.some((v) => (want instanceof RegExp ? want.test(v) : v === want));
 }
+export function tripCardAction(nodes, anchor, { action, status, price }) {
+  for (let card = anchor.parent; card; card = card.parent) {
+    const within = nodes.filter((node) => {
+      for (let parent = node.parent; parent; parent = parent.parent) if (parent === card) return true;
+      return false;
+    });
+    const buttons = [...new Set(within.filter((node) => matches(node, action)).map(actionNode).filter(Boolean))];
+    if (!buttons.length) continue;
+    if (buttons.length !== 1 || buttons[0].box[1] < anchor.box[1]) return null;
+    const beforeButton = within.filter((node) => node.box && node.box[1] >= anchor.box[1] &&
+      node.box[1] < buttons[0].box[1]);
+    if (status && !beforeButton.some((node) => matches(node, status))) return null;
+    if (price && !beforeButton.some((node) => matches(node, price))) return null;
+    return buttons[0];
+  }
+  return null;
+}
+
 export function find(nodes, want, { index = 0, clickableAncestor = true } = {}) {
   const hits = nodes.filter((n) => matches(n, want) && n.box && n.box[2] > n.box[0] && n.box[3] > n.box[1]);
   return hits[index] || null;
