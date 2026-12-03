@@ -12,11 +12,11 @@ from typing import List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 from sqlalchemy import or_
 from sqlmodel import Session, select
 
-from .. import rideshare_disruption, rideshare_overbooking
+from .. import ride_reschedule, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
@@ -30,8 +30,9 @@ from ..safety_logic import (
     refresh_standing, reliability_for, urls_from_csv,
 )
 from ..security import current_user, require_telegram_admin
-from ..services import (EVIDENCE_DIR, booking_and_ride_for_user, notify_admin_telegram,
-                        push_notification, send_recorded_notification, user_rating)
+from ..services import (EVIDENCE_DIR, booking_and_ride_for_user, lock_booking_and_ride_for_user,
+                        notify_admin_telegram, push_notification, send_recorded_notification,
+                        stage_notification, user_rating)
 from ..storage import get_storage
 from ..timeutil import utcnow
 from ..workday import local_now
@@ -51,13 +52,17 @@ class IncidentIn(BaseModel):
     order_id: Optional[int] = None
     evidence_urls: Optional[List[str]] = Field(None, max_length=10)   # свои /secure/evidence-URL
 
+    detour: Optional[rideshare_detour_cases.DetourReference] = None
+
 
 class RespondIn(BaseModel):
+    expected_detour_revision: Optional[int] = Field(None, ge=0)
     statement: str = Field("", max_length=2000)
     evidence_urls: Optional[List[str]] = Field(None, max_length=10)   # право на защиту — тоже с фото
 
 
 class AppealIn(BaseModel):
+    expected_detour_revision: Optional[int] = Field(None, ge=0)
     text: str = Field("", max_length=2000)
 
 
@@ -72,6 +77,7 @@ class ResolveIn(BaseModel):
     exclude_rating: bool = False
     shield: bool = False
     expected_disruption_revision: Optional[int] = Field(None, ge=0)
+    expected_detour_revision: Optional[int] = Field(None, ge=0)
 
 
 class IncidentOut(BaseModel):
@@ -98,6 +104,17 @@ class IncidentOut(BaseModel):
     evidence_urls: List[str] = []                # фото заявителя (/secure/evidence, видят стороны+админ)
     respondent_evidence_urls: List[str] = []     # фото обвинённого
     booking_route: Optional[str] = None
+
+    detour_context: Optional[rideshare_detour_cases.DetourEvidence] = None
+    detour_revision: Optional[int] = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, serialize):
+        result = serialize(self)
+        if self.detour_context is None:
+            result.pop("detour_context", None)
+            result.pop("detour_revision", None)
+        return result
 
 
 class AdminIncidentOut(BaseModel):
@@ -132,6 +149,8 @@ class AdminIncidentOut(BaseModel):
     disruption_revision: Optional[int] = None
     disruption_at: Optional[datetime] = None
     disruption_pickup_at: Optional[datetime] = None
+    detour_context: Optional[rideshare_detour_cases.DetourEvidence] = None
+    detour_revision: Optional[int] = None
 
 
 # ----------------------------- Хелперы -----------------------------
@@ -186,7 +205,8 @@ def _incident_out(session: Session, inc: Incident, viewer: User) -> IncidentOut:
     else:
         my_role, other_id = "admin", inc.respondent_id
     return IncidentOut(
-        id=inc.id, booking_id=inc.booking_id, type=inc.type, severe=inc.type in SEVERE_TYPES,
+        id=inc.id, booking_id=inc.booking_id, type=inc.type,
+        severe=inc.type in SEVERE_TYPES or rideshare_detour_cases.severe(inc),
         status=inc.status, reporter_role=inc.reporter_role, description=inc.description,
         respondent_statement=inc.respondent_statement, responded_at=inc.responded_at,
         resolution=inc.resolution, fault=inc.fault, resolution_note=inc.resolution_note,
@@ -197,7 +217,14 @@ def _incident_out(session: Session, inc: Incident, viewer: User) -> IncidentOut:
         evidence_urls=urls_from_csv(inc.evidence_urls),
         respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
         booking_route=_context_route(session, inc),
+        **_detour_fields(inc),
     )
+
+
+def _detour_fields(inc: Incident) -> dict:
+    if inc.type != rideshare_detour_cases.INCIDENT_TYPE:
+        return {}
+    return {"detour_context": rideshare_detour_cases.public_context(inc), "detour_revision": inc.detour_revision}
 
 
 def create_incident(
@@ -318,6 +345,52 @@ def create_incident(
     return inc
 
 
+def _file_detour_case(session: Session, body: IncidentIn, passenger: User) -> IncidentOut:
+    if body.booking_id is None or body.detour is None or body.order_id is not None:
+        raise herr(422, "Выбери бронь и согласованный заезд.", "Бронде һәм килешелгән өҫтәмә инеүҙе һайла.")
+    _, ride = booking_and_ride_for_user(session, body.booking_id, passenger)
+    ride_reschedule.lock_sqlite_ride(session, ride.id)
+    booking, ride = lock_booking_and_ride_for_user(session, body.booking_id, passenger)
+    if passenger.id != booking.passenger_id or body.respondent_id != ride.driver_id or passenger.id == ride.driver_id:
+        raise herr(403, "Сообщить о заезде может пассажир этой брони.",
+                   "Өҫтәмә инеү тураһында был брондең пассажиры хәбәр итә ала.")
+
+    key = rideshare_detour_cases.case_key(booking, body.detour)
+    existing = session.exec(select(Incident).where(Incident.detour_key == key)).first()
+    if existing is not None:
+        if existing.reporter_id != passenger.id or existing.respondent_id != ride.driver_id:
+            raise herr(403, "Нет доступа к этому спору", "Был бәхәскә инеү юҡ")
+        rideshare_detour_cases.require_same_proposal(existing, body.detour)
+        return _incident_out(session, existing, passenger)
+
+    description = clamp(body.description, 2000)
+    if not description:
+        raise herr(422, "Расскажи, что случилось", "Ни булғанын һөйлә")
+    if incidents_last_hour(session, passenger.id) >= settings.safety_incidents_per_hour:
+        raise herr(429, "Слишком много обращений за час. Попробуй позже.",
+                   "Бер сәғәттә мөрәжәғәт артыҡ күп. Һуңыраҡ ҡабатла.")
+    guard_own_evidence(body.evidence_urls, passenger.id)
+    context = rideshare_detour_cases.snapshot(booking, ride, body.detour, utcnow())
+    inc = Incident(
+        booking_id=booking.id, reporter_id=passenger.id, respondent_id=ride.driver_id,
+        type=rideshare_detour_cases.INCIDENT_TYPE, reporter_role="passenger",
+        description=description, evidence_urls=csv_from_urls(body.evidence_urls),
+        status="under_review", detour_key=key, detour_context_json=context,
+    )
+    session.add(inc)
+    session.flush()
+    notice = stage_notification(
+        session, ride.driver_id, "safety", "Обращение по заезду", "Өҫтәмә инеү буйынса мөрәжәғәт",
+        "Пассажир описал, что случилось. Расскажи свою версию.",
+        "Пассажир ни булғанын яҙҙы. Үҙ яғыңдан һөйлә.",
+        ref_kind="incident", ref_id=inc.id,
+    )
+    session.commit()
+    record_open_text_flag(moderate_text(description), passenger.id, place="incident", ref_id=inc.id, session=session)
+    send_recorded_notification(session, notice)
+    return _incident_out(session, inc, passenger)
+
+
 # ----------------------------- Инциденты: участники -----------------------------
 @router.post("/incidents", response_model=IncidentOut)
 def file_incident(body: IncidentIn, background: BackgroundTasks,
@@ -333,6 +406,10 @@ def file_incident(body: IncidentIn, background: BackgroundTasks,
     # отстранённый не может (это и был бы канал мести), а про свою поездку, заказ или доставку —
     # может. Абьюз при этом закрыт тем же, чем и раньше: лимитом обращений в час, обязательной
     # привязкой к общей сущности и запретом жалобы на себя.
+    if body.type == rideshare_detour_cases.INCIDENT_TYPE:
+        return _file_detour_case(session, body, user)
+    if body.detour is not None:
+        raise herr(422, "Выбери обращение по согласованному заезду.", "Килешелгән өҫтәмә инеү буйынса мөрәжәғәтте һайла.")
     if body.booking_id is None and body.order_id is None:
         ensure_active(session, user.id)
     reporter_role = ""
@@ -383,6 +460,8 @@ def respond_incident(incident_id: int, body: RespondIn,
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if user.id != inc.respondent_id:
         raise herr(403, "Объясниться может только вторая сторона", "Аңлатманы тик икенсе яҡ бирә ала")
+    if inc.type == rideshare_detour_cases.INCIDENT_TYPE:
+        return _respond_to_detour(session, incident_id, body, user)
     if inc.type == rideshare_disruption.INCIDENT_TYPE:
         return _respond_to_disruption(session, incident_id, body, user)
     if inc.status in ("resolved", "closed"):
@@ -410,6 +489,33 @@ def respond_incident(incident_id: int, body: RespondIn,
             ref_kind="incident", ref_id=inc.id,
         )
     return _incident_out(session, inc, user)
+
+
+def _respond_to_detour(session: Session, incident_id: int, body: RespondIn, driver: User) -> IncidentOut:
+    inc = rideshare_detour_cases.lock_case(session, incident_id)
+    if inc.respondent_id != driver.id:
+        raise herr(403, "Объясниться может только вторая сторона", "Аңлатманы тик икенсе яҡ бирә ала")
+    rideshare_detour_cases.require_revision(inc, body.expected_detour_revision)
+    if inc.status != "under_review":
+        raise herr(409, "По разбору уже принято решение", "Тикшереү буйынса ҡарар ҡабул ителгән инде")
+    statement = clamp(body.statement, 2000)
+    evidence = inc.respondent_evidence_urls
+    if body.evidence_urls is not None:
+        guard_own_evidence(body.evidence_urls, driver.id, already=evidence)
+        evidence = csv_from_urls(body.evidence_urls)
+    if not statement and not evidence:
+        raise herr(422, "Расскажи, что случилось", "Ни булғанын һөйлә")
+    if inc.responded_at and statement == inc.respondent_statement and evidence == inc.respondent_evidence_urls:
+        return _incident_out(session, inc, driver)
+
+    inc.respondent_statement = statement
+    inc.respondent_evidence_urls = evidence
+    inc.responded_at = utcnow()
+    rideshare_detour_cases.advance(inc, "under_review")
+    session.add(inc)
+    session.commit()
+    record_open_text_flag(moderate_text(statement), driver.id, place="incident_reply", ref_id=incident_id, session=session)
+    return _incident_out(session, inc, driver)
 
 
 def _respond_to_disruption(session: Session, incident_id: int, body: RespondIn, driver: User) -> IncidentOut:
@@ -445,6 +551,9 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     disruption = inc.type == rideshare_disruption.INCIDENT_TYPE
+    detour = inc.type == rideshare_detour_cases.INCIDENT_TYPE
+    if detour:
+        inc = rideshare_detour_cases.lock_case(session, incident_id)
     if disruption:
         inc = rideshare_disruption.lock_incident(session, incident_id)
         if inc is None:
@@ -459,6 +568,11 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
     if inc.appeal_status:
         raise herr(409, "Апелляция по этому спору уже подана", "Был бәхәс буйынса ялыу бирелгән инде")
     inc.appeal_text = clamp(body.text, 2000)
+    if detour:
+        rideshare_detour_cases.require_revision(inc, body.expected_detour_revision)
+        if not inc.appeal_text:
+            raise herr(422, "Напиши причину апелляции", "Ялыуҙың сәбәбен яҙ")
+        rideshare_detour_cases.advance(inc, "appealed")
     if disruption:
         if inc.resolution != rideshare_disruption.CONFIRMED:
             raise herr(409, "Разбор закрыт без нарушения", "Тикшереү ҡағиҙә боҙоуһыҙ ябылды")
@@ -466,8 +580,9 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
             raise herr(422, "Напиши причину апелляции", "Ялыуҙың сәбәбен яҙ")
         inc.disruption_revision += 1
     inc.appeal_status = "requested"
-    inc.status = "appealed"
-    inc.updated_at = utcnow()
+    if not detour:
+        inc.status = "appealed"
+        inc.updated_at = utcnow()
     session.add(inc)
     session.commit()
     session.refresh(inc)
@@ -486,6 +601,9 @@ def withdraw_incident(incident_id: int, user: User = Depends(current_user), sess
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if user.id != inc.reporter_id:
         raise herr(403, "Закрыть спор миром может только заявитель", "Бәхәсте тыныслыҡ менән тик ялыу биреүсе яба ала")
+    if inc.type == rideshare_detour_cases.INCIDENT_TYPE:
+        raise herr(409, "Обращение по заезду проверит модератор.",
+                   "Өҫтәмә инеү буйынса мөрәжәғәтте модератор тикшерер.", code="detour_case_needs_review")
     if inc.status == "closed":
         return _incident_out(session, inc, user)
     # Мир — только ДО вердикта. После решения админа withdraw заявителя перетирал бы вердикт
@@ -600,7 +718,8 @@ def admin_incidents(status: Optional[str] = None, user: User = Depends(require_t
         rep = users.get(inc.reporter_id) if inc.reporter_id is not None else None
         resp = users.get(inc.respondent_id) if inc.respondent_id is not None else None
         out.append(AdminIncidentOut(
-            id=inc.id, booking_id=inc.booking_id, type=inc.type, severe=inc.type in SEVERE_TYPES,
+            id=inc.id, booking_id=inc.booking_id, type=inc.type,
+            severe=inc.type in SEVERE_TYPES or rideshare_detour_cases.severe(inc),
             status=inc.status, reporter_role=inc.reporter_role,
             reporter_id=inc.reporter_id,
             reporter_name=("" if inc.reporter_role == "system" else _name(rep) if rep else _GONE_NAME),
@@ -616,6 +735,7 @@ def admin_incidents(status: Optional[str] = None, user: User = Depends(require_t
             evidence_urls=urls_from_csv(inc.evidence_urls),
             respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
             booking_route=_context_route(session, inc),
+            **_detour_fields(inc),
             **({
                 "disruption_revision": inc.disruption_revision,
                 "disruption_at": inc.disruption_at,
@@ -623,6 +743,44 @@ def admin_incidents(status: Optional[str] = None, user: User = Depends(require_t
             } if inc.type == rideshare_disruption.INCIDENT_TYPE else {}),
         ))
     return out
+
+
+def _resolve_detour_case(session: Session, incident_id: int, body: ResolveIn, moderator: User) -> IncidentOut:
+    inc = rideshare_detour_cases.lock_case(session, incident_id)
+    rideshare_detour_cases.require_revision(inc, body.expected_detour_revision)
+    if inc.status not in ("under_review", "appealed"):
+        raise herr(409, "Спор уже решён", "Бәхәс хәл ителгән инде")
+    if (body.resolution, body.fault) not in (
+        (rideshare_detour_cases.CONFIRMED, "respondent"), ("dismissed", "none"),
+    ) or body.strike or body.suspend_days or body.exclude_rating or body.shield or body.compensation_kop:
+        raise herr(422, "Выбери решение по заезду", "Өҫтәмә инеү буйынса ҡарарҙы һайла")
+    note = clamp(body.note, 2000)
+    if not note:
+        raise herr(422, "Объясни решение", "Ҡарарҙы аңлат")
+
+    if inc.status == "appealed":
+        inc.appeal_status = "upheld" if inc.resolution == body.resolution else "overturned"
+    inc.resolution = body.resolution
+    inc.fault = body.fault
+    inc.resolution_note = note
+    inc.resolved_at = utcnow()
+    inc.resolved_by = moderator.id
+    rideshare_detour_cases.advance(inc, "resolved")
+    session.add(inc)
+    notices = [
+        stage_notification(
+            session, party_id, "safety", "Решение по заезду", "Өҫтәмә инеү буйынса ҡарар",
+            "Модератор объяснил решение в обращении.", "Модератор мөрәжәғәттә ҡарарын аңлатты.",
+            ref_kind="incident", ref_id=incident_id,
+        )
+        for party_id in (inc.reporter_id, inc.respondent_id) if party_id is not None
+    ]
+    session.commit()
+    admin_action(moderator.id, "incident.resolve", incident_id=incident_id, fault=body.fault,
+                 resolution=body.resolution, target_user=inc.respondent_id)
+    for notice in notices:
+        send_recorded_notification(session, notice)
+    return _incident_out(session, inc, moderator)
 
 
 def _resolve_disruption(session: Session, incident_id: int, body: ResolveIn, moderator: User) -> IncidentOut:
@@ -668,6 +826,8 @@ def resolve_incident(incident_id: int, body: ResolveIn,
     ).first()
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    if inc.type == rideshare_detour_cases.INCIDENT_TYPE:
+        return _resolve_detour_case(session, incident_id, body, user)
     if inc.type == rideshare_disruption.INCIDENT_TYPE:
         return _resolve_disruption(session, incident_id, body, user)
     # Идемпотентность: уже решённый спор повторно не «дорешать» (двойной тап/ретрай иначе добавил бы страйк дважды).
