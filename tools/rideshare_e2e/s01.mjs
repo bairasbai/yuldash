@@ -1,19 +1,24 @@
-// W1-E2E-01 — main trip through both real clients.
+// W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [passport-confirmed|passport-onboard]
+// node s01.mjs A|B [runTag] [pilot] [request-trip|passport-confirmed|passport-onboard]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
+import { acceptTripRequest } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
 const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:/g, "");
 A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
-const probe = process.argv[5];
+const viaRequest = process.argv[5] === "request-trip";
+if (viaRequest && process.argv[4] !== "pilot") {
+  throw new Error("The request trip requires the isolated pilot");
+}
+const probe = viaRequest ? undefined : process.argv[5];
 const passportStages = { "passport-confirmed": "confirmed", "passport-onboard": "onboard" };
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
-const requirement = probe ? "W1-E2E-04" : "W1-E2E-01";
+const requirement = viaRequest ? "W1-E2E-02" : probe ? "W1-E2E-04" : "W1-E2E-01";
 const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(probe && { probe }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
@@ -110,49 +115,54 @@ await runScenario(sc, async () => {
   sc.check(ride.price === PRICE && ride.waypoints === R.stops.join(" | ") && ride.seats_left === 3 && ride.status === "active",
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
 
-  // 2-3. Search by stops, choose pickup and dropoff, book
-  await sc.step("search by stops and open the card", async () => {
-    if (pair === "A") {
-      const card = await AF.searchAndOpen({ from: fromChoice, to: toChoice, cardText: `${PRICE} ₽` });
-      sc.facts.android_card = card;
-      const nodes = A.dump();
-      sc.check(!A.find(nodes, "Позвонить"), "Android: no call button before booking");
-      const note = await A.scrollTo(/^Телефон откроется после подтверждения/).catch(() => null);
-      sc.check(!!note, "Android: «phone opens after confirmation» note on ride details");
-    } else {
-      const seg = await P.searchRide(page, { from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽` });
-      sc.check(seg.includes(`Твой участок: ${section}`), "PWA card shows the passenger segment", { seg: seg.replace(/\s+/g, " ").slice(0, 120) });
-    }
-  });
-  await sc.step("choose pickup/dropoff and book", async () => {
-    if (pair === "A") await AF.chooseStopsAndBook({ pickup, dropoff });
-    else await P.bookRide(page, { pickup, dropoff });
-  });
   const pid = userIdOf(passAcc);
+  if (viaRequest) {
+    await acceptTripRequest(sc, { pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE });
+  } else {
+    // 2-3. Search by stops, choose pickup and dropoff, book
+    await sc.step("search by stops and open the card", async () => {
+      if (pair === "A") {
+        const card = await AF.searchAndOpen({ from: fromChoice, to: toChoice, cardText: `${PRICE} ₽` });
+        sc.facts.android_card = card;
+        const nodes = A.dump();
+        sc.check(!A.find(nodes, "Позвонить"), "Android: no call button before booking");
+        const note = await A.scrollTo(/^Телефон откроется после подтверждения/).catch(() => null);
+        sc.check(!!note, "Android: «phone opens after confirmation» note on ride details");
+      } else {
+        const seg = await P.searchRide(page, { from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽` });
+        sc.check(seg.includes(`Твой участок: ${section}`), "PWA card shows the passenger segment", { seg: seg.replace(/\s+/g, " ").slice(0, 120) });
+      }
+    });
+    await sc.step("choose pickup/dropoff and book", async () => {
+      if (pair === "A") await AF.chooseStopsAndBook({ pickup, dropoff });
+      else await P.bookRide(page, { pickup, dropoff });
+    });
+    const b = booking(ride.id, pid);
+    sc.facts.booking_id = b?.id;
+    sc.check(b && b.status === "pending" && b.pickup_stop === pickup && b.dropoff_stop === dropoff && b.seats === 1,
+      "booking pending with chosen pickup and dropoff", { booking_id: b?.id, status: b?.status, pickup: b?.pickup_stop, dropoff: b?.dropoff_stop });
+
+    // contacts closed before confirmation (both sides)
+    await sc.step("contacts closed while pending", async () => {
+      if (pair === "A") {
+        await P.openDriverCabinet(page);
+        const telLinks = await page.locator('a[href^="tel:"]').count();
+        sc.check(telLinks === 0, "PWA driver: no phone link for a pending booking", { telLinks });
+        await P.shot(page, `pwa-driver-pending.png`);
+      } else {
+        const telLinks = await page.locator('a[href^="tel:"]').count();
+        sc.check(telLinks === 0, "PWA passenger: no driver phone link while pending", { telLinks });
+      }
+    });
+
+    // 4. Confirmation by the driver
+    await sc.step("driver confirms", async () => {
+      if (pair === "A") await P.driverDecide(page, { passenger: passAcc.firstName, action: "Подтвердить" });
+      else await AF.driverDecide({ passenger: passAcc.firstName, action: "Подтвердить" });
+    });
+  }
   let b = booking(ride.id, pid);
   sc.facts.booking_id = b?.id;
-  sc.check(b && b.status === "pending" && b.pickup_stop === pickup && b.dropoff_stop === dropoff && b.seats === 1,
-    "booking pending with chosen pickup and dropoff", { booking_id: b?.id, status: b?.status, pickup: b?.pickup_stop, dropoff: b?.dropoff_stop });
-
-  // contacts closed before confirmation (both sides)
-  await sc.step("contacts closed while pending", async () => {
-    if (pair === "A") {
-      await P.openDriverCabinet(page);
-      const telLinks = await page.locator('a[href^="tel:"]').count();
-      sc.check(telLinks === 0, "PWA driver: no phone link for a pending booking", { telLinks });
-      await P.shot(page, `pwa-driver-pending.png`);
-    } else {
-      const telLinks = await page.locator('a[href^="tel:"]').count();
-      sc.check(telLinks === 0, "PWA passenger: no driver phone link while pending", { telLinks });
-    }
-  });
-
-  // 4. Confirmation by the driver
-  await sc.step("driver confirms", async () => {
-    if (pair === "A") await P.driverDecide(page, { passenger: passAcc.firstName, action: "Подтвердить" });
-    else await AF.driverDecide({ passenger: passAcc.firstName, action: "Подтвердить" });
-  });
-  b = booking(ride.id, pid);
   sc.check(b.status === "confirmed" && !!b.confirmed_at, "booking confirmed in DB", { status: b.status });
 
   // 5. Passenger sees confirmation, phone and boarding code
@@ -257,11 +267,20 @@ await runScenario(sc, async () => {
       const seen = await AF.passengerRateAndReceipt({ stars: 5, route, cardText: `${PRICE} ₽`, expect: [section, `${PRICE} ₽`, driverAcc.firstName] });
       sc.check(true, "Android receipt shows segment, price and driver", { lines: seen.length });
     }
-    else await P.passengerRateAndReceipt(page, { stars: 5, bookingId: b.id });
+    else {
+      const receipt = await P.passengerRateAndReceipt(page, { stars: 5, bookingId: b.id });
+      if (viaRequest) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA passenger receipt preserves the agreed price");
+    }
   });
   await sc.step("driver rates passenger and opens receipt", async () => {
-    if (pair === "A") { await P.driverRatePassenger(page, { bookingId: b.id, stars: 4 }); await P.driverReceipt(page, { bookingId: b.id }); }
-    else await AF.driverRateAndReceipt({ passenger: passAcc.firstName, stars: 4 });
+    if (pair === "A") {
+      await P.driverRatePassenger(page, { bookingId: b.id, stars: 4 });
+      const receipt = await P.driverReceipt(page, { bookingId: b.id });
+      if (viaRequest) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA driver receipt preserves the agreed price");
+    } else {
+      const receipt = await AF.driverRateAndReceipt({ passenger: passAcc.firstName, stars: 4 });
+      if (viaRequest) sc.check(receipt.some((line) => line.replace(/\s+/g, " ").includes(`${PRICE} ₽`)), "Android driver receipt preserves the agreed price");
+    }
   });
   const ratings = q("SELECT rater_id, ratee_id, stars FROM rating WHERE booking_id = ? ORDER BY id", b.id);
   sc.check(ratings.length === 2 && ratings.some((r) => r.stars === 5 && r.ratee_id === userIdOf(driverAcc)) && ratings.some((r) => r.stars === 4 && r.ratee_id === pid),
