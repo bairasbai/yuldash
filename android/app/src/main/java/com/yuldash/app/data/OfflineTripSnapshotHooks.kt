@@ -98,7 +98,8 @@ internal object OfflineTripSnapshotHooks {
         require(value.optString("status") != "onboard" || snapshotEpoch(parseBoardingUndo(value).onboardAt) != null)
         return TripStateDto(value.optString("role"), value.optString("status"), value.optString("driver_phase"),
             value.optBoolean("arrival_verified", false), value.optBoolean("alone_with_driver", false), value.optInt("peer_id"),
-            value.optInt("boarding_undo_sec"), value.optInt("problem_report_sec"), value.optBoolean("cancelled_in_transit", false), parseBoardingUndo(value))
+            value.optInt("boarding_undo_sec"), value.optInt("problem_report_sec"), value.optBoolean("cancelled_in_transit", false),
+            parseBoardingUndo(value), parseNoShowTerms(value).takeIf { it.controlCall != null })
     }
     suspend fun code(bookingId: Int): Result<String> {
         prepareRead()

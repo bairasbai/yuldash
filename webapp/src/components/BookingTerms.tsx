@@ -25,6 +25,7 @@ export function BookingTerms({ hasDriverPayMethods = false }: { hasDriverPayMeth
 
   const late = policyMinutes(policy?.late_cancel_before_min);
   const noShow = policyMinutes(policy?.no_show_wait_min);
+  const controlCall = policyMinutes(policy?.control_call_wait_min);
 
   return (
     <section className="act-card" aria-label={appText("Условия поездки", "Сәфәр шарттары")}>
@@ -56,7 +57,10 @@ export function BookingTerms({ hasDriverPayMethods = false }: { hasDriverPayMeth
               `Отмена считается поздней за ${late} мин до выезда и позже, а также после отметки водителя «Выехал» или «Подъезжаю».`,
               `Сығыуға ${late} минут йәки унан әҙерәк ҡалһа, йә йөрөтөүсе «Юлға сыҡтым» йәки «Яҡынлашам» тип билдәләһә, кире алыу һуң тип һанала.`,
             )}</p>
-          <p>{noShow === null
+          <p>{controlCall !== null ? appText(
+              `Если пассажир опаздывает, водитель звонит ему и подтверждает попытку в Юлдаше. Отметить неявку можно через ${controlCall} мин после подтверждения.`,
+              `Юлсы һуңлаһа, йөрөтөүсе уға шылтырата һәм быны Юлдашта раҫлай. Килмәүҙе раҫлағандан һуң ${controlCall} минут үткәс билдәләргә була.`,
+            ) : noShow === null
             ? appText(
               "При посадке вне начала маршрута водитель сначала отмечает «Подъезжаю». Для неявки нужно подождать с учётом выезда, подъезда и выбранной остановки.",
               "Маршрут башында ултырмаһаң, йөрөтөүсе башта «Яҡынлашам» тип билдәләй. Килмәүҙе билдәләр өсөн сығыу, яҡынлашыу һәм һайланған туҡталышты иҫәпкә алып көтөргә кәрәк.",

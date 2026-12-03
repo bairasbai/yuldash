@@ -91,8 +91,7 @@ internal fun boardingUndoClock(sec: Int): String {
 @Composable
 internal fun DriverBoardingControls(
     bookingId: Int,
-    // Без значения по умолчанию: новое место вызова обязано передать статус брони с сервера,
-    // иначе «Не пришёл» снова появится у брони «в пути» (ревью Opus волны 1).
+    // Статус с сервера определяет доступность действий водителя.
     bookingStatus: String,
     boardingUndoSec: Int,
     modifier: Modifier = Modifier,
@@ -113,6 +112,7 @@ internal fun DriverBoardingControls(
     bookingDecisionBlocked: () -> Boolean = { false },
     onNoShow: (suspend (Int) -> Result<BookingDecisionOutcome>)? = null,
     stageDecisions: DriverDecisionUi? = null,
+    initialNoShowTerms: NoShowTerms? = null,
 ) {
     val rowScope = rememberCoroutineScope()
     val scope = boardingScope ?: rowScope
@@ -140,6 +140,7 @@ internal fun DriverBoardingControls(
                 noShowAt = noShowAt,
                 noShowNeedsArriving = noShowNeedsArriving,
                 arrivingOpensAt = arrivingOpensAt,
+                initialNoShowTerms = initialNoShowTerms,
                 marking = marking || stageActions.isPending(bookingId),
                 blocked = bookingDecisionBlocked(),
                 onMark = {
@@ -199,22 +200,14 @@ internal fun noShowSlot(needsArriving: Boolean, open: Boolean): NoShowSlot = whe
     else -> NoShowSlot.Waiting
 }
 
-/**
- * Подтверждённый пассажир: «Сел» и справа — место «Не пришёл» (решения 17.10 и 18.10.2026).
- *
- * Место справа занято с первого кадра, «Сел» всегда в левой половине и не участвует ни в одной
- * анимации (приёмка PR182: раньше переход «подпись → кнопка» анимировал весь ряд, и «Сел» в момент
- * срока перемигивал и сжимался с полной ширины до половины). Меняется только содержимое справа:
- * «Подъезжаю» → неактивная «Не пришёл» → «Не пришёл» (плавная смена, цвет кнопки оживает), а
- * подпись под рядом выезжает и уезжает. Срок — от сервера: из строки списка, из ответа «Подъезжаю»
- * и из отказа «рано» ([NoShowTerms]); своих 15 минут карточка не держит.
- */
+/** «Сел» сохраняет ширину при смене действий справа. Сроки берём из ответов сервера. */
 @Composable
 private fun ConfirmedPassengerControls(
     bookingId: Int,
     noShowAt: String?,
     noShowNeedsArriving: Boolean,
     arrivingOpensAt: String?,
+    initialNoShowTerms: NoShowTerms?,
     marking: Boolean,
     blocked: Boolean,
     onMark: () -> Unit,
@@ -222,11 +215,14 @@ private fun ConfirmedPassengerControls(
     onNoShowSent: () -> Unit,
     onBoarded: (undoSec: Int) -> Unit,
 ) {
-    var terms by remember(bookingId, noShowAt, noShowNeedsArriving, arrivingOpensAt) {
-        mutableStateOf(NoShowTerms(noShowAt = noShowAt, needsArriving = noShowNeedsArriving, arrivingOpensAt = arrivingOpensAt))
+    val initialCall = initialNoShowTerms?.controlCall
+    var terms by remember(bookingId, noShowAt, noShowNeedsArriving, arrivingOpensAt, initialCall?.epoch, initialCall?.started) {
+        mutableStateOf(initialNoShowTerms ?: NoShowTerms(noShowAt = noShowAt, needsArriving = noShowNeedsArriving, arrivingOpensAt = arrivingOpensAt))
     }
     val opensAt = remember(terms) { terms.opensAtMs() }
-    val open by rememberNoShowOpen(opensAt)
+    val legacyOpen by rememberNoShowOpen(opensAt)
+    val call = terms.controlCall
+    val open = if (call == null) legacyOpen else call.started && rememberControlCallOpen(call.eligibleAtElapsedMs)
     // «Подъезжаю» — не раньше чем за 30 минут до выезда (приёмка PR184); часы тикают, только пока ждём её.
     val arrivingAt = remember(terms) { if (terms.needsArriving) terms.arrivingOpensAtMs() else null }
     val arrivingOpen by rememberNoShowOpen(arrivingAt)
@@ -260,6 +256,7 @@ private fun ConfirmedPassengerControls(
                         onRefused = onRefused,
                     )
                 } else {
+                    if (call?.started == false) return@AnimatedContent
                     NoShowButton(
                         bookingId = bookingId,
                         send = onNoShow,
@@ -272,8 +269,11 @@ private fun ConfirmedPassengerControls(
                 }
             }
         }
+        if (!terms.needsArriving && call?.started == false) {
+            ControlCallAction(bookingId, terms, blocked || marking, { terms = it })
+        }
         AnimatedVisibility(
-            visible = slot != NoShowSlot.Ready,
+            visible = slot != NoShowSlot.Ready && (terms.needsArriving || call?.started != false),
             enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(tween(CanonMotion.NORMAL)),
             exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(tween(CanonMotion.NORMAL)),
         ) {

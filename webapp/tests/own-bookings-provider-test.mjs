@@ -36,6 +36,7 @@ const mocks = {
     export const fetchMyBookings=signal=>{const req={...h().makeDeferred(),signal,generation:h().generation,userId:h().auth.user?.id};h().requests.push(req);return req.promise;};
     export const cancelBooking=id=>{h().cancels.push(id);return h().cancel(id);};
     export const respondBoardingUndo=async()=>{throw new Error("unexpected boarding consent in own-bookings provider harness")};
+    export const confirmControlCall=async()=>{throw new Error("unexpected control call in own-bookings provider harness")};
     export const CANCEL_REASONS=[];
     export const fetchBookingDetails=(id,signal)=>h().details(id,signal);
     export const fetchTripState=async()=>({role:h().role,status:"confirmed",driver_phase:"departed"});

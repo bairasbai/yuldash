@@ -1360,9 +1360,8 @@ internal fun ActiveTripContent(
     val statusErrMsg = appText("Не удалось сохранить статус. Проверь сеть.", "Хәлде һаҡлап булманы. Селтәрҙе тикшер.")
     val driverNotifiedMsg = appText("Пассажир уведомлён", "Пассажир хәбәрҙар ителде")
     // Роль в этой брони: водитель видит «Я выехал/Подъезжаю» (push пассажиру), пассажир — «сел/доехал/завершить».
-    // Ключуем по bookingId (как driverPhase/bookingStatus ниже): иначе при открытии ДРУГОЙ брони до первого
-    // опроса видны кнопки чужой роли (водительские «Я выехал» у пассажира).
     var role by remember(bookingId) { mutableStateOf(terminalHint?.role.orEmpty()) }
+    var controlNoShow by remember(bookingId, tripSession) { mutableStateOf<com.yuldash.app.data.NoShowTerms?>(null) }
     var driverPhase by remember(bookingId) { mutableStateOf("") }   // ""/departed/arriving — для live-баннера пассажиру
     // Сервер сверил «подъезжаю» с GPS водителя → пассажир видит «подтверждено по GPS» и знает,
     // что машина правда рядом, а не «уже почти» на словах (разбор конкурентов 2026-08-07).
@@ -1458,7 +1457,7 @@ internal fun ActiveTripContent(
                         }
                         if (!acceptBookingStatus(st.status, st.boardingUndo, st.boardingUndoSec)) return@onSuccess
                         if (offline || Outbox.hasPending(context)) serverBack++
-                        if (st.role.isNotBlank()) role = st.role; driverPhase = st.driverPhase; arrivalVerified = st.arrivalVerified; aloneWithDriver = st.aloneWithDriver; peerId = st.peerId; boardingUndoSec = st.boardingUndoSec; inTransit.accept(st); offline = false
+                        if (st.role.isNotBlank()) role = st.role; driverPhase = st.driverPhase; arrivalVerified = st.arrivalVerified; aloneWithDriver = st.aloneWithDriver; peerId = st.peerId; boardingUndoSec = st.boardingUndoSec; controlNoShow = st.controlNoShowTerms; inTransit.accept(st); offline = false
                         if (isTripChatActive()) tripDetails.serverReached(detailsFailure, role, bookingStatus)
                     }
                     // Сетевой сбой (не ApiException) → уходим в офлайн-режим: поднимаем сохранённый паспорт.
@@ -1631,7 +1630,7 @@ internal fun ActiveTripContent(
                 if (!isTripChatActive()) return@onSuccess
                 if (!acceptBookingStatus(st.status, st.boardingUndo, st.boardingUndoSec)) return@onSuccess
                 if (st.role.isNotBlank()) role = st.role; driverPhase = st.driverPhase; arrivalVerified = st.arrivalVerified
-                aloneWithDriver = st.aloneWithDriver; peerId = st.peerId; boardingUndoSec = st.boardingUndoSec; inTransit.accept(st); offline = false
+                aloneWithDriver = st.aloneWithDriver; peerId = st.peerId; boardingUndoSec = st.boardingUndoSec; controlNoShow = st.controlNoShowTerms; inTransit.accept(st); offline = false
             }
         }
     }
@@ -1925,6 +1924,7 @@ internal fun ActiveTripContent(
                 }
             }
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
+            if (bookingStatus == "confirmed" && liveTripAccess) activeControlCallItem(bookingId, controlNoShow, driverDecisions, ::isTripChatActive) { acceptBookingStatus("cancelled") }
             val guardianContact = authorityRevision.let {
                 if (role == "driver" && isTripChatActive()) {
                     driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus)

@@ -234,6 +234,7 @@ export interface SafetyPolicy {
   strike_decay_days: number;
   late_cancel_before_min?: number;
   no_show_wait_min?: number;
+  control_call_wait_min?: number | null;
   boarding_undo_min?: number;
   problem_report_hours?: number;
 }

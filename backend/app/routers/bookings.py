@@ -15,7 +15,7 @@ from sqlmodel import Session, select
 from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
-from .. import ride_booking_policy, ride_reschedule, ride_seats, rideshare_overbooking
+from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -36,7 +36,8 @@ from ..logs import log
 from ..visibility import (LIVE_GEO_LEAD_HOURS, PROBLEM_REPORT_WINDOW, booking_contacts_open, cancelled_in_transit,
                           completed_booking_contacts_deadline, transit_cancel_car_open)
 from ..services import (booking_and_ride_for_user, geocode_city, haversine_km, is_blocked,
-                        lock_booking_and_ride_for_user, notify_map_changed, push_notification, user_rating)
+                        lock_booking_and_ride_for_user, notify_map_changed, push_notification,
+                        send_recorded_notification, stage_notification, user_rating)
 from ..rating_service import booking_rating_open, rating_allowed_now
 from ..request_traveler import normalize_traveler_name
 from .. import timeutil
@@ -179,7 +180,7 @@ def no_show_needs_arriving(ride: Ride, booking: Optional[Booking], entry=None) -
     return pickup_of(ride, booking, entry).kind != "start"
 
 
-def no_show_available_at(ride: Ride, booking: Optional[Booking] = None, entry=None):
+def _legacy_no_show_available_at(ride: Ride, booking: Optional[Booking] = None, entry=None):
     """Момент (наивный UTC, как всё время в базе), с которого водитель может отметить неявку:
     поздний из «выезд», первого «Подъезжаю» по брони и — у брони на остановке — расчётного приезда
     на неё (`stop_expected_kmh` по прямой или по оценке для неизвестной), + NO_SHOW_WAIT.
@@ -194,6 +195,12 @@ def no_show_available_at(ride: Ride, booking: Optional[Booking] = None, entry=No
         if p.kind == "stop" and p.travel_km:
             marks.append(ride.depart_at + timedelta(hours=p.travel_km / settings.stop_expected_kmh))
     return max(marks) + NO_SHOW_WAIT if marks else None
+
+
+def no_show_available_at(ride: Ride, booking: Optional[Booking] = None, entry=None):
+    if ride_control_call.applies(ride, booking):
+        return ride_control_call.deadline(booking)
+    return _legacy_no_show_available_at(ride, booking, entry)
 
 
 def no_show_wait_left(ride: Ride, now=None, booking: Optional[Booking] = None, entry=None) -> int:
@@ -228,7 +235,7 @@ def stop_live_window(ride: Ride, booking: Optional[Booking], entry=None):
         return None
     km = p.travel_km or 0.0
     opens = ride.depart_at - timedelta(hours=LIVE_GEO_LEAD_HOURS) + timedelta(hours=km / settings.stop_fast_kmh)
-    deadline = no_show_available_at(ride, booking, entry)
+    deadline = _legacy_no_show_available_at(ride, booking, entry)
     if deadline is None:   # ждёт «Подъезжаю»: срок — от расчётного приезда, как у неявки
         deadline = max(ride.depart_at, ride.depart_at + timedelta(hours=km / settings.stop_expected_kmh)) \
             + NO_SHOW_WAIT
@@ -1356,6 +1363,7 @@ def booking_role(booking_id: int, user: User = Depends(current_user), session: S
         "onboard_at": booking.onboard_at,
         # Сколько ещё пассажиру показывать «Сообщить о проблеме» после завершения (водителю 0).
         "problem_report_sec": 0 if is_driver else problem_report_left(booking, ride),
+        **(_no_show_fields(ride, booking) if is_driver and booking.status == BookingStatus.confirmed else {}),
         # Отменена, когда пассажир был в машине (23.10.2026): экран остаётся и ведёт к SOS.
         "cancelled_in_transit": in_transit,
         "cancelled_in_transit_at": booking.cancelled_at if in_transit and not is_driver else None,
@@ -1470,6 +1478,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         if not keyed:
             booking, ride = _lock_meeting_transition(session, booking, ride)
         ride_reschedule.require_answer(booking)
+        ride_control_call.require_resolved(booking)
         # Потерянный ответ можно повторить, но повтор не создаёт новое уведомление.
         # Старая pending уже занимала место. Новая ручная заявка сначала требует подтверждения.
         if booking.status == BookingStatus.done:
@@ -1619,7 +1628,7 @@ def _notify_driver_phase(session: Session, booking: Booking, ride: Ride, phase: 
         )
 
 
-def _no_show_fields(ride: Ride, booking: Booking) -> dict:
+def _no_show_fields(ride: Ride, booking: Booking, now=None) -> dict:
     """Сроки «Не пришёл» и «Подъезжаю» для клиента — одинаково в строке `/driver/bookings` и в ответе
     «Подъезжаю».
 
@@ -1629,15 +1638,25 @@ def _no_show_fields(ride: Ride, booking: Booking) -> dict:
     `no_show_needs_arriving` — поездка с остановками, а «Подъезжаю» по этой брони ещё не было:
     вместо кнопки клиент пишет «Сначала нажми «Подъезжаю»». `arriving_opens_at` / `arriving_wait_sec` —
     то же для самой «Подъезжаю» (за DONE_EARLY_GRACE до выезда): до этого кнопка на карточке неактивна."""
+    now = now or utcnow()
     entry = snapshot_cached()
     at = no_show_available_at(ride, booking, entry)
     arriving_at = arriving_opens_at(ride, booking, entry)
+    needs_arriving = no_show_needs_arriving(ride, booking, entry)
+    needs_call = (booking.status == BookingStatus.confirmed and ride.status == RideStatus.active
+                  and ride_control_call.applies(ride, booking) and booking.control_call_at is None)
+    pickup_at = ride_control_call.planned_pickup(ride, booking, entry) if needs_call else None
     return {
         "no_show_at": at.isoformat() if at else None,
-        "no_show_wait_sec": no_show_wait_left(ride, booking=booking, entry=entry),
-        "no_show_needs_arriving": no_show_needs_arriving(ride, booking, entry),
+        "no_show_wait_sec": no_show_wait_left(ride, now, booking, entry),
+        "no_show_needs_arriving": needs_arriving and booking.control_call_at is None,
         "arriving_opens_at": arriving_at.isoformat() if arriving_at else None,
-        "arriving_wait_sec": arriving_wait_left(ride, booking=booking, entry=entry),
+        "arriving_wait_sec": arriving_wait_left(ride, now, booking, entry),
+        "control_call_required": needs_call,
+        "control_call_epoch": booking.control_call_epoch if needs_call else None,
+        "control_call_opens_at": pickup_at.isoformat() if pickup_at else None,
+        "control_call_wait_sec": max(0, math.ceil((pickup_at - now).total_seconds())) if pickup_at else None,
+        "control_call_started": ride_control_call.unresolved(booking),
     }
 
 
@@ -1775,6 +1794,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
         Booking.schedule_offer_state.is_distinct_from("pending"),
     ).values(status=BookingStatus.onboard, onboard_at=utcnow(), boarding_undo_request_id=None,
              boarding_undo_requested_at=None, boarding_undo_answer=None,
+             **ride_control_call.reset(booking),
              # RS-03 Б: посадка снимает предложение ПОСАДКИ (высадку сохраняет).
              **meeting_points.clear_proposal_on_transition(booking, only_kind="pickup"))).rowcount
     if not keyed:
@@ -2210,6 +2230,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Белый список кодов (порт из pr88): произвольная строка в БД не попадает, неизвестный
         # код (старый/будущий клиент) не теряем — сводим к "other".
         _raw_reason = ((body.reason or "").strip()[:80] or None) if body else None
+        if _raw_reason == "no_show" and user.id == ride.driver_id and ride_control_call.applies(ride, booking):
+            return _mark_no_show(booking_id, user, session, keyed=keyed)
         schedule_state = booking.schedule_offer_state
         if ride_reschedule.pending(booking):
             if user.id == ride.driver_id and _raw_reason == "no_show":
@@ -2386,10 +2408,13 @@ def _no_show_too_early_refusal(ride: Ride, booking: Optional[Booking] = None, no
     `boarding_undo_sec` в отказе `passenger_onboard`), `no_show_at` — момент, с которого можно.
     Клиент по ним не гадает про срок, а берёт его отсюда. Текст называет, от чего считаем: от
     выезда или от «Подъезжаю», если водитель нажал его позже выезда."""
-    minutes = int(NO_SHOW_WAIT.total_seconds() // 60)
+    control_mode = ride_control_call.applies(ride, booking)
+    minutes = int((ride_control_call.WAIT if control_mode else NO_SHOW_WAIT).total_seconds() // 60)
     at = no_show_available_at(ride, booking)
     arriving = booking.arriving_at if booking else None
-    if arriving and (ride.depart_at is None or arriving > ride.depart_at):
+    if control_mode:
+        since_ru, since_ba = "после контрольного звонка", "тикшереү шылтыратыуынан"
+    elif arriving and (ride.depart_at is None or arriving > ride.depart_at):
         since_ru, since_ba = "после «Подъезжаю»", "«Яҡынлашам»дан һуң"
     else:
         since_ru, since_ba = "после времени выезда", "сығыу ваҡытынан"   # слово в слово как в PR182
@@ -2399,7 +2424,71 @@ def _no_show_too_early_refusal(ride: Ride, booking: Optional[Booking] = None, no
         "code": "no_show_too_early",
         "no_show_wait_sec": no_show_wait_left(ride, now, booking),
         "no_show_at": at.isoformat() if at else None,
+        "control_call_started": booking is not None and ride_control_call.unresolved(booking),
     })
+
+
+class ControlCallIn(BaseModel):
+    epoch: int = Field(ge=0)
+
+
+@router.post("/bookings/{booking_id}/control-call")
+def confirm_control_call(booking_id: int, body: ControlCallIn, user: User = Depends(current_user),
+                         session: Session = Depends(get_session)):
+    _, original_ride = booking_and_ride_for_user(session, booking_id, user)
+    ride_reschedule.lock_sqlite_ride(session, original_ride.id)
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+    if ride.driver_id != user.id:
+        raise herr(403, "Подтвердить звонок может только водитель.", "Шылтыратыуҙы тик йөрөтөүсе раҫлай ала.")
+    if ride.status != RideStatus.active or booking.status != BookingStatus.confirmed:
+        raise herr(409, "Звонок сейчас нельзя подтвердить.", "Шылтыратыуҙы хәҙер раҫлап булмай.",
+                   code="control_call_unavailable")
+    ride_reschedule.require_answer(booking)
+    now = utcnow()
+    if booking.control_call_epoch != body.epoch:
+        raise herr(409, "Посадка изменилась. Обнови бронь перед звонком.",
+                   "Ултырыу үҙгәрҙе. Шылтыратыр алдынан бронде яңырт.",
+                   code="control_call_stale", **_no_show_fields(ride, booking, now))
+    if booking.control_call_at is not None:
+        return _no_show_fields(ride, booking, now)
+    if not ride_control_call.applies(ride, booking):
+        raise herr(409, "Контрольный звонок пока недоступен.", "Тикшереү шылтыратыуы әлегә мөмкин түгел.",
+                   code="control_call_unavailable")
+    if not booking_contacts_open(booking, ride, now) or is_blocked(session, user.id, booking.passenger_id):
+        raise herr(409, "Связь по этой брони сейчас недоступна.", "Был бронь буйынса бәйләнеш хәҙер мөмкин түгел.",
+                   code="control_call_contact_unavailable")
+    if no_show_needs_arriving(ride, booking):
+        raise herr(409, "Сначала нажми «Подъезжаю».", "Тәүҙә «Яҡынлашам»ға баҫ.",
+                   code="no_show_needs_arriving", **_no_show_fields(ride, booking, now))
+    pickup_at = ride_control_call.planned_pickup(ride, booking)
+    if pickup_at is None or now < pickup_at:
+        raise herr(409, "Звонок можно подтвердить с планового времени посадки.",
+                   "Шылтыратыуҙы планлаштырылған ултырыу ваҡытынан раҫлап була.",
+                   code="control_call_too_early", **_no_show_fields(ride, booking, now))
+    booking.control_call_at = now
+    session.add(booking)
+    note = stage_notification(
+        session, booking.passenger_id, "booking",
+        "Водитель ждёт у места посадки", "Йөрөтөүсе ултырыу урынында көтә",
+        "Водитель подтвердил попытку звонка. Он может отметить неявку через 10 минут.",
+        "Йөрөтөүсе шылтыратырға тырышыуын раҫланы. Ул 10 минуттан килмәүҙе билдәләй ала.",
+        ref_kind="booking", ref_id=booking.id,
+    )
+    session.commit()
+    send_recorded_notification(session, note, urgent=True)
+    return _no_show_fields(ride, booking, now)
+
+
+def _guard_no_show_window(booking: Booking, ride: Ride) -> None:
+    ride_reschedule.require_answer(booking)
+    if ride_control_call.applies(ride, booking) and booking.control_call_at is None:
+        raise herr(409, "Сначала позвони пассажиру и подтверди попытку звонка.",
+                   "Тәүҙә юлсыға шылтырат һәм шылтыратыуҙы раҫла.",
+                   code="control_call_required", **_no_show_fields(ride, booking))
+    if booking.control_call_at is None and no_show_needs_arriving(ride, booking):
+        raise _no_show_needs_arriving_refusal()
+    if no_show_wait_left(ride, booking=booking) > 0:
+        raise _no_show_too_early_refusal(ride, booking)
 
 
 def _no_show_needs_arriving_refusal() -> HTTPException:
@@ -2463,11 +2552,7 @@ def _mark_no_show(booking_id: int, user: User, session: Session, *, keyed: bool 
         raise herr(409, "Неявку можно отметить только по подтверждённой брони",
                    "Килмәүҙе тик раҫланған бронь буйынса ғына билдәләп була",
                    code="no_show_requires_confirmed" if keyed else None)
-    ride_reschedule.require_answer(booking)
-    if no_show_needs_arriving(ride, booking):
-        raise _no_show_needs_arriving_refusal()
-    if no_show_wait_left(ride, booking=booking) > 0:
-        raise _no_show_too_early_refusal(ride, booking)
+    _guard_no_show_window(booking, ride)
     # Порядок локов Ride → Booking — ЕДИНЫЙ с cancel_booking/cancel_ride (V4, без deadlock).
     # populate_existing — по той же причине, что в cancel_booking: обе строки уже загружены выше,
     # и без него «перепроверка под локом» смотрела бы на устаревшие значения (аудит 2026-08-07).
@@ -2480,18 +2565,14 @@ def _mark_no_show(booking_id: int, user: User, session: Session, *, keyed: bool 
             raise _no_show_onboard_refusal(booking)
         if booking.status != BookingStatus.confirmed:
             return _booking_out(session, booking, ride, user.id)
-        ride_reschedule.require_answer(booking)
-        # «Подъезжаю» могло сдвинуть срок между первой проверкой и замком.
-        if no_show_needs_arriving(ride, booking):
-            raise _no_show_needs_arriving_refusal()
-        if no_show_wait_left(ride, booking=booking) > 0:
-            raise _no_show_too_early_refusal(ride, booking)
+        _guard_no_show_window(booking, ride)
     # Условный UPDATE, как в отмене: на SQLite нет FOR UPDATE, и отмена пассажира в ту же секунду иначе
     # вернула бы места дважды, а «неявка» затёрла бы её причину (приёмка #189). cancelled_by — кто отметил
     # (неявка бьёт по Надёжности пассажира только после инцидента-подтверждения).
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.confirmed,
         Booking.schedule_offer_state.is_distinct_from("pending"),
+        Booking.control_call_epoch == booking.control_call_epoch,
     ).values(status=BookingStatus.cancelled, cancelled_at=utcnow(), no_show=True,
              **meeting_points.clear_proposal_on_transition(booking),
              cancel_reason="no_show", cancelled_by=user.id)

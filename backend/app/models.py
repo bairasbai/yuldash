@@ -644,6 +644,8 @@ class Booking(SQLModel, table=True):
     schedule_offer_depart_at: Optional[datetime] = None
     schedule_offer_pickup_at: Optional[datetime] = None
     schedule_offer_state: Optional[str] = None
+    control_call_at: Optional[datetime] = None
+    control_call_epoch: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     seats: int = 1
     price: int = 0
     status: BookingStatus = BookingStatus.pending

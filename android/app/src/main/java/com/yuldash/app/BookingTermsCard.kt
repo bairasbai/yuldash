@@ -72,7 +72,7 @@ internal fun BookingTermsCard(hasDriverPayMethods: Boolean = false) {
                 exit = shrinkVertically(tween(CanonMotion.NORMAL)) + fadeOut(tween(CanonMotion.QUICK)),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-                    BookingCancellationTerms(policy?.lateCancelBeforeMin, policy?.noShowWaitMin)
+                    BookingCancellationTerms(policy?.lateCancelBeforeMin, policy?.noShowWaitMin, policy?.controlCallWaitMin)
                     if (failed) {
                         TextButton(onClick = { request++ }) {
                             Text(appText("Обновить сроки", "Ваҡыттарҙы яңыртырға"), style = CanonBodyStrong, color = CanonGreen2)
@@ -85,7 +85,7 @@ internal fun BookingTermsCard(hasDriverPayMethods: Boolean = false) {
 }
 
 @Composable
-private fun BookingCancellationTerms(late: Int?, noShow: Int?) {
+private fun BookingCancellationTerms(late: Int?, noShow: Int?, controlCall: Int?) {
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
         Text(
             if (late == null) appText(
@@ -105,7 +105,10 @@ private fun BookingCancellationTerms(late: Int?, noShow: Int?) {
             style = CanonBody, color = CanonText,
         )
         Text(
-            if (noShow == null) appText(
+            if (controlCall != null) appText(
+                "Если пассажир опаздывает, водитель звонит ему и подтверждает попытку в Юлдаше. Отметить неявку можно через $controlCall мин после подтверждения.",
+                "Юлсы һуңлаһа, йөрөтөүсе уға шылтырата һәм быны Юлдашта раҫлай. Килмәүҙе раҫлағандан һуң $controlCall минут үткәс билдәләргә була.",
+            ) else if (noShow == null) appText(
                 "Для неявки нужно подождать с учётом выезда, подъезда и выбранной остановки.",
                 "Килмәүҙе билдәләр өсөн сығыу, яҡынлашыу һәм һайланған туҡталышты иҫәпкә алып көтөргә кәрәк.",
             ) else appText(

@@ -213,7 +213,7 @@ export interface BoardingUndoTerms {
   boarding_undo_onboard_at?: string | null;
 }
 
-export interface TripState extends BoardingUndoTerms {
+export interface TripState extends BoardingUndoTerms, ControlCallTerms {
   role: "driver" | "passenger";
   status: BookingStatus;
   driver_phase: DriverPhase;
@@ -486,7 +486,7 @@ export async function fetchReceipt(id: number, signal?: AbortSignal): Promise<Tr
  * версия, ждавшая `{ items }`, всегда получала undefined, и блок «Ждут твоего ответа»
  * молчал бы при живых бронях.
  */
-export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
+export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields, ControlCallTerms {
   from_city?: string;
   to_city?: string;
   pickup_stop?: string | null;
@@ -610,6 +610,23 @@ export function withdrawMeetingPoint(
 }
 
 /** Ответ на «Подъезжаю»: фаза и новый срок «Не вышел» (те же поля, что в строке `/driver/bookings`). */
+export interface ControlCallTerms {
+  control_call_required?: boolean;
+  control_call_started?: boolean;
+  control_call_epoch?: number | null;
+  control_call_opens_at?: string | null;
+  control_call_wait_sec?: number | null;
+  no_show_at?: string | null;
+  no_show_wait_sec?: number;
+  no_show_needs_arriving?: boolean;
+  arriving_opens_at?: string | null;
+  arriving_wait_sec?: number;
+}
+
+export function confirmControlCall(id: number, epoch: number, generation: string): Promise<ControlCallTerms> {
+  return apiPost(`/bookings/${id}/control-call`, { epoch }, { _generation: generation });
+}
+
 export interface ArrivingResult {
   ok: boolean;
   driver_phase: string;

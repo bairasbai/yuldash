@@ -69,6 +69,7 @@ import ShareTripCard from "../components/ShareTripCard";
 import { PassengerTripStatus } from "../components/PassengerTripStatus";
 import { BookingTraveler } from "../components/BookingTraveler";
 import DriverBoarding from "../components/DriverBoarding";
+import DriverNoShow from "../components/DriverNoShow";
 import { DriverStageRecovery } from "../components/DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import BoardingWait from "../components/BoardingWait";
@@ -1126,6 +1127,14 @@ export default function ActiveTripScreen() {
               {appText("Завершить поездку", "Сәфәрҙе тамамлау")}
             </button>
           </div>
+          {trip?.role === "driver" && st === "confirmed" && (trip.control_call_required || trip.control_call_started) && (
+            <DriverNoShow bookingId={bookingId} control={trip} noShowAt={trip.no_show_at} noShowWaitSec={trip.no_show_wait_sec}
+              needsArriving={trip.no_show_needs_arriving} arrivingOpensAt={trip.arriving_opens_at} arrivingWaitSec={trip.arriving_wait_sec}
+              busy={phaseBusy || driverStageBlocked} onRefresh={() => void tickTrip()}
+              onArriving={() => void sendPhase("arriving")}
+              onConfirm={() => void driverStages.advance(bookingId, "no_show").then(() => tickTrip())
+                .catch(() => setPhaseNote(appText("Не удалось отметить неявку.", "Килмәүҙе билдәләп булманы.")))} />
+          )}
           {phaseNote && <p className="demand__quiet">{phaseNote}</p>}
           {/* Точка для пассажира: до «Выехал» — зачем, в пути — отправка и её состояние. */}
           <DriverLocationShare bookingId={bookingId} rideId={details.ride_id} inTransit={driverInTransit(details.role, st, trip?.driver_phase)} />
