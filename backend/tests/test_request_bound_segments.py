@@ -11,7 +11,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.sql.dml import Update
 from sqlmodel import Session, select
 
-from app import antifraud
+from app import antifraud, cleanup
+from app.config import settings
 from app.db import engine
 from app.models import Block, Booking, BookingStatus, Notification, RequestResponse, Ride, RideRequest, RideStatus, SafetyProfile, User, UserRole
 from app.routers import requests as requests_mod
@@ -45,7 +46,7 @@ def stored(rid, reqid, respid):
                 [b.id for b in session.exec(select(Booking).where(Booking.ride_id == rid)).all()])
 
 
-def test_bound_response_is_visible_before_accept_and_repeated_accept_returns_the_same_booking(client, deal):
+def test_bound_response_is_visible_before_accept_and_repeated_accept_returns_the_same_booking(client, deal, monkeypatch):
     driver, passenger, rid, reqid = deal
     respid = offer(client, driver, reqid, rid)
     shown = client.get(f"/requests/{reqid}/responses", headers=passenger["auth"])
@@ -56,18 +57,74 @@ def test_bound_response_is_visible_before_accept_and_repeated_accept_returns_the
     assert row["ride_depart_at"] and "phone" not in row
     with Session(engine) as session:
         before = len(session.exec(select(Ride).where(Ride.driver_id == driver["id"])).all())
+    confirmed_at = utcnow()
+    monkeypatch.setattr(requests_mod, "utcnow", lambda: confirmed_at)
     accepted = accept(client, passenger, respid)
     assert accepted.status_code == 200, accepted.text
     bid = accepted.json()["booking_id"]
+    monkeypatch.setattr(requests_mod, "utcnow", lambda: confirmed_at + timedelta(seconds=30))
     again = accept(client, passenger, respid)
     assert again.status_code == 200 and again.json()["booking_id"] == bid, again.text
     assert stored(rid, reqid, respid) == (2, "matched", "accepted", [bid])
     with Session(engine) as session:
         booking, ride, resp = session.get(Booking, bid), session.get(Ride, rid), session.get(RequestResponse, respid)
         assert booking.status == BookingStatus.confirmed
+        assert booking.confirmed_at == confirmed_at
         assert (booking.pickup_stop, booking.dropoff_stop) == ("Ургаза", "Бурибай")
         assert booking.price == 450 and ride.price == 700 and resp.booking_id == bid
         assert len(session.exec(select(Ride).where(Ride.driver_id == driver["id"])).all()) == before
+
+
+def test_repeated_accept_does_not_backfill_an_old_confirmed_booking(client, deal):
+    driver, passenger, rid, reqid = deal
+    respid = offer(client, driver, reqid, rid)
+    accepted = accept(client, passenger, respid)
+    assert accepted.status_code == 200, accepted.text
+    bid = accepted.json()["booking_id"]
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.confirmed_at = None
+        session.commit()
+
+    again = accept(client, passenger, respid)
+    assert again.status_code == 200 and again.json()["booking_id"] == bid
+    with Session(engine) as session:
+        assert session.get(Booking, bid).confirmed_at is None
+
+
+def test_emergency_cancel_keeps_report_window_and_point_for_a_newly_accepted_offer(client, deal, user_factory):
+    driver, passenger, rid, reqid = deal
+    respid = offer(client, driver, reqid, rid)
+    accepted = accept(client, passenger, respid)
+    assert accepted.status_code == 200, accepted.text
+    bid = accepted.json()["booking_id"]
+    cancelled_at = utcnow()
+    synthetic_point = "Синтетическая точка встречи"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.status = BookingStatus.cancelled
+        booking.cancel_reason = "detour_emergency_breakdown"
+        booking.cancelled_at = cancelled_at
+        booking.meet_note = synthetic_point
+        departure = session.get(Ride, rid).depart_at
+        session.commit()
+
+    role = client.get(f"/bookings/{bid}/role", headers=passenger["auth"])
+    assert role.status_code == 200 and role.json()["problem_report_sec"] > 0
+    details = client.get(f"/bookings/{bid}/details", headers=passenger["auth"])
+    assert details.status_code == 200
+    assert details.json()["overbooking_report_driver_id"] == driver["id"]
+    assert details.json()["contact_unlocked"] is False
+    outsider = user_factory("Outside request cancel viewer")
+    assert client.get(f"/bookings/{bid}/details", headers=outsider["auth"]).status_code == 403
+
+    cleanup.scrub_meeting_points(now=cancelled_at)
+    with Session(engine) as session:
+        assert session.get(Booking, bid).meet_note == synthetic_point
+    expiry = departure + timedelta(days=settings.meeting_point_keep_days + 1)
+    cleanup.scrub_meeting_points(now=expiry)
+    with Session(engine) as session:
+        assert session.get(Booking, bid).meet_note == ""
 
 
 def test_accepted_booking_can_be_recovered_from_either_response_list(client, deal, user_factory):
@@ -506,6 +563,7 @@ def test_ordinary_accept_checks_offer_version_from_the_card(client, deal, taker_
     with Session(engine) as session:
         booking = session.get(Booking, booking_id)
         assert (booking.price, booking.pickup_stop, booking.dropoff_stop) == (new_price, "Ургаза", "Бурибай")
+        assert booking.confirmed_at is not None
     for repeated in (old_body, {}):
         retry = client.post(accept_url, headers=taker["auth"], json=repeated)
         assert retry.status_code == 200 and retry.json() == accepted.json()

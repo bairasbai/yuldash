@@ -215,7 +215,9 @@ def test_admin_telegram_callback_accepts_request_response(client, user_factory, 
         req = s.get(RideRequest, request["id"])
         assert resp.status == "accepted"
         assert req.status == "matched"
-        assert s.exec(select(Booking).where(Booking.passenger_id == passenger["id"])).first() is not None
+        booking = s.get(Booking, resp.booking_id)
+        assert booking.passenger_id == passenger["id"]
+        assert booking.confirmed_at is not None
 
 
 def test_admin_telegram_callback_declines_request_response(client, user_factory, monkeypatch):

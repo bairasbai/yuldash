@@ -1574,7 +1574,7 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
         session.flush()   # новая поездка нужна только для старых откликов без ride_id
     booking = Booking(   # бронь на ПАССАЖИРА заявки (а не на того, кто принял — важно при admin-accept)
         ride_id=ride.id, passenger_id=req.passenger_id, seats=req.seats, price=price * req.seats,
-        status=BookingStatus.confirmed, boarding_code=gen_otp(),
+        status=BookingStatus.confirmed, confirmed_at=utcnow(), boarding_code=gen_otp(),
         pickup_stop=section[0] if section else None,
         dropoff_stop=section[1] if section else None,
         **traveler_fields,
