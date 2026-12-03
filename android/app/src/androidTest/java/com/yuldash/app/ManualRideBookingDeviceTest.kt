@@ -63,6 +63,7 @@ class ManualRideBookingDeviceTest {
         var largeBaggage by mutableStateOf(false)
         var detour by mutableStateOf(false)
         var attempts = 0
+        var closes = 0
         compose.setContent {
             YuldashTheme(darkTheme = dark) {
                 CompositionLocalProvider(LocalAppLanguage provides language) {
@@ -72,6 +73,11 @@ class ManualRideBookingDeviceTest {
                             assertEquals(81, rideId)
                             attempts++
                             if (attempts == 1) Result.failure(IllegalStateException()) else Result.success(Unit)
+                        }
+                        RideCloseBoardingAction(ride) { rideId ->
+                            assertEquals(81, rideId)
+                            closes++
+                            if (closes == 1) Result.failure(IllegalStateException()) else Result.success(Unit)
                         }
                     }
                 }
@@ -99,5 +105,12 @@ class ManualRideBookingDeviceTest {
         confirm.performClick()
         compose.onNodeWithText(if (ru) "Рейс выехал" else "Рейс юлға сыҡты").assertIsDisplayed()
         compose.runOnIdle { assertEquals(2, attempts) }
+        val close = compose.onNodeWithText(if (ru) "Закрыть посадку" else "Ултыртыуҙы ябыу")
+        close.performClick()
+        compose.onNodeWithText(if (ru) "Не получилось закрыть посадку. Повтори."
+            else "Ултыртыуҙы ябып булманы. Ҡабатла.").assertIsDisplayed()
+        close.performClick()
+        compose.onNodeWithText(if (ru) "Посадка закрыта" else "Ултыртыу ябылған").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(2, closes) }
     }
 }

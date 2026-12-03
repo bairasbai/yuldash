@@ -638,7 +638,7 @@ def _on_route_scope(session, user, scan: _ScanState | None = None):
     None — у водителя нет подходящих рейсов (лента «по пути» пуста)."""
     rows = session.exec(
         select(Ride.category, Ride.depart_at, Ride.seats_left, Ride.seats_free_max)
-        .where(Ride.driver_id == user.id, Ride.status == RideStatus.active,
+        .where(Ride.driver_id == user.id, Ride.status == RideStatus.active, Ride.boarding_closed.is_(False),
                Ride.depart_at >= utcnow() - timedelta(hours=2))
         .limit(_SCAN_MAX + 1)
     ).all()
@@ -816,6 +816,7 @@ def _bound_section(session, req, driver, ride):
     if passenger is None:
         raise herr(409, "Это предложение недоступно", "Был тәҡдим мөмкин түгел")
     guard_delivery_ride(ride.category)
+    ride_seats.require_open_boarding(ride)
     # Правила «только для своих» и «только женщины» на РЕЙСЕ применяем так же строго, как при обычной
     # брони, но отказ говорим нейтральный и тем же текстом, что «не подходит маршрут» (ревью PR190,
     # 23.10.2026). Отклик шлёт ВОДИТЕЛЬ, а пассажира это про себя не спрашивало: «Эта поездка только для

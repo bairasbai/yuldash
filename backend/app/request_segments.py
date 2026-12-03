@@ -24,7 +24,7 @@ def segment(ride, req, entry=None, memo=None):
     заявки — зависит только от маршрута рейса (откуда, куда, остановки) и городов заявки, а не от
     самого рейса или заявки: у соседних заявок города повторяются, у рейсов одной линии маршрут один.
     Дешёвые проверки выше (статус, дата, места, пожелания) в кэш не идут: они зависят от строки."""
-    if (ride.status != RideStatus.active or ride.depart_at is None
+    if (ride.status != RideStatus.active or ride.boarding_closed or ride.depart_at is None
             or ride.depart_at < utcnow() - timedelta(hours=2)
             # RS-02 А: сперва дешёвый потолок «хоть на одном участке», точный free_on — после
             # вычисления участка ниже.

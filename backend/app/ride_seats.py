@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from typing import Optional, Sequence, Tuple
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlmodel import select, update
 
 from .errors import herr
@@ -22,6 +22,14 @@ from .models import Booking, BookingStatus, Ride
 from .ride_stops import is_end, is_start, parse_stops, split_raw
 
 LIVE = (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)
+
+
+BOARDING_CLOSED = (409, "Водитель закрыл посадку на этот рейс.", "Йөрөтөүсе был рейсҡа ултыртыуҙы япты.")
+
+
+def require_open_boarding(ride: Ride) -> None:
+    if ride.boarding_closed:
+        raise herr(*BOARDING_CLOSED, code="ride_boarding_closed")
 
 
 def holds_seat(booking: Booking) -> bool:
@@ -160,6 +168,7 @@ def take(session, ride, sp: Tuple[int, int], seats: int, expected_terms_version:
     Версию и условия целиком проверил внешний алгоритм до вызова; take не перечитывает версию
     и не продолжает со старой ценой/машиной. Снимок не заведён — считаем occupancy под теми
     же замками. False — мест не хватает или версия ушла (внешняя транзакция откатывается)."""
+    require_open_boarding(ride)
     if expected_terms_version is not None and ride.terms_version != expected_terms_version:
         return False
     legs = legs_free(ride) if _initialized(ride) else occupancy_snapshot(session, ride)
@@ -169,7 +178,7 @@ def take(session, ride, sp: Tuple[int, int], seats: int, expected_terms_version:
     new_legs = legs[:]
     for i in range(a, b):
         new_legs[i] -= seats
-    return _write_cas(session, ride, new_legs, extra_where=extra_where)
+    return _write_cas(session, ride, new_legs, extra_where=(Ride.boarding_closed.is_(False), *extra_where))
 
 
 def check_manual_request(session, ride: Ride, *, extra_where=()) -> bool:
@@ -177,7 +186,7 @@ def check_manual_request(session, ride: Ride, *, extra_where=()) -> bool:
     changed = session.execute(
         update(Ride).where(
             Ride.id == ride.id, Ride.terms_version == ride.terms_version, Ride.leg_free == ride.leg_free,
-            Ride.actual_departed_at.is_(None), *extra_where,
+            Ride.actual_departed_at.is_(None), Ride.boarding_closed.is_(False), *extra_where,
         ).values(terms_version=Ride.terms_version).execution_options(synchronize_session=False)
     ).rowcount
     return changed == 1
@@ -201,7 +210,7 @@ def release(session, ride_id: int, sp: Tuple[int, int], seats: int) -> None:
 
 def any_free_sql(n: int = 1):
     """«Есть место хотя бы на одном участке» для выдач — фильтр по столбцам, без заполнения базы."""
-    return or_(Ride.seats_left >= n, Ride.seats_free_max >= n)
+    return and_(Ride.boarding_closed.is_(False), or_(Ride.seats_left >= n, Ride.seats_free_max >= n))
 
 
 # ---- RS-02 Б: цены до остановок (целые рубли, исключение D7 из AGENTS.md §8) ----

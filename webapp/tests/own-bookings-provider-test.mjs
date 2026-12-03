@@ -44,7 +44,7 @@ const mocks = {
     export const proposeMeetingPoint=async()=>({}),withdrawMeetingPoint=async()=>({}),answerMeetingPoint=async()=>({});`,
   medical: `export const fetchMedicalPartners=async()=>[{id:8,name:"Клиника",city:"Уфа"}];export const fetchClinicRides=async()=>({items:[globalThis.__ownBookingsHarness.ride,{...globalThis.__ownBookingsHarness.ride,id:43,front_seat_taken:false}]});`,
   // RS-02 В: RideSheet обновляет условия после 409 через fetchRide — на этом стенде её нет.
-  rides: `export const fetchRide=async()=>{throw new Error("no ride refresh in this harness")};`,
+  rides: `export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async()=>{throw new Error("no ride refresh in this harness")};`,
   cabinet: `export const SettingSwitchRow="switch";`,
   features: `const flags={parcels:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
   soon: `export default ()=>null;`,

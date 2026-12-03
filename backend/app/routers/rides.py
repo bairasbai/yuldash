@@ -801,7 +801,13 @@ def search_rides(
     if no_filter:
         cached = cache_get_json("rides:active:v3")   # v3: +terms_version/seats_by_leg (RS-02 А)
         if cached is not None:
-            return visible_rides(public_rides_payload(cached), user, session)
+            # The cached feed can predate a driver's explicit closure or be filled by a concurrent older read.
+            cached_ids = [item["id"] for item in cached]
+            closed = cached_ids and session.exec(
+                select(Ride.id).where(Ride.id.in_(cached_ids), Ride.boarding_closed.is_(True)).limit(1)
+            ).first()
+            if not closed:
+                return visible_rides(public_rides_payload(cached), user, session)
 
     # Не показываем УЖЕ УЕХАВШИЕ поездки (аудит 2026-07-04: у поездки не было отсева по времени →
     # вчерашние висели в ленте). Грейс 2ч: поездка «только что уехала»/бронируют впритык — ещё видна.
@@ -1519,6 +1525,33 @@ def _live_bookings(session: Session, ride_id: int) -> list:
     ).with_for_update().execution_options(populate_existing=True)).all()
 
 
+@router.post("/rides/{ride_id}/close-boarding", response_model=RideOut)
+def close_ride_boarding(
+    ride_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
+):
+    ride = _ride_owned(session, ride_id, user)
+    if ride.driver_id != user.id:
+        raise herr(403, "Закрыть посадку может только водитель рейса.",
+                   "Ултыртыуҙы ошо рейстың йөрөтөүсеһе генә яба ала.")
+    if not ride.boarding_closed:
+        if ride.category == RideCategory.parcel:
+            raise herr(409, "Действие доступно для пассажирских рейсов.",
+                       "Был ғәмәл юлсылар рейсы өсөн мөмкин.")
+        changed = session.execute(
+            update(Ride).where(Ride.id == ride_id, Ride.status == RideStatus.active,
+                                  Ride.actual_departed_at.is_(None), Ride.boarding_closed.is_(False))
+            .values(boarding_closed=True)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        session.refresh(ride)
+        if not ride.boarding_closed:
+            raise herr(409, "Рейс уже закрыт.", "Рейс ябылған инде.")
+        if changed:
+            session.commit()
+            notify_map_changed()
+    return ride_out(ride, session)
+
+
 @router.post("/rides/{ride_id}/depart", response_model=RideDepartureOut)
 def record_ride_departure(
     ride_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
@@ -1895,4 +1928,11 @@ def get_ride(ride_id: int, user: Optional[User] = Depends(current_user_optional)
     visible = visible_rides([out], user, session)
     if not visible:
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")   # не раскрываем существование закрытой поездки
-    return visible[0]
+    public = visible[0]
+    if public.boarding_closed and (user is None or user.id != ride.driver_id):
+        return public.model_copy(update={
+            "seats_left": 0,
+            "seats_by_leg": [0] * len(public.seats_by_leg),
+            "front_seat_available": False,
+        })
+    return public

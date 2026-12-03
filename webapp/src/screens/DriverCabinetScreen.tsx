@@ -39,6 +39,7 @@ import type { Ride } from "../api/rides";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import RideEditActions from "../components/RideEditActions";
 import RideDepartureAction from "../components/RideDepartureAction";
+import RideCloseBoardingAction from "../components/RideCloseBoardingAction";
 import DriverPassengers from "../components/DriverPassengers";
 import RideShareNote from "../components/RideShareNote";
 import DeclineBookingButton from "../components/DeclineBookingButton";
@@ -371,7 +372,7 @@ export default function DriverCabinetScreen() {
     () => doneRides.reduce((sum, r) => sum + Math.max(0, r.seats_total - r.seats_left), 0),
     [doneRides]
   );
-  const freeSeats = useMemo(() => activeRides.reduce((sum, r) => sum + Math.max(0, r.seats_left), 0), [activeRides]);
+  const freeSeats = useMemo(() => activeRides.reduce((sum, r) => sum + (r.boarding_closed ? 0 : Math.max(0, r.seats_left)), 0), [activeRides]);
   const ratingText = user?.rating != null ? user.rating.toFixed(1) : "—";
 
   const decisionRecovery = (decisions.loadError || decisions.pending.length > 0 || decisions.note) ? (
@@ -551,6 +552,9 @@ export default function DriverCabinetScreen() {
                       {appText("Снять поездку", "Сәфәрҙе алыу")}
                     </button>
                   </div>
+                  <RideCloseBoardingAction ride={r} onClosed={() => {
+                    setRides(prev => prev.map(item => item.id === r.id ? { ...item, boarding_closed: true } : item));
+                  }} />
                   <RideDepartureAction ride={r} onRecorded={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, has_departed: true } : item));
                     setPassengersReload(value => value + 1);

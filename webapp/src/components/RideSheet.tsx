@@ -32,6 +32,7 @@ import { initialSegment, keepDropoffAfterPickup, routePlaces, segmentReady, with
 import { DropoffStopChoice, PickupStopChoice, BookingSegmentNote } from "./PickupStopChoice";
 import { MeetingPointPicker } from "./MeetingPointPicker";
 import { BookingScamTip, BookingTerms } from "./BookingTerms";
+import RideCloseBoardingAction from "./RideCloseBoardingAction";
 import { loadFilters } from "../filterPrefs";
 
 export default function RideSheet({
@@ -129,7 +130,7 @@ export default function RideSheet({
   const travelerConflict = forAnother && eff.women_only === true;
   const choiceConflict = frontSeatConflict || minorConflict || travelerConflict;
   const canRetry = !command?.forAnother || retryInput !== null;
-  const available = seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left;
+  const available = eff.boarding_closed ? 0 : (seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left);
   const showBookingTerms = !parcelCategory && !ownBooking && !unresolved && !conflictBookingId &&
     (!recoveredBooking || canRebook) && available > 0;
   const perSeat = segmentPriceRub(eff, pickupStop, dropoffStop) ?? eff.price;
@@ -196,7 +197,7 @@ export default function RideSheet({
   function updateRideTerms(code?: string | null, signal?: AbortSignal) {
     const paymentChanged = code === "pay_method_not_accepted";
     if (!["pay_method_not_accepted", "price_changed", "ride_terms_changed", "seats_not_enough", "front_seat_taken", "booking_traveler_women_only",
-      "booking_traveler_no_minors"].includes(code ?? "")) return;
+      "booking_traveler_no_minors", "ride_boarding_closed"].includes(code ?? "")) return;
     const active = () => mounted.current && !signal?.aborted && ownerGeneration === getSessionGeneration() &&
       selectionOwner.current === `${ownerGeneration}:${ride.id}`;
     if (paymentChanged) setPayMethodsStatus("loading");
@@ -745,7 +746,9 @@ export default function RideSheet({
         {showBookingTerms && user?.books !== true && (
           <BookingScamTip key={JSON.stringify([owner?.userId, ownerGeneration])} owner={owner} />
         )}
-        {(!unresolved || canRetry || ownBooking) && !conflictBookingId && <button
+        {owner && owner.userId === eff.driver_id ? (
+          <RideCloseBoardingAction ride={eff} onClosed={() => setFreshRide({ ...eff, boarding_closed: true })} />
+        ) : (!unresolved || canRetry || ownBooking) && !conflictBookingId && <button
           type="button"
           className="btn-primary sheet__cta"
           onClick={() => book(unresolved && !ownBooking)}
@@ -761,12 +764,14 @@ export default function RideSheet({
                 ? appText("Открыть поездку", "Сәфәрҙе асыу")
                 : unresolved
                   ? appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
+                  : eff.boarding_closed
+                    ? appText("Посадка закрыта", "Ултыртыу ябылған")
                   : canRebook
                     ? appText("Забронировать снова", "Яңынан бронларға")
                 : seats > 1
                   ? appText(`Забронировать ${seats} ${pluralRu(seats, "место", "места", "мест")}`, `${seats} урын бронларға`)
                   : appText("Забронировать место", "Урын бронларға")
-              : appText("Войти и забронировать", "Инеп бронларға")}
+              : eff.boarding_closed ? appText("Посадка закрыта", "Ултыртыу ябылған") : appText("Войти и забронировать", "Инеп бронларға")}
         </button>}
         <p className="sheet__note">
           {appText(

@@ -3208,6 +3208,7 @@ internal fun DriverCabinetContent(
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
                     RideDepartureAction(ride, onDepartRide)
+                    RideCloseBoardingAction(ride)
                     RideLegsLoad(ride)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
