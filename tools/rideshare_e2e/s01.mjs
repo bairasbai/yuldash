@@ -42,6 +42,10 @@ async function verifyColdPassport(b, route) {
       !A.sh("ip route show default", { quiet: true }).trim() &&
       !A.sh("ip -6 route show default", { quiet: true }).trim();
     sc.check(ownEmulator && tunnel() && offlineRadio(), "owned emulator reaches the isolated API only through the local tunnel");
+    // The code can render before the asynchronous save completes.
+    const saveObservationMs = 8000;
+    await sleep(saveObservationMs);
+    log("android.passport.save.observed", { booking_status: b.status, observation_ms: saveObservationMs });
     A.screencap(`passport-before-${b.status}`);
     const before = A.pid();
     A.forceStop();
@@ -61,10 +65,16 @@ async function verifyColdPassport(b, route) {
       const code = await A.scrollTo(/^\d{6}$/).catch(() => null);
       sc.check(code?.text === b.boarding_code, "cold passenger passport contains the booking's code");
       A.screencap(`passport-without-network-${b.status}`);
+    } catch (error) {
+      try { A.screencap(`passport-unavailable-${b.status}`); } catch {}
+      throw error;
     } finally {
-      A.forceStop();
-      A.adb(["reverse", "tcp:8000", "tcp:8000"]);
-      sc.check(tunnel(), "local emulator tunnel restored");
+      try {
+        A.forceStop();
+      } finally {
+        A.adb(["reverse", "tcp:8000", "tcp:8000"]);
+        sc.check(tunnel(), "local emulator tunnel restored");
+      }
     }
   });
   const current = booking(b.ride_id, b.passenger_id);
