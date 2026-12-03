@@ -53,7 +53,7 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
       A.back();
       await A.scrollTo("Подтвердить попытку звонка");
     } else {
-      await P.click(page, P.btn(page, /^Я выехал$/), "depart toward the booked stop");
+      await P.click(page, P.btn(page, /^Выехал$/), "depart toward the booked stop");
       await P.click(page, P.btn(page, /^Подъезжаю$/).first(), "arrive for the booked stop");
       await P.click(page, P.btn(page, /^Контрольный звонок$/), "open the passenger contact");
       // Exercise the real link handler without handing the synthetic number to the host OS.
