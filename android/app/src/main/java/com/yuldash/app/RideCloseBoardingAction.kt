@@ -17,7 +17,16 @@ import com.yuldash.app.data.ApiClient
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun RideCloseBoardingAction(ride: Ride, onClose: suspend (Int) -> Result<Unit> = ApiClient::closeRideBoarding) {
+internal fun RideBoardingActions(ride: Ride, onDepartRide: suspend (Int) -> Result<Unit>) {
+    RideDepartureAction(ride, onDepartRide)
+    RideCloseBoardingAction(ride)
+}
+
+@Composable
+internal fun RideCloseBoardingAction(
+    ride: Ride,
+    onClose: suspend (Int) -> Result<Unit> = { id -> ApiClient.closeRideBoarding(id) },
+) {
     val id = ride.id.toIntOrNull() ?: return
     if (ride.category == "parcel") return
 

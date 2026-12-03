@@ -152,7 +152,10 @@ def test_close_and_last_seat_serialize(client, user_factory, monkeypatch, entry)
 
 def test_closing_ride_hides_it_even_with_an_old_cache_entry(client, route, monkeypatch):
     driver, passenger, ride_id, _ = route
-    cached = {}
+    preview = client.get(f"/rides/{ride_id}", headers=passenger["auth"])
+    assert preview.status_code == 200, preview.text
+    # Model a cache page captured earlier, regardless of the current feed's size and order.
+    cached = {"rides:active:v3": [preview.json()]}
     monkeypatch.setattr("app.routers.rides.cache_get_json", cached.get)
     monkeypatch.setattr("app.routers.rides.cache_set_json", lambda key, value, _ttl: cached.__setitem__(key, value))
     path = "/rides"
