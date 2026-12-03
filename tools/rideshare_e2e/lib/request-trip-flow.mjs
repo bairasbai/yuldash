@@ -101,4 +101,12 @@ export async function acceptTripRequest(sc, { pair, page, ride, driverAcc, passA
     "acceptance adds one booking and no ride or payment entries", { before, after });
   const remaining = q1("SELECT seats_left FROM ride WHERE id = ?", ride.id).seats_left;
   sc.check(remaining === ride.seats_left - 1, "acceptance occupies one seat", { before: ride.seats_left, after: remaining });
+  return before;
+}
+
+export function verifyRequestTripCompletion(sc, before) {
+  const after = counts();
+  sc.check(after.rides === before.rides && after.bookings === before.bookings + 1 &&
+    after.payments === before.payments && after.ledger === before.ledger,
+    "completion retains one agreed booking and does not add a ride or payment entries", { before, after });
 }

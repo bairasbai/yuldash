@@ -3,7 +3,7 @@
 // node s01.mjs A|B [runTag] [pilot] [request-trip|passport-confirmed|passport-onboard]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
-import { acceptTripRequest } from "./lib/request-trip-flow.mjs";
+import { acceptTripRequest, verifyRequestTripCompletion } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
@@ -116,8 +116,9 @@ await runScenario(sc, async () => {
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
 
   const pid = userIdOf(passAcc);
+  let requestBaseline;
   if (viaRequest) {
-    await acceptTripRequest(sc, { pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE });
+    requestBaseline = await acceptTripRequest(sc, { pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE });
   } else {
     // 2-3. Search by stops, choose pickup and dropoff, book
     await sc.step("search by stops and open the card", async () => {
@@ -294,5 +295,6 @@ await runScenario(sc, async () => {
   const rideAfter = q1("SELECT seats_left, status FROM ride WHERE id = ?", ride.id);
   const others = q("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id)[0].n;
   sc.check(others === 1, "no extra bookings on the ride", { bookings: others });
+  if (requestBaseline) verifyRequestTripCompletion(sc, requestBaseline);
   sc.facts.ride_after = rideAfter;
 }, async () => { if (pwa) await pwa.ctx.close(); });
