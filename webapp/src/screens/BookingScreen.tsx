@@ -35,6 +35,7 @@ import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
+import BoardingWait from "../components/BoardingWait";
 import ShareTripCard from "../components/ShareTripCard";
 function shouldRefreshDetails(details: BookingDetails): boolean {
   return details.status === "pending" || details.status === "confirmed" || details.status === "onboard" ||
@@ -283,6 +284,10 @@ export default function BookingScreen() {
                 {appText("Открыть поездку", "Сәфәрҙе асырға")}
               </button>
             </>
+          )}
+          {d.role === "passenger" && d.status === "cancelled" && Boolean(d.overbooking_report_driver_id) && (
+            <BoardingWait bookingId={bookingId} driverId={d.overbooking_report_driver_id ?? undefined}
+              driverName={d.driver_name} stage="cancelled" />
           )}
 
           {d.role === "passenger" && d.status === "pending" && d.manual_request_expires_at && (

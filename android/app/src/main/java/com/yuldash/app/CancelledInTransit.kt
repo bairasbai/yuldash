@@ -589,6 +589,7 @@ private fun InTransitProblemReport(bookingId: Int, driverId: Int, driverName: St
             onDismiss = { open = false },
             onFiled = { open = false; filed = true },
             ownerGeneration = ownerGeneration,
+            allowOverbooking = true,
         )
     }
 }

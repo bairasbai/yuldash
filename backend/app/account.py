@@ -615,8 +615,8 @@ def delete_user_account(session: Session, user: User) -> None:
     session.execute(update(Incident).where(Incident.reporter_id == uid)
                     .values(reporter_id=None, description="", evidence_urls="", reporter_role=""))
     session.execute(update(Incident).where(Incident.respondent_id == uid)
-                    .values(respondent_id=None, respondent_statement="",
-                            respondent_evidence_urls=""))
+                    .values(respondent_id=None, respondent_statement="", respondent_evidence_urls="",
+                            overbooking_rank_at=None, overbooking_rank_ride_id=None))
     # Контекст спора (бронь/такси-заказ/посылка) уходит вместе с аккаунтом — на выживших строках
     # ссылку снимаем, иначе внешний ключ повиснет и delete(Booking)/delete(InstantOrder) упадёт.
     inc_ctx = []

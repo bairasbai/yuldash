@@ -380,7 +380,7 @@ internal fun BoardingInCarRow(
  * Где пассажиру показываем «Сообщить о проблеме» — разбор по брони с водителем (тип «Водитель
  * не приехал» уже выбран): до посадки, после отметки водителя и после поездки (приёмка PR174).
  */
-internal enum class PassengerReportStage { Waiting, Marked, AfterTrip }
+internal enum class PassengerReportStage { Waiting, Marked, AfterTrip, Cancelled }
 
 /**
  * «Сообщить о проблеме» пассажира — разбор по брони с водителем (водитель не приехал, отметил
@@ -406,6 +406,7 @@ internal fun PassengerBoardingWait(
         PassengerReportStage.Waiting -> appText("Водитель отметит посадку", "Йөрөтөүсе ултырыуҙы билдәләр")
         PassengerReportStage.Marked -> appText("Водитель отметил посадку", "Йөрөтөүсе ултырыуҙы билдәләне")
         PassengerReportStage.AfterTrip -> appText("Не садился в машину?", "Машинаға ултырманыңмы?")
+        PassengerReportStage.Cancelled -> appText("Не хватило места?", "Урын етмәнеме?")
     }
     val caption = when (stage) {
         PassengerReportStage.Waiting -> appText(
@@ -417,6 +418,10 @@ internal fun PassengerBoardingWait(
             "Водитель отметил посадку без тебя или не приехал — сообщи о проблеме, разберёмся.",
             "Йөрөтөүсе һинһеҙ ултырыуҙы билдәләгән йәки килмәгән булһа — проблема тураһында хәбәр ит, тикшерербеҙ.",
         )
+        PassengerReportStage.Cancelled -> appText(
+            "Если места по подтверждённой брони не было, сообщи об этом.",
+            "Раҫланған бронь буйынса урын булмаһа, был хаҡта хәбәр ит.",
+        )
     }
     val respondent = driverName.ifBlank { appText("водителя", "йөрөтөүсене") }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
@@ -426,6 +431,7 @@ internal fun PassengerBoardingWait(
                     PassengerReportStage.Waiting -> Icons.Default.DirectionsCar
                     PassengerReportStage.Marked -> Icons.Default.CheckCircle
                     PassengerReportStage.AfterTrip -> Icons.Default.Info
+                    PassengerReportStage.Cancelled -> Icons.Default.Info
                 },
                 contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(20.dp),
             )
@@ -456,7 +462,8 @@ internal fun PassengerBoardingWait(
             bookingId = bookingId,
             onDismiss = { open = false },
             onFiled = { open = false; filed = true },
-            initialType = "driver_no_show",
+            initialType = if (stage == PassengerReportStage.Cancelled) "rideshare_overbooking" else "driver_no_show",
+            allowOverbooking = true,
         )
     }
 }
@@ -470,7 +477,12 @@ internal fun afterTripReportTo(receipt: TripReceiptDto?, isDriver: Boolean): Int
 
 /** Экран завершённой поездки: тот же «Сообщить о проблеме» в карточке, как соседние действия. */
 @Composable
-internal fun PassengerAfterTripReport(bookingId: Int, driverId: Int, driverName: String) {
+internal fun PassengerAfterTripReport(
+    bookingId: Int,
+    driverId: Int,
+    driverName: String,
+    stage: PassengerReportStage = PassengerReportStage.AfterTrip,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("rideshareProblemReport"),
         color = CanonSurface,
@@ -480,7 +492,7 @@ internal fun PassengerAfterTripReport(bookingId: Int, driverId: Int, driverName:
         PassengerBoardingWait(
             bookingId, driverId, driverName,
             modifier = Modifier.padding(CanonSpace.md),
-            stage = PassengerReportStage.AfterTrip,
+            stage = stage,
         )
     }
 }

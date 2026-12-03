@@ -29,7 +29,7 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
 from .. import meeting_points
-from .. import ride_seats               # RS-02 А: места по участкам — единая дверь записи
+from .. import rideshare_overbooking, ride_seats   # RS-02 А: места по участкам — единая дверь записи
 from ..ride_stops import MAX_STOPS, parse_stops, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
@@ -796,10 +796,12 @@ def search_rides(
     # фильтр заблокированных — поверх, per-user (кеш не портим).
     no_filter = (
         not any([from_city, to_city, category, pets_allowed, child_seat, women_only, baggage, date])
-        and seats == 1 and limit is None
+        and seats == 1 and limit is None and offset == 0
     )
+    penalized = rideshare_overbooking.active_penalties(session, utcnow())
+    feed_key = rideshare_overbooking.feed_cache_key("rides:active:v3", penalized)
     if no_filter:
-        cached = cache_get_json("rides:active:v3")   # v3: +terms_version/seats_by_leg (RS-02 А)
+        cached = cache_get_json(feed_key)
         if cached is not None:
             # The cached feed can predate a driver's explicit closure or be filled by a concurrent older read.
             cached_ids = [item["id"] for item in cached]
@@ -866,7 +868,7 @@ def search_rides(
     bounds = _date_bounds(date)
     if bounds:
         q = q.where(Ride.depart_at >= bounds[0], Ride.depart_at < bounds[1])
-    q = q.order_by(*boost_then_depart_order())   # поднятые (Boost) — первыми
+    q = q.order_by(*rideshare_overbooking.passenger_order(boost_then_depart_order(), penalized))
     # Потолок всегда: явный limit капится 200/страница, без limit — DEFAULT_FEED_LIMIT.
     eff_limit = min(max(1, limit), 200) if limit is not None else DEFAULT_FEED_LIMIT
     fits: dict = {}
@@ -928,7 +930,7 @@ def search_rides(
                for r in out]
     public_out = public_rides_payload(out)
     if no_filter:
-        cache_set_json("rides:active:v3", [r.model_dump(mode="json") for r in public_out], 20)
+        cache_set_json(feed_key, [r.model_dump(mode="json") for r in public_out], 20)
     return visible_rides(public_out, user, session)
 
 
@@ -1362,12 +1364,13 @@ def rides_near(
     # схлопнул бы Row до первой колонки; execute отдаёт полные Row с атрибутами.
     # `driver_ok` — проверен ли водитель: тем же подзапросом, каким раньше резал WHERE, но колонкой,
     # чтобы спрятанные поездки можно было посчитать без второго запроса.
+    penalized = rideshare_overbooking.active_penalties(session, utcnow())
     light_rows = session.execute(
         q.with_only_columns(Ride.id, Ride.driver_id, Ride.only_trusted, *_NEAR_SHAPE,
                             Ride.driver_id.in_(select(User.id).where(User.verified.is_(True))).label("driver_ok"),
                             # RS-02 А: снимок мест — фильтр по участку ниже (хвост, индексы формы не сдвигаем)
                             Ride.leg_free, Ride.seats_left, Ride.seats_free_max, Ride.terms_version)
-        .order_by(*boost_then_depart_order())   # Boost первыми, затем по времени выезда ↑
+        .order_by(*rideshare_overbooking.passenger_order(boost_then_depart_order(), penalized))
     ).all()
     kept: list = []
     dist_by_id: dict = {}

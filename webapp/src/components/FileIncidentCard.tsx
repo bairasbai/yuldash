@@ -22,12 +22,17 @@ export const INCIDENT_TYPES: { key: string; ru: string; ba: string }[] = [
   { key: "rules_violation", ru: "Нарушение правил", ba: "Ҡағиҙәләрҙе боҙоу" },
 ];
 
+const OVERBOOKING = {
+  key: "rideshare_overbooking", ru: "Не хватило места по подтверждённой брони", ba: "Раҫланған бронь буйынса урын етмәне",
+};
+
 export default function FileIncidentCard({
   respondentId,
   respondentName,
   orderId,
   bookingId,
   initialType = "",
+  allowOverbooking = false,
   onCancel,
   onFiled,
   onError,
@@ -36,6 +41,7 @@ export default function FileIncidentCard({
   respondentName: string;
   /** Тип, с которого начать (например, «Пассажир не вышел» по брони «в пути»). */
   initialType?: string;
+  allowOverbooking?: boolean;
   onCancel: () => void;
   onFiled: () => void;
   /** Ошибку показывает экран — там же, где остальные сообщения. */
@@ -72,6 +78,7 @@ export default function FileIncidentCard({
     }
   }
 
+  const types = allowOverbooking && bookingId != null ? [...INCIDENT_TYPES, OVERBOOKING] : INCIDENT_TYPES;
   const who = respondentName.trim() || appText("участника поездки", "сәфәрҙә ҡатнашыусыны");
   return (
     <div className="settings-confirm settings-confirm--card settings-confirm--plain">
@@ -84,7 +91,7 @@ export default function FileIncidentCard({
       </span>
       <strong className="acard__title">{appText("Что случилось?", "Нимә булды?")}</strong>
       <div className="inc-resolve__choices" role="radiogroup">
-        {(typesOpen ? INCIDENT_TYPES : INCIDENT_TYPES.filter((t) => t.key === type)).map((t) => (
+        {(typesOpen ? types : types.filter((t) => t.key === type)).map((t) => (
           <button
             key={t.key}
             type="button"

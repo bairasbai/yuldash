@@ -944,6 +944,8 @@ class Incident(SQLModel, table=True):
     applied_strike: bool = False
     applied_suspended_until: Optional[datetime] = None
     resolved_by: Optional[int] = Field(default=None, foreign_key="user.id")
+    overbooking_rank_at: Optional[datetime] = None
+    overbooking_rank_ride_id: Optional[int] = None  # группа решений сохраняется после обезличивания брони
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     resolved_at: Optional[datetime] = None

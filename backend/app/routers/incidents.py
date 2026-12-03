@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlmodel import Session, select
 
+from .. import rideshare_overbooking
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
@@ -33,6 +34,7 @@ from ..services import (EVIDENCE_DIR, booking_and_ride_for_user, notify_admin_te
                         push_notification, user_rating)
 from ..storage import get_storage
 from ..timeutil import utcnow
+from ..workday import local_now
 
 router = APIRouter(tags=["incidents"])
 
@@ -212,6 +214,11 @@ def create_incident(
     guard_own_evidence(evidence_urls, reporter.id)
     if type not in INCIDENT_TYPES:
         raise herr(400, "Неизвестный тип инцидента", "Билдәһеҙ хәл төрө")
+    if type == rideshare_overbooking.INCIDENT_TYPE and (
+        booking_id is None or order_id is not None or parcel_id is not None or not description.strip()
+    ):
+        raise herr(400, "Выбери подтверждённую бронь Попутки и опиши, что случилось.",
+                   "Попуткалағы раҫланған бронде һайла ла, ни булғанын яҙ.")
     if not session.get(User, respondent_id):
         # Тот же текст, что у прочих 400 ниже: различимая 404 давала бы перебор живых user_id.
         raise herr(400, "Не удалось создать обращение — проверь данные", "Мөрәжәғәт булдырып булманы — мәғлүмәтте тикшер")
@@ -230,6 +237,10 @@ def create_incident(
             reporter_role = "driver" if ride.driver_id == reporter.id else "passenger"
         if respondent_id not in (ride.driver_id, booking.passenger_id):
             raise herr(400, "Обвинённый не участвует в этой поездке", "Ғәйепләнеүсе был сәфәрҙә ҡатнашмай")
+        if type == rideshare_overbooking.INCIDENT_TYPE:
+            rideshare_overbooking.require_booked_passenger(booking, ride, reporter.id, respondent_id)
+            # Повторы одного пассажира на PostgreSQL проверяются под одним замком брони.
+            session.exec(select(Booking.id).where(Booking.id == booking_id).with_for_update()).first()
 
     # Повторное нажатие — то же самое обращение, а не новое (аудит 2026-08-08, волна 135).
     #
@@ -603,6 +614,11 @@ def resolve_incident(incident_id: int, body: ResolveIn,
         or body.resolution in ("warning", "strike", "suspend", "ban")
     ):
         raise HTTPException(422, "Вина на заявителе: наказание легло бы на обвинённого — заведи встречный спор")
+    previous_due = None
+    if inc.overbooking_rank_at is not None and rideshare_overbooking.confirmed_fault(inc):
+        previous_due = rideshare_overbooking.active_penalties(
+            session, utcnow(), driver_id=inc.respondent_id,
+        ).get(inc.respondent_id)
     inc, prof = apply_incident_resolution(
         session, inc, resolution=body.resolution, fault=body.fault, note=body.note,
         compensation_kop=body.compensation_kop, strike=body.strike, suspend_days=body.suspend_days,
@@ -625,15 +641,27 @@ def resolve_incident(incident_id: int, body: ResolveIn,
     # по-русски, хотя в профиле выбран башкирский. Пуш не дошёл (ночь, выключенный телефон) —
     # и человек не знает ни за что его наказали, ни на какой срок, ни куда идти спорить.
     note = inc.resolution_note or "Решение принято."
+    rank_confirmed = inc.overbooking_rank_at is not None and rideshare_overbooking.confirmed_fault(inc)
+    driver_due = None
+    if inc.respondent_id and (rank_confirmed or previous_due):
+        driver_due = rideshare_overbooking.active_penalties(
+            session, utcnow(), driver_id=inc.respondent_id,
+        ).get(inc.respondent_id)
     for uid in (inc.reporter_id, inc.respondent_id):
         if uid is None:          # сторона удалила аккаунт — писать некому
             continue
+        body_ru, body_ba = note, note
+        if uid == inc.respondent_id and driver_due and rank_confirmed:
+            end = local_now(driver_due).strftime("%d.%m.%Y %H:%M")
+            body_ru = f"До {end} по Уфе рейсы будут ниже в своей группе выдачи.\n{note}"
+            body_ba = f"Өфө ваҡыты менән {end} тиклем рейстар үҙ төркөмөндә түбәнерәк күрһәтеләсәк.\n{note}"
+        elif uid == inc.respondent_id and previous_due and not rank_confirmed and not driver_due:
+            body_ru = f"Приоритет рейсов восстановлен.\n{note}"
+            body_ba = f"Рейстарҙың өҫтөнлөгө тергеҙелде.\n{note}"
         push_notification(
             session, uid, "safety",
             "Решение по спору", "Бәхәс буйынса ҡарар",
-            # Заметку админа не переводим — это его живые слова о конкретном разборе.
-            # Двуязычна рамка: заголовок и, при паузе, срок с подсказкой ниже.
-            note, note,
+            body_ru, body_ba,
             ref_kind="incident", ref_id=inc.id,
         )
     # Отстранение — отдельным письмом обвинённому: срок и что делать дальше. Без даты

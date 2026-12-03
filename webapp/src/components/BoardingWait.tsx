@@ -17,7 +17,7 @@ import { useLang } from "../i18n/lang";
 import FileIncidentCard from "./FileIncidentCard";
 import { IconCar, IconCheck, IconFlag } from "./Icons";
 
-export type PassengerReportStage = "waiting" | "marked" | "after";
+export type PassengerReportStage = "waiting" | "marked" | "after" | "cancelled";
 
 const COPY: Record<PassengerReportStage, { title: [string, string]; text: [string, string] }> = {
   waiting: {
@@ -36,6 +36,13 @@ const COPY: Record<PassengerReportStage, { title: [string, string]; text: [strin
     text: [
       "Водитель отметил посадку без тебя или не приехал — сообщи о проблеме, разберёмся.",
       "Йөрөтөүсе һинһеҙ ултырыуҙы билдәләгән йәки килмәгән булһа — проблема тураһында хәбәр ит, тикшерербеҙ.",
+    ],
+  },
+  cancelled: {
+    title: ["Не хватило места?", "Урын етмәнеме?"],
+    text: [
+      "Если места по подтверждённой брони не было, сообщи об этом.",
+      "Раҫланған бронь буйынса урын булмаһа, был хаҡта хәбәр ит.",
     ],
   },
 };
@@ -57,7 +64,7 @@ export default function BoardingWait({
   const [filed, setFiled] = useState(false);
   const [note, setNote] = useState("");
   const copy = COPY[stage];
-  const Icon = stage === "marked" ? IconCheck : stage === "after" ? IconFlag : IconCar;
+  const Icon = stage === "marked" ? IconCheck : stage === "waiting" ? IconCar : IconFlag;
 
   return (
     <div className="act-card">
@@ -78,7 +85,8 @@ export default function BoardingWait({
             respondentId={driverId}
             respondentName={driverName.trim() || appText("водителя", "йөрөтөүсене")}
             bookingId={bookingId}
-            initialType="driver_no_show"
+            initialType={stage === "cancelled" ? "rideshare_overbooking" : "driver_no_show"}
+            allowOverbooking
             onCancel={() => setOpen(false)}
             onFiled={() => {
               setOpen(false);
