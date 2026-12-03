@@ -93,6 +93,12 @@ JOURNEY_BASE_URL=http://127.0.0.1:<порт> JOURNEY_SERVER_LOG=<лог серв
 JOURNEY_ADMIN_PHONE=<тот же номер> python -m pytest tests/journeys -q
 ```
 
+### Общий локальный сценарий Android и PWA
+
+`tools/rideshare_e2e/s01.mjs A <метка> pilot` использует пассажира Android и водителя PWA. `s01.mjs B <метка> pilot` меняет роли и разворачивает маршрут. Сценарий сверяет Сибай и Кусеево с указанием района, две остановки и точное направление. Запускай обе связки на том же изолированном сервере и SQLite. Проверочный сервер из `tools/rideshare_e2e` включает Попутку только на локальном стенде, использует синтетические методы входа и ограничивает исходящую сеть loopback.
+
+В сборке PWA для входа через имитацию Telegram задай `VITE_API_BASE=http://127.0.0.1:8000` и синтетическое `VITE_TELEGRAM_BOT`. Для Android укажи тот же адрес API в debug-сборке, проверь собственный `adb reverse` и сетевую изоляцию до входа. Можно указать явные пути `STAND_DB`, `RSACC_EVIDENCE`, `RSACC_PWA_DIST`, `RSACC_ANDROID_APK` и `ANDROID_SERIAL`. Доказательство содержит хэш APK, хэш PWA, SHA кода, сценарные проверки и журналы общего сервера.
+
 ### Проверка на эмуляторе (когда нет телефона)
 
 Тот же путь можно пройти на эмуляторе: свой сервер на временной PostgreSQL 16 (`ENV=dev`, `SMS_PROVIDER=mock`, пустой `TELEGRAM_WEBHOOK_SECRET`), `adb reverse tcp:8000 tcp:8000`, debug-сборка с `YULDASH_DEBUG_API_BASE_URL=http://127.0.0.1:8000`. Бота играет вебхук (как в `backend/tests/journeys`). Подвохи и обходы — `docs/lessons.md`, раздел «Проверка на эмуляторе без телефона…». Сборка без `local.properties` теперь проходит весь путь: имя бота имеет дефолт, карта без ключа показывает заглушку.
