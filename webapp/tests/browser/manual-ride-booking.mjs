@@ -124,8 +124,13 @@ async function scenario(browser, lang, theme, driver) {
       assert.equal(posted.length, 1);
       assert.equal(posted[0].large_baggage, true);
       assert.equal(posted[0].route_detour, true);
-      await page.getByText(ru ? "Место будет за тобой после подтверждения водителя." : "Урын йөрөтөүсе раҫлағандан һуң һиңә ҡала.",
-        { exact: false }).waitFor();
+      const pending = page.getByText(ru ? "Место будет за тобой после подтверждения водителя." : "Урын йөрөтөүсе раҫлағандан һуң һиңә ҡала.",
+        { exact: false });
+      await pending.waitFor();
+      closed = true;
+      await page.reload();
+      await pending.waitFor();
+      assert.equal(posted.length, 1);
     }
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     console.log(driver ? "водитель" : "пассажир", lang, theme, "прошёл");
