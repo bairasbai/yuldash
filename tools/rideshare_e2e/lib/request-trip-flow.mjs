@@ -36,7 +36,8 @@ async function sendAndroidOffer(price, passenger) {
   A.typeText(String(price));
   A.hideKeyboard();
   await A.scrollTap("Отправить предложение", nearBottom);
-  await A.waitFor("Отклик отправлен", { timeout: 25000 });
+  await A.waitFor("Заявки пассажиров", { timeout: 25000 });
+  await A.scrollTo("Отклик отправлен", nearBottom);
 }
 
 async function sendPwaOffer(page, price, passenger) {
