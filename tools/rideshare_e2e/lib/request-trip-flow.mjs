@@ -169,7 +169,7 @@ export async function acceptTripRequest(sc, { pair, page, ride, driverAcc, passA
   return before;
 }
 
-export function verifyRequestTripCompletion(sc, before, stage = "completion") {
+export function verifyRequestTripCounts(sc, before, stage) {
   const after = counts();
   sc.check(after.rides === before.rides && after.bookings === before.bookings + 1 &&
     after.payments === before.payments && after.ledger === before.ledger,

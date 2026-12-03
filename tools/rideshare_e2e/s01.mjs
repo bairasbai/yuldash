@@ -3,7 +3,7 @@
 // node s01.mjs A|B [runTag] [pilot] [request-trip|request-before-accept|request-after-accept|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
-import { acceptTripRequest, verifyRequestTripCompletion } from "./lib/request-trip-flow.mjs";
+import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
@@ -114,13 +114,14 @@ async function verifyRecoveredRequestRestart({ b, page, route, passengerName, be
       const code = await page.locator("text=/^\\d{6}$/").first().innerText();
       sc.check(code.trim() === b.boarding_code, "PWA reload shows the code for the same booking");
     }
+    sc.check(new URL(page.url()).pathname === `/trip/${b.id}`, "PWA reopens the same booking ID");
     const recovered = booking(b.ride_id, b.passenger_id);
     sc.check(recovered?.id === b.id && recovered.status === "confirmed" && recovered.pickup_stop === b.pickup_stop &&
       recovered.dropoff_stop === b.dropoff_stop && recovered.price === b.price,
       "restart keeps the original confirmed booking, both stops and the accepted price");
     sc.check(!(await wireSince(offset)).some((e) => e.method === "POST" && e.path === acceptPath),
       "restart does not send another offer acceptance");
-    verifyRequestTripCompletion(sc, before, "restart");
+    verifyRequestTripCounts(sc, before, "restart");
   });
 }
 
@@ -348,6 +349,6 @@ await runScenario(sc, async () => {
   const rideAfter = q1("SELECT seats_left, status FROM ride WHERE id = ?", ride.id);
   const others = q("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id)[0].n;
   sc.check(others === 1, "no extra bookings on the ride", { bookings: others });
-  if (requestBaseline) verifyRequestTripCompletion(sc, requestBaseline);
+  if (requestBaseline) verifyRequestTripCounts(sc, requestBaseline, "completion");
   sc.facts.ride_after = rideAfter;
 }, async () => { if (pwa) await pwa.ctx.close(); });
