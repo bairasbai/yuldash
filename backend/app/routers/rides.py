@@ -30,7 +30,7 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
 from .. import meeting_points
-from .. import rideshare_disruption, rideshare_overbooking, rideshare_replacement, ride_seats
+from .. import rideshare_disruption, rideshare_feed_rank, rideshare_replacement, ride_seats
 from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
@@ -833,8 +833,8 @@ def search_rides(
         not any([from_city, to_city, category, pets_allowed, child_seat, women_only, baggage, date])
         and seats == 1 and limit is None and offset == 0
     )
-    penalized = rideshare_overbooking.active_penalties(session, utcnow())
-    feed_key = rideshare_overbooking.feed_cache_key("rides:active:v3", penalized)
+    penalties = rideshare_feed_rank.snapshot(session, utcnow())
+    feed_key = rideshare_feed_rank.cache_key("rides:active:v3", *penalties)
     if no_filter:
         cached = cache_get_json(feed_key)
         if cached is not None:
@@ -903,7 +903,7 @@ def search_rides(
     bounds = _date_bounds(date)
     if bounds:
         q = q.where(Ride.depart_at >= bounds[0], Ride.depart_at < bounds[1])
-    q = q.order_by(*rideshare_overbooking.passenger_order(boost_then_depart_order(), penalized))
+    q = q.order_by(*rideshare_feed_rank.passenger_order(boost_then_depart_order(), *penalties))
     # Потолок всегда: явный limit капится 200/страница, без limit — DEFAULT_FEED_LIMIT.
     eff_limit = min(max(1, limit), 200) if limit is not None else DEFAULT_FEED_LIMIT
     fits: dict = {}
@@ -1399,13 +1399,13 @@ def rides_near(
     # схлопнул бы Row до первой колонки; execute отдаёт полные Row с атрибутами.
     # `driver_ok` — проверен ли водитель: тем же подзапросом, каким раньше резал WHERE, но колонкой,
     # чтобы спрятанные поездки можно было посчитать без второго запроса.
-    penalized = rideshare_overbooking.active_penalties(session, utcnow())
+    penalties = rideshare_feed_rank.snapshot(session, utcnow())
     light_rows = session.execute(
         q.with_only_columns(Ride.id, Ride.driver_id, Ride.only_trusted, *_NEAR_SHAPE,
                             Ride.driver_id.in_(select(User.id).where(User.verified.is_(True))).label("driver_ok"),
                             # RS-02 А: снимок мест — фильтр по участку ниже (хвост, индексы формы не сдвигаем)
                             Ride.leg_free, Ride.seats_left, Ride.seats_free_max, Ride.terms_version)
-        .order_by(*rideshare_overbooking.passenger_order(boost_then_depart_order(), penalized))
+        .order_by(*rideshare_feed_rank.passenger_order(boost_then_depart_order(), *penalties))
     ).all()
     kept: list = []
     dist_by_id: dict = {}

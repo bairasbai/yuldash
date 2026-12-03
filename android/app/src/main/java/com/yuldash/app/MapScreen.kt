@@ -388,6 +388,10 @@ internal fun MapScreen(
     // Условия режет сервер (getNearbyRidesPaged); здесь — подстраховка на старый сервер, где их не знают (nearbyShown).
     // remember: пересчитываем только при смене списка/фильтра, а не на каждой рекомпозиции экрана.
     val shownNearby = remember(nearby, prefFilter, verifiedOnly, seats) { nearbyShown(nearby, prefFilter, verifiedOnly, seats) }
+    val soonestRideId = remember(shownNearby) {
+        shownNearby.mapNotNull { ride -> parseIsoUtcMillis(ride.departAt)?.let { it to ride.id } }
+            .minByOrNull { it.first }?.second
+    }
     // Пины-ценники на карте = те же «Ближайшие» (реальные поездки), макс 20 чтобы не захламлять.
     val mapPins = remember(shownNearby) { shownNearby.take(20).map { it.toUiRide() } }
     // Box-обёртка: Scaffold + не-модальная карточка выбранной поездки поверх (чтобы карта с маршрутом была видна).
@@ -559,7 +563,7 @@ internal fun MapScreen(
                             }
                             else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 itemsIndexed(shownNearby, key = { i, dto -> "${dto.id}#$i" }) { i, dto ->
-                                    NearbyRideCard(dto = dto, soonest = i == 0,
+                                    NearbyRideCard(dto = dto, soonest = dto.id == soonestRideId,
                                         onOpen = { if (latestSearch == search) bookNearbyRide(dto.toUiRide()) })
                                 }
                                 if (nearby.size < nearbyTotal) {

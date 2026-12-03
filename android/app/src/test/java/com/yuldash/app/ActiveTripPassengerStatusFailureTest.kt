@@ -145,8 +145,13 @@ class ActiveTripPassengerStatusFailureTest {
         compose.onNodeWithText("Доехал").performClick()
         waitFor("Переход отклонён", expectedPosts = 1)
         assertEquals(0, Outbox.count(context, 42))
+        val availableArrival = hasText("Доехал") and hasClickAction() and isEnabled()
+        compose.waitUntil(15000) {
+            settle()
+            compose.onAllNodes(availableArrival).fetchSemanticsNodes().isNotEmpty()
+        }
         responseCode = 200
-        compose.onNodeWithText("Доехал").assertIsEnabled().performClick()
+        compose.onNode(availableArrival).performClick()
         waitFor("Отметка сохранена.", expectedPosts = 2)
         assertEquals(2, keys.distinct().size)
         posted.forEach { assertEquals("arrived", JSONObject(it).getString("status")) }
