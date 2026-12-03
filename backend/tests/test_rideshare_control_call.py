@@ -79,6 +79,8 @@ def test_requires_call_then_exact_ten_minutes_even_after_switch_off(client, user
     assert first.json()["no_show_wait_sec"] == 600
     monkeypatch.setattr(settings, "rideshare_control_call_enabled", False)
     clock[0] += timedelta(seconds=599)
+    active_terms = show_terms(client, driver, bid)
+    assert active_terms["control_call_started"] is True and active_terms["no_show_wait_sec"] == 1
     replay = confirm(client, driver, bid)
     assert (replay.json()["no_show_at"], replay.json()["no_show_wait_sec"]) == (deadline, 1)
     assert count_notices(passenger, bid) == 1
@@ -214,7 +216,8 @@ def test_switch_off_uses_the_previous_policy_for_a_new_attempt(client, user_fact
     driver, _, _, bid = fixture(user_factory, clock)
     assert client.get("/safety/policy").json()["control_call_wait_min"] == 10
     monkeypatch.setattr(settings, "rideshare_control_call_enabled", False)
-    assert client.get("/safety/policy").json()["control_call_wait_min"] is None
+    assert "control_call_wait_min" not in client.get("/safety/policy").json()
+    assert "control_call_required" not in show_terms(client, driver, bid)
     assert confirm(client, driver, bid).status_code == 409
     clock[0] += timedelta(minutes=5)
     assert no_show(client, driver, bid).status_code == 200

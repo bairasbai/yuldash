@@ -1363,7 +1363,8 @@ def booking_role(booking_id: int, user: User = Depends(current_user), session: S
         "onboard_at": booking.onboard_at,
         # Сколько ещё пассажиру показывать «Сообщить о проблеме» после завершения (водителю 0).
         "problem_report_sec": 0 if is_driver else problem_report_left(booking, ride),
-        **(_no_show_fields(ride, booking) if is_driver and booking.status == BookingStatus.confirmed else {}),
+        **(_no_show_fields(ride, booking) if is_driver and booking.status == BookingStatus.confirmed
+           and ride_control_call.applies(ride, booking) else {}),
         # Отменена, когда пассажир был в машине (23.10.2026): экран остаётся и ведёт к SOS.
         "cancelled_in_transit": in_transit,
         "cancelled_in_transit_at": booking.cancelled_at if in_transit and not is_driver else None,
@@ -1643,21 +1644,26 @@ def _no_show_fields(ride: Ride, booking: Booking, now=None) -> dict:
     at = no_show_available_at(ride, booking, entry)
     arriving_at = arriving_opens_at(ride, booking, entry)
     needs_arriving = no_show_needs_arriving(ride, booking, entry)
-    needs_call = (booking.status == BookingStatus.confirmed and ride.status == RideStatus.active
-                  and ride_control_call.applies(ride, booking) and booking.control_call_at is None)
-    pickup_at = ride_control_call.planned_pickup(ride, booking, entry) if needs_call else None
-    return {
+    terms = {
         "no_show_at": at.isoformat() if at else None,
         "no_show_wait_sec": no_show_wait_left(ride, now, booking, entry),
         "no_show_needs_arriving": needs_arriving and booking.control_call_at is None,
         "arriving_opens_at": arriving_at.isoformat() if arriving_at else None,
         "arriving_wait_sec": arriving_wait_left(ride, now, booking, entry),
+    }
+    if not ride_control_call.applies(ride, booking):
+        return terms
+    needs_call = (booking.status == BookingStatus.confirmed and ride.status == RideStatus.active
+                  and booking.control_call_at is None)
+    pickup_at = ride_control_call.planned_pickup(ride, booking, entry) if needs_call else None
+    terms.update({
         "control_call_required": needs_call,
         "control_call_epoch": booking.control_call_epoch if needs_call else None,
         "control_call_opens_at": pickup_at.isoformat() if pickup_at else None,
         "control_call_wait_sec": max(0, math.ceil((pickup_at - now).total_seconds())) if pickup_at else None,
         "control_call_started": ride_control_call.unresolved(booking),
-    }
+    })
+    return terms
 
 
 def _local_hhmm(moment) -> str:
@@ -2424,7 +2430,7 @@ def _no_show_too_early_refusal(ride: Ride, booking: Optional[Booking] = None, no
         "code": "no_show_too_early",
         "no_show_wait_sec": no_show_wait_left(ride, now, booking),
         "no_show_at": at.isoformat() if at else None,
-        "control_call_started": booking is not None and ride_control_call.unresolved(booking),
+        **({"control_call_started": True} if booking is not None and ride_control_call.unresolved(booking) else {}),
     })
 
 
