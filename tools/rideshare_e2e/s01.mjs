@@ -1,6 +1,6 @@
 // W1-E2E-01 — main trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot]
+// node s01.mjs A|B [runTag] [pilot] [passport-confirmed|passport-onboard]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
@@ -8,7 +8,13 @@ import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRide
 const pair = process.argv[2] || "A";
 const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:/g, "");
 A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
-const sc = new Scenario(`W1-E2E-01-${pair}-${tag}`, { requirement: "W1-E2E-01", pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger" });
+const probe = process.argv[5];
+const passportStages = { "passport-confirmed": "confirmed", "passport-onboard": "onboard" };
+if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
+  throw new Error("The cold-passport probe requires pair A on the isolated pilot");
+}
+const requirement = probe ? "W1-E2E-04" : "W1-E2E-01";
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(probe && { probe }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -26,6 +32,54 @@ const MSG2 = (pair === "A" ? "Вижу вас, подъезжаю через п�
 let pwa;
 
 function booking(rideId, passengerId) { return q1("SELECT * FROM booking WHERE ride_id = ? AND passenger_id = ? ORDER BY id DESC LIMIT 1", rideId, passengerId); }
+
+async function verifyColdPassport(b, route) {
+  await sc.step(`cold passport after ${b.status}`, async () => {
+    const ownEmulator = /^emulator-\d+$/.test(A.SERIAL) && A.SERIAL === process.env.ANDROID_SERIAL;
+    const tunnel = () => /\btcp:8000 tcp:8000\s*$/m.test(A.adb(["reverse", "--list"], { quiet: true }));
+    const offlineRadio = () => A.sh("settings get global airplane_mode_on", { quiet: true }).trim() === "1" &&
+      A.sh("settings get global wifi_on", { quiet: true }).trim() === "0" &&
+      !A.sh("ip route show default", { quiet: true }).trim() &&
+      !A.sh("ip -6 route show default", { quiet: true }).trim();
+    sc.check(ownEmulator && tunnel() && offlineRadio(), "owned emulator reaches the isolated API only through the local tunnel");
+    // The code can render before the asynchronous save completes.
+    const saveObservationMs = 8000;
+    await sleep(saveObservationMs);
+    log("android.passport.save.observed", { booking_status: b.status, observation_ms: saveObservationMs });
+    A.screencap(`passport-before-${b.status}`);
+    const before = A.pid();
+    A.forceStop();
+    try {
+      A.adb(["reverse", "--remove", "tcp:8000"]);
+      sc.check(!tunnel() && offlineRadio(), "no route to the server before cold start");
+      A.launch();
+      const tripNav = await A.waitFor("Поездки", { timeout: 45000 });
+      const after = A.pid();
+      sc.check(before && after && before !== after, "Android process restarted with the tunnel removed", { before, after });
+      A.tapXY(...A.center(tripNav));
+      await A.tapText("Активные");
+      const saved = await A.scrollTo("Открыть сохранённый паспорт").catch(() => null);
+      sc.check(!!saved, `saved passport is offered for the ${b.status} booking`, { booking_id: b.id });
+      A.tapXY(...A.center(saved));
+      await A.waitFor("Паспорт поездки", { timeout: 20000 });
+      const code = await A.scrollTo(/^\d{6}$/).catch(() => null);
+      sc.check(code?.text === b.boarding_code, "cold passenger passport contains the booking's code");
+      A.screencap(`passport-without-network-${b.status}`);
+    } catch (error) {
+      try { A.screencap(`passport-unavailable-${b.status}`); } catch {}
+      throw error;
+    } finally {
+      try {
+        A.forceStop();
+      } finally {
+        A.adb(["reverse", "tcp:8000", "tcp:8000"]);
+        sc.check(tunnel(), "local emulator tunnel restored");
+      }
+    }
+  });
+  const current = booking(b.ride_id, b.passenger_id);
+  sc.check(current?.id === b.id && current.status === b.status, "reading the passport leaves the booking unchanged", { route });
+}
 
 await runScenario(sc, async () => {
   await standHealthy(sc);
@@ -120,6 +174,8 @@ await runScenario(sc, async () => {
     }
   });
 
+  if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
+
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
     if (pair === "A") {
@@ -154,6 +210,12 @@ await runScenario(sc, async () => {
   });
   b = booking(ride.id, pid);
   sc.check(b.status === "onboard" && !!b.onboard_at, "booking onboard in DB", { status: b.status });
+
+  if (passportStages[probe] === "onboard") {
+    await AF.openMyBooking({ route, status: "В пути", cardText: `${PRICE} ₽` });
+    await A.waitFor(/В пути|Водитель отметил посадку/);
+    return verifyColdPassport(b, route);
+  }
 
   // 8. Restart both clients: Android process death, PWA reload; stage preserved
   await sc.step("restart both clients, stage preserved", async () => {
