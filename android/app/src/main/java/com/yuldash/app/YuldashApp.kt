@@ -1111,7 +1111,7 @@ private fun YuldashAppContent() {
         }
     }
     CompositionLocalProvider(LocalAppLanguage provides language, LocalOpenDriverProfile provides openDriverProfile,
-        replacementRideActions(vm, findRide, { screen = Screen.Support }) { selectedBookingStatus = "" }) {
+        replacementRideActions(vm, findRide, { screen = it }) { selectedBookingStatus = "" }) {
         // Force-update (B9b-1): версия ниже минимальной → блокирующий экран вместо всего приложения.
         // Не экран навигации (enum Screen) намеренно: из него нельзя выйти «Назад» — только обновиться.
         if (forceUpdateRequired) {

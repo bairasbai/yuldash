@@ -177,7 +177,7 @@ private fun ReplacementRideOptions(search: ReplacementRideSearch, replacement: R
         val pickup = candidate.pickupAt.atZone(replacementPickupZone)
         val time = formatRideDeparture(pickup.toLocalDate(), pickup.toLocalTime())
         AppButton(
-            text = "${candidate.fromCity} → ${candidate.toCity}\n" + appText("Посадка в $time", "Ултырыу ваҡыты $time"),
+            text = "${candidate.fromCity} → ${candidate.toCity}\n" + appText("Посадка в $time по Уфе", "Өфө буйынса ултырыу ваҡыты $time"),
             onClick = { search.open(candidate, replacement.seats) },
             modifier = Modifier.testTag("replacement-ride-${candidate.rideId}"),
             style = AppButtonStyle.Secondary,
@@ -196,11 +196,11 @@ internal fun CancelledPassengerOptions(
 }
 
 internal fun replacementRideActions(
-    vm: YuldashViewModel, search: () -> Unit, support: () -> Unit, resetBookingStatus: () -> Unit,
+    vm: YuldashViewModel, search: () -> Unit, navigate: (Screen) -> Unit, resetBookingStatus: () -> Unit,
 ) = LocalReplacementRideActions provides ReplacementRideActions(
     openBooking = { ride, choices, generation -> vm.openReplacementBooking(ride, choices, generation, resetBookingStatus) },
     manualSearch = { vm.navigateLocally(search) },
-    support = { vm.navigateLocally(support) },
+    support = { vm.navigateLocally { navigate(Screen.SupportTickets) } },
 )
 
 internal fun YuldashViewModel.openReplacementBooking(

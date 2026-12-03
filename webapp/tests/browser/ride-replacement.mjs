@@ -25,7 +25,9 @@ console.log("Replacement preview", origin, "PID", process.pid, new Date().toISOS
 
 async function verify(browser, lang, theme) {
   const ru = lang === "ru";
-  const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 360, height: 800 } });
+  const context = await browser.newContext({
+    serviceWorkers: "block", colorScheme: theme, timezoneId: "Europe/Moscow", viewport: { width: 360, height: 800 },
+  });
   const requests = [];
   const bookingWrites = [];
   const posted = [];
@@ -120,6 +122,7 @@ async function verify(browser, lang, theme) {
     await search.getByRole("button").click();
     await candidateLink.waitFor();
     assert.equal(await candidateLink.locator("time").getAttribute("datetime"), candidate.pickup_at);
+    assert.match(await candidateLink.locator("time").innerText(), /13:30/);
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.deepEqual(bookingWrites, []);
     await candidateLink.click();

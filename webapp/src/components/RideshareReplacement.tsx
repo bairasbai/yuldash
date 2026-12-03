@@ -4,8 +4,12 @@ import { getSessionGeneration, isAccountSession } from "../api/client";
 import { fetchReplacementRides, type ReplacementRideChoice } from "../api/rideshareReplacement";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
-import { formatWhen } from "../utils/format";
 import { ErrorState } from "./States";
+
+const pickupTimeInUfa = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "Asia/Yekaterinburg", day: "2-digit", month: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 
 export default function RideshareReplacement({ bookingId }: { bookingId: number }) {
   const { isAuthed, user } = useAuth();
@@ -17,7 +21,7 @@ export default function RideshareReplacement({ bookingId }: { bookingId: number 
 }
 
 function ReplacementSearch({ bookingId, generation, userId }: { bookingId: number; generation: string; userId: number }) {
-  const { appText, lang } = useLang();
+  const { appText } = useLang();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<Awaited<ReturnType<typeof fetchReplacementRides>> | "error" | null>(null);
 
@@ -64,7 +68,8 @@ function ReplacementSearch({ bookingId, generation, userId }: { bookingId: numbe
             <div className="list-row__main">
               <div className="list-row__title">{ride.from_city} → {ride.to_city}</div>
               <div className="list-row__sub">
-                {appText("Посадка", "Ултырыу")} <time dateTime={ride.pickup_at}>{formatWhen(ride.pickup_at, lang !== "ba")}</time>
+                {appText("Посадка", "Ултырыу")} <time dateTime={ride.pickup_at}>{pickupTimeInUfa.format(new Date(ride.pickup_at))}</time>{" "}
+                {appText("по Уфе", "Өфө буйынса")}
               </div>
             </div>
           </Link>;
