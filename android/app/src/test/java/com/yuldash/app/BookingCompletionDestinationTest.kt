@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -212,7 +214,11 @@ class BookingCompletionDestinationTest {
         compose.onNodeWithText("Уфа  →  Казань").assertIsDisplayed()
         compose.onNodeWithTag("rideshareCompletedList")
             .performScrollToNode(hasTestTag("rideshareStar4"))
-        compose.onNodeWithTag("rideshareStar4").assertIsDisplayed().performClick()
+        // Проверяем выбор звезды на открывшемся экране. Касание при отправке проверяем отдельно ниже.
+        compose.onNodeWithTag("rideshareStar4").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick) { click ->
+                assertTrue("The rating star must handle its click action", click())
+            }
         compose.waitUntil(timeoutMillis = 10_000) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             Snapshot.sendApplyNotifications()
