@@ -728,6 +728,8 @@ class Booking(SQLModel, table=True):
     # {proposal_id UUID, kind, point={lat,lng,note,landmark_id,clear}, created_at, author_id}.
     # Пусто — предложения нет. Публично — только безопасные поля (без author_id).
     meet_proposal: str = ""
+    # Versions and route stops only. The exact points use the existing meeting retention policy.
+    detour_agreements_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     meet_changes: int = 0              # прямые смены + новые предложения; потолок config.meeting_point_max_changes
     # Когда поездку закрыл человек: «Завершить» водителя, «Завершил» пассажира, «Завершить рейс».
     # От неё (и от выезда, и от «Сел») считается окно «Сообщить о проблеме» пассажира после поездки
@@ -920,7 +922,10 @@ class Incident(SQLModel, table=True):
     """Система «Справедливость»: спор по поездке с ДВУСТОРОННИМ разбором (в отличие от анонимной
     Report). Обе стороны слышимы (due process): заявитель описывает, обвинённый объясняется, админ
     решает соразмерно по лестнице и объясняет обеим. Дополняет Report, не заменяет. См. docs/trust-safety.md."""
-    __table_args__ = (Index("uq_incident_disruption_ride", "disruption_ride_id", unique=True),)
+    __table_args__ = (
+        Index("uq_incident_disruption_ride", "disruption_ride_id", unique=True),
+        Index("uq_incident_detour_key", "detour_key", unique=True),
+    )
     id: Optional[int] = Field(default=None, primary_key=True)
     booking_id: Optional[int] = Field(default=None, index=True, foreign_key="booking.id")
     # Спор по доставке (аудит 2026-07-26): «груз разбит/потерян» — та же машина разбора, что
@@ -967,6 +972,9 @@ class Incident(SQLModel, table=True):
     disruption_confirmed_at: Optional[datetime] = None
     disruption_restriction_at: Optional[datetime] = None
     disruption_partner_id: Optional[int] = None
+    detour_key: Optional[str] = None
+    detour_context_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
+    detour_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     resolved_at: Optional[datetime] = None

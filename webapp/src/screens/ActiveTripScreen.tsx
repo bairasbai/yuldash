@@ -80,6 +80,8 @@ import { isStaleBoardingAfterUndo, isConfirmedBoardingUndo, isNewBoardingUndo, s
 import DriverBoardedDispute from "../components/DriverBoardedDispute";
 import TripChatCard from "../components/TripChatCard";
 import CancelledInTransitCard from "../components/CancelledInTransitCard";
+import AgreedDetourReport from "../components/AgreedDetourReport";
+import type { DetourReference } from "../api/incidents";
 import { IconStar, IconPhone, IconWarn, IconCheck, IconCar, IconWallet, IconClose } from "../components/Icons";
 import { formatWhen, priceLabel, payMethodLabel, pluralRu } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
@@ -169,6 +171,9 @@ export default function ActiveTripScreen() {
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [details, setDetails] = useState<BookingDetails | null>(null);
   const [trip, setTrip] = useState<TripState | null>(null);
+  const [detourScope, setDetourScope] = useState<{ bookingId: number; driverId: number; options?: DetourReference[] } | null>(null);
+  const detourRequested = useRef(0);
+  const detourApplied = useRef(0);
   const [code, setCode] = useState<{ value: string; revision?: string | null; undoReceipt?: string | null } | null>(null);
   const readPass = useCallback(() => readOfflineTrip(bookingId), [bookingId]);
   const savedTrip = useStoredTripData(true, readPass, false);
@@ -322,6 +327,7 @@ export default function ActiveTripScreen() {
   useEffect(() => {
     const lifetime = new AbortController();
     detailsLifetime.current = lifetime;
+    setDetourScope(null);
     tripRef.current = null;
     boardingSnapshotRef.current = null;
     detailsStatusRef.current = null;
@@ -349,12 +355,13 @@ export default function ActiveTripScreen() {
   // В фоне телефон таймеры всё равно морозит, а тут ещё и трафик экономим.
   // Главное — при ВОЗВРАЩЕНИИ статус обновляется сразу: свернул на десять минут,
   // открыл — и видишь, что водитель уже выехал, а не то, что было при уходе.
-  const tickTrip = useCallback(() => {
+  const tickTrip = useCallback((signal?: AbortSignal) => {
     if (!bookingId) return;
     const boardingSeq = boardingSeqRef.current;
-    return fetchTripState(bookingId)
+    const reportRead = ++detourRequested.current;
+    return fetchTripState(bookingId, signal)
       .then((fresh) => {
-        if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+        if (signal?.aborted || currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
         // Опрос ушёл до «Сел» / «Отменить» водителя — его ответ старше ответа самого действия.
         if (boardingSeq !== boardingSeqRef.current) return;
         const previousStatus = tripRef.current?.status ?? detailsStatusRef.current;
@@ -363,6 +370,16 @@ export default function ActiveTripScreen() {
         if (fresh.cancelled_in_transit === true) inTransitRef.current = true;
         tripRef.current = fresh;
         setTrip(fresh);
+        if (reportRead > detourApplied.current) {
+          detourApplied.current = reportRead;
+          const driverId = fresh.role === "passenger" ? fresh.peer_id : undefined;
+          const options = fresh.detour_report_options;
+          setDetourScope(previous => {
+            if (!driverId || (!options?.length && (previous?.bookingId !== bookingId || previous.driverId !== driverId))) return null;
+            // Keep an open form mounted when the options expire, so an uncertain send can be retried.
+            return { bookingId, driverId, options };
+          });
+        }
         if (fresh.status === "onboard") setCode(null);
         if (isTerminalBookingStatus(fresh.status)) {
           if (fresh.role === "driver") rideShareTerminal(bookingId);
@@ -375,12 +392,13 @@ export default function ActiveTripScreen() {
           if (needCar) inTransitDetailsAskedRef.current = true;
           if (previousStatus !== fresh.status || needCar ||
             (fresh.status === "done" && (rawDetailsRef.current?.status !== "done" || rawDetailsRef.current?.traveler_name))) void syncBookingDetails();
-          return;
+          return true;
         }
         const elapsed = Date.now() - lastDetailsAtRef.current;
         if (rawDetailsRef.current?.traveler_name || shouldRefreshBookingDetails(previousStatus, fresh.status, elapsed)) {
           void syncBookingDetails();
         }
+        return true;
       })
       .catch(() => {
         /* сеть моргнула — попробуем в следующий тик */
@@ -400,11 +418,13 @@ export default function ActiveTripScreen() {
    * перечитываем как обычно.
    */
   const applyBoarding = useCallback(
-    (result?: BoardingResult) => {
+    async (result?: BoardingResult) => {
       if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
-      if (!result) return tickTrip();
+      if (!result || !tripRef.current) {
+        await tickTrip();
+        return;
+      }
       const current = tripRef.current;
-      if (!current) return tickTrip();
       if (isTerminalBookingStatus(current.status) || detailsStatusRef.current === "cancelled") return;
       if (current.status === "onboard" && result.status === "onboard" && !sameBoardingTimestamp(current.onboard_at, result.onboard_at)) return;
       if (!acceptBoardingSnapshot(result)) return;
@@ -417,7 +437,7 @@ export default function ActiveTripScreen() {
     [acceptBoardingSnapshot, tickTrip, bookingId, sessionGeneration]
   );
 
-  const applyPassengerStatus = useCallback((serverStatus: BookingStatus) => {
+  const applyPassengerStatus = useCallback(async (serverStatus: BookingStatus) => {
     if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
     if (isTerminalBookingStatus(serverStatus) && acceptBoardingSnapshot({ status: serverStatus })) {
       boardingSeqRef.current += 1;
@@ -436,7 +456,7 @@ export default function ActiveTripScreen() {
       }
       void syncBookingDetails();
     }
-    return tickTrip();
+    await tickTrip();
   }, [acceptBoardingSnapshot, applyCancelledState, bookingId, sessionGeneration, syncBookingDetails, tickTrip]);
 
   const st = trip?.status ?? details?.status;
@@ -776,6 +796,11 @@ export default function ActiveTripScreen() {
     <PassengerTripStatus bookingId={bookingId} bookingStatus={st ?? details.status}
       forAnother={Boolean(details.traveler_name)} onChanged={applyPassengerStatus} />
   );
+  const detourReport = details.role === "passenger" && detourScope?.bookingId === bookingId && (
+    <AgreedDetourReport key={`${sessionGeneration}:${bookingId}:${detourScope.driverId}`} bookingId={bookingId}
+      driverId={detourScope.driverId} generation={sessionGeneration} options={detourScope.options}
+      onRefresh={async signal => (await tickTrip(signal)) === true} />
+  );
   if (inTransitCancel) {
     return (
       <>
@@ -791,6 +816,7 @@ export default function ActiveTripScreen() {
           canRate={details.can_rate === true}
           myStars={details.my_stars ?? 0}
         />
+        {detourReport}
         {passengerStatusCard}
       </>
     );
@@ -1282,6 +1308,7 @@ export default function ActiveTripScreen() {
           {appText("Квитанция поездки", "Сәфәр квитанцияһы")}
         </button>
       )}
+      {detourReport}
       {/* После поездки — «Сообщить о проблеме», пока сервер держит окно (6 часов, приёмка PR174):
           водитель мог отметить не того и сразу закрыть поездку. */}
       {st === "done" && details.role === "passenger" && (trip?.problem_report_sec ?? 0) > 0 && (

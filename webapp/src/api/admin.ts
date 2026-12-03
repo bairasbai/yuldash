@@ -12,6 +12,7 @@
 //  Все ручки требуют role == "admin" (иначе 403). До мержа release на прод — 404/405 (мягко).
 // ================================================================
 import { apiGet, apiPost, apiDelete, getToken, isOwnApiUrl } from "./client";
+import type { DetourContext } from "./incidents";
 import { acceptResponse, type ResponseItem } from "./requests";
 import type { Parcel } from "./parcels";
 
@@ -763,6 +764,8 @@ export interface AdminIncident {
   disruption_revision?: number | null;
   disruption_at?: string | null;
   disruption_pickup_at?: string | null;
+  detour_context?: DetourContext;
+  detour_revision?: number;
 }
 
 export function fetchAdminIncidents(
@@ -787,6 +790,7 @@ export function resolveIncident(
     exclude_rating?: boolean;
     shield?: boolean;
     expected_disruption_revision?: number;
+    expected_detour_revision?: number;
   }
 ): Promise<AdminIncident> {
   return apiPost<AdminIncident>(`/admin/incidents/${id}/resolve`, body);

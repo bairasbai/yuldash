@@ -22,6 +22,7 @@ import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconChevron, IconShield, IconWarn } from "../components/Icons";
 import { formatWhen } from "../utils/format";
 import { LATE_DISRUPTION_TITLE, LATE_DISRUPTION_TYPE } from "../utils/lateDisruption";
+import { DETOUR_TITLE, DETOUR_TYPE, canRespondToDetour, detourKindLabel } from "../utils/detourIncident";
 
 type Status = "loading" | "error" | "soon" | "ready";
 
@@ -48,6 +49,7 @@ export function incidentStatusLabel(
 
 /** Мой ход? Обвинённый ещё не объяснился — значит ждут именно его. */
 export function waitsForMe(i: Incident): boolean {
+  if (i.type === DETOUR_TYPE) return canRespondToDetour(i) && !i.responded_at;
   return i.status === "awaiting_response" && i.my_role === "respondent";
 }
 
@@ -280,6 +282,8 @@ export default function FairnessCenterScreen() {
                     <div className="money-row__date">
                       {disruption
                         ? appText(...LATE_DISRUPTION_TITLE)
+                        : i.type === DETOUR_TYPE
+                          ? i.detour_context ? detourKindLabel(i.detour_context.kind, appText) : appText(...DETOUR_TITLE)
                         : i.my_role === "reporter"
                           ? appText(`Ты открыл · ${i.other_name}`, `Һин астың · ${i.other_name}`)
                           : appText(`Открыл ${i.other_name}`, `${i.other_name} асҡан`)}

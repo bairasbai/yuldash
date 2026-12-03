@@ -20,6 +20,7 @@ import {
   resolveIncident,
   type AdminIncident,
 } from "../api/admin";
+import type { DetourContext } from "../api/incidents";
 import { SubHeader } from "./ConsentsScreen";
 import { RideCardSkeleton, ErrorState, EmptyStateCard } from "../components/States";
 import { NearbyChip } from "../components/adminUi";
@@ -34,6 +35,21 @@ import {
   lateDisruptionAppealSuffix,
   lateDisruptionResolutionLabel,
 } from "../utils/lateDisruption";
+
+import { DETOUR_CONFIRMED, DETOUR_TITLE, DETOUR_TYPE, detourResolutionLabel } from "../utils/detourIncident";
+const DETOUR_RESOLUTIONS = [
+  { key: DETOUR_CONFIRMED, fault: "respondent", ru: "Подтвердить нарушение", ba: "Ҡағиҙә боҙолоуын раҫларға" },
+  { key: "dismissed", fault: "none", ru: "Нарушение не подтвердилось", ba: "Ҡағиҙә боҙолоуы раҫланманы" },
+] as const;
+const DETOUR_EMERGENCIES: Record<string, [string, string]> = {
+  detour_emergency_accident: ["ДТП", "Юл фажиғәһе"],
+  detour_emergency_breakdown: ["Поломка", "Ватылыу"],
+  detour_emergency_impassable_road: ["Проезд закрыт", "Юл ябыҡ"],
+};
+
+function reviewRevision(incident: AdminIncident): number | null {
+  return (incident.type === DETOUR_TYPE ? incident.detour_revision : incident.disruption_revision) ?? null;
+}
 
 type State = "loading" | "error" | "ready";
 /**
@@ -141,6 +157,33 @@ function SideBlock({ who, phone, text, photos }: { who: string; phone: string; t
 }
 
 /** ChoiceRow: строка-радио 48, выбранная — мятная с зелёной рамкой и жирной надписью. */
+function DetourContextRows({ context }: { context: DetourContext }) {
+  const { appText } = useLang();
+  const reported = context.driver_reported_emergency && DETOUR_EMERGENCIES[context.driver_reported_emergency];
+  const noMark = appText("Нет отметки", "Билдә юҡ");
+  const fields = [
+    [appText("Заезд", "Өҫтәмә инеү"), context.kind === "pickup"
+      ? appText("Для посадки", "Ултырыу өсөн")
+      : appText("Для высадки", "Төшөү өсөн")],
+    [appText("Версия соглашения", "Килешеү версияһы"), context.proposal_version],
+    [appText("Заезд согласован", "Өҫтәмә инеү килешелгән"), dayMonthClock(context.agreed_at) || noMark],
+    [appText("Фактический выезд", "Ысынлап юлға сығыу"), dayMonthClock(context.departed_at) || noMark],
+    [appText("Посадка отмечена", "Ултырыу билдәләнгән"), dayMonthClock(context.boarded_at) || noMark],
+    [appText("Отмена", "Кире алыу"), dayMonthClock(context.cancelled_at) || noMark],
+    [appText("Завершение", "Тамамлау"), dayMonthClock(context.completed_at) || noMark],
+    [appText("Пассажир подтвердил заезд", "Пассажир өҫтәмә инеүҙе раҫланы"),
+      dayMonthClock(context.passenger_confirmed_at) || noMark],
+    [appText("Причина со слов водителя", "Йөрөтөүсе һүҙҙәре буйынса сәбәп"),
+      reported ? appText(...reported) : noMark],
+  ];
+  return fields.map(([label, value]) => (
+    <div className="info-row" key={label}>
+      <span className="info-row__k">{label}</span>
+      <span className="info-row__v">{value}</span>
+    </div>
+  ));
+}
+
 function ChoiceRow({ label, selected, onClick }: { label: string; selected: boolean; onClick: () => void }) {
   return (
     <button type="button" role="radio" aria-checked={selected} className={"choice-row" + (selected ? " is-on" : "")} onClick={onClick}>
@@ -158,7 +201,7 @@ export default function AdminIncidentsScreen() {
   const [filter, setFilter] = useState<Filter>("under_review");
   const [state, setState] = useState<State>("loading");
   const [rows, setRows] = useState<AdminIncident[]>([]);
-  const [openFor, setOpenFor] = useState<{ id: number; disruptionRevision: number | null } | null>(null);
+  const [openFor, setOpenFor] = useState<{ id: number; revision: number | null } | null>(null);
   const [resolution, setResolution] = useState("");
   const [fault, setFault] = useState("respondent");
   const [note, setNote] = useState("");
@@ -191,6 +234,7 @@ export default function AdminIncidentsScreen() {
   }, [load, filter]);
 
   function typeLabel(t: string): string {
+    if (t === DETOUR_TYPE) return appText(...DETOUR_TITLE);
     const l = TYPE_LABEL[t];
     return l ? appText(l[0], l[1]) : appText("Спор", "Бәхәс");
   }
@@ -205,7 +249,7 @@ export default function AdminIncidentsScreen() {
 
   /** Одна строка про то, что вообще лежит в этой вкладке — чтобы не гадать спросонья. */
   function tabHint(k: Filter): string {
-    if (k === "under_review") return appText("Обе версии есть — решение за тобой.", "Ике версия ла бар — ҡарар һиндә.");
+    if (k === "under_review") return appText("Споры, по которым нужно принять решение.", "Ҡарар ҡабул итәһе бәхәстәр.");
     if (k === "awaiting_response") return appText("Ждём объяснения второй стороны.", "Икенсе яҡтың аңлатмаһын көтәбеҙ.");
     if (k === "appealed") return appText("Человек не согласен с решением — перечитай.", "Кеше ҡарар менән килешмәй — ҡабат уҡы.");
     if (k === "resolved") return appText("Архив: решения, которые уже приняты.", "Архив: ҡабул ителгән ҡарарҙар.");
@@ -229,7 +273,7 @@ export default function AdminIncidentsScreen() {
   }
 
   function openResolve(i: AdminIncident) {
-    setOpenFor({ id: i.id, disruptionRevision: i.disruption_revision ?? null });
+    setOpenFor({ id: i.id, revision: reviewRevision(i) });
     setStaleDecision(false);
     setResolution("");
     setFault("respondent");
@@ -240,16 +284,18 @@ export default function AdminIncidentsScreen() {
   }
 
   async function decide(i: AdminIncident) {
-    const disruption = i.type === LATE_DISRUPTION_TYPE;
+    const detour = i.type === DETOUR_TYPE;
+    const reviewed = detour || i.type === LATE_DISRUPTION_TYPE;
     const noteText = note.trim();
-    const revision = openFor?.disruptionRevision;
+    const revision = openFor?.revision;
     if (busyId !== null || openFor?.id !== i.id || !noteText) return;
-    const decision = disruption
-      ? lateDisruptionChoice && revision != null && !staleDecision && {
-          resolution: lateDisruptionChoice.key,
-          fault: lateDisruptionChoice.fault,
+    const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
+    const decision = reviewed
+      ? reviewChoice && revision != null && !staleDecision && revision === reviewRevision(i) && {
+          resolution: reviewChoice.key,
+          fault: reviewChoice.fault,
           note: noteText,
-          expected_disruption_revision: revision,
+          ...(detour ? { expected_detour_revision: revision } : { expected_disruption_revision: revision }),
         }
       : chosen && !conflict && {
           resolution,
@@ -269,7 +315,7 @@ export default function AdminIncidentsScreen() {
       setShield(false);
       load(filter);
     } catch (e) {
-      if (disruption && e instanceof ApiError && e.status === 409) setStaleDecision(true);
+      if (reviewed && e instanceof ApiError && e.status === 409) setStaleDecision(true);
       setErr(
         e instanceof ApiError && e.message
           ? e.message
@@ -282,9 +328,9 @@ export default function AdminIncidentsScreen() {
 
   const chosen = RESOLUTIONS.find((r) => r.key === resolution);
   const lateDisruptionChoice = LATE_DISRUPTION_RESOLUTIONS.find((r) => r.key === resolution);
+  const detourChoice = DETOUR_RESOLUTIONS.find((r) => r.key === resolution);
   // Сервер отвергнет «виноват заявитель» вместе с наказанием — предупреждаем ДО отправки.
   const conflict = fault === "reporter" && !!chosen && ["warning", "strike", "suspend"].includes(chosen.key);
-  const requiresReload = staleDecision || openFor?.disruptionRevision == null;
 
   return (
     <>
@@ -320,10 +366,18 @@ export default function AdminIncidentsScreen() {
           rows.map((i, idx) => {
             const t = tone(i);
             const liveAppeal = i.status === "appealed" || i.appeal_status === "requested";
-            const punished = PUNISHED.has(i.resolution);
+            const punished = PUNISHED.has(i.resolution) || i.resolution === DETOUR_CONFIRMED;
             const disruption = i.type === LATE_DISRUPTION_TYPE;
+            const detour = i.type === DETOUR_TYPE;
+            const reviewed = disruption || detour;
+            const canResolve = detour
+              ? i.status === "under_review" || i.status === "appealed"
+              : i.status !== "closed" && !(disruption && i.status === "resolved");
+            const requiresReload = staleDecision || openFor?.revision == null || openFor.revision !== reviewRevision(i);
+            const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
+            const choices = detour ? DETOUR_RESOLUTIONS : disruption ? LATE_DISRUPTION_RESOLUTIONS : RESOLUTIONS;
             const canSave = busyId === null && !!note.trim() &&
-              (disruption ? !!lateDisruptionChoice && !requiresReload : !!chosen && !conflict);
+              (reviewed ? !!reviewChoice && !requiresReload : !!chosen && !conflict);
             const cancelledAt = disruption ? dayMonthClock(i.disruption_at) : "";
             const plannedPickup = disruption ? dayMonthClock(i.disruption_pickup_at) : "";
             const respondent = (disruption ? appText("Водитель: ", "Йөрөтөүсе: ") : appText("Вторая сторона: ", "Икенсе яҡ: ")) + i.respondent_name;
@@ -353,6 +407,7 @@ export default function AdminIncidentsScreen() {
                     </div>
                   )}
 
+                  {detour && i.detour_context && <DetourContextRows context={i.detour_context} />}
                   {disruption ? (
                     <SideBlock
                       who={appText("Зафиксировано Юлдашем", "Юлдаш теркәгән")}
@@ -370,7 +425,7 @@ export default function AdminIncidentsScreen() {
                     <div className={"inc-appeal" + (liveAppeal ? " is-live" : "")}>
                       <small>
                         {appText("Апелляция", "Ялыу")}
-                        {disruption
+                        {reviewed
                           ? lateDisruptionAppealSuffix(i.appeal_status, appText)
                           : i.appeal_status === "accepted" ? appText(" · принята", " · ҡабул ителгән") : i.appeal_status === "rejected" ? appText(" · отклонена", " · кире ҡағылған") : ""}
                       </small>
@@ -383,13 +438,15 @@ export default function AdminIncidentsScreen() {
                     <div className={"inc-resolution" + (punished ? " is-punished" : "")}>
                       <small>
                         {punished ? <IconWarn size={16} /> : <IconCheck size={16} />}{" "}
-                        {disruption ? lateDisruptionResolutionLabel(i.resolution, appText) : resolutionLabel(i.resolution)}
+                        {disruption ? lateDisruptionResolutionLabel(i.resolution, appText)
+                          : detour ? detourResolutionLabel(i.resolution, appText)
+                          : resolutionLabel(i.resolution)}
                       </small>
                       {i.resolution_note && <p>{i.resolution_note}</p>}
                     </div>
                   )}
 
-                  {i.status !== "closed" && !(disruption && i.status === "resolved") && openFor?.id !== i.id && (
+                  {canResolve && openFor?.id !== i.id && (
                     <button
                       type="button"
                       className={i.status === "resolved" ? "btn-soft" : "btn-primary inc-card__act"}
@@ -401,7 +458,7 @@ export default function AdminIncidentsScreen() {
                     </button>
                   )}
 
-                  {openFor?.id === i.id && (
+                  {canResolve && openFor?.id === i.id && (
                     /* ResolveIncidentDialog — в вебе карточкой под спором, содержимое то же. */
                     <div className="inc-resolve">
                       <h3>{appText(`Решение по спору #${i.id}`, `#${i.id} бәхәс буйынса ҡарар`)}</h3>
@@ -412,12 +469,12 @@ export default function AdminIncidentsScreen() {
                       </div>
                       <strong className="inc-resolve__label">{appText("Что решаем", "Нимә хәл итәбеҙ")}</strong>
                       <div className="inc-resolve__choices" role="radiogroup" aria-label={appText("Что решаем", "Нимә хәл итәбеҙ")}>
-                        {(disruption ? LATE_DISRUPTION_RESOLUTIONS : RESOLUTIONS).map((r) => (
+                        {choices.map((r) => (
                           <ChoiceRow key={r.key} label={appText(r.ru, r.ba)} selected={resolution === r.key} onClick={() => setResolution(r.key)} />
                         ))}
                       </div>
                       {/* Наказание — не рядовой выбор: говорим вслух, что оно останется в истории человека. */}
-                      {!disruption && chosen?.strike && (
+                      {!reviewed && chosen?.strike && (
                         <p className="inc-resolve__warn">
                           <IconWarn size={16} />{" "}
                           {appText(
@@ -433,7 +490,7 @@ export default function AdminIncidentsScreen() {
                             "Йөрөтөүсе аңлатмаһын иҫәпкә ал. Авария, машинаның ватылауы йәки юлдың ябылыуы етди сәбәп була ала. 30 көн эсендә ике айырым сәфәрҙең етди сәбәпһеҙ өҙөлөүе раҫланһа, яңы сәфәрҙәр тураһында иғлан биреү 3 көнгә туҡтатыла."
                           )}
                         </p>
-                      ) : (
+                      ) : !detour && (
                         <>
                           <strong className="inc-resolve__label">{appText("Кто виноват", "Кем ғәйепле")}</strong>
                           <div className="inc-resolve__choices" role="radiogroup">
@@ -443,7 +500,7 @@ export default function AdminIncidentsScreen() {
                           </div>
                         </>
                       )}
-                      {!disruption && resolution === "suspend" && (
+                      {!reviewed && resolution === "suspend" && (
                         <label className="field">
                           <span className="field__label">{appText("Пауза, дней", "Пауза, көн")}</span>
                           <input
@@ -455,7 +512,7 @@ export default function AdminIncidentsScreen() {
                         </label>
                       )}
                       {/* Есть только в вебе: щит рейтинга — спорная оценка перестаёт влиять на средний балл. */}
-                      {!disruption && (
+                      {!reviewed && (
                         <div className="acard__switch">
                           <SettingSwitchRow
                             icon={<IconShield size={24} />}
@@ -486,7 +543,7 @@ export default function AdminIncidentsScreen() {
                               "Был текстты ике ҡатнашыусы ла күрә — килешмәгән кешегә лә аңлайышлы итеп яҙ."
                             )}
                       </p>
-                      {!disruption && conflict && (
+                      {!reviewed && conflict && (
                         <p className="inc-resolve__conflict">
                           <IconWarn size={16} />{" "}
                           {appText(
@@ -496,7 +553,7 @@ export default function AdminIncidentsScreen() {
                         </p>
                       )}
                       {err && <div className="auth__error" role="alert">{err}</div>}
-                      {disruption && requiresReload && (
+                      {reviewed && requiresReload && (
                         <p className="dl-hint">
                           {appText("Обнови разбор и проверь материалы перед решением.", "Ҡарауҙы яңырт һәм ҡарар алдынан материалдарҙы тикшер.")}
                         </p>
@@ -505,7 +562,7 @@ export default function AdminIncidentsScreen() {
                         <button type="button" className="btn-ghost settings-confirm__muted" onClick={() => setOpenFor(null)} disabled={busyId === i.id}>
                           {appText("Отмена", "Кире алыу")}
                         </button>
-                        {disruption && requiresReload ? (
+                        {reviewed && requiresReload ? (
                           <button type="button" className="btn-ghost inc-resolve__save" onClick={() => {
                             setOpenFor(null);
                             load(filter);

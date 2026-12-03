@@ -28,7 +28,7 @@ const mocks = {
   "react/jsx-runtime": `export const Fragment='fragment';export const jsx=(type,props)=>({type,props:props??{}});export const jsxs=jsx;`,
   "react-router-dom": `export const Navigate='Navigate'; export const useNavigate=()=>to=>globalThis.__bookingLink.routes.push(to); export const useParams=()=>({id:'42'});`,
   lang: `export const useLang=()=>({lang:'ru',appText:(ru)=>ru});`,
-  bookings: `export const fetchBookingDetails=async()=>globalThis.__bookingLink.details; export const cancelBooking=async()=>{globalThis.__bookingLink.cancelled++};`,
+  bookings: `export const fetchBookingDetails=async()=>globalThis.__bookingLink.details; export const cancelBooking=async()=>{globalThis.__bookingLink.cancelled++};export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
   states: `export const LoadingList='loading'; export const ErrorState='error';`,
   map: `export default 'map';`,
   header: `export const SubHeader='header';`,
@@ -43,6 +43,7 @@ const mocks = {
   share: `export default 'ShareTripCard';`,
   traveler: `export const BookingTraveler='BookingTraveler';`,
   report: `export default 'BoardingWait';`,
+  detourReport: `export default 'AgreedDetourReport';`,
   schedule: `export default 'PassengerScheduleOffer';`,
   replacement: `export default 'RideshareReplacement';`,
 };
@@ -55,6 +56,7 @@ const result = await build({
       if (p.endsWith("/components/ShareTripCard")) return { path: "share", namespace: "mock" };
       if (p.endsWith("/components/BookingTraveler")) return { path: "traveler", namespace: "mock" };
       if (p.endsWith("/components/BoardingWait")) return { path: "report", namespace: "mock" };
+      if (p.endsWith("/components/AgreedDetourReport")) return { path: "detourReport", namespace: "mock" };
       if (p.endsWith("/components/PassengerScheduleOffer")) return { path: "schedule", namespace: "mock" };
       if (p.endsWith("/components/RideshareReplacement")) return { path: "replacement", namespace: "mock" };
       const k = Object.hasOwn(mocks, p) ? p : p.endsWith("/utils/useVisibleInterval") ? "interval" : p.endsWith("/i18n/lang") ? "lang" : p.endsWith("/api/bookings") ? "bookings" : p.endsWith("/components/States") ? "states" : p.endsWith("/components/YandexMap") ? "map" : p.endsWith("/ConsentsScreen") ? "header" : p.endsWith("/components/StatusPill") ? "pill" : p.endsWith("/components/Icons") ? "icons" : p.endsWith("/utils/format") ? "format" : p.endsWith("/components/PartnerAd") ? "ads" : p.endsWith("/api/client") ? "client" : p.endsWith("/analytics") ? "analytics" : p.endsWith("/booking/OwnBookingsProvider") ? "own" : null;

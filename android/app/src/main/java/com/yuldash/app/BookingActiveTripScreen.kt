@@ -331,6 +331,7 @@ internal fun BookingScreen(
     trustedContacts: List<TrustedContact> = emptyList(),
     onTrustedContacts: () -> Unit = {},
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
+    onOpenDetourIncident: (Int) -> Unit = {},
     onConfirmRide: (payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
         travelerName: String?) -> Unit
 ) {
@@ -499,6 +500,17 @@ internal fun BookingScreen(
         }
     } else null
     val bookingCancelled = bookingId != null && normalizedBookingStatus == "cancelled"
+    val detourReport = remember(bookingId, detailsSession, bookingOwner) {
+        bookingId?.takeIf { it > 0 }?.let { AgreedDetourReportState(it, detailsSession) }
+    }
+    val canReadDetour = bookingCancelled && details?.role == "passenger" && details.detourReportAvailable
+    LaunchedEffect(detourReport, canReadDetour, detailsReload) {
+        if (!canReadDetour || detourReport == null || !isBookingDisplayCurrent()) return@LaunchedEffect
+        readAgreedDetourOptions(detourReport.bookingId, detailsSession).onSuccess {
+            if (isBookingDisplayCurrent()) detourReport.accept(it)
+        }
+    }
+    AgreedDetourReportDialog(detourReport, ::isBookingDisplayCurrent, onOpenDetourIncident)
     var showCancelConfirmation by rememberSaveable(bookingId, normalizedBookingStatus) { mutableStateOf(false) }
     // RS-02 А: решение о брони — по СВОЕМУ участку, а не по всему пути (трое до Ургазы
     // не закрывают Булату Ургаза→Акъяр: seats_left=0, а на его звене места есть).
@@ -570,7 +582,7 @@ internal fun BookingScreen(
         )
     }
     // Отменили в пути — экран помощи; детали отменённой брони ещё грузятся — загрузка (CancelledInTransit.kt).
-    if (bookingId != null && bookingCancelledOverride(details, normalizedBookingStatus, detailsLoading, onSos, onBack)) return
+    if (bookingId != null && bookingCancelledOverride(details, normalizedBookingStatus, detailsLoading, onSos, onBack, detourReport)) return
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { bookingCancelled && details?.role == "passenger" }, detailsSession, ::isBookingDisplayCurrent)
     Scaffold(
         containerColor = CanonBg,
@@ -648,6 +660,9 @@ internal fun BookingScreen(
                 item { PendingBookingNotice(details?.manualRequestExpiresAt) }
             } else if (bookingCancelled) {
                 item { BookingCancelledCard(declined = details?.declined == true) }   // RideshareDecline.kt
+                if (canReadDetour && detourReport?.options?.isNotEmpty() == true) {
+                    item(key = "cancelled-detour-report") { AgreedDetourReportButton(detourReport) }
+                }
                 if (bookingId != null && details?.role == "passenger" && details.overbookingReportDriverId > 0) {
                     item(key = "cancelled-booking-report") {
                         PassengerAfterTripReport(bookingId, details.overbookingReportDriverId, details.driverName, PassengerReportStage.Cancelled)
@@ -1352,6 +1367,7 @@ internal fun ActiveTripContent(
     onTripStopped: () -> Unit, onTrustedContacts: () -> Unit, onDriverFinished: (suspend (Int) -> Boolean)?,
     isCurrentParent: (() -> Boolean)?,
     isCurrentReceiptParent: (() -> Boolean)?,
+    detourReport: AgreedDetourReportState? = null,
 ) {
     ResizeWindowForKeyboard()
     val context = LocalContext.current
@@ -1425,7 +1441,8 @@ internal fun ActiveTripContent(
             inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
             tripPass = null
         },
-        onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true)
+        onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true ||
+            (role == "passenger" && detourReport?.keepCancelledScreen == true))
     // offline = последний опрос состояния упал по СЕТИ (не по ответу сервера). Тогда показываем паспорт+плашку.
     var offline by remember(bookingId) { mutableStateOf(false) }
     var serverBack by remember(bookingId) { mutableIntStateOf(0) }   // опрос снова дошёл до сервера → разгрузить очередь
@@ -1449,6 +1466,9 @@ internal fun ActiveTripContent(
                 if (tripSession != ApiClient.queueSessionGeneration()) return@repeatOnLifecycle
                 stateResult
                     .onSuccess { st ->
+                        if (isTripSessionCurrent()) {
+                            acceptedRole?.detourReportAccess(id, tripOwner, st)?.let { detourReport?.accept(it) }
+                        }
                         if (bookingStatus == "cancelled" && inTransit.keepsScreen(role) &&
                             st.status == "cancelled" && st.role == "passenger" &&
                             tripOwner != null && tripOwner.generation == tripSession && isTripSessionCurrent() &&
@@ -1757,6 +1777,7 @@ internal fun ActiveTripContent(
             onClose = onTripEnd,
             onOpenReceipt = { onOpenReceipt(bookingId) },
             onSupport = onSupport,
+            detourReport = detourReport,
         )
         return
     }
@@ -1764,7 +1785,7 @@ internal fun ActiveTripContent(
     // Отменили, когда пассажир был в машине (23.10.2026): не закрываемся — SOS, «Застрял», разбор, машина и номер.
     if (bookingId != null && bookingStatus == "cancelled" && inTransit.keepsScreen(role)) {
         CancelledInTransitScreen(bookingId, inTransit, tripSession, onSos, onClose = onTripEnd, onShown = onTripStopped,
-            passengerStatus = passengerStatusContent)
+            passengerStatus = passengerStatusContent, detourReport = detourReport)
         return
     }
     // Данные поездки и действия открываются по действующему допуску. Загрузчики и повтор остаются доступны.
@@ -1781,7 +1802,10 @@ internal fun ActiveTripContent(
         ActiveTripUnverifiedScreen(tripDetails.loading || tripDetails.needsReload,
             tripDetails.failure ?: IllegalStateException(), { if (isTripDetailsCurrent()) tripDetails.retryUnverified() },
             onBack, cancelled = bookingStatus == "cancelled",
-            passengerStatus = passengerStatusContent.takeIf { bookingStatus == "cancelled" })
+            passengerStatus = if (bookingStatus == "cancelled" && role == "passenger") { {
+                passengerStatusContent?.invoke()
+                AgreedDetourReportButton(detourReport)
+            } } else null)
         return
     }
 
@@ -1856,6 +1880,9 @@ internal fun ActiveTripContent(
             driverDecisions?.recovery?.let { recovery -> item(key = "driver-decision-recovery") { recovery() } }
             if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") { DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0) }
             if (passengerStatusContent != null) item(key = "passenger-trip-status") { passengerStatusContent() }
+            if (role == "passenger" && detourReport?.options?.isNotEmpty() == true) {
+                item(key = "live-detour-report") { AgreedDetourReportButton(detourReport) }
+            }
             item(key = "boarding-code-save") {
                 AnimatedVisibility(visible = codeSaveFailed && terminalBooking == null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2300,54 +2327,6 @@ internal fun ActiveTripContent(
 // Surface/Card. Двуязычие считается внутри через appText (по LocalAppLanguage). Анимацию появления
 // (`appearIn`) экран навешивает снаружи через modifier — тела остаются без анимаций/эффектов, что
 // делает их покрываемыми на JVM (Robolectric). Поведение 1:1 с прежним инлайном.
-
-/** F12: параметры мягкой проверки «доехал?». Момент проверки = расчётная ETA маршрута
- *  (расстояние по прямой / средняя скорость) + запас. Скорость консервативная (со стопами и
- *  трафиком), запас щедрый — чтобы НЕ спросить «доехал?» посреди длинной межгородской поездки
- *  и не потревожить близкого зря. Нет координат маршрута → фолбэк (3 ч). */
-private const val ARRIVAL_CHECK_FALLBACK_MS = 3L * 60 * 60_000L   // нет ETA → щедрый фолбэк
-private const val ARRIVAL_CHECK_GRACE_MS = 45L * 60_000L          // запас после расчётного прибытия
-private const val ARRIVAL_ASSUMED_KMH = 45.0                      // консервативная средняя скорость
-
-/** Через сколько после выезда будить проверку «доехал?»: расчётное время в пути (haversine/скорость)
- *  + запас. Нет полных координат → фолбэк. Никаких сетевых вызовов — считаем локально. */
-internal fun arrivalCheckAfterMs(fromLat: Double?, fromLng: Double?, toLat: Double?, toLng: Double?): Long {
-    if (fromLat == null || fromLng == null || toLat == null || toLng == null) return ARRIVAL_CHECK_FALLBACK_MS
-    val r = 6371.0
-    val dLat = Math.toRadians(toLat - fromLat)
-    val dLon = Math.toRadians(toLng - fromLng)
-    val h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(Math.toRadians(fromLat)) * Math.cos(Math.toRadians(toLat)) * Math.sin(dLon / 2) * Math.sin(dLon / 2)
-    val km = 2 * r * Math.asin(Math.min(1.0, Math.sqrt(h)))
-    if (km <= 0.0) return ARRIVAL_CHECK_FALLBACK_MS
-    val travelMs = (km / ARRIVAL_ASSUMED_KMH * 3_600_000.0).toLong()
-    return travelMs + ARRIVAL_CHECK_GRACE_MS
-}
-
-/** Момент времени → ISO С ЧАСОВЫМ ПОЯСОМ («2026-08-05T10:00:00+05:00») для отправки на сервер.
- *
- *  Единственный правильный способ назвать серверу время: без пояса он вынужден догадываться,
- *  а догадка была неверной — уфимские часы принимались за UTC, и поездка «уезжала» на 5 часов
- *  (разбор №2, 2026-08-03). Такси-предзаказ так делал с самого начала, попутка и заявка — нет;
- *  теперь во всём приложении одно правило. */
-internal fun isoWithOffset(ms: Long): String =
-    java.time.OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), java.time.ZoneId.systemDefault())
-        .withNano(0).toString()
-
-/** ISO выезда (UTC-наивный с сервера) → epoch millis. Терпимо к 'Z'/смещению/долям секунды. */
-internal fun parseIsoUtcMillis(iso: String): Long? = try {
-    // Если пояс указан явно — верим ему, а не соглашению. Раньше «+05:00» просто отрезался,
-    // и время сдвигалось на этот же пояс. Сервер такие строки не шлёт, но клиент их теперь
-    // ФОРМИРУЕТ (isoWithOffset), и однажды они вернутся эхом — пусть читается правильно.
-    runCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrElse {
-        val s = iso.substringBefore('.').substringBefore('+').removeSuffix("Z").take(19)
-        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
-        fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
-        fmt.parse(s)?.time
-    }
-} catch (e: Exception) {
-    null
-}
 
 /** F12 «Зимний протокол»: сейчас морозная ночь? Зима по МЕСЯЦУ (ноя–мар) + ночное время
  *  (20:00–07:00) по календарю устройства. Без внешних API/погоды в v1 — простое и честное правило. */

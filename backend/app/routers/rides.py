@@ -12,13 +12,14 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from sqlalchemy import and_, case, func, or_, text
 from sqlmodel import Session, select, update
 
 from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_control_call, ride_reschedule, ride_seat_review, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..booking_payment import check_direct_payment_allowed, lock_booking_payment
+from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -30,7 +31,7 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
 from .. import meeting_points
-from .. import rideshare_disruption, rideshare_feed_rank, rideshare_replacement, ride_seats
+from .. import rideshare_detour, rideshare_disruption, rideshare_feed_rank, rideshare_replacement, ride_seats
 from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
@@ -1663,19 +1664,39 @@ def cancel_ride(ride_id: int, background: BackgroundTasks, user: User = Depends(
     ))
 
 
+class EmergencyRideCancelIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cause: rideshare_detour.EmergencyCause
+
+
+@router.post("/rides/{ride_id}/commands/v1/emergency-cancel", response_model=RideOut)
+def emergency_cancel_ride(
+    ride_id: int, background: BackgroundTasks, body: EmergencyRideCancelIn,
+    keyed: idempotency.CommandInput = Depends(idempotency.require_wire_command),
+    user: User = Depends(current_user), session: Session = Depends(get_session),
+):
+    command = keyed.command(idempotency.Scope.RIDE_CANCEL, ride_id, body)
+    return idempotency.execute(session, user.id, command, lambda: _cancel_ride(
+        ride_id, background, user, session, keyed=True, emergency=body.cause,
+    ))
+
+
 def _ride_terminal_result(session: Session, ride: Ride, keyed: bool):
     if keyed:
         return idempotency.Applied(ride.id, ride.created_at, idempotency.ride_command_dto(session, ride))
     return public_ride_payload(ride_out(ride, session), full=True)
 
 
-def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session: Session, *, keyed: bool = False):
+def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session: Session, *,
+                 keyed: bool = False, emergency: rideshare_detour.EmergencyCause | None = None):
     """Водитель снимает поездку (сломался/передумал). Каскад: все живые брони → cancelled,
     каждому пассажиру push «Поездка отменена» (он увидит альтернативы в /rides/near).
     Идемпотентно: повторная отмена — no-op. Завершённую отменить нельзя."""
-    if settings.rideshare_replacement_enabled or rideshare_disruption.enabled():
-        ride_reschedule.lock_sqlite_ride(session, ride_id)
+    ride_reschedule.lock_sqlite_ride(session, ride_id)
     ride = _ride_owned(session, ride_id, user)
+    is_driver = ride.driver_id == user.id
+    if emergency is not None:
+        rideshare_detour.require_emergency_driver(is_driver)
     if ride.status == RideStatus.cancelled:
         return _ride_terminal_result(session, ride, keyed)
     if ride.status == RideStatus.done:
@@ -1687,6 +1708,8 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     # базе уже «в пути» — и пассажиру, близким и странице слежения ушли бы разные правды
     # (проверка безопасности 23.10.2026).
     affected = _live_bookings(session, ride_id)
+    protected = is_driver and any(rideshare_detour.protected_after_departure(booking, ride) for booking in affected)
+    emergency_reason = rideshare_detour.cancellation_reason(protected, emergency)
     ride.status = RideStatus.cancelled
     session.add(ride)
     now = utcnow()
@@ -1699,13 +1722,13 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     # (FOR NO KEY UPDATE), как у денег водителя (`debt.py`): не спорит со вставками строк, которые ссылаются
     # на этого человека. Берём, только если переносить есть что: без поднятия строку водителя не трогаем.
     if ride.boosted_until and ride.boosted_until > now:
-        driver = session.exec(select(User).where(User.id == ride.driver_id).with_for_update(key_share=True)
-                              .execution_options(populate_existing=True)).first()
-        if driver is not None and stash_boost_credit(driver, ride, now):
-            session.add(driver)
+        ride_driver = session.exec(select(User).where(User.id == ride.driver_id).with_for_update(key_share=True)
+                                   .execution_options(populate_existing=True)).first()
+        if ride_driver is not None and stash_boost_credit(ride_driver, ride, now):
+            session.add(ride_driver)
     disruption_notice = None
     for b in affected:
-        if disruption_notice is None and user.id == ride.driver_id:
+        if disruption_notice is None and is_driver and emergency_reason is None:
             disruption_notice = rideshare_disruption.record(session, b, ride, now)
         b.replacement_snapshot_json = rideshare_replacement.capture(b, ride, now)
         for field, value in meeting_points.clear_proposal_on_transition(b).items():
@@ -1721,7 +1744,7 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
         # так что отмена за сутки Надёжность не тронет — наказывается не отказ, а внезапность.
         b.cancelled_at = now
         b.cancelled_by = user.id
-        b.cancel_reason = "not_going"
+        b.cancel_reason = emergency_reason or "not_going"
         session.add(b)
     def notify():
         if disruption_notice is not None:
@@ -1762,6 +1785,10 @@ def _notify_ride_cancelled(session: Session, ride: Ride, affected: list[Booking]
         if b.replacement_snapshot_json:
             ru = f"{route}: поездка отменена. Открой бронь, чтобы посмотреть варианты и связаться с поддержкой."
             ba = f"{route}: сәфәр кире алынды. Варианттарҙы ҡарарға һәм ярҙам хеҙмәтенә яҙырға бронде ас."
+        elif b.cancel_reason in DETOUR_EMERGENCY_TEXT and b.confirmed_at is not None:
+            reason_ru, reason_ba = DETOUR_EMERGENCY_TEXT[b.cancel_reason]
+            ru = f"{route}. {reason_ru} Если нужна помощь, открой бронь."
+            ba = f"{route}. {reason_ba} Ярҙәм кәрәк булһа, бронде ас."
         push_notification(
             session, b.passenger_id, "booking",
             "Поездка отменена", "Сәфәр кире алынды",
@@ -1804,6 +1831,9 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
                    "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                    code="trip_not_started" if keyed else None)
     affected = _live_bookings(session, ride_id)
+    if user.id == ride.driver_id:
+        for booking in affected:
+            rideshare_detour.require_completion(booking)
     now = utcnow()
     schedule_notices = ride_reschedule.expire_bookings(session, ride, affected, now)
     for booking in affected:

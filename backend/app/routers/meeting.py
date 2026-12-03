@@ -18,14 +18,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from .. import meeting_points
+from .. import meeting_points, ride_reschedule, rideshare_detour
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
 from ..meeting_points import MeetingIn
 from ..models import Booking, BookingStatus, Ride, User
 from ..security import current_user
-from ..services import booking_and_ride_for_user, push_notification
+from ..services import booking_and_ride_for_user, lock_booking_and_ride_for_user, push_notification
 from ..timeutil import utcnow
 
 router = APIRouter(tags=["meeting"])
@@ -36,6 +36,7 @@ LIVE = (BookingStatus.confirmed, BookingStatus.onboard)
 class ProposeIn(BaseModel):
     kind: str                          # "pickup" | "dropoff"
     point: Optional[MeetingIn] = None  # None — снять свою точку (как clear)
+    detour_fallback: Optional[str] = Field(None, max_length=160)
     base_version: int
     # Повтор своего же — без побочек; клиент без id — сервер даст. UUID hex — 32, потолок с запасом.
     proposal_id: Optional[str] = Field(None, max_length=40)
@@ -45,11 +46,19 @@ class AnswerIn(BaseModel):
     proposal_id: str = Field(max_length=40)
     base_version: int
     accept: bool
+    confirm_detour: bool = Field(False, strict=True)
 
 
 class WithdrawIn(BaseModel):
     proposal_id: str = Field(max_length=40)
     base_version: int
+
+
+class DetourFulfillmentIn(BaseModel):
+    kind: rideshare_detour.DetourKind
+    proposal_id: str = Field(min_length=1, max_length=40)
+    proposal_version: int = Field(ge=1, strict=True)
+    boarding_at: str = Field(min_length=1, max_length=40)
 
 
 def _dto(session, booking_id: int, ride: Ride, viewer_id: int, **extra):
@@ -60,6 +69,8 @@ def _dto(session, booking_id: int, ride: Ride, viewer_id: int, **extra):
 def _relock(session, booking_id: int, ride_id: int) -> tuple[Booking, Ride]:
     """Строки под замок после модерации (она коммитит сессию и снимает FOR UPDATE).
     Порядок Ride → Booking — единый с остальными операциями брони (V4, bookings.py)."""
+    if settings.rideshare_detour_agreement_enabled:
+        ride_reschedule.lock_sqlite_ride(session, ride_id)
     ride = session.exec(select(Ride).where(Ride.id == ride_id)
                         .with_for_update().execution_options(populate_existing=True)).first()
     booking = session.exec(select(Booking).where(Booking.id == booking_id)
@@ -71,6 +82,37 @@ def _push(session, user_id: int, title_ru: str, title_ba: str, body_ru: str, bod
           booking_id: int):
     push_notification(session, user_id, "booking", title_ru, title_ba, body_ru, body_ba,
                       ref_kind="booking", ref_id=booking_id)
+
+
+@router.get("/bookings/{booking_id}/detour")
+def detour_state(booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    terms = rideshare_detour.visible_agreements(booking)
+    if booking.status not in LIVE or not (terms or rideshare_detour.enabled(booking, ride)):
+        raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
+                   code="detour_unavailable")
+    state = {"fallbacks": rideshare_detour.fallback_options(booking, ride), "agreements": terms}
+    if terms and booking.onboard_at is not None:
+        state["boarding_at"] = rideshare_detour.boarding_token(booking)
+    return state
+
+
+@router.post("/bookings/{booking_id}/detour/fulfilled")
+def confirm_detour_fulfillment(
+    booking_id: int, body: DetourFulfillmentIn, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    if booking.passenger_id != user.id:
+        raise herr(403, "Выполнение заезда подтверждает пассажир этой брони.",
+                   "Өҫтәмә инеүҙе ошо брондағы юлсы раҫлай.", code="detour_fulfillment_passenger_required")
+    ride_reschedule.lock_sqlite_ride(session, ride.id)
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+    fulfilled_at = rideshare_detour.record_fulfillment(
+        booking, ride, body.kind, body.proposal_id, body.proposal_version, body.boarding_at,
+    )
+    session.commit()
+    return {"kind": body.kind, "fulfilled_at": fulfilled_at}
 
 
 @router.post("/bookings/{booking_id}/meeting-point")
@@ -88,6 +130,8 @@ def propose(body: ProposeIn, booking_id: int,
     if status == BookingStatus.onboard and body.kind == "pickup":
         raise herr(409, "Ты уже в машине — место посадки не меняется",
                    "Һин инде машиналаһың — ултырыу урыны үҙгәртелмәй", code="meeting_point_onboard")
+    if body.detour_fallback is not None:
+        rideshare_detour.require_open(booking, ride)
     # Валидация точки (модерация пояснения может закоммитить сессию — перезахват ниже).
     stop_name = (booking.pickup_stop or "") if body.kind == "pickup" else (booking.dropoff_stop or "")
     point = meeting_points.validate_meeting(session, ride, body.kind, body.point,
@@ -104,6 +148,17 @@ def propose(body: ProposeIn, booking_id: int,
     point = meeting_points.validate_meeting(session, ride, body.kind, body.point,
                                             stop_name=stop_name, user_id=user.id,
                                             booking_id=booking.id, skip_moderation=True)
+    proposal = _proposal_body(body.kind, body.point, point)
+    if body.detour_fallback is not None:
+        proposal["detour_fallback"] = rideshare_detour.require_fallback(
+            booking, ride, body.kind, body.detour_fallback, point,
+        )
+        if body.proposal_id and any(term["proposal_id"] == body.proposal_id
+                                    for term in rideshare_detour.agreements(booking).values()):
+            raise herr(409, "Заезд уже согласован — перечитай условия",
+                       "Өҫтәмә инеү килешелгән инде — шарттарҙы яңынан уҡы", code="detour_agreed_point")
+    else:
+        rideshare_detour.protect_agreed_point(booking, body.kind)
     # Повтор своего же предложения: тот же id и то же содержимое — без побочек.
     if status in LIVE and booking.meet_proposal:
         try:
@@ -111,8 +166,8 @@ def propose(body: ProposeIn, booking_id: int,
         except (ValueError, TypeError):
             old = None
         if old and body.proposal_id and old.get("proposal_id") == body.proposal_id:
-            new_body = _proposal_body(body.kind, body.point, point)
-            if old.get("point") == new_body["point"] and old.get("kind") == body.kind:
+            if (old.get("point") == proposal["point"] and old.get("kind") == body.kind
+                    and old.get("detour_fallback") == proposal.get("detour_fallback")):
                 return _dto(session, booking_id, ride, user.id, already=True)
             raise herr(409, "Место только что изменилось — посмотри ещё раз",
                        "Урын хәҙер генә үҙгәрҙе — тағы ҡара", code="meeting_point_stale")
@@ -143,7 +198,6 @@ def propose(body: ProposeIn, booking_id: int,
         return _dto(session, booking_id, ride, user.id)
     # confirmed/onboard — предложение; действует прежняя точка.
     proposal_id = body.proposal_id or meeting_points.new_proposal_id()
-    proposal = _proposal_body(body.kind, body.point, point)
     proposal.update({"proposal_id": proposal_id, "kind": body.kind,
                      "created_at": now, "author_id": user.id})
     result = session.execute(
@@ -171,7 +225,12 @@ def answer(body: AnswerIn, booking_id: int,
         raise herr(403, "Отвечать на предложение может только водитель",
                    "Тәҡдимгә тик йөрөтөүсе яуап бирә ала")
     booking, ride = _relock(session, booking_id, ride.id)
-    if not booking.meet_proposal:
+    if body.confirm_detour and body.accept and any(
+        term["proposal_id"] == body.proposal_id and term["proposal_version"] == body.base_version
+        for term in rideshare_detour.agreements(booking).values()
+    ):
+        return _dto(session, booking_id, ride, user.id, already=True)
+    if not booking.meet_proposal and not body.confirm_detour:
         return _dto(session, booking_id, ride, user.id, already=True)
     try:
         proposal = json.loads(booking.meet_proposal)
@@ -189,6 +248,18 @@ def answer(body: AnswerIn, booking_id: int,
                    "Сәфәр ябыҡ — урын инде үҙгәртелмәй", code="meeting_point_closed")
     values = {"meet_version": booking.meet_version + 1, "meet_proposal": ""}
     if body.accept:
+        fallback = proposal.get("detour_fallback")
+        if body.confirm_detour != (fallback is not None):
+            raise herr(409, "Проверь условия и отдельно подтверди заезд",
+                       "Шарттарҙы тикшер һәм өҫтәмә инеүҙе айырым раҫла", code="detour_consent_required")
+        if fallback is not None:
+            point = proposal["point"]
+            rideshare_detour.require_fallback(booking, ride, kind, fallback, (point.get("lat"), point.get("lng")))
+            values["detour_agreements_json"] = rideshare_detour.approved_terms(
+                booking, kind, proposal, body.base_version,
+            )
+        else:
+            rideshare_detour.protect_agreed_point(booking, kind)
         values.update(_apply_values_from_proposal(kind, proposal))
     result = session.execute(
         update(Booking).where(Booking.id == booking.id,

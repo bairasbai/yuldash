@@ -380,7 +380,8 @@ async function openBooking(details) {
     mocks: {
       "react-router-dom": `export const Navigate="Navigate";export const useNavigate=()=>p=>{};export const useParams=()=>({id:"42"});`,
       "/i18n/lang": langMock("ru"),
-      "/api/bookings": `export const fetchBookingDetails=async()=>(${JSON.stringify(details)});export const cancelBooking=async()=>({});`,
+      "/api/bookings": `export const fetchBookingDetails=async()=>(${JSON.stringify(details)});export const cancelBooking=async()=>({});export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
+      "/components/AgreedDetourReport": `export default "AgreedDetourReport";`,
       "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"fixture";`,
       "/booking/OwnBookingsProvider": `export const useRefreshOwnBookings=()=>()=>{};`,
     },

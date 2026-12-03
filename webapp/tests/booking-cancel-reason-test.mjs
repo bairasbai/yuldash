@@ -48,7 +48,8 @@ async function openBooking(lang, role, status) {
     mocks: {
       "react-router-dom": `export const Navigate="Navigate";export const useNavigate=()=>p=>globalThis.__bk.nav.push(p);export const useParams=()=>({id:"42"});`,
       "/i18n/lang": langMock(lang),
-      "/api/bookings": `export const fetchBookingDetails=async()=>({...globalThis.__bk.details});export const CANCEL_REASONS=[];`,
+      "/api/bookings": `export const fetchBookingDetails=async()=>({...globalThis.__bk.details});export const CANCEL_REASONS=[];export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
+      "/components/AgreedDetourReport": `export default "AgreedDetourReport";`,
       "/api/client": `export class ApiError extends Error{};export const getSessionGeneration=()=>"A";`,
       "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
       "/AlertDialog": `export default "AlertDialog";`,

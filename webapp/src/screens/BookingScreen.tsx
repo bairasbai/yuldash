@@ -18,6 +18,7 @@ import { useLang } from "../i18n/lang";
 import { getSessionGeneration } from "../api/client";
 import {
   fetchBookingDetails,
+  fetchTripState,
   type BookingDetails,
 } from "../api/bookings";
 import { LoadingList, ErrorState } from "../components/States";
@@ -39,6 +40,8 @@ import BoardingWait from "../components/BoardingWait";
 import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import ShareTripCard from "../components/ShareTripCard";
 import RideshareReplacement from "../components/RideshareReplacement";
+import AgreedDetourReport from "../components/AgreedDetourReport";
+import type { DetourReference } from "../api/incidents";
 function shouldRefreshDetails(details: BookingDetails): boolean {
   return details.status === "pending" || details.status === "confirmed" || details.status === "onboard" ||
     (details.status === "done" && Boolean(details.traveler_name));
@@ -56,6 +59,7 @@ export default function BookingScreen() {
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [d, setD] = useState<BookingDetails | null>(null);
   const [loadedGeneration, setLoadedGeneration] = useState(generation);
+  const [detourScope, setDetourScope] = useState<{ bookingId: number; driverId: number; options?: DetourReference[] } | null>(null);
   const deadline = d?.status === "done" ? d.completedContactDeadline : undefined;
   useCompletedContactExpiry([deadline]);
   const completedAccess = d?.status !== "done" || completedContactsVisible(deadline);
@@ -151,6 +155,32 @@ export default function BookingScreen() {
   // высадили в пути (`cancelled_in_transit`, 23.10.2026), — на экран поездки: там SOS, «Застряли» и машина.
   const currentDetails = d?.booking_id === bookingId && loadedGeneration === generation;
   const driverPath = status === "ready" && d && currentDetails ? bookingLinkPath(d.role, d.status, bookingId, d.cancelled_in_transit === true) : null;
+  const inspectCancelledDetour = status === "ready" && currentDetails && d?.role === "passenger" &&
+    d.status === "cancelled" && !d.cancelled_in_transit;
+  const refreshCancelledDetour = useCallback(async (signal: AbortSignal) => {
+    try {
+      const trip = await fetchTripState(bookingId, signal);
+      if (signal.aborted || generation !== getSessionGeneration()) return false;
+      const driverId = trip.role === "passenger" && trip.status === "cancelled" && !trip.cancelled_in_transit
+        ? trip.peer_id : undefined;
+      const options = trip.detour_report_options;
+      setDetourScope(previous => driverId &&
+        (options?.length || (previous?.bookingId === bookingId && previous.driverId === driverId))
+        ? { bookingId, driverId, options }
+        : null);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [bookingId, generation]);
+
+  useEffect(() => {
+    if (!inspectCancelledDetour) return;
+    const request = new AbortController();
+    setDetourScope(null);
+    void refreshCancelledDetour(request.signal);
+    return () => request.abort();
+  }, [inspectCancelledDetour, refreshCancelledDetour]);
   if (driverPath) return <Navigate to={driverPath} replace />;
 
   return (
@@ -291,6 +321,11 @@ export default function BookingScreen() {
                 {appText("Открыть поездку", "Сәфәрҙе асырға")}
               </button>
             </>
+          )}
+          {inspectCancelledDetour && detourScope?.bookingId === bookingId && (
+            <AgreedDetourReport key={`${generation}:${bookingId}:${detourScope.driverId}`} bookingId={bookingId}
+              driverId={detourScope.driverId} generation={generation} options={detourScope.options}
+              onRefresh={refreshCancelledDetour} />
           )}
           {d.role === "passenger" && d.status === "cancelled" && Boolean(d.overbooking_report_driver_id) && (
             <BoardingWait bookingId={bookingId} driverId={d.overbooking_report_driver_id ?? undefined}

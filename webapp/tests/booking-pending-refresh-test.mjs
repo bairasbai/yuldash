@@ -19,7 +19,8 @@ const Screen = await bundleComponent("src/screens/BookingScreen.tsx", {
   mocks: {
     "react-router-dom": `export const Navigate="Navigate",useParams=()=>({id:String(globalThis.__pendingBooking.id)}),useNavigate=()=>()=>{};`,
     "/i18n/lang": langMock(),
-    "/api/bookings": `export const fetchBookingDetails=(id,signal)=>{const h=globalThis.__pendingBooking;h.calls.push({id,signal});return h.load(id,signal);};export const cancelBooking=()=>globalThis.__pendingBooking.cancel();`,
+    "/api/bookings": `export const fetchBookingDetails=(id,signal)=>{const h=globalThis.__pendingBooking;h.calls.push({id,signal});return h.load(id,signal);};export const cancelBooking=()=>globalThis.__pendingBooking.cancel();export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
+    "/components/AgreedDetourReport": `export default "AgreedDetourReport";`,
     "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"fixture";`,
     "/analytics": `export const track=()=>{};`,
     "/booking/OwnBookingsProvider": `const refresh=()=>globalThis.__pendingBooking.refreshed++;export const useRefreshOwnBookings=()=>refresh;`,

@@ -25,6 +25,24 @@ export function fetchStanding(signal?: AbortSignal): Promise<Standing> {
   return apiGet<Standing>("/me/standing", { signal });
 }
 
+export interface DetourReference {
+  kind: "pickup" | "dropoff";
+  proposal_id: string;
+  proposal_version: number;
+}
+
+export interface DetourContext {
+  kind: "pickup" | "dropoff";
+  proposal_version: number;
+  agreed_at: string;
+  departed_at: string;
+  boarded_at: string | null;
+  cancelled_at: string | null;
+  completed_at: string | null;
+  passenger_confirmed_at: string | null;
+  driver_reported_emergency: string | null;
+}
+
 /** Спор глазами участника (IncidentOut). */
 export interface Incident {
   id: number;
@@ -50,6 +68,8 @@ export interface Incident {
   evidence_urls: string[]; // фото заявителя (/secure/evidence)
   respondent_evidence_urls: string[]; // фото обвинённого
   booking_route: string | null;
+  detour_revision?: number;
+  detour_context?: DetourContext;
 }
 
 export function fetchMyIncidents(signal?: AbortSignal): Promise<Incident[]> {
@@ -64,17 +84,19 @@ export function fetchIncident(id: number, signal?: AbortSignal): Promise<Inciden
 export function respondIncident(
   id: number,
   statement: string,
-  evidenceUrls: string[] = []
+  evidenceUrls: string[] = [],
+  expectedDetourRevision?: number
 ): Promise<Incident> {
   return apiPost<Incident>(`/incidents/${id}/respond`, {
     statement,
     evidence_urls: evidenceUrls.length ? evidenceUrls : undefined,
+    expected_detour_revision: expectedDetourRevision,
   });
 }
 
 /** Не согласен с решением — апелляция (один раз). */
-export function appealIncident(id: number, text: string): Promise<Incident> {
-  return apiPost<Incident>(`/incidents/${id}/appeal`, { text });
+export function appealIncident(id: number, text: string, expectedDetourRevision?: number): Promise<Incident> {
+  return apiPost<Incident>(`/incidents/${id}/appeal`, { text, expected_detour_revision: expectedDetourRevision });
 }
 
 /** «Мы решили миром» — заявитель закрывает спор сам. */
@@ -91,6 +113,7 @@ export function createIncident(body: {
   booking_id?: number;
   order_id?: number;
   evidence_urls?: string[];
-}): Promise<Incident> {
-  return apiPost<Incident>("/incidents", body);
+  detour?: DetourReference;
+}, options?: { signal?: AbortSignal; _generation?: string }): Promise<Incident> {
+  return apiPost<Incident>("/incidents", body, options);
 }

@@ -94,6 +94,7 @@ internal fun RideshareCompletedSession(
     openLostItem: suspend (Int) -> Result<Unit>, completedSession: Long,
     isCurrentParent: (() -> Boolean)?,
     isCurrentReceiptParent: (() -> Boolean)?,
+    detourReport: AgreedDetourReportState? = null,
 ) {
     val scope = rememberCoroutineScope()
     val currentParent by rememberUpdatedState(isCurrentParent)
@@ -340,7 +341,10 @@ internal fun RideshareCompletedSession(
         },
         onSupport = { if (isCurrent()) onSupport() },
         passengerStatus = if (effectiveRole == "passenger") { { PassengerTripStatusRecoveryCard(bookingId, completedSession, "done", false, ::isCurrent) } } else null,
-        problemReport = if (reportTo > 0) { { PassengerAfterTripReport(bookingId, reportTo, counterpartyName) } } else null,
+        problemReport = if (reportTo > 0 || detourReport?.options?.isNotEmpty() == true) { {
+            if (reportTo > 0) PassengerAfterTripReport(bookingId, reportTo, counterpartyName)
+            AgreedDetourReportButton(detourReport)
+        } } else null,
         travelerContact = receipt?.role?.let { role ->
             { CompletedBookingTraveler(bookingId, completedSession, role, counterpartyName, ::canAct) }
         },

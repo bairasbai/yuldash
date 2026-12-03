@@ -39,8 +39,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     private val driverCodes = mutableMapOf<Int, DriverBoardingCodeProjection>()
     private val histories = mutableMapOf<Int, Pair<TripReceiptDto, SnapshotOwner>>()
     private val warmFallbacks = mutableMapOf<Int, OfflineTripSnapshot>()
-    internal data class Terminal(val owner: SnapshotOwner, val role: String, val status: String, val inTransit: Boolean, val stamp: SnapshotClock)
-    private val terminals = mutableMapOf<Int, Terminal>()
+    private val terminals = mutableMapOf<Int, SnapshotTerminal>()
     @Volatile private var app: Context? = null
     @Volatile private var repository: OfflineTripSnapshotRepository? = null
     @Volatile private var durable = false
@@ -63,7 +62,6 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         val origin = snapshotOrigin(ApiClient.apiBase()) ?: return false
         return SnapshotOwner(id, scope, ApiClient.queueSessionGeneration(), origin).namespace in retiredNamespaces
     }
-
     /** No ciphertext is opened in process-only mode. Its UUID is stable for this exact identity. */
     @Synchronized fun activate(userId: Int?, durableScope: String?, generation: Long) {
         val origin = snapshotOrigin(ApiClient.apiBase())
@@ -479,7 +477,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             gate.acceptHistory(proof, receiptFingerprint(value))?.also {
                 live.remove(value.bookingId); details.remove(value.bookingId); driverCodes.remove(value.bookingId); warmFallbacks.remove(value.bookingId)
                 histories[value.bookingId] = value to it.owner
-                terminals[value.bookingId] = Terminal(it.owner, value.role, "done", false, processClock()); changed()
+                terminals[value.bookingId] = SnapshotTerminal(it.owner, value.role, "done", false, processClock(), it.ticket.sequence); changed()
             }
         } ?: return false
         repo(permit.owner)?.let { store -> publish(durableAck = true) { store.close(permit.ticket, value.bookingId) } }
@@ -490,7 +488,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     } == true
     private fun proofCurrent(proof: SnapshotNetworkProof): Boolean = proof.verified() && current(proof.owner) &&
         gate.current(proof.request.ticket) && gate.beginRead(proof.request.bookingId, proof.request.kind)?.epoch == proof.request.epoch
-    @Synchronized fun terminal(bookingId: Int): Terminal? = terminals[bookingId]?.takeIf {
+    @Synchronized fun terminal(bookingId: Int): SnapshotTerminal? = terminals[bookingId]?.takeIf {
         timeCurrent(it.owner, bookingId, it.stamp, "terminal:$bookingId:${it.stamp}")
     }
     suspend fun terminal(ticket: SnapshotTicket?, bookingId: Int, status: String, role: String? = null, inTransit: Boolean = false) {
@@ -502,7 +500,11 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         val actualRole = role ?: synchronized(this) { live[bookingId]?.permit?.state?.role }
         if (!gate.close(ticket, bookingId)) return SnapshotPersistence.STALE
         if (current(ticket.owner) && actualRole in setOf("driver", "passenger")) synchronized(this) {
-            terminals[bookingId] = Terminal(ticket.owner, requireNotNull(actualRole), status, inTransit, processClock()); changed()
+            terminals[bookingId] = SnapshotTerminal(
+                ticket.owner, requireNotNull(actualRole), status, inTransit, processClock(), ticket.sequence,
+                gate.beginRead(bookingId, SnapshotAuthorityKind.ROLE)?.epoch,
+            )
+            changed()
         }
         return closeWithPersistence(ticket, bookingId, false)
     }

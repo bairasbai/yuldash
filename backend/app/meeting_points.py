@@ -182,7 +182,7 @@ def _safe_proposal(raw: str) -> Optional[dict]:
     except (ValueError, TypeError):
         return None
     point = p.get("point") or {}
-    return {
+    result = {
         "proposal_id": p.get("proposal_id"),
         "kind": p.get("kind"),
         "created_at": p.get("created_at"),
@@ -192,6 +192,11 @@ def _safe_proposal(raw: str) -> Optional[dict]:
             "clear": bool(point.get("clear")),
         },
     }
+    if p.get("detour_fallback") is not None:
+        if not settings.rideshare_detour_agreement_enabled:
+            return None
+        result["detour_fallback"] = p["detour_fallback"]
+    return result
 
 
 def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) -> dict:

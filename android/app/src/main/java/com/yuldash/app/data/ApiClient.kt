@@ -5473,7 +5473,7 @@ object ApiClient {
     suspend fun fileIncident(
         respondentId: Int, type: String, description: String,
         bookingId: Int? = null, orderId: Int? = null, evidenceUrls: List<String> = emptyList(),
-        expectedGeneration: Long? = null,
+        expectedGeneration: Long? = null, detour: DetourReportReference? = null,
     ): Result<IncidentDto> {
         val body = JSONObject()
             .put("respondent_id", respondentId)
@@ -5482,8 +5482,14 @@ object ApiClient {
         if (bookingId != null) body.put("booking_id", bookingId)
         if (orderId != null) body.put("order_id", orderId)
         if (evidenceUrls.isNotEmpty()) body.put("evidence_urls", JSONArray(evidenceUrls))
-        return call("POST", "/incidents", body, auth = true, expectedGeneration = expectedGeneration)
-            .map { it.toIncidentDto() }.onSuccess { Analytics.log("incident_file") }
+        if (detour != null) {
+            body.put("detour", JSONObject()
+                .put("kind", detour.kind).put("proposal_id", detour.proposalId).put("proposal_version", detour.proposalVersion))
+        }
+        return call(
+            "POST", "/incidents", body, auth = true, expectedGeneration = expectedGeneration,
+            singleAttemptMutation = detour != null, retryOnNetwork = detour == null,
+        ).map { it.toIncidentDto() }.onSuccess { Analytics.log("incident_file") }
     }
 
     /** «Объясниться» — право на защиту второй стороны (с фото). */
@@ -7270,63 +7276,6 @@ data class AchievementsDto(
 
 /** Трекинг-ссылка посылки: url для получателя + ушла ли ему SMS. */
 data class ParcelTrackLinkDto(val url: String, val smsSent: Boolean)
-
-/** Спор «Справедливости» (двусторонний разбор). Поля `reporterId/Name/Phone` и
- *  `respondentId/Name/Phone` заполнены ТОЛЬКО в админ-выдаче: участникам телефон второй
- *  стороны не отдаём — это приватность, не забывчивость.
- *  (Здесь нельзя писать «reporter» со звёздочкой перед косой чертой: пара символов закрывает
- *  KDoc раньше времени, и весь остаток файла компилятор читает как код.)
- *
- *  status: open | awaiting_response | under_review | appealed | resolved | closed
- *  myRole: reporter (я подал) | respondent (обвинили меня) | admin
- *  resolution: «» пока не решено; dismissed | warning | strike | suspend | ban | mutual_resolved */
-data class IncidentDto(
-    val id: Int,
-    val bookingId: Int?,
-    val type: String,
-    val severe: Boolean,          // тяжёлый тип — сразу к человеку, без ожидания объяснения
-    val status: String,
-    val reporterRole: String,     // кем был заявитель в поездке: driver | passenger
-    val description: String,
-    val respondentStatement: String,
-    val respondedAt: String?,
-    val resolution: String,
-    val fault: String,            // none | reporter | respondent | both | unclear
-    val resolutionNote: String,   // человеческое объяснение решения — видят ОБЕ стороны
-    val compensationKop: Int,
-    val appealText: String,
-    val appealStatus: String,     // «» | requested | accepted | rejected
-    val createdAt: String,
-    val updatedAt: String,
-    val resolvedAt: String?,
-    val myRole: String,
-    val otherName: String,        // имя второй стороны (без телефона)
-    val evidenceUrls: List<String>,            // фото заявителя (приватные /secure/evidence)
-    val respondentEvidenceUrls: List<String>,  // фото обвинённого
-    val route: String?,           // маршрут поездки/доставки/такси-заказа — контекст спора
-    // Только админ-выдача:
-    val reporterId: Int = 0,
-    val reporterName: String = "",
-    val reporterPhone: String = "",
-    val respondentId: Int = 0,
-    val respondentName: String = "",
-    val respondentPhone: String = "",
-    val disruptionRevision: Int? = null,
-    val disruptionAt: String? = null,
-    val disruptionPickupAt: String? = null,
-) {
-    /** Спор ещё живой — по нему можно что-то сделать. */
-    val isActive: Boolean get() = status == "open" || status == "awaiting_response" ||
-        status == "under_review" || status == "appealed"
-    /** Ждём МОЕГО объяснения (меня обвинили и я ещё не ответил). */
-    val needsMyStatement: Boolean get() = myRole == "respondent" && respondentStatement.isBlank() &&
-        status != "resolved" && status != "closed"
-    /** Решение вынесено — можно обжаловать (один раз). */
-    val canAppeal: Boolean get() = status == "resolved" && appealStatus.isBlank()
-    /** «Решили миром» — только заявитель и только до вердикта. */
-    val canWithdraw: Boolean get() = myRole == "reporter" &&
-        (status == "open" || status == "awaiting_response" || status == "under_review")
-}
 
 /** Моё положение в «Справедливости»: чем выше Надёжность, тем спокойнее с тобой ехать. */
 data class StandingDto(

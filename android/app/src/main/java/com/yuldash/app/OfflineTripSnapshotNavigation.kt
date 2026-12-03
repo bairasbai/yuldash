@@ -55,11 +55,15 @@ internal suspend fun restoreBookingSnapshotNavigation(
     vm: YuldashViewModel, session: Long, contacts: List<TrustedContact>, terminalHint: ActiveTripTerminalHint?, chatOpen: Boolean?,
     onBack: () -> Unit, onTripEnd: () -> Unit, onSos: () -> Unit, onSupport: () -> Unit,
     onTrustedContacts: () -> Unit, onTripStopped: () -> Unit, onOpenReceipt: (Int) -> Unit, currentReceiptBookingId: () -> Int,
+    onOpenDetourIncident: (Int) -> Unit = {},
 ) {
     val owner by OfflineTripSnapshots.owner.collectAsState()
     val version by OfflineTripSnapshots.version.collectAsState()
     val booking = vm.activeBookingId.value
     val revision by vm.privateNavigationRevisions.collectAsState()
+    val detourReport = remember(booking, session, revision, owner) {
+        booking?.takeIf { it > 0 }?.let { AgreedDetourReportState(it, session) }
+    }
     val pending = vm.pendingBookingNavigation.value != null || vm.pendingScreenNavigation.value != null || vm.pendingPublicRideNavigation.value != null
     val ride = vm.selectedRide.value
     val initialTerminalContext = remember(owner, booking, session) { ride to revision }
@@ -75,6 +79,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
         vm.activeBookingId.value == booking && vm.selectedRide.value == ride && vm.privateNavigationRevision == revision &&
         ApiClient.isCurrentSession(session) && OfflineTripSnapshots.currentOwner() == owner
     fun currentLive() = currentIdentity() && vm.screen.value.contentScreen() == Screen.ActiveTrip
+    AgreedDetourReportDialog(detourReport, ::currentLive, onOpenDetourIncident)
     fun currentReceipt(id: Int) = id > 0 && id == booking && currentIdentity() &&
         (vm.screen.value.contentScreen() == Screen.ActiveTrip ||
             (vm.screen.value == Screen.TripReceipt && currentReceiptBookingId() in listOf(0, id)))
@@ -162,7 +167,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
                     onDriverFinished = { id -> if (currentLive()) vm.driverFinishedBooking(id) else false },
                     onSos = { if (currentLive()) onSos() }, onSupport = { if (currentLive()) onSupport() },
                     onTrustedContacts = { if (currentLive()) onTrustedContacts() }, onTripStopped = { if (currentLive()) onTripStopped() },
-                    onOpenReceipt = { if (currentReceipt(it)) onOpenReceipt(it) })
+                    onOpenReceipt = { if (currentReceipt(it)) onOpenReceipt(it) }, detourReport = detourReport)
             }
         }
     }
