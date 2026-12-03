@@ -97,7 +97,7 @@ def create_route_watch(
         guard_rideshare()
     frm, to = body.from_city.strip(), body.to_city.strip()
     if any(not stop_searchable(place) or sum(ch.isalpha() for ch in place) < 2 for place in (frm, to)):
-        raise herr(400, "Название места — буквами, без цифр", "Урын исеме хәрефтәр менән, һандарһыҙ",
+        raise herr(400, "Укажи название населённого пункта", "Ауыл йәки ҡала исемен яҙ",
                    code="watch_place_invalid")
     user_id = user.id
     date_utc = client_dt_to_utc(body.watch_date)

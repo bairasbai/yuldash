@@ -142,7 +142,7 @@ def _clean_publish_stops(waypoints: str) -> str:
     """Остановки при публикации (вторая проверка безопасности, P2-3 и P3, 18.10.2026).
 
     Каждая остановка — название села: буквы (русские, башкирские, латиница), пробел, дефис, точка,
-    скобки; до 60 знаков; без цифр. Номер дома, телефон или адрес так не пройдут — а остановку видит
+    скобки; до 60 знаков. Номер в имени подтверждает справочник. Номер дома, телефон или адрес так не пройдут — а остановку видит
     весь район и выбирает пассажир. Списка «запретных слов» нет нарочно: «Улу-Теляк», «Кваркено»,
     «Домашкино» — честные сёла. Остановок не больше четырёх, как в приложении и на сайте.
     Возвращает нормализованную строку «А | Б» (пустые части выброшены)."""
@@ -156,10 +156,10 @@ def _clean_publish_stops(waypoints: str) -> str:
     for p in parts:
         if not stop_text_ok(p):
             raise HTTPException(400, {
-                "ru": (f"Остановка «{p[:MAX_STOP_LEN]}» — напиши только название села или города, буквами, "
-                       f"без цифр и адреса (до {MAX_STOP_LEN} знаков). Точное место договоритесь в чате."),
-                "ba": (f"«{p[:MAX_STOP_LEN]}» туҡталышы — ауыл йәки ҡала исемен генә хәрефтәр менән яҙ, "
-                       f"һандарһыҙ һәм адресһыҙ ({MAX_STOP_LEN} билдәгә тиклем). Теүәл урынды чатта килешегеҙ."),
+                "ru": (f"Выбери название села или города из подсказок (до {MAX_STOP_LEN} знаков). "
+                       "Точное место договоритесь в чате."),
+                "ba": (f"Ауыл йәки ҡала исемен тәҡдимдәрҙән һайла ({MAX_STOP_LEN} билдәгә тиклем). "
+                       "Теүәл урынды чатта килешегеҙ."),
                 "code": "stop_invalid"})
     return " | ".join(parts)
 
@@ -871,8 +871,8 @@ def search_rides(
     entry = stop_search.request_snapshot(settlements_snapshot(session))
     fv = stop_search.variants(session, from_city, entry)
     tv = stop_search.variants(session, to_city, entry)
-    stops_from = stop_search.stop_searchable(from_city)
-    stops_to = stop_search.stop_searchable(to_city)
+    stops_from = stop_search.stop_searchable(from_city, entry)
+    stops_to = stop_search.stop_searchable(to_city, entry)
     route_cond = _route_condition(fv, tv, stops_from, stops_to, pairs=True)
     if route_cond is not None:
         q = q.where(route_cond)
@@ -1367,8 +1367,8 @@ def rides_near(
         if not froms and not tos:
             continue
         fv, tv = _names_variants(session, froms, entry), _names_variants(session, tos, entry)
-        st_f = bool(froms) and all(stop_search.stop_searchable(n) for n in froms)
-        st_t = bool(tos) and all(stop_search.stop_searchable(n) for n in tos)
+        st_f = bool(froms) and all(stop_search.stop_searchable(n, entry) for n in froms)
+        st_t = bool(tos) and all(stop_search.stop_searchable(n, entry) for n in tos)
         cond = _route_condition(fv, tv, st_f, st_t, pairs=False)
         if cond is not None:
             q = q.where(cond)

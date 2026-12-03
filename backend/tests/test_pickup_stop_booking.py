@@ -18,7 +18,8 @@
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlmodel import Session, select
@@ -29,6 +30,7 @@ from app.geo import lookup, normalize_place, snapshot_cached
 from app.models import Booking, Notification, Ride, UserRole
 from app.ride_stops import (canonical_stop, parse_stops, pickup_of, ride_has_stops_raw, stop_point,
                             stop_text_ok)
+from app.stop_search import stop_searchable
 from app.timeutil import local_date, utcnow
 
 STOPS = "Ургаза | Бурибай"          # сёла Баймакского и Хайбуллинского районов по пути Сибай → Акъяр
@@ -93,6 +95,65 @@ def pushes(monkeypatch) -> list:
     got: list = []
     monkeypatch.setattr(svc, "send_push", lambda session, uid, title, body, **k: got.append((uid, title, body)))
     return got
+
+
+def test_numbered_stops_publish_search_book_and_reverse(client, user_factory):
+    driver = user_factory("Нумерованные остановки", role=UserRole.driver)
+    passenger = user_factory("Пассажир с остановки")
+    stops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"]
+    # At 20:00 UTC the local calendar is already on the next day in Bashkortostan.
+    depart = (utcnow() + timedelta(days=37)).replace(hour=20, minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
+    ride = _publish(client, driver, "numbered", waypoints=" | ".join(stops),
+                    frm="Сибай", to="Кусеево", depart=depart.isoformat(), pin=False)
+
+    detail = client.get(f"/rides/{ride['id']}").json()
+    assert detail["waypoints"] == " | ".join(stops)
+    changed = client.patch(f"/rides/{ride['id']}", headers=driver["auth"], json={"comment": "Синтетический рейс"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["waypoints"] == " | ".join(stops)
+
+    for path in ("/rides", "/rides/near"):
+        for from_stop, to_stop, should_find in ((stops[0], stops[1], True), (stops[1], stops[0], False)):
+            answer = client.get(path, params={"from_city": from_stop, "to_city": to_stop,
+                                              "date": local_date(depart).isoformat()})
+            assert answer.status_code == 200, answer.text
+            items = answer.json()
+            found = [item for item in (items["items"] if isinstance(items, dict) else items)
+                     if item["id"] == ride["id"]]
+            assert bool(found) == should_find, answer.text
+            if found:
+                assert found[0]["matched_stop"] == stops[0]
+                assert found[0]["matched_dropoff_stop"] == stops[1]
+
+    book = _book(client, passenger, ride["id"], pickup_stop=stops[0], dropoff_stop=stops[1])
+    assert book.status_code == 200, book.text
+    assert (book.json()["pickup_stop"], book.json()["dropoff_stop"]) == tuple(stops)
+    watch = client.post("/route-watch", headers=passenger["auth"],
+                        json={"from_city": stops[0], "to_city": stops[1]})
+    assert watch.status_code == 200, watch.text
+
+    template = client.get(f"/rides/{ride['id']}/return-template", headers=driver["auth"])
+    assert template.status_code == 200, template.text
+    draft = template.json()
+    assert (draft["from_city"], draft["to_city"]) == ("Кусеево", "Сибай")
+    assert draft["waypoints"] == " | ".join(reversed(stops))
+    reverse = _publish(client, driver, "numbered-reverse", waypoints=draft["waypoints"],
+                       frm=draft["from_city"], to=draft["to_city"], depart=(depart + timedelta(days=1)).isoformat(),
+                       pin=False)
+    assert reverse["waypoints"] == draft["waypoints"]
+
+
+def test_numbered_catalog_names_require_an_unambiguous_full_match():
+    first = SimpleNamespace(name_ru="Мукасово 1-е", name_ba=None, district="Баймакский р-н")
+    other = SimpleNamespace(name_ru="Мукасово 1-е", name_ba=None, district="Другой район")
+    entry = {"namesakes": {"мукасово 1-е": [first, other]}}
+    for validator in (stop_text_ok, stop_searchable):
+        assert validator("Мукасово 1-е (Баймакский р-н)", entry)
+        assert not validator("Мукасово 1-е", entry)
+        assert not validator("Мукасово 1-е (Неизвестный район)", entry)
+        assert not validator("Мукасово 1-е (Баймакский р-н) 42", entry)
+    duplicate = {"namesakes": {"мукасово 1-е": [first, first]}}
+    assert not stop_text_ok("Мукасово 1-е (Баймакский р-н)", duplicate)
 
 
 # ── Что записывается в бронь ──
@@ -377,6 +438,9 @@ def test_others_and_public_outputs_learn_nothing(client, user_factory):
 
 @pytest.mark.parametrize("waypoints,code", [
     ("Ургаза | ул. Ленина 5", "stop_invalid"),
+    ("Мукасово 1-е (Чужой район)", "stop_invalid"),
+    ("Мукасово 1-е 12", "stop_invalid"),
+    ("Вымышленное 1-е", "stop_invalid"),
     ("Ургаза | 89171234567", "stop_invalid"),
     ("Ургаза | ⑧⑨①⑦①②③④⑤⑥⑦", "stop_invalid"),           # телефон обведёнными цифрами (S-P3-1)
     ("Тубинский, поворот на Юлук", "stop_invalid"),     # запятая — не разделитель

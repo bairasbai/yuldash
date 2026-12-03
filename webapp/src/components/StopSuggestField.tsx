@@ -10,11 +10,29 @@ export class RideStopError extends Error {
   constructor(readonly problem: StopProblem) { super(problem); }
 }
 
-/** Как на сервере: только буквы, пробел, дефис, точка и скобки; никаких телефонов/номеров домов. */
+const ordinal = /^[1-9][0-9]?-(?:е|й|я|ое|ый|ая|се|сы|нсе|нсы|енсе|өнсө)$/iu;
+const plainStopText = (value: string) => /\p{L}/u.test(value) && /^[\p{L} .()\-]+$/u.test(value);
+
 export function rideStopTextAllowed(value: string): boolean {
+  return rideStopLookupQuery(value) !== null;
+}
+
+/** Подсказки ищут буквенную часть. Полное порядковое имя сверяется с ответом справочника. */
+function rideStopLookupQuery(value: string): string | null {
   const text = value.trim();
-  return [...text].length > 0 && [...text].length <= MAX_STOP_LENGTH &&
-    /\p{L}/u.test(text) && /^[\p{L} .()\-]+$/u.test(text);
+  if (!text || [...text].length > MAX_STOP_LENGTH) return null;
+  const name = rideStopName(text);
+  if (plainStopText(text)) return plainStopText(name) ? name : null;
+  const district = districtOf(text);
+  if (/[()]/u.test(text) && (!plainStopText(district) || /[()]/u.test(district) ||
+    text.split("(").length !== 2 || text.split(")").length !== 2)) return null;
+  if (!/^[\p{L} .()0-9\-]+$/u.test(text)) return null;
+  const words = name.split(/ +/u);
+  if (words.length < 2) return null;
+  const base = ordinal.test(words[0]) ? words.slice(1) :
+    ordinal.test(words[words.length - 1]) ? words.slice(0, -1) : [];
+  const query = base.join(" ");
+  return plainStopText(query) ? query : null;
 }
 const fold = (value: string) => value.trim().toLowerCase().replace(/[ёәөүһҙҫңғҡ]/g,
   (letter) => ({ ё: "е", ә: "а", ө: "о", ү: "у", һ: "х", ҙ: "з", ҫ: "с", ң: "н", ғ: "г", ҡ: "к" } as Record<string, string>)[letter]!);
@@ -46,12 +64,16 @@ function isEndpoint(town: Settlement, endpoints: string[]): boolean {
 export async function resolveRideStops(values: string[], from: string, to: string, ba: boolean): Promise<string[]> {
   const nonempty = values.map((value) => value.trim()).filter(Boolean);
   if (nonempty.length > MAX_RIDE_STOPS) throw new RideStopError("tooMany");
-  if (nonempty.some((value) => !rideStopTextAllowed(value))) throw new RideStopError("invalid");
+  const queries = nonempty.map((value) => {
+    const query = rideStopLookupQuery(value);
+    if (!query) throw new RideStopError("invalid");
+    return query;
+  });
   const seen = new Set<number>();
   const result: string[] = [];
-  for (const raw of nonempty) {
+  for (const [index, raw] of nonempty.entries()) {
     const district = districtOf(raw);
-    const matches = (await searchSettlements(rideStopName(raw), 30)).filter((town) =>
+    const matches = (await searchSettlements(queries[index], 30)).filter((town) =>
       [town.name_ru, town.name_ba].some((name) => !!name && key(name) === key(raw)) &&
       (!district || fold(town.district || "") === fold(district)));
     const unique = [...new Map(matches.map((town) => [town.id, town])).values()];
@@ -91,12 +113,14 @@ export default function StopSuggestField({ value, onChange, endpoints, described
   const failureText = appText("Не получилось загрузить подсказки. Повтори.", "Тәҡдимдәрҙе йөкләп булманы. Ҡабатла.");
   useEffect(() => {
     setItems([]); setError(null); setLoading(false);
-    if (!open || !value.trim() || !rideStopTextAllowed(value)) return;
+    if (!open) return;
+    const query = rideStopLookupQuery(value);
+    if (!query) return;
     const ac = new AbortController();
     let active = true;
     setLoading(true);
     const timer = window.setTimeout(() => {
-      searchSettlements(rideStopName(value), 10, ac.signal).then((rows) => {
+      searchSettlements(query, 10, ac.signal).then((rows) => {
         if (active) setItems(rows.filter((town) => rideStopTextAllowed(rideStopPickText(town, lang === "ba"))));
       }).catch((failure: unknown) => {
         if (active) setError(failure instanceof ApiError && failure.message ? failure.message :
