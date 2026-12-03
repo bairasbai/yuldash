@@ -6,6 +6,8 @@
 
 Владелец Codex. Ветка `codex/v52-disruption-20261203` от `5418942cfbf987515dc533b08579ea1e3801f981`. Рабочее дерево `C:/Users/Bayra/AppData/Local/Temp/yd-v52-disruption-20261203`, оценка до сборок 92 МиБ. Синтетические доказательства в `C:/Users/Bayra/AppData/Local/Temp/yd-v52-disruption-qa-20261203`. Копию убрать после приёмки.
 
+Локальная и независимая приёмка пакета записаны в [реестре](audit-blocks.md). Кандидат `7a2386fa` ждёт обязательного CI и слияния после поиска замены. Флаг `RIDESHARE_DISRUPTION_ENABLED` выключен по умолчанию. Два физических телефона отложены по решению Александра.
+
 ### Переводы на проверку
 
 Разбор поздней отмены, время посадки и отмены, объяснение водителя, решения модератора, запрос обновить материалы, результат апелляции и уведомления о сроке публикаций. [Android](../android/app/src/main/java/com/yuldash/app/AdminIncidentsScreen.kt) · [PWA](../webapp/src/utils/lateDisruption.ts) · [Сервер](../backend/app/rideshare_disruption.py).
