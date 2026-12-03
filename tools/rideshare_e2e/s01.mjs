@@ -1,15 +1,16 @@
 // W1-E2E-01 — main trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [decision-decline|decision-cancel|passport-confirmed|passport-onboard]
+// node s01.mjs A|B [runTag] [pilot] [decision-decline|decision-cancel|decision-correct-boarding|passport-confirmed|passport-onboard]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
-import { driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
+import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
 const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:/g, "");
 A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
-const decision = ["decision-decline", "decision-cancel"].includes(process.argv[5]) ? process.argv[5] : undefined;
+const decisionModes = ["decision-decline", "decision-cancel", "decision-correct-boarding"];
+const decision = decisionModes.includes(process.argv[5]) ? process.argv[5] : undefined;
 if (decision && process.argv[4] !== "pilot") throw new Error("The decision probe requires the isolated pilot");
 const probe = decision ? undefined : process.argv[5];
 const passportStages = { "passport-confirmed": "confirmed", "passport-onboard": "onboard" };
@@ -221,6 +222,10 @@ await runScenario(sc, async () => {
   });
   b = booking(ride.id, pid);
   sc.check(b.status === "onboard" && !!b.onboard_at, "booking onboard in DB", { status: b.status });
+
+  if (decision === "decision-correct-boarding") {
+    return correctBoarding(sc, { pair, page, ride, booking: b, passenger: passAcc.firstName, route, cardText: `${PRICE} ₽` });
+  }
 
   if (passportStages[probe] === "onboard") {
     await AF.openMyBooking({ route, status: "В пути", cardText: `${PRICE} ₽` });

@@ -2,7 +2,7 @@ import * as P from "./pwa-flows.mjs";
 import { A, AF, q1, sleep, wireFrom, wireSince } from "./stand.mjs";
 
 function currentBooking(id) {
-  return q1("SELECT id, status, cancel_reason FROM booking WHERE id = ?", id);
+  return q1("SELECT id, status, cancel_reason, onboard_at, boarding_undo_request_id, boarding_undo_answer FROM booking WHERE id = ?", id);
 }
 
 async function cancelWrites(offset, id) {
@@ -93,3 +93,56 @@ export async function passengerCancels(sc, { pair, page, ride, booking, route, c
   });
 }
 
+export async function correctBoarding(sc, { pair, page, ride, booking, passenger, route, cardText }) {
+  const androidDriver = pair === "B";
+  const readSeats = () => q1("SELECT seats_left FROM ride WHERE id = ?", ride.id).seats_left;
+  const readAnswer = () => currentBooking(booking.id);
+  const offset = await wireFrom();
+  const undo = "/bookings/" + booking.id + "/boarded/undo";
+  const seats = readSeats();
+  let requestId;
+
+  await sc.step("driver asks the passenger to correct boarding", async () => {
+    if (androidDriver) {
+      await AF.driverCardAction({ passenger, action: /^Исправить посадку ·/ });
+      await A.scrollTo("Ждём подтверждения пассажира");
+    } else {
+      await P.openDriverCabinet(page);
+      const row = P.driverRow(page, passenger).filter({ hasText: "Пассажир в машине" }).first();
+      await row.getByRole("button", { name: /^Отменить отметку посадки,/ }).click();
+      await row.getByText("Ждём подтверждения пассажира", { exact: true }).waitFor({ timeout: 20000 });
+    }
+    const pending = readAnswer();
+    requestId = pending.boarding_undo_request_id;
+    sc.check(Boolean(requestId) && pending.boarding_undo_answer == null && pending.status === "onboard" &&
+      pending.onboard_at === booking.onboard_at && readSeats() === seats,
+      "a correction request preserves the boarded state and the occupied seat");
+  });
+
+  await sc.step("passenger confirms that boarding has not happened", async () => {
+    if (androidDriver) {
+      await P.openMyTrip(page, { route, cardText });
+      await P.click(page, P.btn(page, /^Я ещё не сел$/), "confirm the correction");
+    } else {
+      await AF.openMyBooking({ route, status: "В пути", cardText });
+      await A.scrollTap("Я ещё не сел");
+    }
+    const deadline = Date.now() + 20000;
+    let actions = [];
+    while (Date.now() < deadline) {
+      actions = (await wireSince(offset)).filter((entry) =>
+        entry.method === "POST" && [undo, undo + "/respond"].includes(entry.path));
+      if (actions.length >= 2) break;
+      await sleep(300);
+    }
+    const corrected = readAnswer();
+    sc.check(corrected?.status === "confirmed" && corrected.boarding_undo_request_id === requestId &&
+      corrected.boarding_undo_answer === 1 && corrected.onboard_at == null && readSeats() === seats,
+      "the confirmed correction updates the same booking and still reserves its seat");
+
+    sc.check(actions.length === 2 && actions[0].path === undo && actions[0].status === 200 &&
+      actions[0].client === (androidDriver ? "android" : "browser") && actions[1].path === undo + "/respond" &&
+      actions[1].status === 200 && actions[1].client === (androidDriver ? "browser" : "android"),
+      "one driver request and one passenger answer are persisted");
+  });
+}
