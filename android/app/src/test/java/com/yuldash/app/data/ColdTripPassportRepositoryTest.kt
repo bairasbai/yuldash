@@ -75,6 +75,29 @@ class ColdTripPassportRepositoryTest {
         assertNotNull(load(nextGeneration, prepared.pass))
     }
 
+    @Test fun firstRoleAfterRestartDoesNotTransferThePreviousPayloadTicket() = runBlocking {
+        val previous = fixture()
+        repeat(50) { requireNotNull(previous.gate.ticket()) }
+        assertEquals(SnapshotPersistence.COMMITTED, previous.save(SnapshotState("passenger", "confirmed")))
+        fun savedRecord() = JSONObject(previous.disk.read(previous.owner.namespace)!!)
+            .getJSONObject("records").getJSONObject("11")
+        val original = savedRecord()
+
+        val reopened = SnapshotCoreFixture(previous.disk, previous.owner)
+        val role = reopened.read(SnapshotCoreFixture.ONBOARD, SnapshotAuthorityKind.ROLE, route = null, rideId = null)
+        assertEquals(SnapshotPersistence.COMMITTED, reopened.repo.observe(role.request.ticket, 11,
+            SnapshotCoreFixture.ONBOARD, permit = role.permit))
+        val afterRole = savedRecord()
+        assertEquals(original.getLong("payload_ticket"), afterRole.getLong("payload_ticket"))
+        assertEquals(original.getJSONObject("payload_stamp").toString(), afterRole.getJSONObject("payload_stamp").toString())
+
+        val fresh = save(reopened, "after-role-in-new-process")
+        val restored = requireNotNull(load(SnapshotCoreFixture(previous.disk, previous.owner), fresh.pass))
+        assertEquals("onboard", restored.snapshot.state.status)
+        assertEquals(fresh.permit.ticket.sequence, restored.snapshot.payloadTicket)
+        assertEquals(fresh.pass.boardingCode, restored.pass.boardingCode)
+    }
+
     @Test fun oldSchemaV2RecordWithoutGrantNeverBecomesColdAuthority() = runBlocking {
         val f = fixture()
         assertEquals(SnapshotPersistence.COMMITTED, f.save())
