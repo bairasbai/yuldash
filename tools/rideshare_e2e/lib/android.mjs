@@ -213,9 +213,9 @@ export async function swipeDown(frac = 0.5, { from = null } = {}) {
   await sleep(600);
 }
 /** Scroll until `want` is visible away from the bars: first down the content, then back up. */
-export async function scrollTo(want, { max = 8, index = 0 } = {}) {
+export async function scrollTo(want, { max = 8, index = 0, bottom = 0.88 } = {}) {
   const [, h] = screenSize();
-  const ok = () => { const n = find(dump(), want, { index }); return n && n.box[3] < h * 0.88 && n.box[1] > h * 0.08 ? n : null; };
+  const ok = () => { const n = find(dump(), want, { index }); return n && n.box[3] < h * bottom && n.box[1] > h * 0.08 ? n : null; };
   let n = ok();
   if (n) return n;
   for (let i = 0; i < max; i++) { await swipeUp(0.35); if ((n = ok())) return n; }
