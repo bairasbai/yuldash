@@ -139,6 +139,10 @@ def propose(session: Session, ride: Ride, depart_at: datetime, minutes: list[int
         pickup_at = pickup_time(ride, depart_at, booking.pickup_stop, offsets)
         anchor = booking.schedule_agreed_depart_at or old_departure
         answer_required = pending(booking) or abs(depart_at - anchor) > CONSENT_THRESHOLD
+        if answer_required and not pending(booking):
+            booking.schedule_agreed_pickup_at = ride_timetable.confirmed_pickup_time(
+                ride, old_departure, booking.pickup_stop, saved_offsets,
+            )
         booking.schedule_agreed_depart_at = anchor
         # Старые отметки прибытия относились к прежнему расписанию.
         booking.driver_phase = ""
@@ -193,6 +197,7 @@ def answer(session: Session, booking: Booking, ride: Ride, version: int, accept:
         notice = _cancel(session, booking, now, DECLINED)
     else:
         booking.schedule_agreed_depart_at = booking.schedule_offer_depart_at
+        booking.schedule_agreed_pickup_at = booking.schedule_offer_pickup_at
         booking.schedule_offer_state = "accepted"
         session.add(booking)
         return [stage_notification(

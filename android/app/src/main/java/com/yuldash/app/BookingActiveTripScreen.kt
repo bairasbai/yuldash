@@ -571,6 +571,7 @@ internal fun BookingScreen(
     }
     // Отменили в пути — экран помощи; детали отменённой брони ещё грузятся — загрузка (CancelledInTransit.kt).
     if (bookingId != null && bookingCancelledOverride(details, normalizedBookingStatus, detailsLoading, onSos, onBack)) return
+    val replacement = rememberReplacementRideSearch(bookingId.takeIf { bookingCancelled && details?.role == "passenger" }, detailsSession, ::isBookingDisplayCurrent)
     Scaffold(
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Детали поездки", "Сәфәр тураһында"), onBack) },
@@ -653,7 +654,7 @@ internal fun BookingScreen(
                     }
                 }
                 if (bookingId != null && details?.role == "passenger") item(key = "passenger-trip-status") {
-                    CancelledPassengerStatusRecoveryCard(bookingId, detailsSession, ::isBookingDisplayCurrent)
+                    CancelledPassengerOptions(bookingId, detailsSession, ::isBookingDisplayCurrent, replacement)
                 }
             }
             if (detailsLoading) {
@@ -1418,13 +1419,13 @@ internal fun ActiveTripContent(
         }
     }
     val terminalBooking = bookingStatus.takeIf { it == "done" || it == "cancelled" }
-    // Конец поездки: паспорт удаляется, экран закрывается сам — кроме отмены в пути (CancelledInTransit.kt).
+    val replacement = rememberReplacementRideSearch(bookingId.takeIf { role == "passenger" && terminalBooking == "cancelled" && !inTransit.keepsScreen(role) }, tripSession, ::isTripSessionCurrent)
     ActiveTripTerminalCleanup(bookingId, terminalBooking, tripSession, role, inTransit,
         onPassDropped = {
             inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
             tripPass = null
         },
-        onFinish = onTripEnd)
+        onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true)
     // offline = последний опрос состояния упал по СЕТИ (не по ответу сервера). Тогда показываем паспорт+плашку.
     var offline by remember(bookingId) { mutableStateOf(false) }
     var serverBack by remember(bookingId) { mutableIntStateOf(0) }   // опрос снова дошёл до сервера → разгрузить очередь
@@ -1668,7 +1669,7 @@ internal fun ActiveTripContent(
     val liveTripAccess = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::allowsLive) == true }
     RevealPendingDriverDecision(activeTripListState, bookingId, driverDecisions?.hasPending == true && !showChat && liveTripAccess)
     val passengerStatusContent: (@Composable () -> Unit)? = if (role == "passenger" && bookingId != null) { {
-        if (bookingStatus == "cancelled") CancelledPassengerStatusRecoveryCard(bookingId, tripSession, ::isTripSessionCurrent)
+        if (bookingStatus == "cancelled") CancelledPassengerOptions(bookingId, tripSession, ::isTripSessionCurrent, replacement)
         else {
             val forAnother = authorityRevision.let { visibleBookingTraveler(currentTripPrivateDetails(bookingId)?.traveler) != null }
             PassengerTripStatusRecoveryCard(bookingId, tripSession, bookingStatus, forAnother, ::isTripSessionCurrent,

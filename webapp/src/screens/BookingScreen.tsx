@@ -38,6 +38,7 @@ import { BookingTraveler } from "../components/BookingTraveler";
 import BoardingWait from "../components/BoardingWait";
 import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import ShareTripCard from "../components/ShareTripCard";
+import RideshareReplacement from "../components/RideshareReplacement";
 function shouldRefreshDetails(details: BookingDetails): boolean {
   return details.status === "pending" || details.status === "confirmed" || details.status === "onboard" ||
     (details.status === "done" && Boolean(details.traveler_name));
@@ -190,6 +191,8 @@ export default function BookingScreen() {
               </p>
             )}
           </div>
+
+          {d.role === "passenger" && d.status === "cancelled" && <RideshareReplacement bookingId={bookingId} />}
 
           {d.from_lat != null && d.to_lat != null && (
             <div className="home-map" style={{ marginTop: 12 }}>

@@ -640,12 +640,14 @@ class Booking(SQLModel, table=True):
     ride_id: int = Field(index=True, foreign_key="ride.id")
     passenger_id: int = Field(index=True, foreign_key="user.id")
     schedule_agreed_depart_at: Optional[datetime] = None
+    schedule_agreed_pickup_at: Optional[datetime] = Field(default=None, exclude=True)
     schedule_offer_version: Optional[int] = None
     schedule_offer_depart_at: Optional[datetime] = None
     schedule_offer_pickup_at: Optional[datetime] = None
     schedule_offer_state: Optional[str] = None
     control_call_at: Optional[datetime] = None
     control_call_epoch: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    replacement_snapshot_json: Optional[str] = Field(default=None, exclude=True)
     seats: int = 1
     price: int = 0
     status: BookingStatus = BookingStatus.pending

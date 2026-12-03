@@ -25,6 +25,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
+import RideshareReplacement from "../components/RideshareReplacement";
 import NotificationRating from "../components/NotificationRating";
 import { useLang } from "../i18n/lang";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
@@ -820,6 +821,8 @@ export default function ActiveTripScreen() {
           </span>
         )}
       </div>
+
+      {details.role === "passenger" && st === "cancelled" && <RideshareReplacement bookingId={bookingId} />}
 
       {/* Зимняя проверка: мягкий вопрос «Ты доехал(а)?» по расчётной ETA */}
       {winterAsk && (

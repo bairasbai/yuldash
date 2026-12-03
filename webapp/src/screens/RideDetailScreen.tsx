@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { fetchRide, type Ride } from "../api/rides";
+import type { ReplacementRideChoice } from "../api/rideshareReplacement";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
@@ -79,8 +80,21 @@ export default function RideDetailScreen() {
   const showRecovery = currentRoute && Number.isSafeInteger(rideId) && rideId > 0 &&
     (status === "gone" || status === "error" || (status === "ready" && !available));
   // A changed route invalidates the old span and its points, while the passenger and seat choices still apply.
-  const initialSelection = ride && restoredSelection &&
+  const guestSelection = ride && restoredSelection &&
     segmentReady(ride, restoredSelection.pickupStop, restoredSelection.dropoffStop) ? restoredSelection : null;
+  const replacement = (location.state as { replacementRide?: ReplacementRideChoice } | null)?.replacementRide;
+  const currentReplacement = !guestBooking && isAuthed && replacement?.rideId === rideId && replacement.owner === ownerGeneration &&
+    Number.isSafeInteger(replacement.seats) && replacement.seats > 0 ? replacement : null;
+  let replacementSelection: GuestBookingSelection | null = null;
+  if (ride && currentReplacement) {
+    const pickupStop = currentReplacement.pickupStop || ride.from_city;
+    const dropoffStop = currentReplacement.dropoffStop || ride.to_city;
+    const endpointsUnchanged = (currentReplacement.pickupStop || currentReplacement.fromCity === ride.from_city) &&
+      (currentReplacement.dropoffStop || currentReplacement.toCity === ride.to_city);
+    if (endpointsUnchanged && segmentReady(ride, pickupStop, dropoffStop)) {
+      replacementSelection = { pickupStop, dropoffStop, seats: currentReplacement.seats, meeting: null, alighting: null };
+    }
+  }
   const initialGuestOptions = restoredSelection ? {
     minor: restoredSelection.minor, frontSeat: restoredSelection.frontSeat,
     ...(restoredSelection.forAnother && { forAnother: true }),
@@ -94,9 +108,10 @@ export default function RideDetailScreen() {
     {currentRoute && status === "gone" && <p role="status" className="sheet__note">{appText("Поездка недоступна", "Сәфәрҙе асып булмай")}</p>}
     {currentRoute && status === "ready" && ride && (available
       ? <RideSheet key={ownerGeneration + ":" + ride.id} ride={ride} onClose={close}
-          initialSeats={restoredSelection?.seats}
-          initialSelection={initialSelection} initialGuestOptions={initialGuestOptions}
-          initialRouteChanged={restoredSelection !== null && initialSelection === null} />
+          initialSeats={restoredSelection?.seats ?? currentReplacement?.seats}
+          initialSelection={guestSelection ?? replacementSelection} initialGuestOptions={initialGuestOptions}
+          initialRouteChanged={(restoredSelection !== null && guestSelection === null) ||
+            (currentReplacement !== null && replacementSelection === null)} />
       : <p role="status" className="sheet__note">{appText("Поездка больше недоступна для бронирования.", "Сәфәрҙе бүтән бронлап булмай.")}</p>)}
     {showRecovery && <BookingCommandRecovery rideId={rideId} />}
     <button type="button" className="btn-ghost" onClick={close}>{appText("К поездкам", "Сәфәрҙәргә")}</button>
