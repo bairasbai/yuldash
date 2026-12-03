@@ -7,8 +7,27 @@ import { ACC } from "../accounts.mjs";
 export const A = AF.A;
 export { AF, ACC, q, q1, log, sleep };
 
-export async function wireFrom() { const r = await fetch("http://127.0.0.1:8099/log"); return (await r.json()).length; }
-export async function wireSince(n) { const r = await fetch(`http://127.0.0.1:8099/log?from=${n}`); return await r.json(); }
+async function readWireLog(path) {
+  const url = "http://127.0.0.1:8099" + path;
+  for (let attempt = 0; ; attempt++) {
+    let response;
+    try {
+      // ADB steps can outlive an idle proxy connection. Use a fresh socket for this read.
+      response = await fetch(url, {
+        redirect: "error", headers: { Connection: "close" }, signal: AbortSignal.timeout(5000),
+      });
+    } catch (error) {
+      if (attempt === 1) throw new Error("The local QA proxy log did not answer", { cause: error });
+      await sleep(200);
+      continue;
+    }
+    if (!response.ok) throw new Error("The local QA proxy log returned HTTP " + response.status);
+    return response.json();
+  }
+}
+
+export async function wireFrom() { return (await readWireLog("/log")).length; }
+export async function wireSince(n) { return readWireLog(`/log?from=${n}`); }
 export async function fault(body) { const r = await fetch("http://127.0.0.1:8099/fault", { method: "POST", body: JSON.stringify(body) }); return await r.json(); }
 
 export async function standHealthy(sc) {
