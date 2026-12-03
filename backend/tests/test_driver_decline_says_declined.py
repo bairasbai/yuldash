@@ -33,7 +33,8 @@ def test_driver_declining_pending_booking_tells_passenger_it_was_declined(client
     assert note["title_ru"] == "Водитель отклонил бронь"
     assert note["title_ba"] and note["title_ba"] != "Бронь ҡалдырылды"
     assert "Баймак → Уфа" in note["body_ru"]
-    assert "Посмотри другие поездки" in note["body_ru"]
+    assert "Можно поискать другие поездки по этому маршруту." in note["body_ru"]
+    assert "Был маршрут буйынса башҡа сәфәрҙәрҙе эҙләп ҡарарға була." in note["body_ba"]
     with Session(engine) as s:
         assert s.get(Booking, booking["id"]).cancel_reason == "driver_declined"
     # Экран брони у пассажира тоже говорит «отклонил», а не «отменена».
@@ -43,16 +44,21 @@ def test_driver_declining_pending_booking_tells_passenger_it_was_declined(client
 def test_driver_cancelling_confirmed_booking_is_still_a_cancellation(client, user_factory):
     drv = user_factory("Отмена Водитель", role=UserRole.driver)
     pax = user_factory("Отмена Пассажир")
-    ride = _publish(client, drv)
+    origin, destination = "Отмена без замены А", "Отмена без замены Б"
+    ride = _publish(client, drv, frm=origin, to=destination)
     booking = _book(client, pax, ride["id"])
     assert client.post(f"/bookings/{booking['id']}/confirm", headers=drv["auth"]).status_code == 200
 
     assert client.post(f"/bookings/{booking['id']}/cancel", headers=drv["auth"],
                        json={"reason": "not_going"}).status_code == 200
 
-    titles = [n["title_ru"] for n in _notes(client, pax) if n["ref_id"] == booking["id"]]
-    assert "Бронь отменена" in titles
-    assert "Водитель отклонил бронь" not in titles
+    rides = client.get("/rides", params={"from_city": origin, "to_city": destination})
+    assert rides.status_code == 200
+    assert [item["id"] for item in rides.json()] == [ride["id"]]
+    note = next(n for n in _notes(client, pax) if n["ref_id"] == booking["id"])
+    assert note["title_ru"] == "Бронь отменена"
+    assert "Можно поискать другие поездки по этому маршруту." in note["body_ru"]
+    assert "Был маршрут буйынса башҡа сәфәрҙәрҙе эҙләп ҡарарға була." in note["body_ba"]
     assert client.get(f"/bookings/{booking['id']}/details", headers=pax["auth"]).json()["declined"] is False
 
 
