@@ -293,7 +293,7 @@ class BookingConfirmationJourneyTest {
         status = "confirmed"
         mount()
         choosePublicRide()
-        compose.onNodeWithText("Забронировать место").performClick()
+        submitSelectedRide()
         compose.waitUntil(15000) { vm.activeBookingId.value == 42 }
         compose.waitUntil(15000) { settle(); OfflineTripSnapshots.allowsLive(42) && vm.activeTrip.value != null }
         compose.runOnIdle {

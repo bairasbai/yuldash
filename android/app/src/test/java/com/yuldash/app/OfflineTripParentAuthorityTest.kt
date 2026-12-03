@@ -310,8 +310,11 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
     }
     private fun prepareCompleted(w: Window): List<() -> Boolean> {
         scroll(w, hasTestTag("rideshareStar4"))
-        compose.onNode(tag(w, "rideshareStar4")).performClick()
-        compose.onNode(tag(w, "rideshareRatingSubmit")).performClick()
+        compose.onNode(tag(w, "rideshareStar4")).assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick) { select -> assertTrue(select()) }
+        val readyRating = tag(w, "rideshareRatingSubmit") and hasClickAction() and isEnabled()
+        awaitUi { compose.onAllNodes(readyRating).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(readyRating).performClick()
         awaitUi { posts(w).count { it.path == "/bookings/${w.id}/rate" } == 1 &&
             compose.onAllNodes(text(w, "qa-parent-retry-${w.id}")).fetchSemanticsNodes().isNotEmpty() }
         scroll(w, hasText("Сказать «Рәхмәт»"))
