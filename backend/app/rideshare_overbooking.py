@@ -1,7 +1,6 @@
 """Rideshare overbooking reports and the seven-day passenger feed rule."""
 
 from datetime import datetime, timedelta
-from hashlib import sha256
 
 from sqlalchemy import and_, case, func
 from sqlmodel import Session, select
@@ -73,18 +72,3 @@ def active_penalties(session: Session, now: datetime, *, driver_id: int | None =
     ).subquery()
     rows = session.exec(select(active.c.driver, func.max(active.c.rank_start)).group_by(active.c.driver)).all()
     return {driver: started + RANK_PERIOD for driver, started in rows}
-
-
-def passenger_order(base: tuple, penalized: dict[int, datetime]) -> tuple:
-    if not penalized:
-        return (*base, Ride.id) if settings.rideshare_overbooking_rank_enabled else base
-    boost, departure = base
-    penalty = case((and_(Ride.category != RideCategory.parcel, Ride.driver_id.in_(tuple(penalized))), 1), else_=0)
-    return boost, penalty, departure, Ride.id
-
-
-def feed_cache_key(base: str, penalized: dict[int, datetime]) -> str:
-    if not settings.rideshare_overbooking_rank_enabled:
-        return base
-    snapshot = ",".join(str(driver) for driver in sorted(penalized))
-    return f"{base}:overbooking:{sha256(snapshot.encode()).hexdigest()}"

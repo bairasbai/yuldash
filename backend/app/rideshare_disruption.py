@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 
+from sqlalchemy import func
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, select, update
 
@@ -20,12 +21,14 @@ CONFIRMED = "late_disruption_confirmed"
 DISMISSED = "dismissed"
 LOOKBACK = timedelta(days=30)
 RESTRICTION = timedelta(days=3)
+RANK_PERIOD = timedelta(days=7)
+NON_PASSENGER_CATEGORIES = (RideCategory.parcel, RideCategory.cargo)
 BLOCKED_CODE = "rideshare_publication_restricted"
 REVIEWABLE = ("open", "awaiting_response", "under_review")
 
 
 def is_passenger_category(category: RideCategory) -> bool:
-    return category not in (RideCategory.parcel, RideCategory.cargo)
+    return category not in NON_PASSENGER_CATEGORIES
 
 
 def enabled() -> bool:
@@ -78,6 +81,21 @@ def lock_incident(session: Session, incident_id: int) -> Incident | None:
 def _confirmed(case):
     return (case.type == INCIDENT_TYPE, case.resolution == CONFIRMED, case.fault == "respondent",
             case.status.in_(("resolved", "appealed")), case.disruption_confirmed_at.is_not(None))
+
+
+def active_rank_penalties(session: Session, now: datetime, *, driver_id: int | None = None) -> dict[int, datetime]:
+    if not enabled():
+        return {}
+    query = select(Incident.respondent_id, func.max(Incident.disruption_confirmed_at)).where(
+        Incident.respondent_id.is_not(None),
+        Incident.disruption_confirmed_at > now - RANK_PERIOD,
+        Incident.disruption_confirmed_at <= now,
+        *_confirmed(Incident),
+    )
+    if driver_id is not None:
+        query = query.where(Incident.respondent_id == driver_id)
+    starts = session.exec(query.group_by(Incident.respondent_id)).all()
+    return {driver: started + RANK_PERIOD for driver, started in starts}
 
 
 def active_restrictions(session: Session, now: datetime, driver_ids: set[int]) -> dict[int, datetime]:
@@ -145,6 +163,7 @@ def resolve(session: Session, incident: Incident, decision: str, note: str, mode
         lock_driver(session, driver_id)
     now = utcnow()
     prior = active_restrictions(session, now, {driver_id}).get(driver_id) if driver_id is not None else None
+    prior_rank = active_rank_penalties(session, now, driver_id=driver_id).get(driver_id) if driver_id is not None else None
     if incident.status == "appealed":
         incident.appeal_status = "upheld" if incident.resolution == decision else "overturned"
     incident.resolution = decision
@@ -171,6 +190,14 @@ def resolve(session: Session, incident: Incident, decision: str, note: str, mode
         ba = f"Попутканың яңы сәфәрҙәре Өфө ваҡыты менән {local_end} тиклем мөмкин түгел. Сәбәбен белер өсөн ҡарарҙы ас."
     elif prior is not None:
         ru, ba = "Новые публикации Попутки снова доступны.", "Попуткала яңы иғландар биреү яңынан мөмкин."
+    rank_end = active_rank_penalties(session, now, driver_id=driver_id).get(driver_id)
+    if rank_end is not None:
+        until = local_now(rank_end).strftime("%d.%m.%Y %H:%M")
+        ru += f"\nЗа поздний срыв до {until} по Уфе рейсы будут ниже в своей группе выдачи."
+        ba += f"\nҺуңлап кире алыу арҡаһында Өфө ваҡыты менән {until} тиклем рейстар үҙ төркөмөндә түбәнерәк күрһәтеләсәк."
+    elif prior_rank is not None:
+        ru += "\nОграничение приоритета за поздний срыв снято."
+        ba += "\nҺуңлап кире алыу өсөн өҫтөнлөк сикләүе бөтөрөлдө."
     return stage_notification(
         session, driver_id, "safety", "Решение по отмене поездки", "Сәфәрҙе кире алыу буйынса ҡарар",
         ru, ba, ref_kind="incident", ref_id=incident.id,
