@@ -1,15 +1,16 @@
 // W1-E2E-01 — main trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [decision-decline|decision-cancel|decision-correct-boarding|passport-confirmed|passport-onboard]
+// node s01.mjs A|B [runTag] [pilot] [decision-decline|decision-cancel|decision-correct-boarding|decision-no-show|passport-confirmed|passport-onboard]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
+import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
 const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:/g, "");
 A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
-const decisionModes = ["decision-decline", "decision-cancel", "decision-correct-boarding"];
+const decisionModes = ["decision-decline", "decision-cancel", "decision-correct-boarding", "decision-no-show"];
 const decision = decisionModes.includes(process.argv[5]) ? process.argv[5] : undefined;
 if (decision && process.argv[4] !== "pilot") throw new Error("The decision probe requires the isolated pilot");
 const probe = decision ? undefined : process.argv[5];
@@ -165,6 +166,10 @@ await runScenario(sc, async () => {
 
   if (decision === "decision-cancel") {
     return passengerCancels(sc, { pair, page, ride, booking: b, route, cardText: `${PRICE} ₽` });
+  }
+
+  if (decision === "decision-no-show") {
+    return driverNoShow(sc, { pair, page, ride, booking: b, passenger: passAcc.firstName });
   }
 
   // 5. Passenger sees confirmation, phone and boarding code
