@@ -285,6 +285,13 @@ export default function BookingScreen() {
             </>
           )}
 
+          {d.role === "passenger" && d.status === "pending" && d.manual_request_expires_at && (
+            <p role="status" className="sheet__note">
+              {appText("Место будет за тобой после подтверждения водителя.",
+                "Урын йөрөтөүсе раҫлағандан һуң һиңә ҡала.")}
+              {" " + appText("Ждём ответ до", "Яуапты көтөү ваҡыты") + " " + formatWhen(d.manual_request_expires_at, ru)}
+            </p>
+          )}
           {d.role === "passenger" && d.status === "pending" && <button
             type="button" className="logout-btn" onClick={passengerCancellation?.open} disabled={passengerCancellation?.disabled || cancelling}
           >

@@ -84,6 +84,8 @@ export default function RideDetailScreen() {
   const initialGuestOptions = restoredSelection ? {
     minor: restoredSelection.minor, frontSeat: restoredSelection.frontSeat,
     ...(restoredSelection.forAnother && { forAnother: true }),
+    ...(restoredSelection.largeBaggage && { largeBaggage: true }),
+    ...(restoredSelection.routeDetour && { routeDetour: true }),
   } : undefined;
   return <>
     <ScreenHeader title={appText("Поездка", "Сәфәр")} />

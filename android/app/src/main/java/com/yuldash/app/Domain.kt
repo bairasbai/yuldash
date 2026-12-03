@@ -65,6 +65,11 @@ internal data class Ride(
     val stopPrices: List<StopPrice> = emptyList(),
     val segmentPrice: Int? = null,
     val driverPayMethods: List<String> = emptyList(),
+    val departAtIso: String = "",
+    val stopBoardingMinutes: List<Int> = emptyList(),
+    val hasDeparted: Boolean = false,
+    val canEditStopTimetable: Boolean? = null,
+    val directBookingPolicyV52: Boolean = false,
 )
 
 internal data class PopularRoute(

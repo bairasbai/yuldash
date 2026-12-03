@@ -60,10 +60,17 @@ internal fun PickupStopPicker(ride: Ride, picked: String?, onPick: (String) -> U
                         selected = picked == place, onClick = null, enabled = enabled,
                         colors = RadioButtonDefaults.colors(selectedColor = CanonGreen2, unselectedColor = CanonMuted),
                     )
-                    Text(
-                        if (place == ride.from) appText("Начало маршрута · $place", "Юлдың башы · $place") else place,
-                        modifier = Modifier.weight(1f).padding(start = CanonSpace.sm), style = CanonBody, color = CanonText,
-                    )
+                    Column(Modifier.weight(1f).padding(start = CanonSpace.sm)) {
+                        Text(
+                            if (place == ride.from) appText("Начало маршрута · $place", "Юлдың башы · $place") else place,
+                            style = CanonBody, color = CanonText,
+                        )
+                        if (ride.stopBoardingMinutes.size == stops.size) {
+                            val time = ride.stopBoardingMinutes.getOrNull(stops.indexOf(place))
+                                ?.let { boardingTimeLabel(ride.departAtIso, it) }.orEmpty()
+                            if (time.isNotBlank()) Text(time, style = CanonCaption, color = CanonMuted)
+                        }
+                    }
                 }
             }
             AnimatedContent(targetState = picked == null, transitionSpec = { stopHintFade() }, label = "pickupStopChoice") { missing ->

@@ -20,6 +20,8 @@ export interface PublicBookingSelection {
   payMethod?: "cash" | "sbp" | "negotiate";
   payAmount?: number;
   frontSeat?: boolean;
+  largeBaggage?: boolean;
+  routeDetour?: boolean;
 }
 export interface BookingCommand extends CommandSlot {
   rideId: number;

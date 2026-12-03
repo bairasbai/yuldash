@@ -258,11 +258,14 @@ internal fun bookingPayload(
     guardianName: String, guardianPhone: String, frontSeat: Boolean, pickupStop: String?, dropoffStop: String?,
     expectedPrice: Int?, expectedTermsVersion: Long?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String? = null,
+    largeBaggage: Boolean = false, routeDetour: Boolean = false,
 ): JSONObject = JSONObject().put("ride_id", rideId).put("seats", seats)
         .put("pay_method", payMethod)
         .put("pay_amount", payAmount ?: JSONObject.NULL)
         .apply {
             if (frontSeat) put("front_seat", true)
+            if (largeBaggage) put("large_baggage", true)
+            if (routeDetour) put("route_detour", true)
             if (travelerName != null) put("traveler_name", travelerName)
             if (pickupStop != null) put("pickup_stop", pickupStop)
             if (dropoffStop != null) put("dropoff_stop", dropoffStop)

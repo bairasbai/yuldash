@@ -1599,10 +1599,11 @@ def front_seats_taken(session: Session, ride_ids) -> set:
     ids = [i for i in ride_ids if i is not None]
     if not ids:
         return set()
+    from .ride_seats import held_seat_condition
     return set(session.exec(select(Booking.ride_id).where(
         Booking.ride_id.in_(ids),
         Booking.front_seat == True,  # noqa: E712
-        Booking.status.in_((BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)),
+        held_seat_condition(),
     )).all())
 
 
@@ -1617,11 +1618,16 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
     trips = (trips_agg or {}).get(ride.driver_id, 0)                       # F8: завершённых поездок водителя
     since = member_since(drv.created_at if drv else None)   # F8: «С нами с <мес год>», месяц местный
     from .ride_seats import legs_free, stop_prices_out   # лениво: ride_seats → ride_stops → services (круг)
+    from .ride_booking_policy import uses_v52_policy
+    from .ride_timetable import boarding_minutes
     return RideOut(
         seats_by_leg=legs_free(ride),   # RS-02 А: загрузка по участкам без имён; сырой leg_free — нет
         stop_prices=stop_prices_out(ride),   # RS-02 Б: единая форма [{stop, price}]; сырой JSON — нет
+        stop_boarding_minutes=boarding_minutes(ride),
+        has_departed=ride.actual_departed_at is not None,
+        direct_booking_policy_v52=uses_v52_policy(ride),
         segment_price=ride.price,            # участок не выбран — полная цена; в ленте перекрывается
-        **ride.model_dump(exclude={"created_at", "women_only"}),
+        **ride.model_dump(exclude={"actual_departed_at", "created_at", "women_only"}),
         # Отметка «только женщины» — не поле, а ОБЕЩАНИЕ, и держится оно на подтверждении
         # модератора. Подтверждение сгорает (отклонили документы, переписали пол), а отметка
         # в базе остаётся — и карточка продолжала обещать то, чего никто уже не проверял

@@ -79,7 +79,11 @@ export interface Ride {
   seats_by_leg?: number[];
   seats_on_segment?: number | null;
   seats_booked?: number | null;
+  can_edit_stop_timetable?: boolean | null;
   stop_prices?: StopPrice[];
+  stop_boarding_minutes?: number[];
+  has_departed?: boolean;
+  direct_booking_policy_v52?: boolean;
   segment_price?: number | null;
 }
 
@@ -151,6 +155,7 @@ export interface RideEditInput {
   front_seat_available?: boolean;
   /** RS-02 Б: цены до остановок в порядке маршрута (целые рубли); [] — одна цена; не слать — не менять. */
   stop_prices?: number[];
+  stop_boarding_minutes?: number[];
   /** RS-02 А/Б: версия условий, которую видел клиент; stale → 409 ride_terms_changed. */
   expected_terms_version?: number;
 }
@@ -158,6 +163,10 @@ export interface RideEditInput {
 /** POST /rides/{id}/edit — правка своей поездки. Пассажирам с бронью уйдёт уведомление. */
 export function editRide(id: number, body: RideEditInput): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/edit`, body);
+}
+
+export function recordRideDeparture(id: number): Promise<{ id: number; actual_departed_at: string }> {
+  return apiPost(`/rides/${id}/depart`);
 }
 
 /**

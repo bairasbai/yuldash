@@ -524,10 +524,12 @@ def cancel_upcoming_after_suspension(session: Session, user_id: int) -> int:
         ride = session.get(Ride, b.ride_id)
         if not ride or ride.status != RideStatus.active or not ride.depart_at or ride.depart_at <= now:
             continue
+        held_seat = ride_seats.holds_seat(b)
         _снять_бронь(b)
         # RS-02 А: пауза пассажира возвращает его место на участке брони — иначе «свободно =
         # всего − занято» расходилось с правдой живых броней (дыра найдена разбором RS-02).
-        ride_seats.release(session, ride.id, ride_seats.span(ride, b.pickup_stop, b.dropoff_stop), b.seats)
+        if held_seat:
+            ride_seats.release(session, ride.id, ride_seats.span(ride, b.pickup_stop, b.dropoff_stop), b.seats)
         водителям.append((ride.driver_id, f"{ride.from_city} → {ride.to_city}", b.id))
 
     if not рейсы and not водителям:

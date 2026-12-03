@@ -60,6 +60,7 @@ export interface RideCreateInput {
   partner_id?: number | null; // клиника-назначение (category=hospital)
   /** RS-02 Б: цена ДО каждой остановки в порядке частей waypoints (целые рубли, D7). */
   stop_prices?: number[];
+  stop_boarding_minutes?: number[];
 }
 
 // ----------------------------- Онлайн-статус / профиль -----------------------------

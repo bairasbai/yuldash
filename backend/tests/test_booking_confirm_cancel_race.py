@@ -9,6 +9,7 @@
 import pytest
 from sqlmodel import Session
 
+from app import services
 from app.db import engine
 from app.models import Booking, BookingStatus, UserRole
 from app.routers import bookings as bookings_mod
@@ -24,17 +25,35 @@ def test_confirm_does_not_resurrect_a_booking_cancelled_in_the_same_second(clien
     bid = booked.json()["id"]
     assert _seats_left(ride_id) == 1
 
-    real_ensure_active = bookings_mod.ensure_active
-
-    def cancel_in_between(session, user_id):
-        # Подтверждение уже прочитало «ждёт», а отмена пассажира успела записаться.
-        real_ensure_active(session, user_id)
+    def cancel():
         reply = client.post(f"/bookings/{bid}/cancel", headers=passenger["auth"], json={})
         assert reply.status_code == 200, reply.text
 
-    monkeypatch.setattr(bookings_mod, "ensure_active", cancel_in_between)
+    if engine.dialect.name == "postgresql":
+        real_read = services.booking_and_ride_for_user
+
+        def cancel_before_lock(session, booking_id, user):
+            booking, ride = real_read(session, booking_id, user)
+            assert booking.status == BookingStatus.pending
+            # Отмена фиксируется между первым чтением и блокировкой Ride → Booking.
+            cancel()
+            return booking, ride
+
+        monkeypatch.setattr(services, "booking_and_ride_for_user", cancel_before_lock)
+        expected_status = 400  # под блокировкой подтверждение перечитывает уже отменённую бронь
+    else:
+        real_ensure_active = bookings_mod.ensure_active
+
+        def cancel_before_update(session, user_id):
+            real_ensure_active(session, user_id)
+            cancel()
+
+        # SQLite не держит FOR UPDATE. Проверяем условную запись после чтения pending.
+        monkeypatch.setattr(bookings_mod, "ensure_active", cancel_before_update)
+        expected_status = 409
+
     reply = client.post(f"/bookings/{bid}/confirm", headers=driver["auth"])
-    assert reply.status_code == 409, reply.text
+    assert reply.status_code == expected_status, reply.text
     with Session(engine) as s:
         assert s.get(Booking, bid).status == BookingStatus.cancelled, "отменённая бронь ожила"
     assert _seats_left(ride_id) == 4, "места вернулись один раз и остались свободными"

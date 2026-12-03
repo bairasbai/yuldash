@@ -43,6 +43,7 @@ internal fun rememberRideSeries(
     val failureText = appText("Не удалось завершить запрос. Проверь результат.",
         "Һорауҙы тамамлап булманы. Һөҙөмтәне тикшер.")
     val stopErrors = rideStopErrorMessages()
+    val timetableError = boardingTimetableError()
     var slot by remember(generation) { mutableStateOf<RideSeriesStore.Slot?>(null) }
     var busy by remember(generation) { mutableStateOf(false) }
     var ready by remember(generation) { mutableStateOf(false) }
@@ -93,7 +94,11 @@ internal fun rememberRideSeries(
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 if (ApiClient.isCurrentSession(generation)) {
-                    error = if (failure is RideStopException) stopErrors.getValue(failure.problem) else failureText
+                    error = when (failure) {
+                        is RideStopException -> stopErrors.getValue(failure.problem)
+                        is RideTimetableInputException -> timetableError
+                        else -> failureText
+                    }
                     runCatching { recoverState() }
                 }
             } finally {
@@ -107,7 +112,7 @@ internal fun rememberRideSeries(
             if (slot == null && departures.size >= 2) run publish@{
                 val body = bodyForDraft()
                 if (rideCategoryClosed(body.getString("category"))) return@publish
-                if (!prepareRidePublicationBody(body, language)) {
+                if (!prepareRidePublicationBody(body, language, firstRideDeparture(departures))) {
                     error = stopPriceError
                     return@publish
                 }
