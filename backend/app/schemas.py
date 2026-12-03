@@ -119,6 +119,12 @@ class RideTemplateOut(BaseModel):
     suggested_date: Optional[date] = None
 
 
+class RideSeatReviewOut(BaseModel):
+    seats: int
+    terms_version: int
+    confirmed: bool
+
+
 class RideOut(BaseModel):
     """Поездка + витрина водителя (имя/рейтинг/авто) — чтобы приложение рисовало карточку."""
     id: int
@@ -128,6 +134,7 @@ class RideOut(BaseModel):
     depart_at: datetime
     has_departed: bool = False
     boarding_closed: bool = False
+    seat_review: Optional[RideSeatReviewOut] = None
     direct_booking_policy_v52: bool = False
     seats_total: int
     seats_left: int

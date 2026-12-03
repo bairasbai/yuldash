@@ -40,6 +40,7 @@ import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import RideEditActions from "../components/RideEditActions";
 import RideDepartureAction from "../components/RideDepartureAction";
 import RideCloseBoardingAction from "../components/RideCloseBoardingAction";
+import RideSeatReviewAction from "../components/RideSeatReviewAction";
 import DriverPassengers from "../components/DriverPassengers";
 import RideShareNote from "../components/RideShareNote";
 import DeclineBookingButton from "../components/DeclineBookingButton";
@@ -555,6 +556,7 @@ export default function DriverCabinetScreen() {
                   <RideCloseBoardingAction ride={r} onClosed={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, boarding_closed: true } : item));
                   }} />
+                  <RideSeatReviewAction ride={r} />
                   <RideDepartureAction ride={r} onRecorded={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, has_departed: true } : item));
                     setPassengersReload(value => value + 1);

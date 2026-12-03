@@ -18,7 +18,7 @@ export default function RideDetailScreen() {
   const navigate = useNavigate();
   const location = useLocation();
   // Subscribe to session changes even when this public route stays mounted.
-  useAuth();
+  const { isAuthed, user } = useAuth();
   const ownerGeneration = getSessionGeneration();
   const { appText } = useLang();
   const [ride, setRide] = useState<Ride | null>(null);
@@ -75,7 +75,7 @@ export default function RideDetailScreen() {
   const close = () => navigate("/map");
   const currentRoute = loadedRoute.owner === ownerGeneration && Object.is(loadedRoute.rideId, rideId);
   const available = ride && (!ride.status || ride.status === "active") &&
-    (ride.seats_left > 0 || ride.seats_by_leg?.some((free) => free > 0));
+    ((isAuthed && user && user.id === ride.driver_id) || ride.seats_left > 0 || ride.seats_by_leg?.some((free) => free > 0));
   const showRecovery = currentRoute && Number.isSafeInteger(rideId) && rideId > 0 &&
     (status === "gone" || status === "error" || (status === "ready" && !available));
   // A changed route invalidates the old span and its points, while the passenger and seat choices still apply.

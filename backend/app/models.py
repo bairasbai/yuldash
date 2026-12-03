@@ -448,6 +448,8 @@ class Ride(SQLModel, table=True):
     to_city: str = Field(index=True)
     depart_at: datetime = Field(index=True)   # сортировка выдачи /rides по времени выезда
     boarding_closed: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    seat_review_notice_depart_at: Optional[datetime] = None
+    seat_review_confirmed_version: Optional[int] = Field(default=None, sa_type=BigInteger)
     actual_departed_at: Optional[datetime] = None  # Факт выезда всего рейса, фиксируется водителем.
     # Обычная легковая — 4 пассажирских места: 1 спереди + 3 сзади (решение Александра,
     # 2026-10-14). Раньше по умолчанию было 3. Это значение только для новых поездок без

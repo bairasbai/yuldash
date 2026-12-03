@@ -22,7 +22,7 @@ const modules = {
   lang: `export const useLang=()=>({lang:'ru',appText:(ru,ba)=>ru,t:k=>k});`,
   auth: `export const useAuth=()=>({isAuthed:globalThis.__ridePath.authed,status:globalThis.__ridePath.authed?"authed":"guest"});`,
   commands: bookingCommandStub(`export const createBooking=(body,signal)=>{globalThis.__ridePath.calls.push(body);return globalThis.__ridePath.booking(body,signal)};`),
-  rides: `export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=(id,signal)=>globalThis.__ridePath.fetchRide(id,signal);`,
+  rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=(id,signal)=>globalThis.__ridePath.fetchRide(id,signal);`,
   client: `export class ApiError extends Error {} export const getSessionGeneration=()=>globalThis.__ridePath.generation??"same-session";
     export const isAccountSession=()=>false,apiGet=async()=>({});`,
   ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,

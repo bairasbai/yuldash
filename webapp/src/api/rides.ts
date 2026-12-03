@@ -12,6 +12,12 @@ export type RideCategory =
   | "cargo"
   | "urgent";
 
+export interface RideSeatReview {
+  seats: number;
+  terms_version: number;
+  confirmed: boolean;
+}
+
 export interface Ride {
   driver_pay_methods?: DriverPayMethod[];
   card_payment?: false;
@@ -84,6 +90,7 @@ export interface Ride {
   stop_boarding_minutes?: number[];
   has_departed?: boolean;
   boarding_closed?: boolean;
+  seat_review?: RideSeatReview | null;
   direct_booking_policy_v52?: boolean;
   segment_price?: number | null;
 }
@@ -164,6 +171,10 @@ export interface RideEditInput {
 /** POST /rides/{id}/edit — правка своей поездки. Пассажирам с бронью уйдёт уведомление. */
 export function editRide(id: number, body: RideEditInput): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/edit`, body);
+}
+
+export function confirmRideSeatReview(id: number, version: number): Promise<RideSeatReview> {
+  return apiPost<RideSeatReview>(`/rides/${id}/seat-review`, { terms_version: version });
 }
 
 export function closeRideBoarding(id: number): Promise<Ride> {

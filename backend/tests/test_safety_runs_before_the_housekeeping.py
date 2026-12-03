@@ -26,7 +26,7 @@ from app.db import engine
 ПРО_ЧЕЛОВЕКА = ("sos_escalated", "winter_escalated", "incidents_escalated")
 # Хозяйственные задачи: заявки попутки, заказы, посылки, офферы, реклама.
 ПРО_ХОЗЯЙСТВО = ("rideshare_requests_expired", "scheduled_activated", "stuck_closed", "waits_retried",
-                 "waits_finished", "offers_advanced", "parcels_handled", "ads_expired")
+                 "waits_finished", "offers_advanced", "parcels_handled", "ads_expired", "rideshare_seat_reviews")
 
 
 def _порядок() -> list:

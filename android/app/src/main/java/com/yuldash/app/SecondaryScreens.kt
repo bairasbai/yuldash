@@ -395,7 +395,7 @@ internal fun NotificationsScreen(
     val visible = feed.items.filter { n ->
         when (selected) {
             // «Поездки» — это ВСЁ, чем человек куда-то ехал: попутка (booking/ride) и такси.
-            "trips" -> n.type == "booking" || n.type == "ride" || n.type == "taxi"
+            "trips" -> n.type == "booking" || n.type == "ride" || n.type == "ride_seat_review" || n.type == "taxi"
             "chat" -> n.type == "message"
             "delivery" -> n.type == "parcel"
             else -> true
@@ -486,7 +486,7 @@ internal fun NotificationsScreen(
 /** Иконка типа уведомления (в едином стиле, без новых сущностей). */
 private fun notifIcon(type: String): androidx.compose.ui.graphics.vector.ImageVector = when (type) {
     "booking" -> Icons.Default.EventSeat
-    "ride" -> Icons.Default.DirectionsCar
+    "ride", "ride_seat_review" -> Icons.Default.DirectionsCar
     "message" -> Icons.Default.ChatBubble
     // Своя иконка была у трёх видов из одиннадцати — остальные восемь показывались одинаковым
     // колокольчиком, в том числе САМЫЙ частый (посылки) и самый важный (безопасность).

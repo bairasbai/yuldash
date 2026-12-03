@@ -35,7 +35,7 @@ from datetime import timedelta
 from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
-from . import ads_expire, promo_ride, ride_booking_expiry, sos_escalate, winter_escalate
+from . import ads_expire, promo_ride, ride_booking_expiry, ride_seat_review, sos_escalate, winter_escalate
 from .config import settings
 from .db import engine
 from .logs import log
@@ -421,6 +421,7 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
     # Реклама с вышедшим сроком (волна 125): показы прекращались сами, а в кабинете горело
     # «Оплачено · показывается» и уведомления не было — человек шёл в поддержку с обвинением.
     ("ads_expired", lambda s, d: ads_expire.expire_finished_ads(s, d), 0),
+    ("rideshare_seat_reviews", ride_seat_review.remind_due, 0),
 )
 
 
@@ -467,6 +468,7 @@ def main():
     for key, label in labels.items():
         print(f"  {label}: {len(res[key])}")
     print(f"  истекло ручных заявок попутки: {res['rideshare_requests_expired']}")
+    print(f"  отправлено напоминаний проверить места: {res['rideshare_seat_reviews']}")
     print("=== Готово ===")
 
 

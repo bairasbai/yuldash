@@ -19,12 +19,20 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun RideBoardingActions(ride: Ride, onDepartRide: suspend (Int) -> Result<Unit>) {
     RideDepartureAction(ride, onDepartRide)
-    RideCloseBoardingAction(ride)
+    RideBookingAvailabilityActions(ride)
+}
+
+@Composable
+internal fun RideBookingAvailabilityActions(ride: Ride) {
+    var closed by rememberSaveable(ride.id) { mutableStateOf(false) }
+    RideCloseBoardingAction(ride, onClosed = { closed = true })
+    if (!closed) RideSeatReviewAction(ride)
 }
 
 @Composable
 internal fun RideCloseBoardingAction(
     ride: Ride,
+    onClosed: () -> Unit = {},
     onClose: suspend (Int) -> Result<Unit> = { id -> ApiClient.closeRideBoarding(id) },
 ) {
     val id = ride.id.toIntOrNull() ?: return
@@ -48,7 +56,7 @@ internal fun RideCloseBoardingAction(
                 error = null
                 scope.launch {
                     try {
-                        onClose(id).onSuccess { closed = true }.onFailure { error = it }
+                        onClose(id).onSuccess { closed = true; onClosed() }.onFailure { error = it }
                     } finally {
                         busy = false
                     }
