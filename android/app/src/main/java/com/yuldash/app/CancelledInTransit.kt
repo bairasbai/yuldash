@@ -163,54 +163,6 @@ internal class CancelledInTransitState(initial: Boolean) {
     }
 }
 
-/**
- * Отмены в пути, которые этот вход уже видел: номер брони, машина, госномер и имя водителя —
- * без телефона. Память процесса: переживает уход на SOS и обратно и поворот экрана — а офлайн-паспорт
- * к этому моменту уже удалён, и сети на трассе может не быть. Пуш без сети сюда не смотрит: переход по
- * нему сначала спрашивает сервер (не покрыто, docs/tasks.md). Выход из аккаунта
- * стирает всё; запись чужого входа (другое поколение сессии) не видна и стирается при первом же обращении.
- */
-internal object InTransitCancels {
-    private data class Entry(val owner: Long, val car: InTransitCar?, val driverName: String)
-
-    private val entries = HashMap<Int, Entry>()
-
-    init {
-        // Выход или другой аккаунт: машина и госномер уходят из памяти вместе с кешем ответов.
-        ApiClient.onSessionReset { synchronized(this) { entries.clear() } }
-    }
-
-    @Synchronized
-    fun record(bookingId: Int, owner: Long, car: InTransitCar?, driverName: String) {
-        val old = entries[bookingId]?.takeIf { it.owner == owner }
-        entries[bookingId] = Entry(owner, car?.takeIf { it.known } ?: old?.car, driverName.ifBlank { old?.driverName.orEmpty() })
-    }
-
-    @Synchronized
-    private fun entry(bookingId: Int?, owner: Long): Entry? {
-        entries.values.removeAll { it.owner != owner }
-        return if (bookingId == null) null else entries[bookingId]
-    }
-
-    /** Подсказка экрану поездки: отменённая в пути бронь пассажира — экран помощи сразу, без опроса. */
-    fun hint(bookingId: Int?, owner: Long): ActiveTripTerminalHint? =
-        entry(bookingId, owner)?.let { knownTerminalTripHint(bookingId, "cancelled", "passenger", inTransit = true) }
-
-    fun restoreInto(bookingId: Int?, owner: Long, state: CancelledInTransitState) {
-        entry(bookingId, owner)?.let { state.restore(it.car, it.driverName) }
-    }
-
-    @Synchronized
-    internal fun clearForTest() {
-        entries.clear()
-    }
-
-    /** Для сообщений тестов: что помнит процесс (номер брони, вход, есть ли госномер) — без самих данных. */
-    @Synchronized
-    internal fun describeForTest(): String =
-        entries.entries.joinToString { (id, e) -> "$id@${e.owner}:plate=${e.car?.plate?.isNotBlank() == true}" }
-}
-
 /** Состояние экрана поездки: признак из подсказки или из [InTransitCancels] — отмена уже была видна. */
 @Composable
 internal fun rememberCancelledInTransitState(bookingId: Int?, hint: ActiveTripTerminalHint?, owner: Long): CancelledInTransitState =
@@ -312,9 +264,10 @@ internal fun bookingCancelledOverride(
     loading: Boolean,
     onSos: () -> Unit,
     onBack: () -> Unit,
+    detourReport: AgreedDetourReportState? = null,
 ): Boolean {
     if (details != null && showsCancelledInTransit(details)) {
-        CancelledInTransitScreen(details, onSos, onBack)
+        CancelledInTransitScreen(details, onSos, onBack, detourReport)
         return true
     }
     if (details == null && loading && listStatus == "cancelled") {
@@ -330,13 +283,17 @@ internal fun bookingCancelledOverride(
 
 /** «Детали поездки» (сюда ведёт пуш): детали уже прочитаны, водителя и окно разбора дочитаем из /role. */
 @Composable
-internal fun CancelledInTransitScreen(details: BookingDetailsDto, onSos: () -> Unit, onClose: () -> Unit) {
+internal fun CancelledInTransitScreen(
+    details: BookingDetailsDto, onSos: () -> Unit, onClose: () -> Unit,
+    detourReport: AgreedDetourReportState? = null,
+) {
     val owner = remember(details.bookingId) { ApiClient.queueSessionGeneration() }
     val state = remember(details.bookingId) { CancelledInTransitState(true).apply { accept(details) } }
     val passengerStatus: (@Composable () -> Unit)? = if (details.role == "passenger") { {
         CancelledPassengerStatusRecoveryCard(details.bookingId, owner) { ApiClient.isCurrentSession(owner) }
     } } else null
-    CancelledInTransitScreen(details.bookingId, state, owner, onSos, onClose, loadRole = true, passengerStatus = passengerStatus)
+    CancelledInTransitScreen(details.bookingId, state, owner, onSos, onClose, loadRole = true,
+        passengerStatus = passengerStatus, detourReport = detourReport)
 }
 
 /**
@@ -357,6 +314,7 @@ internal fun CancelledInTransitScreen(
     fetchRole: suspend (Int) -> Result<TripStateDto> = { ApiClient.getTripState(it) },
     rateDriver: suspend (Int, Int) -> Result<Unit> = { id, stars -> ApiClient.rateBooking(id, stars) },
     passengerStatus: (@Composable () -> Unit)? = null,
+    detourReport: AgreedDetourReportState? = null,
 ) {
     fun isCurrent() = ownerGeneration == ApiClient.queueSessionGeneration()
     var carLoading by remember(bookingId) { mutableStateOf(state.car == null) }
@@ -416,6 +374,7 @@ internal fun CancelledInTransitScreen(
             if (state.reportSec > 0 && state.driverId > 0) {
                 InTransitProblemReport(bookingId, state.driverId, state.driverName, ownerGeneration, Modifier.appearIn(3))
             }
+            AgreedDetourReportButton(detourReport)
             // Оценка — ниже помощи и разбора (проверка плана 24.10.2026): сначала безопасность, потом звёзды.
             InTransitRateDriver(bookingId, state, ::isCurrent, rateDriver, Modifier.appearIn(3))
             passengerStatus?.invoke()

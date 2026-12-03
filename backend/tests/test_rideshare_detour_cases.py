@@ -277,6 +277,11 @@ def test_cancellation_before_boarding_uses_the_actual_departure_boundary(client,
         session.commit()
     role = _report_options(client, passenger, bid).json()
     assert role["cancelled_in_transit"] is False
+    passenger_details = client.get(f"/bookings/{bid}/details", headers=passenger["auth"])
+    driver_details = client.get(f"/bookings/{bid}/details", headers=driver["auth"])
+    assert passenger_details.status_code == driver_details.status_code == 200
+    assert passenger_details.json()["detour_report_available"] is after_departure
+    assert driver_details.json()["detour_report_available"] is False
     result = _file(client, passenger, pickup)
     if after_departure:
         assert role["detour_report_options"] == [pickup["detour"]]

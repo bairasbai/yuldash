@@ -481,6 +481,7 @@ class BookingDetailsOut(BaseModel):
     cancelled_in_transit: bool = False
     cancelled_in_transit_at: Optional[datetime] = None
     overbooking_report_driver_id: Optional[int] = None
+    detour_report_available: bool = False
     schedule_offer: Optional[ride_reschedule.OfferOut] = None
     boarding_undo_pending: bool = False
     boarding_undo_request_id: Optional[str] = None
@@ -1164,6 +1165,10 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "front_seat": bool(booking.front_seat),
         "cancelled_in_transit": in_transit,
         "overbooking_report_driver_id": ride.driver_id if can_report_overbooking else None,
+        "detour_report_available": (
+            not is_driver and booking.status == BookingStatus.cancelled
+            and bool(rideshare_detour_cases.report_options(booking, ride, now))
+        ),
         "schedule_offer": None if is_driver else ride_reschedule.offer_payload(booking),
         "cancelled_in_transit_at": booking.cancelled_at if in_transit and not is_driver else None,
         **_boarding_undo_fields(booking),

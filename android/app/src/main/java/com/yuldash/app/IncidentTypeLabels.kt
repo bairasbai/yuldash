@@ -32,6 +32,7 @@ internal val incidentTypesParcel = listOf(
     IncidentTypeUi("wrong_contents", "Внутри не то", "Эсендә башҡа нәмә"),
 )
 
+internal const val AGREED_DETOUR_INCIDENT_TYPE = "rideshare_agreed_detour"
 private const val DRIVER_DISRUPTION_TYPE = "rideshare_driver_disruption"
 internal const val DRIVER_DISRUPTION_CONFIRMED = "late_disruption_confirmed"
 
@@ -51,6 +52,7 @@ internal fun driverDisruptionResolutionLabel(resolution: String): String = when 
 @Composable
 internal fun incidentTypeLabel(key: String): String = when (key) {
     DRIVER_DISRUPTION_TYPE -> appText("Поздняя отмена водителем", "Йөрөтөүсе һуңлап кире алған")
+    AGREED_DETOUR_INCIDENT_TYPE -> appText("Согласованный заезд сорвался", "Килешелгән өҫтәмә инеү өҙөлдө")
     else -> (incidentTypesRide + incidentTypesParcel + overbookingIncident).firstOrNull { it.key == key }
         ?.let { appText(it.ru, it.ba) }
         ?: appText("Спор", "Бәхәс")

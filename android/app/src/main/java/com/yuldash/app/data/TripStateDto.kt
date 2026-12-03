@@ -1,5 +1,13 @@
 package com.yuldash.app.data
 
+data class DetourReportReference(val kind: String, val proposalId: String, val proposalVersion: Int)
+
+internal data class DetourReportAccess(
+    val sequence: Long,
+    val driverId: Int,
+    val options: List<DetourReportReference>,
+)
+
 /** Состояние активной поездки: роль + статус брони + подфаза водителя (""/departed/arriving). */
 /** arrivalVerified — сервер сам сверил «подъезжаю» с GPS водителя: машина правда рядом. */
 data class TripStateDto(
@@ -17,4 +25,5 @@ data class TripStateDto(
     val cancelledInTransit: Boolean = false,
     val boardingUndo: BoardingUndoTerms = BoardingUndoTerms(),
     val controlNoShowTerms: NoShowTerms? = null,
+    val detourReportOptions: List<DetourReportReference> = emptyList(),
 )

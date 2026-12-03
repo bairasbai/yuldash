@@ -768,7 +768,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 1. Право объясниться — главное в системе. Показываем крупно и первым из действий.
-                    if (i.needsMyStatement) {
+                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.needsMyStatement) {
                         item(key = "statement") {
                             Box(Modifier.appearIn(4)) {
                                 AppCard {
@@ -829,7 +829,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 2. «Решили миром» — заявитель закрывает спор без последствий для второй стороны.
-                    if (i.canWithdraw) {
+                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.canWithdraw) {
                         item(key = "peace") {
                             Box(Modifier.appearIn(5)) {
                                 AppCard {
@@ -872,7 +872,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 3. Апелляция — один раз, только на вынесенное решение.
-                    if (i.canAppeal && (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
+                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.canAppeal && (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
                         item(key = "appeal") {
                             Box(Modifier.appearIn(6)) {
                                 AppCard {

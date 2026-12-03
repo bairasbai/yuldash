@@ -470,9 +470,9 @@ private fun YuldashAppContent() {
     var parcelChatId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("parcelChatId", screenStateOwner)) { mutableStateOf(0) }
     var parcelChatPeerIsCourier by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Boolean>("parcelChatPeerIsCourier", screenStateOwner)) { mutableStateOf(true) }
     var parcelChatStatus by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<String>("parcelChatStatus", screenStateOwner)) { mutableStateOf("") }
-    var incidentId by vm.incidentId           // «Справедливость»: id открытого спора
-    // Режим фотоконтроля машины: такси или курьер. Экран один, кадры разные — и человек,
-    // который возит и людей, и посылки, показывает машину дважды, по разу за роль.
+    var incidentId by vm.incidentId
+    val openIncident: (Int) -> Unit = { vm.requestScreenDestination(Screen.IncidentDetail, ApiClient.myUserId(), it) }
+    // Водитель такси и курьер проходят отдельный фотоконтроль для каждой роли.
     var carPhotoMode by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<String>("carPhotoMode", screenStateOwner)) { mutableStateOf("") }
     var supportTicketId by vm.supportTicketId
     // F13 «карауль поездку»: предзаполнение экрана «Мои подписки» маршрутом из карты (может быть пустым).
@@ -1486,7 +1486,7 @@ private fun YuldashAppContent() {
                         }
                     },
                     onFindAnotherRide = { openHome(HomeTab.Rides) },
-                    onSos = { openSos(bookingId = activeBookingId ?: 0) },   // отменили в пути: SOS с бронью, как на экране поездки
+                    onSos = { openSos(bookingId = activeBookingId ?: 0) }, onOpenDetourIncident = openIncident,
                     frontSeat = frontSeat, onFrontSeatChange = { frontSeat = it },
                     largeBaggage = largeBaggage, onLargeBaggageChange = { largeBaggage = it },
                     routeDetour = routeDetour, onRouteDetourChange = { routeDetour = it },
@@ -1581,7 +1581,7 @@ private fun YuldashAppContent() {
                 onTrustedContacts = { openTrustedContacts(returnScreen = Screen.ActiveTrip) },
                 // Отменили в пути: экран помощи остаётся, а живое гео и маршрут на карте гаснут сразу.
                 onTripStopped = { activeTrip = null },
-                onOpenReceipt = { bid -> receiptBookingId = bid; screen = Screen.TripReceipt }, currentReceiptBookingId = { receiptBookingId }
+                onOpenReceipt = { bid -> receiptBookingId = bid; screen = Screen.TripReceipt }, currentReceiptBookingId = { receiptBookingId }, onOpenDetourIncident = openIncident,
             )
             Screen.Sos -> SosScreen(
                 onBack = { goBack() },
@@ -1616,7 +1616,7 @@ private fun YuldashAppContent() {
                 // (тем же путём, что ссылка yulbash.ru/r/{id}).
                 onOpenRide = { rid -> vm.requestPublicRide(rid) },
                 // «Открыт разбор» / «Решение по спору» → карточка разбора: там причина и срок.
-                onOpenIncident = { id -> vm.requestScreenDestination(Screen.IncidentDetail, ApiClient.myUserId(), id) },
+                onOpenIncident = openIncident,
                 // Долг, списанная комиссия, пауза такси → кабинет водителя: там это всё видно.
                 onOpenDriverCabinet = { vm.requestScreenDestination(Screen.DriverCabinet, ApiClient.myUserId()) },
                 // Решение по заявке → её экран со статусом проверки.

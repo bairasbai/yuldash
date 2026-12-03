@@ -5,6 +5,11 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 
+internal data class SnapshotTerminal(
+    val owner: SnapshotOwner, val role: String, val status: String, val inTransit: Boolean, val stamp: SnapshotClock,
+    val sequence: Long, val roleEpoch: Long? = null,
+)
+
 /** Cache identity, never a credential. Origin/scope survive a reopen; generation does not. */
 internal data class SnapshotOwner(val userId: Int, val scope: String, val generation: Long, val origin: String) {
     val valid: Boolean get() = userId > 0 && generation >= 0 && snapshotOrigin(origin) == origin &&

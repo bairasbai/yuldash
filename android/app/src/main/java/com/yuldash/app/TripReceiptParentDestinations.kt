@@ -31,6 +31,7 @@ internal fun ActiveTripScreen(
     onDriverFinished: (suspend (Int) -> Boolean)? = null,
     isCurrentParent: (() -> Boolean)? = null,
     isCurrentReceiptParent: (() -> Boolean)? = null,
+    detourReport: AgreedDetourReportState? = null,
 ) {
     val currentSession by ApiClient.sessionChanges.collectAsState()
     val projectionOwner by OfflineTripSnapshots.owner.collectAsState()
@@ -48,7 +49,7 @@ internal fun ActiveTripScreen(
         val hint = terminalHint?.takeIf { it.bookingId == bookingId && it.status in setOf("done", "cancelled") }
             ?: InTransitCancels.hint(bookingId, tripSession)
         ActiveTripContent(ride, contacts, bookingId, onBack, onTripEnd, onSos, onSupport, onOpenReceipt, tripSession, chatOpen, onChatOpenChange,
-            hint, onTripStopped, onTrustedContacts, onDriverFinished, isCurrentParent, isCurrentReceiptParent)
+            hint, onTripStopped, onTrustedContacts, onDriverFinished, isCurrentParent, isCurrentReceiptParent, detourReport)
     }
 }
 
@@ -78,6 +79,7 @@ internal fun RideshareCompletedScreen(
     openLostItem: suspend (Int) -> Result<Unit> = { ApiClient.bookingLostItem(it).map { Unit } },
     isCurrentParent: (() -> Boolean)? = null,
     isCurrentReceiptParent: (() -> Boolean)? = null,
+    detourReport: AgreedDetourReportState? = null,
 ) {
     val currentSession by ApiClient.sessionChanges.collectAsState()
     val completedSession = remember(bookingId) { currentSession }
@@ -89,7 +91,7 @@ internal fun RideshareCompletedScreen(
     key(bookingId, completedSession, ride) {
         RideshareCompletedSession(bookingId, ride, fallbackRole, fallbackPayMethod, fallbackPayAmount,
             onClose, onOpenReceipt, onSupport, loadReceipt, rateBooking, loadThanks, sendThanks,
-            openLostItem, completedSession, isCurrentParent, isCurrentReceiptParent)
+            openLostItem, completedSession, isCurrentParent, isCurrentReceiptParent, detourReport)
     }
 }
 

@@ -99,7 +99,7 @@ internal object OfflineTripSnapshotHooks {
         return TripStateDto(value.optString("role"), value.optString("status"), value.optString("driver_phase"),
             value.optBoolean("arrival_verified", false), value.optBoolean("alone_with_driver", false), value.optInt("peer_id"),
             value.optInt("boarding_undo_sec"), value.optInt("problem_report_sec"), value.optBoolean("cancelled_in_transit", false),
-            parseBoardingUndo(value), parseNoShowTerms(value).takeIf { it.controlCall != null })
+            parseBoardingUndo(value), parseNoShowTerms(value).takeIf { it.controlCall != null }, parseDetourReportOptions(value))
     }
     suspend fun code(bookingId: Int): Result<String> {
         prepareRead()
@@ -179,21 +179,51 @@ internal object OfflineTripSnapshotHooks {
     }
 }
 
+internal fun parseDetourReportOptions(value: JSONObject): List<DetourReportReference> {
+    if (value.optString("role") != "passenger" || value.optInt("peer_id") <= 0) return emptyList()
+    val options = value.optJSONArray("detour_report_options") ?: return emptyList()
+    if (options.length() > 2) return emptyList()
+    return (0 until options.length()).mapNotNull { index ->
+        val option = options.optJSONObject(index) ?: return@mapNotNull null
+        val kind = option.optString("kind")
+        val id = option.opt("proposal_id") as? String ?: return@mapNotNull null
+        val version = option.opt("proposal_version") as? Int ?: return@mapNotNull null
+        if (kind !in setOf("pickup", "dropoff") || id.isEmpty() || id.length > 40 || version < 1) return@mapNotNull null
+        DetourReportReference(kind, id, version)
+    }.distinct()
+}
+
 /** Acceptance of one exact ROLE payload; never a LIVE/private permit or a reusable terminal flag. */
 internal class AcceptedRoleRead private constructor(
     private val proof: SnapshotNetworkProof, private val value: TripStateDto,
 ) {
-    fun matches(bookingId: Int, owner: SnapshotOwner?, delivered: TripStateDto): Boolean {
+    private fun currentEpoch(bookingId: Int, owner: SnapshotOwner?, delivered: TripStateDto): Long? {
         val request = proof.request
         if (owner == null || value !== delivered || request.bookingId != bookingId ||
             request.kind != SnapshotAuthorityKind.ROLE || proof.owner != owner ||
             !OfflineTripSnapshots.current(owner) || !proof.verified() ||
-            !OfflineTripSnapshots.gate.current(request.ticket)) return false
-        val current = OfflineTripSnapshots.gate.beginRead(bookingId, SnapshotAuthorityKind.ROLE) ?: return false
+            !OfflineTripSnapshots.gate.current(request.ticket)) return null
+        return OfflineTripSnapshots.gate.beginRead(bookingId, SnapshotAuthorityKind.ROLE)
+            ?.takeIf { it.ticket.owner == owner }?.epoch
+    }
+
+    fun matches(bookingId: Int, owner: SnapshotOwner?, delivered: TripStateDto): Boolean {
+        if (currentEpoch(bookingId, owner, delivered) != proof.request.epoch) return false
         val terminal = OfflineTripSnapshots.terminal(bookingId) ?: return false
-        return current.ticket.owner == owner && current.epoch == request.epoch &&
-            terminal.owner == owner && terminal.role == "passenger" && terminal.status == "cancelled" &&
+        return terminal.owner == owner && terminal.role == "passenger" && terminal.status == "cancelled" &&
             value.role == "passenger" && value.status == "cancelled"
+    }
+
+    fun detourReportAccess(bookingId: Int, owner: SnapshotOwner?, delivered: TripStateDto): DetourReportAccess? {
+        val epoch = currentEpoch(bookingId, owner, delivered) ?: return null
+        if (value.status in setOf("done", "cancelled")) {
+            // An accepted terminal read closes the live epoch. Only its exact terminal fact can be used here.
+            val terminal = OfflineTripSnapshots.terminal(bookingId) ?: return null
+            if (terminal.owner != owner || terminal.sequence != proof.request.ticket.sequence || terminal.roleEpoch != epoch) return null
+        } else if (epoch != proof.request.epoch) return null
+        return if (value.role == "passenger" && value.peerId > 0) {
+            DetourReportAccess(proof.request.ticket.sequence, value.peerId, value.detourReportOptions)
+        } else DetourReportAccess(proof.request.ticket.sequence, 0, emptyList())
     }
 
     companion object {
