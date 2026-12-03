@@ -34,7 +34,8 @@ export async function checkPwaStand(site, expectedApi, suppliedApi, backend, dat
   if (ready?.ready !== true || ready.db !== "ok") throw new Error("Stand database is not ready");
   const proof = await get("/__qa/stand");
   const upstream = await get("/__qa/stand", direct);
-  const postgresName = process.env.RSACC_PG_URL?.split("/").at(-1);
+  const postgresUrl = process.env.RSACC_PG_URL;
+  const postgresName = postgresUrl ? postgresUrl.split("/").at(-1) : undefined;
   if (proof?.postgres_database !== postgresName || upstream?.postgres_database !== postgresName ||
       !/^[a-f0-9]{32}$/.test(proof?.run_id ?? "") || proof.run_id !== upstream?.run_id ||
       proof.sms !== "mock" || upstream.sms !== "mock" || proof.external !== "blocked" || upstream.external !== "blocked" ||

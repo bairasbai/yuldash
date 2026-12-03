@@ -45,8 +45,10 @@ test("checks one fresh stand and refuses wrong, unready or unverified backends",
     checkPwaStand(web, api, supplied, backend, file);
   assert.equal((await preflight()).runId, runId);
   const originalPgUrl = process.env.RSACC_PG_URL;
-  process.env.RSACC_PG_URL = "postgresql://postgres@127.0.0.1:59432/qa_w1_request_test";
   try {
+    process.env.RSACC_PG_URL = "";
+    assert.equal((await preflight()).runId, runId);
+    process.env.RSACC_PG_URL = "postgresql://postgres@127.0.0.1:59432/qa_w1_request_test";
     await assert.rejects(preflight(), /do not use the selected test database/);
     postgresDatabase = "qa_w1_request_other";
     await assert.rejects(preflight(), /do not use the selected test database/);
