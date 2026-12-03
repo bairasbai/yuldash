@@ -750,12 +750,12 @@ internal fun CreatePassengerRequestScreen(
     onMyTrips: () -> Unit = onBack,
 ) {
     val submitOwner = remember { ApiClient.queueSessionGeneration() }
-    var from by remember { mutableStateOf("Баймаҡ") }
-    var to by remember { mutableStateOf("Сибай") }
+    var from by remember { mutableStateOf("") }
+    var to by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("") }
     var seats by remember { mutableStateOf("1") }
     var category by remember { mutableStateOf("regular") }
-    var price by remember { mutableStateOf("350") }
+    var price by remember { mutableStateOf("") }
     var comment by remember { mutableStateOf("") }
     // Условия/предпочтения пассажира — водитель видит и подбирает подходящую поездку.
     var womenOnly by remember { mutableStateOf(false) }
@@ -773,6 +773,7 @@ internal fun CreatePassengerRequestScreen(
     }
     val selectedCategoryText = (categories.firstOrNull { it.first == category } ?: categories.firstOrNull())?.second?.text().orEmpty()
     val waitingStatus = appText("ждём отклики", "яуаптар көтәбеҙ")
+    val invalidTime = appText("Выбери дату и время заново", "Дата менән ваҡытты яңынан һайла")
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sendError = appText("Не получилось отправить. Проверь сеть и повтори.", "Ебәреп булманы. Интернетте тикшереп ҡабатла.")
@@ -813,13 +814,12 @@ internal fun CreatePassengerRequestScreen(
                     "kids" -> "regular" to true
                     else -> "regular" to false
                 }
-                val priceVal = price.toIntOrNull() ?: 0
-                // Выбранное «dd.MM.yyyy, HH:mm» → ISO для сервера (иначе желаемое время терялось).
-                // С часовым поясом — иначе сервер примет местные часы за UTC (разбор №2).
-                val desiredIso = runCatching {
-                    val picked = java.text.SimpleDateFormat("dd.MM.yyyy, HH:mm", java.util.Locale.US).parse(time)
-                    isoWithOffset(picked!!.time)
-                }.getOrNull()
+                val priceVal = price.toIntOrNull()
+                val desiredIso = passengerRequestDepartureIso(time)
+                if (time.isNotBlank() && desiredIso == null) {
+                    Toast.makeText(context, invalidTime, Toast.LENGTH_LONG).show()
+                    return@CreatePassengerRequestContent
+                }
                 submitting = true
                 scope.launch {
                     if (!ApiClient.isCurrentSession(submitOwner)) return@launch
@@ -833,7 +833,6 @@ internal fun CreatePassengerRequestScreen(
                         from.trim(), to.trim(),
                         seats.toIntOrNull() ?: 1,
                         apiCat, withKids, commentWithPickup, priceVal,
-                        assisted = true,   // заявка за близкого → уведомить админа
                         desiredAt = desiredIso,
                         womenOnly = womenOnly, childSeat = childSeat, pets = pets,
                         wheelchair = wheelchair, nonSmoking = nonSmoking,
@@ -851,7 +850,7 @@ internal fun CreatePassengerRequestScreen(
                                     time = time,
                                     passenger = (ApiClient.cachedName() ?: "Я"),
                                     status = waitingStatus,
-                                    price = priceVal,
+                                    price = priceVal ?: 0,
                                     trustedContact = comment.ifBlank { null },
                                     serverId = newId   // сразу с id → кнопка «Отменить» без ожидания reload
                                 )
@@ -879,12 +878,10 @@ internal fun CreatePassengerRequestScreen(
 }
 
 /**
- * Чистая валидация формы «Заявка пассажира»: обязательны маршрут (откуда/куда), дата/время и цена.
- * Кнопка «Создать заявку» = enabled только когда все четыре заполнены (и не идёт отправка).
- * Без Compose/сети → тестируется прямым вызовом на JVM. «Плохие» кейсы: любое пустое поле → false.
+ * У обычной заявки обязательны обе точки маршрута. Время и потолок бюджета пассажир указывает по желанию.
  */
-internal fun passengerRequestValid(from: String, to: String, time: String, price: String): Boolean =
-    from.isNotBlank() && to.isNotBlank() && time.isNotBlank() && price.isNotBlank()
+internal fun passengerRequestValid(from: String, to: String): Boolean =
+    from.isNotBlank() && to.isNotBlank()
 
 /**
  * Чистый рендер формы «Заявка пассажира»: весь стейт — параметрами, отправка — колбэком [onSubmit].
@@ -941,7 +938,8 @@ internal fun CreatePassengerRequestContent(
     val categoryChevron by animateFloatAsState(if (categoriesExpanded) 180f else 0f, label = "categoryChevron")
     val metricHeight = if (LocalDensity.current.fontScale >= 1.2f) 156.dp else 136.dp
     val context = LocalContext.current
-    val valid = passengerRequestValid(from, to, time, price)
+    val localeTag = if (LocalAppLanguage.current == AppLanguage.Ba) "ba" else "ru"
+    val valid = passengerRequestValid(from, to)
 
     Column(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -1038,7 +1036,14 @@ internal fun CreatePassengerRequestContent(
             }
 
             item {
-                Text(appText("Детали поездки", "Сәфәр тураһында"), style = CanonHeading, color = CanonText)
+                Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+                    Text(appText("Детали поездки", "Сәфәр тураһында"), style = CanonHeading, color = CanonText)
+                    Text(
+                        appText("Время и бюджет можно не указывать", "Ваҡытты һәм бюджетты күрһәтмәҫкә мөмкин"),
+                        style = CanonCaption,
+                        color = CanonMuted,
+                    )
+                }
             }
             item {
                 Row(
@@ -1050,7 +1055,7 @@ internal fun CreatePassengerRequestContent(
                         value = time.takeIf { it.isNotBlank() }?.replace(", ", "\n")
                             ?: appText("Выбрать", "Һайлау"),
                         icon = Icons.Default.Schedule,
-                        onClick = { openDateTimePicker(context, "ru", onTimeChange) },
+                        onClick = { if (!loading) openDateTimePicker(context, localeTag, onTimeChange) },
                         modifier = Modifier.weight(1f).height(metricHeight),
                         testTag = "passenger_time_cell",
                     )
@@ -1063,6 +1068,13 @@ internal fun CreatePassengerRequestContent(
                         enabled = !loading,
                         modifier = Modifier.weight(1f).height(metricHeight),
                     )
+                }
+            }
+            if (time.isNotBlank()) {
+                item {
+                    TextButton(onClick = { onTimeChange("") }, enabled = !loading) {
+                        Text(appText("Убрать время", "Ваҡытты алып ташларға"), color = CanonGreen2)
+                    }
                 }
             }
             item {
@@ -1253,7 +1265,6 @@ internal fun CreatePassengerRequestContent(
         RequestPublishBar(
             from = from,
             to = to,
-            time = time,
             price = price,
             valid = valid,
             loading = loading,
@@ -1405,7 +1416,6 @@ private fun requestFilterChipColors() = FilterChipDefaults.filterChipColors(
 private fun RequestPublishBar(
     from: String,
     to: String,
-    time: String,
     price: String,
     valid: Boolean,
     loading: Boolean,
@@ -1423,18 +1433,13 @@ private fun RequestPublishBar(
             AnimatedContent(targetState = valid, label = "requestReview") { ready ->
                 Text(
                     if (ready) appText("Проверь перед публикацией", "Баҫтырыр алдынан тикшер")
-                    else when {
-                        from.isBlank() || to.isBlank() -> appText("Заполни маршрут", "Маршрутты тултыр")
-                        time.isBlank() -> appText("Выбери дату и время", "Дата һәм ваҡытты һайла")
-                        else -> appText("Укажи бюджет", "Бюджетты күрһәт")
-                    },
+                    else appText("Заполни маршрут", "Маршрутты тултыр"),
                     style = CanonMicro,
                     color = if (ready) CanonGreen2 else CanonMuted,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val routeSummary = "${from.ifBlank { appText("—", "—") }} → ${to.ifBlank { appText("—", "—") }}"
-                val priceSummary = "${price.ifBlank { appText("—", "—") }} ₽"
                 Text(
                     appText(routeSummary, routeSummary),
                     modifier = Modifier.weight(1f),
@@ -1443,8 +1448,10 @@ private fun RequestPublishBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(CanonSpace.sm))
-                Text(appText(priceSummary, priceSummary), style = CanonBodyStrong, color = CanonGreen2)
+                price.toIntOrNull()?.let { budget ->
+                    Spacer(Modifier.width(CanonSpace.sm))
+                    Text(kopToRub(rideshareRubToKop(budget)), style = CanonBodyStrong, color = CanonGreen2)
+                }
             }
             AppButton(
                 text = appText("Опубликовать заявку", "Заявканы баҫтырыу"),

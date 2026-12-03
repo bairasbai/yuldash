@@ -8,6 +8,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -35,11 +36,11 @@ class PassengerRequestNetworkBoundaryTest {
         server.shutdown()
     }
 
-    private fun create() = runBlocking {
+    private fun create(maxPrice: Int? = 350, desiredAt: String? = "2030-01-02T10:00:00+05:00") = runBlocking {
         ApiClient.createRequest(
             fromCity = "Ургаза", toCity = "Бурибай", seats = 1, category = "regular",
-            withKids = false, comment = "У остановки", maxPrice = 350,
-            desiredAt = "2030-01-02T10:00:00+05:00",
+            withKids = false, comment = "У остановки", maxPrice = maxPrice,
+            desiredAt = desiredAt,
         )
     }
 
@@ -78,11 +79,30 @@ class PassengerRequestNetworkBoundaryTest {
         assertEquals("Бурибай", body.getString("to_city"))
         assertEquals("У остановки", body.getString("comment"))
         assertEquals("2030-01-02T10:00:00+05:00", body.getString("desired_at"))
+        assertEquals(350, body.getInt("max_price"))
+        assertFalse(body.getBoolean("assisted"))
         assertEquals(1, server.requestCount)
     }
 
     @Test fun positiveIntegerIdWith200IsPreserved() = positiveId(200)
     @Test fun positiveIntegerIdWith201IsPreserved() = positiveId(201)
+
+    @Test fun omittedBudgetAndTimeStayAbsent() {
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":42}"""))
+        assertEquals(42, create(maxPrice = null, desiredAt = null).getOrThrow())
+        val body = JSONObject(server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertFalse(body.has("max_price"))
+        assertFalse(body.has("desired_at"))
+        assertFalse(body.getBoolean("assisted"))
+    }
+
+    @Test fun explicitZeroBudgetIsPreserved() {
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":42}"""))
+        assertEquals(42, create(maxPrice = 0, desiredAt = null).getOrThrow())
+        val body = JSONObject(server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals(0, body.getInt("max_price"))
+        assertFalse(body.has("desired_at"))
+    }
 
     @Test fun serverRefusalRemainsAnErrorAndManualRetryUsesTheSameData() {
         server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"Попробуй позже"}"""))
