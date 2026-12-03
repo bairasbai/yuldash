@@ -41,13 +41,14 @@ async function check(browser, lang, theme) {
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const drivers = page.locator(".ride-card__driver-name");
+    const driverNames = () => drivers.evaluateAll(cards => cards.map(card => card.firstChild?.textContent.trim()));
     await page.goto(origin + "/rides/feed");
     await drivers.last().waitFor();
-    assert.deepEqual(await drivers.allTextContents(), [early.driver_name, late.driver_name]);
+    assert.deepEqual(await driverNames(), [early.driver_name, late.driver_name]);
     response = [late, early];
     await page.reload();
     await drivers.last().waitFor();
-    assert.deepEqual(await drivers.allTextContents(), [late.driver_name, early.driver_name]);
+    assert.deepEqual(await driverNames(), [late.driver_name, early.driver_name]);
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     console.log(lang, theme, "серверный порядок сохранён до и после обновления");
   } finally {
