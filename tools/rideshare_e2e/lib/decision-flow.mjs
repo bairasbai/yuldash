@@ -65,7 +65,8 @@ export async function passengerCancels(sc, { pair, page, ride, booking, route, c
   await sc.step("passenger cancels a confirmed booking with a selected reason", async () => {
     if (android) {
       await AF.openMyBooking({ route, status: "Подтверждена", action: /^Открыть поездку$/, cardText });
-      await A.scrollTap(/^Отменить поездку$/);
+      // The passenger action bar occupies the bottom of the screen.
+      await A.scrollTap(/^Отменить поездку$/, { swipeFrom: 0.62 });
       await A.tapText("Планы поменялись");
     } else {
       await P.openMyTrip(page, { route, cardText });

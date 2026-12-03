@@ -198,9 +198,9 @@ export function imeShown() { return /mInputShown=true/.test(sh("dumpsys input_me
 /** Hide the soft keyboard only if it is shown (a bare BACK would navigate away). */
 export function hideKeyboard() { if (imeShown()) { back(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400); } }
 
-export async function swipeUp(frac = 0.5) {
+export async function swipeUp(frac = 0.5, { from = 0.75 } = {}) {
   const [w, h] = screenSize();
-  const x = Math.round(w / 2), y1 = Math.round(h * 0.75), y2 = Math.round(h * (0.75 - frac));
+  const x = Math.round(w / 2), y1 = Math.round(h * from), y2 = Math.round(h * (from - frac));
   sh(`input swipe ${x} ${y1} ${x} ${y2} 400`, { quiet: true });
   log("android.swipe", { dir: "up" });
   await sleep(600);
@@ -213,12 +213,12 @@ export async function swipeDown(frac = 0.5, { from = null } = {}) {
   await sleep(600);
 }
 /** Scroll until `want` is visible away from the bars: first down the content, then back up. */
-export async function scrollTo(want, { max = 8, index = 0 } = {}) {
+export async function scrollTo(want, { max = 8, index = 0, swipeFrom } = {}) {
   const [, h] = screenSize();
   const ok = () => { const n = find(dump(), want, { index }); return n && n.box[3] < h * 0.88 && n.box[1] > h * 0.08 ? n : null; };
   let n = ok();
   if (n) return n;
-  for (let i = 0; i < max; i++) { await swipeUp(0.35); if ((n = ok())) return n; }
+  for (let i = 0; i < max; i++) { await swipeUp(0.35, { from: swipeFrom }); if ((n = ok())) return n; }
   for (let i = 0; i < max * 2; i++) { await swipeDown(0.35, { from: i % 2 ? 0.25 : 0.5 }); if ((n = ok())) return n; }
   throw new Error("android: not reachable by scrolling: " + want);
 }
