@@ -123,4 +123,17 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
       q1("SELECT COUNT(*) AS n FROM booking WHERE ride_id = ?", ride.id).n === 1,
       "the original seats are available and the booking is retained only in history");
   });
+
+  await sc.step("the passenger sees the saved no-show cancellation", async () => {
+    if (android) {
+      await page.goto(P.PWA + "/booking/" + booking.id);
+      await page.getByText("Отменена", { exact: true }).first().waitFor({ timeout: 20000 });
+    } else {
+      await AF.goHome();
+      await AF.nav("Поездки");
+      await A.tapText("История");
+      await A.scrollTo("Отменена");
+    }
+    sc.check((await writes(noShowPath)).length === 1, "opening the passenger result does not repeat no-show");
+  });
 }
