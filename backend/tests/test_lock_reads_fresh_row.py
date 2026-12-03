@@ -19,6 +19,7 @@
 """
 import uuid
 
+from offer_consent_support import accept_displayed_offer
 from sqlmodel import Session, select
 
 from app import ride_seats
@@ -202,7 +203,7 @@ def test_second_accept_of_closed_request_is_rejected(client, monkeypatch):
         other.add(rq)
 
     _race_once(monkeypatch, requests_mod, "_bargain_role", первый_отклик_уже_принят)
-    resp = client.post(f"/responses/{r2.json()['id']}/accept", headers=pax["auth"])
+    resp = accept_displayed_offer(client, r2.json()['id'], pax["auth"])
     assert resp.status_code == 400, resp.text      # «Заявка уже закрыта»
 
     with Session(engine) as s:

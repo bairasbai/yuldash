@@ -30,8 +30,7 @@ export default function AdminResponsesScreen() {
   const [acceptingId, setAcceptingId] = useState<number | null>(null);
   const [accepted, setAccepted] = useState<{ responseId: number; bookingId: number } | null>(null);
 
-  async function load() {
-    const id = parseInt(reqId.trim(), 10);
+  async function load(id = parseInt(reqId.trim(), 10)) {
     if (!id || state === "loading") return;
     setState("loading");
     setError(null);
@@ -53,18 +52,22 @@ export default function AdminResponsesScreen() {
     }
   }
 
-  async function accept(responseId: number) {
+  async function accept(item: ResponseItem) {
+    const responseId = item.id;
     if (acceptingId) return;
     setAcceptingId(responseId);
     setError(null);
     try {
-      const r = await adminAcceptResponse(responseId);
+      const r = await adminAcceptResponse(responseId, item.offer_version);
       setAccepted({ responseId, bookingId: r.booking_id });
       // Обновим статусы локально: принятый → accepted.
       setItems((prev) =>
         prev.map((it) => (it.id === responseId ? { ...it, status: "accepted" } : it))
       );
     } catch (e) {
+      if (e instanceof ApiError && e.code === "response_terms_changed" && loadedId) {
+        await load(loadedId);
+      }
       setError(
         e instanceof ApiError && e.message
           ? e.message
@@ -102,7 +105,7 @@ export default function AdminResponsesScreen() {
               placeholder="123"
             />
           </label>
-          <button type="button" className="abtn" onClick={load} disabled={!reqId.trim() || state === "loading"}>
+          <button type="button" className="abtn" onClick={() => load()} disabled={!reqId.trim() || state === "loading"}>
             {state === "loading" ? appText("…", "…") : appText("Открыть", "Асыу")}
           </button>
         </div>
@@ -140,7 +143,7 @@ export default function AdminResponsesScreen() {
                   <strong className="acard__title">{it.driver_name}</strong>
                   {it.driver_rating != null && <span className="acard__sub">★ {it.driver_rating}</span>}
                   <span className="acard__spacer" />
-                  {it.price > 0 && <b className="acard__amount acard__amount--green">{priceLabel(it.price, ru)}</b>}
+                  {(it.current_price || it.price) > 0 && <b className="acard__amount acard__amount--green">{priceLabel(it.current_price || it.price, ru)}</b>}
                 </div>
                 {it.comment && <span className="acard__sub">{it.comment}</span>}
                 {isAccepted ? (
@@ -149,7 +152,7 @@ export default function AdminResponsesScreen() {
                   <button
                     type="button"
                     className="abtn"
-                    onClick={() => accept(it.id)}
+                    onClick={() => accept(it)}
                     disabled={acceptingId !== null || alreadyAccepted}
                   >
                     {acceptingId === it.id

@@ -84,9 +84,11 @@ def _offer(api, driver, passenger, ride, request_id):
     return response_id
 
 
-def _accept(api, passenger, response_id):
-    bid = _post(api, passenger, f"/responses/{response_id}/accept")["booking_id"]
-    assert _post(api, passenger, f"/responses/{response_id}/accept")["booking_id"] == bid
+def _accept(api, passenger, request_id, response_id):
+    shown = next(row for row in _get(api, passenger, f"/requests/{request_id}/responses") if row["id"] == response_id)
+    consent = {"offer_version": shown["offer_version"]}
+    bid = _post(api, passenger, f"/responses/{response_id}/accept", consent)["booking_id"]
+    assert _post(api, passenger, f"/responses/{response_id}/accept", consent)["booking_id"] == bid
     return bid
 
 
@@ -151,7 +153,7 @@ def test_bound_request_finishes_original_ride_with_two_own_receipts(api, kit):
     response_id = _offer(api, driver, passenger, ride, request_id)
     _seats(api, driver, ride, 2)
     assert _driver_bookings(api, driver) == []
-    bid = _accept(api, passenger, response_id)
+    bid = _accept(api, passenger, request_id, response_id)
     assert _request_status(api, passenger, request_id) == "matched"
     _seats(api, driver, ride, 1)
     assert [row["booking_id"] for row in _driver_bookings(api, driver)] == [bid]
@@ -262,7 +264,7 @@ def test_withdrawn_offer_cannot_be_accepted_but_a_new_offer_can(api, kit):
     assert _driver_bookings(api, driver) == []
     fresh = _offer(api, driver, passenger, ride, request_id)
     assert fresh != old
-    bid = _accept(api, passenger, fresh)
+    bid = _accept(api, passenger, request_id, fresh)
     assert api.delete(f"/responses/{fresh}", headers=driver.auth).status_code == 409
     assert api.post(f"/responses/{fresh}/decline", headers=passenger.auth).status_code == 409
     assert [row["booking_id"] for row in _driver_bookings(api, driver)] == [bid]
@@ -277,7 +279,7 @@ def test_cancelling_active_and_matched_announcements_keeps_their_booking_boundar
         driver, passenger, ride = _start(api, kit, f"Отмена объявления matched={matched}")
         request_id = _request(api, passenger, ride)
         response_id = _offer(api, driver, passenger, ride, request_id)
-        bid = _accept(api, passenger, response_id) if matched else None
+        bid = _accept(api, passenger, request_id, response_id) if matched else None
         _cancel_request(api, driver, passenger, request_id)
         _seats(api, driver, ride, 1 if matched else 2)
         assert _get(api, driver, f"/rides/{ride['id']}")["status"] == "active"
@@ -299,7 +301,7 @@ def test_booking_cancel_returns_one_seat_and_both_sides_see_terminal_history(api
     driver, passenger, ride = _start(api, kit, f"Отмена брони {state} {actor_role}")
     if state == "confirmed":
         request_id = _request(api, passenger, ride)
-        bid = _accept(api, passenger, _offer(api, driver, passenger, ride, request_id))
+        bid = _accept(api, passenger, request_id, _offer(api, driver, passenger, ride, request_id))
     else:
         request_id = None
         booking = _book(api, passenger, ride)
@@ -324,7 +326,7 @@ def test_cancelling_original_ride_cascades_pending_and_request_confirmed_booking
     driver, first, ride = _start(api, kit, "Отмена всего рейса", seats=3)
     second = kit.login("Пассажир ожидающей брони каскада")
     request_id = _request(api, first, ride)
-    accepted = _accept(api, first, _offer(api, driver, first, ride, request_id))
+    accepted = _accept(api, first, request_id, _offer(api, driver, first, ride, request_id))
     pending = _book(api, second, ride)["id"]
     assert accepted != pending
     _seats(api, driver, ride, 1)
@@ -355,8 +357,10 @@ def test_last_seat_stale_offers_and_invalid_stops_never_create_extra_bookings(ap
     second = kit.login("Второй пассажир последнего места заявки")
     requests = [_request(api, person, ride) for person in (first, second)]
     offers = [_offer(api, driver, person, ride, req) for person, req in zip((first, second), requests)]
-    first_bid = _accept(api, first, offers[0])
-    refused = api.post(f"/responses/{offers[1]}/accept", headers=second.auth)
+    first_bid = _accept(api, first, requests[0], offers[0])
+    second_offer = next(row for row in _get(api, second, f"/requests/{requests[1]}/responses") if row["id"] == offers[1])
+    refused = api.post(f"/responses/{offers[1]}/accept", headers=second.auth,
+                       json={"offer_version": second_offer["offer_version"]})
     assert refused.status_code == 409, refused.text
     assert _request_status(api, second, requests[1]) == "active"
     assert next(row for row in _get(api, second, f"/requests/{requests[1]}/responses")
@@ -365,7 +369,7 @@ def test_last_seat_stale_offers_and_invalid_stops_never_create_extra_bookings(ap
     assert [row["booking_id"] for row in _driver_bookings(api, driver)] == [first_bid]
     _seats(api, driver, ride, 0)
     _cancel_booking(api, kit, first, driver, first, ride, first_bid, 1)
-    second_bid = _accept(api, second, offers[1])
+    second_bid = _accept(api, second, requests[1], offers[1])
     assert second_bid != first_bid
     _seats(api, driver, ride, 0)
     _cancel_booking(api, kit, second, driver, second, ride, second_bid, 1)

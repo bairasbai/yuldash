@@ -275,6 +275,7 @@ await t.test("accepting an offer requires a positive booking ID within the Andro
       attempts++;
       assert.equal(new URL(url).pathname, "/responses/9/accept");
       assert.equal(init.method, "POST");
+      assert.deepEqual(JSON.parse(init.body), { offer_version: "a".repeat(32) });
       return new Response(body, { status: 200 });
     };
   }
@@ -283,12 +284,13 @@ await t.test("accepting an offer requires a positive booking ID within the Andro
     '{"booking_id":2147483648}', '{"booking_id":4294967297}'];
   for (const body of invalid) {
     respond(body);
-    await assert.rejects(api.acceptResponse(9), TypeError, body);
+    await assert.rejects(api.acceptResponse(9, "a".repeat(32)), TypeError, body);
   }
   for (const [wire, expected] of [["1", 1], ["42.0", 42], ["2147483647", 2147483647]]) {
     respond('{"booking_id":' + wire + '}');
-    assert.deepEqual(await api.acceptResponse(9), { booking_id: expected });
+    assert.deepEqual(await api.acceptResponse(9, "a".repeat(32)), { booking_id: expected });
   }
+  await assert.rejects(api.acceptResponse(9, null), TypeError);
   assert.equal(attempts, invalid.length + 3);
 });
 await t.test("HTTP header reaches typed feed and matching results without changing JSON list", async () => {

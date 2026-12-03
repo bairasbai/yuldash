@@ -9,6 +9,7 @@
 SQLite в тестах идёт с включёнными внешними ключами (conftest), поэтому падение видно и здесь;
 на Postgres то же самое проверяет CI-джоба и ручной прогон.
 """
+from offer_consent_support import accept_displayed_offer
 import pytest
 from sqlmodel import Session
 
@@ -28,7 +29,7 @@ def _bound_deal(client, user_factory, closed: str):
                     json={"ride_id": rid, "price": 450})
     assert r.status_code == 200, r.text
     respid = r.json()["id"]
-    a = client.post(f"/responses/{respid}/accept", headers=passenger["auth"])
+    a = accept_displayed_offer(client, respid, passenger["auth"])
     assert a.status_code == 200, a.text
     bid = a.json()["booking_id"]
     if closed == "cancelled":

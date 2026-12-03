@@ -8,6 +8,7 @@
 между проверкой и списанием. Подкрутка счётчика `seats_left` гонку больше не доказывает:
 правда — живые брони, снимок считается из них.
 """
+from offer_consent_support import accept_displayed_offer
 import pytest
 from sqlmodel import Session, select
 
@@ -55,7 +56,7 @@ def test_last_seat_taken_between_check_and_update_refuses_accept_and_rolls_back(
         return real(ride.model_copy(update={"seats_left": req.seats, "leg_free": ""}), req, entry)
 
     monkeypatch.setattr(request_segments, "segment", blind_to_free_seats)
-    refused = client.post(f"/responses/{respid}/accept", headers=passenger["auth"])
+    refused = accept_displayed_offer(client, respid, passenger["auth"])
     assert refused.status_code == 409, refused.text
     assert refused.json()["detail"]["ru"] and refused.json()["detail"]["ba"]
     # Откат целиком: счётчик не тронут, заявка снова активна, новая бронь не создана.
@@ -67,7 +68,7 @@ def test_accept_with_a_free_seat_still_books_and_takes_exactly_one_seat(client, 
     driver, passenger, rid, reqid = deal
     offered = client.post(f"/requests/{reqid}/respond", headers=driver["auth"], json={"ride_id": rid, "price": 450})
     respid = offered.json()["id"]
-    accepted = client.post(f"/responses/{respid}/accept", headers=passenger["auth"])
+    accepted = accept_displayed_offer(client, respid, passenger["auth"])
     assert accepted.status_code == 200, accepted.text
     seats, request_status, response_status, bookings = _stored(rid, reqid, respid)
     assert (seats, request_status, response_status, bookings) == (2, "matched", "accepted", [accepted.json()["booking_id"]])

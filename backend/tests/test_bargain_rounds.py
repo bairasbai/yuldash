@@ -8,6 +8,7 @@
 Правила, которые проверяем: ходят по очереди, свою цену принять нельзя, лимит ходов есть,
 поездка создаётся по цене НА СТОЛЕ (а не по первой), торг видят обе стороны.
 """
+from offer_consent_support import accept_displayed_offer
 import pytest
 from sqlmodel import Session, select
 
@@ -81,7 +82,7 @@ def test_passenger_counters_and_driver_accepts(client, deal):
     c = client.post(f"/responses/{deal['response_id']}/counter", headers=deal["pax"]["auth"], json={"price": 420})
     assert c.status_code == 200, c.text
     assert c.json()["current_price"] == 420 and c.json()["last_offer_by"] == "passenger"
-    a = client.post(f"/responses/{deal['response_id']}/accept", headers=deal["drv"]["auth"])
+    a = accept_displayed_offer(client, deal['response_id'], deal["drv"]["auth"])
     assert a.status_code == 200, a.text
     with Session(engine) as s:
         b = s.get(M.Booking, a.json()["booking_id"])
@@ -94,7 +95,7 @@ def test_three_moves_meet_in_the_middle(client, deal):
     """500 → 400 → 450: ровно та сделка, которая раньше не случалась вообще."""
     client.post(f"/responses/{deal['response_id']}/counter", headers=deal["pax"]["auth"], json={"price": 400})
     client.post(f"/responses/{deal['response_id']}/counter", headers=deal["drv"]["auth"], json={"price": 450})
-    a = client.post(f"/responses/{deal['response_id']}/accept", headers=deal["pax"]["auth"])
+    a = accept_displayed_offer(client, deal['response_id'], deal["pax"]["auth"])
     assert a.status_code == 200, a.text
     with Session(engine) as s:
         ride = s.get(M.Ride, s.get(M.Booking, a.json()["booking_id"]).ride_id)
@@ -113,7 +114,7 @@ def test_history_shows_how_the_haggling_went(client, deal):
 def test_cannot_accept_your_own_price(client, deal):
     """Принять собственное предложение — не сделка, а повтор своих слов."""
     client.post(f"/responses/{deal['response_id']}/counter", headers=deal["pax"]["auth"], json={"price": 400})
-    r = client.post(f"/responses/{deal['response_id']}/accept", headers=deal["pax"]["auth"])
+    r = accept_displayed_offer(client, deal['response_id'], deal["pax"]["auth"])
     assert r.status_code == 409
 
 
@@ -161,15 +162,14 @@ def test_accept_still_works_after_the_limit(client, deal):
                     headers=deal[actors[i % 2]]["auth"], json={"price": 430})
     last_by = _seen_by_passenger(client, deal)["last_offer_by"]
     taker = deal["pax"] if last_by == "driver" else deal["drv"]
-    assert client.post(f"/responses/{deal['response_id']}/accept", headers=taker["auth"]).status_code == 200
+    assert accept_displayed_offer(client, deal['response_id'], taker["auth"]).status_code == 200
 
 
 def test_decline_closes_the_bargain_but_not_the_request(client, deal, user_factory):
     """Не договорились — заявка остаётся живой: другие водители продолжают откликаться."""
     d = client.post(f"/responses/{deal['response_id']}/decline", headers=deal["pax"]["auth"])
     assert d.status_code == 200, d.text
-    assert client.post(f"/responses/{deal['response_id']}/accept",
-                       headers=deal["pax"]["auth"]).status_code == 409
+    assert accept_displayed_offer(client, deal['response_id'], deal["pax"]["auth"]).status_code == 409
     other = user_factory(name="Водитель-второй", role=UserRole.driver)
     r = client.post(f"/requests/{deal['request_id']}/respond", headers=other["auth"], json={"price": 430})
     assert r.status_code == 200, r.text
@@ -208,7 +208,7 @@ def test_old_response_without_bargain_fields_still_works(client, user_factory):
         s.add(row); s.commit()
     rows = client.get(f"/requests/{rid}/responses", headers=pax["auth"]).json()
     assert next(x for x in rows if x["id"] == resp_id)["current_price"] == 600
-    a = client.post(f"/responses/{resp_id}/accept", headers=pax["auth"])
+    a = accept_displayed_offer(client, resp_id, pax["auth"])
     assert a.status_code == 200, a.text
     with Session(engine) as s:
         ride = s.get(M.Ride, s.get(M.Booking, a.json()["booking_id"]).ride_id)
@@ -222,7 +222,7 @@ def test_my_responses_lists_only_mine(client, deal, user_factory):
 
 
 def test_accepted_response_is_not_open_for_bargaining(client, deal):
-    client.post(f"/responses/{deal['response_id']}/accept", headers=deal["pax"]["auth"])
+    accept_displayed_offer(client, deal['response_id'], deal["pax"]["auth"])
     r = client.post(f"/responses/{deal['response_id']}/counter", headers=deal["pax"]["auth"], json={"price": 300})
     assert r.status_code == 409
 

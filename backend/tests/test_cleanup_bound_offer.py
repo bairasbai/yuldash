@@ -9,6 +9,7 @@
 Здесь правила гоняются прямым вызовом `_delete_batched` (а не `cleanup.main()`, который ловит
 ошибки и пишет их в лог): ошибка внешнего ключа должна выпасть наружу и покрасить тест.
 """
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
 from sqlmodel import Session
@@ -37,7 +38,7 @@ def _bound_deal(client, user_factory, response_age_days: int):
     r = client.post(f"/requests/{reqid}/respond", headers=driver["auth"], json={"ride_id": rid, "price": 450})
     assert r.status_code == 200, r.text
     respid = r.json()["id"]
-    a = client.post(f"/responses/{respid}/accept", headers=passenger["auth"])
+    a = accept_displayed_offer(client, respid, passenger["auth"])
     assert a.status_code == 200, a.text
     bid = a.json()["booking_id"]
     old = utcnow() - timedelta(days=400)

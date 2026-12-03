@@ -57,11 +57,11 @@ class SegmentRequestApiTest {
         val r = ApiClient.getRequestResponses(5).getOrThrow().single(); server.takeRequest()
         assertEquals(7, r.rideId); assertEquals("", r.pickupStop); assertEquals("", r.dropoffStop)
         server.enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":"Изменился рейс"}"""))
-        val result = ApiClient.acceptResponse(9); assertTrue(result.isFailure)
+        val result = ApiClient.acceptResponse(9, offerVersion = "a".repeat(32)); assertTrue(result.isFailure)
         assertEquals(409, (result.exceptionOrNull() as ApiException).status)
         assertEquals("/responses/9/accept", server.takeRequest().path)
         server.enqueue(MockResponse().setBody("{}"))
-        assertTrue(ApiClient.acceptResponse(9).isFailure); server.takeRequest()
+        assertTrue(ApiClient.acceptResponse(9, offerVersion = "a".repeat(32)).isFailure); server.takeRequest()
     }
 
     @Test fun acceptRequiresAPositiveBookingIdInAndroidRange() = runBlocking<Unit> {
@@ -70,12 +70,12 @@ class SegmentRequestApiTest {
             """{"booking_id":42.5}""", """{"booking_id":2147483648}""", """{"booking_id":4294967297}""")
         for (body in invalid) {
             server.enqueue(MockResponse().setBody(body))
-            assertTrue("Unexpected success for $body", ApiClient.acceptResponse(9).isFailure)
+            assertTrue("Unexpected success for $body", ApiClient.acceptResponse(9, offerVersion = "a".repeat(32)).isFailure)
             assertEquals("/responses/9/accept", server.takeRequest().path)
         }
         for ((wire, expected) in listOf("1" to 1, "42.0" to 42, "2147483647" to Int.MAX_VALUE)) {
             server.enqueue(MockResponse().setBody("""{"booking_id":$wire}"""))
-            assertEquals(expected, ApiClient.acceptResponse(9).getOrThrow())
+            assertEquals(expected, ApiClient.acceptResponse(9, offerVersion = "a".repeat(32)).getOrThrow())
             assertEquals("/responses/9/accept", server.takeRequest().path)
         }
         assertEquals(invalid.size + 3, server.requestCount)

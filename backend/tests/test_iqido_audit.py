@@ -3,6 +3,7 @@
 Покрывает находки код-аудита: валидация длины (#47), auth-негатив (#26/#4: подделка/протухание
 JWT), краевые случаи (seats<1), устойчивость Telegram-вебхука (#18/#21), кламп цены отклика (QA#8).
 """
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
 from jose import jwt
@@ -105,7 +106,7 @@ def test_driver_response_price_is_clamped(client, user_factory):
     assert resp.status_code == 200
     responses = client.get(f"/requests/{req['id']}/responses", headers=pax["auth"]).json()
     resp_id = responses[0]["id"]
-    accepted = client.post(f"/responses/{resp_id}/accept", headers=pax["auth"])
+    accepted = accept_displayed_offer(client, resp_id, pax["auth"])
     assert accepted.status_code == 200
     with Session(engine) as s:
         ride = s.exec(select(Ride).where(Ride.driver_id == drv["id"]).order_by(Ride.id.desc())).first()

@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.acceptResponse
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.RequestTravelerApi
 import com.yuldash.app.data.ResponseDto
@@ -125,7 +126,7 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
                 acceptingId = id
                 scope.launch {
                     if (!current()) return@launch
-                    ApiClient.acceptResponse(id)
+                    ApiClient.acceptResponse(id, r.offerVersion)
                         .onSuccess { bid -> if (current()) onAccepted(bid) }
                         .onFailure {
                             if (!current()) return@onFailure

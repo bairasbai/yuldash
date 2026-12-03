@@ -11,6 +11,7 @@
 Половина — не «дыра в защите», а «защиту поставили на первый шаг и забыли про второй». Такое
 не ловится чтением диффа, только сквозной проверкой.
 """
+from offer_consent_support import accept_displayed_offer
 from datetime import date, timedelta
 
 import pytest
@@ -143,7 +144,7 @@ def test_обещание_блокировка_не_обходится_втор�
     # ни новым откликом, ни принятием уже сделанного предложения
     assert client.post(f"/requests/{rid}/respond", headers=drv["auth"],
                        json={"price": 450}).status_code == 403
-    a = client.post(f"/responses/{resp_id}/accept", headers=drv["auth"])
+    a = accept_displayed_offer(client, resp_id, drv["auth"])
     assert a.status_code == 403, "заблокированный довёл сделку до поездки"
     # и отказ не сообщает о самой блокировке
     assert "блок" not in a.json()["detail"]["ru"].lower()

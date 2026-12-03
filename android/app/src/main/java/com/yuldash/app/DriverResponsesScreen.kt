@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.acceptResponse
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.RequestTravelerApi
 import com.yuldash.app.data.ResponseDto
@@ -128,7 +129,7 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
                 busy = true; val id = r.id
                 scope.launch {
                     if (!current()) return@launch
-                    ApiClient.acceptResponse(id)
+                    ApiClient.acceptResponse(id, r.offerVersion)
                         .onSuccess { bid -> if (current()) { busy = false; tick++; onOpenTrip(bid) } }
                         .onFailure { failure ->
                             if (!current()) return@onFailure

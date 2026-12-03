@@ -721,7 +721,8 @@ def _handle_admin_callback(callback: dict):
         return {"ok": True}
 
     parts = data.split(":")
-    if len(parts) != 3 or parts[0] not in ("drv", "ad", "pay", "resp") or parts[1] not in ("ok", "no"):
+    has_offer_version = len(parts) == 4 and parts[:2] == ["resp", "ok"]
+    if (len(parts) != 3 and not has_offer_version) or parts[0] not in ("drv", "ad", "pay", "resp") or parts[1] not in ("ok", "no"):
         if cb_id:
             _telegram_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Неизвестная команда"})
         return {"ok": True}
@@ -805,10 +806,13 @@ def _handle_admin_callback(callback: dict):
                 from ..request_traveler import CONFIRMATION_REQUIRED
                 from .requests import accept_request_response, request_traveler_waiting
                 try:
-                    accept_request_response(s, resp)
+                    accept_request_response(s, resp, displayed_offer_version=parts[3] if has_offer_version else "")
                     text = f"Принят отклик #{resp.id} — поездка создана. Перезвони пассажиру и водителю."
                 except HTTPException as e:
-                    if isinstance(e.detail, dict) and e.detail.get("code") == CONFIRMATION_REQUIRED:
+                    code = e.detail.get("code") if isinstance(e.detail, dict) else None
+                    if code in ("request_offer_version_required", "response_terms_changed"):
+                        text = f"Отклик #{resp.id} изменился. Открой его в Юлдаше и подтверди актуальные условия."
+                    elif code == CONFIRMATION_REQUIRED:
                         if request_traveler_waiting(s, resp.id):
                             text = f"Отклик #{resp.id} ждёт подтверждения пассажира владельцем заявки."
                         else:

@@ -13,6 +13,7 @@
 import base64
 import pathlib
 
+from offer_consent_support import accept_displayed_offer
 import pytest
 from sqlmodel import Session
 
@@ -617,7 +618,7 @@ def test_blocked_driver_cannot_accept_the_price(client, user_factory):
     assert client.post(f"/requests/{rid}/respond", headers=drv["auth"],
                        json={"price": 450}).status_code == 403
     # Вторая — теперь тоже.
-    a = client.post(f"/responses/{resp_id}/accept", headers=drv["auth"])
+    a = accept_displayed_offer(client, resp_id, drv["auth"])
     assert a.status_code == 403, f"заблокированный довёл сделку и поедет: {a.status_code} {a.text[:160]}"
     # Текст глухой: о самом факте блокировки второй стороне не сообщаем.
     ru = a.json()["detail"]["ru"].lower()

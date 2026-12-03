@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+from offer_consent_support import accept_displayed_offer
 import pytest
 from sqlmodel import Session, select
 
@@ -39,7 +40,7 @@ def test_legacy_named_request_cannot_create_a_booking_without_owner_choice(clien
         session.commit()
         request_id, response_id = request.id, response.id
 
-    result = client.post(f"/responses/{response_id}/accept", headers=owner["auth"])
+    result = accept_displayed_offer(client, response_id, owner["auth"])
     assert result.status_code == 409
     assert result.json()["detail"]["code"] == "request_traveler_confirmation_required"
     edit = client.patch(f"/requests/{request_id}", headers=admin["auth"], json={})
@@ -161,7 +162,7 @@ def test_owner_confirms_once_and_driver_must_consent_to_the_exact_counter_offer(
     no_consent = client.post(confirmation, headers=headers, json=body)
     assert no_consent.status_code == 409
     assert no_consent.json()["detail"]["code"] == "request_driver_consent_required"
-    old_consent = client.post(f"/responses/{response_id}/accept", headers=driver["auth"])
+    old_consent = accept_displayed_offer(client, response_id, driver["auth"])
     assert old_consent.status_code == 409
     assert client.post(consent, headers=driver["auth"], json={"version": "0" * 64}).status_code == 409
     assert client.post(consent, headers=driver["auth"], json={"version": body["version"]}).json() == {

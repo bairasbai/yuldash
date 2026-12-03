@@ -10,6 +10,7 @@
 """
 import uuid
 
+from offer_consent_support import accept_displayed_offer
 from app.models import UserRole
 
 
@@ -23,7 +24,7 @@ def _deal(client, pax, drv):
         "from_city": _city(), "to_city": _city(), "seats": 1}).json()
     resp = client.post(f"/requests/{req['id']}/respond", headers=drv["auth"], json={"price": 300})
     assert resp.status_code == 200, resp.text
-    accepted = client.post(f"/responses/{resp.json()['id']}/accept", headers=pax["auth"])
+    accepted = accept_displayed_offer(client, resp.json()['id'], pax["auth"])
     assert accepted.status_code == 200, accepted.text
     return req, accepted.json()["booking_id"]
 

@@ -124,7 +124,7 @@ class ApiClientActionsTest {
     @Test
     fun acceptResponse_parsesBookingId() = runBlocking {
         server.enqueue(json("""{"booking_id":321}"""))
-        val res = ApiClient.acceptResponse(responseId = 12)
+        val res = ApiClient.acceptResponse(responseId = 12, offerVersion = "a".repeat(32))
         assertTrue(res.isSuccess)
         assertEquals(321, res.getOrThrow())   // переход в активную поездку
         val rec = server.takeRequest()
@@ -188,7 +188,7 @@ class ApiClientActionsTest {
     @Test
     fun acceptResponse_conflict400_returnsFailureWithApiException() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"detail":"Отклик уже принят"}"""))
-        val res = ApiClient.acceptResponse(responseId = 12)
+        val res = ApiClient.acceptResponse(responseId = 12, offerVersion = "a".repeat(32))
         assertTrue(res.isFailure)
         val e = res.exceptionOrNull()
         assertTrue(e is ApiException)

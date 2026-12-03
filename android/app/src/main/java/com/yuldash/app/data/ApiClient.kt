@@ -1528,12 +1528,6 @@ object ApiClient {
         call("POST", "/responses/$responseId/decline", JSONObject(), auth = true)
             .map { }.onSuccess { Analytics.log("bargain_decline") }
 
-    /** Принять цену, которая сейчас на столе → booking_id. Принимает тот, чей ход. */
-    suspend fun acceptResponse(responseId: Int): Result<Int> =
-        call("POST", "/responses/$responseId/accept", JSONObject(), auth = true).mapCatching {
-            requireNotNull(it.positiveIntId("booking_id")) { "Invalid accepted booking response" }
-        }.onSuccess { Analytics.log("accept_response") }
-
     /** Водитель отзывает свой отклик — пока пассажир его не принял (после accept сервер вернёт 409). */
     suspend fun deleteResponse(responseId: Int, session: Long = queueSessionGeneration()): Result<Unit> =
         call("DELETE", "/responses/$responseId", null, auth = true, expectedGeneration = session,

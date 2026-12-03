@@ -3,6 +3,7 @@
 Уведомления пишутся в тех же местах, где шлётся push (services.push_notification).
 Тесты фиксируют контракт `/notifications` ({unread, items}) и `/notifications/read`.
 """
+from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
 from app.models import UserRole
@@ -127,7 +128,7 @@ def test_request_respond_and_accept_notifications(client, user_factory):
     r_note = next(n for n in pf["items"] if n["type"] == "ride" and n["title_ru"] == "Отклик на заявку")
     assert r_note["ref_kind"] == "request" and r_note["ref_id"] == req["id"]
     # пассажир принимает → водителю уведомление ride, ref=booking
-    acc = client.post(f"/responses/{resp['id']}/accept", headers=pax["auth"]).json()
+    acc = accept_displayed_offer(client, resp['id'], pax["auth"]).json()
     df = _notes(client, drv)
     a_note = next(n for n in df["items"] if n["type"] == "ride" and n["title_ru"] == "Заявку приняли")
     assert a_note["ref_kind"] == "booking" and a_note["ref_id"] == acc["booking_id"]

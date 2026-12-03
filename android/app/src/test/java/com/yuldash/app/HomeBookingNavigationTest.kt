@@ -151,6 +151,7 @@ class HomeBookingNavigationTest {
                             val booked = accepted
                             response.put("status", if (booked) "accepted" else "offered")
                             response.put("can_accept", !booked)
+                            response.put("offer_version", "b".repeat(32))
                             if (booked) response.put("accepted_booking_id", 44)
                             JSONObject().put("items", JSONArray().put(response)).toString()
                         }

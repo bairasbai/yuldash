@@ -1,9 +1,13 @@
 """Заявки пассажира + матчинг заявки с поездками + отклики водителей (см. backend.md §4)."""
 from datetime import datetime, timedelta
 from dataclasses import dataclass
+from hashlib import sha256
+import hmac
+import json
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, text, update
 from sqlmodel import Session, select
@@ -907,11 +911,14 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
                            dropoff_stop=section[1] if section else None,
                            route_snapshot=request_segments.snapshot(bound_ride, req) if bound_ride else "")
     session.add(resp)
+    session.flush()
+    offer_version = _displayed_offer_version(req, resp)
     session.commit()
     # Журнал модерации сам коммитит. К этому моменту отклик уже сохранён под блокировками.
     moderate_open_text(body.comment, user.id, place="response", session=session)
     session.refresh(resp)
-    price_s = f", {body.price}₽" if body.price else ""
+    shown_price = accepted_response_price(resp)
+    price_s = f", {shown_price}₽" if shown_price else ""
     drv_name = user.name or "Водитель"
     route = f"{req.from_city} → {req.to_city}"
     push_notification(
@@ -928,7 +935,7 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
             f"Пассажир: {(p.name if p else '—')} ({p.phone if p else '—'})\n"
             f"Водитель: {user.name or '—'}\n{req.from_city} → {req.to_city}{price_s}",
             reply_markup={"inline_keyboard": [[   # админ принимает/отклоняет прямо в Telegram, как модерацию водителей/рекламы
-                {"text": "✅ Принять", "callback_data": f"resp:ok:{resp.id}"},
+                {"text": "✅ Принять", "callback_data": f"resp:ok:{resp.id}:{offer_version}"},
                 {"text": "❌ Отклонить", "callback_data": f"resp:no:{resp.id}"},
             ]]},
         )
@@ -962,8 +969,26 @@ _RESPONSE_TERMS = ("status", "price", "current_price", "last_offer_by", "bargain
                    "traveler_driver_consent", "traveler_owner_waiting")
 
 
+_DISPLAYED_REQUEST_FIELDS = request_segments.REQUEST_FIELDS + (
+    "passenger_id", "traveler_origin", "traveler_revision", "for_relative_name", "max_price", "comment",
+)
+_DISPLAYED_RESPONSE_FIELDS = ("request_id", "driver_id", "ride_id", "pickup_stop", "dropoff_stop",
+                              "route_snapshot", "comment", "created_at")
+
+
 def _response_terms(resp):
     return tuple(getattr(resp, field) for field in _RESPONSE_TERMS)
+
+
+def _displayed_offer_version(req, resp) -> str:
+    data = (
+        req.id, resp.id, accepted_response_price(resp), _response_terms(resp),
+        tuple(getattr(req, field) for field in _DISPLAYED_REQUEST_FIELDS),
+        tuple(getattr(resp, field) for field in _DISPLAYED_RESPONSE_FIELDS),
+    )
+    encoded = json.dumps(jsonable_encoder(data), ensure_ascii=False, separators=(",", ":"))
+    # Компактная версия помещается вместе с ID в кнопку Telegram.
+    return hmac.new(settings.jwt_secret.encode(), f"request-displayed-offer-v1\n{encoded}".encode(), sha256).hexdigest()[:32]
 
 
 def _mutate_response(session, resp, changes, *checks):
@@ -1027,6 +1052,7 @@ class CounterIn(BaseModel):
 class ResponseOut(BaseModel):
     id: int
     request_id: int
+    offer_version: str | None = None
     driver_id: int
     driver_name: str
     driver_avatar: str = ""
@@ -1152,17 +1178,17 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
     my_turn = bool(role) and live and last != role and not waiting_for_owner
     # Показываем условия, которые предложены, даже если водитель позднее исправил свой рейс.
     # При принятии snapshot сравнивается с текущими условиями и изменённый отклик отклоняется.
-    import json
     try:
         offered_ride = json.loads(r.route_snapshot).get("ride", {}) if r.ride_id else {}
     except (ValueError, TypeError, AttributeError):
         offered_ride = {}
     return ResponseOut(
         id=r.id, request_id=r.request_id, driver_id=r.driver_id, driver_name=(d.name if d and d.name else "Водитель"),
+        offer_version=_displayed_offer_version(req, r) if live and (role or viewer.role == UserRole.admin) else None,
         driver_avatar=(d.avatar_url if d else ""),
         driver_rating=(round(avg, 1) if cnt > 0 else None), price=r.price, comment=r.comment, status=r.status,
         accepted_booking_id=accepted_booking_id,
-        current_price=price_on_table(r), last_offer_by=last,
+        current_price=accepted_response_price(r), last_offer_by=last,
         bargain_rounds=int(getattr(r, "bargain_rounds", 0) or 0),
         can_counter=my_turn and int(getattr(r, "bargain_rounds", 0) or 0) < _BARGAIN_MAX_TOTAL,
         can_accept=my_turn,
@@ -1352,7 +1378,7 @@ def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | N
 
 def accept_request_response(session: Session, resp: RequestResponse, *, actor: Optional[User] = None,
                             expected_terms=None, traveler: TravelerConfirmationIn | None = None,
-                            traveler_key: str | None = None) -> Booking:
+                            traveler_key: str | None = None, displayed_offer_version: str | None = None) -> Booking:
     """Принять отклик водителя: Ride+Booking одной транзакцией, заявка → matched, водителю push.
     Общая логика для приложения (пассажир/админ), автоподбора и Telegram-кнопки ✅ у админа —
     чтобы приём отклика вёл себя одинаково откуда угодно. Заявка должна быть active, иначе 400/404."""
@@ -1377,7 +1403,7 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
         raise herr(403, "Нет доступа", "Рөхсәт юҡ")
     driver = session.get(User, resp.driver_id)
     acceptance_hash = traveler_acceptance_hash(resp.id, traveler) if traveler is not None else None
-    if resp.status == "accepted" and resp.booking_id is not None and (resp.ride_id is not None or traveler is not None):
+    if resp.status == "accepted" and resp.booking_id is not None:
         if traveler is None:
             _guard_request_parties(session, req, driver)
         if (traveler is not None or resp.traveler_accept_hash is not None) and (
@@ -1416,6 +1442,15 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     if not may_ride_together(session, req.passenger_id, resp.driver_id, refresh=False):
         raise herr(409, "Сейчас эту поездку оформить не получится. Заявка активна — дождись другого отклика.",
                    "Хәҙер был сәфәрҙе асып булмай. Заявка актив — башҡа яуапты көт.")
+    if displayed_offer_version is not None:
+        if not displayed_offer_version:
+            raise herr(409, "Обнови Юлдаш, чтобы принять новое предложение.",
+                       "Яңы тәҡдимде ҡабул итеү өсөн Юлдашты яңырт.", code="request_offer_version_required")
+        if not displayed_offer_version.isascii() or not hmac.compare_digest(
+            displayed_offer_version, _displayed_offer_version(req, resp),
+        ):
+            raise herr(409, "Условия изменились. Проверь их и подтверди снова.",
+                       "Шарттар үҙгәрҙе. Уларҙы тикшер ҙә яңынан раҫла.", code="response_terms_changed")
     bound_ride, section = None, None
     if resp.ride_id is not None:
         bound_ride = session.exec(select(Ride).where(Ride.id == resp.ride_id)
@@ -1455,11 +1490,17 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     # который уже собрался ехать.
     #
     # И как везде: саму защиту не проверял ни один тест — на SQLite блокировка пустая.
+    offer_checks = [
+        getattr(RequestResponse, field) == getattr(resp, field) for field in _DISPLAYED_RESPONSE_FIELDS
+    ] if displayed_offer_version is not None else []
     _mutate_response(session, resp, {"status": "accepted", "traveler_accept_key": traveler_key,
-                                     "traveler_accept_hash": acceptance_hash})
-    request_fields = request_segments.REQUEST_FIELDS + ("traveler_origin", "traveler_revision", "for_relative_name")
-    if traveler is not None:
-        request_fields += ("max_price", "comment")
+                                     "traveler_accept_hash": acceptance_hash}, *offer_checks)
+    if displayed_offer_version is not None:
+        request_fields = _DISPLAYED_REQUEST_FIELDS
+    else:
+        request_fields = request_segments.REQUEST_FIELDS + ("traveler_origin", "traveler_revision", "for_relative_name")
+        if traveler is not None:
+            request_fields += ("max_price", "comment")
     claimed = session.execute(
         update(RideRequest)
         .where(RideRequest.id == req.id, RideRequest.status == "active",
@@ -1651,8 +1692,13 @@ def confirm_request_traveler(
     return {"booking_id": booking.id}
 
 
+class DisplayedOfferAcceptance(BaseModel):
+    offer_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+
 @router.post("/responses/{response_id}/accept")
-def accept_response(response_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+def accept_response(response_id: int, body: DisplayedOfferAcceptance | None = None,
+                    user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Принять цену, которая сейчас на столе → Ride+Booking. Возвращает booking_id.
 
     Принимает ТОТ, ЧЕЙ ХОД: пассажир — цену водителя, водитель — встречную цену пассажира.
@@ -1679,7 +1725,7 @@ def accept_response(response_id: int, user: User = Depends(current_user), sessio
     if resp.status == "declined":
         raise herr(409, "Торг закрыт — по этому отклику не договорились",
                    "Һатыулашыу ябылған — был яуап буйынса килешмәгәндәр")
-    if last == role and request_traveler_mode(req) == "self" and not (resp.ride_id is not None and resp.status == "accepted"):
+    if last == role and request_traveler_mode(req) == "self" and resp.status != "accepted":
         raise herr(409, "Сейчас ход другой стороны — свою же цену принять нельзя",
                    "Хәҙер икенсе яҡтың сираты — үҙ хаҡыңды ҡабул итеп булмай")
     # ⬇️ Пауза «Справедливости» (§2) на ОБЕИХ сторонах. Торг — это две двери, а гейт стоял
@@ -1707,7 +1753,10 @@ def accept_response(response_id: int, user: User = Depends(current_user), sessio
                        "Был водитель хәҙер юлға сыҡмай. Заявка актив — башҡа яуапты көт.")
         raise herr(409, "Пассажир сейчас не может оформить поездку. Попробуй другую заявку.",
                    "Пассажир хәҙер сәфәр аса алмай. Башҡа заявканы ҡарап ҡара.")
-    booking = accept_request_response(session, resp, actor=user, expected_terms=_response_terms(resp))
+    booking = accept_request_response(
+        session, resp, actor=user, expected_terms=_response_terms(resp),
+        displayed_offer_version=(body.offer_version or "") if body else "",
+    )
     return {"booking_id": booking.id}
 
 

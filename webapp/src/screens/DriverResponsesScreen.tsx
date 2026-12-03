@@ -111,7 +111,7 @@ export default function DriverResponsesScreen() {
         load();
         return;
       }
-      const { booking_id } = await acceptResponse(r.id, ac.signal);
+      const { booking_id } = await acceptResponse(r.id, r.offer_version, ac.signal);
       if (!current() || ac.signal.aborted) return;
       track("accept_response");
       navigate(`/trip/${booking_id}`);
@@ -153,11 +153,11 @@ export default function DriverResponsesScreen() {
     setBusyId(r.id);
     setErr(null);
     try {
-      const updated = await counterOffer(r.id, Math.round(value), "", ac.signal);
+      await counterOffer(r.id, Math.round(value), "", ac.signal);
       if (!current() || ac.signal.aborted) return;
-      setRows((prev) => prev.map((x) => (x.id === r.id ? updated : x)));
       setCounterFor(null);
       setPrice("");
+      load();
     } catch (e) {
       if (!current()) return;
       setErr({

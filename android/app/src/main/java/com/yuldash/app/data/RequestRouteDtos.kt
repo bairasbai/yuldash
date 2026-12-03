@@ -42,7 +42,7 @@ data class ResponseDto(
     val requestDesiredAt: String? = null,
     val rideId: Int? = null, val rideFromCity: String = "", val rideToCity: String = "", val rideDepartAt: String = "",
     val pickupStop: String? = null, val dropoffStop: String? = null,
-    val acceptedBookingId: Int? = null, val requestId: Int? = null,
+    val acceptedBookingId: Int? = null, val requestId: Int? = null, val offerVersion: String? = null,
 ) {
     /** Что показывать как цену: пока торга не было — первое предложение водителя. */
     val onTable: Int get() = if (currentPrice > 0) currentPrice else price
@@ -101,7 +101,7 @@ internal fun JSONObject.toResponseDto() = ResponseDto(
     canCounter = optBoolean("can_counter"), canAccept = optBoolean("can_accept"),
     canConfirmTraveler = optBoolean("can_confirm_traveler"),
     travelerWaitingForOwner = optBoolean("traveler_waiting_for_owner"),
-    bargainHistory = optString("bargain_history"),
+    bargainHistory = optString("bargain_history"), offerVersion = opt("offer_version") as? String,
     driverVerified = optBoolean("driver_verified"),
     driverTripsCount = optInt("driver_trips_count"),
     driverCar = optString("driver_car"),

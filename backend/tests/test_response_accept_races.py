@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+from offer_consent_support import accept_displayed_offer
 import pytest
 from fastapi import HTTPException
 from sqlmodel import Session, select
@@ -53,7 +54,7 @@ def test_preloaded_accept_cannot_accept_the_passengers_own_counter(client, user_
         assert refused.value.status_code == 409
     assert_state(rid, reqid, respid, status="offered", seats=3)
     # Теперь принять встречную цену вправе водитель — правильный ход остаётся рабочим.
-    accepted = client.post(f"/responses/{respid}/accept", headers=driver["auth"])
+    accepted = accept_displayed_offer(client, respid, driver["auth"])
     assert accepted.status_code == 200, accepted.text
     assert_state(rid, reqid, respid, status="accepted", seats=2 if bound else 3, price=300)
 
@@ -67,7 +68,7 @@ def test_stale_response_write_cannot_overwrite_an_accepted_booking(client, user_
     with Session(engine) as stale:
         old = stale.get(RequestResponse, respid)
         assert old.status == "offered"
-        accepted = client.post(f"/responses/{respid}/accept", headers=passenger["auth"])
+        accepted = accept_displayed_offer(client, respid, passenger["auth"])
         assert accepted.status_code == 200, accepted.text
         # Это та же единственная точка записи, которой пользуются HTTP counter/decline/withdraw.
         # Проверяем условие в настоящей БД со СТАРЫМ объектом, а не последующий Python if.
@@ -90,7 +91,7 @@ def test_concurrent_mutations_keep_booking_and_response_consistent(client, user_
     def attempt(which):
         ready.wait(timeout=10)
         if which == "accept":
-            return client.post(f"/responses/{respid}/accept", headers=passenger["auth"]).status_code
+            return accept_displayed_offer(client, respid, passenger["auth"]).status_code
         if which == "withdraw":
             return client.delete(f"/responses/{respid}", headers=driver["auth"]).status_code
         return client.post(f"/responses/{respid}/{which}", headers=passenger["auth"],

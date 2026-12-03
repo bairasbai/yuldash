@@ -75,6 +75,7 @@ class OfferAcceptanceRecoveryTest {
             .put("bargain_rounds", if (actor == Page.Driver) 1 else 0)
             .put("last_offer_by", if (actor == Page.Driver) "passenger" else "driver")
             .put("can_accept", actor == viewer && !booked.get())
+            .put("offer_version", "a".repeat(32))
         if (actor == viewer) actorReads.incrementAndGet()
         if (booked.get()) offer.put("accepted_booking_id", 42)
         return MockResponse().setBody(JSONObject().put("items", JSONArray().put(offer)).toString())
@@ -102,6 +103,9 @@ class OfferAcceptanceRecoveryTest {
                         if (auth == "Bearer qa-driver") offerList(actor, Page.Driver) else MockResponse().setResponseCode(403)
                     }
                     "POST /responses/17/accept" -> {
+                        if (JSONObject(request.body.readUtf8()).optString("offer_version") != "a".repeat(32)) {
+                            return MockResponse().setResponseCode(409)
+                        }
                         val attempt = posts.incrementAndGet()
                         if (auth != actorBearer) return MockResponse().setResponseCode(403)
                         if (attempt == 1) {

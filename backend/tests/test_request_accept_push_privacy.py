@@ -5,6 +5,7 @@
 где пассажирка садится и выходит. Как в пуше «Новая бронь» (PR186): маршрут РЕЙСА и пометка
 «· посадка по пути» без названия села. Само место водитель видит в приложении.
 """
+from offer_consent_support import accept_displayed_offer
 from sqlmodel import Session, select
 
 from app.db import engine
@@ -21,7 +22,7 @@ def _accepted_push(client, user_factory, *, frm, to, bound=True):
     body = {"ride_id": rid, "price": 450} if bound else {"price": 450}
     r = client.post(f"/requests/{reqid}/respond", headers=driver["auth"], json=body)
     assert r.status_code == 200, r.text
-    a = client.post(f"/responses/{r.json()['id']}/accept", headers=passenger["auth"])
+    a = accept_displayed_offer(client, r.json()['id'], passenger["auth"])
     assert a.status_code == 200, a.text
     with Session(engine) as s:
         rows = s.exec(select(Notification).where(

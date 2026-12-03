@@ -12,7 +12,7 @@
 //  Все ручки требуют role == "admin" (иначе 403). До мержа release на прод — 404/405 (мягко).
 // ================================================================
 import { apiGet, apiPost, apiDelete, getToken, isOwnApiUrl } from "./client";
-import type { ResponseItem } from "./requests";
+import { acceptResponse, type ResponseItem } from "./requests";
 import type { Parcel } from "./parcels";
 
 // ----------------------------- 2. Заявка за юзера -----------------------------
@@ -38,8 +38,10 @@ export function adminRequestResponses(requestId: number, signal?: AbortSignal): 
 }
 
 /** POST /responses/{id}/accept — принять отклик ЗА пользователя (создаёт поездку+бронь). */
-export function adminAcceptResponse(responseId: number): Promise<{ booking_id: number }> {
-  return apiPost<{ booking_id: number }>(`/responses/${responseId}/accept`);
+export function adminAcceptResponse(
+  responseId: number, offerVersion: string | null | undefined,
+): Promise<{ booking_id: number }> {
+  return acceptResponse(responseId, offerVersion);
 }
 
 // ----------------------------- 4. Модерация водителей -----------------------------
