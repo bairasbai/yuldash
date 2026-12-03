@@ -75,6 +75,45 @@ class ColdTripPassportRepositoryTest {
         assertNotNull(load(nextGeneration, prepared.pass))
     }
 
+    @Test fun firstRoleAfterRestartDoesNotTransferThePreviousPayloadTicket() = runBlocking {
+        val previous = fixture()
+        repeat(50) { requireNotNull(previous.gate.ticket()) }
+        assertEquals(SnapshotPersistence.COMMITTED, previous.save(SnapshotState("passenger", "confirmed")))
+        fun savedRecord() = JSONObject(previous.disk.read(previous.owner.namespace)!!)
+            .getJSONObject("records").getJSONObject("11")
+        val original = savedRecord()
+
+        val reopened = SnapshotCoreFixture(previous.disk, previous.owner)
+        val role = reopened.read(SnapshotCoreFixture.ONBOARD, SnapshotAuthorityKind.ROLE, route = null, rideId = null)
+        assertEquals(SnapshotPersistence.COMMITTED, reopened.repo.observe(role.request.ticket, 11,
+            SnapshotCoreFixture.ONBOARD, permit = role.permit))
+        val afterRole = savedRecord()
+        assertEquals(original.getLong("payload_ticket"), afterRole.getLong("payload_ticket"))
+        assertEquals(original.getString("process"), afterRole.getString("payload_process"))
+        assertEquals(role.request.ticket.process, afterRole.getString("process"))
+        assertFalse(afterRole.getString("process") == afterRole.getString("payload_process"))
+        assertEquals(original.getJSONObject("payload_stamp").toString(), afterRole.getJSONObject("payload_stamp").toString())
+
+        val fresh = save(reopened, "after-role-in-new-process")
+        val restored = requireNotNull(load(SnapshotCoreFixture(previous.disk, previous.owner), fresh.pass))
+        assertEquals("onboard", restored.snapshot.state.status)
+        assertEquals(fresh.permit.ticket.sequence, restored.snapshot.payloadTicket)
+        assertEquals(fresh.permit.ticket.process, restored.snapshot.payloadProcess)
+        assertFalse(savedRecord().has("payload_process"))
+        assertEquals(fresh.pass.boardingCode, restored.pass.boardingCode)
+    }
+
+    @Test fun addingForeignPayloadProcessCannotReuseAColdGrant() = runBlocking {
+        val f = fixture()
+        val prepared = save(f)
+        val document = JSONObject(f.disk.read(f.owner.namespace)!!)
+        val saved = document.getJSONObject("records").getJSONObject("11")
+        assertFalse(saved.has("payload_process"))
+        saved.put("payload_process", UUID.randomUUID().toString())
+        assertTrue(f.disk.write(f.owner.namespace, document.toString()))
+        assertNull(load(SnapshotCoreFixture(f.disk, f.owner), prepared.pass))
+    }
+
     @Test fun oldSchemaV2RecordWithoutGrantNeverBecomesColdAuthority() = runBlocking {
         val f = fixture()
         assertEquals(SnapshotPersistence.COMMITTED, f.save())
