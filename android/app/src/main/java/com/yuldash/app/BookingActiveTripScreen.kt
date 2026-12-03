@@ -646,6 +646,11 @@ internal fun BookingScreen(
                 item { PendingBookingNotice(details?.manualRequestExpiresAt) }
             } else if (bookingCancelled) {
                 item { BookingCancelledCard(declined = details?.declined == true) }   // RideshareDecline.kt
+                if (bookingId != null && details?.role == "passenger" && details.overbookingReportDriverId > 0) {
+                    item(key = "cancelled-booking-report") {
+                        PassengerAfterTripReport(bookingId, details.overbookingReportDriverId, details.driverName, PassengerReportStage.Cancelled)
+                    }
+                }
                 if (bookingId != null && details?.role == "passenger") item(key = "passenger-trip-status") {
                     CancelledPassengerStatusRecoveryCard(bookingId, detailsSession, ::isBookingDisplayCurrent)
                 }

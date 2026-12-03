@@ -15,7 +15,7 @@ from sqlmodel import Session, select
 from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
-from .. import ride_booking_policy, ride_seats
+from .. import ride_booking_policy, ride_seats, rideshare_overbooking
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -470,6 +470,7 @@ class BookingDetailsOut(BaseModel):
     # Отменена, когда пассажир был в машине (23.10.2026): экран не закрывается сам, а ведёт к SOS.
     cancelled_in_transit: bool = False
     cancelled_in_transit_at: Optional[datetime] = None
+    overbooking_report_driver_id: Optional[int] = None
     boarding_undo_pending: bool = False
     boarding_undo_request_id: Optional[str] = None
     boarding_undo_wait_sec: int = 0
@@ -1056,6 +1057,12 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     unlocked = booking_contacts_open(booking, ride, now)
     is_driver = ride.driver_id == user.id
     in_transit = cancelled_in_transit(booking)
+    # После отмены до посадки путь к разбору остаётся в приватных деталях брони.
+    can_report_overbooking = (
+        not is_driver and not in_transit and booking.status == BookingStatus.cancelled
+        and rideshare_overbooking.reportable_booking(booking, ride)
+        and booking.cancelled_at is not None and booking.cancelled_at + PROBLEM_REPORT_WINDOW > now
+    )
     # Машина и госномер остаются у пассажира, которого высадили в пути (23.10.2026): по ним родные
     # и полиция ищут машину — в окне связи после поездки, не навсегда. Телефон водителя — нет:
     # связь после отмены — через SOS и разбор.
@@ -1138,6 +1145,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "minor_guardian_phone": (booking.minor_guardian_phone if guardian_visible else ""),
         "front_seat": bool(booking.front_seat),
         "cancelled_in_transit": in_transit,
+        "overbooking_report_driver_id": ride.driver_id if can_report_overbooking else None,
         "cancelled_in_transit_at": booking.cancelled_at if in_transit and not is_driver else None,
         **_boarding_undo_fields(booking),
         "onboard_at": booking.onboard_at,

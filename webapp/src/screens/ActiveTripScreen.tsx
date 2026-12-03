@@ -1271,6 +1271,10 @@ export default function ActiveTripScreen() {
       {st === "done" && details.role === "passenger" && (trip?.problem_report_sec ?? 0) > 0 && (
         <BoardingWait bookingId={bookingId} driverId={trip?.peer_id} driverName={details.driver_name} stage="after" />
       )}
+      {st === "cancelled" && details.role === "passenger" && Boolean(details.overbooking_report_driver_id) && (
+        <BoardingWait bookingId={bookingId} driverId={details.overbooking_report_driver_id ?? undefined}
+          driverName={details.driver_name} stage="cancelled" />
+      )}
 
     </>
   );

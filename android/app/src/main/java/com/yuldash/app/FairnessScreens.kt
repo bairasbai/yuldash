@@ -144,37 +144,6 @@ private val FairTouch = 48.dp      // минимальная тач-цель
 private val FairIcon = 20.dp       // иконка в строке/значке
 private val FairHeroMin = 104.dp   // = 48 + 8 + 48: главное число вровень с двумя счётчиками
 
-// Типы споров — ровно те, что принимает сервер (safety_logic.INCIDENT_TYPES).
-// Неизвестный тип он отвергнет, поэтому список здесь и там должен совпадать.
-internal data class IncidentTypeUi(val key: String, val ru: String, val ba: String)
-
-internal val incidentTypesRide = listOf(
-    IncidentTypeUi("rude", "Нагрубили", "Ҡупал һөйләште"),
-    IncidentTypeUi("unsafe", "Опасная езда", "Хәүефле йөрөтөү"),
-    IncidentTypeUi("non_payment", "Не заплатили", "Түләмәнеләр"),
-    IncidentTypeUi("overcharge", "Взяли больше договорённого", "Килешкәндән артыҡ алдылар"),
-    IncidentTypeUi("route_detour", "Повезли не той дорогой", "Икенсе юлдан алып барҙылар"),
-    IncidentTypeUi("passenger_no_show", "Пассажир не вышел", "Юлаусы сыҡманы"),
-    IncidentTypeUi("driver_no_show", "Водитель не приехал", "Водитель килмәне"),
-    IncidentTypeUi("harassment", "Приставания, угрозы", "Бәйләнеү, янау"),
-    IncidentTypeUi("rules_violation", "Нарушение правил", "Ҡағиҙәләрҙе боҙоу"),
-)
-
-// Типы по доставке — заведены на сервере и теперь достижимы (у спора появилась привязка к посылке).
-internal val incidentTypesParcel = listOf(
-    IncidentTypeUi("parcel_damage", "Посылку повредили", "Бандеролде боҙғандар"),
-    IncidentTypeUi("parcel_lost", "Посылка пропала", "Бандероль юғалған"),
-    IncidentTypeUi("parcel_delay", "Сильно опоздали", "Бик һуңланылар"),
-    IncidentTypeUi("recipient_absent", "Получателя не было", "Алыусы юҡ ине"),
-    IncidentTypeUi("wrong_contents", "Внутри не то", "Эсендә башҡа нәмә"),
-)
-
-@Composable
-internal fun incidentTypeLabel(key: String): String =
-    (incidentTypesRide + incidentTypesParcel).firstOrNull { it.key == key }
-        ?.let { appText(it.ru, it.ba) }
-        ?: appText("Спор", "Бәхәс")
-
 @Composable
 internal fun incidentStatusLabel(status: String): String = when (status) {
     "awaiting_response" -> appText("Ждём объяснения", "Аңлатма көтәбеҙ")
@@ -1400,13 +1369,15 @@ internal fun FileIncidentDialog(
     ownerGeneration: Long? = null,
     isCurrentParent: () -> Boolean = { true },
     initialType: String = "",   // тип, с которого начать («Пассажир не вышел» по брони «в пути»); пусто — выбор открыт
+    allowOverbooking: Boolean = false,
 ) {
     val generation = remember { ownerGeneration ?: ApiClient.queueSessionGeneration() }
     val session by ApiClient.sessionChanges.collectAsState()
     if (session != generation || !ApiClient.isCurrentSession(generation) ||
         (ownerGeneration != null && ownerGeneration != generation)) return
     key(respondentId, bookingId, orderId, generation) {
-        FileIncidentContent(respondentId, respondentName, bookingId, orderId, onDismiss, onFiled, generation, isCurrentParent, initialType)
+        FileIncidentContent(respondentId, respondentName, bookingId, orderId, onDismiss, onFiled,
+            generation, isCurrentParent, initialType, allowOverbooking && bookingId != null && orderId == null)
     }
 }
 
@@ -1414,7 +1385,7 @@ internal fun FileIncidentDialog(
 private fun FileIncidentContent(
     respondentId: Int, respondentName: String, bookingId: Int?, orderId: Int?,
     onDismiss: () -> Unit, onFiled: (IncidentDto) -> Unit,
-    generation: Long, isCurrentParent: () -> Boolean, initialType: String,
+    generation: Long, isCurrentParent: () -> Boolean, initialType: String, allowOverbooking: Boolean,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1486,7 +1457,8 @@ private fun FileIncidentContent(
                 ) { open ->
                     if (open) {
                         Column(verticalArrangement = Arrangement.spacedBy(FairGapTight)) {
-                            incidentTypesRide.forEach { t ->
+                            val types = if (allowOverbooking) incidentTypesRide + overbookingIncident else incidentTypesRide
+                            types.forEach { t ->
                                 IncidentTypeOption(
                                     label = appText(t.ru, t.ba),
                                     selected = type == t.key,

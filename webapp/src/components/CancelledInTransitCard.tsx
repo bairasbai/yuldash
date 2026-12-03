@@ -141,6 +141,7 @@ export default function CancelledInTransitCard({
               respondentId={driverId!}
               respondentName={driverName.trim() || appText("водителя", "йөрөтөүсене")}
               bookingId={bookingId}
+              allowOverbooking
               onCancel={() => setOpen(false)}
               onFiled={() => {
                 setOpen(false);

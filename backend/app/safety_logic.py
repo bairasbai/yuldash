@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from . import ride_seats          # RS-02 А: возврат мест на участке снятой брони
-from . import trip_wake
+from . import rideshare_overbooking, trip_wake
 from .config import settings
 from .errors import herr
 from .models import (Booking, BookingStatus, DriverProfile, Incident, Rating, Ride, RideStatus,
@@ -25,7 +25,7 @@ from .timeutil import utcnow
 INCIDENT_TYPES: set[str] = {
     # A. Попутки и такси
     "passenger_no_show", "driver_no_show", "non_payment", "rude", "unsafe",
-    "harassment", "route_detour", "overcharge", "rules_violation",
+    "harassment", "route_detour", "overcharge", "rules_violation", rideshare_overbooking.INCIDENT_TYPE,
     # B. Курьер / посылки
     "parcel_damage", "parcel_lost", "parcel_delay", "recipient_absent", "wrong_contents",
 }
@@ -716,6 +716,7 @@ def apply_incident_resolution(
     if not gone:                  # заглушку удалённого аккаунта в БД не пишем
         session.add(prof)
 
+    was_confirmed_overbooking = rideshare_overbooking.confirmed_fault(incident)
     incident.resolution = resolution
     incident.fault = (fault or "").strip()
     incident.resolution_note = clamp(note, 2000)
@@ -724,8 +725,12 @@ def apply_incident_resolution(
     incident.resolved_at = now
     incident.updated_at = now
     incident.status = "resolved"
+    rideshare_overbooking.record_verdict(session, incident, now)
     if incident.appeal_status == "requested":
-        incident.appeal_status = "overturned" if incident.resolution in ("dismissed", "mutual_resolved") else "upheld"
+        overturned = incident.resolution in ("dismissed", "mutual_resolved") or (
+            was_confirmed_overbooking and not rideshare_overbooking.confirmed_fault(incident)
+        )
+        incident.appeal_status = "overturned" if overturned else "upheld"
     session.add(incident)
     session.commit()
     session.refresh(incident)

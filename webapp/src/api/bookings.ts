@@ -96,6 +96,7 @@ export interface BookingRow extends ManualBookingFields {
 
 /** Детали брони — экран Booking (GET /bookings/{id}/details). */
 export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
+  overbooking_report_driver_id?: number | null;
   driver_pay_methods?: DriverPayMethod[];
   card_payment?: false;
   /** Сервер разрешил оценку; чужие звёзды не раскрываются. */
