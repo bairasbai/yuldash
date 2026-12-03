@@ -12,6 +12,7 @@
 //  Все ручки требуют role == "admin" (иначе 403). До мержа release на прод — 404/405 (мягко).
 // ================================================================
 import { apiGet, apiPost, apiDelete, getToken, isOwnApiUrl } from "./client";
+import type { DetourContext } from "./incidents";
 import { acceptResponse, type ResponseItem } from "./requests";
 import type { Parcel } from "./parcels";
 
@@ -731,18 +732,6 @@ export function handleSos(id: number, note = ""): Promise<{ ok: boolean; status:
 }
 
 // ----------------------------- 20. Разбор споров -----------------------------
-export interface DetourContext {
-  kind: "pickup" | "dropoff";
-  proposal_version: number;
-  agreed_at: string;
-  departed_at: string;
-  boarded_at: string | null;
-  cancelled_at: string | null;
-  completed_at: string | null;
-  passenger_confirmed_at: string | null;
-  driver_reported_emergency: string | null;
-}
-
 /** Спор глазами админа: обе версии, телефоны сторон (чтобы позвонить), фото. */
 export interface AdminIncident {
   id: number;

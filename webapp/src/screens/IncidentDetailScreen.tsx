@@ -7,7 +7,7 @@
 //  целиком, включая причину: «наказали и не объяснили» — худшее,
 //  что можно сделать с человеком, который вёз соседа.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, API_BASE, isOwnApiUrl } from "../api/client";
@@ -31,9 +31,15 @@ import {
   lateDisruptionResolutionLabel,
 } from "../utils/lateDisruption";
 import { incidentStatusLabel } from "./FairnessCenterScreen";
+import { DETOUR_TITLE, DETOUR_TYPE, canAppealDetour, canRespondToDetour, detourKindLabel, detourResolutionLabel } from "../utils/detourIncident";
 
 type Status = "loading" | "error" | "ready";
-type Sheet = "none" | "respond" | "appeal" | "peace";
+type DetourAction = "respond" | "appeal";
+type Sheet = "none" | DetourAction | "peace";
+
+function mayEditDetour(incident: Incident, action: DetourAction) {
+  return action === "respond" ? canRespondToDetour(incident) : canAppealDetour(incident);
+}
 
 /** Защищённые фото лежат на нашем сервере: путь → полный адрес. */
 /**
@@ -60,6 +66,16 @@ export default function IncidentDetailScreen() {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const routeScope = useRef<AbortController | null>(null);
+  const [detourForm, setDetourForm] = useState<{ id: number; kind: DetourAction; revision: number | null } | null>(null);
+  const detour = inc?.type === DETOUR_TYPE;
+
+  function openEditor(kind: DetourAction) {
+    setSheet(kind);
+    setDraft("");
+    setErr("");
+    setDetourForm(inc && detour ? { id: inc.id, kind, revision: inc.detour_revision ?? null } : null);
+  }
 
   const load = useCallback(
     (signal?: AbortSignal) => {
@@ -83,47 +99,92 @@ export default function IncidentDetailScreen() {
 
   useEffect(() => {
     const ac = new AbortController();
+    routeScope.current = ac;
+    setSheet("none");
+    setDraft("");
+    setErr("");
+    setBusy(false);
+    setDetourForm(null);
     load(ac.signal);
     return () => ac.abort();
   }, [load]);
 
+  function message(error: unknown) {
+    return error instanceof ApiError && error.message
+      ? error.message
+      : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.");
+  }
+
+  async function refreshDetour() {
+    const signal = routeScope.current?.signal;
+    if (busy || !inc || !detourForm || inc.id !== incidentId || !signal || signal.aborted) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const refreshed = await fetchIncident(inc.id, signal);
+      if (signal.aborted) return;
+      setInc(refreshed);
+      if (refreshed.type === DETOUR_TYPE && mayEditDetour(refreshed, detourForm.kind)) {
+        setDetourForm({ ...detourForm, revision: refreshed.detour_revision ?? null });
+      } else {
+        setSheet("none");
+        setDraft("");
+        setDetourForm(null);
+        setErr(appText("Состояние разбора изменилось. Это действие уже недоступно.",
+          "Бәхәсте ҡарау хәле үҙгәрҙе. Был ғәмәл башҡарыла алмай."));
+      }
+    } catch (error) {
+      if (!signal.aborted) setErr(message(error));
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
   async function submit(kind: Sheet) {
-    if (busy || !inc) return;
+    const signal = routeScope.current?.signal;
+    if (busy || !inc || inc.id !== incidentId || !signal || signal.aborted) return;
+    const revision = detourForm?.id === inc.id && detourForm.kind === kind ? detourForm.revision : null;
+    if (detour && (revision == null || (kind !== "respond" && kind !== "appeal") || !mayEditDetour(inc, kind))) return;
     setBusy(true);
     setErr("");
     try {
       const text = draft.trim();
       const updated =
         kind === "respond"
-          ? await respondIncident(inc.id, text)
+          ? await respondIncident(inc.id, text, [], revision ?? undefined)
           : kind === "appeal"
-            ? await appealIncident(inc.id, text)
+            ? await appealIncident(inc.id, text, revision ?? undefined)
             : await withdrawIncident(inc.id);
+      if (signal.aborted) return;
       setInc(updated);
       setSheet("none");
       setDraft("");
-    } catch (e) {
-      setErr(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
-      );
+      setDetourForm(null);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (detourForm && detour && error instanceof ApiError && error.status === 409) {
+        setDetourForm({ ...detourForm, revision: null });
+      }
+      setErr(message(error));
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }
 
   const disruption = inc?.type === LATE_DISRUPTION_TYPE;
-  const canRespond = inc?.status === "awaiting_response" && inc.my_role === "respondent";
+  const canRespond = inc && (detour ? canRespondToDetour(inc) : inc.status === "awaiting_response" && inc.my_role === "respondent");
   const canPeace =
-    inc != null && !disruption && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
-  const canAppeal = inc?.status === "resolved" && !inc.appeal_text &&
-    (!disruption || (inc.my_role === "respondent" && !inc.appeal_status && inc.resolution === LATE_DISRUPTION_CONFIRMED));
+    inc != null && !disruption && !detour && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
+  const canAppeal = inc && (detour ? canAppealDetour(inc) : inc.status === "resolved" && !inc.appeal_text &&
+    (!disruption || (inc.my_role === "respondent" && !inc.appeal_status && inc.resolution === LATE_DISRUPTION_CONFIRMED)));
+  const refreshNeeded = detour && detourForm?.revision == null;
 
   return (
     <>
       <SubHeader
-        title={status === "ready" && disruption ? appText(...LATE_DISRUPTION_TITLE) : appText("Разбор спора", "Бәхәсте ҡарау")}
+        title={status === "ready" && detour ? appText(...DETOUR_TITLE)
+          : status === "ready" && disruption ? appText(...LATE_DISRUPTION_TITLE)
+          : appText("Разбор спора", "Бәхәсте ҡарау")}
         onBack={() => navigate(-1)}
       />
 
@@ -142,7 +203,7 @@ export default function IncidentDetailScreen() {
         </div>
       )}
 
-      {status === "ready" && inc && (
+      {status === "ready" && inc?.id === incidentId && (
         <>
           <div className="act-card">
             <div className="act-card__title">
@@ -160,6 +221,10 @@ export default function IncidentDetailScreen() {
               )}
             </p>
           </div>
+
+          {detour && inc.detour_context && (
+            <p className="act-card__text">{detourKindLabel(inc.detour_context.kind, appText)}</p>
+          )}
 
           {/* Версия заявителя */}
           <h2 className="section-title">
@@ -239,17 +304,18 @@ export default function IncidentDetailScreen() {
           )}
 
           {/* Решение */}
-          {(inc.status === "resolved" || (disruption && inc.status === "appealed" && !!inc.resolution)) && (
+          {(inc.status === "resolved" || ((disruption || detour) && inc.status === "appealed" && !!inc.resolution)) && (
             <>
               <h2 className="section-title">{appText("Решение", "Ҡарар")}</h2>
               <div className="act-card act-card--mint">
                 {disruption && <div className="act-card__title">{lateDisruptionResolutionLabel(inc.resolution, appText)}</div>}
+                {detour && <div className="act-card__title">{detourResolutionLabel(inc.resolution, appText)}</div>}
                 {(!disruption || !!inc.resolution_note) && (
                   <p className="act-card__text" style={{ margin: 0 }}>
                     {inc.resolution_note || appText("Решение принято.", "Ҡарар ҡабул ителде.")}
                   </p>
                 )}
-                {!disruption && inc.compensation_kop > 0 && (
+                {!disruption && !detour && inc.compensation_kop > 0 && (
                   <div className="info-row" style={{ marginTop: 10 }}>
                     <span className="info-row__k">{appText("Компенсация", "Компенсация")}</span>
                     <span className="info-row__v">{rubLabel(inc.compensation_kop)}</span>
@@ -270,13 +336,15 @@ export default function IncidentDetailScreen() {
             <div className="act-card">
               <div className="act-card__title">
                 <IconWarn size={18} /> {appText("Апелляция", "Ялыу")}
-                {disruption && lateDisruptionAppealSuffix(inc.appeal_status, appText)}
+                {(disruption || detour) && lateDisruptionAppealSuffix(inc.appeal_status, appText)}
               </div>
               <p className="act-card__text" style={{ marginBottom: 0 }}>
                 {inc.appeal_text}
               </p>
             </div>
           )}
+
+          {sheet === "none" && detour && err && <p className="auth__error" role="alert">{err}</p>}
 
           {/* Действия — по одному экрану за раз, без «стены кнопок» */}
           {sheet === "none" && (
@@ -296,10 +364,7 @@ export default function IncidentDetailScreen() {
                     type="button"
                     className="btn-primary"
                     style={{ width: "100%" }}
-                    onClick={() => {
-                      setSheet("respond");
-                      setDraft("");
-                    }}
+                    onClick={() => openEditor("respond")}
                   >
                     {appText("Отправить объяснение", "Аңлатманы ебәреү")}
                   </button>
@@ -343,10 +408,7 @@ export default function IncidentDetailScreen() {
                     type="button"
                     className="btn-soft"
                     style={{ width: "100%" }}
-                    onClick={() => {
-                      setSheet("appeal");
-                      setDraft("");
-                    }}
+                    onClick={() => openEditor("appeal")}
                   >
                     {appText("Подать апелляцию", "Ялыу бирергә")}
                   </button>
@@ -375,27 +437,33 @@ export default function IncidentDetailScreen() {
                   {appText("До 2000 знаков", "2000 билдәгә тиклем")}
                 </span>
               </label>
-              {err && <div className="auth__error">{err}</div>}
+              {err && <div className="auth__error" role="alert">{err}</div>}
               <div className="act-card__actions">
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={() => submit(sheet)}
-                  disabled={busy || !draft.trim()}
-                >
-                  {busy
-                    ? appText("Отправляем…", "Ебәрәбеҙ…")
-                    : sheet === "respond"
-                      ? appText("Отправить", "Ебәреү")
-                      : appText("Подать", "Бирергә")}
-                </button>
+                {refreshNeeded ? (
+                  <button type="button" className="btn-primary" onClick={refreshDetour} disabled={busy}>
+                    {appText("Обновить разбор", "Ҡарауҙы яңыртыу")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => submit(sheet)}
+                    disabled={busy || !draft.trim()}
+                  >
+                    {busy
+                      ? appText("Отправляем…", "Ебәрәбеҙ…")
+                      : sheet === "respond" ? appText("Отправить", "Ебәреү") : appText("Подать", "Бирергә")}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn-ghost"
+                  disabled={detour && busy}
                   onClick={() => {
                     setSheet("none");
                     setDraft("");
                     setErr("");
+                    setDetourForm(null);
                   }}
                 >
                   {appText("Отмена", "Баш тартыу")}

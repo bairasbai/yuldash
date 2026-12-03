@@ -19,8 +19,8 @@ import {
   fetchAdminIncidents,
   resolveIncident,
   type AdminIncident,
-  type DetourContext,
 } from "../api/admin";
+import type { DetourContext } from "../api/incidents";
 import { SubHeader } from "./ConsentsScreen";
 import { RideCardSkeleton, ErrorState, EmptyStateCard } from "../components/States";
 import { NearbyChip } from "../components/adminUi";
@@ -36,8 +36,7 @@ import {
   lateDisruptionResolutionLabel,
 } from "../utils/lateDisruption";
 
-const DETOUR_TYPE = "rideshare_agreed_detour";
-const DETOUR_CONFIRMED = "detour_violation_confirmed";
+import { DETOUR_CONFIRMED, DETOUR_TITLE, DETOUR_TYPE, detourResolutionLabel } from "../utils/detourIncident";
 const DETOUR_RESOLUTIONS = [
   { key: DETOUR_CONFIRMED, fault: "respondent", ru: "Подтвердить нарушение", ba: "Ҡағиҙә боҙолоуын раҫларға" },
   { key: "dismissed", fault: "none", ru: "Нарушение не подтвердилось", ba: "Ҡағиҙә боҙолоуы раҫланманы" },
@@ -73,7 +72,6 @@ function tabIcon(key: Filter, size: number) {
 
 /** Человеческое название типа спора — тот же перечень, что в приложении (FairnessScreens.kt). */
 const TYPE_LABEL: Record<string, [string, string]> = {
-  [DETOUR_TYPE]: ["Согласованный заезд сорвался", "Килешелгән өҫтәмә инеү өҙөлдө"],
   rude: ["Нагрубили", "Ҡупал һөйләште"],
   unsafe: ["Опасная езда", "Хәүефле йөрөтөү"],
   non_payment: ["Не заплатили", "Түләмәнеләр"],
@@ -236,6 +234,7 @@ export default function AdminIncidentsScreen() {
   }, [load, filter]);
 
   function typeLabel(t: string): string {
+    if (t === DETOUR_TYPE) return appText(...DETOUR_TITLE);
     const l = TYPE_LABEL[t];
     return l ? appText(l[0], l[1]) : appText("Спор", "Бәхәс");
   }
@@ -440,7 +439,7 @@ export default function AdminIncidentsScreen() {
                       <small>
                         {punished ? <IconWarn size={16} /> : <IconCheck size={16} />}{" "}
                         {disruption ? lateDisruptionResolutionLabel(i.resolution, appText)
-                          : i.resolution === DETOUR_CONFIRMED ? appText("Нарушение подтверждено", "Ҡағиҙә боҙолоуы раҫланды")
+                          : detour ? detourResolutionLabel(i.resolution, appText)
                           : resolutionLabel(i.resolution)}
                       </small>
                       {i.resolution_note && <p>{i.resolution_note}</p>}
