@@ -2445,6 +2445,10 @@ object ApiClient {
     suspend fun completeRide(rideId: Int): Result<Unit> =
         OfflineTripSnapshotHooks.rideTerminal(rideId) { generation -> call("POST", "/rides/$rideId/complete", JSONObject(), auth = true, expectedGeneration = generation) }
 
+    suspend fun confirmRideSeatReview(rideId: Int, termsVersion: Long, generation: Long): Result<RideSeatReviewDto> =
+        call("POST", "/rides/$rideId/seat-review", JSONObject().put("terms_version", termsVersion),
+            auth = true, expectedGeneration = generation).mapCatching { it.toRideSeatReviewDto() }
+
     suspend fun closeRideBoarding(rideId: Int): Result<Unit> =
         call("POST", "/rides/$rideId/close-boarding", null, auth = true).map { }
 
@@ -7006,18 +7010,6 @@ data class SupportTicketDto(
     val createdAt: String,
     val updatedAt: String,
     val messages: List<SupportMessageDto>,
-)
-
-/** Один совет по поездке: код + готовый текст на двух языках (сочиняет сервер). */
-data class RideTipDto(val code: String, val ru: String, val ba: String)
-
-/** Диагностика поездки для водителя. allGood = советов нет, всё в порядке. */
-data class RideTipsDto(
-    val rideId: Int,
-    val tips: List<RideTipDto>,
-    val allGood: Boolean,
-    val routeAvgPrice: Int?,
-    val routeSample: Int,
 )
 
 /** Строка очереди обращений у поддержки: кто написал и о чём последнее сообщение. */

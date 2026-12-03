@@ -45,7 +45,7 @@ function deepLink(n: AppNotification): string | null {
   // Старые сообщения подписчикам сохранены с ref_kind=request/ride.
   // Получатель заявки — водитель, а новой поездки — пассажир.
   if (n.type === "request_watch") return "/requests-feed";
-  if (n.type === "route_watch" && n.ref_kind === "ride") {
+  if ((n.type === "route_watch" || n.type === "ride_seat_review") && n.ref_kind === "ride") {
     return n.ref_id ? `/rides/${n.ref_id}` : null;
   }
   switch (n.ref_kind) {
@@ -94,12 +94,14 @@ function deepLink(n: AppNotification): string | null {
   }
 }
 
+const TRIP_NOTICE_TYPES = ["booking", "ride", "ride_seat_review", "taxi", "instant"];
+
 function matchesTab(n: AppNotification, tab: Tab): boolean {
   switch (tab) {
     // «Поездки» — это ВСЁ, чем человек куда-то ехал: попутка и такси.
     // Без такси половина событий не находилась ни на одной вкладке, кроме «Все».
     case "trips":
-      return n.type === "booking" || n.type === "ride" || n.type === "taxi" || n.type === "instant";
+      return TRIP_NOTICE_TYPES.includes(n.type);
     case "delivery":
       return n.type === "parcel";
     case "messages":
@@ -107,7 +109,7 @@ function matchesTab(n: AppNotification, tab: Tab): boolean {
     // «Система» — всё, что не про конкретную поездку: документы, деньги, безопасность,
     // реклама, приглашения. Раньше сюда попадал только один тип из шестнадцати.
     case "system":
-      return !["booking", "ride", "taxi", "instant", "parcel", "message"].includes(n.type);
+      return !TRIP_NOTICE_TYPES.includes(n.type) && n.type !== "parcel" && n.type !== "message";
     default:
       return true;
   }
@@ -120,6 +122,7 @@ function TypeIcon({ n }: { n: AppNotification }) {
     case "booking":
       return <IconCar size={20} />;
     case "ride":
+    case "ride_seat_review":
       return <IconRoute size={20} />;
     case "message":
       return <IconBell size={20} />;

@@ -33,6 +33,7 @@ import { DropoffStopChoice, PickupStopChoice, BookingSegmentNote } from "./Picku
 import { MeetingPointPicker } from "./MeetingPointPicker";
 import { BookingScamTip, BookingTerms } from "./BookingTerms";
 import RideCloseBoardingAction from "./RideCloseBoardingAction";
+import RideSeatReviewAction from "./RideSeatReviewAction";
 import { loadFilters } from "../filterPrefs";
 
 export default function RideSheet({
@@ -747,7 +748,10 @@ export default function RideSheet({
           <BookingScamTip key={JSON.stringify([owner?.userId, ownerGeneration])} owner={owner} />
         )}
         {owner && owner.userId === eff.driver_id ? (
-          <RideCloseBoardingAction ride={eff} onClosed={() => setFreshRide({ ...eff, boarding_closed: true })} />
+          <>
+            <RideCloseBoardingAction ride={eff} onClosed={() => setFreshRide({ ...eff, boarding_closed: true })} />
+            <RideSeatReviewAction ride={eff} />
+          </>
         ) : (!unresolved || canRetry || ownBooking) && !conflictBookingId && <button
           type="button"
           className="btn-primary sheet__cta"

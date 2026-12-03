@@ -34,7 +34,7 @@ internal fun isOwnRide(ride: Ride, myId: Int? = ApiClient.myUserId()): Boolean =
 internal fun OwnRideBar(ride: Ride) {
     Surface(color = CanonSurface, shadowElevation = CanonDepth.sheet) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = CanonSpace.lg, vertical = CanonSpace.lg)) {
-            RideCloseBoardingAction(ride)
+            RideBookingAvailabilityActions(ride)
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

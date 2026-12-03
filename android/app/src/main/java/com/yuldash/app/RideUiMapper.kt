@@ -7,7 +7,8 @@ internal fun com.yuldash.app.data.RideDto.toUiRide(): Ride = Ride(
     to = toCity,
     time = formatDepart(departAt),
     departAtIso = departAt, stopBoardingMinutes = stopBoardingMinutes,
-    hasDeparted = hasDeparted, boardingClosed = boardingClosed, directBookingPolicyV52 = directBookingPolicyV52,
+    hasDeparted = hasDeparted, boardingClosed = boardingClosed, seatReview = seatReview,
+    directBookingPolicyV52 = directBookingPolicyV52,
     canEditStopTimetable = canEditStopTimetable,
     driverId = driverId,
     driver = driverName,   // пусто оставляем; двуязычный дефолт «Водитель»/«Йөрөтөүсе» — на слое отрисовки через appText

@@ -69,6 +69,7 @@ internal data class Ride(
     val stopBoardingMinutes: List<Int> = emptyList(),
     val hasDeparted: Boolean = false,
     val boardingClosed: Boolean = false,
+    val seatReview: com.yuldash.app.data.RideSeatReviewDto? = null,
     val canEditStopTimetable: Boolean? = null,
     val directBookingPolicyV52: Boolean = false,
 )

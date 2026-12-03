@@ -26,7 +26,7 @@ const modules = {
     export const withdrawMeetingPoint=async()=>({});
     export const answerMeetingPoint=(...args)=>{globalThis.__meetPoint.calls.push(args);return globalThis.__meetPoint.answer(...args)};
     export const fetchDriverBookings=async()=>[]; export const markArriving=async()=>({}); export const markNoShow=async()=>({}); export const rateBooking=async()=>({});`,
-  rides: `export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async(id)=>null;`,
+  rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async(id)=>null;`,
   client: `export class ApiError extends Error {} globalThis.__meetPoint.ApiError=ApiError; export const getSessionGeneration=()=>"same-session";
     export const isAccountSession=()=>false,apiGet=async()=>({});`,
   ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,

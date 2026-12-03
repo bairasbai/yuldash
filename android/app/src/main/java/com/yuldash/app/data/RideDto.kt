@@ -55,6 +55,7 @@ data class RideDto(
     val stopBoardingMinutes: List<Int> = emptyList(),
     val hasDeparted: Boolean = false,
     val boardingClosed: Boolean = false,
+    val seatReview: RideSeatReviewDto? = null,
     val canEditStopTimetable: Boolean? = null,
     val directBookingPolicyV52: Boolean = false,
 )
@@ -73,6 +74,7 @@ internal fun JSONObject.toRideDto(): RideDto {
     departAt = optString("depart_at"),
     hasDeparted = optBoolean("has_departed"),
     boardingClosed = optBoolean("boarding_closed"),
+    seatReview = optJSONObject("seat_review")?.toRideSeatReviewDto(),
     canEditStopTimetable = if (isNull("can_edit_stop_timetable")) null else optBoolean("can_edit_stop_timetable"),
     directBookingPolicyV52 = optBoolean("direct_booking_policy_v52"),
     stopBoardingMinutes = optJSONArray("stop_boarding_minutes")?.let { times ->
@@ -121,3 +123,21 @@ internal fun JSONObject.toRideDto(): RideDto {
     partnerId = if (isNull("partner_id")) null else optInt("partner_id"),
 )
 }
+
+data class RideSeatReviewDto(val seats: Int, val termsVersion: Long, val confirmed: Boolean)
+
+internal fun JSONObject.toRideSeatReviewDto() = RideSeatReviewDto(
+    seats = getInt("seats"), termsVersion = getLong("terms_version"), confirmed = getBoolean("confirmed"),
+)
+
+/** Один совет по поездке: код + готовый текст на двух языках (сочиняет сервер). */
+data class RideTipDto(val code: String, val ru: String, val ba: String)
+
+/** Диагностика поездки для водителя. allGood = советов нет, всё в порядке. */
+data class RideTipsDto(
+    val rideId: Int,
+    val tips: List<RideTipDto>,
+    val allGood: Boolean,
+    val routeAvgPrice: Int?,
+    val routeSample: Int,
+)

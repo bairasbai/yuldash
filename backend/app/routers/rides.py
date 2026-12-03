@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy import and_, case, func, or_, text
 from sqlmodel import Session, select, update
 
-from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_series, ride_timetable
+from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_seat_review, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..config import settings
 from ..db import get_session
@@ -33,7 +33,7 @@ from .. import ride_seats               # RS-02 А: места по участк
 from ..ride_stops import MAX_STOPS, parse_stops, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
-from ..schemas import RideDepartureOut, RideIn, RideOut, RideSeriesIn, RideSeriesOut, RideTemplateOut
+from ..schemas import RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn, RideSeriesOut, RideTemplateOut
 from .. import stop_search
 from ..security import current_user, current_user_optional
 from ..timeutil import RIDE_PAST_GRACE_HOURS, client_dt_to_utc, utcnow
@@ -1497,12 +1497,14 @@ def my_driver_rides(
             .group_by(Booking.ride_id)
         ).all()
         booked = {ride_id: int(total or 0) for ride_id, total in booked_rows}
+        now = utcnow()
         out = [
             r.model_copy(update={
                 "seats_booked": booked.get(r.id, 0),
                 "can_edit_stop_timetable": r.status == RideStatus.active and not r.has_departed and r.id not in booked,
+                "seat_review": ride_seat_review.for_driver(ride, now),
             })
-            for r in out
+            for ride, r in zip(rides, out, strict=True)
         ]
     return out
 
@@ -1523,6 +1525,22 @@ def _live_bookings(session: Session, ride_id: int) -> list:
         Booking.ride_id == ride_id,
         Booking.status.notin_((BookingStatus.cancelled, BookingStatus.done)),  # type: ignore[attr-defined]
     ).with_for_update().execution_options(populate_existing=True)).all()
+
+
+class RideSeatReviewIn(BaseModel):
+    terms_version: int = Field(ge=0)
+
+
+@router.post("/rides/{ride_id}/seat-review", response_model=RideSeatReviewOut)
+def confirm_ride_seat_review(
+    ride_id: int, body: RideSeatReviewIn, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    ride = _ride_owned(session, ride_id, user)
+    if ride.driver_id != user.id:
+        raise herr(403, "Подтвердить места может только водитель рейса.",
+                   "Урындарҙы ошо рейстың йөрөтөүсеһе генә раҫлай ала.")
+    return ride_seat_review.confirm(session, ride, body.terms_version)
 
 
 @router.post("/rides/{ride_id}/close-boarding", response_model=RideOut)
@@ -1929,7 +1947,9 @@ def get_ride(ride_id: int, user: Optional[User] = Depends(current_user_optional)
     if not visible:
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")   # не раскрываем существование закрытой поездки
     public = visible[0]
-    if public.boarding_closed and (user is None or user.id != ride.driver_id):
+    if user is not None and user.id == ride.driver_id:
+        return public.model_copy(update={"seat_review": ride_seat_review.for_driver(ride, utcnow())})
+    if public.boarding_closed:
         return public.model_copy(update={
             "seats_left": 0,
             "seats_by_leg": [0] * len(public.seats_by_leg),
