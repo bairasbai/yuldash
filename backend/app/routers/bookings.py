@@ -16,6 +16,7 @@ from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
 from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
+from .. import rideshare_replacement
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -1043,6 +1044,13 @@ def _completed_contact_remaining_ms(booking: Booking, ride: Ride, now: datetime)
         return None
     deadline = completed_booking_contacts_deadline(booking, ride)
     return max(0, int((deadline - now).total_seconds() * 1000)) if deadline is not None else None
+
+
+@router.get("/bookings/{booking_id}/replacement-rides", response_model=rideshare_replacement.ReplacementOut)
+def booking_replacement_rides(booking_id: int, response: Response, user: User = Depends(current_user),
+                              session: Session = Depends(get_session)):
+    response.headers["Cache-Control"] = "no-store"
+    return rideshare_replacement.search(session, booking_id, user, utcnow())
 
 
 @router.get("/bookings/{booking_id}/details", response_model=BookingDetailsOut)
@@ -2203,6 +2211,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Итог был такой: места возвращались из устаревшего seats_left → в поездке «освобождалось»
         # больше мест, чем есть в машине (аудит 2026-08-07).
         if not keyed:
+            if settings.rideshare_replacement_enabled:
+                ride_reschedule.lock_sqlite_ride(session, ride.id)
             ride = session.exec(select(Ride).where(Ride.id == booking.ride_id)
                                 .with_for_update().execution_options(populate_existing=True)).first()
             # Первая отмена уже могла отработать.
@@ -2253,6 +2263,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         причина_код = _reason if _reason != "driver_declined" else ("other" if not declined else None)
         if ride_reschedule.pending(booking) and user.id == booking.passenger_id:
             причина_код = ride_reschedule.EXPIRED if schedule_state == "expired" else ride_reschedule.DECLINED
+        replacement = (rideshare_replacement.capture(booking, ride, when)
+                       if user.id == ride.driver_id and _raw_reason != "no_show" else None)
         changed = session.execute(update(Booking).where(
             Booking.id == booking_id, Booking.status == booking.status,
             Booking.schedule_offer_version.is_not_distinct_from(booking.schedule_offer_version),
@@ -2263,6 +2275,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             decline_reason=причина_код if declined else None,
             schedule_offer_state=schedule_state,
             cancelled_by=user.id,
+            replacement_snapshot_json=replacement,
             # RS-03 Б: отмена снимает активное предложение места (+meet_version).
             **meeting_points.clear_proposal_on_transition(booking),
         ).execution_options(synchronize_session=False))
@@ -2312,7 +2325,10 @@ def _notify_booking_cancelled(session: Session, booking: Booking, ride: Ride, us
                                                 else booking.cancel_reason)
     тело_ru = route + (f". {причина_ru}" if причина_ru else "")
     тело_ba = route + (f". {причина_ba}" if причина_ba else "")
-    if отменил_водитель:
+    if booking.replacement_snapshot_json:
+        тело_ru += " Открой бронь, чтобы посмотреть варианты и связаться с поддержкой."
+        тело_ba += " Варианттарҙы ҡарарға һәм ярҙам хеҙмәтенә яҙырға бронде ас."
+    elif отменил_водитель:
         тело_ru += " Можно поискать другие поездки по этому маршруту."
         тело_ba += " Был маршрут буйынса башҡа сәфәрҙәрҙе эҙләп ҡарарға була."
     заголовок_ru, заголовок_ba = (("Водитель отклонил бронь", "Йөрөтөүсе бронде кире ҡаҡты") if declined

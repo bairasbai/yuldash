@@ -61,6 +61,7 @@ import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.data.TripStateDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -234,11 +235,13 @@ internal fun ActiveTripTerminalCleanup(
     inTransit: CancelledInTransitState,
     onPassDropped: () -> Unit,
     onFinish: () -> Unit,
+    keepCancelledScreen: Boolean = false,
 ) {
     val context = LocalContext.current
     var removalFailed by remember(bookingId) { mutableStateOf(false) }
     var removalBusy by remember(bookingId) { mutableStateOf(false) }
     var removalRetry by remember(bookingId) { mutableIntStateOf(0) }
+    var cancelledPassRemoved by remember(bookingId, tripSession) { mutableStateOf(false) }
     val finish by rememberUpdatedState(onFinish)
     val dropPass by rememberUpdatedState(onPassDropped)
     val currentRole by rememberUpdatedState(role)
@@ -252,17 +255,19 @@ internal fun ActiveTripTerminalCleanup(
         dropPass()
         removalBusy = true
         try {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(if (keepCancelledScreen) NonCancellable + Dispatchers.IO else Dispatchers.IO) {
                 TripPassStore.requestRemoval(context, id, expectedGeneration = tripSession)
             }
             if (tripSession != ApiClient.queueSessionGeneration()) return@LaunchedEffect
             removalFailed = result == TripPassStore.RemovalResult.NOT_SAVED
-            if (removalFailed || terminal != "cancelled") return@LaunchedEffect
             // DEFERRED already has a durable barrier; inaccessible storage is cleaned on init.
-            if (!inTransit.keepsScreen(currentRole)) finish()
+            cancelledPassRemoved = !removalFailed && terminal == "cancelled"
         } finally {
             removalBusy = false
         }
+    }
+    LaunchedEffect(cancelledPassRemoved, keepCancelledScreen) {
+        if (cancelledPassRemoved && !keepCancelledScreen && !inTransit.keepsScreen(currentRole) && ApiClient.isCurrentSession(tripSession)) finish()
     }
     if (removalFailed) {
         AlertDialog(
@@ -286,7 +291,7 @@ internal fun ActiveTripTerminalCleanup(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { if (inTransit.keepsScreen(currentRole)) removalFailed = false else finish() },
+                TextButton(onClick = { if (keepCancelledScreen || inTransit.keepsScreen(currentRole)) removalFailed = false else finish() },
                     enabled = !removalBusy, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(appText("Закрыть", "Ябырға"))
                 }

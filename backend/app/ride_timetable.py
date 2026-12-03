@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from .errors import herr
 from .ride_stops import parse_stops, split_raw
@@ -49,3 +49,15 @@ def boarding_minutes(ride, entry=None) -> list[int]:
     except (TypeError, ValueError):
         return []
     return minutes if isinstance(minutes, list) and _valid(ride, minutes, entry) else []
+
+
+def confirmed_pickup_time(ride, departure: datetime | None, stop: str | None, offsets: list[int], entry=None) -> datetime | None:
+    """Use the confirmed timetable. Older bookings on routes with stops may have no chosen stop."""
+    if departure is None:
+        return None
+    stops = parse_stops(ride, entry)
+    if stop == "" or (stop is None and not stops):
+        return departure
+    if stop not in stops or len(offsets) != len(stops):
+        return None
+    return departure + timedelta(minutes=offsets[stops.index(stop)])

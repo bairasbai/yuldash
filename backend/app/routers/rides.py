@@ -30,7 +30,7 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
 from .. import meeting_points
-from .. import rideshare_overbooking, ride_seats   # RS-02 А: места по участкам — единая дверь записи
+from .. import rideshare_overbooking, rideshare_replacement, ride_seats
 from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
@@ -1670,6 +1670,8 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     """Водитель снимает поездку (сломался/передумал). Каскад: все живые брони → cancelled,
     каждому пассажиру push «Поездка отменена» (он увидит альтернативы в /rides/near).
     Идемпотентно: повторная отмена — no-op. Завершённую отменить нельзя."""
+    if settings.rideshare_replacement_enabled:
+        ride_reschedule.lock_sqlite_ride(session, ride_id)
     ride = _ride_owned(session, ride_id, user)
     if ride.status == RideStatus.cancelled:
         return _ride_terminal_result(session, ride, keyed)
@@ -1699,6 +1701,7 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
         if driver is not None and stash_boost_credit(driver, ride, now):
             session.add(driver)
     for b in affected:
+        b.replacement_snapshot_json = rideshare_replacement.capture(b, ride, now)
         for field, value in meeting_points.clear_proposal_on_transition(b).items():
             setattr(b, field, value)
         b.status = BookingStatus.cancelled
@@ -1746,11 +1749,15 @@ def _notify_ride_cancelled(session: Session, ride: Ride, affected: list[Booking]
         if cancelled_in_transit(b):
             notify_cancelled_in_transit(session, b, ride, background)
             continue
+        ru = f"{route}: водитель отменил. Посмотри другие поездки рядом."
+        ba = f"{route}: водитель кире алды. Яҡындағы башҡа сәфәрҙәрҙе ҡара."
+        if b.replacement_snapshot_json:
+            ru = f"{route}: поездка отменена. Открой бронь, чтобы посмотреть варианты и связаться с поддержкой."
+            ba = f"{route}: сәфәр кире алынды. Варианттарҙы ҡарарға һәм ярҙам хеҙмәтенә яҙырға бронде ас."
         push_notification(
             session, b.passenger_id, "booking",
             "Поездка отменена", "Сәфәр кире алынды",
-            f"{route}: водитель отменил. Посмотри другие поездки рядом.",
-            f"{route}: водитель кире алды. Яҡындағы башҡа сәфәрҙәрҙе ҡара.",
+            ru, ba,
             ref_kind="booking", ref_id=b.id,
         )
 
