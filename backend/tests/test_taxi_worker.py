@@ -185,4 +185,4 @@ def test_run_once_is_safe_on_empty_and_dry_run(client, user_factory):
                          # Жалоба, на которую обвинённый не ответил за три дня (волна 175):
                          # молчание перестало быть способом похоронить разбор.
                          "incidents_escalated", "declares_reminded",
-                         "people_waiting", "rideshare_requests_expired", "rideshare_seat_reviews"}
+                         "people_waiting", "rideshare_requests_expired", "rideshare_seat_reviews", "rideshare_schedule_expiry"}

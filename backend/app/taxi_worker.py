@@ -412,6 +412,7 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
     ("people_waiting", lambda s, d: waiting_on_us.remind_waiting_people(s, d), []),
     # ---------- потом то, от чего зависит ЗАКАЗ ----------
     ("rideshare_requests_expired", ride_booking_expiry.expire_due, 0),
+    ("rideshare_schedule_expiry", ride_reschedule.expire_due, 0),
     ("scheduled_activated", lambda s, d: activate_due_scheduled(s, d), []),
     ("stuck_closed", lambda s, d: close_stuck_orders(s, d), []),
     ("waits_retried", lambda s, d: retry_waiting_orders(s, d), []),
@@ -422,7 +423,6 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
     # «Оплачено · показывается» и уведомления не было — человек шёл в поддержку с обвинением.
     ("ads_expired", lambda s, d: ads_expire.expire_finished_ads(s, d), 0),
     ("rideshare_seat_reviews", ride_seat_review.remind_due, 0),
-    ("rideshare_schedule_expiry", ride_reschedule.expire_due, 0),
 )
 
 
@@ -469,6 +469,7 @@ def main():
     for key, label in labels.items():
         print(f"  {label}: {len(res[key])}")
     print(f"  истекло ручных заявок попутки: {res['rideshare_requests_expired']}")
+    print(f"  закрыто броней без ответа на перенос: {res['rideshare_schedule_expiry']}")
     print(f"  отправлено напоминаний проверить места: {res['rideshare_seat_reviews']}")
     print("=== Готово ===")
 
