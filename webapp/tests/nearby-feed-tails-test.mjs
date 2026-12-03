@@ -52,7 +52,7 @@ const Home = (
     [/\/utils\/useVisibleInterval$/, `export const useVisibleInterval = (_ms, cb) => { globalThis.__rt.tick = cb; };`],
     [/\/components\/ComingSoon$/, `export default "ComingSoon";`],
     [/\/components\/States$/, `export const LoadingList = "LoadingList";`],
-    [/\/features$/, `export const useFeatures = () => ({ ready: true });`],
+    [/\/features$/, `export const useFeatures = () => ({ rides: true, ready: true });`],
     [/\/featureRules$/, `export const isOpen = () => true;`],
   ])
 ).default;

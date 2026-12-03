@@ -31,7 +31,7 @@ class FeatureFlagsTest {
             fetchedAtMs = 5L,
         )
         assertTrue(set.known)
-        assertEquals(setOf(Feature.Courier, Feature.Ads), set.on)
+        assertEquals(setOf(Feature.Rides, Feature.Courier, Feature.Ads), set.on)
         assertTrue("курьер включён — доставка открыта", set.deliveryOn)
         assertEquals(5L, set.fetchedAtMs)
     }
@@ -39,7 +39,7 @@ class FeatureFlagsTest {
     @Test
     fun `строка, число, null и пропуск — это не включено`() {
         val set = FeatureFlags.parse(
-            JSONObject("""{"taxi":"true","courier":1,"parcels":null,"ads":"yes"}"""),
+            JSONObject("""{"rides":"true","taxi":"true","courier":1,"parcels":null,"ads":"yes"}"""),
             fetchedAtMs = 1L,
         )
         assertTrue("ответ пришёл — состояние известно", set.known)
@@ -48,7 +48,7 @@ class FeatureFlagsTest {
 
     @Test
     fun `незнакомые поля не мешают, пустой ответ — всё выключено`() {
-        val set = FeatureFlags.parse(JSONObject("""{"rides":true,"spaceships":true}"""), fetchedAtMs = 1L)
+        val set = FeatureFlags.parse(JSONObject("""{"rides":false,"spaceships":true}"""), fetchedAtMs = 1L)
         assertTrue(set.known)
         assertTrue(set.on.isEmpty())
     }

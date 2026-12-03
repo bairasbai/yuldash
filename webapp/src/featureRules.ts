@@ -9,7 +9,7 @@
 //
 //  Правило безопасности одно: НЕИЗВЕСТНО → ВЫКЛЮЧЕНО. Первый запуск без сети, битый
 //  ответ, незнакомое или не-булево поле — человек увидит «Скоро в Юлдаше», а не экран,
-//  который упрётся в отказ сервера. Попутки (`rides`) флага не имеют и всегда включены.
+//  который упрётся в отказ сервера.
 //
 //  Зеркало Android: FeatureFlags.kt / ComingSoon.kt.
 // ================================================================
@@ -27,8 +27,7 @@ export const FEATURES_RETRY_GAP_MS = 15 * 1000;
 export const FEATURES_ANSWER_WAIT_MS = 8 * 1000;
 
 export interface Features {
-  /** Попутки: всегда включены. */
-  readonly rides: true;
+  readonly rides: boolean;
   readonly taxi: boolean;
   readonly courier: boolean;
   readonly parcels: boolean;
@@ -39,9 +38,9 @@ export interface Features {
 /** Состояние для экрана. `ready` — ответ известен (из запомненного или от сервера). */
 export type FeatureState = Features & { readonly ready: boolean };
 
-/** Всё выключено, кроме попуток. */
+/** Пока сервер не подтвердил ни одного направления. */
 export const FEATURES_OFF: Features = Object.freeze({
-  rides: true,
+  rides: false,
   taxi: false,
   courier: false,
   parcels: false,
@@ -49,7 +48,7 @@ export const FEATURES_OFF: Features = Object.freeze({
   business: false,
 });
 
-const KEYS = ["taxi", "courier", "parcels", "ads", "business"] as const;
+const KEYS = ["rides", "taxi", "courier", "parcels", "ads", "business"] as const;
 
 function isRecord(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === "object" && raw !== null && !Array.isArray(raw);
@@ -58,13 +57,13 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
 /**
  * Любое значение → набор флагов. Не бросает исключений.
  * Включено только то, где сервер прямо сказал `true`; нет поля, строка «true», число 1,
- * null — всё это «выключено». `rides` всегда `true`, что бы ни пришло.
+ * null — всё это «выключено».
  */
 export function parseFeatures(raw: unknown): Features {
   if (!isRecord(raw)) return FEATURES_OFF;
   const on = (key: (typeof KEYS)[number]) => raw[key] === true;
   return Object.freeze({
-    rides: true,
+    rides: on("rides"),
     taxi: on("taxi"),
     courier: on("courier"),
     parcels: on("parcels"),
@@ -152,7 +151,7 @@ export function shouldRefresh(at: number, now: number, lastAttemptAt: number): b
 // ---------------- решения гейтов ----------------
 
 /** Какой вход закрывают флаги. */
-export type Need = "delivery" | "courier" | "business" | "ads" | "taxi";
+export type Need = "rides" | "delivery" | "courier" | "business" | "ads" | "taxi";
 
 /**
  * Входы, у которых есть свой экран «Скоро в Юлдаше» (ComingSoon). У такси заглушка своя —
@@ -161,7 +160,7 @@ export type Need = "delivery" | "courier" | "business" | "ads" | "taxi";
 export type GateNeed = Exclude<Need, "taxi">;
 
 /** О чём «скоро»: у доставки две половины (посылки «по пути» и курьер), у курьера — своя. */
-export type SoonKind = "delivery" | "courier" | "business" | "ads";
+export type SoonKind = "rides" | "delivery" | "courier" | "business" | "ads";
 
 /**
  * Открыт ли вход.
@@ -174,6 +173,8 @@ export type SoonKind = "delivery" | "courier" | "business" | "ads";
  */
 export function isOpen(need: Need, f: Features): boolean {
   switch (need) {
+    case "rides":
+      return f.rides;
     case "delivery":
       return f.parcels || f.courier;
     case "courier":
@@ -199,6 +200,10 @@ export function soonKind(need: GateNeed, f: Features): SoonKind | null {
 }
 
 /** Такси для гостя: закрыто — вместо просьбы войти показываем «Такси скоро». */
+export function isRideCategoryOpen(category: string | undefined, f: Features): boolean {
+  return category === "parcel" || category === "cargo" ? f.parcels : f.rides;
+}
+
 export function isTaxiOpen(f: Features): boolean {
   return f.taxi;
 }

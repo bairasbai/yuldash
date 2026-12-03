@@ -31,7 +31,10 @@ class FeatureParcelRideGateTest {
     @get:Rule val compose = createComposeRule()
     private val mounted = mutableStateOf(true)
     private lateinit var server: MockWebServer
-    private fun flags(on: Boolean) = FeatureFlags.setForTest(FeatureSet(if (on) setOf(Feature.Parcels) else emptySet(), true, 0))
+    private fun flags(on: Boolean, rides: Boolean = true) = FeatureFlags.setForTest(FeatureSet(buildSet {
+        if (on) add(Feature.Parcels)
+        if (rides) add(Feature.Rides)
+    }, true, 0))
     @Before fun setup() {
         ApiClient.resetForTest(); ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         ApiClient.saveToken("local-parcel-ride-owner")
@@ -102,6 +105,19 @@ class FeatureParcelRideGateTest {
         compose.runOnIdle { flags(true) }
         scrollToParcelOption()
         compose.onNodeWithText("Посылка").assertIsDisplayed()
+    }
+    @Test fun disablingRidesClosesNewPassengerBookingWhileParcelsRemainAvailable() {
+        flags(true, rides = false)
+        booking("regular")
+        compose.onNodeWithText("Новые попутки пока недоступны. Свои поездки можно открыть в профиле.").assertIsDisplayed()
+        compose.onNodeWithText("Забронировать место").assertDoesNotExist()
+        assertFalse(rideCategoryClosed("parcel"))
+    }
+    @Test fun disablingRidesKeepsExistingPassengerBookingOpen() {
+        flags(false, rides = false)
+        booking("regular", 73)
+        compose.onNodeWithText("Открыть поездку").assertIsDisplayed()
+        compose.onNodeWithText("Скоро в Юлдаше").assertDoesNotExist()
     }
     @Test fun onlyExactDeliveryCategoriesAreClosed() {
         for (category in listOf("regular", "urgent", "hospital", "unknown", "")) assertFalse(rideCategoryClosed(category))

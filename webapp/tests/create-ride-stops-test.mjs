@@ -137,9 +137,9 @@ for (const lang of ["ru", "ba"]) {
   });
 
   const Form = await bundleComponent("src/screens/CreateRideScreen.tsx", {
-    real: ["/StopSuggestField", "/seatOptions", "/components/RideSeriesFields", "/utils/rideTimetable"], mocks: {
+    real: ["/StopSuggestField", "/seatOptions", "/components/RideSeriesFields", "/utils/rideTimetable", "/featureRules"], mocks: {
       "/api/geo": geoMock, "/api/client": clientMock, "/i18n/lang": langMock(lang),
-      "/features": "export const useFeatures=()=>({parcels:true});export const getFeatures=useFeatures;",
+      "/features": "export const useFeatures=()=>({rides:true,parcels:true,ready:true});export const getFeatures=useFeatures;",
       "/WeatherWarningCard": "export default 'Weather';export const useRouteWeather=()=>null;",
       "/api/driver": "export const fetchPriceHint=async()=>({});",
       "/auth/AuthProvider": "export const useAuth=()=>({status:'authed',user:{id:7,created_at:'fixture'}});",

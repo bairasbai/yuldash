@@ -8,6 +8,7 @@ import { rideDriverRating } from "../utils/rideDriverRating";
 // ================================================================
 import { useEffect, useRef, useState } from "react";
 import { getFeatures, useFeatures } from "../features";
+import { isRideCategoryOpen } from "../featureRules";
 import ComingSoon from "./ComingSoon";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
@@ -58,6 +59,7 @@ export default function RideSheet({
   const features = useFeatures();
   const parcelCategory = ride.category === "parcel" || ride.category === "cargo";
   const ownBooking = useOwnBooking(ride.id);
+  const newBookingOpen = isRideCategoryOpen(ride.category, features);
   const refreshOwnBookings = useRefreshOwnBookings();
   const ownerGeneration = getSessionGeneration();
   const [busy, setBusy] = useState(false);
@@ -274,7 +276,7 @@ export default function RideSheet({
     if (bookingInFlight.current || !mounted.current || ownerGeneration !== getSessionGeneration() ||
         selectionOwner.current !== `${ownerGeneration}:${ride.id}` || (restoringCommand && !ownBooking)) return;
     if (retry && !canRetry) return;
-    if (!retry && !ownBooking && payMethodsStatus !== "ready") return;
+    if (!retry && !ownBooking && (!isRideCategoryOpen(ride.category, getFeatures()) || payMethodsStatus !== "ready")) return;
     if (!isAuthed) {
       if (travelerConflict || seats > available) return;
       const guestBookingNonce = authStatus === "guest"
@@ -397,7 +399,8 @@ export default function RideSheet({
         <button type="button" className="btn-ghost" onClick={exit.close} disabled={busy}>
           {appText("Закрыть", "Ябырға")}
         </button>
-        {parcelCategory && !features.parcels && !ownBooking && !unresolved && !bookingInFlight.current ? <ComingSoon kind="delivery" variant="inline" /> : <>
+        {!newBookingOpen && !ownBooking && !unresolved && !bookingInFlight.current
+          ? <ComingSoon kind={parcelCategory ? "delivery" : "rides"} variant="inline" /> : <>
         <p className="list-row__sub">{appText("Рейс водителя", "Йөрөтөүсенең сәфәре")}</p>
         <div className="ride-card__route" style={{ fontSize: "var(--font-heading)" }}>
           <span>{eff.from_city}</span>

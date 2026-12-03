@@ -253,7 +253,7 @@ export default function App() {
         {/* Вкладка «Поездки» = «Мои поездки», как HomeTab.Rides в Android. Лента попуток живёт на
             вкладке «Карта»; по прямой ссылке с фильтрами маршрута — /rides/feed. */}
         <Route path="/rides" element={<MyRidesScreen />} />
-        <Route path="/rides/feed" element={<RidesScreen />} />
+        <Route path="/rides/feed" element={<FeatureGate need="rides" allowParcels><RidesScreen /></FeatureGate>} />
         <Route path="/rides/:id" element={<RideDetailScreen />} />
         {/* Home-витрина (карта) — публична, гость тоже видит */}
         <Route path="/map" element={<HomeScreen />} />
@@ -318,7 +318,7 @@ export default function App() {
           path="/family-order"
           element={
             <RequireAuth>
-              <FamilyOrderScreen />
+              <FeatureGate need="rides"><FamilyOrderScreen /></FeatureGate>
             </RequireAuth>
           }
         />
@@ -326,12 +326,12 @@ export default function App() {
           path="/voice"
           element={
             <RequireAuth>
-              <VoiceRequestScreen />
+              <FeatureGate need="rides"><VoiceRequestScreen /></FeatureGate>
             </RequireAuth>
           }
         />
         {/* Клиники — публичная витрина «поездки к клинике» */}
-        <Route path="/clinics" element={<ClinicRidesScreen />} />
+        <Route path="/clinics" element={<FeatureGate need="rides"><ClinicRidesScreen /></FeatureGate>} />
         {/* --- Волна 7Б: поддержка и помощь --- */}
         {/* Помощь / FAQ — публична (частые вопросы полезны и гостю) */}
         <Route path="/help" element={<HelpScreen />} />
@@ -382,7 +382,7 @@ export default function App() {
           path="/requests-feed"
           element={
             <RequireAuth>
-              <RequestsFeedScreen />
+              <FeatureGate need="rides" allowParcels><RequestsFeedScreen /></FeatureGate>
             </RequireAuth>
           }
         />
@@ -471,7 +471,7 @@ export default function App() {
           path="/repeat"
           element={
             <RequireAuth>
-              <RepeatTripScreen />
+              <FeatureGate need="rides"><RepeatTripScreen /></FeatureGate>
             </RequireAuth>
           }
         />

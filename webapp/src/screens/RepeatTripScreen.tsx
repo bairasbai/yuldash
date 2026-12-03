@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
+import { getFeatures } from "../features";
 import { ApiError } from "../api/client";
 import { fetchMyRoutes, type PopularRoute } from "../api/discovery";
 import { fetchRecentPlaces } from "../api/places";
@@ -86,7 +87,7 @@ export default function RepeatTripScreen() {
   }, [load]);
 
   async function repeat(r: RouteRow) {
-    if (creating) return;
+    if (creating || !getFeatures().rides) return;
     const key = `${r.from_city}→${r.to_city}`;
     // Недавняя точка без пары городов — ведём в форму заявки (не гадаем маршрут).
     if (!r.to_city) {

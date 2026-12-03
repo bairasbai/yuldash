@@ -1377,7 +1377,7 @@ private fun YuldashAppContent() {
             )
             Screen.CreateRide -> CreateRideDestination(
                 savedPrefill = createRidePrefill,
-                onBack = { goBack() },
+                onBack = { goBack() }, onMyTrips = { openHome(HomeTab.Rides) },
                 onPublicationResolved = { ridesReload++ },
                 onOpenReturnTemplate = { openCreateRide(createRideReturnScreen, createRideReturnHomeTab, template = it) },
                 onFinished = {
@@ -1387,7 +1387,7 @@ private fun YuldashAppContent() {
                 },
             )
             Screen.CreateRequest -> CreatePassengerRequestScreen(
-                onBack = { goBack() },
+                onBack = { goBack() }, onMyTrips = { openHome(HomeTab.Rides) },
                 onCreateRequest = { request ->
                     localRequests.add(0, request)
                     Toast.makeText(context, if (language == AppLanguage.Ba) "Заявка булдырылды" else "Заявка создана", Toast.LENGTH_SHORT).show()
@@ -1527,8 +1527,8 @@ private fun YuldashAppContent() {
                             val rid = bookingRideIdOrNotify(displayedRide, context, language)
                             val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
                             if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
-                                !rideCategoryClosed(displayedRide.category) && (original != null ||
-                                    (selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
+                                (original != null || (!rideCategoryClosed(displayedRide.category) &&
+                                    selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
                                         segmentReady(displayedRide, pickupStop, dropoffStop)))) {
                                 bookingInFlight = true
                                 appScope.launch {
@@ -1742,7 +1742,7 @@ private fun YuldashAppContent() {
                 ticketId = supportTicketId,
                 onBack = { goBack() }
             )
-            Screen.RequestsFeed -> RequestsFeedScreen(onBack = { goBack() })
+            Screen.RequestsFeed -> FeatureGate({ it.isOn(Feature.Rides) || it.isOn(Feature.Parcels) }, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) { RequestsFeedScreen(onBack = { goBack() }) }
             Screen.DriverResponses -> DriverResponsesScreen(
                 onBack = { goBack() },
                 // Согласился на встречную цену → сразу в поездку, как при обычном accept у пассажира.
@@ -1788,7 +1788,7 @@ private fun YuldashAppContent() {
                 onSos = { openSos() },
                 onChat = { startHomeTab = HomeTab.Chat; openProtectedScreen(Screen.Home) }
             )
-            Screen.VoiceRequest -> VoiceRequestScreen(
+            Screen.VoiceRequest -> ScreenGate(Feature.Rides, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) { VoiceRequestScreen(
                 contacts = trustedContacts,
                 onBack = { goBack() },
                 onCreateRequest = { request ->
@@ -1796,8 +1796,8 @@ private fun YuldashAppContent() {
                     Toast.makeText(context, if (language == AppLanguage.Ba) "Заявка булдырылды" else "Заявка создана", Toast.LENGTH_SHORT).show()
                     goBack()
                 }
-            )
-            Screen.FamilyOrder -> {
+            ) }
+            Screen.FamilyOrder -> ScreenGate(Feature.Rides, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) {
                 val displayedRevision = vm.privateNavigationRevision
                 val createdMessage = appText("Заявка создана", "Заявка булдырылды")
                 androidx.compose.runtime.key(displayedRevision) {
@@ -1824,7 +1824,7 @@ private fun YuldashAppContent() {
                     )
                 }
             }
-            Screen.RepeatTrip -> RepeatTripScreen(
+            Screen.RepeatTrip -> ScreenGate(Feature.Rides, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) { RepeatTripScreen(
                 contacts = trustedContacts,
                 onBack = { goBack() },
                 onLoginRequired = { openProtectedScreen(Screen.RepeatTrip) },
@@ -1833,7 +1833,7 @@ private fun YuldashAppContent() {
                     Toast.makeText(context, if (language == AppLanguage.Ba) "Йыш сәфәр ҡабатланды" else "Частая поездка повторена", Toast.LENGTH_SHORT).show()
                     goBack()
                 }
-            )
+            ) }
             Screen.CallbackHelp -> CallbackHelpScreen(
                 requested = callbackRequested,
                 loading = callbackInFlight,
@@ -1882,7 +1882,7 @@ private fun YuldashAppContent() {
             )
             Screen.Invites -> InvitesScreen(onBack = { goBack() })
             Screen.Consents -> ConsentsScreen(onBack = { goBack() })
-            Screen.ClinicRides -> ClinicRidesScreen(
+            Screen.ClinicRides -> ScreenGate(Feature.Rides, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) { ClinicRidesScreen(
                 onBack = { goBack() },
                 onBookRide = { ride ->
                     selectedRide = ride
@@ -1890,7 +1890,7 @@ private fun YuldashAppContent() {
                     selectedBookingStatus = ""
                     screen = Screen.Booking
                 }
-            )
+            ) }
             Screen.Coupons -> ScreenGate(Feature.Business, ComingSoonKind.Business, { goBack() }, findRide, closedContent = { ExistingCouponHistoryScreen({ goBack() }, findRide) }) { CouponsScreen(onBack = { goBack() }) }
             Screen.PartnerCabinet -> ScreenGate(Feature.Business, ComingSoonKind.Business, { goBack() }, findRide, appText("Мой бизнес", "Минең бизнес"), closedContent = { ExistingPartnerRedeemScreen({ goBack() }, findRide) }) { PartnerCabinetScreen(onBack = { goBack() }) }
             Screen.PromoCode -> PromoCodeScreen(onBack = { goBack() })
@@ -2631,7 +2631,7 @@ internal fun HomeScreen(
                     onShareRide = onShareRide,
                     onAdImpression = onAdImpression,
                     onAdClick = onAdClick,
-                    onSos = gate.guard(onSos),
+                    onSos = gate.guard(onSos), onTrips = gate.guard { selectTab(HomeTab.Rides) },
                     onDriver = gate.guard(onCreateRide),
                     onBoost = gate.guard(onBoost),
                     onInstantLogin = gate.guard(onInstantLogin),

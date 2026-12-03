@@ -2,9 +2,9 @@ package com.yuldash.app
 
 import androidx.compose.runtime.Composable
 
-/** Только две серверные категории доставки. История и другие категории сюда не входят. */
+/** Две серверные категории доставки используют собственный переключатель. */
 internal fun rideCategoryClosed(category: String, features: FeatureSet = FeatureFlags.current): Boolean =
-    category in setOf("parcel", "cargo") && !features.isOn(Feature.Parcels)
+    !features.isOn(if (category == "parcel" || category == "cargo") Feature.Parcels else Feature.Rides)
 
 /**
  * Категории формы «ищу попутку». «Посылка» и «Груз» — доставка: пока она закрыта, их не предлагаем
@@ -19,9 +19,20 @@ internal fun requestCategories(features: FeatureSet = FeatureFlags.current): Lis
 ).filterNot { rideCategoryClosed(it.first, features) }
 
 @Composable
-internal fun RideCategoryBlocked(category: String, onBack: () -> Unit, onFindRide: () -> Unit, onRegular: (() -> Unit)? = null): Boolean {
-    if (!rideCategoryClosed(category, rememberFeatures())) return false
-    ComingSoonScreen(ComingSoonKind.Delivery, onBack, onFindRide,
-        secondaryLabel = if (onRegular == null) null else appText("Обычная", "Ябай"), onSecondary = onRegular)
+internal fun RideCategoryBlocked(
+    category: String, onBack: () -> Unit, onFindRide: () -> Unit,
+    onParcel: (() -> Unit)? = null, recovery: (@Composable () -> Unit)? = null,
+    onMyTrips: () -> Unit = onFindRide, onRegular: (() -> Unit)? = null,
+): Boolean {
+    val features = rememberFeatures()
+    if (!rideCategoryClosed(category, features)) return false
+    val kind = if (category == "parcel" || category == "cargo") ComingSoonKind.Delivery else ComingSoonKind.Rides
+    val alternate = if (kind == ComingSoonKind.Rides) onParcel.takeIf { features.isOn(Feature.Parcels) }
+        else onRegular.takeIf { features.isOn(Feature.Rides) }
+    val label = alternate?.let {
+        if (kind == ComingSoonKind.Rides) appText("Посылка", "Бандероль") else appText("Обычная", "Ябай")
+    }
+    val primary = if (kind == ComingSoonKind.Rides) onMyTrips else onFindRide
+    ComingSoonScreen(kind, onBack, primary, secondaryLabel = label, onSecondary = alternate, recovery = recovery)
     return true
 }

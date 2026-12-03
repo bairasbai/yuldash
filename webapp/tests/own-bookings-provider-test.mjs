@@ -48,7 +48,7 @@ const mocks = {
   // RS-02 В: RideSheet обновляет условия после 409 через fetchRide — на этом стенде её нет.
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async()=>{throw new Error("no ride refresh in this harness")};`,
   cabinet: `export const SettingSwitchRow="switch";`,
-  features: `const flags={parcels:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
+  features: `const flags={rides:true,parcels:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
   soon: `export default ()=>null;`,
   analytics: `export const track=()=>{};`,
   states: `export const LoadingList="loading",ErrorState="retry";`,

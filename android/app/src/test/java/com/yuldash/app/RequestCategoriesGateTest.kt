@@ -11,8 +11,8 @@ import java.io.File
  */
 class RequestCategoriesGateTest {
 
-    private val closed = FeatureSet(emptySet(), known = true, fetchedAtMs = 0L)
-    private val parcelsOn = FeatureSet(setOf(Feature.Parcels), known = true, fetchedAtMs = 0L)
+    private val closed = FeatureSet(setOf(Feature.Rides), known = true, fetchedAtMs = 0L)
+    private val parcelsOn = FeatureSet(setOf(Feature.Rides, Feature.Parcels), known = true, fetchedAtMs = 0L)
 
     private fun keys(features: FeatureSet) = requestCategories(features).map { it.first }
 
@@ -28,13 +28,19 @@ class RequestCategoriesGateTest {
 
     @Test
     fun `ответа сервера нет — неизвестное считается выключенным`() {
-        assertEquals(listOf("regular", "urgent", "kids"), keys(FeatureSet.UNKNOWN))
+        assertEquals(emptyList<String>(), keys(FeatureSet.UNKNOWN))
     }
 
     @Test
     fun `курьер или такси посылки не открывают`() {
         // Форма заявки привязана именно к флагу посылок — как гейты CreateRide и Booking.
-        assertEquals(listOf("regular", "urgent", "kids"), keys(FeatureSet(setOf(Feature.Courier, Feature.Taxi), known = true, fetchedAtMs = 0L)))
+        assertEquals(emptyList<String>(), keys(FeatureSet(setOf(Feature.Courier, Feature.Taxi), known = true, fetchedAtMs = 0L)))
+    }
+
+    @Test
+    fun `отдельно открытые посылки не включают пассажирские заявки`() {
+        val parcelsOnly = FeatureSet(setOf(Feature.Parcels), known = true, fetchedAtMs = 0L)
+        assertEquals(listOf("parcel", "cargo"), keys(parcelsOnly))
     }
 
     @Test
@@ -58,7 +64,8 @@ class RequestCategoriesGateTest {
         assertTrue("флаги должны быть живыми, а не снимком", form.contains("val features = rememberFeatures()"))
         assertTrue(
             "выбранная «Посылка» должна сбрасываться, если доставку закрыли",
-            form.contains("LaunchedEffect(features) { if (rideCategoryClosed(category, features)) category = \"regular\" }"),
+            form.contains("rideCategoryClosed(category, features)") &&
+                form.contains("categories.firstOrNull()?.let { category = it.first }"),
         )
     }
 }

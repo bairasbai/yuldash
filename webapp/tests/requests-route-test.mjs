@@ -12,23 +12,23 @@ const apiMock = `export const withdrawResponse=(...args)=>globalThis.__requestRo
   export const fetchRequestsFeed=(signal,onRoute)=>{globalThis.__requestRoute.feed.push({signal,onRoute});return Promise.resolve(globalThis.__requestRoute.fetch?.()??globalThis.__requestRoute.items??[]).then(items=>({items,partial:false}))};
   export const respondToRequest=(...args)=>{globalThis.__requestRoute.sent.push(args);return globalThis.__requestRoute.send?.()??Promise.resolve({id:82})};`;
 const clientMock = `export class ApiError extends Error {constructor(status,message='fixture',code=''){super(message);this.status=status;this.code=code;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation; export const isAccountSession=o=>o.userId===8&&o.generation===getSessionGeneration(); export const API_BASE="https://api.example.test";`;
-const mocks = lang => ({ "/auth/AuthProvider": "export const useAuth=()=>({user:{id:8,role:globalThis.__requestRoute.role??'driver'}});", "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
+const mocks = lang => ({ "/features": "export const getFeatures=()=>({rides:true,ready:true,...globalThis.__requestRoute.flags}); export const useFeatures=getFeatures;", "/auth/AuthProvider": "export const useAuth=()=>({user:{id:8,role:globalThis.__requestRoute.role??'driver'}});", "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__requestRoute.routes.push(a);export const useParams=()=>({id:'22'});`,
   "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,dialogProps:{},close:()=>globalThis.__requestRoute.closed++});`,
   "/utils/requestPassengerAvatar": `export * from ${JSON.stringify(fileURLToPath(new URL("../src/utils/requestPassengerAvatar.ts", import.meta.url)))};`,
   "/utils/format": `export {dayMonthClock,pluralRu,requestFareLabel,routeCityNames} from ${JSON.stringify(fileURLToPath(new URL("../src/utils/format.ts", import.meta.url)))};export const formatWhen=v=>v??'',priceLabel=v=>String(v);`,
 });
 for (const lang of ["ru", "ba"]) {
-  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { mocks: mocks(lang) });
+  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/featureRules"], mocks: mocks(lang) });
   const FeedError = h.ApiError;
-  const Respond = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { mocks: mocks(lang), exportName: "RespondSheet" });
+  const Respond = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/featureRules"], mocks: mocks(lang), exportName: "RespondSheet" });
   const Note = await bundleComponent("src/components/ResponseRouteNote.tsx", { mocks: mocks(lang) });
   const createClient = `export class ApiError extends Error {};
     export const getSessionGeneration=()=>globalThis.__requestRoute.generation;
     export const apiPost=async(path,body)=>{globalThis.__requestRoute.created.push({path,body});return{id:91}};
     export const apiGet=async()=>[],apiDelete=async()=>{},apiCommand=async()=>{};`;
   const CreateRequest = await bundleComponent("src/screens/CreateRequestScreen.tsx", {
-    real: ["/api/requests", "/components/StopSuggestField"],
+    real: ["/api/requests", "/components/StopSuggestField", "/featureRules"],
     mocks: { ...mocks(lang), "/api/client": createClient, "./client": createClient,
       "/api/geo": "export const searchSettlements=async()=>[];" },
   });
@@ -292,6 +292,21 @@ for (const lang of ["ru", "ba"]) {
       all(s.tree).filter(n => n.type === "input" && n.props.type === "radio")[choice].props.onChange(); await s.settle();
       await cta().props.onClick(); assert.equal(h.sent.length, 1); assert.equal(h.sent[0][3], choice === 0 ? 7 : undefined);
       assert.deepEqual(h.done, [82]); assert.equal(h.closed, 1); s.unmount();
+    }
+  });
+  await t.test(`${lang}: выключенная Попутка блокирует открытый отклик даже при включённых посылках`, async () => {
+    h.sent = [];
+    const previousFlags = h.flags;
+    const s = mount(Respond, { item: { ...item, category: "regular", matched_ride_id: null }, onClose() {}, onDone() {} });
+    try {
+      s.render();
+      const submit = all(s.tree).find(n => n.type === "button" && n.props.className?.includes("sheet__cta")).props.onClick;
+      h.flags = { rides: false, parcels: true };
+      await submit();
+      assert.deepEqual(h.sent, []);
+    } finally {
+      h.flags = previousFlags;
+      s.unmount();
     }
   });
   await t.test(`${lang}: старый отклик без match остаётся отдельным; два быстрых нажатия дают один POST`, async () => {
@@ -590,7 +605,7 @@ for (const lang of ["ru", "ba"]) {
 }
 
 await t.test("смена фото сохраняет ключ карточки и меняет ключ изображения на новый адрес", async () => {
-  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { mocks: mocks("ru") });
+  const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/featureRules"], mocks: mocks("ru") });
   const row = { ...item, passenger_avatar: "/media/old.png" };
   h.generation = "a"; h.role = "driver"; h.fetch = undefined; h.items = [row];
   const screen = mount(Feed);

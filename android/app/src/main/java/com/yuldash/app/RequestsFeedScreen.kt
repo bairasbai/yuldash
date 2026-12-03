@@ -38,6 +38,7 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
     fun current() = mounted && ApiClient.isCurrentSession(session) && ApiClient.cachedRole() == ownerRole
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
+    val features = rememberFeatures()
     var target by remember(session, ownerRole) { mutableStateOf<RequestFeedDto?>(null) }
     var price by remember(session, ownerRole) { mutableStateOf("") }
     var departureNote by remember(session, ownerRole) { mutableStateOf("") }
@@ -119,7 +120,7 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(enabled = !withdrawing, onClick = { withdrawTarget = null }) { Text(appText("Оставить", "Ҡалдырыу"), color = CanonMuted) } },
         )
     }
-    target?.let { request ->
+    target?.takeUnless { rideCategoryClosed(it.category, features) }?.let { request ->
         AppModalBottomSheet(onDismissRequest = { if (!responding) target = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CanonSurface) {
             RequestOfferSheet(request, price, departureNote, comment, responding,
@@ -127,12 +128,14 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
                 onDepartureNoteChange = { departureNote = it.take(120) }, onCommentChange = { comment = it.take(300) },
                 bindToRide = bindToRide, onBindToRideChange = { if (!responding) bindToRide = it },
                 onSubmit = {
-                    if (!current() || responding || target?.id != request.id || !requestOfferReady(request, bindToRide)) return@RequestOfferSheet
+                    if (!current() || responding || target?.id != request.id || rideCategoryClosed(request.category) ||
+                        !requestOfferReady(request, bindToRide)) return@RequestOfferSheet
                     val rideId = if (bindToRide == true) request.matchedRideId else null
                     val capturedSession = session
                     responding = true
                     scope.launch {
                         if (!current() || session != capturedSession || target?.id != request.id) return@launch
+                        if (rideCategoryClosed(request.category)) { responding = false; return@launch }
                         val details = listOf(departureNote.trim(), comment.trim()).filter(String::isNotBlank).joinToString(" · ")
                         val result = ApiClient.respondToRequest(request.id, price.toIntOrNull() ?: 0, details, rideId)
                         if (!current() || session != capturedSession || target?.id != request.id) return@launch
@@ -149,7 +152,7 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Заявки пассажиров", "Пассажир заявкалары"), onBack) }) { padding ->
         val page = feedResult?.getOrNull()
         RequestsFeedContent(loading = feedResult == null, error = feedResult?.isFailure == true, feed = page?.items.orEmpty(), onRetry = { tick++ },
-            onRespond = { request -> if (current() && !responding) {
+            onRespond = { request -> if (current() && !responding && !rideCategoryClosed(request.category)) {
                 target = request; price = request.maxPrice?.takeIf { it > 0 }?.toString().orEmpty(); departureNote = ""; comment = ""; bindToRide = null
             } }, onWithdraw = { if (current()) withdrawTarget = it }, selectedFilter = selectedFilter,
             onFilterChange = { if (!responding) { selectedFilter = it; target = null } },

@@ -6,13 +6,13 @@ const t = checker();
 const h = globalThis.__multi = { generation: "a", sent: [], routes: [], own: null, refreshed: 0 };
 const ride = { id: 7, driver_id: 8, from_city: "Баймак", to_city: "Уфа", waypoints: "", depart_at: "2030-01-02T10:00:00Z", seats_left: 3, price: 500, driver_name: "Тест", category: "regular" };
 for (const lang of ["ru", "ba"]) {
-  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops"], mocks: {
+  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops", "/featureRules"], mocks: {
     "/i18n/lang": langMock(lang),
     "/api/client": `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} } export const getSessionGeneration=()=>globalThis.__multi.generation; globalThis.__multi.ApiError=ApiError;`,
     "/api/rides": "export const fetchRide = (...args) => globalThis.__multi.readRide?.(...args);",
     "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,close:()=>{}});`,
     "react-router-dom": `export const useNavigate=()=> (...args)=>globalThis.__multi.routes.push(args);`,
-    "/features": `export const useFeatures=()=>({parcels:true}),getFeatures=()=>({parcels:true});`,
+    "/features": `export const useFeatures=()=>({rides:true,parcels:true,ready:true}),getFeatures=()=>({rides:true,parcels:true,ready:true});`,
     "/AuthProvider": `export const useAuth=()=>({isAuthed:true});`,
     "/OwnBookingsProvider": `export const useOwnBooking=()=>globalThis.__multi.own,useRefreshOwnBookings=()=>()=>{globalThis.__multi.refreshed++;};`,
     "/utils/format": `export const formatWhen=()=>'',priceLabel=v=>String(v),payMethodLabel=v=>v,pluralRu=(n,a,b,c)=>[a,b,c][n%10===1&&n%100!==11?0:n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?1:2];`,

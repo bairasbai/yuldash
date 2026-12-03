@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
+import { getFeatures } from "../features";
 import { ApiError } from "../api/client";
 import { uploadVoice } from "../api/voice";
 import { createRequest } from "../api/requests";
@@ -120,7 +121,7 @@ export default function VoiceRequestScreen() {
   }
 
   async function submit() {
-    if (!valid || send === "sending") return;
+    if (!valid || send === "sending" || !getFeatures().rides) return;
     setSend("sending");
     setError(null);
     try {
@@ -137,6 +138,7 @@ export default function VoiceRequestScreen() {
           } else throw e;
         }
       }
+      if (!getFeatures().rides) { setSend("idle"); return; }
       await createRequest({
         from_city: fromCity.trim(),
         to_city: toCity.trim(),
