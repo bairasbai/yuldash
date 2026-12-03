@@ -30,11 +30,16 @@ export async function pwaClient(acc, opts = {}) {
     await sleep(2000);
     guest = (await c.page.getByText("Войди в Юлдаш").count()) > 0;
   }
-  if (guest) await pwaLogin(c.page, { ...acc, lang: opts.lang || "ru" });
-  await c.page.goto(PWA + "/map", { waitUntil: "domcontentloaded" });
-  await sleep(1500);
-  log("pwa.client", { profile: acc.profile, url: c.page.url() });
-  return c;
+  try {
+    if (guest) await pwaLogin(c.page, { ...acc, lang: opts.lang || "ru" });
+    await c.page.goto(PWA + "/map", { waitUntil: "domcontentloaded" });
+    await sleep(1500);
+    log("pwa.client", { profile: acc.profile, url: c.page.url() });
+    return c;
+  } catch (error) {
+    await c.ctx.close();
+    throw error;
+  }
 }
 
 /** Make sure the Android app is logged in as `acc`: greeting on home names the user. */
@@ -42,6 +47,12 @@ export async function androidAs(acc) {
   await AF.ensureApp();
   await sleep(1500);
   let nodes = A.dump();
+  // A fresh device has two optional screens before the first sign-in.
+  for (let screen = 0; screen < 3 && A.find(nodes, "Пропустить"); screen++) {
+    await A.tapText("Пропустить", { what: "first-run Android screen" });
+    await sleep(900);
+    nodes = A.dump();
+  }
   if (A.find(nodes, "Войти через Telegram")) { await AF.login(acc); return; }
   await AF.goHome();
   nodes = A.dump();

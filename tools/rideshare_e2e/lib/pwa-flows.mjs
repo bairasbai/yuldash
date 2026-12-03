@@ -1,6 +1,8 @@
 // Real-UI PWA flows used by the scenarios. Each step clicks/types like a person; no API shortcuts.
 import { PWA, shot, sleep, log } from "./pwa.mjs";
 
+const exactLabel = (value) => new RegExp("^" + value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$");
+
 export const vis = (loc) => loc.filter({ visible: true });
 export async function click(page, loc, what) { await vis(loc).first().waitFor({ timeout: 20000 }); await vis(loc).first().click(); log("pwa.click", { what }); }
 export const btn = (page, re) => page.getByRole("button", { name: re });
@@ -17,7 +19,7 @@ export async function pickPlace(page, inputLoc, query, name) {
   const input = vis(inputLoc).first();
   await input.click();
   await input.fill(query);
-  const opt = page.locator(".city-field__item").filter({ has: page.locator(".city-field__name", { hasText: new RegExp(`^${name}$`) }) });
+  const opt = page.locator(".city-field__item").filter({ has: page.locator(".city-field__name", { hasText: exactLabel(name) }) });
   await vis(opt).first().waitFor({ timeout: 15000 });
   await vis(opt).first().click();
   log("pwa.pick", { query, name });
@@ -57,7 +59,7 @@ export async function publishRide(page, { from, to, pickupChip, departAt, seats,
   for (const s of stops) {
     await click(page, btn(page, /^Добавить остановку$/), "add stop");
     const field = page.locator("input[placeholder='Например, Темясово']");
-    await pickPlace(page, field.last(), s, s);
+    await pickPlace(page, field.last(), s.split("(")[0].trim(), s);
   }
   await shot(page, `${page._tag || "pwa"}-publish-form.png`);
   await click(page, btn(page, /^Опубликовать$/), "publish");
@@ -80,10 +82,10 @@ export async function searchRide(page, { from, to, routeText, cardText = null })
     await page.reload({ waitUntil: "domcontentloaded" }); await sleep(3000); await dismissInstall(page);
   }
   await click(page, btn(page, /^Откуда/), "from picker");
-  await click(page, page.locator(".sheet button").filter({ hasText: new RegExp(`^${from}$`) }), `from ${from}`);
+  await click(page, page.locator(".sheet button").filter({ hasText: exactLabel(from) }), `from ${from}`);
   await click(page, btn(page, /^Готово$/), "done");
   await click(page, btn(page, /^Куда/), "to picker");
-  await click(page, page.locator(".sheet button").filter({ hasText: new RegExp(`^${to}$`) }), `to ${to}`);
+  await click(page, page.locator(".sheet button").filter({ hasText: exactLabel(to) }), `to ${to}`);
   await click(page, btn(page, /^Готово$/), "done");
   await sleep(1200);
   const showAll = vis(btn(page, /^Показать$/));

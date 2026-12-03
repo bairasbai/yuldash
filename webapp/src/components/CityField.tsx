@@ -24,6 +24,7 @@ export default function CityField({
   onPick,
   placeholder,
   required,
+  keepVillageDistrict = false,
 }: {
   label: string;
   value: string;
@@ -32,6 +33,7 @@ export default function CityField({
   onPick?: (s: Settlement) => void;
   placeholder?: string;
   required?: boolean;
+  keepVillageDistrict?: boolean;
 }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
@@ -79,7 +81,9 @@ export default function CityField({
 
   function pick(s: Settlement) {
     justPicked.current = true;
-    onChange(ru ? s.name_ru : s.name_ba || s.name_ru);
+    const name = ru ? s.name_ru : s.name_ba || s.name_ru;
+    const district = s.district?.trim();
+    onChange(keepVillageDistrict && s.kind === "village" && district ? `${name} (${district})` : name);
     onPick?.(s);
     setOpen(false);
   }

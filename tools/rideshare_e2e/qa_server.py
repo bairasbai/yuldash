@@ -1,4 +1,5 @@
 """Local QA entry point for the existing Windows launcher."""
+from contextlib import asynccontextmanager
 import ipaddress
 import os
 from pathlib import Path
@@ -39,10 +40,13 @@ socket.socket.connect_ex = guard(socket.socket.connect_ex, connection_host)
 
 import uvicorn
 from fastapi import Request
+from sqlmodel import Session
 
 from app.config import settings
 from app.db import engine
 from app.main import app
+from app.models import AppSetting
+from app.owner_switches import LOGIN_METHODS
 
 database = Path(sys.argv[1]).resolve()
 port = int(sys.argv[2])
@@ -63,6 +67,23 @@ if (
     raise RuntimeError("The local stand requires a fresh SQLite database and mock providers")
 
 run_id = uuid4().hex
+app_lifespan = app.router.lifespan_context
+
+
+@asynccontextmanager
+async def qa_lifespan(application):
+    async with app_lifespan(application):
+        # create_all deliberately skips data migrations. Seed the rows from ck_owner_switches.
+        with Session(engine) as session:
+            for method in LOGIN_METHODS:
+                key = f"login.{method}"
+                if session.get(AppSetting, key) is None:
+                    session.add(AppSetting(key=key))
+            session.commit()
+        yield
+
+
+app.router.lifespan_context = qa_lifespan
 if bank_control_key:
     from qa_bank import mount_synthetic_bank
 

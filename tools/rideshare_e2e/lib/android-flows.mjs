@@ -273,7 +273,7 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
     }
     if (!target || target.box[3] >= height * 0.72) throw new Error("Stop field has no room for suggestions");
     A.tapXY(...A.center(target)); await sleep(400);
-    A.typeText(s);
+    A.typeText(s.split("(")[0].trim());
     await sleep(1800);
     const after = A.dump();
     const edit = after.filter((n) => n.class === "android.widget.EditText" && n.focused === "true")[0];
