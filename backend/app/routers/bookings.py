@@ -701,7 +701,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         guard_women_only(user, msg=MSG_WOMEN_ONLY_RIDE)
     # A new keyed request for an old route must leave a final refusal, even when
     # its former stops cannot be resolved against the current route.
-    existing = _active_booking(session, ride.id, user.id) if keyed else None
+    existing = _active_booking(session, ride.id, user.id)
+    if existing is None:
+        ride_seats.require_open_boarding(ride)
     if keyed and existing is None:
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
@@ -711,8 +713,6 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     pickup_stop = _resolve_pickup_stop(ride, body.pickup_stop, entry)
     # Защита от дубля: один пассажир не бронирует одну поездку повторно (двойной тап / повторный заход).
     # Идемпотентно — возвращаем существующую активную бронь, мест не списываем заново.
-    if not keyed:
-        existing = _active_booking(session, ride.id, user.id)
     effective_pickup = existing.pickup_stop if existing and body.pickup_stop is None else pickup_stop
     dropoff_stop = _resolve_dropoff_stop(ride, body.dropoff_stop, effective_pickup, entry)
     # RS-03 А: точное место встречи/высадки — после разбора остановок, до списания мест.
@@ -750,6 +750,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if existing:
         repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight)
         return _booking_result(session, repeat, ride, user.id, keyed)
+    ride_seats.require_open_boarding(ride)
     if not keyed:
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
@@ -899,6 +900,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
                             .execution_options(populate_existing=True)).first()
         if ride is None or ride.status != RideStatus.active:
             raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
+        ride_seats.require_open_boarding(ride)
         if requires_manual and ride.actual_departed_at is not None:
             raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
         _guard_other_traveler(ride, body)

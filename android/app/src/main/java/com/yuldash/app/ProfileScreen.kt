@@ -3207,7 +3207,7 @@ internal fun DriverCabinetContent(
                         onSecondary = onCreateRide
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
-                    RideDepartureAction(ride, onDepartRide)
+                    RideBoardingActions(ride, onDepartRide)
                     RideLegsLoad(ride)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(

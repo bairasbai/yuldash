@@ -83,6 +83,7 @@ export interface Ride {
   stop_prices?: StopPrice[];
   stop_boarding_minutes?: number[];
   has_departed?: boolean;
+  boarding_closed?: boolean;
   direct_booking_policy_v52?: boolean;
   segment_price?: number | null;
 }
@@ -163,6 +164,10 @@ export interface RideEditInput {
 /** POST /rides/{id}/edit — правка своей поездки. Пассажирам с бронью уйдёт уведомление. */
 export function editRide(id: number, body: RideEditInput): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/edit`, body);
+}
+
+export function closeRideBoarding(id: number): Promise<Ride> {
+  return apiPost<Ride>(`/rides/${id}/close-boarding`);
 }
 
 export function recordRideDeparture(id: number): Promise<{ id: number; actual_departed_at: string }> {

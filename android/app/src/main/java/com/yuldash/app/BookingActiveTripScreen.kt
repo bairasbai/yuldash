@@ -503,7 +503,7 @@ internal fun BookingScreen(
     // RS-02 А: решение о брони — по СВОЕМУ участку, а не по всему пути (трое до Ургазы
     // не закрывают Булату Ургаза→Акъяр: seats_left=0, а на его звене места есть).
     val segmentSeats = bookableSeats(displayRide, pickupStop, dropoffStop)
-    val canCreateBooking = bookingId == null && segmentSeats > 0
+    val canCreateBooking = bookingId == null && !displayRide.boardingClosed && segmentSeats > 0
     val canRepeatOriginal = bookingId == null && recovery?.preparedRetry != null
     val requiredContactsReady = onGuestBooking != null || !minorPassenger ||
         (guardianName.isNotBlank() && guardianPhone.isNotBlank())
@@ -512,6 +512,7 @@ internal fun BookingScreen(
     val primaryLabel = when {
         bookingId == null && recovery?.knownBooking?.status?.let { it != "cancelled" } == true -> appText("Бронь найдена", "Бронь табылды")
         canRepeatOriginal -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
+        bookingId == null && displayRide.boardingClosed -> appText("Посадка закрыта", "Ултыртыу ябылған")
         bookingId == null && !canCreateBooking -> appText("Мест нет", "Урын юҡ")
         bookingId == null && recovery?.slot?.bookingTerms?.forAnother == true && recovery.retry ->
             appText("Сначала проверь запрос", "Тәүҙә һорауҙы тикшер")
@@ -574,7 +575,7 @@ internal fun BookingScreen(
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Детали поездки", "Сәфәр тураһында"), onBack) },
         bottomBar = {
-            if (bookingId == null && isOwnRide(displayRide)) OwnRideBar() else Column {
+            if (bookingId == null && isOwnRide(displayRide)) OwnRideBar(displayRide) else Column {
                 if (bookingId == null && !bookingBusy && recovery?.guardianPhoneRejected == true) {
                     Surface(color = CanonSurface) {
                         Text(

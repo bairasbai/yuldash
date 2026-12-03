@@ -2445,6 +2445,9 @@ object ApiClient {
     suspend fun completeRide(rideId: Int): Result<Unit> =
         OfflineTripSnapshotHooks.rideTerminal(rideId) { generation -> call("POST", "/rides/$rideId/complete", JSONObject(), auth = true, expectedGeneration = generation) }
 
+    suspend fun closeRideBoarding(rideId: Int): Result<Unit> =
+        call("POST", "/rides/$rideId/close-boarding", null, auth = true).map { }
+
     suspend fun recordRideDeparture(rideId: Int): Result<Unit> =
         call("POST", "/rides/$rideId/depart", null, auth = true).map { }
 

@@ -1,5 +1,6 @@
 package com.yuldash.app
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,19 +31,22 @@ internal fun isOwnRide(ride: Ride, myId: Int? = ApiClient.myUserId()): Boolean =
  * спокойная подсказка, где на самом деле живут брони его пассажиров.
  */
 @Composable
-internal fun OwnRideBar() {
+internal fun OwnRideBar(ride: Ride) {
     Surface(color = CanonSurface, shadowElevation = CanonDepth.sheet) {
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = CanonSpace.lg, vertical = CanonSpace.lg),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(CanonSpace.md))
-            Text(
-                appText("Это твоя поездка. Брони пассажиров — в кабинете водителя.",
-                    "Был — һинең сәфәрең. Пассажирҙарҙың брондәре — йөрөтөүсе кабинетында."),
-                color = CanonMuted, style = CanonCaption,
-            )
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = CanonSpace.lg, vertical = CanonSpace.lg)) {
+            RideCloseBoardingAction(ride)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(CanonSpace.md))
+                Text(
+                    appText("Это твоя поездка. Брони пассажиров — в кабинете водителя.",
+                        "Был — һинең сәфәрең. Пассажирҙарҙың брондәре — йөрөтөүсе кабинетында."),
+                    color = CanonMuted, style = CanonCaption,
+                )
+            }
         }
     }
 }

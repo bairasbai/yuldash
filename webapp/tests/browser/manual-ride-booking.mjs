@@ -22,6 +22,8 @@ async function scenario(browser, lang, theme, driver) {
   const posted = [];
   let departed = false;
   let departureAttempts = 0;
+  let closureAttempts = 0;
+  let closed = false;
   const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 390, height: 840 } });
   try {
     await context.addInitScript(({ lang, theme, userId }) => {
@@ -42,13 +44,19 @@ async function scenario(browser, lang, theme, driver) {
       if (path === "/me" || path === "/me/update") return route.fulfill({ json: {
         id: userId, role: driver ? "driver" : "passenger", verified: true, created_at: "2026-10-01T08:00:00",
       } });
-      if (path === "/rides/81") return route.fulfill({ json: ride });
+      if (path === "/rides/81") return route.fulfill({ json: { ...ride, boarding_closed: closed } });
       if (path === "/rides/81/tips") return route.fulfill({ json: { all_good: true, tips: [] } });
       if (path === "/driver/rides") return route.fulfill({ json: [{
-        ...ride, has_departed: departed, waypoints: "Баймак", stop_boarding_minutes: [30],
+        ...ride, boarding_closed: closed, has_departed: departed, waypoints: "Баймак", stop_boarding_minutes: [30],
         seats_booked: 0, can_edit_stop_timetable: false,
       }] });
       if (path === "/driver/pay-settings") return route.fulfill({ json: { methods: ["cash"], updated_at: null } });
+      if (path === "/rides/81/close-boarding" && request.method() === "POST") {
+        closureAttempts++;
+        closed = true;
+        if (closureAttempts === 1) return route.abort("failed");
+        return route.fulfill({ json: { ...ride, boarding_closed: true } });
+      }
       if (path === "/rides/81/depart" && request.method() === "POST") {
         departureAttempts++;
         if (departureAttempts === 1) return route.fulfill({ status: 409, json: { detail: {
@@ -73,6 +81,18 @@ async function scenario(browser, lang, theme, driver) {
     page.setDefaultTimeout(12000);
     if (driver) {
       await page.goto(origin + "/driver");
+      const close = page.getByRole("button", { name: ru ? "Закрыть посадку" : "Ултыртыуҙы ябыу", exact: true });
+      await Promise.all([
+        page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/rides/81/close-boarding")),
+        close.click(),
+      ]);
+      await page.getByRole("alert").filter({ hasText: ru ? "Нет связи." : "Бәйләнеш юҡ." }).waitFor();
+      assert.equal(closureAttempts, 1);
+      await close.click();
+      await page.getByText(ru ? "Посадка закрыта" : "Ултыртыу ябылған", { exact: true }).waitFor();
+      assert.equal(closureAttempts, 2);
+      await page.reload();
+      await page.getByText(ru ? "Посадка закрыта" : "Ултыртыу ябылған", { exact: true }).waitFor();
       await page.getByRole("button", { name: ru ? "Изменить цену и комментарий" : "Хаҡ һәм аңлатма үҙгәртеү" }).click();
       await page.getByText(ru ? "Время посадки сейчас изменить нельзя." : "Ултырыу ваҡытын хәҙер үҙгәртеп булмай.").waitFor();
       assert.equal(await page.getByLabel("Баймак", { exact: true }).count(), 0);
@@ -84,8 +104,19 @@ async function scenario(browser, lang, theme, driver) {
       await confirm.click();
       await page.getByText(ru ? "Рейс выехал" : "Рейс юлға сыҡты", { exact: true }).waitFor();
       assert.equal(departureAttempts, 2);
-    } else {
       await page.goto(origin + "/rides/81");
+      await page.getByText(ru ? "Посадка закрыта" : "Ултыртыу ябылған", { exact: true }).waitFor();
+      assert.equal(closureAttempts, 2);
+    } else {
+      closed = true;
+      await page.goto(origin + "/rides/81");
+      const closedButton = page.getByRole("button", { name: ru ? "Посадка закрыта" : "Ултыртыу ябылған", exact: true });
+      await closedButton.waitFor();
+      assert.equal(await closedButton.isEnabled(), false);
+      assert.equal(posted.length, 0);
+      // Reopen the fixture only to keep the existing manual booking control.
+      closed = false;
+      await page.reload();
       await page.getByRole("checkbox", { name: ru ? "Крупный багаж" : "Ҙур багаж" }).check();
       await page.getByRole("checkbox", { name: ru ? "Нужен заезд с маршрута" : "Юлдан ситкә инеү кәрәк" }).check();
       await page.getByRole("button", { name: ru ? "Забронировать место" : "Урын бронларға" }).click();
@@ -93,8 +124,13 @@ async function scenario(browser, lang, theme, driver) {
       assert.equal(posted.length, 1);
       assert.equal(posted[0].large_baggage, true);
       assert.equal(posted[0].route_detour, true);
-      await page.getByText(ru ? "Место будет за тобой после подтверждения водителя." : "Урын йөрөтөүсе раҫлағандан һуң һиңә ҡала.",
-        { exact: false }).waitFor();
+      const pending = page.getByText(ru ? "Место будет за тобой после подтверждения водителя." : "Урын йөрөтөүсе раҫлағандан һуң һиңә ҡала.",
+        { exact: false });
+      await pending.waitFor();
+      closed = true;
+      await page.reload();
+      await pending.waitFor();
+      assert.equal(posted.length, 1);
     }
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     console.log(driver ? "водитель" : "пассажир", lang, theme, "прошёл");

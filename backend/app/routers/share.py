@@ -571,7 +571,7 @@ def _preview_dict(ride: Ride, session: Session) -> dict:
         "to_city": out.to_city,
         "depart_at": out.depart_at.isoformat(),
         "price": out.price,
-        "seats_left": out.seats_left,
+        "seats_left": 0 if out.boarding_closed else out.seats_left,
         "seats_total": out.seats_total,
         "category": out.category.value if hasattr(out.category, "value") else str(out.category),
         "status": out.status.value if hasattr(out.status, "value") else str(out.status),
