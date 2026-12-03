@@ -128,6 +128,7 @@ internal fun PassengerModeHome(
     onAdImpression: (PartnerAd) -> Unit,
     onAdClick: (PartnerAd) -> Unit,
     onSos: () -> Unit,
+    onTrips: () -> Unit,
     onDriver: () -> Unit,
     onBoost: () -> Unit,
     onInstantLogin: () -> Unit,
@@ -210,7 +211,10 @@ internal fun PassengerModeHome(
                 label = "rideMode",
             ) { m ->
                 when (m) {
-                    RideMode.Pooling -> MapScreen(
+                    RideMode.Pooling -> FeatureGate(
+                        open = { it.isOn(Feature.Rides) }, kind = ComingSoonKind.Rides,
+                        onBack = onTrips, onFindRide = onTrips, embedded = true,
+                    ) { MapScreen(
                         rides = rides,
                         activeTrip = activeTrip,
                         ads = visibleAds,
@@ -225,7 +229,7 @@ internal fun PassengerModeHome(
                         onClinicRides = onClinicRides,
                         onRouteWatch = onRouteWatch,
                         onSeasonalPublish = onSeasonalPublish,
-                    )
+                    ) }
                     RideMode.Taxi -> InstantOrderScreen(
                         onBack = { selectMode(RideMode.Pooling) },   // «назад» из встроенного такси → к попутке
                         onLoginRequired = onInstantLogin,

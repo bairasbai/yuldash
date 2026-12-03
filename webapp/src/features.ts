@@ -41,8 +41,8 @@ export function refreshFeatures(opts?: { force?: boolean }): Promise<void> {
 }
 
 /**
- * Флаги для экрана: `{ rides: true, taxi, courier, parcels, ads, business, ready }`.
- * Пока ответ неизвестен (`ready: false`) всё, кроме попуток, выключено. Экран
+ * Флаги для экрана: `{ rides, taxi, courier, parcels, ads, business, ready }`.
+ * Пока ответ неизвестен (`ready: false`) все направления считаются выключенными. Экран
  * перерисуется сам, когда ответ придёт; при монтировании тихо проверяем свежесть.
  */
 export function useFeatures(): FeatureState {

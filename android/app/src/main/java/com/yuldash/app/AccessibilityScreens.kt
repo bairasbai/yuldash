@@ -671,6 +671,7 @@ internal fun VoiceRequestScreen(
                         text = appText("Создать заявку", "Заявка булдырыу"),
                         loading = submittingText,
                         onClick = {
+                            if (rideCategoryClosed("regular")) return@AppButton
                             // Разбор строки-маршрута «откуда → куда», но здесь ждём ответ сервера.
                             val parts = text.split("→", "->", "-").map { it.trim() }.filter { it.isNotEmpty() }
                             val from = parts.getOrElse(0) { text.trim() }
@@ -699,6 +700,7 @@ internal fun VoiceRequestScreen(
                     AppButton(
                         text = if (uploading) appText("Отправка…", "Ебәрелә…") else appText("Создать голосовую заявку", "Тауыш заявкаһын булдырыу"),
                         onClick = {
+                            if (rideCategoryClosed("regular")) return@AppButton
                             uploading = true
                             scope.launch {
                                 // Голос обязателен для голосовой заявки: загрузку не «проглатываем» — при ошибке
@@ -710,6 +712,7 @@ internal fun VoiceRequestScreen(
                                     Toast.makeText(context, vrUploadError, Toast.LENGTH_LONG).show()
                                     return@launch
                                 }
+                                if (rideCategoryClosed("regular")) { uploading = false; return@launch }
                                 ApiClient.createRequest(vrRoute, "", 1, "regular", false, "", 0, voiceUrl = url, transcript = recognizedText, assisted = true)
                                     .onSuccess {
                                         // Заявка ушла — запись голоса на телефоне не держим (волна 75).
@@ -743,7 +746,8 @@ internal fun VoiceRequestScreen(
 @Composable
 internal fun CreatePassengerRequestScreen(
     onBack: () -> Unit,
-    onCreateRequest: (LocalRequest) -> Unit
+    onCreateRequest: (LocalRequest) -> Unit,
+    onMyTrips: () -> Unit = onBack,
 ) {
     val submitOwner = remember { ApiClient.queueSessionGeneration() }
     var from by remember { mutableStateOf("Баймаҡ") }
@@ -763,9 +767,11 @@ internal fun CreatePassengerRequestScreen(
     var airConditioner by remember { mutableStateOf(false) }
     var onlyTrusted by remember { mutableStateOf(false) }   // «только для своих» (L3)
     val features = rememberFeatures()
-    val categories = requestCategories(features)   // без «Посылки» и «Груза», пока доставка закрыта
-    LaunchedEffect(features) { if (rideCategoryClosed(category, features)) category = "regular" }   // закрыли, пока была выбрана
-    val selectedCategoryText = categories.firstOrNull { it.first == category }?.second?.text() ?: categories.first().second.text()
+    val categories = requestCategories(features)
+    LaunchedEffect(features) {
+        if (rideCategoryClosed(category, features)) categories.firstOrNull()?.let { category = it.first }
+    }
+    val selectedCategoryText = (categories.firstOrNull { it.first == category } ?: categories.firstOrNull())?.second?.text().orEmpty()
     val waitingStatus = appText("ждём отклики", "яуаптар көтәбеҙ")
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -778,6 +784,10 @@ internal fun CreatePassengerRequestScreen(
     val isBa = LocalAppLanguage.current == AppLanguage.Ba
     val meetPrefix = appText("Точка сбора", "Йыйылыу нөктәһе")
 
+    if (categories.isEmpty()) {
+        ComingSoonScreen(ComingSoonKind.Rides, onBack, onMyTrips)
+        return
+    }
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Создать заявку", "Заявка булдырыу"), onBack) }) { padding ->
         CreatePassengerRequestContent(
             from = from, to = to, time = time, seats = seats, category = category, price = price,
@@ -795,7 +805,7 @@ internal fun CreatePassengerRequestScreen(
             onAirConditionerChange = { airConditioner = it },
             onOnlyTrustedChange = { onlyTrusted = it },
             onSubmit = {
-                if (submitting || !ApiClient.isCurrentSession(submitOwner)) return@CreatePassengerRequestContent
+                if (submitting || !ApiClient.isCurrentSession(submitOwner) || rideCategoryClosed(category)) return@CreatePassengerRequestContent
                 val (apiCat, withKids) = when (category) {
                     "urgent" -> "urgent" to false
                     "parcel" -> "parcel" to false
@@ -1477,7 +1487,7 @@ internal fun FamilyOrderScreen(
             loading = submitting, error = submitError,
             onPassengerChange = { passenger = it },
             onSubmit = {
-                if (submitting || !ApiClient.isCurrentSession(submitOwner)) return@FamilyOrderFormContent
+                if (submitting || !ApiClient.isCurrentSession(submitOwner) || rideCategoryClosed("regular")) return@FamilyOrderFormContent
                 val from = fromCity.trim()
                 val to = toCity.trim()
                 val relativeName = passenger.trim()
@@ -1848,7 +1858,7 @@ internal fun RepeatTripScreen(
         val from = trip.from.trim()
         val to = trip.to.trim()
         val route = "$from → $to"
-        if (from.isBlank() || submittingRoute != null) return
+        if (from.isBlank() || submittingRoute != null || rideCategoryClosed("regular")) return
         if (!loggedIn) {
             onLoginRequired()
             return

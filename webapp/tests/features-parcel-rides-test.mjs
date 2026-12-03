@@ -18,7 +18,7 @@ mocks["react/jsx-runtime"]="export const Fragment='fragment';export const jsx=(t
 mocks["react-router-dom"]="export const useNavigate=()=> (...args)=>globalThis.__parcelRide.routes.push(args);";
 mocks["../i18n/lang"]="export const useLang=()=>({lang:globalThis.__parcelRide.lang,appText:(ru,ba)=>globalThis.__parcelRide.lang==='ba'?ba:ru});";
 mocks["../auth/AuthProvider"]="export const useAuth=()=>({isAuthed:true,status:'authed',user:{id:7,created_at:'fixture'}});";
-mocks["../features"]="export const getFeatures=()=>({parcels:globalThis.__parcelRide.parcels,ready:true});export const useFeatures=getFeatures;";
+mocks["../features"]="export const getFeatures=()=>({rides:globalThis.__parcelRide.rides,parcels:globalThis.__parcelRide.parcels,ready:true});export const useFeatures=getFeatures;";
 mocks["../utils/formDraft"]="export const clearDraft=()=>{};export const readDraft=()=>null;export const useDraftSync=(key,state,apply)=>{const h=globalThis.__parcelRide;if(!h.hydrated){h.hydrated=true;apply(h.draft);}};";
 mocks["../api/driver"]="export const fetchPriceHint=async()=>({});";
 mocks["../utils/bookingCommandStore"]="export const bookingCommandOwner=()=>({});export const isCurrentBookingOwner=()=>true;export const releaseRidePublication=async()=>true;export const releaseRideSeries=async()=>{throw Error('unexpected series release')};";
@@ -38,12 +38,13 @@ delete mocks["./useSheetExit"];
 delete mocks["../utils/pickupStops"];
 delete mocks["../utils/seatOptions"];
 delete mocks["../components/StopSuggestField"];
+delete mocks["../featureRules"];
 mocks["../api/geo"] = "export const searchSettlements=async()=>[];";
 mocks["react-dom"]="export const createPortal=node=>node;";
 globalThis.document ??= { body: {} };
 async function compile(entry){const out=await build({entryPoints:[entry],bundle:true,write:false,format:"esm",platform:"node",jsx:"automatic",plugins:[{name:"parcel-fixtures",setup(b){b.onResolve({filter:/.*/},a=>a.path in mocks?{path:a.path,namespace:"fixture"}:undefined);b.onLoad({filter:/.*/,namespace:"fixture"},a=>({contents:mocks[a.path],loader:"js"}));}}]});return(await import("data:text/javascript;base64,"+Buffer.from(out.outputFiles[0].text).toString("base64"))).default;}
 const [Create,Sheet]=await Promise.all(entries.map(compile));
-function fresh(parcels,category,lang="ru"){return globalThis.__parcelRide={parcels,lang,cursor:0,slots:[],dirty:true,hydrated:false,published:[],booked:[],routes:[],draft:{category,from:"Уфа",to:"Сибай",when:"2030-01-01T10:00",price:"300"}};}
+function fresh(parcels,category,lang="ru"){return globalThis.__parcelRide={rides:true,parcels,lang,cursor:0,slots:[],dirty:true,hydrated:false,published:[],booked:[],routes:[],draft:{category,from:"Уфа",to:"Сибай",when:"2030-01-01T10:00",price:"300"}};}
 function nodes(n){return !n||typeof n!=="object"?[]:[n,...[n.props?.children].flat(Infinity).flatMap(nodes)];}
 function text(n){return typeof n==="string"?n:!n||typeof n!=="object"?"": [n.props?.children].flat(Infinity).map(text).join(" ");}
 function render(h,C,props){let tree;for(let i=0;i<10;i++){h.dirty=false;h.cursor=0;tree=C(props);if(!h.dirty)return tree;}throw Error("render did not settle");}
@@ -60,6 +61,23 @@ for(const category of ["parcel","cargo"]){
 for(const category of ["regular","urgent","hospital"]){
   const h=fresh(false,category);let tree=render(h,Create);assert.ok(!soon(tree));assert.ok(submit(tree));await submit(tree).props.onClick();assert.equal(h.published[0].category,category);total++;
   const s=fresh(false,category),ride={id:42,category};tree=render(s,Sheet,{ride,onClose(){}});assert.ok(!soon(tree));await book(tree).props.onClick();assert.equal(s.booked.length,1);assert.equal(s.routes[0][0],"/trip/73");total++;
+}
+for (const lang of ["ru", "ba"]) {
+  const h = fresh(true, "regular", lang);
+  const ride = { id: 42, category: "regular" };
+  const before = render(h, Sheet, { ride, onClose() {} });
+  const held = book(before)?.props.onClick;
+  assert.ok(held);
+  h.rides = false;
+  await held();
+  assert.equal(h.booked.length, 0);
+  const closed = render(h, Sheet, { ride, onClose() {} });
+  assert.ok(nodes(closed).some(node => node.type?.name === "ComingSoon" && node.props.kind === "rides"));
+  h.ownBooking = { id: 89, ride_id: 42, status: "confirmed" };
+  await book(render(h, Sheet, { ride, onClose() {} })).props.onClick();
+  assert.equal(h.routes.at(-1)[0], "/trip/89");
+  assert.equal(h.booked.length, 0);
+  total++;
 }
 for(const category of ["parcel","cargo"])for(const status of ["pending","confirmed","onboard"])for(const lang of ["ru","ba"]){
   const h=fresh(false,category,lang),ride={id:42,category};

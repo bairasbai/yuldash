@@ -27,10 +27,12 @@ const CourierHistoryScreen = lazyScreen(() => import("../screens/CourierHistoryS
 export default function FeatureGate({
   need,
   guestOnly = false,
+  allowParcels = false,
   children,
 }: {
   need: GateNeed;
   guestOnly?: boolean;
+  allowParcels?: boolean;
   children: ReactNode;
 }) {
   const features = useFeatures();
@@ -38,7 +40,8 @@ export default function FeatureGate({
   const { status } = useAuth();
 
   const enforce = !guestOnly || status === "guest";
-  const kind = enforce ? soonKind(need, features) : null;
+  const sharedDelivery = need === "rides" && allowParcels && features.parcels;
+  const kind = enforce && !sharedDelivery ? soonKind(need, features) : null;
   if (!kind) return <>{children}</>;
   if (!features.ready) return <LoadingList count={2} />;
   if (need === "courier" && status === "authed") return <CourierHistoryScreen />;

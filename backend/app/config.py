@@ -98,6 +98,7 @@ class Settings(BaseSettings):
     sos_escalate_after_min: int = 10         # не принят за N минут → повторный сигнал
     # Фоновый воркер такси (app/taxi_worker.py) — закрывает зависшие заказы и активирует предзаказы.
     taxi_worker_enabled: bool = True
+    rideshare_enabled: bool = False
     rideshare_booking_policy_v52: bool = False
     rideshare_seat_review_enabled: bool = False
     rideshare_overbooking_rank_enabled: bool = False

@@ -143,9 +143,10 @@ def may_see_ride_by_id(ride, user: Optional[User], session: Session) -> bool:
     Участник — водитель или тот, у кого есть бронь на этот рейс (включая отменённую: человеку
     нужны и своя история, и квитанция).
     """
+    from .features import ride_market_visible
     from .models import Booking, RideStatus
 
-    if ride.status == RideStatus.active:
+    if ride.status == RideStatus.active and ride_market_visible(ride.category):
         return True
     if user is None:
         return False

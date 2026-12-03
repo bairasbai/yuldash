@@ -55,14 +55,14 @@ const mockFor = lang => ({
   "/i18n/lang": langMock(lang), "/api/client": clientMock,
   "/useSheetExit": sheetMock,
   "react-router-dom": `export const Link='a';export const useNavigate=()=> (...a)=>globalThis.__segment.routes.push(a);`,
-  "/features": `export const useFeatures=()=>({parcels:true}),getFeatures=()=>({parcels:true});`,
+  "/features": `export const useFeatures=()=>({rides:true,parcels:true,ready:true}),getFeatures=()=>({rides:true,parcels:true,ready:true});`,
   "/AuthProvider": `export const useAuth=()=>({isAuthed:true});`,
   "/OwnBookingsProvider": `export const useOwnBooking=()=>globalThis.__segment.ownBooking,useRefreshOwnBookings=()=>()=>{};`,
   "/utils/format": `export const pluralRu=(n,s)=>s,dayMonthShort=()=>'',hhmm=()=>'',formatWhen=()=>'',priceLabel=v=>String(v),payMethodLabel=v=>v;`,
   "/api/bookingCommands": bookingCommandStub(`export const createBooking=(body,signal)=>{globalThis.__segment.sent.push({body,signal});return globalThis.__segment.send?.()??Promise.resolve({id:55});};`),
 });
 for (const lang of ["ru", "ba"]) {
-  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops"], mocks: mockFor(lang) });
+  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops", "/featureRules"], mocks: mockFor(lang) });
   const Choice = await bundleComponent("src/components/PickupStopChoice.tsx", { exportName: "DropoffStopChoice", real: ["/utils/pickupStops"], mocks: { "/i18n/lang": langMock(lang) } });
   const Note = await bundleComponent("src/components/PickupStopChoice.tsx", { exportName: "BookingSegmentNote", real: ["/utils/pickupStops"], mocks: { "/i18n/lang": langMock(lang) } });
   await t.test(`${lang}: высадка предлагает только последующие остановки и конечную; legacy NULL честный`, () => {

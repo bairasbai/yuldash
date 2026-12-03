@@ -19,7 +19,7 @@ import { useAuth } from "../auth/AuthProvider";
 import type { SoonKind } from "../featureRules";
 import { SubHeader } from "../screens/ConsentsScreen";
 import { IconMegaphone, IconTicket } from "./Icons";
-import { YuModeCourier } from "./BrandIcons";
+import { YuModeCourier, YuModeRideshare } from "./BrandIcons";
 
 export type ComingSoonKind = SoonKind;
 
@@ -27,6 +27,7 @@ type Pair = readonly [ru: string, ba: string];
 
 /** Название направления: шапка экрана и метка над заголовком. */
 const NAME: Record<ComingSoonKind, Pair> = {
+  rides: ["Попутка", "Юлдаш сәфәре"],
   delivery: ["Доставка", "Илтеү"],
   courier: ["Режим курьера", "Курьер режимы"],
   ads: ["Реклама", "Реклама"],
@@ -34,6 +35,10 @@ const NAME: Record<ComingSoonKind, Pair> = {
 };
 
 const BODY: Record<ComingSoonKind, Pair> = {
+  rides: [
+    "Новые попутки пока недоступны. Свои поездки можно открыть в профиле.",
+    "Яңы юлдаш сәфәрҙәре әлегә мөмкин түгел. Үҙ сәфәрҙәреңде профилдә аса алаһың.",
+  ],
   delivery: [
     "Посылки и курьеры скоро появятся в Юлдаше. Пока Юлдаш — это попутки: найди машину по пути или предложи свою.",
     "Бандеролдәр һәм курьерҙар тиҙҙән Юлдашта булыр. Әлегә Юлдаш — юлдаш менән сәфәр: юл ыңғайындағы машина тап йәки үҙ сәфәреңде тәҡдим ит.",
@@ -54,6 +59,7 @@ const BODY: Record<ComingSoonKind, Pair> = {
 };
 
 function KindIcon({ kind }: { kind: ComingSoonKind }) {
+  if (kind === "rides") return <YuModeRideshare size={40} />;
   if (kind === "ads") return <IconMegaphone size={40} />;
   if (kind === "business") return <IconTicket size={40} />;
   return <YuModeCourier size={40} />;
@@ -79,8 +85,9 @@ export default function ComingSoon({ kind, variant = "screen", onFindRide }: Pro
   const body = appText(...BODY[kind]);
 
   // Курьерский режим при работающих посылках: ведём к посылкам, там «по пути» уже есть.
-  const primary =
-    kind === "courier"
+  const primary = kind === "rides"
+    ? { label: appText("Мои поездки", "Минең сәфәрҙәр"), go: () => navigate("/rides") }
+    : kind === "courier"
       ? { label: appText("К посылкам", "Бандеролдәргә"), go: () => navigate("/parcels") }
       : { label: appText("Найти попутку", "Юлдаш табыу"), go: onFindRide ?? (() => navigate("/map")) };
   // У доставки вторая дверь: набор курьеров открыт и до запуска.

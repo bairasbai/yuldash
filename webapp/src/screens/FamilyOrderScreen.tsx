@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
+import { getFeatures } from "../features";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { createRequestForAnother } from "../api/requests";
 import { SubHeader } from "./ConsentsScreen";
@@ -38,7 +39,7 @@ export default function FamilyOrderScreen() {
   const valid = relName.trim() && fromCity.trim() && toCity.trim();
 
   async function submit() {
-    if (!valid || !current() || submitting.current) return;
+    if (!valid || !current() || submitting.current || !getFeatures().rides) return;
     submitting.current = true;
     setState("sending");
     setError(null);

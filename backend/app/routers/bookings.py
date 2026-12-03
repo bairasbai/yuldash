@@ -25,7 +25,7 @@ from ..flood import TOO_FAST_CREATING, guard_burst
 from ..db import get_session
 from ..driver_pay_settings import methods_for_driver, passenger_ride, require_driver_method
 from ..errors import herr
-from ..features import guard_delivery_ride
+from ..features import guard_delivery_ride, guard_rideshare
 from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, cancel_reason_text
 from ..geo import snapshot_cached
@@ -716,6 +716,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     # its former stops cannot be resolved against the current route.
     existing = _active_booking(session, ride.id, user.id)
     if existing is None:
+        guard_rideshare(ride.category)
         ride_seats.require_open_boarding(ride)
     if keyed and existing is None:
         guard_delivery_ride(ride.category)
@@ -763,6 +764,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if existing:
         repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight)
         return _booking_result(session, repeat, ride, user.id, keyed)
+    guard_rideshare(ride.category)
     ride_seats.require_open_boarding(ride)
     if not keyed:
         guard_delivery_ride(ride.category)
@@ -2037,6 +2039,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     if booking.status != BookingStatus.pending:
         raise herr(400, "Эту бронь уже нельзя подтвердить", "Был бронде инде раҫлап булмай",
                    code="booking_cannot_confirm" if keyed else None)
+    guard_rideshare(ride.category)
     ride_reschedule.require_answer(booking)
     # ⬇️ Пауза «Справедливости» (§2). Подтверждение — это ВСТУПЛЕНИЕ в сделку, а не «начатая
     # поездка»: публикация была до паузы, а обязательство везти человека возникает вот здесь.

@@ -49,6 +49,7 @@ internal fun CreateRideDestination(
     onPublicationResolved: () -> Unit,
     onOpenReturnTemplate: (RideReturnTemplate) -> Unit,
     onFinished: () -> Unit,
+    onMyTrips: () -> Unit = onBack,
 ) {
     CreateRideScreen(
         prefill = remember(savedPrefill) { RideCreatePrefill.restore(savedPrefill) },
@@ -56,6 +57,7 @@ internal fun CreateRideDestination(
         onPublicationResolved = onPublicationResolved,
         onOpenReturnTemplate = onOpenReturnTemplate,
         onSeriesPublished = onFinished,
+        onMyTrips = onMyTrips,
         onPublish = { onFinished() },
     )
 }

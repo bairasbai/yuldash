@@ -51,11 +51,12 @@ import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.TaxiAvailabilityDto
 
 /** О каком направлении «скоро». Доставка — одна на посылки «по пути» и курьеров. */
-internal enum class ComingSoonKind { Taxi, Delivery, Ads, Business }
+internal enum class ComingSoonKind { Rides, Taxi, Delivery, Ads, Business }
 
 /** Название направления — шапка экрана и метка над заголовком. */
 @Composable
 internal fun comingSoonName(kind: ComingSoonKind): String = when (kind) {
+    ComingSoonKind.Rides -> appText("Попутка", "Юлдаш сәфәре")
     ComingSoonKind.Taxi -> appText("Такси", "Такси")
     ComingSoonKind.Delivery -> appText("Доставка", "Илтеү")
     ComingSoonKind.Ads -> appText("Реклама", "Реклама")
@@ -64,6 +65,10 @@ internal fun comingSoonName(kind: ComingSoonKind): String = when (kind) {
 
 @Composable
 private fun comingSoonBody(kind: ComingSoonKind): String = when (kind) {
+    ComingSoonKind.Rides -> appText(
+        "Новые попутки пока недоступны. Свои поездки можно открыть в профиле.",
+        "Яңы юлдаш сәфәрҙәре әлегә мөмкин түгел. Үҙ сәфәрҙәреңде профилдә аса алаһың.",
+    )
     ComingSoonKind.Taxi -> appText(
         "Мы подключаем города по очереди, чтобы машины точно были рядом. А попутка уже работает по всей республике.",
         "Ҡалаларҙы сиратлап тоташтырабыҙ — машиналар яҡында булһын өсөн. Ә юлдаш инде бөтә республикала эшләй.",
@@ -84,6 +89,7 @@ private fun comingSoonBody(kind: ComingSoonKind): String = when (kind) {
 
 @Composable
 private fun comingSoonIcon(kind: ComingSoonKind): Painter = when (kind) {
+    ComingSoonKind.Rides -> painterResource(R.drawable.yu_mode_rideshare)
     ComingSoonKind.Taxi -> painterResource(R.drawable.yu_mode_taxi)
     ComingSoonKind.Delivery -> painterResource(R.drawable.yu_mode_courier)
     ComingSoonKind.Ads -> rememberVectorPainter(Icons.Default.Campaign)
@@ -106,6 +112,7 @@ internal fun ComingSoonContent(
     scrollable: Boolean = true,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
+    recovery: (@Composable () -> Unit)? = null,
 ) {
     val accent: Color
     val accentBg: Color
@@ -119,7 +126,8 @@ internal fun ComingSoonContent(
     val title = appText("Скоро в Юлдаше", "Тиҙҙән Юлдашта")
     val name = comingSoonName(kind)
     val body = comingSoonBody(kind)
-    val findRide = appText("Найти попутку", "Юлдаш табыу")
+    val findRide = if (kind == ComingSoonKind.Rides) appText("Мои поездки", "Минең сәфәрҙәр")
+        else appText("Найти попутку", "Юлдаш табыу")
     val icon = comingSoonIcon(kind)
     val bodyModifier = if (scrollable) modifier.fillMaxSize().verticalScroll(rememberScrollState()) else modifier.fillMaxWidth()
     Box(
@@ -163,6 +171,7 @@ internal fun ComingSoonContent(
                 verticalArrangement = Arrangement.spacedBy(CanonSpace.md),
             ) {
                 AppButton(text = findRide, onClick = onFindRide)
+                recovery?.invoke()
                 if (kind == ComingSoonKind.Business) {
                     AppButton(appText("Мои купоны", "Минең купондар"), { DeepLink.pendingApplicationScreen.value = Screen.Coupons }, style = AppButtonStyle.Secondary)
                     AppButton(appText("Погасить код клиента", "Клиент кодын һүндереү"), { DeepLink.pendingApplicationScreen.value = Screen.PartnerCabinet }, style = AppButtonStyle.Secondary)
@@ -184,6 +193,7 @@ internal fun ComingSoonScreen(
     title: String = comingSoonName(kind),
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
+    recovery: (@Composable () -> Unit)? = null,
 ) {
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(title, onBack) }) { padding ->
         ComingSoonContent(
@@ -192,6 +202,7 @@ internal fun ComingSoonScreen(
             modifier = Modifier.padding(padding),
             secondaryLabel = secondaryLabel,
             onSecondary = onSecondary,
+            recovery = recovery,
         )
     }
 }

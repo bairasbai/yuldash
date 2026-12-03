@@ -96,6 +96,7 @@ export default function HomeScreen() {
   // «скоро» на месте, а не ведёт в экран посылок, где всё упирается в отказ сервера.
   const features = useFeatures();
   const deliveryOpen = isOpen("delivery", features);
+  const ridesOpen = features.rides;
   const [deliveryTab, setDeliveryTab] = useState(false);
   useEffect(() => {
     // Доставку включили, пока человек смотрел на «скоро», — пускаем его туда, куда он шёл.
@@ -260,6 +261,7 @@ export default function HomeScreen() {
   const load = useCallback(
     (quiet = false) => {
       inflight.current?.abort();
+      if (!ridesOpen) return;
       const ac = new AbortController();
       inflight.current = ac;
       const key = contextKey;
@@ -295,10 +297,11 @@ export default function HomeScreen() {
           setStatus("error");
         });
     },
-    [contextKey, filters, limit, searchOwner]
+    [contextKey, filters, limit, ridesOpen, searchOwner]
   );
 
   useEffect(() => {
+    if (!ridesOpen) return;
     const ac = new AbortController();
     fetchSeasonalEvents(21, ac.signal)
       .then((r) => {
@@ -310,7 +313,7 @@ export default function HomeScreen() {
       .then((r) => setPopular(r.slice(0, 6)))
       .catch(() => setPopular([])); // нет справочника → чипов просто нет
     return () => ac.abort();
-  }, []);
+  }, [ridesOpen]);
 
   // Поездки: заново при смене дня, места, условий, городов и «Показать ещё».
   useEffect(() => {
@@ -321,7 +324,7 @@ export default function HomeScreen() {
   // Заявки пассажиров рядом → пины на карте. Требуют вход — гостю не грузим. От условий ленты
   // не зависят, поэтому свой запрос: смена фильтра не тянет их заново.
   useEffect(() => {
-    if (!isAuthed) {
+    if (!ridesOpen || !isAuthed) {
       setReqs([]);
       return;
     }
@@ -332,13 +335,13 @@ export default function HomeScreen() {
         if (!ac.signal.aborted) setReqs([]); // нет сети — пинов просто нет, лента живёт
       });
     return () => ac.abort();
-  }, [isAuthed, me, reloadTick]);
+  }, [isAuthed, me, reloadTick, ridesOpen]);
 
   // Карта — живой экран: поездки появляются и уезжают, пока человек смотрит.
   // Раньше сайт показывал снимок на момент открытия: уехавшие висели, новые не
   // приходили. Приложение обновляет пины раз в ~25 секунд и молчит в фоне.
   useVisibleInterval(25000, () => {
-    if (status === "loading") return;
+    if (!ridesOpen || status === "loading") return;
     setReloadTick((n) => n + 1);
     load(true);
   });
@@ -415,6 +418,13 @@ export default function HomeScreen() {
       </>
     );
   }
+
+  if (!ridesOpen) return (
+    <>
+      <ModeSwitch mode="pooling" onSelect={selectMode} showExplain={false} />
+      {features.ready ? <ComingSoon kind="rides" variant="inline" /> : <LoadingList count={2} />}
+    </>
+  );
 
   return (
     <>

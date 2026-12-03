@@ -86,10 +86,10 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
     Возвращает список (request_id, response_id) — что подобрано (или подобралось бы при dry_run)."""
     if not settings.automatch_enabled:
         return []
-    from .routers.requests import accept_request_response, request_traveler_waiting
+    from .routers.requests import _open_category_conds, accept_request_response, request_traveler_waiting
     cutoff = utcnow() - timedelta(seconds=settings.automatch_grace_sec)
     matched: list[tuple[int, int]] = []
-    active = session.exec(select(RideRequest).where(RideRequest.status == "active")).all()
+    active = session.exec(select(RideRequest).where(RideRequest.status == "active", *_open_category_conds())).all()
     # Два справочника ОДНИМ запросом каждый, а не по два запроса на заявку.
     #
     # Раньше на каждую активную заявку уходило два похода в базу: «есть ли у пассажира

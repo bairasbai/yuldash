@@ -36,6 +36,7 @@ import org.json.JSONObject
 
 /** Направление, которое сервер включает отдельно. `key` — имя поля в ответе /config/features. */
 internal enum class Feature(val key: String) {
+    Rides("rides"),
     Taxi("taxi"),
     Courier("courier"),
     Parcels("parcels"),
@@ -45,7 +46,7 @@ internal enum class Feature(val key: String) {
 
 /**
  * Снимок флагов. `known = false` — живого подтверждения сейчас нет:
- * тогда всё, кроме попуток, считается выключенным.
+ * тогда новые действия всех направлений считаются выключенными.
  */
 internal data class FeatureSet(
     val on: Set<Feature>,

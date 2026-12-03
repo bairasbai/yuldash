@@ -232,6 +232,8 @@ const Respond = await load(
     [
       [/\/api\/client$/, `export class ApiError extends Error { constructor(m) { super(m); } } export const getSessionGeneration=()=>"test-owner",isAccountSession=()=>true,API_BASE="https://api.example.test";`],
       [/\/auth\/AuthProvider$/, `export const useAuth=()=>({user:{id:8,role:'driver'}});`],
+      [/\/features$/, `export const getFeatures = () => ({ rides: true, parcels: true }); export const useFeatures = getFeatures;`],
+      [/\/featureRules$/, `export const isRideCategoryOpen = () => true;`],
       [/\/api\/requests$/, `export const withdrawResponse=async()=>({ok:true}),fetchMyResponses=async()=>[];export const fetchRequestsFeed = () => (globalThis.__restExit.feed ? Promise.resolve({items:globalThis.__restExit.feed,partial:false}) : new Promise(() => {})); export const respondToRequest = (...a) => globalThis.__restExit.api("respond", ...a);`],
       [/\/analytics$/, `export const track = (n) => globalThis.__restExit.calls.push(["track", n]);`],
       [/^react-router-dom$/, `export const useNavigate = () => () => {};`],

@@ -23,7 +23,9 @@ from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
-from ..features import guard_delivery_ride
+from ..features import (
+    delivery_categories_when_open, guard_delivery_ride, guard_ride_creation, guard_rideshare, rideshare_off_for,
+)
 from ..flood import TOO_MANY_RIDES, guard_open_items
 from ..geo import bare_name, by_exact_names, lookup, name_variants, settlements_snapshot
 from ..logs import log
@@ -237,7 +239,7 @@ def create_ride(body: RideIn, user: User = Depends(current_user), session: Sessi
     def prepare():
         nonlocal geo
         ensure_active(session, user.id, refresh=False)
-        guard_delivery_ride(body.category)
+        guard_ride_creation(body.category)
         if body.women_only:
             guard_women_only_publish(session, user)
         _guard_ride_partner(session, body.partner_id)
@@ -297,7 +299,7 @@ def create_ride_series(body: RideSeriesIn, user: User = Depends(current_user),
         if date_error is None and prepared is None and preparation_error is None:
             try:
                 ensure_active(publication, owner_id, refresh=False)
-                guard_delivery_ride(body.ride.category)
+                guard_ride_creation(body.ride.category)
                 if body.ride.women_only:
                     driver = publication.get(User, owner_id)
                     if driver is None:
@@ -359,6 +361,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
                  geo: dict | None = None, command_key: str | None = None, series: _PreparedRideSeries | None = None):
     ensure_active(session, user.id, refresh=not keyed)
     guard_delivery_ride(body.category)
+    closed = rideshare_off_for(body.category)
     # Отдых водителя (волна 2, §8): во время блока такси разрешена ОДНА попутка «домой»
     # (первая публикация проходит и помечает return_ride_used, вторая → мягкий 403).
     # ВНЕ блока попутка не ограничена вообще — guard мгновенно пропускает.
@@ -419,7 +422,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     # район. Проверки тут не было вовсе. Правила те же, что у комментария попутки:
     # ловим мат и фишинг, телефон НЕ помечаем — обмен номерами между соседями это норма
     # и суть «между своими», комиссии в попутках нет.
-    if not keyed:
+    if not keyed and not closed:
         moderate_open_text(body.comment, user.id, check_contact=False, place="ride_comment", session=session)
         moderate_open_text(body.pickup, user.id, check_contact=False, place="pickup", session=session)
     # Остановки по пути — тоже открытое поле (их видит весь район, по ним выбирают, где садиться):
@@ -428,13 +431,13 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     timetable_json = ride_timetable.encode(body, body.stop_boarding_minutes)
     if keyed:
         flags = series.flags if series is not None else _publish_flags(body.comment, body.pickup, body.waypoints)
-    else:
+    elif not closed:
         moderate_open_text(body.waypoints, user.id, check_contact=False, place="waypoints", session=session)
     # F22: клиника-назначение (опц.). Если указана — проверяем, что она есть и активна
     # (чтобы не осталось битой ссылки). Это ТОЛЬКО точка назначения, без мед.данных.
     _guard_ride_partner(session, body.partner_id)
     # Геокодим концы маршрута (для радиус-поиска: PostGIS на проде / haversine иначе).
-    if geo is None:
+    if geo is None and not closed:
         geo = _ride_coordinates(body.from_city, body.to_city)
     # F14: выбрана известная точка сбора из справочника → привязываем её координаты/название к поездке.
     point_id = body.pickup_point_id
@@ -472,6 +475,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
             current = {"id": twin.id, "already": True} if series is not None else idempotency.ride_command_dto(session, twin)
             return idempotency.Applied(twin.id, twin.created_at, current)
         return twin
+    guard_rideshare(body.category)
     rideshare_disruption.require_publication(session, user.id, body.category, lock=False)
     if keyed:
         if series is None:
@@ -831,7 +835,7 @@ def search_rides(
     # Кеш хранит топ-DEFAULT_FEED_LIMIT (v2; v1 хранил всё и на 11k поездок стоил ~400мс/запрос);
     # фильтр заблокированных — поверх, per-user (кеш не портим).
     no_filter = (
-        not any([from_city, to_city, category, pets_allowed, child_seat, women_only, baggage, date])
+        settings.rideshare_enabled and not any([from_city, to_city, category, pets_allowed, child_seat, women_only, baggage, date])
         and seats == 1 and limit is None and offset == 0
     )
     penalties = rideshare_feed_rank.snapshot(session, utcnow())
@@ -860,6 +864,8 @@ def search_rides(
         # RS-02 А: «место есть» = на всём пути ИЛИ хотя бы на одном участке.
         ride_seats.any_free_sql(seats),
     )
+    if not settings.rideshare_enabled:
+        q = q.where(Ride.category.in_(delivery_categories_when_open()))
     # «Откуда»/«Куда» — и по остановкам (18.10.2026, `stop_search`): широкое условие в SQL, точная
     # проверка порядка и допустимых остановок — `route_fit` после выборки.
     entry = stop_search.request_snapshot(settlements_snapshot(session))
@@ -1348,6 +1354,8 @@ def rides_near(
     # проход волны 1, 16.10.2026).
     q = select(Ride).where(Ride.status == RideStatus.active, ride_seats.any_free_sql(),
                            Ride.depart_at >= utcnow() - timedelta(hours=RIDE_PAST_GRACE_HOURS))
+    if not settings.rideshare_enabled:
+        q = q.where(Ride.category.in_(delivery_categories_when_open()))
     # «Откуда»/«Куда» — место из поиска (`from_city`/`to_city`) и места из шторок (`from_cities`/
     # `to_cities`, «любое из»); заданы оба — поездка должна подойти обоим, как раньше. И по остановкам
     # (18.10.2026): в SQL широкое условие «столбец ИЛИ остановки» (без попарных LIKE), точный порядок
@@ -1932,6 +1940,7 @@ def ride_cities(user: Optional[User] = Depends(current_user_optional),   # ес�
                Ride.from_lat, Ride.from_lng, Ride.to_lat, Ride.to_lng)
         .where(Ride.status == RideStatus.active, ride_seats.any_free_sql(),
                Ride.depart_at >= utcnow() - timedelta(hours=RIDE_PAST_GRACE_HOURS))   # уехавшие — как в ленте
+        .where(True if settings.rideshare_enabled else Ride.category.in_(delivery_categories_when_open()))
         .order_by(Ride.depart_at).limit(FEED_MAX * 10)
     ).all()
     rows = hide_trusted_only(hide_suspended(hide_blocked(rows, user, session), user, session), user, session)

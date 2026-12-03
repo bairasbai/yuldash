@@ -1017,6 +1017,10 @@ def notify_request_watchers(session: Session, request: RideRequest) -> int:
     на твоём маршруте» (push + запись в ленте). Зеркало notify_route_watchers, те же правила:
     непротухшие подписки, автору заявки себе не шлём, forward/both, опц. день, анти-спам 1/сутки.
     Возвращает число оповещённых. Не роняет создание заявки."""
+    from .features import rideshare_off_for
+
+    if rideshare_off_for(request.category):
+        return 0
     try:
         now = utcnow()
         r_from, r_to = _city_keys(request.from_city), _city_keys(request.to_city)

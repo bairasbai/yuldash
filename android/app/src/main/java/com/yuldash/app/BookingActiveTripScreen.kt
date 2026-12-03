@@ -341,7 +341,8 @@ internal fun BookingScreen(
         BookingRideUnavailable(bookingId, onBack)
         return
     }
-    if (bookingId == null && RideCategoryBlocked(ride.category, onBack, onFindAnotherRide)) return
+    if (bookingId == null && recovery?.loading != true && recovery?.slot == null && recovery?.knownBooking == null &&
+        RideCategoryBlocked(ride.category, onBack, onFindAnotherRide)) return
     val routeAd = ads.forPlacement(AdPlacement.TripDetails).firstOrNull { it.matchesRoute(ride.from, ride.to) }
     val context = LocalContext.current
     val bookingScope = rememberCoroutineScope()
@@ -607,7 +608,7 @@ internal fun BookingScreen(
                     primaryIcon = primaryIcon,
                     onMessage = onMessage,
                     onPrimary = {
-                        if (bookingBusy || (bookingId == null && (!primaryEnabled || rideCategoryClosed(ride.category)))) return@BookingDecisionBar
+                        if (bookingBusy || (bookingId == null && (!primaryEnabled || (!canRepeatOriginal && rideCategoryClosed(ride.category))))) return@BookingDecisionBar
                         when {
                             bookingPending -> if (passengerCancellation != null) passengerCancellation.open()
                                 else showCancelConfirmation = true

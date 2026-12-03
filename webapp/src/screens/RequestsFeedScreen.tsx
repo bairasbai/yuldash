@@ -7,6 +7,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { useAuth } from "../auth/AuthProvider";
+import { getFeatures, useFeatures } from "../features";
+import { isRideCategoryOpen } from "../featureRules";
 import AlertDialog from "../components/AlertDialog";
 import { ApiError, getSessionGeneration, isAccountSession, API_BASE } from "../api/client";
 import {
@@ -78,6 +80,7 @@ export default function RequestsFeedScreen() {
   /** Сколько заявок показано сейчас — растёт по кнопке «Показать ещё». */
   const [shown, setShown] = useState(PAGE);
   const [respondTo, setRespondTo] = useState<RequestFeedItem | null>(null);
+  const features = useFeatures();
   const [filter, setFilter] = useState<FeedFilter>("all");
   const onRoute = filter === "along";
   const [hasOwnRides, setHasOwnRides] = useState<boolean | null>(null);
@@ -393,7 +396,7 @@ export default function RequestsFeedScreen() {
       >
         {withdrawError && <p className="auth__error" role="alert">{withdrawError}</p>}
       </AlertDialog>}
-      {respondTo && (
+      {respondTo && isRideCategoryOpen(respondTo.category, features) && (
         <RespondSheet
           key={`${generation}:${respondTo.id}`}
           item={respondTo}
@@ -458,7 +461,8 @@ export function RespondSheet({
   }, [generation, item.id]);
 
   async function submit() {
-    if (exit.leaving || inFlight.current || !mounted.current || generation !== getSessionGeneration() || identity.current !== `${generation}:${item.id}`) return;
+    if (exit.leaving || inFlight.current || !mounted.current || generation !== getSessionGeneration() ||
+        identity.current !== `${generation}:${item.id}` || !isRideCategoryOpen(item.category, getFeatures())) return;
     if (matched && tripChoice === null) {
       setError(appText("Выбери свой рейс или отдельную поездку.", "Үҙ сәфәреңде йәки айырым сәфәрҙе һайла.")); return;
     }

@@ -62,7 +62,7 @@ class FeatureFlagsRefreshTest {
         val request = server.takeRequest()
         assertEquals("/config/features", request.requestUrl!!.encodedPath)
         assertNull("флаги публичные — токен туда не уходит", request.getHeader("Authorization"))
-        assertEquals(setOf(Feature.Parcels, Feature.Business), FeatureFlags.current.on)
+        assertEquals(setOf(Feature.Rides, Feature.Parcels, Feature.Business), FeatureFlags.current.on)
         assertTrue(FeatureFlags.current.known)
 
         // Новый процесс без сети: даже enabled на диске не открывает направления.
@@ -75,7 +75,7 @@ class FeatureFlagsRefreshTest {
     }
 
     @Test
-    fun `первый запуск без связи — всё, кроме попуток, закрыто`() = runBlocking {
+    fun `первый запуск без связи закрывает новые действия`() = runBlocking {
         server.enqueue(json("""{"detail":"boom"}""", code = 500))
         assertFalse("до первой попытки гейт показывает загрузку", FeatureFlags.settled.value)
         FeatureFlags.refresh(context)

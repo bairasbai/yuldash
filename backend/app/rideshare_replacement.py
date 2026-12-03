@@ -167,7 +167,8 @@ def search(session: Session, booking_id: int, user: User, now: datetime) -> Repl
     booking = session.exec(select(Booking).where(Booking.id == booking_id, Booking.passenger_id == user.id)).first()
     if booking is None:
         raise herr(404, "Бронь не найдена.", "Бронь табылманы.")
-    if not settings.rideshare_replacement_enabled or booking.status != BookingStatus.cancelled or not booking.replacement_snapshot_json:
+    if (not settings.rideshare_enabled or not settings.rideshare_replacement_enabled
+            or booking.status != BookingStatus.cancelled or not booking.replacement_snapshot_json):
         return ReplacementOut(state="unavailable", seats=0, items=[])
     try:
         segment = OriginalSegment.model_validate_json(booking.replacement_snapshot_json)

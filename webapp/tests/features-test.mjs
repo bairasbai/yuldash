@@ -32,9 +32,9 @@ const check = (ok, label, extra = "") => {
 };
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-const KEYS = ["taxi", "courier", "parcels", "ads", "business"];
+const KEYS = ["rides", "taxi", "courier", "parcels", "ads", "business"];
 const ALL_ON = { rides: true, taxi: true, courier: true, parcels: true, ads: true, business: true };
-const ALL_OFF = { rides: true, taxi: false, courier: false, parcels: false, ads: false, business: false };
+const ALL_OFF = { rides: false, taxi: false, courier: false, parcels: false, ads: false, business: false };
 const flagsOf = (s) => ({ rides: s.rides, taxi: s.taxi, courier: s.courier, parcels: s.parcels, ads: s.ads, business: s.business });
 
 // ---------------------------------------------------------------- 1. разбор ответа
@@ -50,7 +50,7 @@ for (const [label, junk] of [
   ["массив", [true, true]],
   ["пустой объект", {}],
 ]) {
-  check(eq(R.parseFeatures(junk), ALL_OFF), `неизвестное (${label}) → всё выключено, попутки остаются`);
+  check(eq(R.parseFeatures(junk), ALL_OFF), `неизвестное (${label}) → всё выключено`);
 }
 
 for (const [label, value] of [
@@ -61,11 +61,13 @@ for (const [label, value] of [
   ["объект", {}],
   ["массив", [true]],
 ]) {
-  const got = R.parseFeatures({ taxi: value, courier: value, parcels: value, ads: value, business: value });
+  const got = R.parseFeatures({ rides: value, taxi: value, courier: value, parcels: value, ads: value, business: value });
   check(KEYS.every((k) => got[k] === false), `не-булево значение (${label}) считается выключенным`);
 }
 
-check(R.parseFeatures({ ...ALL_ON, rides: false }).rides === true, "rides всегда true, даже если сервер прислал false");
+check(R.parseFeatures({ ...ALL_ON, rides: false }).rides === false, "выключение попутки не зависит от других направлений");
+check(!R.isRideCategoryOpen("regular", { ...ALL_OFF, parcels: true }) &&
+  R.isRideCategoryOpen("parcel", { ...ALL_OFF, parcels: true }), "выключенная попутка не блокирует включённые посылки");
 check(R.parseFeatures({ taxi: true, unknown_new_flag: true }).taxi === true &&
   !("unknown_new_flag" in R.parseFeatures({ unknown_new_flag: true })), "незнакомые поля игнорируются");
 check(eq(R.parseFeatures({ taxi: true, parcels: "yes", ads: 1 }), { ...ALL_OFF, taxi: true }),
@@ -74,7 +76,7 @@ check(eq(R.parseFeatures({ taxi: true, parcels: "yes", ads: 1 }), { ...ALL_OFF, 
 check(R.parseFeaturesResponse(null) === null && R.parseFeaturesResponse("<html>") === null && R.parseFeaturesResponse([]) === null,
   "ответ не-объект (HTML прокси, строка, массив) — это сбой запроса, а не «всё выключено»");
 check(eq(R.parseFeaturesResponse({}), ALL_OFF), "пустой объект — это ответ «ничего не включено»");
-check(R.FEATURES_OFF.rides === true && KEYS.every((k) => R.FEATURES_OFF[k] === false), "FEATURES_OFF: только попутки");
+check(KEYS.every((k) => R.FEATURES_OFF[k] === false), "FEATURES_OFF: выключены все направления");
 
 // ---------------------------------------------------------------- 2. запомненное
 const AT = 1_800_000_000_000;
@@ -97,7 +99,7 @@ check(eq(R.parseCachedFeatures(JSON.stringify({ v: 1, at: AT, flags: { taxi: "tr
 check(eq(R.parseCachedFeatures(JSON.stringify({ v: 1, at: AT })).flags, ALL_OFF), "в запомненном нет флагов → всё выключено");
 
 const stored = JSON.parse(R.serializeFeatures(ALL_ON, AT));
-check(eq(Object.keys(stored).sort(), ["at", "flags", "v"]) && eq(Object.keys(stored.flags).sort(), [...KEYS, "rides"].sort()),
+check(eq(Object.keys(stored).sort(), ["at", "flags", "v"]) && eq(Object.keys(stored.flags).sort(), [...KEYS].sort()),
   "в хранилище лежат только метка времени и шесть флагов — ничего личного");
 
 const memory = () => {

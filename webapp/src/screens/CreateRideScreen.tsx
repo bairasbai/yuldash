@@ -6,6 +6,7 @@
 // ================================================================
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getFeatures, useFeatures } from "../features";
+import { isRideCategoryOpen } from "../featureRules";
 import ComingSoon from "../components/ComingSoon";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
@@ -282,7 +283,7 @@ export default function CreateRideScreen() {
   async function submit() {
     const submittingSeries = seriesMode && departures.length > 1;
     if (!owner || !publication || series || (command && (!canReplay || submittingSeries)) || submitting.current || !canSubmit ||
-        ((category === "parcel" || category === "cargo") && !getFeatures().parcels)) return;
+        (!canReplay && !isRideCategoryOpen(category, getFeatures()))) return;
     const request = new AbortController();
     operation.current = request;
     submitting.current = true;
@@ -302,7 +303,7 @@ export default function CreateRideScreen() {
     }
     const selectedStops = await resolveRideStops(waypoints, from.trim(), to.trim(), stopLanguage === "ba");
     if (request.signal.aborted || !isCurrentBookingOwner(owner) ||
-        ((category === "parcel" || category === "cargo") && !getFeatures().parcels)) return;
+        (!canReplay && !isRideCategoryOpen(category, getFeatures()))) return;
     const body: RideCreateInput = {
       from_city: from.trim(),
       to_city: to.trim(),
@@ -596,10 +597,14 @@ export default function CreateRideScreen() {
     </>
   );
 
-  if ((category === "parcel" || category === "cargo") && !features.parcels && !busy) return <>
+  const parcelCategory = category === "parcel" || category === "cargo";
+  if (!isRideCategoryOpen(category, features) && !busy) return <>
     {recoveryPanel}
-    <ComingSoon kind="delivery" />
-    <button type="button" className="btn-soft" onClick={() => setCategory("regular")}>{appText("Обычная", "Ябай")}</button>
+    <ComingSoon kind={parcelCategory ? "delivery" : "rides"} />
+    {parcelCategory && features.rides &&
+      <button type="button" className="btn-soft" onClick={() => setCategory("regular")}>{appText("Обычная", "Ябай")}</button>}
+    {!parcelCategory && features.parcels &&
+      <button type="button" className="btn-soft" onClick={() => setCategory("parcel")}>{appText("Посылка", "Бандероль")}</button>}
   </>;
 
   return (

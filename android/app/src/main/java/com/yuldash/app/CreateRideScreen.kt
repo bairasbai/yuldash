@@ -283,7 +283,7 @@ internal fun CreateRideScreen(
     onBack: () -> Unit, onPublish: (Ride) -> Unit, prefill: RideCreatePrefill = RideCreatePrefill(),
     onPublicationResolved: () -> Unit = {},
     onOpenReturnTemplate: ((com.yuldash.app.data.RideReturnTemplate) -> Unit)? = null,
-    onSeriesPublished: (() -> Unit)? = null,
+    onSeriesPublished: (() -> Unit)? = null, onMyTrips: () -> Unit = onBack,
 ) {
     // rememberSaveable, а не remember: Android выгружает приложение из памяти, пока человек
     // отвечает на звонок или смотрит карту в другом приложении. Экран после этого
@@ -382,7 +382,9 @@ internal fun CreateRideScreen(
             if (template != null) RideReturnTemplateNotice(template)
         }
     }
-    if (RideCategoryBlocked(category, onBack, onBack) { category = "regular" }) return
+    if (RideCategoryBlocked(category, onBack, onBack, onParcel = { category = "parcel" }, recovery = notice, onMyTrips = onMyTrips) {
+        category = "regular"
+    }) return
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

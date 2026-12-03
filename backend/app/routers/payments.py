@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
+from ..features import guard_rideshare
 from ..logs import admin_action, log
 from ..models import Ad, Payment, Ride, RideStatus, User
 from ..payments import BOOST_PLANS, BOOST_WEIGHT as _BOOST_WEIGHT, create_payment, fetch_payment, payments_closed
@@ -554,6 +555,7 @@ def boost_free(body: BoostFreeIn, user: User = Depends(current_user), session: S
                         .execution_options(populate_existing=True)).first()
     if not ride or ride.driver_id != user.id:
         raise herr(403, "Это не твоя поездка", "Был һинең сәфәрең түгел")
+    guard_rideshare(ride.category)
     # Поднимать можно только живую поездку (аудит 2026-08-08, волна 153). Платный путь это
     # проверял, бесплатный — нет: бонус (по прайсу 50 ₽) сгорал на отменённой поездке, которую
     # всё равно никто не увидит. Человек тратил награду за приведённого друга в пустоту.
@@ -596,6 +598,7 @@ def boost_create(body: BoostIn, user: User = Depends(current_user), session: Ses
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
     if ride.driver_id != user.id:
         raise herr(403, "Поднять можно только свою поездку", "Тик үҙ сәфәреңде күтәреп була")
+    guard_rideshare(ride.category)
     if ride.status != RideStatus.active:
         raise herr(400, "Поездка неактивна", "Сәфәр актив түгел")
     # В проде mock = «оплата» без денег, неизвестный провайдер — тоже → не выдаём бесплатный boost.

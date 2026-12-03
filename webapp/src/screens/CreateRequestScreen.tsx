@@ -4,6 +4,8 @@
 //  «Дополнительно» (условия, «только для своих», комментарий).
 // ================================================================
 import { useState } from "react";
+import { getFeatures, useFeatures } from "../features";
+import { isRideCategoryOpen } from "../featureRules";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -37,6 +39,8 @@ export default function CreateRequestScreen() {
   const [seats, setSeats] = useState(1);
   const [maxPrice, setMaxPrice] = useState("");
   const [category, setCategory] = useState<RideCategory>("regular");
+  const features = useFeatures();
+  const categoryOpen = isRideCategoryOpen(category, features);
 
   const [showMore, setShowMore] = useState(false);
   const [opts, setOpts] = useState<Record<Opt, boolean>>({
@@ -70,14 +74,14 @@ export default function CreateRequestScreen() {
     { key: "air_conditioner", label: appText("С кондиционером", "Кондиционер менән") },
   ];
 
-  const canSubmit = from.trim().length > 0 && to.trim().length > 0 && !busy;
+  const canSubmit = categoryOpen && from.trim().length > 0 && to.trim().length > 0 && !busy;
   // Как Android: сёла-тёзки сохраняют район; городам и райцентрам хватает их имени.
   const settlementText = (town: Settlement) => town.kind === "village"
     ? rideStopPickText(town, lang === "ba")
     : lang === "ba" ? town.name_ba || town.name_ru : town.name_ru;
 
   async function submit() {
-    if (!canSubmit) return;
+    if (!canSubmit || !isRideCategoryOpen(category, getFeatures())) return;
     setBusy(true);
     setError(null);
     const body: RequestInput = {
@@ -301,6 +305,9 @@ export default function CreateRequestScreen() {
         </div>
 
         {error && <div className="auth__error">{error}</div>}
+        {features.ready && !categoryOpen && <p role="status" className="sheet__note">
+          {appText("Заявки этой категории пока недоступны.", "Был төр ғаризалар әлегә мөмкин түгел.")}
+        </p>}
 
         <button
           type="button"
