@@ -16,12 +16,18 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.platform.app.InstrumentationRegistry
+import coil.ImageLoader
+import coil.compose.LocalImageLoader
 import com.yuldash.app.ui.theme.YuldashTheme
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -36,6 +42,11 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
     @Volatile private var appeal = ""
     @Volatile private var savedResolution = ""
     @Volatile private var evidenceServed = false
+    private lateinit var evidenceLoader: ImageLoader
+
+    @After fun closeEvidenceLoader() {
+        if (::evidenceLoader.isInitialized) evidenceLoader.shutdown()
+    }
 
     override fun reply(request: RecordedRequest): MockResponse = when ("${request.method} ${request.path}") {
         "GET /admin/incidents?status=under_review" -> json(
@@ -87,9 +98,21 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
         val confirmed = if (ru) "Срыв подтверждён" else "Һуңлап кире алыу раҫланды"
         val dismissed = if (ru) "Срыв не засчитан" else "Һуңлап кире алыу иҫәпкә алынманы"
         val noteLabel = if (ru) "Объяснение для водителя" else "Йөрөтөүсе өсөн аңлатма"
+        val loopbackClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.host != "127.0.0.1") throw IOException("Fixture requires a loopback image URL")
+            chain.proceed(request)
+        }.build()
+        // Coil normally uses only its cache in airplane mode. The fixture serves the photo on loopback.
+        evidenceLoader = ImageLoader.Builder(InstrumentationRegistry.getInstrumentation().targetContext)
+            .networkObserverEnabled(false)
+            .okHttpClient(loopbackClient)
+            .build()
         compose.setContent {
             if (mounted.value) YuldashTheme(darkTheme = dark) {
-                CompositionLocalProvider(LocalAppLanguage provides lang) { AdminIncidentsScreen(onBack = {}) }
+                CompositionLocalProvider(LocalAppLanguage provides lang, LocalImageLoader provides evidenceLoader) {
+                    AdminIncidentsScreen(onBack = {})
+                }
             }
         }
         val source = if (ru) "Случай зарегистрировал Юлдаш" else "Осраҡты Юлдаш теркәгән"
