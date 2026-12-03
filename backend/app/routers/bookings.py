@@ -16,7 +16,7 @@ from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
 from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
-from .. import rideshare_disruption, rideshare_replacement
+from .. import rideshare_detour, rideshare_disruption, rideshare_replacement
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -27,7 +27,7 @@ from ..driver_pay_settings import methods_for_driver, passenger_ride, require_dr
 from ..errors import herr
 from ..features import guard_delivery_ride
 from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
-from ..cancel_reason_text import cancel_reason_text
+from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, cancel_reason_text
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
@@ -296,7 +296,9 @@ def problem_report_left(booking: Booking, ride: Ride, now=None) -> int:
 
     И на поездке, которую отменили, когда пассажир был в машине (23.10.2026): поспорить с такой
     отменой — его право; окно считаем от отмены."""
-    if cancelled_in_transit(booking) and booking.cancelled_at is not None:
+    emergency_before_pickup = (booking.status == BookingStatus.cancelled and booking.confirmed_at is not None
+                               and booking.cancel_reason in DETOUR_EMERGENCY_TEXT)
+    if (cancelled_in_transit(booking) or emergency_before_pickup) and booking.cancelled_at is not None:
         return max(0, int((booking.cancelled_at + PROBLEM_REPORT_WINDOW - (now or utcnow())).total_seconds()))
     if booking.status != BookingStatus.done:
         return 0
@@ -2131,6 +2133,7 @@ class CancelIn(BaseModel):
     # Код причины из пресетов UI (changed_mind/found_other/…); пусто = не указана.
     # Потолок — на случай, когда вместо кода приходит сочинение (волна 96).
     reason: str = Field("", max_length=200)
+    detour_emergency: rideshare_detour.EmergencyCause | None = None
     expected_terms_key: Optional[str] = Field(None, max_length=64)
 
 
@@ -2151,6 +2154,8 @@ def _cancel_preview(booking: Booking, ride: Ride, user_id: int, when: datetime) 
         consequence = "late" if is_late_cancel(booking, ride, when) else "early"
     terms = dict(consequence=consequence, late_cancel_from=late_from,
                  driver_phase=booking.driver_phase, booking_status=booking.status)
+    if user_id == ride.driver_id and rideshare_detour.protected_after_departure(booking, ride):
+        terms["detour_emergency_required"] = True
     terms_key = idempotency.fingerprint(
         idempotency.Scope.BOOKING_CANCEL, booking.id, {**terms, "passenger": passenger, "departure": ride.depart_at},
     )
@@ -2199,6 +2204,12 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
     только сигнал в админ-пульс, честных не наказываем."""
     get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
     booking, ride = get_booking(session, booking_id, user)
+    emergency = body.detour_emergency if body is not None else None
+    if emergency is not None:
+        rideshare_detour.require_emergency_driver(user.id == ride.driver_id)
+        if body.reason.strip():
+            raise herr(422, "Выбери одну причину отмены.", "Кире алыуҙың бер сәбәбен һайла.",
+                       code="detour_emergency_reason_conflict")
     expected_terms = body.expected_terms_key if body is not None else None
     if expected_terms is not None or booking.status not in (BookingStatus.cancelled, BookingStatus.done):
         # Блокируем строки поездки и брони → две одновременные отмены не вернут места ДВАЖДЫ.
@@ -2211,8 +2222,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Итог был такой: места возвращались из устаревшего seats_left → в поездке «освобождалось»
         # больше мест, чем есть в машине (аудит 2026-08-07).
         if not keyed:
-            if settings.rideshare_replacement_enabled or rideshare_disruption.enabled():
-                ride_reschedule.lock_sqlite_ride(session, ride.id)
+            ride_reschedule.lock_sqlite_ride(session, ride.id)
             ride = session.exec(select(Ride).where(Ride.id == booking.ride_id)
                                 .with_for_update().execution_options(populate_existing=True)).first()
             # Первая отмена уже могла отработать.
@@ -2246,11 +2256,14 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Белый список кодов (порт из pr88): произвольная строка в БД не попадает, неизвестный
         # код (старый/будущий клиент) не теряем — сводим к "other".
         _raw_reason = ((body.reason or "").strip()[:80] or None) if body else None
-        if _raw_reason == "no_show" and user.id == ride.driver_id and (
-            ride_control_call.applies(ride, booking)
+        driver = user.id == ride.driver_id
+        protected = driver and rideshare_detour.protected_after_departure(booking, ride)
+        if _raw_reason == "no_show" and driver and (
+            protected or ride_control_call.applies(ride, booking)
             or (rideshare_disruption.enabled() and rideshare_disruption.is_passenger_category(ride.category))
         ):
             return _mark_no_show(booking_id, user, session, keyed=keyed)
+        emergency_reason = rideshare_detour.cancellation_reason(protected, emergency)
         schedule_state = booking.schedule_offer_state
         if ride_reschedule.pending(booking):
             if user.id == ride.driver_id and _raw_reason == "no_show":
@@ -2263,7 +2276,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Отказ помечаем всегда, даже с причиной: экран брони и пуш говорят одно и то же;
         # причину водителя сохраняем отдельным полем — для пуша, разборов и статистики.
         _reason = _raw_reason if _raw_reason in CANCEL_REASONS else ("other" if _raw_reason else None)
-        причина_код = _reason if _reason != "driver_declined" else ("other" if not declined else None)
+        причина_код = emergency_reason or (_reason if _reason != "driver_declined" else ("other" if not declined else None))
         if ride_reschedule.pending(booking) and user.id == booking.passenger_id:
             причина_код = ride_reschedule.EXPIRED if schedule_state == "expired" else ride_reschedule.DECLINED
         replacement = (rideshare_replacement.capture(booking, ride, when)
@@ -2296,7 +2309,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             return _cancel_booking(booking_id, body, user, session, attempts=attempts - 1,
                                    background=background, keyed=keyed)
         disruption_notice = (rideshare_disruption.record(session, booking, ride, when)
-                             if user.id == ride.driver_id else None)
+                             if driver and emergency_reason is None else None)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;
         # статус брони уже сменили выше, поэтому нетронутый снимок пересчитается из живых броней.
         if ride_seats.holds_seat(booking):
@@ -2334,6 +2347,9 @@ def _notify_booking_cancelled(session: Session, booking: Booking, ride: Ride, us
     if booking.replacement_snapshot_json:
         тело_ru += " Открой бронь, чтобы посмотреть варианты и связаться с поддержкой."
         тело_ba += " Варианттарҙы ҡарарға һәм ярҙам хеҙмәтенә яҙырға бронде ас."
+    elif booking.cancel_reason in DETOUR_EMERGENCY_TEXT:
+        тело_ru += " Если нужна помощь, открой бронь."
+        тело_ba += " Ярҙәм кәрәк булһа, бронде ас."
     elif отменил_водитель:
         тело_ru += " Можно поискать другие поездки по этому маршруту."
         тело_ba += " Был маршрут буйынса башҡа сәфәрҙәрҙе эҙләп ҡарарға була."
@@ -2580,20 +2596,18 @@ def _mark_no_show(booking_id: int, user: User, session: Session, *, keyed: bool 
         raise herr(409, "Неявку можно отметить только по подтверждённой брони",
                    "Килмәүҙе тик раҫланған бронь буйынса ғына билдәләп була",
                    code="no_show_requires_confirmed" if keyed else None)
-    _guard_no_show_window(booking, ride)
     # Порядок локов Ride → Booking — ЕДИНЫЙ с cancel_booking/cancel_ride (V4, без deadlock).
     # populate_existing — по той же причине, что в cancel_booking: обе строки уже загружены выше,
     # и без него «перепроверка под локом» смотрела бы на устаревшие значения (аудит 2026-08-07).
     if not keyed:
-        ride = session.exec(select(Ride).where(Ride.id == booking.ride_id)
-                            .with_for_update().execution_options(populate_existing=True)).first()
-        booking = session.exec(select(Booking).where(Booking.id == booking_id)
-                               .with_for_update().execution_options(populate_existing=True)).first()
+        ride_reschedule.lock_sqlite_ride(session, ride.id)
+        booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
         if booking.status == BookingStatus.onboard:
             raise _no_show_onboard_refusal(booking)
         if booking.status != BookingStatus.confirmed:
             return _booking_out(session, booking, ride, user.id)
-        _guard_no_show_window(booking, ride)
+    rideshare_detour.require_pickup_review(booking, ride)
+    _guard_no_show_window(booking, ride)
     # Условный UPDATE, как в отмене: на SQLite нет FOR UPDATE, и отмена пассажира в ту же секунду иначе
     # вернула бы места дважды, а «неявка» затёрла бы её причину (приёмка #189). cancelled_by — кто отметил
     # (неявка бьёт по Надёжности пассажира только после инцидента-подтверждения).

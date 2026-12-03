@@ -1,12 +1,16 @@
 """Detour consent bound to the booking's existing private meeting points."""
 
 import json
+from typing import Literal
 
 from . import ride_booking_policy, ride_stops
 from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, Ride, RideStatus
 from .timeutil import utcnow
+
+
+EmergencyCause = Literal["accident", "breakdown", "impassable_road"]
 
 
 def enabled(booking: Booking, ride: Ride) -> bool:
@@ -64,6 +68,41 @@ def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: in
         "confirmed_at": utcnow().isoformat(),
     }
     return json.dumps(terms, ensure_ascii=False, sort_keys=True)
+
+
+def protected_after_departure(booking: Booking, ride: Ride, *, kind: str | None = None) -> bool:
+    if ride.actual_departed_at is None or booking.status not in (BookingStatus.confirmed, BookingStatus.onboard):
+        return False
+    terms = agreements(booking)
+    return bool(terms) if kind is None else kind in terms
+
+
+def require_emergency_driver(driver: bool) -> None:
+    if not driver:
+        raise herr(403, "Причину аварийной отмены указывает водитель рейса.",
+                   "Ғәҙәттән тыш кире алыуҙың сәбәбен рейс йөрөтөүсеһе күрһәтә.",
+                   code="detour_emergency_driver_required")
+
+
+def cancellation_reason(protected: bool, cause: EmergencyCause | None) -> str | None:
+    if protected and cause is None:
+        raise herr(409, "Рейс выехал, заезд согласован. При аварии или непроезде выбери аварийную отмену.",
+                   "Рейс юлға сыҡты, өҫтәмә инеү килешелгән. Авария булһа йәки юлдан үтеп булмаһа, ғәҙәттән тыш кире алыуҙы һайла.",
+                   code="detour_emergency_required")
+    if cause is not None:
+        if not protected:
+            raise herr(409, "Аварийная отмена заезда недоступна. Проверь условия брони.",
+                       "Өҫтәмә инеүҙе ғәҙәттән тыш кире алыу мөмкин түгел. Бронь шарттарын тикшер.",
+                       code="detour_emergency_unavailable")
+        return "detour_emergency_" + cause
+    return None
+
+
+def require_pickup_review(booking: Booking, ride: Ride) -> None:
+    if protected_after_departure(booking, ride, kind="pickup"):
+        raise herr(409, "После выезда спор о посадке с заездом разбирает поддержка.",
+                   "Юлға сыҡҡас, өҫтәмә инеп ултыртыу буйынса бәхәсте ярҙам хеҙмәте ҡарай.",
+                   code="detour_pickup_review_required")
 
 
 def protect_agreed_point(booking: Booking, kind: str) -> None:
