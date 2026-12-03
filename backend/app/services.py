@@ -968,8 +968,8 @@ def route_watch_fit(session: Session, watch: RouteWatch, ride: Ride, entry: dict
     tv = stop_search.variants(session, watch.to_city, entry)
     if not fv or not tv:
         return stop_search.NO_FIT
-    from_stops = stop_search.stop_searchable(watch.from_city)
-    to_stops = stop_search.stop_searchable(watch.to_city)
+    from_stops = stop_search.stop_searchable(watch.from_city, entry)
+    to_stops = stop_search.stop_searchable(watch.to_city, entry)
     shapes = [(fv, tv, from_stops, to_stops)]
     if watch.direction == "both":
         shapes.append((tv, fv, to_stops, from_stops))

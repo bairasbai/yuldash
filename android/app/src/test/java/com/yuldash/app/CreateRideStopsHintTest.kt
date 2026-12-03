@@ -25,12 +25,12 @@ class CreateRideStopsHintTest {
 
     @Test fun ruleAppearsWithFirstStopRu() = ruleAppearsWithFirstStop(
         AppLanguage.Ru, "Добавить остановку",
-        "Только сёла и города из подсказок — без адреса и цифр. До четырёх остановок.",
+        "Выбери село или город из подсказок. Точное место договоритесь в чате. До четырёх остановок.",
     )
 
     @Test fun ruleAppearsWithFirstStopBa() = ruleAppearsWithFirstStop(
         AppLanguage.Ba, "Туҡталыш өҫтәү",
-        "Тәҡдимдәрҙән ауылдар һәм ҡалалар ғына — адресһеҙ һәм һандарһыҙ. Иң күбе — дүрт туҡталыш.",
+        "Тәҡдимдәрҙән ауыл йәки ҡала һайла. Теүәл урынды чатта килешегеҙ. Иң күбе — дүрт туҡталыш.",
     )
 
     private fun ruleAppearsWithFirstStop(language: AppLanguage, add: String, rule: String) {

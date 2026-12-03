@@ -12,6 +12,9 @@ const towns = [
   { id: 6, name_ru: "Исянгулово", name_ba: "Иҫәнғол", district: "Зианчуринский р-н", kind: "district_center", region: "РБ" },
   { id: 7, name_ru: "Абзаково", name_ba: "Абҙаҡ", district: "Белорецкий р-н", kind: "village", region: "РБ" },
   { id: 8, name_ru: "Абзаково", name_ba: "Абҙаҡ", district: "Учалинский р-н", kind: "village", region: "РБ" },
+  { id: 9, name_ru: "Мукасово 1-е", name_ba: "", district: "Баймакский р-н", kind: "village", region: "РБ" },
+  { id: 10, name_ru: "1-е Туркменево", name_ba: "", district: "Баймакский р-н", kind: "village", region: "РБ" },
+  { id: 11, name_ru: "2-е Туркменево", name_ba: "", district: "Баймакский р-н", kind: "village", region: "РБ" },
 ];
 const stop = "Берёзовка (Иглинский р-н)";
 const fixture = globalThis.__createRideStops = { queries: [], published: [], owner: "A", hydrated: false, cleared: 0 };
@@ -20,7 +23,7 @@ function fresh() {
     draft: { from: "Уфа", to: "Сибай", when: "2030-01-02T10:00", waypoints: [stop] } });
   fixture.search = async (q) => {
     fixture.queries.push(q);
-    return towns.filter((town) => [town.name_ru, town.name_ba].some((name) => name.toLowerCase().startsWith(q.toLowerCase())));
+    return towns.filter((town) => [town.name_ru, town.name_ba].some((name) => name.toLowerCase().split(/[ -]+/).some(word => word.startsWith(q.toLowerCase())) || name.toLowerCase().startsWith(q.toLowerCase())));
   };
 }
 const geoMock = "export const searchSettlements=(...args)=>globalThis.__createRideStops.search(...args);";
@@ -33,8 +36,19 @@ await t.test("название и район берутся из справоч�
   assert.deepEqual(values, [stop, "Акъяр"]);
   assert.deepEqual(await resolve(["Ҡайынлыҡ (Иглинский р-н)"], "Өфө", "Сибай", true), ["Ҡайынлыҡ (Иглинский р-н)"]);
 });
+await t.test("номер остаётся в названии из справочника, запрос подсказки идёт без цифр", async () => {
+  const selected = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
+  for (const ba of [false, true]) {
+    fresh();
+    assert.deepEqual(await resolve(selected, "Сибай", "Кусеево", ba), selected);
+    assert.deepEqual(fixture.queries, ["Мукасово", "Туркменево"]);
+    await assert.rejects(() => resolve(["3-е Туркменево"], "Сибай", "Кусеево", ba), e => e.problem === "invalid");
+    await assert.rejects(() => resolve(["1-е Туркменево (Чужой район)"], "Сибай", "Кусеево", ba), e => e.problem === "invalid");
+  }
+});
+
 await t.test("телефон, адрес с номером и длинный ввод не уходят даже в поиск", async () => {
-  for (const value of ["+7 900 111-22-33", "ул. Ленина 5", "123", "Д".repeat(61), "дом_у_реки"]) {
+  for (const value of ["+7 900 111-22-33", "ул. Ленина 5", "123", "Д".repeat(61), "дом_у_реки", "Мукасово 1-е 12", "Мукасово 1-е (Баймакский 4)", "Мукасово ①-е"]) {
     fresh(); await assert.rejects(() => resolve([value], "Уфа", "Сибай", false), (e) => e.problem === "invalid");
     assert.deepEqual(fixture.queries, []);
   }
@@ -92,6 +106,19 @@ for (const lang of ["ru", "ba"]) {
       row.props.onClick(); await h.settle();
       assert.equal(ofType(h.tree, "input")[0].props.value, picked);
       assert.equal(ofType(h.tree, "ul").length, 0);
+    } finally { h.unmount(); }
+  });
+  await t.test(`${lang}: из подсказки выбирается нужное Туркменево`, async () => {
+    fresh();
+    const h = mount(Field, { value: "", endpoints: ["Сибай", "Кусеево"], onChange(value) { h.props = { ...h.props, value }; } });
+    try {
+      h.render(); ofType(h.tree, "input")[0].props.onChange({ target: { value: "Турк" } });
+      await h.settle(); await new Promise(resolve => setTimeout(resolve, 280)); await h.settle();
+      const chosen = "1-е Туркменево (Баймакский р-н)";
+      assert.ok(button(h.tree, "2-е Туркменево (Баймакский р-н)"));
+      button(h.tree, chosen).props.onClick(); await h.settle();
+      assert.equal(ofType(h.tree, "input")[0].props.value, chosen);
+      assert.deepEqual(fixture.queries, ["Турк"]);
     } finally { h.unmount(); }
   });
   await t.test(`${lang}: разметка списка для диктора — listbox владеет только option, <li> между ними прозрачны`, async () => {
@@ -231,8 +258,8 @@ for (const lang of ["ru", "ba"]) {
   });
   await t.test(`${lang}: правило остановок видно с первой остановкой — до ввода, а не ошибкой после публикации`, async () => {
     fresh(); fixture.draft.waypoints = [];
-    const rule = L("Только сёла и города из подсказок — без адреса и цифр. До четырёх остановок.",
-      "Тәҡдимдәрҙән ауылдар һәм ҡалалар ғына — адресһеҙ һәм һандарһыҙ. Иң күбе — дүрт туҡталыш.");
+    const rule = L("Выбери село или город из подсказок. Точное место договоритесь в чате. До четырёх остановок.",
+      "Тәҡдимдәрҙән ауыл йәки ҡала һайла. Теүәл урынды чатта килешегеҙ. Иң күбе — дүрт туҡталыш.");
     const h = mount(Form);
     try {
       h.render(); await h.settle();

@@ -24,8 +24,29 @@ class CreateRideStopsTest {
             resolveRideStops(listOf("Ҡайынлыҡ (Иглинский р-н)"), "Өфө", "Сибай", AppLanguage.Ba) { listOf(village, namesake) })
     }
 
+    @Test fun numberedStopsUseLettersForSearchAndKeepOfficialNamesInDraft() = runBlocking {
+        val mukasovo = village.copy(id = 9, nameRu = "Мукасово 1-е", nameBa = null, district = "Баймакский р-н")
+        val turkmenevo = mukasovo.copy(id = 10, nameRu = "1-е Туркменево")
+        val second = turkmenevo.copy(id = 11, nameRu = "2-е Туркменево")
+        for (language in listOf(AppLanguage.Ru, AppLanguage.Ba)) {
+            val selected = listOf("Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)")
+            val queries = mutableListOf<String>()
+            assertEquals(selected, resolveRideStops(selected, "Сибай", "Кусеево", language) {
+                queries.add(it)
+                listOf(mukasovo, turkmenevo, second)
+            })
+            assertEquals(listOf("Мукасово", "Туркменево"), queries)
+            for (invalid in listOf("3-е Туркменево", "1-е Туркменево (Чужой район)")) {
+                expect(RideStopProblem.Invalid) {
+                    resolveRideStops(listOf(invalid), "Сибай", "Кусеево", language) { listOf(turkmenevo, second) }
+                }
+            }
+        }
+    }
+
     @Test fun phoneAddressDigitsAndOversizeTextNeverReachSearch() = runBlocking {
-        for (value in listOf("+7 900 111-22-33", "ул. Ленина 5", "123", "Д".repeat(61), "дом_у_реки")) {
+        for (value in listOf("+7 900 111-22-33", "ул. Ленина 5", "123", "Д".repeat(61), "дом_у_реки",
+            "Мукасово 1-е 12", "Мукасово 1-е (Баймакский 4)", "Мукасово ①-е")) {
             var calls = 0
             expect(RideStopProblem.Invalid) {
                 resolveRideStops(listOf(value), "Уфа", "Сибай", AppLanguage.Ru) { calls++; emptyList() }

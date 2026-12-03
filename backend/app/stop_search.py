@@ -10,7 +10,7 @@
 Как. В SQL — широкое условие по столбцам и подстроке `waypoints` (с `autoescape`: «%» и «_» в
 запросе — буквы, а не шаблон), в Python — точная проверка `route_fit` только по ДОПУСТИМЫМ
 остановкам (`ride_stops.parse_stops`): «ул. Ургаза 5» в старой поездке подстрокой совпадёт, но
-остановкой не считается. Запрос с цифрами по остановкам не ищем вовсе.
+остановкой не считается. Запрос с цифрами допускаем только для однозначного имени из справочника.
 
 Что узнаёт человек: `matched_stop` — название остановки, где он сядет по СВОЕМУ запросу, и
 `matched_from_start` — садится в начале маршрута. Это выводится только из его запроса; бронь и
@@ -25,7 +25,7 @@ from typing import Optional
 from sqlalchemy import or_
 
 from .geo import bare_name
-from .ride_stops import MEMO_KEY, _district, _f, _lookup_place, _place_keys, _place_variants, parse_stops
+from .ride_stops import MEMO_KEY, _district, _f, _lookup_place, _place_keys, _place_variants, numbered_catalog_stop, parse_stops
 
 NAME_MAX = 120          # длина имени места в запросе (как у города в публикации)
 MAX_VARIANTS = 6        # написаний одного места в SQL (тёзок-сёл бывает десяток — хватит главных)
@@ -49,14 +49,12 @@ def variants(session, name: Optional[str], entry: dict) -> list[str]:
     return _place_variants(raw, entry)[:MAX_VARIANTS]
 
 
-def stop_searchable(name: Optional[str]) -> bool:
-    """Искать ли это место среди остановок: только название (буквы), без цифр (P3).
-
-    «Без цифр» — как в публикации остановки (`ride_stops.stop_text_ok`, S-P3-1): `str.isnumeric`, а не
-    регулярка `\\d`. Обведённые «⑤», надстрочные «⁵» и римские «Ⅴ» для `\\d` — «буквы», и «Ургаза (⑤)»
-    искалась бы как остановка «Ургаза»."""
-    t = (name or "").strip()
-    return bool(_LETTER.search(t)) and not any(ch.isnumeric() for ch in t)
+def stop_searchable(name: Optional[str], entry: Optional[dict] = None) -> bool:
+    """Проверяет свободный буквенный ввод и точные порядковые названия."""
+    text = (name or "").strip()
+    if any(ch.isnumeric() for ch in text):
+        return numbered_catalog_stop(text, entry)
+    return bool(_LETTER.search(text))
 
 
 def _escape_like(text: str) -> str:

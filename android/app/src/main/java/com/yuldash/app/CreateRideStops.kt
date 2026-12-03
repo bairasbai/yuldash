@@ -30,11 +30,31 @@ internal const val MAX_RIDE_STOP_LENGTH = 60
 internal enum class RideStopProblem { Invalid, TooMany, Endpoint, Duplicate }
 internal class RideStopException(val problem: RideStopProblem) : IllegalArgumentException(problem.name)
 
-/** Только название населённого пункта; телефон и адрес с номером не уходят даже в поиск. */
-internal fun rideStopTextAllowed(value: String): Boolean {
+private val rideStopOrdinal = Regex("[1-9][0-9]?-(?:е|й|я|ое|ый|ая|се|сы|нсе|нсы|енсе|өнсө)", RegexOption.IGNORE_CASE)
+
+private fun plainRideStopText(value: String): Boolean =
+    value.any(Char::isLetter) && value.all { it.isLetter() || it in " -.()" }
+
+internal fun rideStopTextAllowed(value: String): Boolean = rideStopLookupQuery(value) != null
+
+/** Подсказки ищут буквенную часть. Полное порядковое имя сверяется с ответом справочника. */
+internal fun rideStopLookupQuery(value: String): String? {
     val text = value.trim()
-    return text.length in 1..MAX_RIDE_STOP_LENGTH && text.any(Char::isLetter) &&
-        text.all { it.isLetter() || it in " -.()" }
+    if (text.length !in 1..MAX_RIDE_STOP_LENGTH) return null
+    if (plainRideStopText(text)) return rideStopName(text).takeIf(::plainRideStopText)
+    val name = rideStopName(text)
+    val district = rideStopDistrict(text)
+    if (text.any { it in "()" } && (!plainRideStopText(district) || district.any { it in "()" } ||
+            text.count { it == '(' } != 1 || text.count { it == ')' } != 1)) return null
+    if (text.any { !it.isLetter() && it !in " -.()0123456789" }) return null
+    val words = name.split(' ').filter(String::isNotEmpty)
+    val base = when {
+        words.size < 2 -> return null
+        rideStopOrdinal.matches(words.first()) -> words.drop(1)
+        rideStopOrdinal.matches(words.last()) -> words.dropLast(1)
+        else -> return null
+    }
+    return base.joinToString(" ").takeIf(::plainRideStopText)
 }
 
 private fun foldRideStop(value: String): String = value.trim().lowercase(java.util.Locale.ROOT).map {
@@ -81,12 +101,12 @@ internal suspend fun resolveRideStops(
 ): List<String> {
     val nonempty = values.map(String::trim).filter(String::isNotEmpty)
     if (nonempty.size > MAX_RIDE_STOPS) throw RideStopException(RideStopProblem.TooMany)
-    if (nonempty.any { !rideStopTextAllowed(it) }) throw RideStopException(RideStopProblem.Invalid)
+    val queries = nonempty.map { rideStopLookupQuery(it) ?: throw RideStopException(RideStopProblem.Invalid) }
     val seen = mutableSetOf<Int>()
-    return nonempty.map { raw ->
+    return nonempty.zip(queries).map { (raw, query) ->
         val name = rideStopKey(raw)
         val district = rideStopDistrict(raw)
-        val matches = search(rideStopName(raw)).filter { s ->
+        val matches = search(query).filter { s ->
             listOfNotNull(s.nameRu, s.nameBa).any { rideStopKey(it) == name } &&
                 (district.isBlank() || foldRideStop(s.district.orEmpty()) == foldRideStop(district))
         }.distinctBy { it.id }
@@ -120,8 +140,8 @@ internal fun CreateRideStopsEditor(values: List<String>, onChange: (List<String>
             Text(appText("Куда заезжаешь по дороге — так тебя найдут попутчики с этих мест.", "Юлда ҡайҙа туҡтайһың — шул урындарҙан юлдаштар һине табыр."), style = CanonCaption, color = CanonMuted)
             // Правило — до ввода, а не только ошибкой после «Опубликовать» (те же границы, что resolveRideStops и сервер).
             if (values.isNotEmpty()) Text(
-                appText("Только сёла и города из подсказок — без адреса и цифр. До четырёх остановок.",
-                    "Тәҡдимдәрҙән ауылдар һәм ҡалалар ғына — адресһеҙ һәм һандарһыҙ. Иң күбе — дүрт туҡталыш."),
+                appText("Выбери село или город из подсказок. Точное место договоритесь в чате. До четырёх остановок.",
+                    "Тәҡдимдәрҙән ауыл йәки ҡала һайла. Теүәл урынды чатта килешегеҙ. Иң күбе — дүрт туҡталыш."),
                 style = CanonCaption, color = CanonMuted,
             )
             values.forEachIndexed { index, value ->

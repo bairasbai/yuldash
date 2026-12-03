@@ -8,7 +8,8 @@
   остановок у старой поездки: «ул. Ленина 5» пассажиру не покажем, но поездка остаётся «с
   остановками», и бронь без места живёт по правилам PR184, а не «начала».
 * `parse_stops` — для ВЫБОРА, ПОИСКА и ПОКАЗА: только допустимые части (буквы, пробел, дефис,
-  точка, скобки; без цифр; до 60 знаков), без повторов и без начала/конца маршрута.
+  точка, скобки; до 60 знаков), без повторов и без начала/конца маршрута. Номер в названии
+  допускается только для однозначной записи справочника.
 
 Координаты остановки не хранятся: каждый раз из своего справочника сёл (`geo`, в памяти).
 Яндекс-геокодер для остановок не зовём — платно и без кэша. Сёла-тёзки без района разрешаются
@@ -35,6 +36,7 @@ MAX_STOP_LEN = 60
 # «Улу-Теляк», «Кваркено», «Домашкино» — честные сёла (P3 второй проверки).
 _STOP_OK = re.compile(r"^(?:[^\W\d_]|[ \-.()])+$")
 _LETTER = re.compile(r"[^\W\d_]")
+_ORDINAL = re.compile(r"[1-9][0-9]?-(?:е|й|я|ое|ый|ая|се|сы|нсе|нсы|енсе|өнсө)", re.IGNORECASE)
 
 # Виды остановок по справочнику: у села и райцентра GPS-отказ и «подтверждено» есть, у города
 # и соседа-города — нет (город большой, центр не подставляем — как у пина, P2-1).
@@ -53,15 +55,44 @@ def split_raw(waypoints: Optional[str]) -> list[str]:
     return [p.strip() for p in (waypoints or "").split(SEP) if p.strip()]
 
 
-def stop_text_ok(part: str) -> bool:
-    """Допустимый текст остановки (правило публикации и показа).
+def _plain_stop_name(text: str) -> bool:
+    return (bool(_STOP_OK.fullmatch(text)) and bool(_LETTER.search(text))
+            and not any(ch.isnumeric() for ch in text))
 
-    «\\d» в регулярке — только десятичные цифры; обведённые «⑧⑨①», надстрочные «⁸⁹¹» и римские «Ⅻ»
-    для неё «буквы». Телефон, набранный ими, прошёл бы как название села — поэтому отдельно: ни одного
-    символа-числа (`str.isnumeric`, S-P3-1)."""
-    t = (part or "").strip()
-    return (0 < len(t) <= MAX_STOP_LEN and bool(_STOP_OK.match(t)) and bool(_LETTER.search(t))
-            and not any(ch.isnumeric() for ch in t))
+
+def numbered_catalog_stop(part: str, entry: Optional[dict] = None) -> bool:
+    """Порядковый номер допустим только в однозначном названии из справочника."""
+    if not 0 < len(part) <= MAX_STOP_LEN:
+        return False
+    name, district = bare_name(part), _district(part)
+    words = name.split()
+    if len(words) < 2 or (district and not _plain_stop_name(district)):
+        return False
+    if _ORDINAL.fullmatch(words[0]):
+        base = " ".join(words[1:])
+    elif _ORDINAL.fullmatch(words[-1]):
+        base = " ".join(words[:-1])
+    else:
+        return False
+    if not _plain_stop_name(base):
+        return False
+
+    entry = entry if entry is not None else snapshot_cached()
+    rows = entry.get("namesakes", {}).get(fold(name), ())
+    matches = [
+        row for row in rows
+        if (not district or fold(row.district) == fold(district))
+        and name.casefold() in (row.name_ru.casefold(), (row.name_ba or "").casefold())
+    ]
+    return len(matches) == 1
+
+
+def stop_text_ok(part: str, entry: Optional[dict] = None) -> bool:
+    """Допустимый текст остановки при публикации и показе."""
+    text = (part or "").strip()
+    return 0 < len(text) <= MAX_STOP_LEN and (
+        _plain_stop_name(text) or numbered_catalog_stop(text, entry)
+    )
 
 
 def _key(name: str) -> str:
@@ -148,7 +179,7 @@ def parse_stops(ride, entry: Optional[dict] = None) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for p in parts:
-        if not stop_text_ok(p):
+        if not stop_text_ok(p, entry):
             continue
         keys = _place_keys(p, entry)
         if not keys or keys & (start | end | seen):

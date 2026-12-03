@@ -39,10 +39,11 @@ internal fun StopSuggestField(value: String, onValueChange: (String) -> Unit, en
     var retry by remember { mutableIntStateOf(0) }
     LaunchedEffect(value, editing, retry) {
         items = emptyList(); failure = null; loading = false
-        if (!editing || value.isBlank() || !rideStopTextAllowed(value)) return@LaunchedEffect
+        if (!editing) return@LaunchedEffect
+        val query = rideStopLookupQuery(value) ?: return@LaunchedEffect
         loading = true
         delay(250)
-        val result = ApiClient.searchSettlements(rideStopName(value), 10)
+        val result = ApiClient.searchSettlements(query, 10)
         currentCoroutineContext().ensureActive()
         result
             .onSuccess { items = it.filter { s -> rideStopTextAllowed(rideStopPickText(language, s)) } }
