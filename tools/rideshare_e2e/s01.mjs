@@ -18,6 +18,8 @@ const R = pilot
     : { from: "Кусеево", to: "Сибай", stops: [...pilotStops].reverse() }
   : { from: "Уфа", to: "Мелеуз", stops: ["Стерлитамак", "Салават"], pickupChip: "Автовокзал Южный" };
 const [pickup, dropoff] = R.stops;
+// The route filters show the catalog labels, while booking stores the exact stop strings.
+const [fromChoice, toChoice] = R.stops.map((stop) => pilot ? stop.split("(")[0].trim() : stop);
 const section = `${pickup} → ${dropoff}`;
 const MSG1 = `Здравствуйте! Встречаемся на остановке ${pickup}, рейс за ${PRICE} ₽`;
 const MSG2 = (pair === "A" ? "Вижу вас, подъезжаю через пять минут" : "Хорошо, жду вас у входа") + `, рейс за ${PRICE} ₽`;
@@ -57,14 +59,14 @@ await runScenario(sc, async () => {
   // 2-3. Search by stops, choose pickup and dropoff, book
   await sc.step("search by stops and open the card", async () => {
     if (pair === "A") {
-      const card = await AF.searchAndOpen({ from: pickup, to: dropoff, cardText: `${PRICE} ₽` });
+      const card = await AF.searchAndOpen({ from: fromChoice, to: toChoice, cardText: `${PRICE} ₽` });
       sc.facts.android_card = card;
       const nodes = A.dump();
       sc.check(!A.find(nodes, "Позвонить"), "Android: no call button before booking");
       const note = await A.scrollTo(/^Телефон откроется после подтверждения/).catch(() => null);
       sc.check(!!note, "Android: «phone opens after confirmation» note on ride details");
     } else {
-      const seg = await P.searchRide(page, { from: pickup, to: dropoff, routeText: route, cardText: `${PRICE} ₽` });
+      const seg = await P.searchRide(page, { from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽` });
       sc.check(seg.includes(`Твой участок: ${section}`), "PWA card shows the passenger segment", { seg: seg.replace(/\s+/g, " ").slice(0, 120) });
     }
   });
