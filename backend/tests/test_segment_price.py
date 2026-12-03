@@ -6,11 +6,16 @@
 Бронь платит за СВОЙ участок × места; с живыми бронями цену можно только снижать —
 и целиком, и по участку каждой брони. Нигде никаких копеек: 300 — это 300 ₽, не 30000.
 """
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
+import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from app import ride_seats
+from app.config import settings
 from app.db import engine
 from app.models import Booking, BookingStatus, Ride, UserRole
 from test_segment_seats import _book, _mkride, _pax, _state
@@ -160,6 +165,134 @@ def test_edit_lowers_every_segment_and_rewrites_bookings(client, user_factory):
     assert _booking(b2).price == (450 - 280) * 2   # 340
     with Session(engine) as session:
         assert session.get(Ride, rid).stop_prices_json == "[280, 380]"
+
+
+@pytest.mark.parametrize(("method", "suffix"), [("PATCH", ""), ("POST", "/edit")])
+def test_ride_discount_preserves_lower_existing_booking(client, user_factory, method, suffix):
+    driver = _pax(user_factory, "Discount driver", role=UserRole.driver)
+    ride = _post_ride(client, driver, price=700)
+    assert ride.status_code == 200, ride.text
+    ride_id = ride.json()["id"]
+    booking_ids = [
+        _book(client, _pax(user_factory, f"Discount passenger {index}"), ride_id)
+        for index in range(3)
+    ]
+    with Session(engine) as session:
+        # Импортируем старые цены брони и согласованные суммы только в тестовую базу.
+        for booking_id, agreement in zip(booking_ids, (430, 350, None)):
+            booking = session.get(Booking, booking_id)
+            booking.price, booking.pay_amount = 450, agreement
+        session.commit()
+
+    for new_price, expected_price, expected_agreements in (
+        (600, 450, (430, 350, None)),
+        (400, 400, (400, 350, None)),
+        (400, 400, (400, 350, None)),
+    ):
+        reply = client.request(method, f"/rides/{ride_id}{suffix}", headers=driver["auth"], json={"price": new_price})
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["price"] == new_price
+        for booking_id, agreement in zip(booking_ids, expected_agreements):
+            booking = _booking(booking_id)
+            assert (booking.price, booking.pay_amount) == (expected_price, agreement)
+
+
+def test_manual_request_discount_keeps_deadline_and_reserves_only_at_confirmation(client, user_factory, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    driver = _pax(user_factory, "Manual discount driver", role=UserRole.driver)
+    passenger = _pax(user_factory, "Manual discount passenger")
+    ride = _post_ride(client, driver, price=700, waypoints="Ургаза", stop_boarding_minutes=[20])
+    assert ride.status_code == 200, ride.text
+    ride_id = ride.json()["id"]
+    ride_path = f"/rides/{ride_id}"
+    request = client.post("/bookings", headers=passenger["auth"], json={
+        "ride_id": ride_id, "pickup_stop": "Ургаза", "dropoff_stop": "Акъяр", "large_baggage": True,
+    })
+    assert request.status_code == 200, request.text
+    assert request.json()["status"] == "pending"
+    booking_id = request.json()["id"]
+    deadline = _booking(booking_id).manual_request_expires_at
+    assert deadline is not None
+
+    agreement = client.post(f"/bookings/{booking_id}/pay-agreement", headers=driver["auth"], json={"pay_amount": 350})
+    assert agreement.status_code == 200, agreement.text
+    rejected = client.patch(ride_path, headers=driver["auth"], json={"price": 450, "stop_boarding_minutes": [25]})
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["detail"]["code"] == "stop_boarding_times_with_bookings"
+    assert client.get(ride_path).json()["price"] == 700
+    assert _booking(booking_id).price == 700
+
+    edited = client.patch(ride_path, headers=driver["auth"], json={"price": 400})
+    assert edited.status_code == 200, edited.text
+    pending = _booking(booking_id)
+    assert (pending.price, pending.pay_amount) == (400, 350)
+    assert pending.manual_request_expires_at == deadline
+    assert pending.status == BookingStatus.pending
+    assert client.get(ride_path).json()["seats_left"] == 3
+
+    confirmed = client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
+    assert confirmed.status_code == 200, confirmed.text
+    booking = _booking(booking_id)
+    assert booking.status == BookingStatus.confirmed
+    assert (booking.price, booking.pay_amount) == (400, 350)
+    assert client.get(ride_path).json()["seats_left"] == 2
+
+
+def test_stop_discount_caps_group_price_and_leaves_terminal_bookings_unchanged(client, user_factory):
+    driver = _pax(user_factory, "Segment discount driver", role=UserRole.driver)
+    ride_id = _mkride(driver, seats=4, price=700, stop_prices_json="[250, 450]")
+    passengers = [_pax(user_factory, f"Segment discount passenger {index}") for index in range(3)]
+    bookings = [
+        _book(client, pax, ride_id, pickup_stop="Ургаза", dropoff_stop="Бурибай", seats=2)
+        for pax in passengers[:2]
+    ]
+    terminal = _book(client, passengers[2], ride_id, pickup_stop="Бурибай", dropoff_stop="Акъяр")
+    with Session(engine) as session:
+        cheaper = session.get(Booking, bookings[0])
+        cheaper.price, cheaper.pay_amount = 300, 280
+        session.get(Booking, terminal).status = BookingStatus.done
+        session.commit()
+
+    reply = client.patch(f"/rides/{ride_id}", headers=driver["auth"], json={"price": 620, "stop_prices": [250, 420]})
+    assert reply.status_code == 200, reply.text
+    assert [(_booking(b).price, _booking(b).pay_amount) for b in bookings + [terminal]] == [
+        (300, 280), (340, 340), (250, 250),
+    ]
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Проверяет параллельные транзакции PostgreSQL")
+def test_ride_discount_keeps_new_payment_agreement_from_concurrent_command(client, user_factory):
+    driver = _pax(user_factory, "Concurrent discount driver", role=UserRole.driver)
+    passenger = _pax(user_factory, "Concurrent discount passenger")
+    ride_id = _mkride(driver, price=700)
+    booking_id = _book(client, passenger, ride_id)
+    read_bookings = Event()
+    continue_edit = Event()
+
+    def hold_after_booking_snapshot(_conn, _cursor, statement, *_args):
+        if statement.startswith("SELECT") and "WHERE booking.ride_id" in statement and "ORDER BY booking.id" in statement:
+            read_bookings.set()
+            assert continue_edit.wait(10), "Не получили ответ отдельной команды оплаты"
+
+    event.listen(engine, "after_cursor_execute", hold_after_booking_snapshot)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            edit = pool.submit(client.patch, f"/rides/{ride_id}", headers=driver["auth"], json={"price": 400})
+            try:
+                assert read_bookings.wait(10), "Редактор не прочитал действующие брони"
+                agreement = client.post(
+                    f"/bookings/{booking_id}/pay-agreement", headers=driver["auth"], json={"pay_amount": 350},
+                )
+            finally:
+                continue_edit.set()
+            edited = edit.result(timeout=10)
+    finally:
+        event.remove(engine, "after_cursor_execute", hold_after_booking_snapshot)
+
+    assert agreement.status_code == 200, agreement.text
+    assert edited.status_code == 200, edited.text
+    booking = _booking(booking_id)
+    assert (booking.price, booking.pay_amount) == (400, 350)
 
 
 def test_edit_refuses_any_price_rise_with_bookings(client, user_factory):
