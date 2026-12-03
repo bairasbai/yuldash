@@ -8,6 +8,7 @@ from . import stop_search
 from .geo import snapshot_cached
 from .models import RideStatus
 from .ride_seats import free_on, max_free, span
+from .ride_timetable import boarding_minutes
 from .timeutil import local_date, utcnow
 
 REQUEST_FIELDS = ("from_city", "to_city", "seats", "desired_at", "category", "only_trusted", "women_only",
@@ -69,6 +70,9 @@ def snapshot(ride, req) -> str:
             return value.isoformat()
         return value.value if hasattr(value, "value") else value
 
-    return json.dumps({"request": {k: encode(getattr(req, k, None)) for k in REQUEST_FIELDS},
-                       "ride": {k: encode(getattr(ride, k, None)) for k in RIDE_FIELDS}},
+    ride_terms = {k: encode(getattr(ride, k, None)) for k in RIDE_FIELDS}
+    minutes = boarding_minutes(ride)
+    if minutes:
+        ride_terms["stop_boarding_minutes"] = minutes
+    return json.dumps({"request": {k: encode(getattr(req, k, None)) for k in REQUEST_FIELDS}, "ride": ride_terms},
                       sort_keys=True, ensure_ascii=False, separators=(",", ":"))

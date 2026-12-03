@@ -52,6 +52,10 @@ data class RideDto(
     val segmentPrice: Int? = null,
     val driverPayMethods: List<String> = emptyList(),
     val cardPayment: Boolean = false,
+    val stopBoardingMinutes: List<Int> = emptyList(),
+    val hasDeparted: Boolean = false,
+    val canEditStopTimetable: Boolean? = null,
+    val directBookingPolicyV52: Boolean = false,
 )
 
 /** JSON поездки с сервера → RideDto. Один шов вместо копипасты в getRides/getNearbyRides.
@@ -66,6 +70,14 @@ internal fun JSONObject.toRideDto(): RideDto {
     fromCity = optString("from_city"),
     toCity = optString("to_city"),
     departAt = optString("depart_at"),
+    hasDeparted = optBoolean("has_departed"),
+    canEditStopTimetable = if (isNull("can_edit_stop_timetable")) null else optBoolean("can_edit_stop_timetable"),
+    directBookingPolicyV52 = optBoolean("direct_booking_policy_v52"),
+    stopBoardingMinutes = optJSONArray("stop_boarding_minutes")?.let { times ->
+        List(times.length()) { times.optInt(it) }.takeIf { values ->
+            values.all { it > 0 } && values.zipWithNext().all { (a, b) -> a < b }
+        }
+    }.orEmpty(),
     seatsTotal = optInt("seats_total"),
     seatsLeft = optInt("seats_left"),
     price = optInt("price"),

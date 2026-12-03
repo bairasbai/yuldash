@@ -1,4 +1,13 @@
 export function bookingRefusalMessage(appText: (ru: string, ba: string) => string, code?: string | null): string {
+  if (code === "manual_booking_pickup_required") return appText("Выбери место посадки для заявки.", "Заявка өсөн ултырыу урынын һайла.");
+  if (code === "manual_booking_pickup_time_missing") return appText("Водитель ещё не указал время посадки на этой остановке.",
+    "Йөрөтөүсе был туҡталышта ултырыу ваҡытын әле күрһәтмәгән.");
+  if (code === "manual_booking_window_closed") return appText("Срок ручного подтверждения этой заявки уже истёк.",
+    "Был заявканы ҡулдан раҫлау ваҡыты үткән инде.");
+  if (code === "manual_booking_ride_departed") return appText("Рейс уже выехал. Водитель больше не подтверждает заявки.",
+    "Рейс юлға сыҡҡан инде. Йөрөтөүсе бүтән заявкаларҙы раҫламай.");
+  if (code === "manual_booking_seats_taken") return appText("Свободных мест для этой заявки уже нет.",
+    "Был заявка өсөн буш урындар юҡ инде.");
   switch (code) {
     case "price_changed": return appText("Цена поездки изменилась.", "Сәфәр хаҡы үҙгәрҙе.");
     case "ride_terms_changed": return appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.");

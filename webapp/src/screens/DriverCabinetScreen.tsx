@@ -38,6 +38,7 @@ import {
 import type { Ride } from "../api/rides";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import RideEditActions from "../components/RideEditActions";
+import RideDepartureAction from "../components/RideDepartureAction";
 import DriverPassengers from "../components/DriverPassengers";
 import RideShareNote from "../components/RideShareNote";
 import DeclineBookingButton from "../components/DeclineBookingButton";
@@ -550,6 +551,10 @@ export default function DriverCabinetScreen() {
                       {appText("Снять поездку", "Сәфәрҙе алыу")}
                     </button>
                   </div>
+                  <RideDepartureAction ride={r} onRecorded={() => {
+                    setRides(prev => prev.map(item => item.id === r.id ? { ...item, has_departed: true } : item));
+                    setPassengersReload(value => value + 1);
+                  }} />
                   {/* Исправить опечатку в цене: «300 ₽» вместо «30 ₽» жило до самого выезда. */}
                   <RideEditActions
                     ride={r}
@@ -591,6 +596,13 @@ export default function DriverCabinetScreen() {
                   </p>}
                   {/* Просьба о переднем месте — до решения: водитель знает, кого куда посадит. */}
                   <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops} from={b.from_city} to={b.to_city} />
+                  {b.manual_request_expires_at && (
+                    <p className="act-card__text">
+                      {appText("Подтверди до", "Раҫлау ваҡыты")} {formatWhen(b.manual_request_expires_at, ru)}
+                    </p>
+                  )}
+                  {b.large_baggage && <p className="act-card__text">{appText("Крупный багаж", "Ҙур багаж")}</p>}
+                  {b.route_detour && <p className="act-card__text">{appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк")}</p>}
                   {/* RS-03 А: точное место есть — до подтверждения виден только этот факт. */}
                   {b.meeting_point_set && (
                     <p className="act-card__text" style={{ margin: "0 0 10px" }}>

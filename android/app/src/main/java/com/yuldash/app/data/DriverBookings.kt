@@ -43,6 +43,9 @@ data class DriverBookingDto(
     val minorPassenger: Boolean = false,
     val traveler: PrivateBookingTraveler? = null,
     val completedContactDeadlineElapsedMs: Long? = null,
+    val manualRequestExpiresAt: String? = null,
+    val largeBaggage: Boolean = false,
+    val routeDetour: Boolean = false,
 )
 
 internal fun DriverBookingDto.observeBoardingUndo(nowElapsedMs: Long, previous: DriverBookingDto?): DriverBookingDto {
@@ -81,6 +84,9 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
         passengerRating = if (o.isNull("passenger_rating")) null else o.optDouble("passenger_rating"),
         route = o.optString("route"),
         status = status,
+        manualRequestExpiresAt = o.optString("manual_request_expires_at", "").ifBlank { null },
+        largeBaggage = o.optBoolean("large_baggage"),
+        routeDetour = o.optBoolean("route_detour"),
         myStars = o.optInt("my_stars"),
         frontSeat = o.optBoolean("front_seat"),
         minorPassenger = o.optBoolean("minor_passenger"),

@@ -181,7 +181,7 @@ class BookingConfirmationJourneyTest {
     @Test fun newBookingWaitsForDriverWhoConfirmsFromCabinet() {
         mount()
         choosePublicRide()
-        compose.onNodeWithText("Забронировать место").assertIsEnabled().performClick()
+        submitSelectedRide()
         try {
             compose.waitUntil(15000) {
                 compose.mainClock.advanceTimeByFrame()
@@ -314,12 +314,7 @@ class BookingConfirmationJourneyTest {
         rejectBookingOnce = true
         mount()
         choosePublicRide()
-        val book = compose.onNodeWithText("Забронировать место")
-        compose.waitUntil(15000) {
-            settle()
-            runCatching { book.assertIsDisplayed().assertIsEnabled() }.isSuccess
-        }
-        book.performClick()
+        submitSelectedRide()
         waitForText("Повторить тот же запрос")
         compose.runOnIdle {
             assertEquals(Screen.Booking, vm.screen.value)
@@ -384,6 +379,15 @@ class BookingConfirmationJourneyTest {
         }
         compose.waitForIdle()
         assertEquals("Known booking must wait for its parent to load the summary", expectedBack, backCalls)
+    }
+
+    private fun submitSelectedRide() {
+        val button = compose.onNodeWithText("Забронировать место")
+        compose.waitUntil(15_000) {
+            settle()
+            runCatching { button.assertIsDisplayed().assertIsEnabled() }.isSuccess
+        }
+        button.assertIsEnabled().performClick()
     }
 
     private fun mount() {

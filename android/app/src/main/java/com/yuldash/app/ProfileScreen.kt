@@ -1774,9 +1774,10 @@ internal fun DriverCabinetScreen(
                         .onFailure { Toast.makeText(ctx, serverSaid(it, rideActionFailMsg), Toast.LENGTH_LONG).show() }
                 }
             },
-            onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion ->
+            onDepartRide = { rideId -> ApiClient.recordRideDeparture(rideId).onSuccess { ridesReload++ } },
+            onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes ->
                 rateScope.launch {
-                    ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion)
+                    ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes)
                         .onSuccess {
                             Toast.makeText(ctx, editSavedMsg, Toast.LENGTH_SHORT).show()
                             ridesReload++
@@ -2944,7 +2945,8 @@ internal fun DriverCabinetContent(
     onCancelRide: (Int) -> Unit = {},     // F1: снять поездку (id) — сервер уведомит пассажиров
     onCompleteRide: (Int) -> Unit = {},   // F1: завершить рейс (id)
     // id, цена, текст, «сзади двое», «переднее», цены остановок (RS-02 Б), версия условий; null — не менялось
-    onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?) -> Unit = { _, _, _, _, _, _, _ -> },
+    onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onDepartRide: suspend (Int) -> Result<Unit> = { Result.success(Unit) },
     modifier: Modifier = Modifier,
     debt: com.yuldash.app.data.DriverDebtDto? = null,
     onDeclareDebtPaid: () -> Unit = {},
@@ -3205,9 +3207,8 @@ internal fun DriverCabinetContent(
                         onSecondary = onCreateRide
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
-                    // RS-02 А: загрузка по участкам — «Сибай → Ургаза: занято 3 из 3».
+                    RideDepartureAction(ride, onDepartRide)
                     RideLegsLoad(ride)
-                    // F1: управление рейсом — завершить (брони → done, пассажирам «оцените») или снять (с подтверждением).
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { ride.id.toIntOrNull()?.let(onCompleteRide) },
@@ -3243,8 +3244,6 @@ internal fun DriverCabinetContent(
         val pendingBookings = driverBookings.filter { it.status == "pending" }
         if (pendingBookings.isNotEmpty()) {
             item {
-                // Тот же SectionHeader, что в «Архиве» — единая типографика разделов.
-                // Подпись объясняет, почему это главная кнопка кабинета.
                 SectionHeader(
                     appText("Ждут подтверждения", "Раҫлауҙы көтәләр"),
                     appText(
@@ -3278,6 +3277,7 @@ internal fun DriverCabinetContent(
                             PendingGuardianContactAction(b, boardingOwner)
                         }
                         BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity)
+                        ManualBookingDriverDetails(b)
                         PassengerMeetingPoint(b)   // RS-03 А: «место указано» — водитель знает до подтверждения
                         if (b.seats > 0) {
                             Text(   // RS-02 А: сколько мест и за сколько — видно ДО подтверждения («1 место · 300 ₽»).
@@ -3438,74 +3438,7 @@ internal fun DriverCabinetContent(
         }
     }
 
-    // F3: диалог правки поездки. Цена — число; комментарий — свободный текст (напр. «заеду через Темясово»).
-    editing?.let { ride ->
-        var priceText by remember(ride.id) { mutableStateOf(ride.price.toString()) }
-        var commentText by remember(ride.id) { mutableStateOf("") }
-        var backMaxTwo by remember(ride.id) { mutableStateOf(ride.backMaxTwo) }
-        var frontSeatAvailable by remember(ride.id) { mutableStateOf(ride.frontSeatAvailable) }
-        // RS-02 Б: цены остановок (редактор и его состояние — CreateRideStops.kt).
-        val stopPrices = rememberStopPricesEdit(ride)
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            containerColor = CanonSurface,
-            shape = CanonCardShape,
-            title = { Text(appText("Изменить поездку", "Сәфәрҙе үҙгәртеү"), fontWeight = FontWeight.Bold, fontSize = 19.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("${ride.from} → ${ride.to}", color = CanonMuted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { s -> priceText = s.filter { it.isDigit() }.take(6) },
-                        label = { Text(appText("Цена, ₽", "Хаҡ, ₽")) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    // RS-02 Б: цены остановок — редактор из CreateRideStops.kt, ошибка ввода внутри него.
-                    RideEditStopPrices(ride, priceText.toIntOrNull() ?: ride.price, stopPrices)
-                    OutlinedTextField(
-                        value = commentText,
-                        onValueChange = { if (it.length <= 2000) commentText = it },
-                        label = { Text(appText("Комментарий (по желанию)", "Аңлатма (теләк буйынса)")) },
-                        placeholder = { Text(appText("Напр. заеду через Темясово", "Мәҫ. Темәс аша үтәм")) },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        appText("Если поездку уже забронировали — цену можно только снизить.", "Әгәр сәфәр брондалған булһа — хаҡты кәметергә генә була."),
-                        color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp
-                    )
-                    SeatOptionsToggles(backMaxTwo, frontSeatAvailable, { backMaxTwo = it }, { frontSeatAvailable = it })
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val id = ride.id.toIntOrNull()
-                        if (id != null) {
-                            val newPrice = priceText.toIntOrNull()?.takeIf { it != ride.price }
-                            val newComment = commentText.trim().takeIf { it.isNotEmpty() }
-                            // RS-02 Б: цены остановок — только если изменились; [] — свернуть в одну цену.
-                            val basePrice = priceText.toIntOrNull() ?: ride.price
-                            val newStopPrices = stopPrices.editToSend(ride, basePrice)
-                            if (stopPrices.invalid) return@TextButton
-                            onEditRide(id, newPrice, newComment, backMaxTwo.takeIf { it != ride.backMaxTwo },
-                                frontSeatAvailable.takeIf { it != ride.frontSeatAvailable }, newStopPrices, ride.termsVersion)
-                        }
-                        editing = null
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = CanonGreen2)
-                ) { Text(appText("Сохранить", "Һаҡлау"), fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editing = null }, colors = ButtonDefaults.textButtonColors(contentColor = CanonMuted)) {
-                    Text(appText("Отмена", "Баш тартыу"))
-                }
-            }
-        )
-    }
+    editing?.let { RideEditDialog(it, onDismiss = { editing = null }, onSave = onEditRide) }
 }
 
 /** Карточка прошлой поездки в «Архиве»: маршрут, дата, цена + бейдж статуса (завершена/отменена). */

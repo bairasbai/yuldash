@@ -2,7 +2,7 @@ from datetime import date as date_type, datetime
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, UniqueConstraint, false, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, Text, UniqueConstraint, false, text
 from sqlmodel import SQLModel, Field
 
 from . import chat_receipt_models  # noqa: F401 — registers per-message chat receipts
@@ -447,6 +447,7 @@ class Ride(SQLModel, table=True):
     from_city: str = Field(index=True)
     to_city: str = Field(index=True)
     depart_at: datetime = Field(index=True)   # сортировка выдачи /rides по времени выезда
+    actual_departed_at: Optional[datetime] = None  # Факт выезда всего рейса, фиксируется водителем.
     # Обычная легковая — 4 пассажирских места: 1 спереди + 3 сзади (решение Александра,
     # 2026-10-14). Раньше по умолчанию было 3. Это значение только для новых поездок без
     # явного числа; старые строки в базе не трогаем.
@@ -463,6 +464,8 @@ class Ride(SQLModel, table=True):
     # waypoints (split_raw), «» — одна цена на весь маршрут, как раньше. Пример: waypoints
     # «Ургаза», price 500, stop_prices_json «[300]» → Сибай→Ургаза 300 ₽, Ургаза→Акъяр 200 ₽.
     stop_prices_json: str = ""
+    # Минуты от планового выезда до посадки на каждой остановке в порядке маршрута.
+    stop_boarding_minutes_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     category: RideCategory = RideCategory.regular
     comment: str = ""
     pickup: str = ""                  # где водитель забирает (точка сбора, текст)
@@ -606,9 +609,8 @@ class RecentPlace(SQLModel, table=True):
     used_at: datetime = Field(default_factory=utcnow, index=True)  # свежесть → сортировка/чистка
 
 
-# Условие барьера «одно переднее место»: живая бронь (ждёт, подтверждена, в пути) с переднем
-# местом. Одна строка на модель и миграцию bw_seat_options — расходиться им нельзя.
-FRONT_SEAT_LIVE_WHERE = "front_seat AND status IN ('pending', 'confirmed', 'onboard')"
+# Ручная ожидающая заявка с дедлайном ещё не держит место. Старая ожидающая бронь уже его заняла.
+FRONT_SEAT_LIVE_WHERE = "front_seat AND (status IN ('confirmed', 'onboard') OR (status = 'pending' AND manual_request_expires_at IS NULL))"
 
 
 class Booking(SQLModel, table=True):
@@ -634,6 +636,9 @@ class Booking(SQLModel, table=True):
     seats: int = 1
     price: int = 0
     status: BookingStatus = BookingStatus.pending
+    manual_request_expires_at: Optional[datetime] = None
+    large_baggage: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    route_detour: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     driver_phase: str = ""           # подфаза активной поездки от водителя: "" / departed / arriving (для live-баннера пассажиру)
     # Едет несовершеннолетний (2026-08-07). До этого возраст не спрашивался нигде: подросток
     # регистрировался и садился к незнакомому человеку, а водитель об этом не знал и отвечал бы

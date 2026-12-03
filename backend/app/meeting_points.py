@@ -37,6 +37,7 @@ _BOOKING_BASE_FIELDS = (
     "pickup_stop", "dropoff_stop", "done_at", "cancelled_at", "cancel_reason", "no_show",
     "cancelled_by", "lost_item_until", "lost_item_calls", "pay_method", "pay_amount",
     "front_seat", "winter_check_sent_at", "winter_check_ack_at", "created_at",
+    "manual_request_expires_at", "large_baggage", "route_detour",
 )
 
 
@@ -365,6 +366,9 @@ class BookingPublicOut(BaseModel):
     seats: int
     price: int
     status: BookingStatus
+    manual_request_expires_at: Optional[datetime] = None
+    large_baggage: bool = False
+    route_detour: bool = False
     driver_phase: str = ""
     minor_passenger: bool = False
     minor_guardian_name: str = ""

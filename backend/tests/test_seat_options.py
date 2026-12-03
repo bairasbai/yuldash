@@ -254,10 +254,12 @@ def test_migration_and_model_share_the_barrier_condition():
     from pathlib import Path
 
     from app.models import FRONT_SEAT_LIVE_WHERE
-    text = (Path(__file__).resolve().parents[1] / "alembic" / "versions" / "bw_seat_options_20261014.py").read_text(encoding="utf-8")
-    assert f'WHERE = "{FRONT_SEAT_LIVE_WHERE}"' in text
+    versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+    current = (versions / "dg_manual_ride_booking.py").read_text(encoding="utf-8")
+    previous = (versions / "bw_seat_options_20261014.py").read_text(encoding="utf-8")
+    assert f'\nWHERE = "{FRONT_SEAT_LIVE_WHERE}"' in current
     for column in ("back_max_two", "front_seat_available", "front_seat"):
-        assert f'"{column}"' in text, f"колонка {column} не названа в ревизии"
+        assert f'"{column}"' in previous, f"колонка {column} не названа в ревизии"
 
 
 def test_migration_upgrades_an_old_database_and_back(tmp_path):
