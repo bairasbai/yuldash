@@ -1775,9 +1775,9 @@ internal fun DriverCabinetScreen(
                 }
             },
             onDepartRide = { rideId -> ApiClient.recordRideDeparture(rideId).onSuccess { ridesReload++ } },
-            onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes ->
+            onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes, newBookingsOnly ->
                 rateScope.launch {
-                    ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes)
+                    ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes, newBookingsOnly)
                         .onSuccess {
                             Toast.makeText(ctx, editSavedMsg, Toast.LENGTH_SHORT).show()
                             ridesReload++
@@ -2945,7 +2945,7 @@ internal fun DriverCabinetContent(
     onCancelRide: (Int) -> Unit = {},     // F1: снять поездку (id) — сервер уведомит пассажиров
     onCompleteRide: (Int) -> Unit = {},   // F1: завершить рейс (id)
     // id, цена, текст, «сзади двое», «переднее», цены остановок (RS-02 Б), версия условий; null — не менялось
-    onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?, Boolean) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onDepartRide: suspend (Int) -> Result<Unit> = { Result.success(Unit) },
     modifier: Modifier = Modifier,
     debt: com.yuldash.app.data.DriverDebtDto? = null,
@@ -3438,7 +3438,7 @@ internal fun DriverCabinetContent(
         }
     }
 
-    editing?.let { RideEditDialog(it, onDismiss = { editing = null }, onSave = onEditRide) }
+    editing?.let { RideEditDialog(it, onDismiss = { editing = null }, onSave = onEditRide, onRescheduled = { editing = null; onRetryRides() }) }
 }
 
 /** Карточка прошлой поездки в «Архиве»: маршрут, дата, цена + бейдж статуса (завершена/отменена). */

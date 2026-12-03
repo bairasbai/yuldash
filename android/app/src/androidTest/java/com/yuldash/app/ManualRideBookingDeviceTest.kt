@@ -43,7 +43,7 @@ class ManualRideBookingDeviceTest {
                             canEditStopTimetable = canEditTimes,
                         ),
                         onDismiss = {},
-                        onSave = { _, _, _, _, _, _, _, _ -> },
+                        onSave = { _, _, _, _, _, _, _, _, _ -> },
                     )
                 }
             }

@@ -35,7 +35,7 @@ from datetime import timedelta
 from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
-from . import ads_expire, promo_ride, ride_booking_expiry, ride_seat_review, sos_escalate, winter_escalate
+from . import ads_expire, promo_ride, ride_booking_expiry, ride_reschedule, ride_seat_review, sos_escalate, winter_escalate
 from .config import settings
 from .db import engine
 from .logs import log
@@ -422,6 +422,7 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
     # «Оплачено · показывается» и уведомления не было — человек шёл в поддержку с обвинением.
     ("ads_expired", lambda s, d: ads_expire.expire_finished_ads(s, d), 0),
     ("rideshare_seat_reviews", ride_seat_review.remind_due, 0),
+    ("rideshare_schedule_expiry", ride_reschedule.expire_due, 0),
 )
 
 

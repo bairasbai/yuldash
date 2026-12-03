@@ -642,6 +642,7 @@ internal fun BookingScreen(
                 }
             }
             passengerCancellation?.content?.let { content -> item(key = "passenger-cancellation") { content() } }
+            passengerScheduleItem(details, detailsSession, ::isBookingDisplayCurrent) { detailsReload++ }
             if (bookingPending) {
                 item { PendingBookingNotice(details?.manualRequestExpiresAt) }
             } else if (bookingCancelled) {
@@ -1923,6 +1924,7 @@ internal fun ActiveTripContent(
                     BookingTravelerText(name, details?.passengerName.takeIf { role == "driver" })
                 }
             }
+            passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
             val guardianContact = authorityRevision.let {
                 if (role == "driver" && isTripChatActive()) {
                     driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus)

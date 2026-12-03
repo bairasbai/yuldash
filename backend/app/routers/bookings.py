@@ -15,7 +15,7 @@ from sqlmodel import Session, select
 from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
-from .. import ride_booking_policy, ride_seats, rideshare_overbooking
+from .. import ride_booking_policy, ride_reschedule, ride_seats, rideshare_overbooking
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -471,6 +471,7 @@ class BookingDetailsOut(BaseModel):
     cancelled_in_transit: bool = False
     cancelled_in_transit_at: Optional[datetime] = None
     overbooking_report_driver_id: Optional[int] = None
+    schedule_offer: Optional[ride_reschedule.OfferOut] = None
     boarding_undo_pending: bool = False
     boarding_undo_request_id: Optional[str] = None
     boarding_undo_wait_sec: int = 0
@@ -1146,6 +1147,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "front_seat": bool(booking.front_seat),
         "cancelled_in_transit": in_transit,
         "overbooking_report_driver_id": ride.driver_id if can_report_overbooking else None,
+        "schedule_offer": None if is_driver else ride_reschedule.offer_payload(booking),
         "cancelled_in_transit_at": booking.cancelled_at if in_transit and not is_driver else None,
         **_boarding_undo_fields(booking),
         "onboard_at": booking.onboard_at,
@@ -1467,6 +1469,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     if body.status == "done":
         if not keyed:
             booking, ride = _lock_meeting_transition(session, booking, ride)
+        ride_reschedule.require_answer(booking)
         # Потерянный ответ можно повторить, но повтор не создаёт новое уведомление.
         # Старая pending уже занимала место. Новая ручная заявка сначала требует подтверждения.
         if booking.status == BookingStatus.done:
@@ -1488,6 +1491,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         moved = session.execute(update(Booking).where(
             Booking.id == booking.id,
             Booking.status.notin_((BookingStatus.done, BookingStatus.cancelled)),
+            Booking.schedule_offer_state.is_distinct_from("pending"),
         ).values(status=BookingStatus.done, done_at=utcnow(), driver_phase="",
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
         if not keyed:
@@ -1756,6 +1760,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
         raise herr(409, "Посадку можно отметить только у подтверждённого пассажира",
                    "Ултырыуҙы тик раҫланған пассажирға ғына билдәләп була",
                    code="boarding_requires_confirmed" if keyed else None)
+    ride_reschedule.require_answer(booking)
     if session.exec(select(Block.id).where(
             Block.user_id == ride.driver_id, Block.blocked_user_id == booking.passenger_id)).first() is not None:
         raise _driver_blocked_passenger_refusal()   # только СВОЙ блок водителя — её блок не выдаём
@@ -1767,6 +1772,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
     # Условный UPDATE: параллельная отмена или неявка не превратится обратно в «в пути».
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.confirmed,
+        Booking.schedule_offer_state.is_distinct_from("pending"),
     ).values(status=BookingStatus.onboard, onboard_at=utcnow(), boarding_undo_request_id=None,
              boarding_undo_requested_at=None, boarding_undo_answer=None,
              # RS-03 Б: посадка снимает предложение ПОСАДКИ (высадку сохраняет).
@@ -1984,6 +1990,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     if booking.status != BookingStatus.pending:
         raise herr(400, "Эту бронь уже нельзя подтвердить", "Был бронде инде раҫлап булмай",
                    code="booking_cannot_confirm" if keyed else None)
+    ride_reschedule.require_answer(booking)
     # ⬇️ Пауза «Справедливости» (§2). Подтверждение — это ВСТУПЛЕНИЕ в сделку, а не «начатая
     # поездка»: публикация была до паузы, а обязательство везти человека возникает вот здесь.
     # Гейт стоял на публикации и на брони, а на подтверждении — нет, и отстранённый водитель
@@ -2006,6 +2013,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     predicates = [
         Booking.id == booking.id,
         Booking.status == BookingStatus.pending,
+        Booking.schedule_offer_state.is_distinct_from("pending"),
         select(Ride.id).where(Ride.id == ride.id, Ride.actual_departed_at.is_(None)).exists(),
     ]
     if manual_until is not None:
@@ -2100,6 +2108,9 @@ def _cancel_preview(booking: Booking, ride: Ride, user_id: int, when: datetime) 
         consequence = "terminal"
     elif passenger and booking.status == BookingStatus.onboard:
         consequence = "onboard_no_cancel"
+    elif passenger and ride_reschedule.pending(booking):
+        consequence = "early"
+        late_from = None
     elif booking.driver_phase in ("departed", "arriving"):
         consequence = "driver_departed"
     else:
@@ -2199,17 +2210,30 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Белый список кодов (порт из pr88): произвольная строка в БД не попадает, неизвестный
         # код (старый/будущий клиент) не теряем — сводим к "other".
         _raw_reason = ((body.reason or "").strip()[:80] or None) if body else None
+        schedule_state = booking.schedule_offer_state
+        if ride_reschedule.pending(booking):
+            if user.id == ride.driver_id and _raw_reason == "no_show":
+                ride_reschedule.require_answer(booking)
+            if user.id == booking.passenger_id:
+                schedule_state = "expired" if when >= booking.schedule_offer_pickup_at else "declined"
+            else:
+                schedule_state = "closed"
         # «Отклонил» ставит только сервер: подделанный код от клиента — «другое» (ревью Opus 23.10).
         # Отказ помечаем всегда, даже с причиной: экран брони и пуш говорят одно и то же;
         # причину водителя сохраняем отдельным полем — для пуша, разборов и статистики.
         _reason = _raw_reason if _raw_reason in CANCEL_REASONS else ("other" if _raw_reason else None)
         причина_код = _reason if _reason != "driver_declined" else ("other" if not declined else None)
+        if ride_reschedule.pending(booking) and user.id == booking.passenger_id:
+            причина_код = ride_reschedule.EXPIRED if schedule_state == "expired" else ride_reschedule.DECLINED
         changed = session.execute(update(Booking).where(
             Booking.id == booking_id, Booking.status == booking.status,
+            Booking.schedule_offer_version.is_not_distinct_from(booking.schedule_offer_version),
+            Booking.schedule_offer_state.is_not_distinct_from(booking.schedule_offer_state),
         ).values(
             status=BookingStatus.cancelled, cancelled_at=when, contact_then_cancel=contact_opened,
             cancel_reason="driver_declined" if declined else причина_код,
             decline_reason=причина_код if declined else None,
+            schedule_offer_state=schedule_state,
             cancelled_by=user.id,
             # RS-03 Б: отмена снимает активное предложение места (+meet_version).
             **meeting_points.clear_proposal_on_transition(booking),
@@ -2439,6 +2463,7 @@ def _mark_no_show(booking_id: int, user: User, session: Session, *, keyed: bool 
         raise herr(409, "Неявку можно отметить только по подтверждённой брони",
                    "Килмәүҙе тик раҫланған бронь буйынса ғына билдәләп була",
                    code="no_show_requires_confirmed" if keyed else None)
+    ride_reschedule.require_answer(booking)
     if no_show_needs_arriving(ride, booking):
         raise _no_show_needs_arriving_refusal()
     if no_show_wait_left(ride, booking=booking) > 0:
@@ -2455,6 +2480,7 @@ def _mark_no_show(booking_id: int, user: User, session: Session, *, keyed: bool 
             raise _no_show_onboard_refusal(booking)
         if booking.status != BookingStatus.confirmed:
             return _booking_out(session, booking, ride, user.id)
+        ride_reschedule.require_answer(booking)
         # «Подъезжаю» могло сдвинуть срок между первой проверкой и замком.
         if no_show_needs_arriving(ride, booking):
             raise _no_show_needs_arriving_refusal()
@@ -2465,6 +2491,7 @@ def _mark_no_show(booking_id: int, user: User, session: Session, *, keyed: bool 
     # (неявка бьёт по Надёжности пассажира только после инцидента-подтверждения).
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.confirmed,
+        Booking.schedule_offer_state.is_distinct_from("pending"),
     ).values(status=BookingStatus.cancelled, cancelled_at=utcnow(), no_show=True,
              **meeting_points.clear_proposal_on_transition(booking),
              cancel_reason="no_show", cancelled_by=user.id)

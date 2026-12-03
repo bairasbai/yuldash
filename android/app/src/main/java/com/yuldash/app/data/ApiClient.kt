@@ -2455,11 +2455,10 @@ object ApiClient {
     suspend fun recordRideDeparture(rideId: Int): Result<Unit> =
         call("POST", "/rides/$rideId/depart", null, auth = true).map { }
 
-    /** F3: правка своей поездки (null = поле не менять). POST-алиас /edit: HttpURLConnection не умеет PATCH.
-     *  С активными бронями сервер разрешит только комментарий и цену ВНИЗ (иначе 409 с понятным текстом). */
+    /** F3: правка своей поездки (null = поле не менять). POST-алиас /edit: HttpURLConnection не умеет PATCH. */
     suspend fun editRide(rideId: Int, price: Int? = null, comment: String? = null, backMaxTwo: Boolean? = null, frontSeatAvailable: Boolean? = null,
                          stopPrices: List<Int>? = null, expectedTermsVersion: Long? = null,
-                         stopBoardingMinutes: List<Int>? = null): Result<Unit> {
+                         stopBoardingMinutes: List<Int>? = null, newBookingsOnly: Boolean = false): Result<Unit> {
         val body = JSONObject()
         price?.let { body.put("price", it) }
         comment?.let { body.put("comment", it) }
@@ -2469,6 +2468,7 @@ object ApiClient {
         stopPrices?.let { body.put("stop_prices", JSONArray(it)) }
         stopBoardingMinutes?.let { body.put("stop_boarding_minutes", JSONArray(it)) }
         expectedTermsVersion?.let { body.put("expected_terms_version", it) }
+        if (newBookingsOnly && expectedTermsVersion != null && (price != null || stopPrices != null)) body.put("price_new_bookings_only", true)
         return call("POST", "/rides/$rideId/edit", body, auth = true).map { }
     }
 

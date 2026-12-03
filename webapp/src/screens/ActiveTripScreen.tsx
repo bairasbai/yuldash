@@ -72,6 +72,7 @@ import DriverBoarding from "../components/DriverBoarding";
 import { DriverStageRecovery } from "../components/DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import BoardingWait from "../components/BoardingWait";
+import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import PassengerBoardingUndo from "../components/PassengerBoardingUndo";
 import { isStaleBoardingAfterUndo, isConfirmedBoardingUndo, isNewBoardingUndo, sameBoardingTimestamp } from "../utils/boardingUndo";
 import DriverBoardedDispute from "../components/DriverBoardedDispute";
@@ -798,6 +799,9 @@ export default function ActiveTripScreen() {
       {header}
 
       {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop} rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} />}
+      {details.role === "passenger" && details.schedule_offer && <PassengerScheduleOffer
+        key={`${bookingId}:${details.schedule_offer.version}`} id={bookingId} offer={details.schedule_offer}
+        onChanged={() => { void tickTrip(); void syncBookingDetails(); }} />}
       {st !== "cancelled" && completedAccess && <BookingTraveler name={details.traveler_name}
         bookedBy={details.role === "driver" ? details.passenger_name : undefined} deadline={details.travelerNameDeadline} />}
 
