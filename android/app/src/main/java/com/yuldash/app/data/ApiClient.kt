@@ -1179,12 +1179,12 @@ object ApiClient {
         category: String,
         withKids: Boolean,
         comment: String,
-        maxPrice: Int,
+        maxPrice: Int?,
         voiceUrl: String? = null,
         transcript: String? = null,
         assisted: Boolean = false,
         relativeName: String? = null,
-        desiredAt: String? = null,        // ISO "yyyy-MM-dd'T'HH:mm:ss" — желаемое время выезда (форма его требует)
+        desiredAt: String? = null,        // ISO с часовым поясом, если пассажир выбрал время
         womenOnly: Boolean = false,
         childSeat: Boolean = false,
         pets: Boolean = false,
