@@ -422,6 +422,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                       кнопка и вопрос «Точно?»; на поездке с остановками сначала «Подъезжаю». */}
                   {st === CONFIRMED && (
                     <DriverNoShow
+                      bookingId={b.booking_id} control={b} onRefresh={reload}
                       noShowAt={b.no_show_at}
                       noShowWaitSec={b.no_show_wait_sec}
                       needsArriving={b.no_show_needs_arriving === true}

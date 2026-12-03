@@ -734,6 +734,7 @@ def user_trust(user_id: int, user: User = Depends(current_user), session: Sessio
 def safety_policy():
     """Действующие пороги справедливости и сроки попутки для клиентов."""
     from .bookings import BOARDING_UNDO_WINDOW, NO_SHOW_WAIT
+    from ..ride_control_call import WAIT
     from ..visibility import PROBLEM_REPORT_WINDOW
 
     return {
@@ -745,6 +746,7 @@ def safety_policy():
         "strike_decay_days": settings.safety_strike_decay_days,
         "late_cancel_before_min": settings.safety_late_cancel_before_depart_min,
         "no_show_wait_min": int(NO_SHOW_WAIT.total_seconds() // 60),
+        **({"control_call_wait_min": int(WAIT.total_seconds() // 60)} if settings.rideshare_control_call_enabled else {}),
         "boarding_undo_min": int(BOARDING_UNDO_WINDOW.total_seconds() // 60),
         "problem_report_hours": int(PROBLEM_REPORT_WINDOW.total_seconds() // 3600),
     }

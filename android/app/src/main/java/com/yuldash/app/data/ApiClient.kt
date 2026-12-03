@@ -5527,6 +5527,7 @@ object ApiClient {
                 strikeDecayDays = o.optInt("strike_decay_days", 180),
                 lateCancelBeforeMin = o.policyMinutes("late_cancel_before_min"),
                 noShowWaitMin = o.policyMinutes("no_show_wait_min"),
+                controlCallWaitMin = o.policyMinutes("control_call_wait_min"),
             )
         }
 
@@ -7344,6 +7345,7 @@ data class SafetyPolicyDto(
     val strikeDecayDays: Int,
     val lateCancelBeforeMin: Int? = null,
     val noShowWaitMin: Int? = null,
+    val controlCallWaitMin: Int? = null,
 )
 
 private fun JSONObject.policyMinutes(key: String): Int? {

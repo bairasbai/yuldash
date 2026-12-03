@@ -16,4 +16,5 @@ data class TripStateDto(
     // Отменили, когда пассажир был в машине (23.10.2026): экран поездки не закрывается сам. Старый сервер — false.
     val cancelledInTransit: Boolean = false,
     val boardingUndo: BoardingUndoTerms = BoardingUndoTerms(),
+    val controlNoShowTerms: NoShowTerms? = null,
 )

@@ -29,6 +29,8 @@ import AlertDialog from "./AlertDialog";
 import { IconCar, IconClock } from "./Icons";
 import { dayMonthClock } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
+import type { ControlCallTerms } from "../api/bookings";
+import ControlCallAction from "./ControlCallAction";
 
 /** Поздний из двух моментов; NaN — момента нет. */
 function later(a: number, b: number): number {
@@ -46,6 +48,9 @@ export default function DriverNoShow({
   busy,
   onConfirm,
   onArriving,
+  bookingId,
+  control,
+  onRefresh,
 }: {
   /** ISO UTC из `/driver/bookings`: с какого момента неявку можно отметить; нет — срок неизвестен. */
   noShowAt?: string | null;
@@ -63,24 +68,35 @@ export default function DriverNoShow({
   onConfirm: () => void;
   /** «Подъезжаю» с карточки: отправить статус и перечитать список. */
   onArriving: () => void;
+  bookingId?: number;
+  control?: ControlCallTerms;
+  onRefresh?: () => void;
 }) {
   const { appText } = useLang();
   const [now, setNow] = useState(() => Date.now());
+  const [elapsed, setElapsed] = useState(() => performance.now());
   const [asking, setAsking] = useState(false);
+  const [started, setStarted] = useState<ControlCallTerms | null>(null);
+  const terms = control?.control_call_required && started?.control_call_epoch === control.control_call_epoch ? started : control;
+  const waitSeconds = terms?.no_show_wait_sec ?? noShowWaitSec;
+  const waitAt = terms?.no_show_at ?? noShowAt;
 
   // Секунды сервера → момент по часам устройства, в ту минуту, когда пришла строка списка.
   const noShowUntil = useMemo(
-    () => (noShowWaitSec && noShowWaitSec > 0 ? Date.now() + noShowWaitSec * 1000 : NaN),
-    [noShowAt, noShowWaitSec]
+    () => (waitSeconds && waitSeconds > 0 ? Date.now() + waitSeconds * 1000 : NaN),
+    [waitAt, waitSeconds]
   );
+  const callUntil = useMemo(() => performance.now() + Math.max(0, waitSeconds ?? 0) * 1000, [waitAt, waitSeconds]);
   const arrivingUntil = useMemo(
     () => (arrivingWaitSec && arrivingWaitSec > 0 ? Date.now() + arrivingWaitSec * 1000 : NaN),
     [arrivingOpensAt, arrivingWaitSec]
   );
-  const opensAt = later(serverMs(noShowAt), noShowUntil);
+  const opensAt = later(serverMs(waitAt), noShowUntil);
   const arrivingAt = later(serverMs(arrivingOpensAt), arrivingUntil);
   // Срок неизвестен (старый сервер, выезд не задан, кривая строка) — не прячем: решает сервер.
-  const open = Number.isNaN(opensAt) || now >= opensAt;
+  const open = terms?.control_call_started && waitSeconds != null
+    ? waitSeconds === 0 || elapsed >= callUntil
+    : Number.isNaN(opensAt) || now >= opensAt;
   const arrivingOpen = Number.isNaN(arrivingAt) || now >= arrivingAt;
   const slot = needsArriving ? (arrivingOpen ? "arriving" : "arriving-wait") : open ? "ready" : "waiting";
 
@@ -89,7 +105,7 @@ export default function DriverNoShow({
   // следующее срабатывание берёт время заново.
   useEffect(() => {
     if (slot !== "waiting" && slot !== "arriving-wait") return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => { setNow(Date.now()); setElapsed(performance.now()); }, 1000);
     return () => clearInterval(t);
   }, [slot]);
 
@@ -121,7 +137,16 @@ export default function DriverNoShow({
     );
   }
 
-  const from = dayMonthClock(noShowAt);
+  if (terms?.control_call_required && bookingId != null) return (
+    <ControlCallAction key={`${bookingId}:${terms.control_call_epoch}`} bookingId={bookingId} terms={terms} busy={busy}
+      onStarted={result => {
+        setStarted({ ...result, control_call_epoch: terms.control_call_epoch });
+        onRefresh?.();
+      }}
+      onRefresh={() => { setStarted(null); onRefresh?.(); }} />
+  );
+
+  const from = dayMonthClock(waitAt);
   return (
     <>
       <button

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt
 from sqlalchemy import and_, case, func, or_, text
 from sqlmodel import Session, select, update
 
-from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_reschedule, ride_seat_review, ride_series, ride_timetable
+from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_control_call, ride_reschedule, ride_seat_review, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..booking_payment import check_direct_payment_allowed, lock_booking_payment
 from ..config import settings
@@ -31,7 +31,7 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
 from .. import workday as workday_mod
 from .. import meeting_points
 from .. import rideshare_overbooking, ride_seats   # RS-02 А: места по участкам — единая дверь записи
-from ..ride_stops import MAX_STOPS, parse_stops, split_raw
+from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
 from ..schemas import RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn, RideSeriesOut, RideTemplateOut
@@ -1613,6 +1613,7 @@ def record_ride_departure(
 ):
     """Фактический выезд всего рейса отмечает водитель. Повтор возвращает исходное время."""
     ensure_active(session, user.id)
+    ride_reschedule.lock_sqlite_ride(session, ride_id)
     ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()).first()
     if ride is None:
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
@@ -1623,6 +1624,12 @@ def record_ride_departure(
         if not ride_booking_policy.uses_v52_policy(ride):
             raise herr(409, "Отметка выезда пока недоступна.", "Юлға сығыуҙы билдәләү әлегә мөмкин түгел.",
                        code="ride_departure_unavailable")
+        start_calls = session.exec(select(Booking).where(
+            Booking.ride_id == ride.id, Booking.status == BookingStatus.confirmed, Booking.control_call_at.is_not(None),
+        ).with_for_update()).all()
+        for booking in start_calls:
+            if pickup_of(ride, booking).kind == "start":
+                ride_control_call.require_resolved(booking)
         changed = session.execute(
             update(Ride).where(
                 Ride.id == ride_id, Ride.status == RideStatus.active, Ride.actual_departed_at.is_(None),
@@ -1786,6 +1793,7 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
     schedule_notices = ride_reschedule.expire_bookings(session, ride, affected, now)
     for booking in affected:
         ride_reschedule.require_answer(booking)
+        ride_control_call.require_resolved(booking)
     ride.status = RideStatus.done
     session.add(ride)
     completed: list[Booking] = []

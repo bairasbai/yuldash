@@ -53,7 +53,28 @@ data class NoShowTerms(
     val waitUntilMs: Long? = null,
     val arrivingOpensAt: String? = null,
     val arrivingWaitUntilMs: Long? = null,
+    val controlCall: ControlCallTerms? = null,
 )
+
+data class ControlCallTerms(
+    val epoch: Int?,
+    val started: Boolean,
+    val opensAt: String?,
+    val eligibleAtElapsedMs: Long?,
+)
+
+private fun JSONObject?.controlCall(): ControlCallTerms? {
+    this ?: return null
+    val started = optBoolean("control_call_started")
+    if (!started && !optBoolean("control_call_required")) return null
+    val timer = if (started) "no_show_wait_sec" else "control_call_wait_sec"
+    return ControlCallTerms(
+        epoch = optInt("control_call_epoch", -1).takeIf { it >= 0 },
+        started = started,
+        opensAt = isoOrNull("control_call_opens_at"),
+        eligibleAtElapsedMs = untilMs(timer, android.os.SystemClock.elapsedRealtime()),
+    )
+}
 
 private fun JSONObject?.isoOrNull(key: String): String? =
     if (this == null || isNull(key)) null else optString(key).ifBlank { null }
@@ -68,6 +89,7 @@ internal fun parseNoShowTerms(o: JSONObject?, nowMs: Long = System.currentTimeMi
     waitUntilMs = o.untilMs("no_show_wait_sec", nowMs),
     arrivingOpensAt = o.isoOrNull("arriving_opens_at"),
     arrivingWaitUntilMs = o.untilMs("arriving_wait_sec", nowMs),
+    controlCall = o.controlCall(),
 )
 
 /**
@@ -79,7 +101,9 @@ internal fun NoShowTerms.afterRefusal(code: String, detail: JSONObject?, nowMs: 
     when (code) {
         "no_show_too_early" -> copy(
             noShowAt = detail.isoOrNull("no_show_at"), waitUntilMs = detail.untilMs("no_show_wait_sec", nowMs), needsArriving = false,
+            controlCall = detail.controlCall() ?: controlCall,
         )
+        "control_call_required", "control_call_stale", "control_call_too_early" -> parseNoShowTerms(detail, nowMs)
         "no_show_needs_arriving" -> copy(noShowAt = null, waitUntilMs = null, needsArriving = true)
         "arriving_too_early" -> copy(
             arrivingOpensAt = detail.isoOrNull("arriving_opens_at"), arrivingWaitUntilMs = detail.untilMs("arriving_wait_sec", nowMs),
@@ -94,6 +118,10 @@ internal fun NoShowTerms.afterRefusal(code: String, detail: JSONObject?, nowMs: 
  * Транспорт, сессия и обновление токена — общие, в [ApiClient] (как у [ContactsApi]).
  */
 internal object BoardingApi {
+
+    suspend fun confirmControlCall(bookingId: Int, epoch: Int, owner: Long): Result<NoShowTerms> =
+        ApiClient.authorized("POST", "/bookings/$bookingId/control-call", JSONObject().put("epoch", epoch), owner, oneShot = true)
+            .map { parseNoShowTerms(it) }
 
     /** «Сел»: подтверждённая бронь → «в пути». Не раньше чем за 30 минут до выезда; повтор — тот же ответ. */
     suspend fun markBoarded(bookingId: Int, owner: Long = ApiClient.queueSessionGeneration()): Result<BoardingResult> =
