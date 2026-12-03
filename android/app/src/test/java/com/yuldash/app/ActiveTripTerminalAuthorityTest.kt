@@ -75,7 +75,7 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         compose.waitForIdle()
     }
 
-    @Test fun equalTerminalFromActualReceiptKeepsCompletedHeaderAndRatingReachable(): Unit = runBlocking {
+    @Test fun receiptReplacesTerminalAuthorityAndKeepsCompletedHeaderAndRatingReachable(): Unit = runBlocking {
         // Network barriers outlive the unchanged 15s UI oracle and are always released in finally.
         ApiClient.testTimeoutMs = 45000
         handler = { request -> when (request.path) {
@@ -140,7 +140,13 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
             val terminalB = requireNotNull(OfflineTripSnapshots.terminal(11))
             val history = requireNotNull(actualHistory())
             assertNotSame(terminalA, terminalB)
-            assertEquals(terminalA, terminalB)
+            assertEquals(terminalA.owner, terminalB.owner)
+            assertEquals(terminalA.role, terminalB.role)
+            assertEquals(terminalA.status, terminalB.status)
+            assertEquals(terminalA.inTransit, terminalB.inTransit)
+            assertEquals(terminalA.stamp, terminalB.stamp)
+            assertTrue(terminalB.sequence > terminalA.sequence)
+            assertNull(terminalB.roleEpoch)
             assertTrue(OfflineTripSnapshots.allowsHistory(history))
             assertEquals(originalOwner, owner())
             assertEquals(11, vm.activeBookingId.value)
@@ -153,7 +159,7 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
             assertFalse(OfflineTripSnapshots.allowsLive(11))
             assertNull(OfflineTripSnapshots.privatePass(11))
             assertEquals(1, receiptCalls.get())
-            println("TERMINAL_RECEIPT_PHASE equal=${terminalA == terminalB} sameReference=${terminalA === terminalB} " +
+            println("TERMINAL_RECEIPT_PHASE sameTripState=true freshReceipt=${terminalB.sequence > terminalA.sequence} " +
                 "history=${OfflineTripSnapshots.allowsHistory(history)} ownerCurrent=true routeCurrent=true live=false")
 
             compose.waitUntil(15000) {

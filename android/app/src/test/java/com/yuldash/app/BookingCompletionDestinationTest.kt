@@ -17,7 +17,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -214,11 +213,18 @@ class BookingCompletionDestinationTest {
         compose.onNodeWithText("Уфа  →  Казань").assertIsDisplayed()
         compose.onNodeWithTag("rideshareCompletedList")
             .performScrollToNode(hasTestTag("rideshareStar4"))
-        // Проверяем выбор звезды на открывшемся экране. Касание при отправке проверяем отдельно ниже.
-        compose.onNodeWithTag("rideshareStar4").assertIsDisplayed().assertIsEnabled()
-            .performSemanticsAction(SemanticsActions.OnClick) { click ->
-                assertTrue("The rating star must handle its click action", click())
-            }
+        // Проверяем действие видимой звезды на одном снимке. Касание при отправке проверяем ниже.
+        var selectStar: (() -> Boolean)? = null
+        awaitManualFrames {
+            val star = compose.onAllNodesWithTag("rideshareStar4").fetchSemanticsNodes().singleOrNull()
+            if (star == null || star.boundsInRoot.isEmpty || star.config.contains(SemanticsProperties.Disabled) ||
+                !star.config.contains(SemanticsActions.OnClick)) return@awaitManualFrames false
+            selectStar = star.config[SemanticsActions.OnClick].action
+            selectStar != null
+        }
+        compose.runOnIdle {
+            assertTrue("The rating star must handle its click action", checkNotNull(selectStar)())
+        }
         compose.waitUntil(timeoutMillis = 10_000) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             Snapshot.sendApplyNotifications()
