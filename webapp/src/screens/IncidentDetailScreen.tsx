@@ -23,6 +23,7 @@ import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconHeart, IconShield, IconWarn } from "../components/Icons";
 import { formatWhen, rubLabel } from "../utils/format";
 import {
+  LATE_DISRUPTION_CONFIRMED,
   LATE_DISRUPTION_DESCRIPTION,
   LATE_DISRUPTION_TITLE,
   LATE_DISRUPTION_TYPE,
@@ -117,7 +118,7 @@ export default function IncidentDetailScreen() {
   const canPeace =
     inc != null && !disruption && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
   const canAppeal = inc?.status === "resolved" && !inc.appeal_text &&
-    (!disruption || (inc.my_role === "respondent" && !inc.appeal_status));
+    (!disruption || (inc.my_role === "respondent" && !inc.appeal_status && inc.resolution === LATE_DISRUPTION_CONFIRMED));
 
   return (
     <>

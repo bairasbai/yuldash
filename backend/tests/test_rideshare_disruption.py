@@ -143,7 +143,7 @@ def test_cancellation_and_replay_record_one_system_case_per_ride(client, user_fa
 
 
 @pytest.mark.parametrize("scenario", [
-    "early", "after_pickup", "pending", "passenger", "no_show", "disabled", "onboard", "parcel", "unknown_stop",
+    "early", "after_pickup", "pending", "passenger", "disabled", "onboard", "parcel", "unknown_stop",
 ])
 def test_nonqualifying_cancellation_has_no_system_case(client, user_factory, clock, monkeypatch, scenario):
     driver = user_factory("Водитель исключения", role=UserRole.driver)
@@ -161,8 +161,29 @@ def test_nonqualifying_cancellation_has_no_system_case(client, user_factory, clo
     if scenario == "disabled":
         monkeypatch.setattr(settings, "rideshare_disruption_enabled", False)
     actor = passenger if scenario == "passenger" else driver
-    cancel(client, actor, rid, bid, reason="no_show" if scenario == "no_show" else "not_going")
+    cancel(client, actor, rid, bid)
     assert cases(driver) == []
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_no_show_label_requires_the_canonical_window_even_with_call_flag_off(client, user_factory, clock, monkeypatch, keyed):
+    monkeypatch.setattr(settings, "rideshare_control_call_enabled", False)
+    driver = user_factory("Водитель проверяемой неявки", role=UserRole.driver)
+    passenger = user_factory("Пассажир проверяемой неявки")
+    departure = clock[0] + timedelta(hours=1)
+    rid = ride_of(driver, departure)
+    bid = booking_of(passenger, rid, clock[0])
+    path = f"/bookings/{bid}/commands/v1/cancel" if keyed else f"/bookings/{bid}/cancel"
+    headers = {**driver["auth"], **({"Idempotency-Key": "cmd1_" + uuid4().hex} if keyed else {})}
+    early = client.post(path, headers=headers, json={"reason": "no_show"})
+    assert early.status_code == 409 and early.json()["detail"]["code"] == "no_show_too_early"
+    with Session(engine) as session:
+        assert session.get(Booking, bid).status == BookingStatus.confirmed
+    clock[0] = departure + bookings.NO_SHOW_WAIT
+    cancel(client, driver, rid, bid, keyed=keyed, reason="no_show")
+    assert cases(driver) == []
+    with Session(engine) as session:
+        assert session.get(Booking, bid).no_show
 
 
 @pytest.mark.parametrize("minutes,expected", [(60, True), (61, False)])

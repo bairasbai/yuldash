@@ -223,6 +223,10 @@ async function scenario(browser, lang, theme) {
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.equal(await adm.locator("html").getAttribute("data-theme"), theme);
     console.log(lang, theme, "объяснение, отказ по старой ревизии, решение и апелляция", incident.appeal_status);
+    incident = { ...incident, resolution: "dismissed", fault: "none", appeal_status: "", appeal_text: "" };
+    await page.reload();
+    await page.getByText(dismissed, { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: t("Подать апелляцию", "Ялыу бирергә") }).count(), 0);
   } finally {
     await Promise.all([driver.context.close(), admin?.context.close()]);
   }

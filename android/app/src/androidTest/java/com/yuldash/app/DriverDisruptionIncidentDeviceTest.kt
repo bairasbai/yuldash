@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -35,7 +36,7 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
 
     override fun reply(request: RecordedRequest): MockResponse = when ("${request.method} ${request.path}") {
         "GET /admin/incidents?status=under_review" -> json(
-            if (driverStatus == "resolved") "[]" else "[${incident("under_review")}]",
+            if (driverStatus == "resolved") "[]" else "[${incident("under_review", photo = true)}]",
         )
         "POST /admin/incidents/72/resolve" -> {
             decisions += JSONObject(request.body.readUtf8())
@@ -85,6 +86,11 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
         waitForText(source)
         compose.onNodeWithText(if (ru) "Плановая посадка · " else "План буйынса ултырыу · ", substring = true).assertExists()
         compose.onNodeWithText("Удалённый аккаунт", substring = true).assertDoesNotExist()
+        val openPhoto = if (ru) "Открыть фото" else "Фотоны асыу"
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(openPhoto))
+        compose.onNodeWithText(openPhoto).performClick()
+        val closePhoto = if (ru) "Закрыть фото" else "Фотоны ябыу"
+        compose.onNodeWithContentDescription(closePhoto).assertExists().performClick()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(approve))
         compose.onNodeWithText(approve).performClick()
         compose.onNodeWithText(confirmed).assertExists()
@@ -171,9 +177,19 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
         compose.onNodeWithText(openAppeal).assertDoesNotExist()
         assertEquals(1, requests.count { it == "POST /incidents/72/respond" })
         assertEquals(1, requests.count { it == "POST /incidents/72/appeal" })
+
+        compose.runOnIdle {
+            savedResolution = "dismissed"
+            appeal = ""
+            appealStatus = ""
+            openVersion.intValue++
+        }
+        waitForText(if (ru) "Срыв не засчитан" else "Һуңлап кире алыу иҫәпкә алынманы")
+        feed.performScrollToNode(hasText(NOTE))
+        compose.onNodeWithText(openAppeal).assertDoesNotExist()
     }
 
-    private fun incident(status: String): String {
+    private fun incident(status: String, photo: Boolean = false): String {
         val resolution = when {
             savedResolution.isNotBlank() -> savedResolution
             appealStatus == "overturned" -> "dismissed"
@@ -184,6 +200,7 @@ class DriverDisruptionIncidentDeviceTest : RequestFeedHttpDeviceTest() {
             {"id":72,"booking_id":47,"type":"rideshare_driver_disruption","status":"$status",
              "reporter_role":"system","reporter_id":null,"reporter_name":"Удалённый аккаунт",
              "other_name":"Удалённый аккаунт","my_role":"respondent","respondent_name":"QA Driver",
+             "respondent_evidence_urls":[${if (photo) "\"/secure/evidence/qa-moderation.jpg\"" else ""}],
              "description":"","respondent_statement":"$statement","appeal_status":"$appealStatus","appeal_text":"$appeal",
              "resolution":"$resolution","resolution_note":"${if (resolution.isEmpty()) "" else NOTE}",
              "booking_route":"Сибай → Уфа","created_at":"2026-12-03T10:00:00Z","disruption_revision":$revision,

@@ -275,10 +275,10 @@ private fun AdminIncidentCard(
                         else appText("Вторая сторона: ", "Икенсе яҡ: ")) + inc.respondentName,
                     phone = inc.respondentPhone,
                     text = inc.respondentStatement,
-                    photos = inc.respondentEvidenceUrls.size,
+                    photos = if (inc.isDriverDisruption) 0 else inc.respondentEvidenceUrls.size,
                     onCall = onCallRespondent,
                 )
-
+                if (inc.isDriverDisruption && inc.respondentEvidenceUrls.isNotEmpty()) AdminDisruptionEvidence(inc.respondentEvidenceUrls)
                 if (inc.appealText.isNotBlank()) {
                     val liveAppeal = inc.status == "appealed" || inc.appealStatus == "requested"
                     Surface(

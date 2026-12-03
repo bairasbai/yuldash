@@ -2246,7 +2246,10 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # Белый список кодов (порт из pr88): произвольная строка в БД не попадает, неизвестный
         # код (старый/будущий клиент) не теряем — сводим к "other".
         _raw_reason = ((body.reason or "").strip()[:80] or None) if body else None
-        if _raw_reason == "no_show" and user.id == ride.driver_id and ride_control_call.applies(ride, booking):
+        if _raw_reason == "no_show" and user.id == ride.driver_id and (
+            ride_control_call.applies(ride, booking)
+            or (rideshare_disruption.enabled() and rideshare_disruption.is_passenger_category(ride.category))
+        ):
             return _mark_no_show(booking_id, user, session, keyed=keyed)
         schedule_state = booking.schedule_offer_state
         if ride_reschedule.pending(booking):
@@ -2293,7 +2296,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             return _cancel_booking(booking_id, body, user, session, attempts=attempts - 1,
                                    background=background, keyed=keyed)
         disruption_notice = (rideshare_disruption.record(session, booking, ride, when)
-                             if user.id == ride.driver_id and _raw_reason != "no_show" else None)
+                             if user.id == ride.driver_id else None)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;
         # статус брони уже сменили выше, поэтому нетронутый снимок пересчитается из живых броней.
         if ride_seats.holds_seat(booking):

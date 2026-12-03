@@ -872,7 +872,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 3. Апелляция — один раз, только на вынесенное решение.
-                    if (i.canAppeal) {
+                    if (i.canAppeal && (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
                         item(key = "appeal") {
                             Box(Modifier.appearIn(6)) {
                                 AppCard {
@@ -1161,6 +1161,12 @@ private fun EvidenceThumb(url: String, index: Int, total: Int, onClick: () -> Un
 
 /** Полноэкранный просмотр доказательства: тёмный фон, фото целиком, стрелки при нескольких.
  *  Тема разбора тяжёлая — никаких зумов и жестов, только «посмотреть и закрыть». */
+@Composable
+internal fun AdminDisruptionEvidence(photos: List<String>) {
+    var opened by remember(photos) { mutableStateOf(false) }
+    AppButton(appText("Открыть фото", "Фотоны асыу"), { opened = true }, style = AppButtonStyle.Secondary)
+    if (opened) EvidenceViewer(photos, startAt = 0) { opened = false }
+}
 @Composable
 private fun EvidenceViewer(photos: List<String>, startAt: Int, onClose: () -> Unit) {
     // Фото из разбора — чужая беда: женщина прикладывает снимок своего лица и ссадины.
