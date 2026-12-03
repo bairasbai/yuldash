@@ -1,6 +1,6 @@
 // W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [request-trip|passport-confirmed|passport-onboard|passport-online-restart]
+// node s01.mjs A|B [runTag] [pilot] [request-trip|request-before-accept|request-after-accept|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { acceptTripRequest, verifyRequestTripCompletion } from "./lib/request-trip-flow.mjs";
@@ -9,11 +9,14 @@ import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRide
 const pair = process.argv[2] || "A";
 const tag = process.argv[3] || new Date().toISOString().slice(11, 19).replace(/:/g, "");
 A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
-const viaRequest = process.argv[5] === "request-trip";
+const mode = process.argv[5];
+const requestFaults = { "request-before-accept": "before-forward", "request-after-accept": "drop" };
+const acceptFault = Object.hasOwn(requestFaults, mode) ? requestFaults[mode] : undefined;
+const viaRequest = mode === "request-trip" || acceptFault !== undefined;
 if (viaRequest && process.argv[4] !== "pilot") {
   throw new Error("The request trip requires the isolated pilot");
 }
-const probe = viaRequest ? undefined : process.argv[5];
+const probe = viaRequest ? undefined : mode;
 const passportStages = {
   "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
 };
@@ -21,7 +24,7 @@ if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(pass
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
 const requirement = viaRequest ? "W1-E2E-02" : probe ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(probe && { probe }) });
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(probe && { probe }), ...(acceptFault && { acceptFault }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -120,7 +123,7 @@ await runScenario(sc, async () => {
   const pid = userIdOf(passAcc);
   let requestBaseline;
   if (viaRequest) {
-    requestBaseline = await acceptTripRequest(sc, { pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE });
+    requestBaseline = await acceptTripRequest(sc, { pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE, acceptFault });
   } else {
     // 2-3. Search by stops, choose pickup and dropoff, book
     await sc.step("search by stops and open the card", async () => {
