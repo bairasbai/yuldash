@@ -1,6 +1,6 @@
 // W1-E2E-01 — main trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [decision-decline|decision-cancel|decision-correct-boarding|decision-no-show|passport-confirmed|passport-onboard]
+// node s01.mjs A|B [runTag] [pilot] [decision-decline|decision-cancel|decision-correct-boarding|decision-no-show|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
@@ -14,7 +14,9 @@ const decisionModes = ["decision-decline", "decision-cancel", "decision-correct-
 const decision = decisionModes.includes(process.argv[5]) ? process.argv[5] : undefined;
 if (decision && process.argv[4] !== "pilot") throw new Error("The decision probe requires the isolated pilot");
 const probe = decision ? undefined : process.argv[5];
-const passportStages = { "passport-confirmed": "confirmed", "passport-onboard": "onboard" };
+const passportStages = {
+  "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
+};
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
@@ -263,6 +265,20 @@ await runScenario(sc, async () => {
       await P.shot(page, "pwa-passenger-after-reload.png");
     }
   });
+
+  if (passportStages[probe] === "online-restart") {
+    await sc.step("the online restart saves the boarding code", async () => {
+      await A.waitFor(/В пути|Водитель отметил посадку/);
+      const warning = "Код не сохранён на телефоне";
+      const initialWarning = await A.has(warning);
+      await sleep(8000);
+      await A.swipeDown(0.4);
+      const finalWarning = await A.has(warning);
+      A.screencap("android-passport-online-restart");
+      sc.check(!initialWarning && !finalWarning, "the online restart displays no passport save warning");
+    });
+    return verifyColdPassport(b, route);
+  }
 
   // 9. Completion
   await sc.step("driver completes the trip", async () => {
