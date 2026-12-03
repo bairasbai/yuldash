@@ -93,6 +93,9 @@ class PassengerRequestSubmitOwnerBoundaryTest {
                 }
             }
         }
+        compose.onNodeWithTag("passenger_submit_btn").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction() and hasText("Откуда")).performScrollTo().performTextInput("Баймаҡ")
+        compose.onNode(hasSetTextAction() and hasText("Куда")).performScrollTo().performTextInput("Сибай")
         compose.onNodeWithTag("passenger_time_cell").performScrollTo().performClick()
         compose.runOnIdle {
             val date = ShadowAlertDialog.getLatestAlertDialog() as DatePickerDialog
@@ -117,6 +120,8 @@ class PassengerRequestSubmitOwnerBoundaryTest {
         assertEquals("Баймаҡ", body.getString("from_city"))
         assertEquals("Сибай", body.getString("to_city"))
         assertTrue(body.getString("desired_at").isNotBlank())
+        assertFalse(body.has("max_price"))
+        assertFalse(body.getBoolean("assisted"))
     }
 
     private fun oldSubmitAfter(change: () -> Unit) {

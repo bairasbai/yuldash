@@ -5,6 +5,8 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -30,7 +32,7 @@ import org.robolectric.annotation.GraphicsMode
  *
  * «Плохой» сценарий (пустые обязательные поля → кнопка «Создать заявку» disabled) покрыт прямыми
  * тестами чистого хелпера `passengerRequestValid` — это и есть логика, по которой блокируется кнопка
- * (enabled = !loading && passengerRequestValid(from, to, time, price)).
+ * (enabled = !loading && passengerRequestValid(from, to)).
  *
  * Форма живёт глубоко в LazyColumn. Верхушку проверяем напрямую; к нижним блокам (условия/чеклист)
  * доезжаем через performScrollToNode при ЖИВОМ клоке (autoAdvance=true по умолчанию) — комбинация
@@ -91,30 +93,33 @@ class AccessibilityDeep3ContentTest {
     // ── Плохие сценарии валидации (прямой вызов чистого хелпера) ──
 
     @Test
-    fun passengerValid_whenAllFieldsFilled() {
-        assertTrue(passengerRequestValid("Баймаҡ", "Сибай", "05.07.2026, 09:00", "350"))
+    fun passengerValid_whenRouteIsFilled() {
+        assertTrue(passengerRequestValid("Баймаҡ", "Сибай"))
     }
 
     @Test
     fun passengerInvalid_whenFromBlank() {
-        assertFalse(passengerRequestValid("", "Сибай", "05.07.2026, 09:00", "350"))
-        assertFalse(passengerRequestValid("   ", "Сибай", "05.07.2026, 09:00", "350"))
+        assertFalse(passengerRequestValid("", "Сибай"))
+        assertFalse(passengerRequestValid("   ", "Сибай"))
     }
 
     @Test
     fun passengerInvalid_whenToBlank() {
-        assertFalse(passengerRequestValid("Баймаҡ", "", "05.07.2026, 09:00", "350"))
+        assertFalse(passengerRequestValid("Баймаҡ", ""))
     }
 
     @Test
-    fun passengerInvalid_whenTimeBlank() {
-        // Дата/время — обязательное поле: пусто → кнопка disabled.
-        assertFalse(passengerRequestValid("Баймаҡ", "Сибай", "", "350"))
+    fun passengerCanSubmitWithoutTimeOrBudget() {
+        var submitted = false
+        composeRule.setContent { PassengerContent(time = "", price = "", onSubmit = { submitted = true }) }
+        composeRule.onNodeWithTag("passenger_submit_btn").assertIsEnabled().performClick()
+        composeRule.runOnIdle { assertTrue(submitted) }
     }
 
     @Test
-    fun passengerInvalid_whenPriceBlank() {
-        assertFalse(passengerRequestValid("Баймаҡ", "Сибай", "05.07.2026, 09:00", ""))
+    fun passengerCannotSubmitWithoutDestination() {
+        composeRule.setContent { PassengerContent(to = "", time = "", price = "") }
+        composeRule.onNodeWithTag("passenger_submit_btn").assertIsNotEnabled()
     }
 
     // ── Happy-path рендер формы (верх виден, RU) ──
