@@ -164,6 +164,8 @@ internal data class OfflineTripSnapshot(
     val owner: SnapshotOwner, val bookingId: Int, val rideId: Int?, val state: SnapshotEpochState,
     val route: SnapshotRoute?, val payloadStamp: SnapshotClock?, val stateStamp: SnapshotClock,
     val ticketProcess: String, val stateTicket: Long, val payloadTicket: Long,
+    // A phase-only observation can update the state in a newer process without replacing the route.
+    val payloadProcess: String = ticketProcess,
 ) {
     fun remaining(now: SnapshotClock): Long? {
         if (!owner.valid || bookingId <= 0 || (rideId ?: 0) <= 0 || route?.valid != true ||
