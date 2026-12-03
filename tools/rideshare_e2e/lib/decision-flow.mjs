@@ -127,7 +127,7 @@ export async function correctBoarding(sc, { pair, page, ride, booking, passenger
       await P.click(page, P.btn(page, /^Я ещё не сел$/), "confirm the correction");
     } else {
       await AF.openMyBooking({ route, status: "В пути", cardText });
-      await A.scrollTap("Я ещё не сел");
+      await A.tapEnabledText("Я ещё не сел");
     }
     const deadline = Date.now() + 20000;
     let actions = [];
