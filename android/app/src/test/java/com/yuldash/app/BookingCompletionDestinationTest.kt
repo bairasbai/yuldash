@@ -6,7 +6,9 @@ import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -211,9 +213,19 @@ class BookingCompletionDestinationTest {
         compose.onNodeWithTag("rideshareCompletedList")
             .performScrollToNode(hasTestTag("rideshareStar4"))
         compose.onNodeWithTag("rideshareStar4").assertIsDisplayed().performClick()
-        compose.onNodeWithTag("rideshareRatingSubmit").assertIsDisplayed().performClick()
         compose.waitUntil(timeoutMillis = 10_000) {
-            compose.onAllNodesWithText("Готово").fetchSemanticsNodes().isNotEmpty()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Snapshot.sendApplyNotifications()
+            compose.onAllNodesWithTag("rideshareRatingSubmit").fetchSemanticsNodes()
+                .singleOrNull()?.config?.contains(SemanticsProperties.Disabled) == false
+        }
+        withLostGlobalSnapshotNotification {
+            compose.onNodeWithTag("rideshareRatingSubmit").assertIsDisplayed().assertIsEnabled().performClick()
+            compose.waitUntil(timeoutMillis = 10_000) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Snapshot.sendApplyNotifications()
+                ratings.size == 1 && compose.onAllNodesWithText("Готово").fetchSemanticsNodes().isNotEmpty()
+            }
         }
         compose.onNodeWithText("Готово").assertIsDisplayed()
         assertEquals(listOf("{\"stars\":4}"), synchronized(ratings) { ratings.toList() })
