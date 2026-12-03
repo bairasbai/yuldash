@@ -815,14 +815,7 @@ internal fun CreatePassengerRequestScreen(
                     else -> "regular" to false
                 }
                 val priceVal = price.toIntOrNull()
-                // Сохраняем часовой пояс выбранного времени, как в форме PWA.
-                val desiredIso = time.takeIf { it.isNotBlank() }?.let { chosen ->
-                    runCatching {
-                        java.text.SimpleDateFormat("dd.MM.yyyy, HH:mm", java.util.Locale.US)
-                            .apply { isLenient = false }
-                            .parse(chosen)?.let { isoWithOffset(it.time) }
-                    }.getOrNull()
-                }
+                val desiredIso = passengerRequestDepartureIso(time)
                 if (time.isNotBlank() && desiredIso == null) {
                     Toast.makeText(context, invalidTime, Toast.LENGTH_LONG).show()
                     return@CreatePassengerRequestContent

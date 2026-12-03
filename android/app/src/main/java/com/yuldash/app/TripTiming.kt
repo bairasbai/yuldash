@@ -33,6 +33,13 @@ internal fun isoWithOffset(ms: Long): String =
     java.time.OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), java.time.ZoneId.systemDefault())
         .withNano(0).toString()
 
+/** Желательное время обычной заявки из нативного календаря в часовом поясе устройства. */
+internal fun passengerRequestDepartureIso(value: String): String? {
+    if (value.isBlank()) return null
+    val format = java.text.SimpleDateFormat("dd.MM.yyyy, HH:mm", java.util.Locale.US).apply { isLenient = false }
+    return runCatching { format.parse(value)?.time }.getOrNull()?.let(::isoWithOffset)
+}
+
 /** ISO выезда (UTC-наивный с сервера) → epoch millis. Терпимо к 'Z'/смещению/долям секунды. */
 internal fun parseIsoUtcMillis(iso: String): Long? = try {
     // Если пояс указан явно — верим ему, а не соглашению. Раньше «+05:00» просто отрезался,
