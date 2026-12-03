@@ -99,8 +99,8 @@ internal class OfflineTripSnapshotRepository(
             clock(value.getJSONObject("grant_stamp")), integer(value, "schema"))
         require(grant.valid && grant.ownerId == owner.userId && grant.origin == owner.origin && grant.scope == owner.scope &&
             grant.bookingId == saved.bookingId && saved.rideId == grant.rideId && grant.snapshotCandidate == proof(saved) &&
-            saved.ticketProcess == grant.codeTicket.process && saved.payloadTicket == grant.codeTicket.sequence &&
-            grant.detailsTicket.process == saved.ticketProcess)
+            saved.ticketProcess == grant.codeTicket.process && saved.payloadProcess == grant.codeTicket.process &&
+            saved.payloadTicket == grant.codeTicket.sequence)
         return grant
     }
     private fun encode(value: OfflineTripSnapshot, grant: ColdTripPassportGrant? = null): JSONObject = JSONObject().put("booking", value.bookingId)
@@ -111,19 +111,25 @@ internal class OfflineTripSnapshotRepository(
         .put("process", value.ticketProcess).put("state_ticket", value.stateTicket).put("payload_ticket", value.payloadTicket)
         .put("route", value.route?.let { JSONObject().put("from", it.from).put("to", it.to).put("depart", it.departAt)
             .put("pickup", it.pickup ?: JSONObject.NULL).put("dropoff", it.dropoff ?: JSONObject.NULL).put("stops", it.hasStops) } ?: JSONObject.NULL)
-        .apply { if (grant != null) put("cold_grant", encodeGrant(grant)) }
+        .apply {
+            if (value.payloadProcess != value.ticketProcess) put("payload_process", value.payloadProcess)
+            if (grant != null) put("cold_grant", encodeGrant(grant))
+        }
     /** Journal holds a candidate hash, never its personal projection. */
     private fun proof(value: OfflineTripSnapshot): String {
         fun clockArray(clock: SnapshotClock?) = clock?.let { JSONArray(listOf(it.boot, it.wall, it.before, it.after)) } ?: JSONObject.NULL
         val route = value.route?.let { JSONArray(listOf(it.from, it.to, it.departAt, it.pickup, it.dropoff, it.hasStops)) } ?: JSONObject.NULL
-        return "blocked:" + snapshotHash(JSONArray(listOf(value.owner.namespace, value.bookingId, value.rideId, value.state.role,
+        val candidate = JSONArray(listOf(value.owner.namespace, value.bookingId, value.rideId, value.state.role,
             value.state.status, value.state.phase, value.state.maxOnboard, value.state.corrected, route,
-            clockArray(value.payloadStamp), clockArray(value.stateStamp), value.ticketProcess, value.stateTicket, value.payloadTicket)).toString())
+            clockArray(value.payloadStamp), clockArray(value.stateStamp), value.ticketProcess, value.stateTicket, value.payloadTicket))
+        // Keep the existing proof for records whose state and route share the same process.
+        if (value.payloadProcess != value.ticketProcess) candidate.put(value.payloadProcess)
+        return "blocked:" + snapshotHash(candidate.toString())
     }
     private fun decodeRecord(owner: SnapshotOwner, value: JSONObject): SavedRecord {
         val base = setOf("booking", "ride", "role", "status", "phase", "onboard", "corrected", "state_stamp",
             "payload_stamp", "process", "state_ticket", "payload_ticket", "route")
-        val optional = if (value.has("cold_grant")) setOf("cold_grant") else emptySet<String>()
+        val optional = setOf("cold_grant", "payload_process").filterTo(mutableSetOf(), value::has)
         keys(value, base + optional)
         val state = SnapshotEpochState(string(value, "role"), string(value, "status"), string(value, "phase"), nullable(value, "onboard"), nullable(value, "corrected"))
         require(state.role in setOf("driver", "passenger") && state.status in setOf("confirmed", "onboard"))
@@ -143,10 +149,14 @@ internal class OfflineTripSnapshotRepository(
         val stamp = if (value.get("payload_stamp") == JSONObject.NULL) null else clock(value.getJSONObject("payload_stamp"))
         val ride = if (value.get("ride") == JSONObject.NULL) null else integer(value, "ride").also { require(it > 0) }
         val process = string(value, "process").also { require(UUID.fromString(it).toString() == it) }
+        val payloadProcess = if (value.has("payload_process")) string(value, "payload_process").also {
+            require(route != null && it != process && UUID.fromString(it).toString() == it)
+        } else process
         require(integer(value, "booking") > 0 && number(value, "state_ticket") > 0 && number(value, "payload_ticket") >= 0)
         require((route == null) == (stamp == null) && (route == null || (ride != null && number(value, "payload_ticket") > 0)))
         val saved = OfflineTripSnapshot(owner, integer(value, "booking"), ride, state, route, stamp,
-            clock(value.getJSONObject("state_stamp")), process, number(value, "state_ticket"), number(value, "payload_ticket"))
+            clock(value.getJSONObject("state_stamp")), process, number(value, "state_ticket"), number(value, "payload_ticket"),
+            payloadProcess)
         val grant = if (value.has("cold_grant")) decodeGrant(owner, saved, value.getJSONObject("cold_grant")) else null
         return SavedRecord(saved, grant)
     }
@@ -236,7 +246,7 @@ internal class OfflineTripSnapshotRepository(
             val compatibleFirstFull = old != null && old.route == null && route?.valid == true && (rideId ?: 0) > 0 && merged == old.state
             val compatibleColdCode = coldSave && old != null && merged == old.state &&
                 actualRide == old.rideId && route == old.route &&
-                (old.ticketProcess != ticket.process || ticket.sequence >= old.payloadTicket)
+                (old.payloadProcess != ticket.process || ticket.sequence >= old.payloadTicket)
             if (!acknowledgement && ticket.sequence < lastOrder && !compatibleFirstFull && !compatibleColdCode) {
                 return@withLock SnapshotPersistence.STALE
             }
@@ -250,8 +260,9 @@ internal class OfflineTripSnapshotRepository(
             }
             observedOrders[orderKey] = maxOf(lastOrder, ticket.sequence)
             val now = clock()?.takeIf { it.valid } ?: return@withLock blockDisk(owner, bookingId)
-            val acceptedRoute = route?.takeIf { it.valid } ?: old?.route
-            val full = route?.valid == true && (old?.ticketProcess != ticket.process || ticket.sequence >= old.payloadTicket)
+            val full = route?.valid == true && (old?.payloadProcess != ticket.process || ticket.sequence >= old.payloadTicket)
+            val acceptedRoute = if (full) route else old?.route
+            val payloadProcess = if (!full && old?.route != null) old.payloadProcess else ticket.process
             val expired = old?.route != null && old.payloadStamp != null &&
                 (old.remaining(now) == null || authority.candidateDenied(owner, bookingId, proof(old)))
             val stateChanged = old == null || merged != old.state
@@ -283,7 +294,7 @@ internal class OfflineTripSnapshotRepository(
             val next = OfflineTripSnapshot(owner, bookingId, actualRide, merged, acceptedRoute,
                 if (full && (payloadChanged || expired || old?.payloadStamp == null)) now else old?.payloadStamp,
                 if (stateChanged || (full && expired)) now else old!!.stateStamp, ticket.process,
-                maxOf(ticket.sequence, lastOrder), if (full) ticket.sequence else old?.payloadTicket ?: 0)
+                maxOf(ticket.sequence, lastOrder), if (full) ticket.sequence else old?.payloadTicket ?: 0, payloadProcess)
             val barrier = owner.barrier("booking", bookingId)
             val blocked = disk.setBarrier(barrier, proof(next))
             if (!valid(ticket) || !authorized()) return@withLock SnapshotPersistence.STALE
@@ -347,7 +358,8 @@ internal class OfflineTripSnapshotRepository(
             val coldKey = owner.barrier("cold-booking", bookingId)
             if (disk.barrier(coldKey) == null || saved.rideId != rideId || saved.route != route ||
                 saved.state.role != "passenger" || saved.ticketProcess != permit.ticket.process ||
-                saved.payloadTicket != permit.ticket.sequence || !sameSnapshotProjection(saved.state, permit.state!!)) {
+                saved.payloadProcess != permit.ticket.process || saved.payloadTicket != permit.ticket.sequence ||
+                !sameSnapshotProjection(saved.state, permit.state!!)) {
                 return@withLock SnapshotPersistence.DURABLY_BLOCKED
             }
             val now = clock()?.takeIf { it.valid } ?: return@withLock SnapshotPersistence.DURABLY_BLOCKED
