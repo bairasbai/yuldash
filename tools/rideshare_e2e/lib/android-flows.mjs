@@ -149,9 +149,10 @@ export async function tapOptionAfter(head, options) {
   throw new Error(`option ${options} not selected after ${head}`);
 }
 
-export async function chooseStopsAndBook({ pickup, dropoff }) {
+export async function chooseStopsAndBook({ pickup, dropoff, configureMeetingPoints }) {
   if (pickup) await tapOptionAfter("Где садишься?", [pickup, `Начало маршрута · ${pickup}`]);
   if (dropoff) await tapOptionAfter("Где выходишь?", [dropoff, `Конец маршрута · ${dropoff}`]);
+  if (configureMeetingPoints) await configureMeetingPoints();
   A.screencap("android-booking-choice");
   await A.tapEnabledText("Забронировать место");
   await A.waitFor("Отменить бронь", { timeout: 20000 });

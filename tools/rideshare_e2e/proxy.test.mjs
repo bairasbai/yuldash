@@ -26,6 +26,7 @@ function send(port, path, { method = "GET", key, body, signal } = {}) {
 test("wire faults mark when a write can reach the API", { timeout: 15_000 }, async t => {
   const written = new Map();
   const requests = [];
+  const forwardedReads = [];
   const upstream = http.createServer((req, res) => {
     if (req.method === "POST") {
       const key = req.headers["idempotency-key"];
@@ -33,6 +34,7 @@ test("wire faults mark when a write can reach the API", { timeout: 15_000 }, asy
       if (!written.has(key)) written.set(key, written.size + 1);
       res.end(JSON.stringify({ id: written.get(key) }));
     } else {
+      forwardedReads.push(req.url);
       res.end(JSON.stringify(Object.fromEntries(written)));
     }
   });
@@ -76,6 +78,18 @@ test("wire faults mark when a write can reach the API", { timeout: 15_000 }, asy
     }
     assert.fail("No wire notification: " + outcome);
   }
+
+  await t.test("guest links reach the API while their tokens stay out of the wire log", async () => {
+    const token = "synthetic-guest-token";
+    const paths = [`/t/${token}/state.json?view=trip`, `/api/v1/t/${token}`];
+    for (const path of paths) assert.equal((await send(dataPort, path)).status, 200);
+    assert.deepEqual(forwardedReads.slice(-2), paths);
+
+    const { body } = await send(controlPort, "/log");
+    assert(body.some(row => row.path === "/t/***/state.json?view=…"));
+    assert(body.some(row => row.path === "/api/v1/t/***"));
+    assert(!JSON.stringify(body).includes(token));
+  });
 
   await t.test("normal and legacy drop operations keep their existing meaning", async () => {
     assert.equal((await send(dataPort, "/writes/normal", { method: "POST", key: "normal" })).status, 200);

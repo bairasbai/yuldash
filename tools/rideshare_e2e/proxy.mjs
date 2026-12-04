@@ -29,7 +29,11 @@ function record(e) {
   if (LOG) appendFileSync(LOG, JSON.stringify(e) + "\n");
   return e.n;
 }
-function cleanPath(url) { const [p, q] = url.split("?"); return q ? p + "?" + q.split("&").map((kv) => kv.split("=")[0] + "=…").join("&") : p; }
+function cleanPath(url) {
+  const [path, query] = url.split("?");
+  const safePath = path.replace(/^(\/(?:api\/v1\/)?t\/)[^/]+/, "$1***");
+  return query ? safePath + "?" + query.split("&").map((entry) => entry.split("=")[0] + "=…").join("&") : safePath;
+}
 function takeFault(method, path) {
   const i = faults.findIndex((f) => requestFaultModes.has(f.mode) && (!f.method || f.method === method) && new RegExp(f.path).test(path));
   if (i < 0) return null;
