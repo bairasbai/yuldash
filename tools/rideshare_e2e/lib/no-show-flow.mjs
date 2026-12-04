@@ -8,6 +8,12 @@ function minutesAgo(minutes) {
   return new Date(Date.now() - minutes * 60000).toISOString().replace("T", " ").replace("Z", "");
 }
 
+function resumedActivityMatches(matches) {
+  const activities = A.sh("dumpsys activity activities", { quiet: true });
+  return activities.split(/\r?\n/).some(line =>
+    /\b(?:topResumedActivity|mResumedActivity)\s*[:=]/i.test(line) && matches(line));
+}
+
 async function changeSyntheticTime(statement, ...values) {
   if (process.env.STAND_DB !== DB_PATH || !DB_PATH) throw new Error("The synthetic database must be selected explicitly");
   await checkPwaStand(P.PWA, "http://127.0.0.1:8000", process.env.VITE_API_BASE, API, DB_PATH);
@@ -45,14 +51,17 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
       const deadline = Date.now() + 20000;
       let dialer = false;
       while (Date.now() < deadline) {
-        const activities = A.sh("dumpsys activity activities", { quiet: true });
-        dialer = activities.split(/\r?\n/).some(line =>
-          /\b(?:topResumedActivity|mResumedActivity)\s*[:=]/i.test(line) && /dialer|com\.android\.phone/i.test(line));
+        dialer = resumedActivityMatches(line => /dialer|com\.android\.phone/i.test(line));
         if (dialer) break;
         await sleep(400);
       }
       sc.check(dialer, "Android opens the dialer without placing a call");
-      A.back();
+      // The first Back can dismiss the dial pad and leave the dialer in front.
+      for (let attempt = 0; attempt < 4 && !resumedActivityMatches(line => line.includes(A.PKG + "/")); attempt++) {
+        A.back();
+        await sleep(700);
+      }
+      await A.waitFor("Моя поездка", { timeout: 15000 });
       await A.scrollTo("Подтвердить попытку звонка", { swipeFrom: 0.62 });
     } else {
       await P.click(page, P.btn(page, /^Выехал$/), "depart toward the booked stop");
