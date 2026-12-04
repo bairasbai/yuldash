@@ -14,6 +14,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.awaitOfflineWriteSnapshotReset02
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.*
 import org.junit.*
@@ -46,7 +47,11 @@ class PrivateDestinationFlowTest {
     private val started = CountDownLatch(1); private val release = CountDownLatch(1); private val dispatched = CountDownLatch(1)
     private var holdRole = false; private var roleStatus = 200; private var supportRow = false
     @Before fun setup() {
-        ApiClient.resetForTest(); ApiClient.init(context); ApiClient.saveToken(tokenA); clear()
+        ApiClient.resetForTest()
+        ApiClient.init(context)
+        awaitOfflineWriteSnapshotReset02()
+        ApiClient.saveToken(tokenA)
+        clear()
         context.getSharedPreferences("yuldash_prefs", Context.MODE_PRIVATE).edit().putBoolean("onboarding_completed", false).commit()
         server = MockWebServer().apply {
             dispatcher = object: Dispatcher() {
@@ -82,6 +87,7 @@ class PrivateDestinationFlowTest {
         ApiClient.logout(); vm.screen.value=Screen.Login; mount(); deliver("order_chat"); pump()
         assertEquals(Screen.Login,vm.screen.value); assertFalse(records.any { it.second=="/instant/orders/43/messages" })
         assertNull(vm.pendingScreenNavigation.value)
+        awaitOfflineWriteSnapshotReset02()
         compose.runOnIdle { ApiClient.saveToken(tokenA); vm.screen.value=Screen.Notifications }; pump(); assertEquals(Screen.Notifications,vm.screen.value)
         deliver("order_chat"); reached(Screen.InstantChat)
         await { hasGet("/instant/orders/43/messages") }; compose.onNodeWithText("Чат с водителем").assertExists(); assertEquals(43,vm.instantChatOrderId.value)
@@ -89,6 +95,7 @@ class PrivateDestinationFlowTest {
     @Test fun loggedOutParcelRejectedAndNewAfterLoginConsumesOnce() {
         ApiClient.logout(); vm.screen.value=Screen.Login; mount(); deliver("parcel"); pump(); assertEquals(Screen.Login,vm.screen.value)
         assertNull(vm.pendingScreenNavigation.value)
+        awaitOfflineWriteSnapshotReset02()
         compose.runOnIdle { ApiClient.saveToken(tokenA); vm.screen.value=Screen.Notifications }; pump(); assertEquals(Screen.Notifications,vm.screen.value)
         deliver("parcel"); reached(Screen.Parcels)
         compose.runOnIdle { vm.screen.value=Screen.Notifications }; pump(); assertEquals(Screen.Notifications,vm.screen.value); assertFalse(DeepLink.pendingParcels.value)
@@ -96,6 +103,7 @@ class PrivateDestinationFlowTest {
     @Test fun loggedOutSupportRejectedAndNewAfterLoginConsumesOnce() {
         ApiClient.logout(); vm.screen.value=Screen.Login; mount(); deliver("support"); pump(); assertEquals(Screen.Login,vm.screen.value)
         assertNull(vm.pendingScreenNavigation.value)
+        awaitOfflineWriteSnapshotReset02()
         compose.runOnIdle { ApiClient.saveToken(tokenA); vm.screen.value=Screen.Notifications }; pump(); assertEquals(Screen.Notifications,vm.screen.value)
         deliver("support"); reached(Screen.SupportTickets)
         compose.runOnIdle { vm.screen.value=Screen.Notifications }; pump(); assertEquals(Screen.Notifications,vm.screen.value)
