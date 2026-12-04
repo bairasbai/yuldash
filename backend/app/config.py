@@ -108,6 +108,7 @@ class Settings(BaseSettings):
     rideshare_replacement_enabled: bool = False
     rideshare_disruption_enabled: bool = False
     rideshare_detour_agreement_enabled: bool = False
+    rideshare_pilot_only: bool = False
     rideshare_pilot_stop_order: dict[str, StrictInt] = Field(default_factory=dict)
     rideshare_edit_stops_enabled: bool = False
     order_stuck_hours: int = 6               # заказ «в пути» дольше N часов → авто-закрытие (телефон сел)

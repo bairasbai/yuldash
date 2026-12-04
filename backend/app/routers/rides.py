@@ -247,9 +247,11 @@ def create_ride(body: RideIn, user: User = Depends(current_user), session: Sessi
         origin, destination = (body.from_city or "").strip(), (body.to_city or "").strip()
         if origin and destination and client_dt_to_utc(body.depart_at) >= utcnow() - timedelta(minutes=30):
             _guard_route_cities(origin, destination)
-            _clean_publish_stops(body.waypoints)
-            session.rollback()
-            geo = _ride_coordinates(origin, destination)
+            stops = _clean_publish_stops(body.waypoints)
+            pilot = rideshare_pilot_route.active_policy()
+            if pilot is None or pilot.issue(origin, destination, body.category, stops) is None:
+                session.rollback()
+                geo = _ride_coordinates(origin, destination)
 
     current = idempotency.execute(
         session, user.id, command, lambda: _create_ride(body, user, session, keyed=True, geo=geo, command_key=command.key),
@@ -310,6 +312,7 @@ def create_ride_series(body: RideSeriesIn, user: User = Depends(current_user),
                 origin, destination = body.ride.from_city.strip(), body.ride.to_city.strip()
                 _guard_route_cities(origin, destination)
                 stops = _clean_publish_stops(body.ride.waypoints)
+                rideshare_pilot_route.require_new_route(origin, destination, body.ride.category, stops)
                 flags = _publish_flags(body.ride.comment, body.ride.pickup, stops)
                 publication.rollback()
                 prepared = _PreparedRideSeries(group, _ride_coordinates(origin, destination), stops, flags)
@@ -429,7 +432,10 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     # Остановки по пути — тоже открытое поле (их видит весь район, по ним выбирают, где садиться):
     # строгая проверка формы и та же модерация, что у «Где встречаемся» (18.10.2026).
     body.waypoints = series.stops if series is not None else _clean_publish_stops(body.waypoints)
-    rideshare_pilot_route.require_stop_order(body)
+    pilot = rideshare_pilot_route.active_policy()
+    pilot_issue = pilot.issue(body.from_city, body.to_city, body.category, body.waypoints) if pilot is not None else None
+    if pilot is None:
+        rideshare_pilot_route.require_stop_order(body)
     timetable_json = ride_timetable.encode(body, body.stop_boarding_minutes)
     if keyed:
         flags = series.flags if series is not None else _publish_flags(body.comment, body.pickup, body.waypoints)
@@ -439,7 +445,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     # (чтобы не осталось битой ссылки). Это ТОЛЬКО точка назначения, без мед.данных.
     _guard_ride_partner(session, body.partner_id)
     # Геокодим концы маршрута (для радиус-поиска: PostGIS на проде / haversine иначе).
-    if geo is None and not closed:
+    if geo is None and not closed and pilot_issue is None:
         geo = _ride_coordinates(body.from_city, body.to_city)
     # F14: выбрана известная точка сбора из справочника → привязываем её координаты/название к поездке.
     point_id = body.pickup_point_id
@@ -478,6 +484,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
             return idempotency.Applied(twin.id, twin.created_at, current)
         return twin
     guard_rideshare(body.category)
+    rideshare_pilot_route.require_admitted(pilot_issue)
     rideshare_disruption.require_publication(session, user.id, body.category, lock=False)
     if keyed:
         if series is None:
@@ -898,7 +905,8 @@ def search_rides(
     # Кеш хранит топ-DEFAULT_FEED_LIMIT (v2; v1 хранил всё и на 11k поездок стоил ~400мс/запрос);
     # фильтр заблокированных — поверх, per-user (кеш не портим).
     no_filter = (
-        settings.rideshare_enabled and not any([from_city, to_city, category, pets_allowed, child_seat, women_only, baggage, date])
+        settings.rideshare_enabled and not settings.rideshare_pilot_only
+        and not any([from_city, to_city, category, pets_allowed, child_seat, women_only, baggage, date])
         and seats == 1 and limit is None and offset == 0
     )
     penalties = rideshare_feed_rank.snapshot(session, utcnow())
@@ -977,7 +985,8 @@ def search_rides(
     # Потолок всегда: явный limit капится 200/страница, без limit — DEFAULT_FEED_LIMIT.
     eff_limit = min(max(1, limit), 200) if limit is not None else DEFAULT_FEED_LIMIT
     fits: dict = {}
-    if route_cond is not None:
+    pilot = rideshare_pilot_route.active_policy(entry)
+    if route_cond is not None or pilot is not None:
         # По лёгким колонкам — как «Ближайшие»: точный `route_fit` до страницы, иначе подстрочные
         # совпадения в остановках съедали бы место на странице, а «Показать ещё» врал бы.
         # P2-2 (приёмка PR #188): без SQL-LIMIT это 12 000 строк на каждый запрос. Читаем по порядку
@@ -989,9 +998,11 @@ def search_rides(
         verdicts: dict = {}
         light = session.execute(q.with_only_columns(
             Ride.id, Ride.from_city, Ride.to_city, Ride.waypoints,
-            Ride.leg_free, Ride.seats_left, Ride.seats_free_max, Ride.terms_version))
+            Ride.leg_free, Ride.seats_left, Ride.seats_free_max, Ride.terms_version, Ride.category))
         try:
             for row in light:
+                if pilot is not None and not pilot.allows_route(row):
+                    continue
                 shape = (row.from_city, row.to_city, row.waypoints)
                 fit = verdicts.get(shape)
                 if fit is None:
@@ -1003,7 +1014,8 @@ def search_rides(
                     sp = stop_search.matched_span(fit)
                     if sp is not None and ride_seats.free_on(row, (sp[0], sp[1]), sp[2]) < seats:
                         continue
-                    fits[row.id] = fit
+                    if route_cond is not None:
+                        fits[row.id] = fit
                     page_ids.append(row.id)
                     if len(page_ids) >= want:
                         break
@@ -1476,7 +1488,7 @@ def rides_near(
         q.with_only_columns(Ride.id, Ride.driver_id, Ride.only_trusted, *_NEAR_SHAPE,
                             Ride.driver_id.in_(select(User.id).where(User.verified.is_(True))).label("driver_ok"),
                             # RS-02 А: снимок мест — фильтр по участку ниже (хвост, индексы формы не сдвигаем)
-                            Ride.leg_free, Ride.seats_left, Ride.seats_free_max, Ride.terms_version)
+                            Ride.leg_free, Ride.seats_left, Ride.seats_free_max, Ride.terms_version, Ride.category)
         .order_by(*rideshare_feed_rank.passenger_order(boost_then_depart_order(), *penalties))
     ).all()
     kept: list = []
@@ -1489,7 +1501,10 @@ def rides_near(
     # считаем один раз на «вид маршрута», а не на каждую из 12 000 строк (P2-2, приёмка PR #188 —
     # без этого `route_fit` с разбором остановок давал ~6× к времени «Ближайших»).
     shape_memo: dict = {}
+    pilot = rideshare_pilot_route.active_policy(entry)
     for r in light_rows:
+        if pilot is not None and not pilot.allows_route(r):
+            continue
         shape = r[_NEAR_SHAPE_AT:_NEAR_SHAPE_AT + len(_NEAR_SHAPE)]   # срез строки, не 7 обращений по имени
         verdict = shape_memo.get(shape)
         if verdict is None:
@@ -1999,14 +2014,15 @@ def ride_cities(user: Optional[User] = Depends(current_user_optional),   # ес�
     что оттуда кто-то едет «для своих». Считаем по ближайшим FEED_MAX×10 поездкам — один запрос
     не тянет всю базу, а города дальних поездок всё равно уходят из топа.
     """
-    rows = session.execute(
+    query = (
         select(Ride.id, Ride.driver_id, Ride.only_trusted, Ride.from_city, Ride.to_city, Ride.waypoints,
-               Ride.from_lat, Ride.from_lng, Ride.to_lat, Ride.to_lng)
+               Ride.from_lat, Ride.from_lng, Ride.to_lat, Ride.to_lng, Ride.category)
         .where(Ride.status == RideStatus.active, ride_seats.any_free_sql(),
                Ride.depart_at >= utcnow() - timedelta(hours=RIDE_PAST_GRACE_HOURS))   # уехавшие — как в ленте
         .where(True if settings.rideshare_enabled else Ride.category.in_(delivery_categories_when_open()))
-        .order_by(Ride.depart_at).limit(FEED_MAX * 10)
-    ).all()
+        .order_by(Ride.depart_at)
+    )
+    rows = rideshare_pilot_route.market_page(session.execute, query, FEED_MAX * 10)
     rows = hide_trusted_only(hide_suspended(hide_blocked(rows, user, session), user, session), user, session)
 
     # Остановки (18.10.2026) — тоже места, откуда и куда едут: «из Ургазы» находит поездку «Сибай →

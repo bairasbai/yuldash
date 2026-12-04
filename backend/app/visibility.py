@@ -30,6 +30,7 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from .models import RideCategory, User
+from .rideshare_pilot_route import active_policy
 from .safety_logic import suspended_user_ids
 from .services import blocked_user_ids
 from .trust_service import INSIDER_LEVEL, trust_level
@@ -147,7 +148,9 @@ def may_see_ride_by_id(ride, user: Optional[User], session: Session) -> bool:
     from .models import Booking, RideStatus
 
     if ride.status == RideStatus.active and ride_market_visible(ride.category):
-        return True
+        pilot = active_policy()
+        if pilot is None or pilot.allows_route(ride):
+            return True
     if user is None:
         return False
     if ride.driver_id == user.id:
