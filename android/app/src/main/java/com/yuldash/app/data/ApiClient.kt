@@ -2429,12 +2429,23 @@ object ApiClient {
     /** Мои активные поездки (для выбора, какую поднять). */
     /** Поездки водителя. status=null/"active" — активные (как раньше, для Boost);
      *  "done"/"cancelled"/"all" — для раздела «Архив» в кабинете. */
-    suspend fun getDriverRides(status: String? = null): Result<List<RideDto>> {
-        val q = if (status.isNullOrBlank()) "" else "?status=$status"
-        return call("GET", "/driver/rides$q", null, auth = true).mapCatching { obj ->
-            val arr = obj.getJSONArray("items")
-            (0 until arr.length()).map { arr.getJSONObject(it).toRideDto() }
+    suspend fun getDriverRides(status: String? = null): Result<List<RideDto>> =
+        readDriverRides(status).mapCatching { rides ->
+            List(rides.length()) { rides.getJSONObject(it).toRideDto() }
         }
+
+    internal suspend fun getDriverRideForStopEdit(rideId: Int, generation: Long): Result<RideDto> =
+        readDriverRides("all", generation).mapCatching { rides ->
+            (0 until rides.length()).asSequence().map { rides.getJSONObject(it) }
+                .first { it.optInt("id") == rideId }.toStopEditRideDto()
+        }
+
+    private suspend fun readDriverRides(status: String?, generation: Long? = null): Result<JSONArray> {
+        val q = if (status.isNullOrBlank()) "" else "?status=$status"
+        return call(
+            "GET", "/driver/rides$q", null, auth = true, expectedGeneration = generation,
+            freshRead = generation != null,
+        ).mapCatching { it.getJSONArray("items") }
     }
 
     /** F1: снять поездку (сломался/передумал). Сервер каскадно отменяет брони и шлёт пуши пассажирам. */
@@ -2470,6 +2481,27 @@ object ApiClient {
         expectedTermsVersion?.let { body.put("expected_terms_version", it) }
         if (newBookingsOnly && expectedTermsVersion != null && (price != null || stopPrices != null)) body.put("price_new_bookings_only", true)
         return call("POST", "/rides/$rideId/edit", body, auth = true).map { }
+    }
+
+    internal suspend fun editRideStops(
+        rideId: Int,
+        stops: List<String>,
+        stopPrices: List<Int>,
+        stopBoardingMinutes: List<Int>,
+        termsVersion: Long,
+        dropOffers: Boolean,
+        generation: Long,
+    ): Result<RideDto> {
+        val body = JSONObject()
+            .put("waypoints", stops.joinToString(" | "))
+            .put("stop_prices", JSONArray(stopPrices))
+            .put("stop_boarding_minutes", JSONArray(stopBoardingMinutes))
+            .put("expected_terms_version", termsVersion)
+        if (dropOffers) body.put("drop_offers", true)
+        return call(
+            "POST", "/rides/$rideId/edit", body, auth = true,
+            expectedGeneration = generation, retryOnNetwork = false,
+        ).mapCatching { it.toStopEditRideDto() }
     }
 
     /** Создать платёж за поднятие поездки. Возврат: статус + реквизиты СБП / ссылка ЮKassa. */

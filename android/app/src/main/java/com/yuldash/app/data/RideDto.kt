@@ -60,7 +60,22 @@ data class RideDto(
     val canPriceNewBookingsOnly: Boolean = false,
     val canReschedule: Boolean = false,
     val directBookingPolicyV52: Boolean = false,
+    val canEditStops: Boolean? = null,
 )
+
+/** Успех редактирования остановок подтверждаем только полной карточкой с условиями. */
+internal fun JSONObject.toStopEditRideDto(): RideDto {
+    val version = get("terms_version")
+    require((version is Int || version is Long) && getLong("terms_version") >= 0)
+    require(get("waypoints") is String)
+    val prices = getJSONArray("stop_prices")
+    val minutes = getJSONArray("stop_boarding_minutes")
+    val ride = toRideDto()
+    require(getInt("price") >= 0)
+    require(ride.id > 0 && ride.fromCity.isNotBlank() && ride.toCity.isNotBlank() && ride.departAt.isNotBlank())
+    require(ride.stopPrices.size == prices.length() && ride.stopBoardingMinutes.size == minutes.length())
+    return ride
+}
 
 /** JSON поездки с сервера → RideDto. Один шов вместо копипасты в getRides/getNearbyRides.
  *  distance_km нет в /rides → isNull(...) = null; есть в /rides/near → читаем.
@@ -78,6 +93,7 @@ internal fun JSONObject.toRideDto(): RideDto {
     boardingClosed = optBoolean("boarding_closed"),
     seatReview = optJSONObject("seat_review")?.toRideSeatReviewDto(),
     canEditStopTimetable = if (isNull("can_edit_stop_timetable")) null else optBoolean("can_edit_stop_timetable"),
+    canEditStops = if (isNull("can_edit_stops")) null else optBoolean("can_edit_stops"),
     canPriceNewBookingsOnly = optBoolean("can_price_new_bookings_only"),
     canReschedule = optBoolean("can_reschedule"),
     directBookingPolicyV52 = optBoolean("direct_booking_policy_v52"),

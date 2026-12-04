@@ -1,9 +1,13 @@
 package com.yuldash.app.data
 
+import com.yuldash.app.RideStopsEditCommand
+import com.yuldash.app.stopEditNeedsVerification
+import com.yuldash.app.toUiRide
 import org.json.JSONObject
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +57,80 @@ class ApiClientRidesTest {
         val rated = org.json.JSONObject("""{"driver_rating":4.7,"driver_rating_count":2}""").toRideDto()
         assertEquals(4.7, rated.driverRating, 0.001)
         assertEquals(0.0, org.json.JSONObject("{}").toRideDto().driverRating, 0.001)
+    }
+
+    @Test
+    fun rideStopEditCapabilityPreservesMissingFalseAndTrue() {
+        assertNull(JSONObject("{}").toRideDto().toUiRide().canEditStops)
+        assertNull(JSONObject("""{"can_edit_stops":null}""").toRideDto().toUiRide().canEditStops)
+        assertEquals(false, JSONObject("""{"can_edit_stops":false}""").toRideDto().toUiRide().canEditStops)
+        assertEquals(true, JSONObject("""{"can_edit_stops":true}""").toRideDto().toUiRide().canEditStops)
+    }
+
+    @Test
+    fun rideStopEditSendsVersionZeroAndConsentThenRereadsAfterResponseLoss() = runBlocking {
+        val owner = ApiClient.queueSessionGeneration()
+        val stop = "Баймак"
+        val command = RideStopsEditCommand(listOf(stop), listOf(260), listOf(25), termsVersion = 0)
+        server.enqueue(MockResponse().setResponseCode(409).setBody(
+            """{"detail":{"code":"ride_stops_offers_open","offers_count":1}}""",
+        ))
+        val refused = ApiClient.editRideStops(
+            42, command.stops, command.prices, command.minutes, command.termsVersion, dropOffers = false, generation = owner,
+        ).exceptionOrNull() as ApiException
+        assertEquals("ride_stops_offers_open", refused.detailCode)
+        assertEquals(1, refused.detail?.getInt("offers_count"))
+        val first = server.takeRequest()
+        assertEquals("POST", first.method)
+        assertEquals("/rides/42/edit", first.path)
+        assertFalse(JSONObject(first.body.readUtf8()).has("drop_offers"))
+
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        val lost = ApiClient.editRideStops(
+            42, command.stops, command.prices, command.minutes, command.termsVersion, dropOffers = true, generation = owner,
+        ).exceptionOrNull()
+        assertTrue(stopEditNeedsVerification(checkNotNull(lost)))
+        val confirmation = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(stop, confirmation.getString("waypoints"))
+        assertEquals(260, confirmation.getJSONArray("stop_prices").getInt(0))
+        assertEquals(25, confirmation.getJSONArray("stop_boarding_minutes").getInt(0))
+        assertEquals(0L, confirmation.getLong("expected_terms_version"))
+        assertTrue(confirmation.getBoolean("drop_offers"))
+
+        server.enqueue(json("""
+            [{"id":42,"from_city":"Сибай","to_city":"Кусеево","depart_at":"2026-12-21T10:00:00",
+              "terms_version":1,"price":600,"waypoints":"Баймак","can_edit_stops":true,
+              "stop_prices":[{"stop":"Баймак","price":260}],"stop_boarding_minutes":[25]}]
+        """.trimIndent()))
+        val latest = ApiClient.getDriverRideForStopEdit(42, owner).getOrThrow().toUiRide()
+        val verification = server.takeRequest()
+        assertEquals("GET", verification.method)
+        assertEquals("/driver/rides?status=all", verification.path)
+        assertEquals(3, server.requestCount)
+        assertTrue(command.matches(latest))
+        assertFalse(command.copy(stops = listOf("Мукасово")).matches(latest))
+        assertFalse(command.copy(prices = listOf(270)).matches(latest))
+        assertFalse(command.copy(minutes = listOf(26)).matches(latest))
+        assertFalse(command.matches(latest.copy(stopPrices = latest.stopPrices.map { it.copy(stop = "Мукасово") })))
+    }
+
+    @Test
+    fun rideStopEditRejectsIncompleteSuccessfulResponsesEvenWhenRemovingAllStops() = runBlocking {
+        val owner = ApiClient.queueSessionGeneration()
+        server.enqueue(json("""{"id":42,"terms_version":1}"""))
+        assertTrue(ApiClient.editRideStops(
+            42, emptyList(), emptyList(), emptyList(), 0, dropOffers = false, generation = owner,
+        ).isFailure)
+        server.enqueue(json("""[{"id":42,"terms_version":1}]"""))
+        assertTrue(ApiClient.getDriverRideForStopEdit(42, owner).isFailure)
+        server.enqueue(json("""
+            {"id":42,"from_city":"Сибай","to_city":"Кусеево","depart_at":"2026-12-21T10:00:00",
+             "terms_version":1,"price":0,"waypoints":"","stop_prices":[],"stop_boarding_minutes":[]}
+        """.trimIndent()))
+        val saved = ApiClient.editRideStops(
+            42, emptyList(), emptyList(), emptyList(), 0, dropOffers = false, generation = owner,
+        ).getOrThrow().toUiRide()
+        assertTrue(RideStopsEditCommand(emptyList(), emptyList(), emptyList(), 0).matches(saved))
     }
 
     // ---------- getNearbyRides ----------
