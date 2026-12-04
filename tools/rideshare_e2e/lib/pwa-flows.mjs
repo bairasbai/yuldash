@@ -101,10 +101,11 @@ export async function searchRide(page, { from, to, routeText, cardText = null })
   return seg;
 }
 
-export async function bookRide(page, { pickup, dropoff, seats = 1 }) {
+export async function bookRide(page, { pickup, dropoff, seats = 1, configureMeetingPoints }) {
   if (pickup) await page.locator(`input[name^=pickup-stop][value="${pickup}"]`).check();
   if (dropoff) await page.locator(`input[name^=dropoff-stop][value="${dropoff}"]`).check();
   if (seats > 1) await click(page, page.locator(".sheet button, button").filter({ hasText: new RegExp(`^${seats}$`) }), `seats ${seats}`);
+  if (configureMeetingPoints) await configureMeetingPoints();
   await shot(page, `${page._tag || "pwa"}-book-sheet.png`);
   await click(page, btn(page, /^Забронировать/), "book");
   await sleep(2500);
