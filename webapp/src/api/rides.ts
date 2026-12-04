@@ -161,6 +161,7 @@ export interface RideEditInput {
   price_new_bookings_only?: boolean;
   waypoints?: string;
   drop_offers?: boolean;
+  open_offers_version?: string;
   comment?: string;
   depart_at?: string; // ISO
   seats_total?: number;

@@ -22,6 +22,9 @@ async function verify(browser, lang, theme, outcome) {
   const labels = (r, b) => ru ? r : b;
   const name = (town) => ru ? town.name_ru : town.name_ba;
   const posted = [];
+  const firstVersion = "a".repeat(64);
+  const laterVersion = "b".repeat(64);
+  const needsConsent = ["confirm", "offer-change"].includes(outcome);
   const pageErrors = [];
   const initial = towns.slice(0, 2).map(name).join(" | ");
   let ride = {
@@ -70,9 +73,18 @@ async function verify(browser, lang, theme, outcome) {
       if (path === "/rides/84/edit" && request.method() === "POST") {
         const changed = request.postDataJSON();
         posted.push(changed);
-        if (outcome === "confirm" && posted.length === 1) return route.fulfill({ status: 409, json: { detail: {
-          code: "ride_stops_offers_open", offers_count: 2, ru: "Закрыть открытые отклики?", ba: "Асыҡ яуаптарҙы ябырғамы?",
-        } } });
+        if ((needsConsent && posted.length === 1) || (outcome === "offer-change" && posted.length === 3)) {
+          return route.fulfill({ status: 409, json: { detail: {
+            code: "ride_stops_offers_open", offers_count: posted.length === 1 ? 2 : 3,
+            open_offers_version: posted.length === 1 ? firstVersion : laterVersion,
+            ru: "Закрыть открытые отклики?", ba: "Асыҡ яуаптарҙы ябырғамы?",
+          } } });
+        }
+        if (outcome === "offer-change" && posted.length === 2) {
+          return route.fulfill({ status: 409, json: { detail: {
+            code: "ride_stops_offers_changed", ru: "Отклики изменились.", ba: "Яуаптар үҙгәрҙе.",
+          } } });
+        }
         if (outcome === "stale" && posted.length === 1) {
           ride = { ...ride, terms_version: 8 };
           return route.fulfill({ status: 409, json: { detail: { code: "ride_terms_changed", ru: "Условия изменились.", ba: "Шарттар үҙгәрҙе." } } });
@@ -121,10 +133,23 @@ async function verify(browser, lang, theme, outcome) {
     await save.click();
     const command = { waypoints: [name(towns[2]), name(towns[1])].join(" | "), stop_prices: prices,
       stop_boarding_minutes: [], expected_terms_version: 7 };
-    if (outcome === "confirm") {
+    const confirm = form.getByRole("button", {
+      name: labels("Закрыть отклики и сохранить", "Яуаптарҙы ябырға һәм һаҡларға"), exact: true,
+    });
+    const firstConsent = { ...command, drop_offers: true, open_offers_version: firstVersion };
+    if (needsConsent) {
       await form.getByText(labels("Открытых откликов — 2.", "Асыҡ яуаптар һаны — 2."), { exact: false }).waitFor();
       assert.deepEqual(posted, [command]);
-      await form.getByRole("button", { name: labels("Закрыть отклики и сохранить", "Яуаптарҙы ябырға һәм һаҡларға"), exact: true }).click();
+      await confirm.click();
+      if (outcome === "offer-change") {
+        await form.getByText(labels("Проверь свои изменения", "үҙгәртеүҙәреңде тикшер"), { exact: false }).waitFor();
+        assert.deepEqual(posted, [command, firstConsent]);
+        assert.equal(ride.waypoints, initial);
+        await save.click();
+        await form.getByText(labels("Открытых откликов — 3.", "Асыҡ яуаптар һаны — 3."), { exact: false }).waitFor();
+        assert.deepEqual(posted, [command, firstConsent, command]);
+        await confirm.click();
+      }
     } else if (outcome === "stale") {
       await form.getByText(labels("Проверь свои изменения", "үҙгәртеүҙәреңде тикшер"), { exact: false }).waitFor();
       assert.deepEqual(posted, [command]);
@@ -132,10 +157,13 @@ async function verify(browser, lang, theme, outcome) {
       await save.click();
     }
     await open.waitFor();
-    const attempts = outcome === "confirm" ? [command, { ...command, drop_offers: true }]
-      : outcome === "stale" ? [command, { ...command, expected_terms_version: 8 }] : [command];
+    const attempts = {
+      "confirm": [command, firstConsent],
+      "offer-change": [command, firstConsent, command, { ...firstConsent, open_offers_version: laterVersion }],
+      "stale": [command, { ...command, expected_terms_version: 8 }],
+    }[outcome] ?? [command];
     assert.deepEqual(posted, attempts);
-    assert.equal(readsAfterPost > 0, ["lost", "body", "stale"].includes(outcome));
+    assert.equal(readsAfterPost > 0, ["lost", "body", "stale", "offer-change"].includes(outcome));
     assert.equal(ride.waypoints, command.waypoints);
     if (outcome === "prices") {
       await page.getByRole("button", { name: "Изменить цену и комментарий", exact: true }).click();
@@ -163,6 +191,7 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH,
     args: ["--disable-background-networking", "--no-proxy-server"] });
   await verify(browser, "ru", "light", "confirm");
+  await verify(browser, "ba", "dark", "offer-change");
   await verify(browser, "ba", "dark", "lost");
   await verify(browser, "ru", "dark", "stale");
   await verify(browser, "ba", "light", "save");

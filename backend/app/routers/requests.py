@@ -985,10 +985,6 @@ def accepted_response_price(resp: RequestResponse) -> int:
     return max(0, min(price_on_table(resp), _PRICE_CAP))
 
 
-_RESPONSE_TERMS = ("status", "price", "current_price", "last_offer_by", "bargain_rounds", "bargain_history",
-                   "traveler_driver_consent", "traveler_owner_waiting")
-
-
 _DISPLAYED_REQUEST_FIELDS = request_segments.REQUEST_FIELDS + (
     "passenger_id", "traveler_origin", "traveler_revision", "for_relative_name", "max_price", "comment",
 )
@@ -997,7 +993,7 @@ _DISPLAYED_RESPONSE_FIELDS = ("request_id", "driver_id", "ride_id", "pickup_stop
 
 
 def _response_terms(resp):
-    return tuple(getattr(resp, field) for field in _RESPONSE_TERMS)
+    return tuple(getattr(resp, field) for field in request_segments.RESPONSE_TERMS)
 
 
 def _displayed_offer_version(req, resp) -> str:
@@ -1021,7 +1017,7 @@ def _mutate_response(session, resp, changes, *checks):
     changed = session.execute(update(RequestResponse).where(
         RequestResponse.id == resp.id,
         *checks,
-        *(getattr(RequestResponse, key) == value for key, value in zip(_RESPONSE_TERMS, _response_terms(resp))),
+        *(getattr(RequestResponse, key) == value for key, value in zip(request_segments.RESPONSE_TERMS, _response_terms(resp))),
     ).values(**changes).execution_options(synchronize_session=False))
     if changed.rowcount != 1:
         session.rollback()

@@ -11,7 +11,8 @@ import StopSuggestField, { MAX_RIDE_STOPS, resolveRideStops, RideStopError, ride
 
 type StopDraft = { id: number; name: string; price: string; time: string };
 type EditCommand = Required<Pick<RideEditInput, "waypoints" | "stop_prices" | "stop_boarding_minutes" | "expected_terms_version">>;
-type Pending = { kind: "confirm" | "verify"; command: EditCommand };
+type Pending = { kind: "confirm"; command: EditCommand; offersVersion: string } |
+               { kind: "verify"; command: EditCommand };
 
 function routeStops(ride: Ride) {
   return (ride.waypoints ?? "").split("|").map(stop => stop.trim()).filter(Boolean);
@@ -123,15 +124,21 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
         await verify(command);
         return;
       }
-      const saved = await editRide(ride.id, action === "confirm" ? { ...command, drop_offers: true } : command);
+      const saved = await editRide(ride.id, action === "confirm" && pending?.kind === "confirm" ? {
+        ...command, drop_offers: true, open_offers_version: pending.offersVersion,
+      } : command);
       if (saved?.id === ride.id && matchesCommand(saved, command)) onSaved(saved);
       else await verify(command);
     } catch (error) {
-      if (command && error instanceof ApiError && error.code === "ride_stops_offers_open") {
-        setPending({ kind: "confirm", command });
+      if (command && error instanceof ApiError && error.code === "ride_stops_offers_open" && error.openOffersVersion) {
+        setPending({ kind: "confirm", command, offersVersion: error.openOffersVersion });
         const count = error.affected;
         setNote(count ? appText(`Открытых откликов — ${count}. Закрыть их и сохранить остановки?`,
                                 `Асыҡ яуаптар һаны — ${count}. Уларҙы ябырға һәм туҡталыштарҙы һаҡларғамы?`) : error.message);
+      } else if (error instanceof ApiError && error.code === "ride_stops_offers_open") {
+        setPending(null);
+        setNote(appText("Не получилось сверить отклики. Повтори сохранение.",
+                        "Яуаптарҙы тикшереп булманы. Һаҡлауҙы ҡабатла."));
       } else if (command && (
         !(error instanceof ApiError) || error.status === 0 || error.status >= 500 ||
         error.code === "ride_terms_changed" || error.code === "ride_stops_offers_changed"
