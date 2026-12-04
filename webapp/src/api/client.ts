@@ -163,6 +163,7 @@ export class ApiError extends Error {
     message: string,
     public code = "",
     public affected?: number,
+    public openOffersVersion?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -449,18 +450,22 @@ async function request<T>(
     let detail = genericByStatus(res.status, isBashkir());
     let code = "";
     let affected: number | undefined;
+    let openOffersVersion: string | undefined;
     try {
       const body = await res.json();
       detail = errorMessage(res.status, body?.detail);
       if (typeof body?.detail?.code === "string") code = body.detail.code;
-      const count = body?.detail?.affected;
-      if (res.status === 409 && code === "switch_needs_confirm" &&
+      const count = code === "ride_stops_offers_open" ? body?.detail?.offers_count : body?.detail?.affected;
+      if (res.status === 409 && (code === "switch_needs_confirm" || code === "ride_stops_offers_open") &&
           typeof count === "number" && Number.isSafeInteger(count) && count > 0) affected = count;
+      const version = body?.detail?.open_offers_version;
+      if (res.status === 409 && code === "ride_stops_offers_open" &&
+          typeof version === "string" && /^[0-9a-f]{64}$/.test(version)) openOffersVersion = version;
     } catch {
       /* тело не JSON (упал прокси, отдал HTML) — остаётся человеческая фраза */
     }
     checkSession();
-    throw new ApiError(res.status, detail, code, affected);
+    throw new ApiError(res.status, detail, code, affected, openOffersVersion);
   }
 
   if (res.status === 204) return undefined as T;

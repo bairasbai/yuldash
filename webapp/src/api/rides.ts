@@ -1,6 +1,7 @@
 // Модель поездки — зеркало backend RideOut (app/schemas.py).
 // Оставлены поля, нужные первому экрану-ленте; остальные добавим по мере надобности.
-import { apiGet, apiPost } from "./client";
+import { apiCommand, apiGet, apiPost } from "./client";
+import type { TripPassOwner } from "../utils/tripPass";
 import { cancelRide as cancelDriverRide } from "./driver";
 
 import type { DriverPayMethod } from "./driverPaySettings";
@@ -86,6 +87,7 @@ export interface Ride {
   seats_on_segment?: number | null;
   seats_booked?: number | null;
   can_edit_stop_timetable?: boolean | null;
+  can_edit_stops?: boolean | null;
   can_price_new_bookings_only?: boolean | null;
   can_reschedule?: boolean | null;
   stop_prices?: StopPrice[];
@@ -158,6 +160,9 @@ export function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
 export interface RideEditInput {
   price?: number;
   price_new_bookings_only?: boolean;
+  waypoints?: string;
+  drop_offers?: boolean;
+  open_offers_version?: string;
   comment?: string;
   depart_at?: string; // ISO
   seats_total?: number;
@@ -174,6 +179,12 @@ export interface RideEditInput {
 /** POST /rides/{id}/edit — правка своей поездки. Пассажирам с бронью уйдёт уведомление. */
 export function editRide(id: number, body: RideEditInput): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/edit`, body);
+}
+
+export function editRideStops(id: number, body: RideEditInput, owner: TripPassOwner): Promise<Ride> {
+  return apiCommand<Ride>(`/rides/${id}/edit`, owner, {
+    method: "POST", oneShot: true, body: JSON.stringify(body),
+  });
 }
 
 export function rescheduleRide(id: number, body: {

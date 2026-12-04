@@ -21,6 +21,7 @@ import { boardingDates, boardingOffsets } from "../utils/rideTimetable";
 import { serverDate } from "../utils/serverTime";
 import { IconWarn } from "./Icons";
 import { SeatOptionsFields } from "./SeatOptions";
+import RideStopsEditForm from "./RideStopsEditForm";
 import RideTimetableFields from "./RideTimetableFields";
 
 export default function RideEditActions({
@@ -36,7 +37,7 @@ export default function RideEditActions({
 }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
-  const [sheet, setSheet] = useState<"none" | "edit" | "cancel">("none");
+  const [sheet, setSheet] = useState<"none" | "edit" | "cancel" | "stops">("none");
   const [price, setPrice] = useState(String(ride.price ?? ""));
   const [comment, setComment] = useState("");
   // Опции мест — те же, что при публикации. Обещанное пассажирам сервер забрать не даст.
@@ -58,6 +59,12 @@ export default function RideEditActions({
   const canEditTimetable = !ride.has_departed && (ride.can_edit_stop_timetable ?? (booked === 0));
 
   function openEdit() {
+    setPrice(String(ride.price ?? ""));
+    setBackMaxTwo(Boolean(ride.back_max_two));
+    setFrontSeatAvailable(ride.front_seat_available !== false);
+    setStopPricesOn(Boolean(ride.stop_prices?.length));
+    setStopPriceValues((ride.stop_prices ?? []).map(stop => String(stop.price)));
+    setStopPriceError(false);
     setBoardingTimes(boardingDates(ride.depart_at, ride.stop_boarding_minutes ?? []));
     setSheet("edit");
   }
@@ -166,6 +173,21 @@ export default function RideEditActions({
           </button>
         </div>
       )}
+
+      {sheet === "none" && ride.can_edit_stops != null && (
+        <>
+          <button type="button" className="driver-ride__outlined driver-ride__outlined--wide"
+            onClick={() => setSheet("stops")} disabled={!ride.can_edit_stops}>
+            {appText("Изменить остановки", "Туҡталыштарҙы үҙгәртеү")}
+          </button>
+          {!ride.can_edit_stops && <p className="sheet__note">{ride.has_departed
+            ? appText("Остановки можно изменить до выезда.", "Туҡталыштарҙы юлға сыҡҡансы үҙгәртеп була.")
+            : appText("Остановки можно изменить, пока нет действующих броней.",
+                      "Актив брондар булмағанда туҡталыштарҙы үҙгәртеп була.")}</p>}
+        </>
+      )}
+      {sheet === "stops" && <RideStopsEditForm key={ride.id} ride={ride}
+        onClose={() => setSheet("none")} onSaved={(updated) => { setSheet("none"); onChanged(updated); }} />}
 
       {/* Правка. Время и места при живых бронях сервер не отдаст — не обещаем их и мы. */}
       {sheet === "edit" && (

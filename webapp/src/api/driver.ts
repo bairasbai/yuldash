@@ -10,6 +10,7 @@ import { apiGet, apiPost, apiDelete, apiUpload } from "./client";
 import { readListItems, type ListPayload } from "./listPayload";
 import * as client from "./client";
 import type { Ride, RideCategory } from "./rides";
+import type { TripPassOwner } from "../utils/tripPass";
 
 // ----------------------------- Публикация поездки -----------------------------
 /** Тело POST /rides (RideIn). Оставлены поля, нужные вебу; остальное — дефолты бэка. */
@@ -138,10 +139,15 @@ export function fetchReturnTemplate(rideId: number, signal?: AbortSignal) {
 /** GET /driver/rides?status= — поездки водителя (RideOut[]). */
 export function fetchDriverRides(
   status: DriverRidesStatus = "active",
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  owner?: TripPassOwner,
 ): Promise<Ride[]> {
   const q = status && status !== "active" ? `?status=${status}` : "";
-  return apiGet<ListPayload<Ride>>(`/driver/rides${q}`, { signal }).then(readListItems);
+  const path = `/driver/rides${q}`;
+  const delivery = owner
+    ? client.apiCommand<ListPayload<Ride>>(path, owner, { method: "GET", signal })
+    : apiGet<ListPayload<Ride>>(path, { signal });
+  return delivery.then(readListItems);
 }
 
 /**

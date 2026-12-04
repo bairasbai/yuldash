@@ -124,7 +124,11 @@ def test_stop_edit_requires_offer_consent_and_closes_only_this_ride(client, user
         assert session.get(RequestResponse, response_id).status == "offered"
         assert changed_offer_notices(session, passenger, request_id) == []
 
-    accepted = edit(client, driver, ride_id, **intent, drop_offers=True)
+    assert edit(client, driver, ride_id, **intent, drop_offers=True).json()["detail"]["code"] == "ride_stops_offers_changed"
+    consent = {"drop_offers": True, "open_offers_version": detail["open_offers_version"]}
+    other_route = edit(client, driver, ride_id, waypoints="", expected_terms_version=0, **consent)
+    assert other_route.status_code == 409 and other_route.json()["detail"]["code"] == "ride_stops_offers_changed"
+    accepted = edit(client, driver, ride_id, **intent, **consent)
     assert accepted.status_code == 200, accepted.text
     assert accept(client, passenger, response_id).status_code == 409
     repeated = edit(client, driver, ride_id, waypoints="Бурибай", expected_terms_version=1, drop_offers=True)
@@ -133,6 +137,43 @@ def test_stop_edit_requires_offer_consent_and_closes_only_this_ride(client, user
         assert session.get(RequestResponse, response_id).status == "closed"
         assert session.get(RequestResponse, other_id).status == "offered"
         assert session.get(RideRequest, request_id).status == "active"
+        assert len(changed_offer_notices(session, passenger, request_id)) == 1
+
+
+@pytest.mark.parametrize("update", ["new_offer", "counter"])
+def test_offer_changes_after_preview_require_fresh_consent(client, user_factory, bound_offers, update):
+    driver, passenger, ride_id, request_id, response_id = bound_offers
+    intent = {"waypoints": "Бурибай", "expected_terms_version": 0}
+    previous = offer_consent(client, driver, ride_id, **intent)
+    pending = [response_id]
+    if update == "new_offer":
+        another = user_factory()
+        with Session(engine) as session:
+            original = session.get(RideRequest, request_id)
+            request = RideRequest(passenger_id=another["id"], from_city=original.from_city,
+                                  to_city=original.to_city, seats=original.seats, desired_at=original.desired_at)
+            session.add(request)
+            session.commit()
+            another_id = request.id
+        pending.append(offer(client, driver, another_id, ride_id))
+    else:
+        reply = client.post(f"/responses/{response_id}/counter", headers=passenger["auth"], json={"price": 430})
+        assert reply.status_code == 200, reply.text
+
+    refused = edit(client, driver, ride_id, **intent, **previous)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "ride_stops_offers_changed"
+    with Session(engine) as session:
+        ride = session.get(Ride, ride_id)
+        assert (ride.waypoints, ride.terms_version) == ("Ургаза | Бурибай", 0)
+        assert all(session.get(RequestResponse, response).status == "offered" for response in pending)
+        assert changed_offer_notices(session, passenger, request_id) == []
+
+    current = offer_consent(client, driver, ride_id, **intent)
+    assert current["open_offers_version"] != previous["open_offers_version"]
+    applied = edit(client, driver, ride_id, **intent, **current)
+    assert applied.status_code == 200 and applied.json()["terms_version"] == 1, applied.text
+    with Session(engine) as session:
+        assert all(session.get(RequestResponse, response).status == "closed" for response in pending)
         assert len(changed_offer_notices(session, passenger, request_id)) == 1
 
 
@@ -145,6 +186,14 @@ def changed_offer_notices(session, passenger, request_id):
 
 def edit(client, driver, ride_id, **body):
     return client.patch(f"/rides/{ride_id}", headers=driver["auth"], json=body)
+
+
+def offer_consent(client, driver, ride_id, **intent):
+    denied = edit(client, driver, ride_id, **intent)
+    assert denied.status_code == 409, denied.text
+    detail = denied.json()["detail"]
+    assert detail["code"] == "ride_stops_offers_open"
+    return {"drop_offers": True, "open_offers_version": detail["open_offers_version"]}
 
 
 def test_owner_capability_and_disabled_feature(client, editable, user_factory, monkeypatch):
@@ -238,9 +287,10 @@ def test_edit_and_direct_booking_serialize_on_postgres(client, user_factory, edi
 def test_edit_and_offer_acceptance_serialize_on_postgres(client, bound_offers, monkeypatch, edit_wins):
     driver, passenger, ride_id, request_id, response_id = bound_offers
     consent = displayed_offer_body(response_id)
+    edit_consent = offer_consent(client, driver, ride_id, waypoints="Бурибай")
 
     def change_route():
-        return edit(client, driver, ride_id, waypoints="Бурибай", drop_offers=True)
+        return edit(client, driver, ride_id, waypoints="Бурибай", **edit_consent)
 
     def accept_route():
         return client.post(f"/responses/{response_id}/accept", headers=passenger["auth"], json=consent)
@@ -280,6 +330,7 @@ def test_edit_retries_when_an_offer_for_another_request_appears(client, user_fac
         session.commit()
         another_id = request.id
 
+    consent = offer_consent(client, driver, ride_id, waypoints="Бурибай")
     scanned = Event()
     new_offer = Event()
     lock = ride_stop_edit.lock_offer_requests
@@ -293,7 +344,7 @@ def test_edit_retries_when_an_offer_for_another_request_appears(client, user_fac
 
     monkeypatch.setattr(ride_stop_edit, "lock_offer_requests", wait_for_new_offer)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        updating = pool.submit(edit, client, driver, ride_id, waypoints="Бурибай", drop_offers=True)
+        updating = pool.submit(edit, client, driver, ride_id, waypoints="Бурибай", **consent)
         try:
             assert scanned.wait(10), "The editor did not capture its request locks"
             another_offer = offer(client, driver, another_id, ride_id)
@@ -314,6 +365,8 @@ def test_two_editors_can_close_offers_for_the_same_request(client, user_factory,
     other_driver = user_factory(role=UserRole.driver)
     target_ride, _ = seed_route(other_driver, user_factory())
     other_response = offer(client, other_driver, request_id, target_ride)
+    first_consent = offer_consent(client, driver, ride_id, waypoints="Бурибай")
+    second_consent = offer_consent(client, other_driver, target_ride, waypoints="Бурибай")
     gate = Barrier(2)
     lock = ride_stop_edit.lock_offer_requests
 
@@ -323,8 +376,8 @@ def test_two_editors_can_close_offers_for_the_same_request(client, user_factory,
 
     monkeypatch.setattr(ride_stop_edit, "lock_offer_requests", start_both)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(edit, client, driver, ride_id, waypoints="Бурибай", drop_offers=True)
-        second = pool.submit(edit, client, other_driver, target_ride, waypoints="Бурибай", drop_offers=True)
+        first = pool.submit(edit, client, driver, ride_id, waypoints="Бурибай", **first_consent)
+        second = pool.submit(edit, client, other_driver, target_ride, waypoints="Бурибай", **second_consent)
         responses = [first.result(timeout=20), second.result(timeout=20)]
     assert all(reply.status_code == 200 for reply in responses), [reply.text for reply in responses]
     with Session(engine) as session:
@@ -337,12 +390,14 @@ def test_two_editors_can_close_offers_for_the_same_request(client, user_factory,
 def test_closing_offers_rolls_back_if_the_watch_event_cannot_be_written(client, bound_offers, monkeypatch):
     driver, passenger, ride_id, request_id, response_id = bound_offers
 
+    consent = offer_consent(client, driver, ride_id, waypoints="Бурибай")
+
     def failed_enqueue(*args, **kwargs):
         raise RuntimeError("synthetic event failure")
 
     monkeypatch.setattr(rides_api, "enqueue_route_watch", failed_enqueue)
     with pytest.raises(RuntimeError, match="synthetic event failure"):
-        edit(client, driver, ride_id, waypoints="Бурибай", drop_offers=True)
+        edit(client, driver, ride_id, waypoints="Бурибай", **consent)
     with Session(engine) as session:
         ride = session.get(Ride, ride_id)
         assert (ride.waypoints, ride.terms_version) == ("Ургаза | Бурибай", 0)

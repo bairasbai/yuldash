@@ -605,6 +605,7 @@ class RideEditIn(BaseModel):
     price_new_bookings_only: StrictBool = False
     waypoints: str | None = Field(None, max_length=500)
     drop_offers: StrictBool = False
+    open_offers_version: str | None = Field(None, max_length=64)
 
 
 def _can_price_new_bookings_only(ride: Ride) -> bool:
@@ -644,6 +645,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     if body.expected_terms_version is not None and ride.terms_version != body.expected_terms_version:
         raise herr(409, "Условия поездки изменились — обнови и попробуй ещё раз",
                    "Сәфәр шарттары үҙгәрҙе — яңырт та тағы кабатла", code="ride_terms_changed")
+    prior_terms_version = ride.terms_version
     new_waypoints = ride.waypoints
     stops_changed = False
     if body.waypoints is not None:
@@ -825,7 +827,10 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     closed_offer_notes = []
     watch_events = []
     if stops_changed:
-        closed_offer_notes = ride_stop_edit.close_offers(session, ride_id, locked_offer_requests, body.drop_offers)
+        closed_offer_notes = ride_stop_edit.close_offers(
+            session, ride_id, locked_offer_requests, terms_version=prior_terms_version,
+            waypoints=new_waypoints, drop_offers=body.drop_offers, expected_offer_version=body.open_offers_version,
+        )
         watch_events = enqueue_route_watch(
             session, ride, source_key=f"ride-edit:{ride_id}:{ride.terms_version}", operation_scope="ride.edit.stops",
         )

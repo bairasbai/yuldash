@@ -1,12 +1,15 @@
 """Lock and retire the open offers affected by editing a ride's waypoints."""
 
+import json
+from hashlib import sha256
+
 from sqlalchemy import update
 from sqlmodel import Session, select
 
 from .config import settings
 from .errors import herr
 from .models import Notification, RequestResponse, Ride, RideCategory, RideRequest, RideStatus
-from .request_segments import LIVE_RESPONSE_STATUSES
+from .request_segments import LIVE_RESPONSE_STATUSES, RESPONSE_TERMS
 from .services import stage_notification
 
 
@@ -49,32 +52,44 @@ def _offers_changed():
 
 
 def close_offers(
-    session: Session, ride_id: int, locked_requests: set[int] | None, drop_offers: bool,
+    session: Session, ride_id: int, locked_requests: set[int] | None, *,
+    terms_version: int, waypoints: str, drop_offers: bool, expected_offer_version: str | None,
 ) -> list[Notification]:
     offers = session.exec(
-        select(RequestResponse.id, RequestResponse.request_id, RideRequest.passenger_id)
+        select(RequestResponse, RideRequest.passenger_id)
         .join(RideRequest, RideRequest.id == RequestResponse.request_id)
         .where(*_open_offers(ride_id))
         .order_by(RequestResponse.id)
+        .execution_options(populate_existing=True)
     ).all()
-    if not offers:
+    if not offers and not drop_offers:
         return []
-    request_ids = {request_id for _, request_id, _ in offers}
+    request_ids = {offer.request_id for offer, _ in offers}
     if locked_requests is not None and not request_ids <= locked_requests:
+        raise _offers_changed()
+    # Свяжи согласие с выбранным маршрутом и текущим снимком откликов под теми же блокировками.
+    offer_terms = [
+        (offer.id, offer.request_id, offer.pickup_stop, offer.dropoff_stop, offer.route_snapshot, offer.comment,
+         *(getattr(offer, field) for field in RESPONSE_TERMS))
+        for offer, _ in offers
+    ]
+    encoded = json.dumps((ride_id, terms_version, waypoints, offer_terms), ensure_ascii=False, separators=(",", ":"))
+    offer_version = sha256(encoded.encode()).hexdigest()
+    if drop_offers and (not offers or expected_offer_version != offer_version):
         raise _offers_changed()
     if not drop_offers:
         raise herr(409, "У рейса есть открытые предложения. Закрыть их и изменить остановки?",
                    "Рейстың асыҡ тәҡдимдәре бар. Уларҙы ябырға һәм туҡталыштарҙы үҙгәртергә?",
-                   code="ride_stops_offers_open", offers_count=len(offers))
+                   code="ride_stops_offers_open", offers_count=len(offers), open_offers_version=offer_version)
 
     changed = session.exec(update(RequestResponse).where(
         *_open_offers(ride_id), RequestResponse.request_id.in_(request_ids),
-        RequestResponse.id.in_([offer_id for offer_id, _, _ in offers]),
+        RequestResponse.id.in_([offer.id for offer, _ in offers]),
     ).values(status="closed").execution_options(synchronize_session=False))
     if changed.rowcount != len(offers):
         session.rollback()
         raise _offers_changed()
-    passengers = {request_id: passenger_id for _, request_id, passenger_id in offers}
+    passengers = {offer.request_id: passenger_id for offer, passenger_id in offers}
     return [stage_notification(
         session, passenger_id, "ride", "Водитель изменил остановки", "Йөрөтөүсе туҡталыштарҙы үҙгәртте",
         "Предложение закрыто. Твоя заявка открыта для других откликов.",
