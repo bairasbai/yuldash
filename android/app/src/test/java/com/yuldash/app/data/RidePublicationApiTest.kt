@@ -138,10 +138,14 @@ class RidePublicationApiTest {
         val rejected = saved()
         assertEquals(CommandIntent.State.Rejected, rejected.state)
         assertTrue(rejected.shouldReadOnOpen { error("The rejected receipt explains the previous command") })
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(RidePublicationApi.check(generation(), rejected, close = false).isFailure)
+        assertEquals("/command-intents/" + slot.key, request().path)
+        assertEquals(rejected, saved())
         server.enqueue(MockResponse().setBody(receipt))
         assertEquals(refusal, RidePublicationApi.check(generation(), rejected, close = false).getOrThrow())
         assertEquals("/command-intents/" + slot.key, request().path)
-        assertEquals(6, server.requestCount)
+        assertEquals(7, server.requestCount)
     }
 
     @Test fun oldServerNeverFallsBackAndCloseUsesNullTargetAndStoredHash() = runBlocking {
