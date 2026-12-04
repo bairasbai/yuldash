@@ -13,6 +13,7 @@ import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.awaitOfflineWriteSnapshotReset02
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
@@ -73,6 +74,7 @@ class ProtectedActionLoginJourneyTest {
         ApiClient.testTimeoutMs = 1_000
         ApiClient.init(context)
         ApiClient.logout()
+        awaitOfflineWriteSnapshotReset02()
         ApiClient.init(context)
         vm = ViewModelProvider(owner, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -84,11 +86,15 @@ class ProtectedActionLoginJourneyTest {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
         owner.viewModelStore.clear()
-        ApiClient.logout()
-        ApiClient.resetForTest()
-        ApiClient.testTimeoutMs = null
-        TelegramLoginBot.testName = null
-        server.shutdown()
+        try {
+            ApiClient.logout()
+            awaitOfflineWriteSnapshotReset02()
+        } finally {
+            ApiClient.resetForTest()
+            ApiClient.testTimeoutMs = null
+            TelegramLoginBot.testName = null
+            server.shutdown()
+        }
     }
 
     private fun mountAndRequestPlaces() {

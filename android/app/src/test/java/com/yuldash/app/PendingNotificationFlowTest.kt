@@ -15,6 +15,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.awaitOfflineWriteSnapshotReset02
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.*
 import org.junit.*
@@ -47,7 +48,9 @@ class PendingNotificationFlowTest {
     private lateinit var vm: YuldashViewModel
     private val actor by lazy { Robolectric.buildActivity(MainActivity::class.java).create() }
     @Before fun setup() {
-        ApiClient.resetForTest(); ApiClient.init(context)
+        ApiClient.resetForTest()
+        ApiClient.init(context)
+        awaitOfflineWriteSnapshotReset02()
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
@@ -80,18 +83,27 @@ class PendingNotificationFlowTest {
         compose.waitForIdle()
     }
     private fun await(check: () -> Boolean) = compose.waitUntil(12000) { Snapshot.sendApplyNotifications(); compose.mainClock.advanceTimeBy(100); Shadows.shadowOf(Looper.getMainLooper()).idle(); check() }
+    private fun awaitFixture(label: String, check: () -> Boolean) {
+        try {
+            await(check)
+        } catch (failure: ComposeTimeoutException) {
+            val paths = records.map { it.first }.distinct()
+            throw AssertionError("Fixture $label, screen=${vm.screen.value}, booking=${vm.activeBookingId.value}, " +
+                "signedIn=${ApiClient.isLoggedIn()}, paths=$paths", failure)
+        }
+    }
     private fun mount() {
         compose.mainClock.autoAdvance = false
         compose.setContent { if (mounted.value) CompositionLocalProvider(LocalViewModelStoreOwner provides actor.get()) { YuldashTheme { YuldashApp() } } }
-        await { compose.onAllNodesWithTag("rideshareCompletedHero").fetchSemanticsNodes().isNotEmpty() }; pump()
-        await {
+        awaitFixture("completion screen") { compose.onAllNodesWithTag("rideshareCompletedHero").fetchSemanticsNodes().isNotEmpty() }; pump()
+        awaitFixture("receipt action") {
             runCatching {
                 compose.onNodeWithTag("rideshareCompletedList").performScrollToNode(hasText("Квитанция"))
                 compose.onNodeWithText("Квитанция").assertIsDisplayed().assertIsEnabled()
             }.isSuccess
         }
         compose.onNodeWithText("Квитанция").performClick()
-        await { records.any { it.first == "/trips/42/receipt" } }; pump()
+        awaitFixture("receipt GET") { records.any { it.first == "/trips/42/receipt" } }; pump()
     }
     private fun deliver(id: Int) = compose.runOnIdle {
         val intent = Intent(context, MainActivity::class.java).putExtra("type", "booking_done").putExtra("id", id.toString()).putExtra("recipient_user_id", "11")
