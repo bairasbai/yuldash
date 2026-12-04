@@ -2489,7 +2489,7 @@ object ApiClient {
         stopPrices: List<Int>,
         stopBoardingMinutes: List<Int>,
         termsVersion: Long,
-        dropOffers: Boolean,
+        openOffersVersion: String?,
         generation: Long,
     ): Result<RideDto> {
         val body = JSONObject()
@@ -2497,7 +2497,10 @@ object ApiClient {
             .put("stop_prices", JSONArray(stopPrices))
             .put("stop_boarding_minutes", JSONArray(stopBoardingMinutes))
             .put("expected_terms_version", termsVersion)
-        if (dropOffers) body.put("drop_offers", true)
+        if (openOffersVersion != null) {
+            body.put("drop_offers", true)
+            body.put("open_offers_version", openOffersVersion)
+        }
         return call(
             "POST", "/rides/$rideId/edit", body, auth = true,
             expectedGeneration = generation, retryOnNetwork = false, withoutAuthReplay = true,

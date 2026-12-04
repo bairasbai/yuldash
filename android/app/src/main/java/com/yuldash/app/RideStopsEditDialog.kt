@@ -36,7 +36,14 @@ import kotlinx.coroutines.launch
 
 private enum class StopEditAction { Save, Confirm, Verify }
 private data class StopDraft(val id: Int, val name: String, val price: String = "", val time: String = "")
-private data class PendingStopEdit(val action: StopEditAction, val command: RideStopsEditCommand, val offers: Int = 0)
+private data class PendingStopEdit(
+    val action: StopEditAction,
+    val command: RideStopsEditCommand,
+    val offers: Int = 0,
+    val offersVersion: String? = null,
+)
+
+private val stopEditOffersVersion = Regex("[0-9a-f]{64}")
 
 internal data class RideStopsEditCommand(
     val stops: List<String>,
@@ -92,6 +99,8 @@ internal fun RideStopsEditDialog(
     val unknownText = appText("Пока не удалось подтвердить сохранение. Проверь итог, когда появится связь.",
         "Әлегә һаҡлауҙы раҫлап булманы. Бәйләнеш булғас, һөҙөмтәне тикшер.")
     val networkText = appText("Не получилось сохранить остановки. Повтори.", "Туҡталыштарҙы һаҡлап булманы. Ҡабатла.")
+    val offersUnavailable = appText("Не получилось сверить отклики. Повтори сохранение.",
+        "Яуаптарҙы тикшереп булманы. Һаҡлауҙы ҡабатла.")
     val invalidPrices = appText("Цены остановок должны расти по порядку и быть меньше цены всего рейса.",
         "Туҡталыш хаҡы тәртип буйынса артырға һәм бөтә рейс хаҡынан кәм булырға тейеш.")
     val invalidTimes = boardingTimetableError()
@@ -147,7 +156,8 @@ internal fun RideStopsEditDialog(
                 }
                 val result = ApiClient.editRideStops(
                     rideId, submitted.stops, submitted.prices, submitted.minutes, submitted.termsVersion,
-                    dropOffers = action == StopEditAction.Confirm, generation = owner,
+                    openOffersVersion = pending?.takeIf { action == StopEditAction.Confirm }?.offersVersion,
+                    generation = owner,
                 )
                 if (!ApiClient.isCurrentSession(owner)) return@launch
                 val updated = result.getOrNull()?.toUiRide()
@@ -156,8 +166,17 @@ internal fun RideStopsEditDialog(
                     updated != null && updated.id == ride.id && submitted.matches(updated) ->
                         ApiClient.runIfCurrentSession(owner) { onSaved(updated) }
                     error is ApiException && error.detailCode == "ride_stops_offers_open" -> {
-                        pending = PendingStopEdit(StopEditAction.Confirm, submitted, error.detail?.optInt("offers_count") ?: 0)
-                        note = serverSaid(error, networkText)
+                        val version = (error.detail?.opt("open_offers_version") as? String)
+                            ?.takeIf(stopEditOffersVersion::matches)
+                        if (version == null) {
+                            pending = null
+                            note = offersUnavailable
+                        } else {
+                            pending = PendingStopEdit(
+                                StopEditAction.Confirm, submitted, error.detail?.optInt("offers_count") ?: 0, version,
+                            )
+                            note = serverSaid(error, networkText)
+                        }
                     }
                     error == null || stopEditNeedsVerification(error) -> verify(submitted)
                     else -> {

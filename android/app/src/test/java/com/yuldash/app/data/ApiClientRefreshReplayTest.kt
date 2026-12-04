@@ -97,7 +97,7 @@ class ApiClientRefreshReplayTest {
         failResponse = false
         val generation = ApiClient.queueSessionGeneration()
         val failure = ApiClient.editRideStops(
-            42, listOf("Баймак"), emptyList(), emptyList(), 0, dropOffers = false, generation = generation,
+            42, listOf("Баймак"), emptyList(), emptyList(), 0, openOffersVersion = null, generation = generation,
         ).exceptionOrNull() as ApiException
         assertEquals(401, failure.status)
         assertTrue(stopEditNeedsVerification(failure))

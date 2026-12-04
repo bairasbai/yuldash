@@ -72,14 +72,16 @@ class ApiClientRidesTest {
         val owner = ApiClient.queueSessionGeneration()
         val stop = "Баймак"
         val command = RideStopsEditCommand(listOf(stop), listOf(260), listOf(25), termsVersion = 0)
+        val revision = "a".repeat(64)
         server.enqueue(MockResponse().setResponseCode(409).setBody(
-            """{"detail":{"code":"ride_stops_offers_open","offers_count":1}}""",
+            """{"detail":{"code":"ride_stops_offers_open","offers_count":1,"open_offers_version":"$revision"}}""",
         ))
         val refused = ApiClient.editRideStops(
-            42, command.stops, command.prices, command.minutes, command.termsVersion, dropOffers = false, generation = owner,
+            42, command.stops, command.prices, command.minutes, command.termsVersion, openOffersVersion = null, generation = owner,
         ).exceptionOrNull() as ApiException
         assertEquals("ride_stops_offers_open", refused.detailCode)
         assertEquals(1, refused.detail?.getInt("offers_count"))
+        assertEquals(revision, refused.detail?.getString("open_offers_version"))
         val first = server.takeRequest()
         assertEquals("POST", first.method)
         assertEquals("/rides/42/edit", first.path)
@@ -87,7 +89,7 @@ class ApiClientRidesTest {
 
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         val lost = ApiClient.editRideStops(
-            42, command.stops, command.prices, command.minutes, command.termsVersion, dropOffers = true, generation = owner,
+            42, command.stops, command.prices, command.minutes, command.termsVersion, openOffersVersion = revision, generation = owner,
         ).exceptionOrNull()
         assertTrue(stopEditNeedsVerification(checkNotNull(lost)))
         val confirmation = JSONObject(server.takeRequest().body.readUtf8())
@@ -96,6 +98,7 @@ class ApiClientRidesTest {
         assertEquals(25, confirmation.getJSONArray("stop_boarding_minutes").getInt(0))
         assertEquals(0L, confirmation.getLong("expected_terms_version"))
         assertTrue(confirmation.getBoolean("drop_offers"))
+        assertEquals(revision, confirmation.getString("open_offers_version"))
 
         server.enqueue(json("""
             [{"id":42,"from_city":"Сибай","to_city":"Кусеево","depart_at":"2026-12-21T10:00:00",
@@ -119,7 +122,7 @@ class ApiClientRidesTest {
         val owner = ApiClient.queueSessionGeneration()
         server.enqueue(json("""{"id":42,"terms_version":1}"""))
         assertTrue(ApiClient.editRideStops(
-            42, emptyList(), emptyList(), emptyList(), 0, dropOffers = false, generation = owner,
+            42, emptyList(), emptyList(), emptyList(), 0, openOffersVersion = null, generation = owner,
         ).isFailure)
         server.enqueue(json("""[{"id":42,"terms_version":1}]"""))
         assertTrue(ApiClient.getDriverRideForStopEdit(42, owner).isFailure)
@@ -128,7 +131,7 @@ class ApiClientRidesTest {
              "terms_version":1,"price":0,"waypoints":"","stop_prices":[],"stop_boarding_minutes":[]}
         """.trimIndent()))
         val saved = ApiClient.editRideStops(
-            42, emptyList(), emptyList(), emptyList(), 0, dropOffers = false, generation = owner,
+            42, emptyList(), emptyList(), emptyList(), 0, openOffersVersion = null, generation = owner,
         ).getOrThrow().toUiRide()
         assertTrue(RideStopsEditCommand(emptyList(), emptyList(), emptyList(), 0).matches(saved))
     }
