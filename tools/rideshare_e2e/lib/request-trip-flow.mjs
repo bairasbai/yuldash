@@ -126,7 +126,9 @@ async function acceptDisplayedOffer(sc, { pair, page, request, offer, price, acc
   }
 }
 
-export async function acceptTripRequest(sc, { pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price, acceptFault }) {
+export async function acceptTripRequest(sc, {
+  pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price, acceptFault, inspectOffer,
+}) {
   const passenger = userIdOf(passAcc);
   const driver = userIdOf(driverAcc);
   const before = counts();
@@ -149,6 +151,7 @@ export async function acceptTripRequest(sc, { pair, page, ride, driverAcc, passA
     "the displayed offer belongs to the same ride and has not booked a seat", { offer_id: offer?.id, ride_id: ride.id });
   sc.check(counts().bookings === before.bookings, "sending an offer creates no booking");
   sc.facts.offer_id = offer.id;
+  await inspectOffer?.({ request, offer });
 
   await sc.step("passenger accepts the displayed offer", () =>
     acceptDisplayedOffer(sc, { pair, page, request, offer, price, acceptFault }));

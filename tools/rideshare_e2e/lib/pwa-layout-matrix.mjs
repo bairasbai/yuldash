@@ -59,7 +59,7 @@ function confirmedScreens({ driver, bookingId, price, stopNames }) {
     return [
       home,
       { name: "driver cabinet", path: "/driver", open: (page, ru) => text(page, ru ? "Кабинет водителя" : "Йөрөтөүсе кабинеты") },
-      { name: "publish-trip", path: "/create-ride", open: (page, ru) => button(page, ru ? "Опубликовать" : "Баҫтырырға") },
+      { name: "publish-trip", path: "/create-ride", touchTarget: true, open: (page, ru) => button(page, ru ? "Опубликовать" : "Баҫтырырға") },
       active,
     ];
   }
@@ -77,6 +77,25 @@ function confirmedScreens({ driver, bookingId, price, stopNames }) {
     },
     active,
   ];
+}
+
+function offeredScreens({ driver, requestId, price, passengerName }) {
+  if (driver) {
+    return [{
+      name: "offer-sent", path: "/requests-feed",
+      open(page, ru) {
+        const card = page.locator("article.request-card").filter({
+          has: page.getByText(passengerName, { exact: true }),
+        });
+        return card.getByText(ru ? "Отклик отправлен" : "Яуап ебәрелде", { exact: true });
+      },
+    }];
+  }
+  return [{
+    name: "offer-accept", path: `/requests/${requestId}/responses`, action: true,
+    details: page => [["price", page.getByText(price, { exact: true }).first()]],
+    open: (page, ru) => button(page, ru ? "Поехать с ним" : "Уның менән барырға"),
+  }];
 }
 
 function completedScreens({ driver, bookingId, stopNames, price, route }) {
@@ -113,17 +132,46 @@ function completedScreens({ driver, bookingId, stopNames, price, route }) {
   ];
 }
 
-export async function verifyPwaLayoutPhase(sc, { page, phase, bookingId, driver, price, stopNames, route }) {
-  assert.equal(new URL(page.url()).origin, PWA, "A loopback PWA is required");
-  const previous = await page.locator("html").evaluate(html => ({
+function readAppearance(page) {
+  return page.locator("html").evaluate(html => ({
     lang: html.lang, theme: html.dataset.theme ?? "system", font: html.dataset.fontScale ?? "normal",
   }));
+}
+
+function measure(locator) {
+  return locator.evaluate(element => {
+    const html = document.documentElement;
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return {
+      lang: html.lang, theme: html.dataset.theme, font: html.dataset.fontScale,
+      zoom: Number(getComputedStyle(html).zoom),
+      viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+      documentWidth: html.scrollWidth,
+      left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+      width: rect.width, height: rect.height,
+      contentFits: element.scrollWidth <= element.clientWidth + 1 &&
+        (!["hidden", "clip"].includes(style.overflowY) || element.scrollHeight <= element.clientHeight + 1),
+    };
+  });
+}
+
+function fitsViewport(state) {
+  return state.documentWidth <= state.viewportWidth + 1 && state.contentFits &&
+    state.width > 0 && state.height > 0 && state.left >= -1 && state.right <= state.viewportWidth + 1 &&
+    state.top >= -1 && state.bottom <= state.viewportHeight + 1;
+}
+
+export async function verifyPwaLayoutPhase(sc, { page, phase, bookingId, requestId, driver, price, stopNames, route, passengerName }) {
+  assert.equal(new URL(page.url()).origin, PWA, "A loopback PWA is required");
+  const previous = await readAppearance(page);
   const previousUrl = page.url();
   const viewport = page.viewportSize();
   assert.ok(viewport, "An explicit viewport is required");
   const width = 320;
-  const data = { driver, bookingId, price, stopNames, route };
-  const screens = phase === "confirmed" ? confirmedScreens(data) : completedScreens(data);
+  const screensForPhase = { offered: offeredScreens, confirmed: confirmedScreens, completed: completedScreens };
+  const screens = screensForPhase[phase]({ driver, bookingId, requestId, price, stopNames, route, passengerName });
+  const errors = [];
   try {
     await page.setViewportSize({ width, height: 844 });
     for (const [lang, theme] of profiles) {
@@ -133,24 +181,11 @@ export async function verifyPwaLayoutPhase(sc, { page, phase, bookingId, driver,
         const control = await screen.open(page, lang === "ru");
         await control.waitFor({ state: "visible" });
         await control.scrollIntoViewIfNeeded();
-        const state = await control.evaluate(element => {
-          const html = document.documentElement;
-          const rect = element.getBoundingClientRect();
-          return {
-            lang: html.lang, theme: html.dataset.theme, font: html.dataset.fontScale,
-            zoom: Number(getComputedStyle(html).zoom),
-            viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
-            documentWidth: html.scrollWidth,
-            left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
-            width: rect.width, height: rect.height,
-            scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
-          };
-        });
-        const usable = !screen.action || await control.isEnabled() && state.width >= 48 && state.height >= 48;
+        const state = await measure(control);
+        const touchTarget = !(screen.action || screen.touchTarget) || state.width >= 48 && state.height >= 48;
+        const usable = !screen.action || await control.isEnabled();
         sc.check(state.lang === lang && state.theme === theme && state.font === "xlarge" &&
-          state.viewportWidth === width && state.zoom === 1.3 && state.documentWidth <= width + 1 &&
-          state.left >= -1 && state.right <= width + 1 && state.top >= -1 &&
-          state.bottom <= state.viewportHeight + 1 && state.scrollWidth <= state.clientWidth + 1 && usable,
+          state.viewportWidth === width && state.zoom === 1.3 && fitsViewport(state) && touchTarget && usable,
           "PWA reports usable localized control bounds in the narrow viewport with large text",
           { screen: screen.name, ...state });
         const prefix = `pwa-layout-${screen.name.replaceAll(" ", "-")}-${lang}-${theme}`;
@@ -158,13 +193,33 @@ export async function verifyPwaLayoutPhase(sc, { page, phase, bookingId, driver,
         for (const [name, element] of screen.details?.(page) ?? []) {
           await element.waitFor({ state: "visible" });
           await element.scrollIntoViewIfNeeded();
+          const detail = await measure(element);
+          sc.check(fitsViewport(detail), "PWA displays the fare or stop without clipping", { screen: screen.name, name, ...detail });
           await shot(page, `${prefix}-${name}.png`);
         }
       }
     }
-  } finally {
-    await page.setViewportSize(viewport);
-    await applyAppearance(page, previous);
-    await page.goto(previousUrl);
+  } catch (error) {
+    errors.push(error);
   }
+
+  const restore = [
+    async () => {
+      await page.setViewportSize(viewport);
+      assert.deepEqual(page.viewportSize(), viewport);
+    },
+    async () => {
+      await applyAppearance(page, previous);
+      assert.deepEqual(await readAppearance(page), previous);
+    },
+    async () => {
+      await page.goto(previousUrl);
+      assert.equal(page.url(), previousUrl);
+    },
+  ];
+  for (const step of restore) {
+    try { await step(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, "PWA layout checks and restoration");
 }

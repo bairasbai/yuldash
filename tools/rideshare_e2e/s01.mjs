@@ -1,6 +1,6 @@
 // W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|passport-confirmed|passport-onboard|passport-online-restart]
+// node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|client-layout-request|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
@@ -23,14 +23,14 @@ const decisionModes = ["decision-decline", "decision-cancel", "decision-correct-
 const decision = decisionModes.includes(mode) ? mode : undefined;
 const requestFaults = { "request-before-accept": "before-forward", "request-after-accept": "drop" };
 const acceptFault = Object.hasOwn(requestFaults, mode) ? requestFaults[mode] : undefined;
-const viaRequest = mode === "request-trip" || acceptFault !== undefined;
+const viaRequest = mode === "request-trip" || mode === "client-layout-request" || acceptFault !== undefined;
 const driverRecovery = ["driver-before-write", "driver-after-write"].includes(mode) ? mode : undefined;
 const guestMode = mode === "guest-revoke" || mode === "guest-complete";
 const accountPrivacy = mode === "privacy-account";
 const contactWindow = mode === "privacy-window";
 const meetingPrivacy = mode === "privacy-meeting";
 const privacyProbe = guestMode || accountPrivacy || contactWindow || meetingPrivacy;
-const layoutProbe = mode === "client-layout";
+const layoutProbe = mode === "client-layout" || mode === "client-layout-request";
 if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
 }
@@ -41,7 +41,8 @@ const passportStages = {
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
-const requirement = viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" : privacyProbe ? "W1-E2E-05" : layoutProbe ? "W1-E2E-06" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
+const requirement = layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
+  privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
 const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
@@ -174,9 +175,9 @@ await runScenario(sc, async () => {
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
 
   const pid = userIdOf(passAcc);
-  const layoutPhase = async (phase, bookingId) => {
+  const layoutPhase = async (phase, context) => {
     const androidDriver = pair === "B";
-    const fixture = { phase, bookingId, route };
+    const fixture = { phase, ...context, route, passengerName: passAcc.firstName };
     await sc.step(`PWA narrow layout with large text (${phase})`, () => verifyPwaLayoutPhase(sc, {
       ...fixture, page, driver: !androidDriver, price: `${PRICE} ₽`, stopNames: [pickup, dropoff],
     }));
@@ -189,7 +190,10 @@ await runScenario(sc, async () => {
   });
   let requestBaseline;
   if (viaRequest) {
-    requestBaseline = await acceptTripRequest(sc, { pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE, acceptFault });
+    requestBaseline = await acceptTripRequest(sc, {
+      pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE, acceptFault,
+      ...(layoutProbe && { inspectOffer: ({ request }) => layoutPhase("offered", { requestId: request.id }) }),
+    });
   } else {
     // 2-3. Search by stops, choose pickup and dropoff, book
     await sc.step("search by stops and open the card", async () => {
@@ -296,7 +300,7 @@ await runScenario(sc, async () => {
 
   if (acceptFault) return verifyRecoveredRequestRestart({ b, page, route, passengerName: passAcc.firstName, before: requestBaseline });
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
-  if (layoutProbe) await layoutPhase("confirmed", b.id);
+  if (layoutProbe) await layoutPhase("confirmed", { bookingId: b.id });
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
@@ -457,7 +461,7 @@ await runScenario(sc, async () => {
     if (pair === "A") { await AF.passengerHistory({ route }); await P.driverArchive(page, { route }); }
     else { await AF.driverArchive({ route }); await P.passengerHistory(page, { route }); }
   });
-  if (layoutProbe) await layoutPhase("completed", b.id);
+  if (layoutProbe) await layoutPhase("completed", { bookingId: b.id });
   const rideAfter = q1("SELECT seats_left, status FROM ride WHERE id = ?", ride.id);
   const others = q("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id)[0].n;
   sc.check(others === 1, "no extra bookings on the ride", { bookings: others });
