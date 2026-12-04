@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 
 from .. import rideshare_disruption
 from ..config import settings
+from ..request_segments import LIVE_RESPONSE_STATUSES
 from ..db import get_session
 from ..errors import herr
 from ..flood import TOO_FAST_CREATING, TOO_MANY_REQUESTS, guard_burst, guard_open_items
@@ -1361,9 +1362,6 @@ def _decline_open_response(session, resp) -> bool:
 def decline_response_as_admin(session: Session, response_id: int) -> bool:
     _, resp = _locked_response(session, response_id)
     return _decline_open_response(session, resp)
-
-
-LIVE_RESPONSE_STATUSES = ("offered", "countered")
 
 
 def close_open_responses(session: Session, req: RideRequest, *, kept_id: int | None, reason: str) -> list[Notification]:

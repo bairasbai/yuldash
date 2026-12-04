@@ -11,6 +11,7 @@ from .ride_seats import free_on, max_free, span
 from .ride_timetable import boarding_minutes
 from .timeutil import local_date, utcnow
 
+LIVE_RESPONSE_STATUSES = ("offered", "countered")
 REQUEST_FIELDS = ("from_city", "to_city", "seats", "desired_at", "category", "only_trusted", "women_only",
                   "child_seat", "pets", "wheelchair", "baggage", "non_smoking", "air_conditioner")
 RIDE_FIELDS = ("driver_id", "from_city", "to_city", "waypoints", "depart_at", "category", "only_trusted",

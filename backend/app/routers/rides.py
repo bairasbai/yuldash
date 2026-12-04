@@ -32,7 +32,7 @@ from ..logs import log
 from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Ride, RideCategory,
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
-from .. import meeting_points
+from .. import meeting_points, ride_stop_edit
 from .. import (ride_seats, rideshare_detour, rideshare_disruption, rideshare_feed_rank,
                 rideshare_pilot_route, rideshare_replacement)
 from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
@@ -603,6 +603,8 @@ class RideEditIn(BaseModel):
     # несовпадение — 409 ride_terms_changed, ничего не пишется.
     expected_terms_version: Optional[int] = None
     price_new_bookings_only: StrictBool = False
+    waypoints: str | None = Field(None, max_length=500)
+    drop_offers: StrictBool = False
 
 
 def _can_price_new_bookings_only(ride: Ride) -> bool:
@@ -621,7 +623,11 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
       повышение требует включённой функции и явного согласия редактора на эту политику;
       время/места при бронях менять нельзя (409) — отмени рейс (пассажиры получат push) и создай новый.
     Пассажиров с бронью уведомляем «Поездка обновлена» — пуш и запись в Центре уведомлений, на двух языках."""
-    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()).first()
+    locked_offer_requests = None
+    if body.waypoints is not None and settings.rideshare_edit_stops_enabled:
+        locked_offer_requests = ride_stop_edit.lock_offer_requests(session, ride_id, user.id)
+    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
     if not ride:
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
     if ride.driver_id != user.id:
@@ -638,17 +644,44 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     if body.expected_terms_version is not None and ride.terms_version != body.expected_terms_version:
         raise herr(409, "Условия поездки изменились — обнови и попробуй ещё раз",
                    "Сәфәр шарттары үҙгәрҙе — яңырт та тағы кабатла", code="ride_terms_changed")
+    new_waypoints = ride.waypoints
+    stops_changed = False
+    if body.waypoints is not None:
+        if not ride_stop_edit.available(ride):
+            raise herr(404, "Редактор остановок пока недоступен.", "Туҡталыштарҙы әлегә үҙгәртеп булмай.",
+                       code="ride_stops_unavailable")
+        new_waypoints = _clean_publish_stops(body.waypoints)
+        stops_changed = new_waypoints != " | ".join(split_raw(ride.waypoints))
+    if stops_changed:
+        if live:
+            raise herr(409, "Пассажиры уже выбрали остановки. Остановки можно менять без действующих броней.",
+                       "Юлсылар туҡталыштарҙы һайланы. Актив брондарһыҙ туҡталыштарҙы үҙгәртеп була.",
+                       code="ride_stops_booked")
+        if ride.actual_departed_at is not None:
+            raise herr(409, "После выезда остановки не меняются.", "Юлға сыҡҡас, туҡталыштар үҙгәрмәй.",
+                       code="ride_stops_departed")
+        rideshare_pilot_route.require_stop_order(ride.model_copy(update={"waypoints": new_waypoints}))
+        if ride.stop_prices_json and body.stop_prices is None:
+            raise herr(400, "Укажи цены для нового списка остановок или выбери одну цену на весь рейс.",
+                       "Яңы туҡталыштарҙың хаҡын күрһәт йәки бөтә рейсҡа бер хаҡ һайла.",
+                       code="stop_prices_count")
+        if ride.stop_boarding_minutes_json and body.stop_boarding_minutes is None:
+            raise herr(400, "Подтверди время для нового списка остановок.",
+                       "Яңы туҡталыштарҙың ваҡытын раҫла.", code="stop_boarding_times_required")
     price_for_new_bookings = (body.price_new_bookings_only and body.expected_terms_version is not None
                               and _can_price_new_bookings_only(ride))
     # Классификация не пишет в БД. Журнал вызываем только после commit правки.
     comment_changed = body.comment is not None and body.comment != ride.comment
     comment_flag = moderate_text(body.comment, check_contact=False) if comment_changed else ""
+    waypoints_flag = moderate_text(new_waypoints, check_contact=False) if stops_changed else ""
     new_booking_prices: list[tuple[int, int]] = []
     new_stop_prices: Optional[list] = None
     if body.stop_prices is not None:
         probe = SimpleNamespace(price=body.price if body.price is not None else ride.price,
-                                waypoints=ride.waypoints, from_city=ride.from_city, to_city=ride.to_city)
+                                waypoints=new_waypoints, from_city=ride.from_city, to_city=ride.to_city)
         new_stop_prices = ride_seats.validate_stop_prices(probe, body.stop_prices)
+        if body.waypoints is not None and not stops_changed and new_stop_prices == ride_seats.parse_stop_prices(ride):
+            new_stop_prices = None
     if (body.price is not None and body.price != ride.price) or new_stop_prices is not None:
         новая_полная = body.price if body.price is not None else ride.price
         новые_цены = new_stop_prices if new_stop_prices is not None else ride_seats.parse_stop_prices(ride)
@@ -673,6 +706,9 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         if new_stop_prices is not None:
             ride.stop_prices_json = json.dumps(new_stop_prices) if new_stop_prices else ""
         changed.append(("цена", "хаҡ"))
+    if stops_changed:
+        ride.waypoints = new_waypoints
+        changed.append(("остановки", "туҡталыштар"))
     if comment_changed:
         ride.comment = body.comment
         changed.append(("комментарий", "аңлатма"))
@@ -750,7 +786,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         ride.seats_total = new_total
         changed.append(SEATS_CHANGED)
     if not changed:
-        return _driver_edit_response(ride, session)
+        return _driver_edit_response(ride, session, has_bookings=bool(live))
     # D7: скидка применяется к текущим суммам брони в БД. Водитель мог только что записать
     # меньшую оплату отдельной командой; снимок live не используется для пересчёта суммы.
     discounted_bookings: set[int] = set()
@@ -771,7 +807,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     # Любая правка цены/мест/опций/времени — рост версии условий (RS-02 А3): бронь по устаревшей
     # версии получит 409 и перечитает. Остатки — чистый пересчёт из живых броней под новое число
     # мест; снимок и версия пишутся одной CAS в том же commit, что остальные поля.
-    terms_changed = timetable_changed or seats_changed or any(t[0] in ("цена", "время", "переднее место", "места сзади")
+    terms_changed = stops_changed or timetable_changed or seats_changed or any(t[0] in ("цена", "время", "переднее место", "места сзади")
                                          for t in changed)
     if terms_changed:
         legs = ride_seats.occupancy_snapshot(session, ride, proposed_seats_total=ride.seats_total)
@@ -780,11 +816,24 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
             raise herr(409, "Условия поездки изменились — обнови и попробуй ещё раз",
                        "Сәфәр шарттары үҙгәрҙе — яңырт та тағы кабатла", code="ride_terms_changed")
     session.add(ride)
+    closed_offer_notes = []
+    watch_events = []
+    if stops_changed:
+        closed_offer_notes = ride_stop_edit.close_offers(session, ride_id, locked_offer_requests, body.drop_offers)
+        watch_events = enqueue_route_watch(
+            session, ride, source_key=f"ride-edit:{ride_id}:{ride.terms_version}", operation_scope="ride.edit.stops",
+        )
     session.commit()
     if comment_flag:
         record_open_text_flag(comment_flag, user.id, place="ride_comment", ref_id=ride_id, session=session)
+    if waypoints_flag:
+        record_open_text_flag(waypoints_flag, user.id, place="waypoints", ref_id=ride_id, session=session)
     session.refresh(ride)
     notify_map_changed()   # карточка на карте/в ленте обновится live
+    for note in closed_offer_notes:
+        send_recorded_notification(session, note)
+    for event_id in watch_events:
+        notify_route_watchers(session, event_id)
     # Уведомления — после commit. Через push_notification, как отмена рейса: пуш уходит на языке
     # человека, а запись остаётся в Центре уведомлений. Раньше был голый пуш только по-русски:
     # пассажирка с башкирским в приложении читала русский текст, а не дошёл пуш (телефон выключен,
@@ -805,11 +854,12 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
             f"{route}: үҙгәртелде — {what_ba}. Ентекләп ҡара.",
             ref_kind="booking", ref_id=b.id,
         )
-    return _driver_edit_response(ride, session)
+    return _driver_edit_response(ride, session, has_bookings=bool(live))
 
 
-def _driver_edit_response(ride: Ride, session: Session) -> RideOut:
+def _driver_edit_response(ride: Ride, session: Session, *, has_bookings: bool) -> RideOut:
     item = ride_out(ride, session).model_copy(update={
+        "can_edit_stops": ride_stop_edit.driver_capability(ride, has_bookings),
         "can_price_new_bookings_only": _can_price_new_bookings_only(ride),
         "can_reschedule": ride_reschedule.can_propose(ride),
     })
@@ -1551,6 +1601,7 @@ def my_driver_rides(
             r.model_copy(update={
                 "seats_booked": booked.get(r.id, 0),
                 "can_edit_stop_timetable": r.status == RideStatus.active and not r.has_departed and r.id not in booked,
+                "can_edit_stops": ride_stop_edit.driver_capability(ride, r.id in booked),
                 "can_price_new_bookings_only": _can_price_new_bookings_only(ride),
                 "can_reschedule": ride_reschedule.can_propose(ride),
                 "seat_review": ride_seat_review.for_driver(ride, now),

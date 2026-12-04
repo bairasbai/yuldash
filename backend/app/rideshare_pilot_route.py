@@ -3,7 +3,7 @@
 from .config import settings
 from .errors import herr
 from .geo import snapshot_cached
-from .models import RideCategory
+from .models import Ride, RideCategory
 from .ride_stops import _place_keys, split_raw
 from .schemas import RideIn
 
@@ -14,7 +14,7 @@ def _resolve(name: str, configured_keys: dict[str, frozenset[str]], catalog: dic
     return matches[0] if len(matches) == 1 else None
 
 
-def require_stop_order(ride: RideIn) -> None:
+def require_stop_order(ride: Ride | RideIn) -> None:
     ranks = settings.rideshare_pilot_stop_order
     if not ranks or ride.category in (RideCategory.parcel, RideCategory.cargo):
         return
