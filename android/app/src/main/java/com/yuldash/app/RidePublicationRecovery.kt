@@ -73,8 +73,7 @@ internal fun rememberRidePublication(
             }
             if (!ApiClient.isCurrentSession(session)) return@LaunchedEffect
             publicationSlot = saved
-            if (saved != null && (saved.state == CommandIntent.State.Unknown ||
-                    (saved.state == CommandIntent.State.Applied && publicationDraftHash(bodyForDraft()) == saved.draft.hash))) {
+            if (saved != null && saved.shouldReadOnOpen { publicationDraftHash(bodyForDraft()) }) {
                 RidePublicationApi.check(session, saved, close = false).onSuccess { outcome ->
                     if (ApiClient.isCurrentSession(session)) applyPublication(saved, outcome)
                 }

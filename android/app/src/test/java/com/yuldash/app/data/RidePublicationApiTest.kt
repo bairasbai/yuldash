@@ -120,18 +120,28 @@ class RidePublicationApiTest {
         startBookingCommandSession(server)
         assertEquals(slot, saved())
         assertEquals("/me", request().path)
-        server.enqueue(MockResponse().setBody("""{"scope":"ride.create","state":"rejected","current":null,
+        val receipt = """{"scope":"ride.create","state":"rejected","current":null,
             "result_code":"pilot_route_unavailable","ru":"Этот маршрут пока не открыт в Попутке.",
-            "ba":"Был маршрут Попуткала әлегә асылмаған."}"""))
-        val refusal = RidePublicationApi.check(generation(), saved(), close = false).getOrThrow()
+            "ba":"Был маршрут Попуткала әлегә асылмаған."}"""
+        server.enqueue(MockResponse().setBody(receipt))
+        val unknown = saved()
+        assertTrue(unknown.shouldReadOnOpen { error("The unknown command does not require the draft") })
+        val refusal = RidePublicationApi.check(generation(), unknown, close = false).getOrThrow()
         val read = request()
         assertEquals("GET", read.method)
         assertEquals("/command-intents/" + slot.key, read.path)
         assertEquals(CommandIntent.State.Rejected, refusal.state)
         assertEquals("Этот маршрут пока не открыт в Попутке.", refusal.rejectionReason?.ru)
         assertEquals("Был маршрут Попуткала әлегә асылмаған.", refusal.rejectionReason?.ba)
-        assertEquals(CommandIntent.State.Rejected, saved().state)
-        assertEquals(4, server.requestCount)
+        startBookingCommandSession(server)
+        assertEquals("/me", request().path)
+        val rejected = saved()
+        assertEquals(CommandIntent.State.Rejected, rejected.state)
+        assertTrue(rejected.shouldReadOnOpen { error("The rejected receipt explains the previous command") })
+        server.enqueue(MockResponse().setBody(receipt))
+        assertEquals(refusal, RidePublicationApi.check(generation(), rejected, close = false).getOrThrow())
+        assertEquals("/command-intents/" + slot.key, request().path)
+        assertEquals(6, server.requestCount)
     }
 
     @Test fun oldServerNeverFallsBackAndCloseUsesNullTargetAndStoredHash() = runBlocking {
