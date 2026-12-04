@@ -180,6 +180,7 @@ class RideOut(BaseModel):
     # Занято мест всего — только в выдаче водителю о его рейсе (/driver/rides).
     seats_booked: Optional[int] = None
     can_edit_stop_timetable: Optional[bool] = None
+    can_edit_stops: Optional[bool] = None
     can_price_new_bookings_only: Optional[bool] = None
     can_reschedule: Optional[bool] = None
     # RS-02 Б: цены до каждой остановки (в порядке маршрута) и цена участка запроса в рублях;

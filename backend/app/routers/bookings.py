@@ -720,7 +720,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         ride_seats.require_open_boarding(ride)
     if keyed and existing is None:
         guard_delivery_ride(ride.category)
+    if existing is None:
         _require_current_booking_terms(ride, body.expected_terms_version)
+    checked_waypoints = ride.waypoints
     # Где садится — разбираем ДО списания мест и до повтора (18.10.2026): незнакомое место — 400,
     # мест не тронули.
     entry = snapshot_cached()
@@ -746,6 +748,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
                        "Сәфәр кире алынған йәки киткән — таҫмала башҡаларын ҡара")
         _guard_other_traveler(ride, body)
         _require_current_booking_terms(ride, body.expected_terms_version)
+        if ride.waypoints != checked_waypoints:
+            raise herr(409, "Остановки в этой поездке только что изменились — выбери заново",
+                       "Туҡталыштар хәҙер генә үҙгәрҙе — яңынан һайла", code="ride_terms_changed")
         if body.traveler_name is not None:
             existing = _active_booking(session, ride.id, user.id)
         # Остановки той же правки рейса — точки и цены ниже считаются уже по свежей строке.
@@ -916,14 +921,17 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if ride is None or ride.status != RideStatus.active:
             raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
         ride_seats.require_open_boarding(ride)
+        if ride.waypoints != checked_waypoints:
+            raise herr(409, "Остановки в этой поездке только что изменились — выбери заново",
+                       "Туҡталыштар хәҙер генә үҙгәрҙе — яңынан һайла", code="ride_terms_changed")
         if requires_manual and ride.actual_departed_at is not None:
             raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
         _guard_other_traveler(ride, body)
-        if body.traveler_name is not None:
-            # Версия подтверждает и маршрут, и условия допуска. Не занимаем место на новом снимке.
+        if body.expected_terms_version is not None or body.traveler_name is not None:
+            # The client approved this contract. The prepared booking belongs to the same version.
             _require_current_booking_terms(ride, checked_version)
         fresh_seg = ride_seats.segment_price(ride, pickup_stop, dropoff_stop)
-        if body.expected_price is not None and fresh_seg != body.expected_price:
+        if fresh_seg != seg_price:
             raise herr(409,
                        f"Водитель изменил цену: теперь {fresh_seg} ₽ за место. Проверь и забронируй ещё раз",
                        f"Йөрөтөүсе хаҡты үҙгәртте: хәҙер бер урын {fresh_seg} ₽. Тикшер ҙә тағы бронла",
