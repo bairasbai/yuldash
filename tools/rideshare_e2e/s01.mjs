@@ -1,6 +1,6 @@
 // W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|client-layout-request|passport-confirmed|passport-onboard|passport-online-restart]
+// node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|client-layout-request|client-layout-recovery-*|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
@@ -9,8 +9,8 @@ import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
 import { checkDriverCabinetWindow, checkDriverReceiptWindow } from "./lib/receipt-contact-window.mjs";
 import { enterAndroidMeetingNotes, enterPwaMeetingNotes, verifyMeetingContactBoundary } from "./lib/meeting-contact-privacy.mjs";
-import { verifyAndroidLayoutPhase } from "./lib/android-layout-matrix.mjs";
-import { verifyPwaLayoutPhase } from "./lib/pwa-layout-matrix.mjs";
+import { verifyAndroidLayoutPhase, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
+import { verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
@@ -21,7 +21,10 @@ A.setSerial(process.env.ANDROID_SERIAL || "emulator-5560");
 const mode = process.argv[5];
 const decisionModes = ["decision-decline", "decision-cancel", "decision-correct-boarding", "decision-no-show"];
 const decision = decisionModes.includes(mode) ? mode : undefined;
-const requestFaults = { "request-before-accept": "before-forward", "request-after-accept": "drop" };
+const requestFaults = {
+  "request-before-accept": "before-forward", "request-after-accept": "drop",
+  "client-layout-recovery-before": "before-forward", "client-layout-recovery-after": "drop",
+};
 const acceptFault = Object.hasOwn(requestFaults, mode) ? requestFaults[mode] : undefined;
 const viaRequest = mode === "request-trip" || mode === "client-layout-request" || acceptFault !== undefined;
 const driverRecovery = ["driver-before-write", "driver-after-write"].includes(mode) ? mode : undefined;
@@ -30,7 +33,16 @@ const accountPrivacy = mode === "privacy-account";
 const contactWindow = mode === "privacy-window";
 const meetingPrivacy = mode === "privacy-meeting";
 const privacyProbe = guestMode || accountPrivacy || contactWindow || meetingPrivacy;
-const layoutProbe = mode === "client-layout" || mode === "client-layout-request";
+const layoutRecovery = mode === "client-layout-recovery-before" || mode === "client-layout-recovery-after";
+const layoutProbe = mode === "client-layout" || mode === "client-layout-request" || layoutRecovery;
+const recoveryProfile = {
+  lang: process.env.RSACC_LAYOUT_LANG ?? "ba",
+  theme: process.env.RSACC_LAYOUT_THEME ?? "dark",
+};
+if (layoutRecovery && (!["ru", "ba"].includes(recoveryProfile.lang) ||
+    !["light", "dark"].includes(recoveryProfile.theme))) {
+  throw new Error("Choose a supported recovery layout language and theme");
+}
 if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
 }
@@ -43,7 +55,7 @@ if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(pass
 }
 const requirement = layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }) });
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...(layoutRecovery && { appearance: recoveryProfile }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -190,9 +202,18 @@ await runScenario(sc, async () => {
   });
   let requestBaseline;
   if (viaRequest) {
+    let runRecovery;
+    if (layoutRecovery) {
+      runRecovery = pair === "A"
+        ? run => verifyAndroidRecoveryLayout(sc, recoveryProfile, run)
+        : run => verifyPwaRecoveryLayout(sc, page, recoveryProfile, run);
+    }
+    const inspectOffer = mode === "client-layout-request"
+      ? ({ request }) => layoutPhase("offered", { requestId: request.id })
+      : undefined;
     requestBaseline = await acceptTripRequest(sc, {
       pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price: PRICE, acceptFault,
-      ...(layoutProbe && { inspectOffer: ({ request }) => layoutPhase("offered", { requestId: request.id }) }),
+      inspectOffer, runRecovery,
     });
   } else {
     // 2-3. Search by stops, choose pickup and dropoff, book

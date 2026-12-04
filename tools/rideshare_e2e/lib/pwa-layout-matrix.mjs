@@ -162,42 +162,31 @@ function fitsViewport(state) {
     state.top >= -1 && state.bottom <= state.viewportHeight + 1;
 }
 
-export async function verifyPwaLayoutPhase(sc, { page, phase, bookingId, requestId, driver, price, stopNames, route, passengerName }) {
+async function inspectControl(sc, control, profile, screen) {
+  await control.waitFor({ state: "visible" });
+  await control.scrollIntoViewIfNeeded();
+  const state = await measure(control);
+  const touchTarget = !(screen.action || screen.touchTarget) || state.width >= 48 && state.height >= 48;
+  const usable = !screen.action || await control.isEnabled();
+  sc.check(state.lang === profile.lang && state.theme === profile.theme && state.font === "xlarge" &&
+    state.viewportWidth === 320 && state.zoom === 1.3 && fitsViewport(state) && touchTarget && usable,
+    "PWA reports usable localized control bounds in the narrow viewport with large text",
+    { screen: screen.name, ...state });
+}
+
+async function runPwaLayouts(page, selectedProfiles, visit) {
   assert.equal(new URL(page.url()).origin, PWA, "A loopback PWA is required");
   const previous = await readAppearance(page);
   const previousUrl = page.url();
   const viewport = page.viewportSize();
   assert.ok(viewport, "An explicit viewport is required");
-  const width = 320;
-  const screensForPhase = { offered: offeredScreens, confirmed: confirmedScreens, completed: completedScreens };
-  const screens = screensForPhase[phase]({ driver, bookingId, requestId, price, stopNames, route, passengerName });
+
   const errors = [];
   try {
-    await page.setViewportSize({ width, height: 844 });
-    for (const [lang, theme] of profiles) {
-      await applyAppearance(page, { lang, theme, font: "xlarge" });
-      for (const screen of screens) {
-        await page.goto(PWA + screen.path);
-        const control = await screen.open(page, lang === "ru");
-        await control.waitFor({ state: "visible" });
-        await control.scrollIntoViewIfNeeded();
-        const state = await measure(control);
-        const touchTarget = !(screen.action || screen.touchTarget) || state.width >= 48 && state.height >= 48;
-        const usable = !screen.action || await control.isEnabled();
-        sc.check(state.lang === lang && state.theme === theme && state.font === "xlarge" &&
-          state.viewportWidth === width && state.zoom === 1.3 && fitsViewport(state) && touchTarget && usable,
-          "PWA reports usable localized control bounds in the narrow viewport with large text",
-          { screen: screen.name, ...state });
-        const prefix = `pwa-layout-${screen.name.replaceAll(" ", "-")}-${lang}-${theme}`;
-        await shot(page, `${prefix}.png`);
-        for (const [name, element] of screen.details?.(page) ?? []) {
-          await element.waitFor({ state: "visible" });
-          await element.scrollIntoViewIfNeeded();
-          const detail = await measure(element);
-          sc.check(fitsViewport(detail), "PWA displays the fare or stop without clipping", { screen: screen.name, name, ...detail });
-          await shot(page, `${prefix}-${name}.png`);
-        }
-      }
+    await page.setViewportSize({ width: 320, height: 844 });
+    for (const profile of selectedProfiles) {
+      await applyAppearance(page, { ...profile, font: "xlarge" });
+      await visit(profile);
     }
   } catch (error) {
     errors.push(error);
@@ -222,4 +211,37 @@ export async function verifyPwaLayoutPhase(sc, { page, phase, bookingId, request
   }
   if (errors.length === 1) throw errors[0];
   if (errors.length) throw new AggregateError(errors, "PWA layout checks and restoration");
+}
+
+export function verifyPwaLayoutPhase(sc, { page, phase, bookingId, requestId, driver, price, stopNames, route, passengerName }) {
+  const screensForPhase = { offered: offeredScreens, confirmed: confirmedScreens, completed: completedScreens };
+  const screens = screensForPhase[phase]({ driver, bookingId, requestId, price, stopNames, route, passengerName });
+  return runPwaLayouts(page, profiles.map(([lang, theme]) => ({ lang, theme })), async profile => {
+    for (const screen of screens) {
+      await page.goto(PWA + screen.path);
+      const control = await screen.open(page, profile.lang === "ru");
+      await inspectControl(sc, control, profile, screen);
+      const prefix = `pwa-layout-${screen.name.replaceAll(" ", "-")}-${profile.lang}-${profile.theme}`;
+      await shot(page, `${prefix}.png`);
+      for (const [name, element] of screen.details?.(page) ?? []) {
+        await element.waitFor({ state: "visible" });
+        await element.scrollIntoViewIfNeeded();
+        const detail = await measure(element);
+        sc.check(fitsViewport(detail), "PWA displays the fare or stop without clipping", { screen: screen.name, name, ...detail });
+        await shot(page, `${prefix}-${name}.png`);
+      }
+    }
+  });
+}
+
+export function verifyPwaRecoveryLayout(sc, page, { lang, theme }, run) {
+  return runPwaLayouts(page, [{ lang, theme }], profile =>
+    run({
+      lang,
+      inspectRecovery: async label => {
+        const screen = { name: "offer-recovery", action: true };
+        await inspectControl(sc, button(page, label), profile, screen);
+        await shot(page, `pwa-layout-${screen.name}-${lang}-${theme}.png`);
+      },
+    }));
 }

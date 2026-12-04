@@ -182,28 +182,29 @@ async function visitAndroidScreens(sc, profile, fixture) {
   await observe(sc, profile, "history", fixture.route);
 }
 
-export async function verifyAndroidLayoutPhase(sc, fixture) {
+const profiles = [
+  { lang: "ru", theme: "light", font: "1.35" },
+  { lang: "ru", theme: "dark", font: "1.35" },
+  { lang: "ba", theme: "dark", font: "1.35" },
+  { lang: "ba", theme: "light", font: "1.35" },
+  { lang: "ba", theme: "dark", font: "2.0" },
+];
+
+async function runAndroidLayouts(selectedProfiles, visit, reopen) {
   const restoreDisplay = prepareDisplay();
   const previousAppearance = await readAndroidAppearance();
-  const profiles = [
-    { lang: "ru", theme: "light", font: "1.35" },
-    { lang: "ru", theme: "dark", font: "1.35" },
-    { lang: "ba", theme: "dark", font: "1.35" },
-    { lang: "ba", theme: "light", font: "1.35" },
-    { lang: "ba", theme: "dark", font: "2.0" },
-  ];
   const errors = [];
   try {
     A.sh("wm density 420", { quiet: true });
     A.sh("wm size 840x1920", { quiet: true });
     A.resetSizeCache();
-    for (const profile of profiles) {
+    for (const profile of selectedProfiles) {
       A.sh(`settings put system font_scale ${profile.font}`, { quiet: true });
       assert.equal(Number(A.sh("settings get system font_scale", { quiet: true }).trim()), Number(profile.font));
       assert.deepEqual(A.screenSize(), [840, 1920]);
       await chooseAndroidTheme(profile);
       await chooseAndroidFont(profile.lang, "normal");
-      await visitAndroidScreens(sc, { ...profile, appFont: "normal" }, fixture);
+      await visit({ ...profile, appFont: "normal" });
     }
   } catch (error) {
     errors.push(error);
@@ -215,15 +216,27 @@ export async function verifyAndroidLayoutPhase(sc, fixture) {
     async () => chooseAndroidFont(await openAndroidSettings(), previousAppearance.appFont),
     async () => assert.deepEqual(await readAndroidAppearance(), previousAppearance),
   ];
-  if (fixture.phase === "confirmed" && !fixture.driver) {
-    restore.push(async () => {
-      bookingDestination(fixture, "booking");
-      await A.scrollTap(labels[previousAppearance.lang].openTrip, { bottom: 0.96 });
-    });
-  }
+  if (reopen) restore.push(() => reopen(previousAppearance));
+
   for (const step of restore) {
     try { await step(); } catch (error) { errors.push(error); }
   }
   if (errors.length === 1) throw errors[0];
   if (errors.length) throw new AggregateError(errors, "Android layout checks and restoration");
+}
+
+export function verifyAndroidLayoutPhase(sc, fixture) {
+  const reopen = fixture.phase === "confirmed" && !fixture.driver ? async ({ lang }) => {
+    bookingDestination(fixture, "booking");
+    await A.scrollTap(labels[lang].openTrip, { bottom: 0.96 });
+  } : undefined;
+  return runAndroidLayouts(profiles, profile => visitAndroidScreens(sc, profile, fixture), reopen);
+}
+
+export function verifyAndroidRecoveryLayout(sc, { lang, theme }, run) {
+  return runAndroidLayouts([{ lang, theme, font: "1.35" }], profile =>
+    run({
+      lang,
+      inspectRecovery: label => observe(sc, profile, "offer-recovery", label, { action: true }),
+    }));
 }

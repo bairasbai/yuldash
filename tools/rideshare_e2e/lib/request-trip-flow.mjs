@@ -52,17 +52,21 @@ async function sendPwaOffer(page, price, passenger) {
   await card.getByText("Отклик отправлен", { exact: true }).waitFor({ timeout: 20000 });
 }
 
-async function acceptDisplayedOffer(sc, { pair, page, request, offer, price, acceptFault }) {
+async function acceptDisplayedOffer(sc, {
+  pair, page, request, offer, price, acceptFault, lang = "ru", inspectRecovery,
+}) {
   const android = pair === "A";
-  const accept = /^Поехать\s+с\s+ним$/;
-  const openBooking = /^Открыть бронь$/;
+  const ba = lang === "ba";
+  const accept = ba ? /^Уның\s+менән\s+барырға$/ : /^Поехать\s+с\s+ним$/;
+  const openBooking = ba ? /^Бронде асыу$/ : /^Открыть бронь$/;
+  const tripTitle = ba ? "Минең сәфәр" : "Моя поездка";
   const path = "/responses/" + offer.id + "/accept";
   const responses = "/requests/" + request.id + "/responses";
 
   if (android) {
     await AF.goHome();
-    await AF.nav("Заявка");
-    await A.scrollTap("Посмотреть отклики");
+    await AF.nav(ba ? "Ғариза" : "Заявка");
+    await A.scrollTap(ba ? "Яуаптарҙы ҡарау" : "Посмотреть отклики");
     await A.scrollTo(`${price} ₽`);
   } else {
     await page.goto(P.PWA + responses);
@@ -109,8 +113,10 @@ async function acceptDisplayedOffer(sc, { pair, page, request, offer, price, acc
     sc.check(beforeWrite ? interrupted.status === "offered" && interrupted.booking_id == null :
       interrupted.status === "accepted" && interrupted.booking_id > 0,
       "server state agrees with the point at which the exchange was interrupted");
-    await clickAction(beforeWrite ? accept : openBooking, beforeWrite ? "retry the same offer manually" : "open the booking already saved");
-    if (android) await A.waitFor("Моя поездка", { timeout: 20000 });
+    const recoveryAction = beforeWrite ? accept : openBooking;
+    await inspectRecovery?.(recoveryAction);
+    await clickAction(recoveryAction, beforeWrite ? "retry the same offer manually" : "open the booking already saved");
+    if (android) await A.waitFor(tripTitle, { timeout: 20000 });
     else await page.waitForURL(/\/trip\/\d+/, { timeout: 20000 });
     const finalWrites = (await wireSince(offset)).filter(relevant);
     sc.check(beforeWrite ? finalWrites.length === 2 && finalWrites[1].status === 200 : finalWrites.length === 1,
@@ -120,14 +126,14 @@ async function acceptDisplayedOffer(sc, { pair, page, request, offer, price, acc
         "readback keeps the original booking ID");
     }
   } else if (android) {
-    await A.waitFor("Моя поездка", { timeout: 20000 });
+    await A.waitFor(tripTitle, { timeout: 20000 });
   } else {
     await page.waitForURL(/\/trip\/\d+/, { timeout: 20000 });
   }
 }
 
 export async function acceptTripRequest(sc, {
-  pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price, acceptFault, inspectOffer,
+  pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price, acceptFault, inspectOffer, runRecovery,
 }) {
   const passenger = userIdOf(passAcc);
   const driver = userIdOf(driverAcc);
@@ -153,8 +159,9 @@ export async function acceptTripRequest(sc, {
   sc.facts.offer_id = offer.id;
   await inspectOffer?.({ request, offer });
 
+  const acceptOffer = layout => acceptDisplayedOffer(sc, { pair, page, request, offer, price, acceptFault, ...layout });
   await sc.step("passenger accepts the displayed offer", () =>
-    acceptDisplayedOffer(sc, { pair, page, request, offer, price, acceptFault }));
+    runRecovery ? runRecovery(acceptOffer) : acceptOffer());
 
   const accepted = q1("SELECT status, booking_id FROM requestresponse WHERE id = ?", offer.id);
   const booked = q1("SELECT id, ride_id, status, seats, price, pickup_stop, dropoff_stop, confirmed_at FROM booking WHERE id = ?", accepted.booking_id);
