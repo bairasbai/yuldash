@@ -143,6 +143,99 @@ def test_numbered_stops_publish_search_book_and_reverse(client, user_factory):
     assert reverse["waypoints"] == draft["waypoints"]
 
 
+@pytest.fixture
+def pilot_order(monkeypatch):
+    # Positions are synthetic. The same position represents a spur and its attachment.
+    from app.config import settings
+
+    origin = "Сибай"
+    stop = "Мукасово 1-е (Баймакский р-н)"
+    spur = "Мукасово 2-е (Баймакский р-н)"
+    farther_spur = "2-е Туркменево (Баймакский р-н)"
+    destination = "Кусеево (Баймакский р-н)"
+    monkeypatch.setattr(settings, "rideshare_pilot_stop_order", {
+        origin: 0, stop: 1, spur: 1, "Ахмерово (Баймакский р-н)": 2,
+        "1-е Туркменево (Баймакский р-н)": 3, farther_spur: 3,
+        "Большебасаево (Баймакский р-н)": 4, "Исянбетово (Баймакский р-н)": 4,
+        destination: 5,
+    })
+    return origin, stop, spur, farther_spur, destination
+
+
+def test_pilot_order_checks_publication_in_both_directions(client, user_factory, pilot_order):
+    origin, stop, spur, farther_spur, destination = pilot_order
+    driver = user_factory("Водитель полигона", role=UserRole.driver)
+    depart = (utcnow() + timedelta(days=36)).replace(hour=8, tzinfo=timezone.utc)
+
+    for reverse in (False, True):
+        start, end = (destination, origin) if reverse else (origin, destination)
+        waypoints = [farther_spur, spur, stop] if reverse else [stop, spur, farther_spur]
+        request = {
+            "from_city": start, "to_city": end, "depart_at": depart.isoformat(),
+            "seats_total": 2, "price": 0, "waypoints": " | ".join(reversed(waypoints)),
+        }
+        rejected = client.post("/rides", headers=driver["auth"], json=request)
+        if rejected.status_code == 200:
+            _MY_RIDES.append(rejected.json()["id"])
+        assert rejected.status_code == 400, rejected.text
+        assert rejected.json()["detail"]["code"] == "pilot_route_backtracking"
+
+        accepted = _publish(client, driver, f"pilot-{reverse}", waypoints=" | ".join(waypoints),
+                            frm=start, to=end, depart=depart.isoformat(), pin=False)
+        template = client.get(f"/rides/{accepted['id']}/return-template", headers=driver["auth"])
+        assert template.status_code == 200, template.text
+        assert template.json()["waypoints"] == " | ".join(reversed(waypoints))
+
+        pickup, dropoff = (farther_spur, spur) if reverse else (spur, farther_spur)
+        query = {"from_city": pickup, "to_city": dropoff, "date": local_date(depart).isoformat()}
+        found = client.get("/rides", params=query)
+        assert found.status_code == 200, found.text
+        items = found.json()
+        visible = next(item for item in (items["items"] if isinstance(items, dict) else items)
+                       if item["id"] == accepted["id"])
+        assert (visible["matched_stop"], visible["matched_dropoff_stop"]) == (pickup, dropoff)
+        passenger = user_factory("Пассажир ответвления")
+        reversed_section = _book(client, passenger, accepted["id"], pickup_stop=dropoff, dropoff_stop=pickup)
+        assert reversed_section.status_code == 400, reversed_section.text
+        booking = _book(client, passenger, accepted["id"], pickup_stop=pickup, dropoff_stop=dropoff)
+        assert booking.status_code == 200, booking.text
+        assert (booking.json()["pickup_stop"], booking.json()["dropoff_stop"]) == (pickup, dropoff)
+
+
+@pytest.mark.parametrize(("invalid_stop", "code"), [
+    ("Ахмерово (Бакалинский р-н)", "pilot_route_stop_unknown"),
+    ("Ахмерово", "pilot_route_stop_unknown"),
+    ("Мукасово 1-е", "pilot_route_backtracking"),
+])
+def test_pilot_order_does_not_guess_namesakes_or_accept_duplicates(
+    client, user_factory, pilot_order, invalid_stop, code,
+):
+    origin, stop, _, _, destination = pilot_order
+    driver = user_factory("Проверка остановки", role=UserRole.driver)
+    result = client.post("/rides", headers=driver["auth"], json={
+        "from_city": origin, "to_city": destination, "depart_at": _when(), "seats_total": 2,
+        "price": 0, "waypoints": f"{stop} | {invalid_stop}",
+    })
+    if result.status_code == 200:
+        _MY_RIDES.append(result.json()["id"])
+    assert result.status_code == 400, result.text
+    assert result.json()["detail"]["code"] == code
+
+
+@pytest.mark.parametrize("enable", [False, True])
+def test_pilot_order_leaves_off_and_other_corridors_unchanged(client, user_factory, monkeypatch, pilot_order, enable):
+    from app.config import settings
+
+    origin, stop, spur, farther_spur, destination = pilot_order
+    if not enable:
+        monkeypatch.setattr(settings, "rideshare_pilot_stop_order", {})
+    driver = user_factory("Водитель обычного рейса", role=UserRole.driver)
+    waypoints = f"{farther_spur} | {spur} | {stop}"
+    ride = _publish(client, driver, "without-pilot-check", waypoints=waypoints,
+                    frm=origin, to="Баймак" if enable else destination, pin=False)
+    assert ride["waypoints"] == waypoints
+
+
 def test_numbered_catalog_names_require_an_unambiguous_full_match():
     first = SimpleNamespace(name_ru="Мукасово 1-е", name_ba=None, district="Баймакский р-н")
     other = SimpleNamespace(name_ru="Мукасово 1-е", name_ba=None, district="Другой район")

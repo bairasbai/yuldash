@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, StrictInt, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_JWT_SECRET = "dev-secret-change-me"
@@ -108,6 +108,7 @@ class Settings(BaseSettings):
     rideshare_replacement_enabled: bool = False
     rideshare_disruption_enabled: bool = False
     rideshare_detour_agreement_enabled: bool = False
+    rideshare_pilot_stop_order: dict[str, StrictInt] = Field(default_factory=dict)
     order_stuck_hours: int = 6               # заказ «в пути» дольше N часов → авто-закрытие (телефон сел)
     order_offer_stale_min: int = 3           # оффер висит дольше N минут без ответа → двигаем дальше
     order_wait_max_min: int = 20             # сколько максимум ждём машину в очереди «рядом никого»
