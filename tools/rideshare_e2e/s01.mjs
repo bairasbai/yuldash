@@ -1,6 +1,6 @@
 // W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|passport-confirmed|passport-onboard|passport-online-restart]
+// node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
@@ -9,6 +9,8 @@ import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
 import { checkDriverCabinetWindow, checkDriverReceiptWindow } from "./lib/receipt-contact-window.mjs";
 import { enterAndroidMeetingNotes, enterPwaMeetingNotes, verifyMeetingContactBoundary } from "./lib/meeting-contact-privacy.mjs";
+import { verifyAndroidLayoutPhase } from "./lib/android-layout-matrix.mjs";
+import { verifyPwaLayoutPhase } from "./lib/pwa-layout-matrix.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
@@ -28,18 +30,19 @@ const accountPrivacy = mode === "privacy-account";
 const contactWindow = mode === "privacy-window";
 const meetingPrivacy = mode === "privacy-meeting";
 const privacyProbe = guestMode || accountPrivacy || contactWindow || meetingPrivacy;
-if ((viaRequest || decision || driverRecovery || privacyProbe) && process.argv[4] !== "pilot") {
+const layoutProbe = mode === "client-layout";
+if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
 }
-const probe = viaRequest || decision || driverRecovery || privacyProbe ? undefined : mode;
+const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe ? undefined : mode;
 const passportStages = {
   "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
 };
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
-const requirement = viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" : privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }) });
+const requirement = viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" : privacyProbe ? "W1-E2E-05" : layoutProbe ? "W1-E2E-06" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -151,7 +154,7 @@ await runScenario(sc, async () => {
   await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
-  const depart = ufaClock(20, deviceZone);
+  const depart = ufaClock(layoutProbe ? 75 : 20, deviceZone);
 
   // 1. Publication
   await sc.step("publish ride with two stops", async () => {
@@ -171,6 +174,16 @@ await runScenario(sc, async () => {
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
 
   const pid = userIdOf(passAcc);
+  const layoutPhase = async (phase, bookingId) => {
+    const androidDriver = pair === "B";
+    const fixture = { phase, bookingId, route };
+    await sc.step(`PWA narrow layout with large text (${phase})`, () => verifyPwaLayoutPhase(sc, {
+      ...fixture, page, driver: !androidDriver, price: `${PRICE} ₽`, stopNames: [pickup, dropoff],
+    }));
+    await sc.step(`Android narrow layout with large text (${phase})`, () => verifyAndroidLayoutPhase(sc, {
+      ...fixture, driver: androidDriver, price: PRICE, segment: section, userId: androidDriver ? userIdOf(driverAcc) : pid,
+    }));
+  };
   const meetingBoundary = booking => verifyMeetingContactBoundary(sc, {
     pair, page, booking, passenger: passAcc.firstName, passengerPhone: passAcc.phone, notes: meetingNotes,
   });
@@ -283,6 +296,7 @@ await runScenario(sc, async () => {
 
   if (acceptFault) return verifyRecoveredRequestRestart({ b, page, route, passengerName: passAcc.firstName, before: requestBaseline });
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
+  if (layoutProbe) await layoutPhase("confirmed", b.id);
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
@@ -443,6 +457,7 @@ await runScenario(sc, async () => {
     if (pair === "A") { await AF.passengerHistory({ route }); await P.driverArchive(page, { route }); }
     else { await AF.driverArchive({ route }); await P.passengerHistory(page, { route }); }
   });
+  if (layoutProbe) await layoutPhase("completed", b.id);
   const rideAfter = q1("SELECT seats_left, status FROM ride WHERE id = ?", ride.id);
   const others = q("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id)[0].n;
   sc.check(others === 1, "no extra bookings on the ride", { bookings: others });

@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { A, AF } from "./stand.mjs";
+
+const labels = {
+  ru: {
+    settings: "Настройки", language: "Язык", cabinet: "Кабинет водителя",
+    cabinetEntry: "Маршруты, проверка и поднятие", search: "Найти попутку",
+    trips: "Поездки", history: "История", archive: "Архив поездок", code: "Код посадки",
+    depart: "Я выехал", openTrip: "Открыть поездку", openReceipt: /^Квитанция( поездки)?$/, share: "Поделиться",
+    themeDialog: "Тема оформления", themes: { light: "Светлая", dark: "Тёмная", system: "Как в системе" },
+  },
+  ba: {
+    settings: "Көйләүҙәр", language: "Тел", cabinet: "Йөрөтөүсе кабинеты",
+    cabinetEntry: "Маршруттар, тикшереү һәм күтәреү", search: "Юлдаш табыу",
+    trips: "Сәфәрҙәр", history: "Тарих", archive: "Сәфәрҙәр архивы", code: "Ултырыу коды",
+    depart: "Мин сыҡтым", openTrip: "Сәфәрҙе асыу", openReceipt: /^Сәфәр квитанцияһы$/, share: "Бүлешеү",
+    themeDialog: "Биҙәлеш темаһы", themes: { light: "Яҡты", dark: "Ҡараңғы", system: "Системалағыса" },
+  },
+};
+
+function bookingDestination({ bookingId, userId }, type) {
+  A.adb(["shell", "am", "start", "-W", "-n", "com.yuldash.app/.MainActivity",
+    "--es", "type", type, "--es", "id", bookingId, "--es", "recipient_user_id", userId], { quiet: true });
+}
+
+async function openAndroidSettings() {
+  await AF.goHome();
+  await AF.nav("Профиль");
+  const settings = /^(Настройки|Көйләүҙәр)$/;
+  await A.scrollTap(settings);
+  const heading = await A.waitFor(settings);
+  return heading.text === labels.ba.settings ? "ba" : "ru";
+}
+
+async function readAndroidAppearance() {
+  const lang = await openAndroidSettings();
+  await A.scrollTo("Тема");
+  const nodes = A.dump();
+  const choices = Object.entries(labels[lang].themes).filter(([, label]) => A.find(nodes, label));
+  assert.equal(choices.length, 1, "The current theme must be visible in settings");
+  return { lang, theme: choices[0][0] };
+}
+
+async function chooseAndroidTheme(profile) {
+  const current = await openAndroidSettings();
+  if (current !== profile.lang) {
+    await A.scrollTap(labels[current].language);
+    await A.waitFor(labels[profile.lang].settings);
+  }
+  const copy = labels[profile.lang];
+  await A.scrollTap("Тема");
+  await A.waitFor(copy.themeDialog);
+  await A.tapText(copy.themes[profile.theme]);
+  await A.waitFor(copy.themeDialog, { gone: true });
+  await A.scrollTo(copy.themes[profile.theme]);
+}
+
+function prepareDisplay() {
+  assert.equal(A.SERIAL, "emulator-5584", "The layout matrix requires the owned isolated emulator");
+  assert.equal(A.sh("getprop ro.kernel.qemu", { quiet: true }).trim(), "1");
+  const size = /Override size: (\d+x\d+)/.exec(A.sh("wm size", { quiet: true }))?.[1] ?? "reset";
+  const density = /Override density: (\d+)/.exec(A.sh("wm density", { quiet: true }))?.[1] ?? "reset";
+  const font = A.sh("settings get system font_scale", { quiet: true }).trim();
+  assert.match(font, /^(null|\d+(?:\.\d+)?)$/);
+  return () => {
+    const resetFont = font === "null" ? "delete system font_scale" : `put system font_scale ${font}`;
+    const errors = [];
+    for (const command of [`wm size ${size}`, `wm density ${density}`, `settings ${resetFont}`]) {
+      try { A.sh(command, { quiet: true }); } catch (error) { errors.push(error); }
+    }
+    A.resetSizeCache();
+    if (errors.length) throw new AggregateError(errors, "Android display settings could not be restored");
+  };
+}
+
+async function observe(sc, profile, screen, label, { action = false } = {}) {
+  const node = await A.scrollTo(label, { bottom: 0.94 });
+  const visible = action ? A.actionNode(node) : node;
+  const [width, height] = A.screenSize();
+  const bounds = visible?.box;
+  const fits = bounds && bounds[0] >= 0 && bounds[2] <= width &&
+    bounds[1] >= 0 && bounds[3] <= height && bounds[2] > bounds[0] && bounds[3] > bounds[1];
+  const minActionSize = 48 * 420 / 160;
+  const reachable = !action || visible?.enabled === "true" && bounds &&
+    bounds[2] - bounds[0] >= minActionSize && bounds[3] - bounds[1] >= minActionSize;
+  sc.check(fits && reachable,
+    "Android reports usable localized control bounds on the narrow screen",
+    { screen, lang: profile.lang, theme: profile.theme, fontScale: profile.font, bounds, width, height, minActionSize });
+  A.screencap(`android-layout-${screen}-${profile.lang}-${profile.theme}-${profile.font}`);
+}
+
+async function visitAndroidScreens(sc, profile, fixture) {
+  const copy = labels[profile.lang];
+  const price = new RegExp(`\\b${fixture.price}\\s*₽`);
+  const segment = AF.containsRe(fixture.segment);
+  await AF.goHome();
+  if (fixture.phase === "confirmed") {
+    await observe(sc, profile, "search", copy.search, { action: true });
+    if (fixture.driver) {
+      await AF.nav("Профиль");
+      await A.scrollTap(copy.cabinetEntry);
+      await observe(sc, profile, "driver-cabinet", copy.cabinet);
+    }
+    bookingDestination(fixture, "booking");
+    if (!fixture.driver) {
+      await observe(sc, profile, "booking-price", price);
+      await observe(sc, profile, "booking-segment", segment);
+      await observe(sc, profile, "booking", copy.openTrip, { action: true });
+      await A.scrollTap(copy.openTrip, { bottom: 0.96 });
+    }
+    await observe(sc, profile, "active-trip-segment", segment);
+    await observe(sc, profile, "active-trip", fixture.driver ? copy.depart : copy.code, { action: fixture.driver });
+    return;
+  }
+  bookingDestination(fixture, "booking_done");
+  await A.scrollTap(copy.openReceipt, { bottom: 0.96 });
+  await A.waitFor("Квитанция");
+  await observe(sc, profile, "receipt-price", price);
+  await observe(sc, profile, "receipt-segment", segment);
+  await observe(sc, profile, "receipt", copy.share, { action: true });
+  await AF.goHome();
+  if (fixture.driver) {
+    await AF.nav("Профиль");
+    await A.scrollTap(copy.cabinetEntry);
+    await A.scrollTo(copy.archive);
+  } else {
+    await AF.nav(copy.trips);
+    await A.tapText(copy.history);
+  }
+  await observe(sc, profile, "history", fixture.route);
+}
+
+export async function verifyAndroidLayoutPhase(sc, fixture) {
+  const restoreDisplay = prepareDisplay();
+  const previousAppearance = await readAndroidAppearance();
+  const profiles = [
+    { lang: "ru", theme: "light", font: "1.35" },
+    { lang: "ru", theme: "dark", font: "1.35" },
+    { lang: "ba", theme: "dark", font: "1.35" },
+    { lang: "ba", theme: "light", font: "1.35" },
+    { lang: "ba", theme: "dark", font: "2.0" },
+  ];
+  try {
+    A.sh("wm density 420", { quiet: true });
+    A.sh("wm size 840x1920", { quiet: true });
+    A.resetSizeCache();
+    for (const profile of profiles) {
+      A.sh(`settings put system font_scale ${profile.font}`, { quiet: true });
+      assert.equal(Number(A.sh("settings get system font_scale", { quiet: true }).trim()), Number(profile.font));
+      assert.deepEqual(A.screenSize(), [840, 1920]);
+      await chooseAndroidTheme(profile);
+      await visitAndroidScreens(sc, profile, fixture);
+    }
+  } finally {
+    try {
+      restoreDisplay();
+    } finally {
+      await chooseAndroidTheme(previousAppearance);
+      if (fixture.phase === "confirmed" && !fixture.driver) {
+        bookingDestination(fixture, "booking");
+        await A.scrollTap(labels[previousAppearance.lang].openTrip, { bottom: 0.96 });
+      }
+    }
+  }
+}
