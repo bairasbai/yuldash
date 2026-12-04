@@ -49,14 +49,17 @@ async function withSyntheticContactDeadline(booking, verify) {
 
 async function checkAndroidWindow(sc, { booking, passenger, route, section, deadline }) {
   const receiptPath = `/trips/${booking.id}/receipt`;
-  const open = async () => {
-    await AF.driverCardAction({ passenger, action: /^Открыть поездку$/ });
+  const openReceipt = async () => {
     await A.scrollTap(/^Квитанция$/);
     await A.waitFor("Поездка завершена");
   };
-  await open();
+  const openedAt = await wireFrom();
+  await openReceipt();
   await A.scrollTo(section);
-  sc.check(Date.now() < deadline, "the Android driver receipt displays both personal stops while the window is open");
+  const fetched = (await wireSince(openedAt)).some(row => row.client === "android" &&
+    row.method === "GET" && row.path === receiptPath && row.status === 200);
+  sc.check(fetched && Date.now() < deadline, "the Android driver receipt displays both personal stops while the window is open",
+    { remainingMs: deadline - Date.now() });
   await sleep(Math.max(0, deadline - Date.now() - 9000));
   const beforeExpiry = A.find(A.dump(), section);
   sc.check(beforeExpiry && Date.now() < deadline, "the Android receipt still displays the section shortly before expiry");
@@ -74,7 +77,8 @@ async function checkAndroidWindow(sc, { booking, passenger, route, section, dead
     visibleAfterExpiry.some(text => text.replace(/\s+/g, " ").includes(amount)),
     "the already-open Android receipt hides the section as the window expires");
   const reopenAt = await wireFrom();
-  await open();
+  await AF.driverCardAction({ passenger, action: /^Открыть поездку$/ });
+  await openReceipt();
   const visible = await AF.screenTexts(3);
   const reread = (await wireSince(reopenAt)).some(row => row.client === "android" &&
     row.method === "GET" && row.path === receiptPath && row.status === 200);
@@ -168,6 +172,11 @@ export async function checkDriverCabinetWindow(sc, { page, booking, passenger, r
 }
 
 export async function checkDriverReceiptWindow(sc, { page, booking, passenger, route, section, android }) {
+  if (android) {
+    // Open the completed trip before starting the short synthetic access window.
+    await AF.driverCardAction({ passenger, action: /^Открыть поездку$/ });
+    await A.scrollTo(/^Квитанция$/);
+  }
   return withSyntheticContactDeadline(booking, deadline => android
     ? checkAndroidWindow(sc, { booking, passenger, route, section, deadline })
     : checkPwaWindow(sc, { page, booking, deadline }));
