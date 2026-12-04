@@ -1,6 +1,7 @@
 // Модель поездки — зеркало backend RideOut (app/schemas.py).
 // Оставлены поля, нужные первому экрану-ленте; остальные добавим по мере надобности.
-import { apiGet, apiPost } from "./client";
+import { apiCommand, apiGet, apiPost } from "./client";
+import type { TripPassOwner } from "../utils/tripPass";
 import { cancelRide as cancelDriverRide } from "./driver";
 
 import type { DriverPayMethod } from "./driverPaySettings";
@@ -178,6 +179,12 @@ export interface RideEditInput {
 /** POST /rides/{id}/edit — правка своей поездки. Пассажирам с бронью уйдёт уведомление. */
 export function editRide(id: number, body: RideEditInput): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/edit`, body);
+}
+
+export function editRideStops(id: number, body: RideEditInput, owner: TripPassOwner): Promise<Ride> {
+  return apiCommand<Ride>(`/rides/${id}/edit`, owner, {
+    method: "POST", oneShot: true, body: JSON.stringify(body),
+  });
 }
 
 export function rescheduleRide(id: number, body: {

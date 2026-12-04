@@ -25,6 +25,8 @@ async function verify(browser, lang, theme, outcome) {
   const firstVersion = "a".repeat(64);
   const laterVersion = "b".repeat(64);
   const needsConsent = ["confirm", "offer-change"].includes(outcome);
+  const freshToken = "e30." + Buffer.from('{"sub":"19"}').toString("base64url") + ".refreshed";
+  let refreshCalls = 0;
   const pageErrors = [];
   const initial = towns.slice(0, 2).map(name).join(" | ");
   let ride = {
@@ -60,8 +62,14 @@ async function verify(browser, lang, theme, outcome) {
       if (path === "/me" || path === "/me/update") return route.fulfill({ json: {
         id: 19, role: "driver", verified: true, created_at: "2026-10-01T08:00:00",
       } });
+      if (path === "/auth/refresh" && outcome === "auth") {
+        refreshCalls++;
+        return route.fulfill({ json: { access_token: freshToken, refresh_token: "local-refreshed-session" } });
+      }
       if (path === "/driver/rides") {
         if (posted.length) readsAfterPost++;
+        if (outcome === "auth" && posted.length &&
+            request.headers().authorization !== "Bearer " + freshToken) return route.fulfill({ status: 401 });
         return route.fulfill({ json: [ride] });
       }
       if (path === "/driver/bank-recipient") return route.fulfill({ status: 404, json: { detail: "Fixture" } });
@@ -73,6 +81,7 @@ async function verify(browser, lang, theme, outcome) {
       if (path === "/rides/84/edit" && request.method() === "POST") {
         const changed = request.postDataJSON();
         posted.push(changed);
+        if (outcome === "auth" && posted.length === 1) return route.fulfill({ status: 401 });
         if ((needsConsent && posted.length === 1) || (outcome === "offer-change" && posted.length === 3)) {
           return route.fulfill({ status: 409, json: { detail: {
             code: "ride_stops_offers_open", offers_count: posted.length === 1 ? 2 : 3,
@@ -150,10 +159,11 @@ async function verify(browser, lang, theme, outcome) {
         assert.deepEqual(posted, [command, firstConsent, command]);
         await confirm.click();
       }
-    } else if (outcome === "stale") {
+    } else if (outcome === "stale" || outcome === "auth") {
       await form.getByText(labels("Проверь свои изменения", "үҙгәртеүҙәреңде тикшер"), { exact: false }).waitFor();
       assert.deepEqual(posted, [command]);
       assert.equal(await stops.first().inputValue(), name(towns[2]));
+      if (outcome === "auth") assert.equal(refreshCalls, 1);
       await save.click();
     }
     await open.waitFor();
@@ -161,9 +171,10 @@ async function verify(browser, lang, theme, outcome) {
       "confirm": [command, firstConsent],
       "offer-change": [command, firstConsent, command, { ...firstConsent, open_offers_version: laterVersion }],
       "stale": [command, { ...command, expected_terms_version: 8 }],
+      "auth": [command, command],
     }[outcome] ?? [command];
     assert.deepEqual(posted, attempts);
-    assert.equal(readsAfterPost > 0, ["lost", "body", "stale", "offer-change"].includes(outcome));
+    assert.equal(readsAfterPost > 0, ["lost", "body", "stale", "offer-change", "auth"].includes(outcome));
     assert.equal(ride.waypoints, command.waypoints);
     if (outcome === "prices") {
       await page.getByRole("button", { name: "Изменить цену и комментарий", exact: true }).click();
@@ -192,6 +203,7 @@ try {
     args: ["--disable-background-networking", "--no-proxy-server"] });
   await verify(browser, "ru", "light", "confirm");
   await verify(browser, "ba", "dark", "offer-change");
+  await verify(browser, "ru", "light", "auth");
   await verify(browser, "ba", "dark", "lost");
   await verify(browser, "ru", "dark", "stale");
   await verify(browser, "ba", "light", "save");
