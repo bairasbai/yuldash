@@ -13,6 +13,7 @@ type SavedPublication = {
   series?: RideSeriesIntent;
   result?: PublicationResult;
   storageUnavailable?: boolean;
+  receiptUnavailable?: boolean;
 };
 
 export function useSavedPublication(owner: BookingCommandOwner | null, operation: RefObject<AbortController>) {
@@ -33,7 +34,11 @@ export function useSavedPublication(owner: BookingCommandOwner | null, operation
       }
       if (!command) return;
       const result = await checkRidePublication(owner, command, false, load.signal).catch(() => undefined);
-      if (result && current()) setSaved(existing => existing === initial ? { ...initial, result } : existing);
+      if ((result || command.state === "rejected") && current()) {
+        setSaved(existing => existing === initial
+          ? { ...initial, result, receiptUnavailable: !result }
+          : existing);
+      }
     }, () => {
       if (current()) setSaved({ owner, revision: null, storageUnavailable: true });
     });

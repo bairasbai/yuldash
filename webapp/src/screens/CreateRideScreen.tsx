@@ -510,7 +510,9 @@ export default function CreateRideScreen() {
     </div>
   ) : command ? (
     <div className="state">
-      <p role="status">{result?.state === "applied"
+      <p role="status">{publication?.receiptUnavailable
+        ? appText("Не удалось проверить предыдущую публикацию.", "Алдағы баҫтырыуҙы тикшереп булманы.")
+        : result?.state === "applied"
         ? recoveredRide?.status === "active" ? appText("Поездка уже опубликована.", "Сәфәр инде баҫтырылған.")
           : appText("Прежняя поездка больше не активна.", "Алдағы сәфәр инде әүҙем түгел.")
         : knownState === "applied"
@@ -530,7 +532,7 @@ export default function CreateRideScreen() {
           {appText("Начать новую публикацию", "Яңы баҫтырыуҙы башларға")}
         </button>
       )}
-      {(!terminal || (knownState === "applied" && !result)) && (
+      {(!terminal || (knownState === "applied" && !result) || publication?.receiptUnavailable) && (
         <>
           <button type="button" className="btn-soft" disabled={busy} onClick={() => void recover("check")}>
             {appText("Проверить публикацию", "Баҫтырыуҙы тикшерергә")}
