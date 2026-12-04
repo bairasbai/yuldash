@@ -12737,6 +12737,7 @@ button.settings-row:active {
 }
 .driver-ride__row {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-sm);
 }
 .driver-ride__outlined {
