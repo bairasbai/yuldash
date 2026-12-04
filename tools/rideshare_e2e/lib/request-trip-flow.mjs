@@ -133,7 +133,7 @@ async function acceptDisplayedOffer(sc, {
 }
 
 export async function acceptTripRequest(sc, {
-  pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price, acceptFault, inspectOffer, runRecovery,
+  pair, page, ride, driverAcc, passAcc, pickup, dropoff, fromChoice, toChoice, price, acceptFault, inspectOffer, runRecovery, pwaDriverPage,
 }) {
   const passenger = userIdOf(passAcc);
   const driver = userIdOf(driverAcc);
@@ -149,7 +149,7 @@ export async function acceptTripRequest(sc, {
   sc.facts.request_id = request.id;
 
   await sc.step("driver offers one seat on the existing ride", async () => {
-    if (pair === "A") await sendPwaOffer(page, price, passAcc.firstName);
+    if (pwaDriverPage || pair === "A") await sendPwaOffer(pwaDriverPage ?? page, price, passAcc.firstName);
     else await sendAndroidOffer(price, passAcc.firstName);
   });
   const offer = q1("SELECT id, ride_id, price, status, booking_id FROM requestresponse WHERE request_id = ? AND driver_id = ?", request.id, driver);

@@ -122,7 +122,7 @@ function completedScreens({ driver, bookingId, stopNames, price, route }) {
     }] : [{
       name: "trip-history", path: "/rides", action: true,
       async open(page, ru) {
-        const history = button(page, ru ? "История" : "Тарих");
+        const history = page.getByRole("tab", { name: ru ? "История" : "Тарих", exact: true });
         await history.click();
         const card = page.locator("article, .list-row, .card, li").filter({ hasText: route }).last();
         await card.getByText(price, { exact: false }).first().waitFor({ state: "visible" });
