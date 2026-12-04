@@ -140,7 +140,7 @@ async function verify(browser, lang, theme, outcome) {
     if (outcome === "prices") {
       await page.getByRole("button", { name: "Изменить цену и комментарий", exact: true }).click();
       const regularEdit = page.locator(".act-card").filter({ hasText: "Исправить поездку" });
-      await regularEdit.locator("textarea").fill("Уточнил ориентир.");
+      await regularEdit.getByRole("textbox", { name: "Комментарий", exact: true }).fill("Уточнил ориентир.");
       await regularEdit.getByRole("button", { name: "Сохранить", exact: true }).click();
       await open.waitFor();
       assert.deepEqual(posted, [command, { comment: "Уточнил ориентир.", expected_terms_version: 8 }]);
