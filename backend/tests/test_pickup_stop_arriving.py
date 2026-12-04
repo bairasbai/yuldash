@@ -378,8 +378,9 @@ def test_old_ride_with_only_bad_stops_keeps_pr184_rules(client, user_factory, re
 
 # ── Окно живой точки у брони на остановке ──
 
-def _unit(stop_place, *, status=BookingStatus.confirmed, phase="", arriving_at=None, stops=STOPS):
-    depart = utcnow().replace(microsecond=0) + timedelta(days=1)
+def _unit(stop_place, *, status=BookingStatus.confirmed, phase="", arriving_at=None, stops=STOPS, depart=None):
+    if depart is None:
+        depart = utcnow().replace(microsecond=0) + timedelta(days=1)
     ride = Ride(driver_id=1, from_city="Сибай", to_city="Акъяр", depart_at=depart, waypoints=stops,
                 from_lat=52.716, from_lng=58.664, to_lat=51.872, to_lng=58.236,
                 pickup_lat=SIBAY[0], pickup_lng=SIBAY[1])
@@ -390,14 +391,14 @@ def _unit(stop_place, *, status=BookingStatus.confirmed, phase="", arriving_at=N
 
 def test_stop_window_opens_later_and_not_from_departed(client):
     ride, b, depart = _unit("Ургаза")
-    start_ride, start_b, _ = _unit("")
+    start_ride, start_b, _ = _unit("", depart=depart)
     hour_before = depart - timedelta(hours=1)
     assert trip_is_live(start_b, start_ride, now=hour_before) is True, "у начала — за час, как раньше"
     assert trip_is_live(b, ride, now=hour_before) is False, "у остановки — позже: машина ещё у дома"
     opens = hour_before + timedelta(hours=KM_TO_URGAZA / settings.stop_fast_kmh)
     assert trip_is_live(b, ride, now=opens - timedelta(minutes=1)) is False
     assert trip_is_live(b, ride, now=opens + timedelta(minutes=1)) is True
-    departed_ride, departed_b, _ = _unit("Ургаза", phase="departed")
+    departed_ride, departed_b, _ = _unit("Ургаза", phase="departed", depart=depart)
     assert trip_is_live(departed_b, departed_ride, now=hour_before) is False, "«Выехал» окно остановки не открывает"
 
 
