@@ -107,17 +107,22 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
       minutesAgo(11), booking.id, ride.id);
     if (!android) await page.reload();
     await openTrip();
+    let confirmationButton;
     if (android) {
       await A.scrollTap(/^Не пришёл$/, { swipeFrom: 0.62 });
-      await A.waitFor("Да, не пришёл");
+      confirmationButton = await A.waitFor("Да, не пришёл");
     } else {
       await P.click(page, P.btn(page, /^Не пришёл$/), "review no-show consequences");
       await P.btn(page, /^Да, не пришёл$/).waitFor({ timeout: 20000 });
     }
     sc.check(state().status === "confirmed" && (await writes(noShowPath)).length === 0,
       "reviewing the no-show dialog does not change the booking");
-    if (android) await A.tapEnabledText("Да, не пришёл");
-    else await P.click(page, P.btn(page, /^Да, не пришёл$/), "confirm no-show");
+    if (android) {
+      A.screencap("android-no-show-confirmation");
+      A.tapXY(...A.center(confirmationButton));
+    } else {
+      await P.click(page, P.btn(page, /^Да, не пришёл$/), "confirm no-show");
+    }
 
     const deadline = Date.now() + 20000;
     let commands = [];
