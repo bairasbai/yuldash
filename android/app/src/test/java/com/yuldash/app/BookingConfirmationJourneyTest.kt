@@ -22,6 +22,7 @@ import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.data.Outbox
 import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.awaitOfflineWriteSnapshotReset02
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
@@ -128,7 +129,8 @@ class BookingConfirmationJourneyTest {
         BookingCommandApi.init(context.getSharedPreferences("booking_confirmation_journey_commands", Context.MODE_PRIVATE).apply {
             edit().clear().commit()
         })
-        ApiClient.testTimeoutMs = 1000
+        // The fixture tests server refusals explicitly. A slow loopback read must not act as a refusal.
+        ApiClient.testTimeoutMs = 5_000
         vm = ViewModelProvider(owner, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T =
                 YuldashViewModel(SavedStateHandle(mapOf("yuldash_screen" to "Home", "yuldash_tab" to "Map"))) as T
@@ -138,10 +140,14 @@ class BookingConfirmationJourneyTest {
     @After fun cleanup() {
         compose.runOnIdle { stage.value = -1 }
         owner.viewModelStore.clear()
-        ApiClient.logout()
-        ApiClient.resetForTest()
-        ApiClient.testTimeoutMs = null
-        server.shutdown()
+        try {
+            ApiClient.logout()
+            awaitOfflineWriteSnapshotReset02()
+        } finally {
+            ApiClient.resetForTest()
+            ApiClient.testTimeoutMs = null
+            server.shutdown()
+        }
     }
 
     @Test fun publicZeroSeatsCannotSubmitEvenWithDefaultActiveFlag() {
@@ -200,8 +206,15 @@ class BookingConfirmationJourneyTest {
         assertEquals(1, bookingBodies.size)
         assertEquals(7, JSONObject(bookingBodies.single()).getInt("ride_id"))
 
-        compose.runOnIdle { stage.value = -1 }
-        compose.runOnIdle { ApiClient.logout(); ApiClient.saveToken(TripPassAuthorityFixture.jwt(9)); stage.value = 1 }
+        compose.runOnIdle {
+            stage.value = -1
+            ApiClient.logout()
+        }
+        awaitOfflineWriteSnapshotReset02()
+        compose.runOnIdle {
+            ApiClient.saveToken(TripPassAuthorityFixture.jwt(9))
+            stage.value = 1
+        }
         compose.waitUntil(15000) {
             settle()
             requests.any { it.first == "GET /driver/bookings" }
@@ -224,9 +237,12 @@ class BookingConfirmationJourneyTest {
         compose.onAllNodesWithText("Подтвердить").assertCountEquals(0)
 
         // Reopen the same booking via the production restoration path. Login itself is fixture setup.
-        compose.runOnIdle { stage.value = -1 }
         compose.runOnIdle {
+            stage.value = -1
             ApiClient.logout()
+        }
+        awaitOfflineWriteSnapshotReset02()
+        compose.runOnIdle {
             ApiClient.saveToken(TripPassAuthorityFixture.jwt(7))
             vm.selectedRide.value = null
             vm.activeTrip.value = null
@@ -268,14 +284,29 @@ class BookingConfirmationJourneyTest {
         compose.onNodeWithText("Поездка завершена").performClick()
         compose.waitUntil(15000) { tripStatuses.contains("done") }
         assertEquals("пассажир сам посадку не отмечает", listOf("arrived", "done"), tripStatuses.toList())
-        compose.waitUntil(15000) {
-            settle()
-            runCatching {
-                compose.onNodeWithTag("rideshareCompletedList").performScrollToNode(hasTestTag("rideshareStar5"))
-                compose.onNodeWithTag("rideshareStar5").assertIsDisplayed().assertIsEnabled()
-            }.isSuccess
+        val completedList = compose.onNodeWithTag("rideshareCompletedList")
+        val ratingStar = compose.onNodeWithTag("rideshareStar5")
+        var lastRatingFailure: Throwable? = null
+        try {
+            compose.waitUntil(15000) {
+                settle()
+                val rating = runCatching {
+                    completedList.performScrollToNode(hasTestTag("rideshareStar5"))
+                    ratingStar.assertIsDisplayed().assertIsEnabled()
+                }
+                lastRatingFailure = rating.exceptionOrNull()
+                rating.isSuccess
+            }
+        } catch (failure: ComposeTimeoutException) {
+            val reason = lastRatingFailure?.message?.lineSequence()?.firstOrNull { it.isNotBlank() }
+            val terminal = OfflineTripSnapshots.terminal(42)?.status
+            throw AssertionError(
+                "Не открылась оценка: stage=${stage.value}, screen=${vm.screen.value}, " +
+                    "terminal=$terminal, responses=$responseLedger, control=$reason",
+                failure,
+            )
         }
-        compose.onNodeWithTag("rideshareStar5").performClick()
+        ratingStar.performClick()
         // Выбор звезды и включение кнопки — разные кадры; не отправляем на ещё выключенную кнопку.
         compose.waitUntil(15000) {
             settle()
