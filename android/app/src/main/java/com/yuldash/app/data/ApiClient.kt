@@ -1319,9 +1319,11 @@ object ApiClient {
      * [arrayResponse] — ответ должен быть массивом ещё до обёртки в `items`.
      */
     internal suspend fun authorized(method: String, path: String, body: JSONObject?, owner: Long, oneShot: Boolean = false,
-        idempotencyKey: String? = null, arrayResponse: Boolean = false): Result<JSONObject> =
+        idempotencyKey: String? = null, arrayResponse: Boolean = false, freshRead: Boolean = false,
+        retryOnNetwork: Boolean = true, withoutAuthReplay: Boolean = false): Result<JSONObject> =
         call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey,
-            singleAttemptMutation = oneShot, arrayResponse = arrayResponse)
+            singleAttemptMutation = oneShot, arrayResponse = arrayResponse, freshRead = freshRead,
+            retryOnNetwork = retryOnNetwork, withoutAuthReplay = withoutAuthReplay)
 
     /** Ключ повтора SOS/«застрял» ([SafetyApi]) — только во входе [owner]; null — вход сменился или его нет. */
     internal fun prepareSafetyIntent(owner: Long, body: JSONObject, scope: String): String? =
@@ -2426,16 +2428,9 @@ object ApiClient {
         }
     }
 
-    /** Мои активные поездки (для выбора, какую поднять). */
-    /** Поездки водителя. status=null/"active" — активные (как раньше, для Boost);
-     *  "done"/"cancelled"/"all" — для раздела «Архив» в кабинете. */
-    suspend fun getDriverRides(status: String? = null): Result<List<RideDto>> {
-        val q = if (status.isNullOrBlank()) "" else "?status=$status"
-        return call("GET", "/driver/rides$q", null, auth = true).mapCatching { obj ->
-            val arr = obj.getJSONArray("items")
-            (0 until arr.length()).map { arr.getJSONObject(it).toRideDto() }
-        }
-    }
+    /** Активные рейсы для Boost, завершённые или отменённые для архива кабинета. */
+    suspend fun getDriverRides(status: String? = null): Result<List<RideDto>> =
+        call("GET", driverRidesPath(status), null, auth = true).mapCatching(::parseDriverRides)
 
     /** F1: снять поездку (сломался/передумал). Сервер каскадно отменяет брони и шлёт пуши пассажирам. */
     suspend fun cancelRide(rideId: Int): Result<Unit> =

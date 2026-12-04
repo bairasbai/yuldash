@@ -2,6 +2,7 @@ package com.yuldash.app.data
 
 import android.app.Application
 import android.content.SharedPreferences
+import com.yuldash.app.stopEditNeedsVerification
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
@@ -20,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 class ApiClientRefreshReplayTest {
     private lateinit var server: MockWebServer
     private val attempts = CopyOnWriteArrayList<JSONObject>()
+    private val stopEditRequests = CopyOnWriteArrayList<String>()
     private var failResponse = true
     private var persistedAtRequest = false
     private val prefsField = ApiClient::class.java.getDeclaredField("prefs").apply { isAccessible = true }
@@ -43,6 +45,18 @@ class ApiClientRefreshReplayTest {
                             prefs().getString("refresh_rotation_token", null) == "old-refresh"
                         if (failResponse) MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
                         else json("""{"access_token":"new-access","refresh_token":"new-refresh"}""")
+                    }
+                    "/rides/42/edit" -> {
+                        stopEditRequests.add("POST")
+                        if (request.getHeader("Authorization") == "Bearer new-access") json() else json(code = 401)
+                    }
+                    "/driver/rides?status=all" -> {
+                        stopEditRequests.add("GET")
+                        if (request.getHeader("Authorization") != "Bearer new-access") json(code = 401)
+                        else json("""
+                            [{"id":42,"from_city":"Сибай","to_city":"Кусеево","depart_at":"2026-12-21T10:00:00",
+                              "terms_version":0,"price":600,"waypoints":"","stop_prices":[],"stop_boarding_minutes":[]}]
+                        """.trimIndent())
                     }
                     "/auth/logout" -> json()
                     else -> json(code = if (request.getHeader("Authorization") == "Bearer new-access") 200 else 401)
@@ -77,6 +91,23 @@ class ApiClientRefreshReplayTest {
         assertEquals("new-refresh", prefs().getString("refresh_token", null))
         assertFalse(prefs().contains("refresh_rotation_id"))
         assertFalse(prefs().contains("refresh_rotation_token"))
+    }
+
+    @Test fun expiredStopEditRefreshesOnlyDuringVerification() = runBlocking {
+        failResponse = false
+        val generation = ApiClient.queueSessionGeneration()
+        val failure = ApiClient.editRideStops(
+            42, listOf("Баймак"), emptyList(), emptyList(), 0, openOffersVersion = null, generation = generation,
+        ).exceptionOrNull() as ApiException
+        assertEquals(401, failure.status)
+        assertTrue(stopEditNeedsVerification(failure))
+        assertEquals(listOf("POST"), stopEditRequests.toList())
+        assertTrue(attempts.isEmpty())
+
+        val current = ApiClient.getDriverRideForStopEdit(42, generation).getOrThrow()
+        assertTrue(current.waypoints.isEmpty())
+        assertEquals(listOf("POST", "GET", "GET"), stopEditRequests.toList())
+        assertEquals(1, attempts.size)
     }
 
     @Test fun coldInitializationReusesPersistedIntent() = runBlocking {

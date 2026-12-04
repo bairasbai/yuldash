@@ -1796,6 +1796,10 @@ internal fun DriverCabinetScreen(
                         }
                 }
             },
+            onStopsSaved = { updated ->
+                driverRides = driverRides.map { if (it.id == updated.id) updated else it }
+                ridesReload++
+            },
             taxiApplication = taxiApp,
             taxiAppLoaded = taxiAppLoaded,
             onTaxiOnboarding = onTaxiOnboarding,
@@ -2946,6 +2950,7 @@ internal fun DriverCabinetContent(
     onCompleteRide: (Int) -> Unit = {},   // F1: завершить рейс (id)
     // id, цена, текст, «сзади двое», «переднее», цены остановок (RS-02 Б), версия условий; null — не менялось
     onEditRide: (Int, Int?, String?, Boolean?, Boolean?, List<Int>?, Long?, List<Int>?, Boolean) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onStopsSaved: (Ride) -> Unit = {},
     onDepartRide: suspend (Int) -> Result<Unit> = { Result.success(Unit) },
     modifier: Modifier = Modifier,
     debt: com.yuldash.app.data.DriverDebtDto? = null,
@@ -3010,6 +3015,7 @@ internal fun DriverCabinetContent(
     }
     // F3: какая поездка правится сейчас (null = диалог закрыт).
     var editing by remember { mutableStateOf<Ride?>(null) }
+    var editingStops by remember(boardingOwner) { mutableStateOf<Ride?>(null) }
     val ridingList = rememberRidingFocusList(focusRiding, driverBookings.any { it.status in setOf("confirmed", "onboard") }, onFocusRidingDone)
     LazyColumn(
         state = ridingList,
@@ -3209,29 +3215,13 @@ internal fun DriverCabinetContent(
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
                     RideBoardingActions(ride, onDepartRide)
                     RideLegsLoad(ride)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { ride.id.toIntOrNull()?.let(onCompleteRide) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) { Text(appText("Завершить рейс", "Рейсты тамамлау"), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
-                        OutlinedButton(
-                            onClick = { cancelTarget = ride },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) { Text(appText("Снять поездку", "Сәфәрҙе алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
-                    }
-                    // F3: правка цены и комментария. Если поездку уже забронировали — сервер
-                    // разрешит только снизить цену и поправить комментарий (иначе понятная ошибка).
-                    TextButton(
-                        onClick = { editing = ride },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = CanonGreen2)
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = appText("Изменить поездку", "Сәфәрҙе үҙгәртеү"), modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(appText("Изменить цену и комментарий", "Хаҡ һәм аңлатма үҙгәртеү"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
+                    DriverRideCabinetActions(
+                        ride,
+                        onComplete = { ride.id.toIntOrNull()?.let(onCompleteRide) },
+                        onCancel = { cancelTarget = ride },
+                        onEditPrice = { editing = ride },
+                        onEditStops = { editingStops = ride },
+                    )
                     // Поездка висит без броней — сервер знает почему: нет фото, не пройдена
                     // проверка, цена выше средней, нет описания. Молчит, когда всё хорошо.
                     ride.id.toIntOrNull()?.let { rid -> RideTipsCard(rid) }
@@ -3439,6 +3429,16 @@ internal fun DriverCabinetContent(
     }
 
     editing?.let { RideEditDialog(it, onDismiss = { editing = null }, onSave = onEditRide, onRescheduled = { editing = null; onRetryRides() }) }
+    editingStops?.let { ride ->
+        RideStopsEditDialog(
+            ride,
+            onDismiss = { editingStops = null },
+            onSaved = { updated ->
+                editingStops = null
+                onStopsSaved(updated)
+            },
+        )
+    }
 }
 
 /** Карточка прошлой поездки в «Архиве»: маршрут, дата, цена + бейдж статуса (завершена/отменена). */
