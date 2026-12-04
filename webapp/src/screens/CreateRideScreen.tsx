@@ -263,6 +263,9 @@ export default function CreateRideScreen() {
   const series = publication?.series;
   const result = publication?.result;
   const knownState = result && result.state !== "unseen" ? result.state : command?.state;
+  const rejectionMessage = result?.state === "rejected"
+    ? result.reason ? appText(result.reason.ru, result.reason.ba) : result.message
+    : undefined;
   const terminal = knownState === "applied" || knownState === "rejected" || knownState === "closed_no_effect";
   const canReplay = command?.state === "unknown" && (!result || result.state === "unseen");
   const confirmedDraftHash = knownState === "applied" ? command?.draftHash : undefined;
@@ -514,7 +517,7 @@ export default function CreateRideScreen() {
           ? appText("Публикация обработана. Подключись к сети, чтобы увидеть поездку.",
             "Баҫтырыу эшкәртелде. Сәфәрҙе күрер өсөн бәйләнешкә тоташ.")
         : knownState === "rejected" || knownState === "closed_no_effect"
-          ? appText("Прошлая публикация не создала поездку.", "Алдағы баҫтырыу сәфәрҙе булдырманы.")
+          ? rejectionMessage ?? appText("Прошлая публикация не создала поездку.", "Алдағы баҫтырыу сәфәрҙе булдырманы.")
           : appText("Проверь, появилась ли поездка, прежде чем публиковать снова.",
             "Яңынан баҫтырғансы, сәфәр барлыҡҡа килдеме, тикшер.")}</p>
       {recoveredRide?.status === "active" && (
