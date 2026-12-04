@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -211,16 +212,35 @@ class BookingCompletionDestinationTest {
         }
         compose.onNodeWithTag("rideshareCompletedHero").assertIsDisplayed()
         compose.onNodeWithText("Уфа  →  Казань").assertIsDisplayed()
-        compose.onNodeWithTag("rideshareCompletedList")
-            .performScrollToNode(hasTestTag("rideshareStar4"))
-        // Проверяем действие видимой звезды на одном снимке. Касание при отправке проверяем ниже.
+        val ratingList = compose.onNodeWithTag("rideshareCompletedList")
+        val starTag = "rideshareStar4"
         var selectStar: (() -> Boolean)? = null
-        awaitManualFrames {
-            val star = compose.onAllNodesWithTag("rideshareStar4").fetchSemanticsNodes().singleOrNull()
-            if (star == null || star.boundsInRoot.isEmpty || star.config.contains(SemanticsProperties.Disabled) ||
-                !star.config.contains(SemanticsActions.OnClick)) return@awaitManualFrames false
-            selectStar = star.config[SemanticsActions.OnClick].action
-            selectStar != null
+        var lastObservation = "Rating star not checked yet"
+        try {
+            awaitManualFrames {
+                var nodes = compose.onAllNodesWithTag(starTag).fetchSemanticsNodes()
+                if (nodes.singleOrNull()?.boundsInRoot?.isEmpty != false) {
+                    // The asynchronous receipt and ride data can move the rating card after a scroll.
+                    try {
+                        ratingList.performScrollToNode(hasTestTag(starTag))
+                    } catch (notInList: AssertionError) {
+                        lastObservation = "Could not bring the rating star into view: ${notInList.message}"
+                        return@awaitManualFrames false
+                    }
+                    nodes = compose.onAllNodesWithTag(starTag).fetchSemanticsNodes()
+                }
+                val star = nodes.singleOrNull()
+                val disabled = star?.config?.contains(SemanticsProperties.Disabled)
+                val clickable = star?.config?.contains(SemanticsActions.OnClick)
+                lastObservation = "Matches=${nodes.size}, bounds=${star?.boundsInRoot}, disabled=$disabled, clickable=$clickable"
+                if (star == null || star.boundsInRoot.isEmpty || disabled != false || clickable != true) {
+                    return@awaitManualFrames false
+                }
+                selectStar = star.config[SemanticsActions.OnClick].action
+                selectStar != null
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            throw AssertionError("The rating star did not become visible and enabled. $lastObservation", timeout)
         }
         compose.runOnIdle {
             assertTrue("The rating star must handle its click action", checkNotNull(selectStar)())

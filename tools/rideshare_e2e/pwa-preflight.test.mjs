@@ -15,6 +15,7 @@ test("checks one fresh stand and refuses wrong, unready or unverified backends",
   let readyStatus = 200;
   let ready = true;
   let redirect = null;
+  let postgresDatabase;
   const requests = [];
   const respond = (id) => (req, res) => {
     requests.push(req.url);
@@ -26,7 +27,7 @@ test("checks one fresh stand and refuses wrong, unready or unverified backends",
     } else if (req.url === "/health/ready") {
       res.writeHead(readyStatus).end(JSON.stringify({ db: ready ? "ok" : "fail", ready }));
     } else {
-      res.end(JSON.stringify({ run_id: id, database, sms: "mock", external: "blocked" }));
+      res.end(JSON.stringify({ run_id: id, database, postgres_database: postgresDatabase, sms: "mock", external: "blocked" }));
     }
   };
   const origin = async (callback) => {
@@ -43,6 +44,22 @@ test("checks one fresh stand and refuses wrong, unready or unverified backends",
   const preflight = (supplied = api, backend = direct, file = database) =>
     checkPwaStand(web, api, supplied, backend, file);
   assert.equal((await preflight()).runId, runId);
+  const originalPgUrl = process.env.RSACC_PG_URL;
+  try {
+    process.env.RSACC_PG_URL = "";
+    assert.equal((await preflight()).runId, runId);
+    process.env.RSACC_PG_URL = "postgresql://postgres@127.0.0.1:59432/qa_w1_request_test";
+    await assert.rejects(preflight(), /do not use the selected test database/);
+    postgresDatabase = "qa_w1_request_other";
+    await assert.rejects(preflight(), /do not use the selected test database/);
+    postgresDatabase = "qa_w1_request_test";
+    assert.equal((await preflight()).runId, runId);
+  } finally {
+    postgresDatabase = undefined;
+    if (originalPgUrl === undefined) delete process.env.RSACC_PG_URL;
+    else process.env.RSACC_PG_URL = originalPgUrl;
+  }
+
   const started = requests.length;
   await assert.rejects(preflight("https://example.invalid"), /explicit local origin/);
   await assert.rejects(preflight(""), /explicit local origin/);

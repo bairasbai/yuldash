@@ -1,6 +1,9 @@
 package com.yuldash.app.data
 
 import android.app.Application
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -19,6 +22,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -39,7 +43,10 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
 
     @Before
     fun setUp() {
+        ApiClient.resetForTest()
         ApiClient.testBaseUrl = "http://localhost:1"
+        ApiClient.init(RuntimeEnvironment.getApplication())
+        awaitSnapshotCleanup()
         ApiClient.saveToken("local-location-lifecycle")
         socket = newSocket(
             onTerminated = { terminated++ },
@@ -53,11 +60,21 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
 
     @After
     fun tearDown() {
-        socket.close()
-        ApiClient::class.java.getDeclaredMethod("clearLocalSession").apply {
-            isAccessible = true
-        }.invoke(ApiClient)
-        ApiClient.testBaseUrl = null
+        try {
+            if (::socket.isInitialized) socket.close()
+            ApiClient::class.java.getDeclaredMethod("clearLocalSession").apply {
+                isAccessible = true
+            }.invoke(ApiClient)
+            awaitSnapshotCleanup()
+        } finally {
+            ApiClient.resetForTest()
+        }
+    }
+
+    private fun awaitSnapshotCleanup() = runBlocking {
+        withTimeout(5_000) {
+            while (!OfflineTripSnapshots.ensureResetCommitted()) delay(10)
+        }
     }
 
     @Test

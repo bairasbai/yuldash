@@ -19,7 +19,7 @@ export async function checkPwaStand(site, expectedApi, suppliedApi, backend, dat
     throw new Error("VITE_API_BASE does not match the stand proxy");
   }
   const direct = localOrigin(backend, "Stand backend");
-  if (!database) throw new Error("The test SQLite file must be specified");
+  if (!database) throw new Error("The test database identity file must be specified");
   const expectedDatabase = realpathSync(database);
   const get = async (path, origin = api) => {
     const response = await fetch(origin + path, { redirect: "error", signal: AbortSignal.timeout(5000) });
@@ -34,7 +34,10 @@ export async function checkPwaStand(site, expectedApi, suppliedApi, backend, dat
   if (ready?.ready !== true || ready.db !== "ok") throw new Error("Stand database is not ready");
   const proof = await get("/__qa/stand");
   const upstream = await get("/__qa/stand", direct);
-  if (!/^[a-f0-9]{32}$/.test(proof?.run_id ?? "") || proof.run_id !== upstream?.run_id ||
+  const postgresUrl = process.env.RSACC_PG_URL;
+  const postgresName = postgresUrl ? postgresUrl.split("/").at(-1) : undefined;
+  if (proof?.postgres_database !== postgresName || upstream?.postgres_database !== postgresName ||
+      !/^[a-f0-9]{32}$/.test(proof?.run_id ?? "") || proof.run_id !== upstream?.run_id ||
       proof.sms !== "mock" || upstream.sms !== "mock" || proof.external !== "blocked" || upstream.external !== "blocked" ||
       realpathSync(proof.database) !== expectedDatabase || realpathSync(upstream.database) !== expectedDatabase) {
     throw new Error("The browser proxy and the test runner do not use the selected test database");

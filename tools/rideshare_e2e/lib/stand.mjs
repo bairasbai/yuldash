@@ -81,7 +81,7 @@ export async function androidAs(acc) {
   await AF.login(acc);
 }
 
-export function userIdOf(acc) { return q1("SELECT id FROM user WHERE telegram_id = ?", String(acc.telegramId))?.id; }
+export function userIdOf(acc) { return q1('SELECT id FROM "user" WHERE telegram_id = ?', String(acc.telegramId))?.id; }
 export function lastRideOf(acc) { return q1("SELECT * FROM ride WHERE driver_id = ? ORDER BY id DESC LIMIT 1", userIdOf(acc)); }
 export function bookingsOfRide(rideId) { return q("SELECT * FROM booking WHERE ride_id = ? ORDER BY id", rideId); }
 export function ridesOf(acc) { return q("SELECT * FROM ride WHERE driver_id = ? ORDER BY id", userIdOf(acc)); }
