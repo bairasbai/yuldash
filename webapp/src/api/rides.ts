@@ -86,6 +86,7 @@ export interface Ride {
   seats_on_segment?: number | null;
   seats_booked?: number | null;
   can_edit_stop_timetable?: boolean | null;
+  can_edit_stops?: boolean | null;
   can_price_new_bookings_only?: boolean | null;
   can_reschedule?: boolean | null;
   stop_prices?: StopPrice[];
@@ -158,6 +159,8 @@ export function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
 export interface RideEditInput {
   price?: number;
   price_new_bookings_only?: boolean;
+  waypoints?: string;
+  drop_offers?: boolean;
   comment?: string;
   depart_at?: string; // ISO
   seats_total?: number;

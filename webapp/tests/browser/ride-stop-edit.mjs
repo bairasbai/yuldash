@@ -1,0 +1,151 @@
+// Build with VITE_API_BASE=/__v52_stop_edit npm run build.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { preview } from "vite";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const server = await preview({ root, configFile: false,
+  preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+const origin = "http://127.0.0.1:" + server.httpServer.address().port;
+const api = "/__v52_stop_edit";
+console.log(JSON.stringify({ owner: "RS-15 PWA browser fixture", pid: process.pid, origin }));
+const towns = [
+  { id: 1, name_ru: "Баймак", name_ba: "Баймаҡ", region: "Башкортостан", kind: "city" },
+  { id: 2, name_ru: "Темясово", name_ba: "Тәмәс", region: "Башкортостан", kind: "village" },
+  { id: 3, name_ru: "Ургаза", name_ba: "Урғаҙа", region: "Башкортостан", kind: "village" },
+];
+
+async function verify(browser, lang, theme, outcome) {
+  const ru = lang === "ru";
+  const labels = (r, b) => ru ? r : b;
+  const name = (town) => ru ? town.name_ru : town.name_ba;
+  const posted = [];
+  const pageErrors = [];
+  const initial = towns.slice(0, 2).map(name).join(" | ");
+  let ride = {
+    id: 84, driver_id: 19, status: "active", category: "regular", from_city: "Сибай", to_city: "Акъяр",
+    depart_at: "2030-04-10T12:00+05:00", seats_total: 3, seats_left: 3, price: 500,
+    driver_name: "Тест", driver_rating: 5, driver_verified: true, terms_version: 7, waypoints: initial,
+    can_edit_stops: outcome === "hidden" ? null : outcome !== "booked", can_edit_stop_timetable: false,
+    stop_prices: [], stop_boarding_minutes: [],
+  };
+  let readsAfterPost = 0;
+  const paths = [];
+  let page;
+  const context = await browser.newContext({
+    serviceWorkers: "block", colorScheme: theme, timezoneId: "Asia/Yekaterinburg", viewport: { width: 390, height: 844 },
+  });
+  try {
+    await context.addInitScript(({ lang, theme }) => {
+      const token = "e30." + btoa(JSON.stringify({ sub: "19" })).replace(/=+$/, "") + ".fixture";
+      localStorage.setItem("yuldash.lang", lang);
+      localStorage.setItem("yuldash.theme", theme);
+      localStorage.setItem("yuldash.session", "synthetic-ride-stop-edit");
+      localStorage.setItem("yuldash.token", token);
+      localStorage.setItem("yuldash.refresh", "synthetic-refresh");
+    }, { lang, theme });
+    await context.routeWebSocket("**/*", socket => socket.close());
+    await context.route("**/*", route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      if (!url.pathname.startsWith(api + "/")) return route.continue();
+      const path = url.pathname.slice(api.length);
+      paths.push(request.method() + " " + path);
+      if (path === "/me" || path === "/me/update") return route.fulfill({ json: {
+        id: 19, role: "driver", verified: true, created_at: "2026-10-01T08:00:00",
+      } });
+      if (path === "/driver/rides") {
+        if (posted.length) readsAfterPost++;
+        return route.fulfill({ json: [ride] });
+      }
+      if (path === "/driver/bank-recipient") return route.fulfill({ status: 404, json: { detail: "Fixture" } });
+      if (path === "/driver/status") return route.fulfill({ json: { docs_status: "approved", online: true } });
+      if (path === "/driver/pay-settings") return route.fulfill({ json: { methods: ["cash"], updated_at: null } });
+      if (path === "/settlements") return route.fulfill({ json: { items: towns } });
+      if (path === "/rides/84/tips") return route.fulfill({ json: { all_good: true, tips: [] } });
+      if (path === "/rides/84") return route.fulfill({ json: ride });
+      if (path === "/rides/84/edit" && request.method() === "POST") {
+        const changed = request.postDataJSON();
+        posted.push(changed);
+        if (outcome === "confirm" && posted.length === 1) return route.fulfill({ status: 409, json: { detail: {
+          code: "ride_stops_offers_open", offers_count: 2, ru: "Закрыть открытые отклики?", ba: "Асыҡ яуаптарҙы ябырғамы?",
+        } } });
+        if (outcome === "stale" && posted.length === 1) {
+          ride = { ...ride, terms_version: 8 };
+          return route.fulfill({ status: 409, json: { detail: { code: "ride_terms_changed", ru: "Условия изменились.", ba: "Шарттар үҙгәрҙе." } } });
+        }
+        ride = { ...ride, waypoints: changed.waypoints, terms_version: ride.terms_version + 1 };
+        if (outcome === "lost") return route.abort("failed");
+        return route.fulfill({ json: ride });
+      }
+      return route.fulfill({ json: path === "/config/features" ? { rides: true } : [] });
+    });
+    page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    page.on("pageerror", error => pageErrors.push(error.message));
+    await page.goto(origin + "/driver");
+    await page.getByRole("button", { name: labels("Изменить цену и комментарий", "Хаҡ һәм аңлатма үҙгәртеү"), exact: true }).waitFor();
+    const open = page.getByRole("button", { name: labels("Изменить остановки", "Туҡталыштарҙы үҙгәртеү"), exact: true });
+    if (outcome === "hidden" || outcome === "booked") {
+      if (outcome === "hidden") assert.equal(await open.count(), 0);
+      else assert.equal(await open.isDisabled(), true);
+      assert.deepEqual(posted, []);
+      return;
+    }
+    await open.click();
+    const form = page.locator("form.act-card");
+    const stops = form.getByRole("textbox", { name: labels("Остановка по пути", "Юл ыңғайындағы туҡталыш"), exact: true });
+    await form.getByRole("button", { name: labels("Добавить остановку", "Туҡталыш өҫтәү"), exact: true }).click();
+    await stops.last().fill(name(towns[2]));
+    await form.getByRole("option", { name: new RegExp(name(towns[2])) }).click();
+    await form.getByRole("button", { name: labels("Выше", "Өҫкә"), exact: true }).last().click();
+    await form.getByRole("button", { name: labels("Убрать остановку", "Туҡталышты алып ташлау"), exact: true }).first().click();
+    const save = form.getByRole("button", { name: labels("Сохранить", "Һаҡлау"), exact: true });
+    await save.click();
+    const command = { waypoints: [name(towns[2]), name(towns[1])].join(" | "), stop_prices: [],
+      stop_boarding_minutes: [], expected_terms_version: 7 };
+    if (outcome === "confirm") {
+      await form.getByText(labels("Открытых откликов — 2.", "Асыҡ яуаптар һаны — 2."), { exact: false }).waitFor();
+      assert.deepEqual(posted, [command]);
+      await form.getByRole("button", { name: labels("Закрыть отклики и сохранить", "Яуаптарҙы ябырға һәм һаҡларға"), exact: true }).click();
+    } else if (outcome === "stale") {
+      await form.getByText(labels("Проверь свои изменения", "үҙгәртеүҙәреңде тикшер"), { exact: false }).waitFor();
+      assert.deepEqual(posted, [command]);
+      assert.equal(await stops.first().inputValue(), name(towns[2]));
+      await save.click();
+    }
+    await open.waitFor();
+    const attempts = outcome === "confirm" ? [command, { ...command, drop_offers: true }]
+      : outcome === "stale" ? [command, { ...command, expected_terms_version: 8 }] : [command];
+    assert.deepEqual(posted, attempts);
+    assert.equal(readsAfterPost > 0, outcome === "lost" || outcome === "stale");
+    assert.equal(ride.waypoints, command.waypoints);
+    assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+    assert.deepEqual(pageErrors, []);
+    console.log(lang, theme, outcome, "saved", posted.length, "POST", readsAfterPost, "reconciliation GET");
+  } catch (error) {
+    console.error(JSON.stringify({ lang, theme, outcome, path: page && new URL(page.url()).pathname,
+      paths, pageErrors, buttons: page && await page.getByRole("button").allTextContents() }));
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+let browser;
+try {
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH,
+    args: ["--disable-background-networking", "--no-proxy-server"] });
+  await verify(browser, "ru", "light", "confirm");
+  await verify(browser, "ba", "dark", "lost");
+  await verify(browser, "ru", "dark", "stale");
+  await verify(browser, "ba", "light", "save");
+  await verify(browser, "ru", "light", "hidden");
+  await verify(browser, "ba", "dark", "booked");
+} finally {
+  await browser?.close();
+  await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
+}

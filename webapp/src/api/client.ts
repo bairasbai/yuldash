@@ -453,8 +453,8 @@ async function request<T>(
       const body = await res.json();
       detail = errorMessage(res.status, body?.detail);
       if (typeof body?.detail?.code === "string") code = body.detail.code;
-      const count = body?.detail?.affected;
-      if (res.status === 409 && code === "switch_needs_confirm" &&
+      const count = code === "ride_stops_offers_open" ? body?.detail?.offers_count : body?.detail?.affected;
+      if (res.status === 409 && (code === "switch_needs_confirm" || code === "ride_stops_offers_open") &&
           typeof count === "number" && Number.isSafeInteger(count) && count > 0) affected = count;
     } catch {
       /* тело не JSON (упал прокси, отдал HTML) — остаётся человеческая фраза */
