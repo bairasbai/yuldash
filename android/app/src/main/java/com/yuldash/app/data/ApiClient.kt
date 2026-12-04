@@ -1319,9 +1319,11 @@ object ApiClient {
      * [arrayResponse] — ответ должен быть массивом ещё до обёртки в `items`.
      */
     internal suspend fun authorized(method: String, path: String, body: JSONObject?, owner: Long, oneShot: Boolean = false,
-        idempotencyKey: String? = null, arrayResponse: Boolean = false): Result<JSONObject> =
+        idempotencyKey: String? = null, arrayResponse: Boolean = false, freshRead: Boolean = false,
+        retryOnNetwork: Boolean = true, withoutAuthReplay: Boolean = false): Result<JSONObject> =
         call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey,
-            singleAttemptMutation = oneShot, arrayResponse = arrayResponse)
+            singleAttemptMutation = oneShot, arrayResponse = arrayResponse, freshRead = freshRead,
+            retryOnNetwork = retryOnNetwork, withoutAuthReplay = withoutAuthReplay)
 
     /** Ключ повтора SOS/«застрял» ([SafetyApi]) — только во входе [owner]; null — вход сменился или его нет. */
     internal fun prepareSafetyIntent(owner: Long, body: JSONObject, scope: String): String? =
@@ -2426,27 +2428,9 @@ object ApiClient {
         }
     }
 
-    /** Мои активные поездки (для выбора, какую поднять). */
-    /** Поездки водителя. status=null/"active" — активные (как раньше, для Boost);
-     *  "done"/"cancelled"/"all" — для раздела «Архив» в кабинете. */
+    /** Активные рейсы для Boost, завершённые или отменённые для архива кабинета. */
     suspend fun getDriverRides(status: String? = null): Result<List<RideDto>> =
-        readDriverRides(status).mapCatching { rides ->
-            List(rides.length()) { rides.getJSONObject(it).toRideDto() }
-        }
-
-    internal suspend fun getDriverRideForStopEdit(rideId: Int, generation: Long): Result<RideDto> =
-        readDriverRides("all", generation).mapCatching { rides ->
-            (0 until rides.length()).asSequence().map { rides.getJSONObject(it) }
-                .first { it.optInt("id") == rideId }.toStopEditRideDto()
-        }
-
-    private suspend fun readDriverRides(status: String?, generation: Long? = null): Result<JSONArray> {
-        val q = if (status.isNullOrBlank()) "" else "?status=$status"
-        return call(
-            "GET", "/driver/rides$q", null, auth = true, expectedGeneration = generation,
-            freshRead = generation != null,
-        ).mapCatching { it.getJSONArray("items") }
-    }
+        call("GET", driverRidesPath(status), null, auth = true).mapCatching(::parseDriverRides)
 
     /** F1: снять поездку (сломался/передумал). Сервер каскадно отменяет брони и шлёт пуши пассажирам. */
     suspend fun cancelRide(rideId: Int): Result<Unit> =
@@ -2481,30 +2465,6 @@ object ApiClient {
         expectedTermsVersion?.let { body.put("expected_terms_version", it) }
         if (newBookingsOnly && expectedTermsVersion != null && (price != null || stopPrices != null)) body.put("price_new_bookings_only", true)
         return call("POST", "/rides/$rideId/edit", body, auth = true).map { }
-    }
-
-    internal suspend fun editRideStops(
-        rideId: Int,
-        stops: List<String>,
-        stopPrices: List<Int>,
-        stopBoardingMinutes: List<Int>,
-        termsVersion: Long,
-        openOffersVersion: String?,
-        generation: Long,
-    ): Result<RideDto> {
-        val body = JSONObject()
-            .put("waypoints", stops.joinToString(" | "))
-            .put("stop_prices", JSONArray(stopPrices))
-            .put("stop_boarding_minutes", JSONArray(stopBoardingMinutes))
-            .put("expected_terms_version", termsVersion)
-        if (openOffersVersion != null) {
-            body.put("drop_offers", true)
-            body.put("open_offers_version", openOffersVersion)
-        }
-        return call(
-            "POST", "/rides/$rideId/edit", body, auth = true,
-            expectedGeneration = generation, retryOnNetwork = false, withoutAuthReplay = true,
-        ).mapCatching { it.toStopEditRideDto() }
     }
 
     /** Создать платёж за поднятие поездки. Возврат: статус + реквизиты СБП / ссылка ЮKassa. */

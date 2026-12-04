@@ -3215,50 +3215,13 @@ internal fun DriverCabinetContent(
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
                     RideBoardingActions(ride, onDepartRide)
                     RideLegsLoad(ride)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { ride.id.toIntOrNull()?.let(onCompleteRide) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) { Text(appText("Завершить рейс", "Рейсты тамамлау"), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
-                        OutlinedButton(
-                            onClick = { cancelTarget = ride },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) { Text(appText("Снять поездку", "Сәфәрҙе алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
-                    }
-                    // F3: правка цены и комментария. Если поездку уже забронировали — сервер
-                    // разрешит только снизить цену и поправить комментарий (иначе понятная ошибка).
-                    TextButton(
-                        onClick = { editing = ride },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = CanonGreen2)
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = appText("Изменить поездку", "Сәфәрҙе үҙгәртеү"), modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(appText("Изменить цену и комментарий", "Хаҡ һәм аңлатма үҙгәртеү"), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
-                    ride.canEditStops?.let { allowed ->
-                        AppButton(
-                            text = appText("Изменить остановки", "Туҡталыштарҙы үҙгәртеү"),
-                            onClick = { editingStops = ride },
-                            enabled = allowed,
-                            style = AppButtonStyle.Secondary,
-                        )
-                        if (!allowed) {
-                            Text(
-                                if (ride.hasDeparted) appText(
-                                    "Остановки можно изменить до выезда.",
-                                    "Туҡталыштарҙы юлға сыҡҡансы үҙгәртеп була.",
-                                ) else appText(
-                                    "Остановки можно изменить, пока нет действующих броней.",
-                                    "Актив брондар булмағанда туҡталыштарҙы үҙгәртеп була.",
-                                ),
-                                style = CanonCaption,
-                                color = CanonMuted,
-                            )
-                        }
-                    }
+                    DriverRideCabinetActions(
+                        ride,
+                        onComplete = { ride.id.toIntOrNull()?.let(onCompleteRide) },
+                        onCancel = { cancelTarget = ride },
+                        onEditPrice = { editing = ride },
+                        onEditStops = { editingStops = ride },
+                    )
                     // Поездка висит без броней — сервер знает почему: нет фото, не пройдена
                     // проверка, цена выше средней, нет описания. Молчит, когда всё хорошо.
                     ride.id.toIntOrNull()?.let { rid -> RideTipsCard(rid) }

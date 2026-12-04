@@ -4,14 +4,22 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,12 +35,77 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.editRideStops
+import com.yuldash.app.data.getDriverRideForStopEdit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+@Composable
+internal fun DriverRideCabinetActions(
+    ride: Ride,
+    onComplete: () -> Unit,
+    onCancel: () -> Unit,
+    onEditPrice: () -> Unit,
+    onEditStops: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+        OutlinedButton(onClick = onComplete, modifier = Modifier.weight(1f), shape = CanonFieldShape) {
+            Text(
+                appText("Завершить рейс", "Рейсты тамамлау"),
+                color = CanonGreen2,
+                fontWeight = FontWeight.Bold,
+                fontSize = CanonCaption.fontSize,
+            )
+        }
+        OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f), shape = CanonFieldShape) {
+            Text(
+                appText("Снять поездку", "Сәфәрҙе алыу"),
+                color = CanonRed,
+                fontWeight = FontWeight.Bold,
+                fontSize = CanonCaption.fontSize,
+            )
+        }
+    }
+    TextButton(
+        onClick = onEditPrice,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = CanonGreen2),
+    ) {
+        Icon(Icons.Default.Edit, contentDescription = appText("Изменить поездку", "Сәфәрҙе үҙгәртеү"), modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(CanonSpace.xs))
+        Text(
+            appText("Изменить цену и комментарий", "Хаҡ һәм аңлатма үҙгәртеү"),
+            fontWeight = FontWeight.Bold,
+            fontSize = CanonCaption.fontSize,
+        )
+    }
+    ride.canEditStops?.let { allowed ->
+        AppButton(
+            text = appText("Изменить остановки", "Туҡталыштарҙы үҙгәртеү"),
+            onClick = onEditStops,
+            enabled = allowed,
+            style = AppButtonStyle.Secondary,
+        )
+        if (!allowed) {
+            Text(
+                if (ride.hasDeparted) appText(
+                    "Остановки можно изменить до выезда.",
+                    "Туҡталыштарҙы юлға сыҡҡансы үҙгәртеп була.",
+                ) else appText(
+                    "Остановки можно изменить, пока нет действующих броней.",
+                    "Актив брондар булмағанда туҡталыштарҙы үҙгәртеп була.",
+                ),
+                style = CanonCaption,
+                color = CanonMuted,
+            )
+        }
+    }
+}
 
 private enum class StopEditAction { Save, Confirm, Verify }
 private data class StopDraft(val id: Int, val name: String, val price: String = "", val time: String = "")
