@@ -1,6 +1,9 @@
 package com.yuldash.app.data
 
 import android.app.Application
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -43,6 +46,7 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
         ApiClient.resetForTest()
         ApiClient.testBaseUrl = "http://localhost:1"
         ApiClient.init(RuntimeEnvironment.getApplication())
+        awaitSnapshotCleanup()
         ApiClient.saveToken("local-location-lifecycle")
         socket = newSocket(
             onTerminated = { terminated++ },
@@ -61,8 +65,15 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
             ApiClient::class.java.getDeclaredMethod("clearLocalSession").apply {
                 isAccessible = true
             }.invoke(ApiClient)
+            awaitSnapshotCleanup()
         } finally {
             ApiClient.resetForTest()
+        }
+    }
+
+    private fun awaitSnapshotCleanup() = runBlocking {
+        withTimeout(5_000) {
+            while (!OfflineTripSnapshots.ensureResetCommitted()) delay(10)
         }
     }
 
