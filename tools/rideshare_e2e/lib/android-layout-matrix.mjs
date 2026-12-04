@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { A, AF } from "./stand.mjs";
+import { A, AF, log } from "./stand.mjs";
 
 const labels = {
   ru: {
-    settings: "Настройки", language: "Язык", cabinet: "Кабинет водителя",
+    language: "Язык", cabinet: "Кабинет водителя",
     cabinetEntry: "Маршруты, проверка и поднятие", search: "Найти попутку",
     createRide: "Создать поездку", publish: "Опубликовать",
     requestTab: "Заявка", requestsFeed: "Заявки пассажиров", responses: "Посмотреть отклики",
@@ -14,7 +14,7 @@ const labels = {
     fontSetting: "Размер текста", fonts: { normal: "Обычный", large: "Крупный", xlarge: "Очень крупный" },
   },
   ba: {
-    settings: "Көйләүҙәр", language: "Тел", cabinet: "Йөрөтөүсе кабинеты",
+    language: "Тел", cabinet: "Йөрөтөүсе кабинеты",
     cabinetEntry: "Маршруттар, тикшереү һәм күтәреү", search: "Юлдаш табыу",
     createRide: "Сәфәр булдырыу", publish: "Баҫтырыу",
     requestTab: "Ғариза", requestsFeed: "Пассажир заявкалары", responses: "Яуаптарҙы ҡарау",
@@ -34,14 +34,14 @@ function bookingDestination({ bookingId, userId }, type) {
 async function openAndroidSettings() {
   await AF.goHome();
   await AF.nav("Профиль");
-  const settings = /^(Настройки|Көйләүҙәр)$/;
-  await A.scrollTap(settings);
-  const heading = await A.waitFor(settings);
-  return heading.text === labels.ba.settings ? "ba" : "ru";
+  await A.scrollTap(/^(Настройки|Көйләүҙәр)$/);
+  // Settings may reopen at a saved scroll position with its heading outside the viewport.
+  const language = await A.scrollTo(/^(Язык|Тел)$/, { swipeFrom: 0.6 });
+  return language.text === labels.ba.language ? "ba" : "ru";
 }
 
 async function selectedSetting(row, choices) {
-  await A.scrollTo(row);
+  await A.scrollTo(row, { bottom: 0.78, swipeFrom: 0.6 });
   const nodes = A.dump();
   const selected = Object.entries(choices).filter(([, label]) => A.find(nodes, label));
   assert.equal(selected.length, 1, "The selected value must be visible for " + row);
@@ -62,14 +62,15 @@ async function chooseAndroidTheme(profile) {
   const current = await openAndroidSettings();
   if (current !== profile.lang) {
     await A.scrollTap(labels[current].language);
-    await A.waitFor(labels[profile.lang].settings);
+    await A.waitFor(labels[profile.lang].language);
   }
   const copy = labels[profile.lang];
-  await A.scrollTap("Тема");
+  if (await selectedSetting("Тема", copy.themes) === profile.theme) return;
+  await A.scrollTap("Тема", { swipeFrom: 0.6 });
   await A.waitFor(copy.themeDialog);
   await A.tapText(copy.themes[profile.theme]);
   await A.waitFor(copy.themeDialog, { gone: true });
-  await A.scrollTo(copy.themes[profile.theme]);
+  assert.equal(await selectedSetting("Тема", copy.themes), profile.theme);
 }
 
 async function chooseAndroidFont(lang, appFont) {
@@ -106,8 +107,8 @@ function prepareDisplay() {
   };
 }
 
-async function observe(sc, profile, screen, label, { action = false } = {}) {
-  const node = await A.scrollTo(label, { bottom: 0.94 });
+async function observe(sc, profile, screen, label, { action = false, fixed = false, swipeFrom } = {}) {
+  const node = fixed ? await A.waitFor(label) : await A.scrollTo(label, { bottom: 0.94, swipeFrom });
   const visible = action ? A.actionNode(node) : node;
   const [width, height] = A.screenSize();
   const bounds = visible?.box;
@@ -148,7 +149,8 @@ async function visitAndroidScreens(sc, profile, fixture) {
     if (fixture.driver) {
       await AF.nav("Профиль");
       await A.scrollTap(copy.cabinetEntry);
-      await observe(sc, profile, "driver-cabinet", copy.cabinet);
+      await A.waitFor(copy.cabinetEntry, { gone: true });
+      await observe(sc, profile, "driver-cabinet", copy.cabinet, { fixed: true });
       await A.scrollTap(copy.createRide, { max: 16 });
       await A.waitFor(copy.createRide);
       await observe(sc, profile, "publish-trip", copy.publish);
@@ -160,8 +162,11 @@ async function visitAndroidScreens(sc, profile, fixture) {
       await observe(sc, profile, "booking", copy.openTrip, { action: true });
       await A.scrollTap(copy.openTrip, { bottom: 0.96 });
     }
-    await observe(sc, profile, "active-trip-segment", segment);
-    await observe(sc, profile, "active-trip", fixture.driver ? copy.depart : copy.code, { action: fixture.driver });
+    const tripBody = { swipeFrom: 0.55 };
+    await observe(sc, profile, "active-trip", fixture.driver ? copy.depart : copy.code,
+      fixture.driver ? { action: true, fixed: true } : tripBody);
+    // Start the gesture above the persistent decision bar on the narrow screen.
+    await observe(sc, profile, "active-trip-segment", segment, tripBody);
     return;
   }
   bookingDestination(fixture, "booking_done");
@@ -194,11 +199,13 @@ async function runAndroidLayouts(selectedProfiles, visit, reopen) {
   const restoreDisplay = prepareDisplay();
   const previousAppearance = await readAndroidAppearance();
   const errors = [];
+  let appearance;
   try {
     A.sh("wm density 420", { quiet: true });
     A.sh("wm size 840x1920", { quiet: true });
     A.resetSizeCache();
     for (const profile of selectedProfiles) {
+      appearance = profile;
       A.sh(`settings put system font_scale ${profile.font}`, { quiet: true });
       assert.equal(Number(A.sh("settings get system font_scale", { quiet: true }).trim()), Number(profile.font));
       assert.deepEqual(A.screenSize(), [840, 1920]);
@@ -208,18 +215,25 @@ async function runAndroidLayouts(selectedProfiles, visit, reopen) {
     }
   } catch (error) {
     errors.push(error);
+    log("android.layout.fail", { appearance, error: error.message });
+    try { A.screencap("android-layout-before-restoration"); }
+    catch (captureError) { log("android.layout.capture.fail", { error: captureError.message }); }
   }
 
   const restore = [
-    restoreDisplay,
-    () => chooseAndroidTheme(previousAppearance),
-    async () => chooseAndroidFont(await openAndroidSettings(), previousAppearance.appFont),
-    async () => assert.deepEqual(await readAndroidAppearance(), previousAppearance),
+    ["system display", restoreDisplay],
+    ["app language and theme", () => chooseAndroidTheme(previousAppearance)],
+    ["app text size", async () => chooseAndroidFont(await openAndroidSettings(), previousAppearance.appFont)],
+    ["app appearance verification", async () => assert.deepEqual(await readAndroidAppearance(), previousAppearance)],
   ];
-  if (reopen) restore.push(() => reopen(previousAppearance));
+  if (reopen) restore.push(["trip screen", () => reopen(previousAppearance)]);
 
-  for (const step of restore) {
-    try { await step(); } catch (error) { errors.push(error); }
+  for (const [setting, step] of restore) {
+    try { await step(); }
+    catch (error) {
+      errors.push(error);
+      log("android.layout.restore.fail", { setting, error: error.message });
+    }
   }
   if (errors.length === 1) throw errors[0];
   if (errors.length) throw new AggregateError(errors, "Android layout checks and restoration");
