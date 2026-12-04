@@ -33,7 +33,8 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
 from .. import meeting_points
-from .. import rideshare_detour, rideshare_disruption, rideshare_feed_rank, rideshare_replacement, ride_seats
+from .. import (ride_seats, rideshare_detour, rideshare_disruption, rideshare_feed_rank,
+                rideshare_pilot_route, rideshare_replacement)
 from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import ensure_active, guard_women_only_publish, has_verified_female_driver_profile
@@ -428,6 +429,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     # Остановки по пути — тоже открытое поле (их видит весь район, по ним выбирают, где садиться):
     # строгая проверка формы и та же модерация, что у «Где встречаемся» (18.10.2026).
     body.waypoints = series.stops if series is not None else _clean_publish_stops(body.waypoints)
+    rideshare_pilot_route.require_stop_order(body)
     timetable_json = ride_timetable.encode(body, body.stop_boarding_minutes)
     if keyed:
         flags = series.flags if series is not None else _publish_flags(body.comment, body.pickup, body.waypoints)
