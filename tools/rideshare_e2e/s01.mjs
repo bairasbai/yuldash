@@ -167,7 +167,7 @@ await runScenario(sc, async () => {
   await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
-  const depart = ufaClock(layoutProbe ? 75 : 20, deviceZone);
+  const depart = ufaClock(20, deviceZone);
 
   // 1. Publication
   await sc.step("publish ride with two stops", async () => {
