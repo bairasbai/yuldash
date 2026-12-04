@@ -42,10 +42,12 @@ export async function driverNoShow(sc, { pair, page, ride, booking, passenger })
       await A.tapEnabledText(/^Я выехал$/);
       await A.tapEnabledText(/^Подъезжаю$/);
       await A.scrollTap(/^Контрольный звонок$/, { swipeFrom: 0.62 });
-      const deadline = Date.now() + 12000;
+      const deadline = Date.now() + 20000;
       let dialer = false;
       while (Date.now() < deadline) {
-        dialer = /dialer|com\.android\.phone/i.test(A.sh("dumpsys activity activities | grep -m1 mResumedActivity", { quiet: true }));
+        const activities = A.sh("dumpsys activity activities", { quiet: true });
+        dialer = activities.split(/\r?\n/).some(line =>
+          /\b(?:topResumedActivity|mResumedActivity)\s*[:=]/i.test(line) && /dialer|com\.android\.phone/i.test(line));
         if (dialer) break;
         await sleep(400);
       }
