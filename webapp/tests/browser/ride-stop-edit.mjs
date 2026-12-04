@@ -77,8 +77,16 @@ async function verify(browser, lang, theme, outcome) {
           ride = { ...ride, terms_version: 8 };
           return route.fulfill({ status: 409, json: { detail: { code: "ride_terms_changed", ru: "Условия изменились.", ba: "Шарттар үҙгәрҙе." } } });
         }
-        ride = { ...ride, waypoints: changed.waypoints, terms_version: ride.terms_version + 1 };
+        if (changed.waypoints != null) {
+          const stops = changed.waypoints.split(" | ");
+          ride = { ...ride, waypoints: changed.waypoints, terms_version: ride.terms_version + 1,
+            stop_prices: changed.stop_prices.map((price, index) => ({ stop: stops[index], price })),
+            stop_boarding_minutes: changed.stop_boarding_minutes };
+        } else {
+          ride = { ...ride, comment: changed.comment };
+        }
         if (outcome === "lost") return route.abort("failed");
+        if (outcome === "body") return route.fulfill({ status: 200, contentType: "application/json", body: '{"id":' });
         return route.fulfill({ json: ride });
       }
       return route.fulfill({ json: path === "/config/features" ? { rides: true } : [] });
@@ -103,9 +111,15 @@ async function verify(browser, lang, theme, outcome) {
     await form.getByRole("option", { name: new RegExp(name(towns[2])) }).click();
     await form.getByRole("button", { name: labels("Выше", "Өҫкә"), exact: true }).last().click();
     await form.getByRole("button", { name: labels("Убрать остановку", "Туҡталышты алып ташлау"), exact: true }).first().click();
+    const prices = outcome === "prices" ? [140, 290] : [];
+    if (prices.length) {
+      await form.getByRole("checkbox", { name: labels("Назначить цены остановок", "Туҡталыш хаҡтарын билдәләү") }).check();
+      const inputs = form.getByRole("textbox", { name: labels("Цена до остановки, ₽", "Туҡталышҡа тиклем хаҡ, ₽") });
+      for (const [index, price] of prices.entries()) await inputs.nth(index).fill(String(price));
+    }
     const save = form.getByRole("button", { name: labels("Сохранить", "Һаҡлау"), exact: true });
     await save.click();
-    const command = { waypoints: [name(towns[2]), name(towns[1])].join(" | "), stop_prices: [],
+    const command = { waypoints: [name(towns[2]), name(towns[1])].join(" | "), stop_prices: prices,
       stop_boarding_minutes: [], expected_terms_version: 7 };
     if (outcome === "confirm") {
       await form.getByText(labels("Открытых откликов — 2.", "Асыҡ яуаптар һаны — 2."), { exact: false }).waitFor();
@@ -121,8 +135,17 @@ async function verify(browser, lang, theme, outcome) {
     const attempts = outcome === "confirm" ? [command, { ...command, drop_offers: true }]
       : outcome === "stale" ? [command, { ...command, expected_terms_version: 8 }] : [command];
     assert.deepEqual(posted, attempts);
-    assert.equal(readsAfterPost > 0, outcome === "lost" || outcome === "stale");
+    assert.equal(readsAfterPost > 0, ["lost", "body", "stale"].includes(outcome));
     assert.equal(ride.waypoints, command.waypoints);
+    if (outcome === "prices") {
+      await page.getByRole("button", { name: "Изменить цену и комментарий", exact: true }).click();
+      const regularEdit = page.locator(".act-card").filter({ hasText: "Исправить поездку" });
+      await regularEdit.locator("textarea").fill("Уточнил ориентир.");
+      await regularEdit.getByRole("button", { name: "Сохранить", exact: true }).click();
+      await open.waitFor();
+      assert.deepEqual(posted, [command, { comment: "Уточнил ориентир.", expected_terms_version: 8 }]);
+      assert.deepEqual(ride.stop_prices.map(item => item.price), prices);
+    }
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.deepEqual(pageErrors, []);
     console.log(lang, theme, outcome, "saved", posted.length, "POST", readsAfterPost, "reconciliation GET");
@@ -143,6 +166,8 @@ try {
   await verify(browser, "ba", "dark", "lost");
   await verify(browser, "ru", "dark", "stale");
   await verify(browser, "ba", "light", "save");
+  await verify(browser, "ru", "light", "prices");
+  await verify(browser, "ba", "dark", "body");
   await verify(browser, "ru", "light", "hidden");
   await verify(browser, "ba", "dark", "booked");
 } finally {

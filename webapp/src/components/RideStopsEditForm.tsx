@@ -124,15 +124,16 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
         return;
       }
       const saved = await editRide(ride.id, action === "confirm" ? { ...command, drop_offers: true } : command);
-      onSaved(saved);
+      if (saved?.id === ride.id && matchesCommand(saved, command)) onSaved(saved);
+      else await verify(command);
     } catch (error) {
       if (command && error instanceof ApiError && error.code === "ride_stops_offers_open") {
         setPending({ kind: "confirm", command });
         const count = error.affected;
         setNote(count ? appText(`Открытых откликов — ${count}. Закрыть их и сохранить остановки?`,
                                 `Асыҡ яуаптар һаны — ${count}. Уларҙы ябырға һәм туҡталыштарҙы һаҡларғамы?`) : error.message);
-      } else if (command && error instanceof ApiError && (
-        error.status === 0 || error.status >= 500 ||
+      } else if (command && (
+        !(error instanceof ApiError) || error.status === 0 || error.status >= 500 ||
         error.code === "ride_terms_changed" || error.code === "ride_stops_offers_changed"
       )) {
         await verify(command);

@@ -59,6 +59,12 @@ export default function RideEditActions({
   const canEditTimetable = !ride.has_departed && (ride.can_edit_stop_timetable ?? (booked === 0));
 
   function openEdit() {
+    setPrice(String(ride.price ?? ""));
+    setBackMaxTwo(Boolean(ride.back_max_two));
+    setFrontSeatAvailable(ride.front_seat_available !== false);
+    setStopPricesOn(Boolean(ride.stop_prices?.length));
+    setStopPriceValues((ride.stop_prices ?? []).map(stop => String(stop.price)));
+    setStopPriceError(false);
     setBoardingTimes(boardingDates(ride.depart_at, ride.stop_boarding_minutes ?? []));
     setSheet("edit");
   }
