@@ -927,11 +927,11 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if requires_manual and ride.actual_departed_at is not None:
             raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
         _guard_other_traveler(ride, body)
-        if body.traveler_name is not None:
-            # Версия подтверждает и маршрут, и условия допуска. Не занимаем место на новом снимке.
+        if body.expected_terms_version is not None or body.traveler_name is not None:
+            # The client approved this contract. The prepared booking belongs to the same version.
             _require_current_booking_terms(ride, checked_version)
         fresh_seg = ride_seats.segment_price(ride, pickup_stop, dropoff_stop)
-        if body.expected_price is not None and fresh_seg != body.expected_price:
+        if fresh_seg != seg_price:
             raise herr(409,
                        f"Водитель изменил цену: теперь {fresh_seg} ₽ за место. Проверь и забронируй ещё раз",
                        f"Йөрөтөүсе хаҡты үҙгәртте: хәҙер бер урын {fresh_seg} ₽. Тикшер ҙә тағы бронла",

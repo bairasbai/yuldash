@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 from app import ride_seats, ride_stop_edit
 from app.config import settings
 from app.db import engine
-from app.models import Booking, Notification, RequestResponse, Ride, RideRequest, UserRole
+from app.models import Booking, BookingStatus, Notification, RequestResponse, Ride, RideRequest, UserRole
 from app.route_watch_models import RouteWatchEvent
 from app.routers import bookings as bookings_api
 from app.routers import requests as requests_api
@@ -350,22 +350,25 @@ def test_closing_offers_rolls_back_if_the_watch_event_cannot_be_written(client, 
         assert changed_offer_notices(session, passenger, request_id) == []
 
 
-def test_legacy_booking_uses_no_old_section_after_edit_wins_a_reservation_retry(client, user_factory,
-                                                                                stops_enabled, monkeypatch):
-    driver = user_factory(role=UserRole.driver)
-    passenger = user_factory()
-    ride_id, _ = seed_route(driver, passenger)
+def edit_between_reservation_attempts(monkeypatch, client, driver, ride_id, **intent):
     attempts = []
 
     def lose_reservation(session, ride, *args, **kwargs):
         attempts.append(ride.id)
-        assert attempts == [ride_id], "The booking retried with the old section"
+        assert attempts == [ride_id], "The booking retried with the former terms"
         session.rollback()
-        changed = edit(client, driver, ride_id, waypoints="Бурибай | Ургаза")
+        changed = edit(client, driver, ride_id, **intent)
         assert changed.status_code == 200, changed.text
         return False
 
     monkeypatch.setattr(ride_seats, "take", lose_reservation)
+
+
+def test_legacy_booking_not_retried_after_its_stops_change(client, user_factory, stops_enabled, monkeypatch):
+    driver = user_factory(role=UserRole.driver)
+    passenger = user_factory()
+    ride_id, _ = seed_route(driver, passenger)
+    edit_between_reservation_attempts(monkeypatch, client, driver, ride_id, waypoints="Бурибай | Ургаза")
     response = client.post("/bookings", headers=passenger["auth"], json={
         "ride_id": ride_id, "seats": 1, "pickup_stop": "Ургаза", "dropoff_stop": "Бурибай",
     })
@@ -374,3 +377,89 @@ def test_legacy_booking_uses_no_old_section_after_edit_wins_a_reservation_retry(
     with Session(engine) as session:
         assert session.get(Ride, ride_id).waypoints == "Бурибай | Ургаза"
         assert session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all() == []
+
+
+@pytest.mark.parametrize(("contract", "code"), [({}, "price_changed"), ({"expected_terms_version": 0}, "ride_terms_changed")])
+def test_booking_not_retried_after_its_price_changes(client, user_factory, editable, monkeypatch, contract, code):
+    driver, ride, _ = editable
+    passenger = user_factory()
+    ride_id = ride["id"]
+    edit_between_reservation_attempts(monkeypatch, client, driver, ride_id, price=450)
+    response = client.post("/bookings", headers=passenger["auth"], json={
+        "ride_id": ride_id, "seats": 1, "pickup_stop": "Ургаза", **contract,
+    })
+    assert response.status_code == 409 and response.json()["detail"]["code"] == code, response.text
+    with Session(engine) as session:
+        assert session.get(Ride, ride_id).price == 450
+        assert session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all() == []
+
+
+def test_final_write_checks_for_live_bookings_again(client, editable, user_factory, monkeypatch):
+    driver, ride, _ = editable
+    ride_id = ride["id"]
+    passenger = user_factory()
+    write_terms = ride_seats.write_terms
+
+    def insert_before_write(session, current, legs, **kwargs):
+        session.add(Booking(ride_id=current.id, passenger_id=passenger["id"], status=BookingStatus.confirmed))
+        session.flush()
+        return write_terms(session, current, legs, **kwargs)
+
+    monkeypatch.setattr(ride_seats, "write_terms", insert_before_write)
+    refused = edit(client, driver, ride_id, waypoints="Бурибай", stop_prices=[214], stop_boarding_minutes=[15])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "ride_terms_changed", refused.text
+    with Session(engine) as session:
+        assert session.get(Ride, ride_id).waypoints == "Ургаза"
+        assert session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all() == []
+        assert len(session.exec(select(RouteWatchEvent.id).where(RouteWatchEvent.ride_id == ride_id)).all()) == 1
+
+
+@pytest.mark.parametrize("status", [
+    BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard,
+    BookingStatus.cancelled, BookingStatus.done,
+])
+def test_stop_edit_uses_live_booking_status_and_allows_an_exact_repeat(client, editable, user_factory, status):
+    driver, ride, _ = editable
+    ride_id = ride["id"]
+    passenger = user_factory()
+    with Session(engine) as session:
+        booking = Booking(ride_id=ride_id, passenger_id=passenger["id"], status=status,
+                          pickup_stop="Ургаза", dropoff_stop="")
+        session.add(booking)
+        session.commit()
+        booking_id = booking.id
+    unchanged = edit(client, driver, ride_id, waypoints=" Ургаза  ", stop_prices=[200], stop_boarding_minutes=[20])
+    assert unchanged.status_code == 200 and unchanged.json()["terms_version"] == ride["terms_version"], unchanged.text
+    changed = edit(client, driver, ride_id, waypoints="", stop_prices=[], stop_boarding_minutes=[])
+    if status in (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard):
+        assert changed.status_code == 409 and changed.json()["detail"]["code"] == "ride_stops_booked", changed.text
+    else:
+        assert changed.status_code == 200, changed.text
+        result = changed.json()
+        assert (result["waypoints"], result["stop_prices"], result["stop_boarding_minutes"]) == ("", [], [])
+        with Session(engine) as session:
+            booking = session.get(Booking, booking_id)
+            assert (booking.status, booking.pickup_stop) == (status, "Ургаза")
+
+
+def test_stop_edit_requires_explicit_time_update_and_logs_the_successful_text(client, editable, monkeypatch):
+    driver, ride, _ = editable
+    ride_id = ride["id"]
+    marked = []
+    flag_calls = []
+
+    def moderate(text, *, check_contact):
+        marked.append((text, check_contact))
+        return "profanity"
+
+    monkeypatch.setattr(rides_api, "moderate_text", moderate)
+    monkeypatch.setattr(rides_api, "record_open_text_flag", lambda *args, **kwargs: flag_calls.append((args, kwargs)))
+    refused = edit(client, driver, ride_id, waypoints="Бурибай", stop_prices=[])
+    assert refused.status_code == 400 and refused.json()["detail"]["code"] == "stop_boarding_times_required", refused.text
+    assert marked == flag_calls == []
+    accepted = edit(client, driver, ride_id, waypoints="Бурибай", stop_prices=[], stop_boarding_minutes=[25])
+    assert accepted.status_code == 200, accepted.text
+    assert marked == [("Бурибай", False)]
+    (args, fields), = flag_calls
+    assert args == ("profanity", driver["id"])
+    assert (fields["place"], fields["ref_id"]) == ("waypoints", ride_id)

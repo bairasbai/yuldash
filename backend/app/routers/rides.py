@@ -811,7 +811,13 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
                                          for t in changed)
     if terms_changed:
         legs = ride_seats.occupancy_snapshot(session, ride, proposed_seats_total=ride.seats_total)
-        if not ride_seats.write_terms(session, ride, legs):
+        constraints = ()
+        if stops_changed:
+            live_booking = select(Booking.id).where(
+                Booking.ride_id == ride_id, Booking.status.in_(live_statuses),
+            ).exists()
+            constraints = (Ride.status == RideStatus.active, ~live_booking)
+        if not ride_seats.write_terms(session, ride, legs, extra_where=constraints):
             session.rollback()
             raise herr(409, "Условия поездки изменились — обнови и попробуй ещё раз",
                        "Сәфәр шарттары үҙгәрҙе — яңырт та тағы кабатла", code="ride_terms_changed")
