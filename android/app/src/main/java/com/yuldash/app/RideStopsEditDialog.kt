@@ -50,7 +50,7 @@ internal data class RideStopsEditCommand(
 
 internal fun stopEditNeedsVerification(error: Throwable): Boolean {
     val refusal = error as? ApiException ?: return true
-    return refusal.status == 0 || refusal.status >= 500 ||
+    return refusal.status == 0 || refusal.status == 401 || refusal.status >= 500 ||
         refusal.detailCode == "ride_terms_changed" || refusal.detailCode == "ride_stops_offers_changed"
 }
 

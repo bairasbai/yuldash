@@ -2500,7 +2500,7 @@ object ApiClient {
         if (dropOffers) body.put("drop_offers", true)
         return call(
             "POST", "/rides/$rideId/edit", body, auth = true,
-            expectedGeneration = generation, retryOnNetwork = false,
+            expectedGeneration = generation, retryOnNetwork = false, withoutAuthReplay = true,
         ).mapCatching { it.toStopEditRideDto() }
     }
 
