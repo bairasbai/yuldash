@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { fetchDriverRides } from "../api/driver";
-import { editRide, type Ride, type RideEditInput } from "../api/rides";
+import { editRideStops, type Ride, type RideEditInput } from "../api/rides";
+import type { TripPassOwner } from "../utils/tripPass";
 import { useLang } from "../i18n/lang";
 import { toDateTimeInput } from "../utils/dateInput";
 import { boardingDates, boardingOffsets } from "../utils/rideTimetable";
@@ -11,7 +12,8 @@ import StopSuggestField, { MAX_RIDE_STOPS, resolveRideStops, RideStopError, ride
 
 type StopDraft = { id: number; name: string; price: string; time: string };
 type EditCommand = Required<Pick<RideEditInput, "waypoints" | "stop_prices" | "stop_boarding_minutes" | "expected_terms_version">>;
-type Pending = { kind: "confirm" | "verify"; command: EditCommand };
+type Pending = { kind: "confirm"; command: EditCommand; offersVersion: string } |
+               { kind: "verify"; command: EditCommand };
 
 function routeStops(ride: Ride) {
   return (ride.waypoints ?? "").split("|").map(stop => stop.trim()).filter(Boolean);
@@ -37,6 +39,7 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
   onSaved: (ride: Ride) => void;
 }) {
   const { appText, lang } = useLang();
+  const [owner] = useState(getAccountSession);
   const [base, setBase] = useState(ride);
   const [rows, setRows] = useState(() => initialRows(ride));
   const nextId = useRef(rows.length);
@@ -88,14 +91,16 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
       expected_terms_version: base.terms_version };
   }
 
-  async function verify(command: EditCommand) {
+  async function verify(command: EditCommand, session: TripPassOwner) {
     setPending({ kind: "verify", command });
     let current: Ride;
     try {
-      const owned = (await fetchDriverRides("all")).find(item => item.id === ride.id);
+      const owned = (await fetchDriverRides("all", undefined, session)).find(item => item.id === ride.id);
+      if (!isAccountSession(session)) { onClose(); return; }
       if (!owned) throw new Error("The driver ride was not returned");
       current = owned;
     } catch {
+      if (!isAccountSession(session)) { onClose(); return; }
       setNote(appText("Пока не удалось подтвердить сохранение. Проверь итог, когда появится связь.",
                       "Әлегә һаҡлауҙы раҫлап булманы. Бәйләнеш булғас, һөҙөмтәне тикшер."));
       return;
@@ -113,6 +118,7 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
 
   async function run(action: "save" | "confirm" | "verify") {
     if (busy) return;
+    if (!owner || !isAccountSession(owner)) { onClose(); return; }
     let command = pending?.command;
     setBusy(true);
     setNote("");
@@ -120,23 +126,31 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
       if (action === "save") command = await buildCommand();
       if (!command) return;
       if (action === "verify") {
-        await verify(command);
+        await verify(command, owner);
         return;
       }
-      const saved = await editRide(ride.id, action === "confirm" ? { ...command, drop_offers: true } : command);
+      const saved = await editRideStops(ride.id, action === "confirm" && pending?.kind === "confirm" ? {
+        ...command, drop_offers: true, open_offers_version: pending.offersVersion,
+      } : command, owner);
+      if (!isAccountSession(owner)) { onClose(); return; }
       if (saved?.id === ride.id && matchesCommand(saved, command)) onSaved(saved);
-      else await verify(command);
+      else await verify(command, owner);
     } catch (error) {
-      if (command && error instanceof ApiError && error.code === "ride_stops_offers_open") {
-        setPending({ kind: "confirm", command });
+      if (!isAccountSession(owner)) { onClose(); return; }
+      if (command && error instanceof ApiError && error.code === "ride_stops_offers_open" && error.openOffersVersion) {
+        setPending({ kind: "confirm", command, offersVersion: error.openOffersVersion });
         const count = error.affected;
         setNote(count ? appText(`Открытых откликов — ${count}. Закрыть их и сохранить остановки?`,
                                 `Асыҡ яуаптар һаны — ${count}. Уларҙы ябырға һәм туҡталыштарҙы һаҡларғамы?`) : error.message);
+      } else if (error instanceof ApiError && error.code === "ride_stops_offers_open") {
+        setPending(null);
+        setNote(appText("Не получилось сверить отклики. Повтори сохранение.",
+                        "Яуаптарҙы тикшереп булманы. Һаҡлауҙы ҡабатла."));
       } else if (command && (
-        !(error instanceof ApiError) || error.status === 0 || error.status >= 500 ||
+        !(error instanceof ApiError) || error.status === 0 || error.status === 401 || error.status >= 500 ||
         error.code === "ride_terms_changed" || error.code === "ride_stops_offers_changed"
       )) {
-        await verify(command);
+        await verify(command, owner);
       } else {
         setPending(null);
         setNote(error instanceof RideStopError ? rideStopErrorMessage(error.problem, appText)
