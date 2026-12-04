@@ -12,7 +12,8 @@ from ..config import settings
 from ..db import get_session
 from ..errors import herr
 from ..middleware import user_over_limit
-from ..models import AppReview, Booking, BookingStatus, Payment, Ride, RideStatus, User
+from ..models import AppReview, Booking, BookingStatus, Payment, Ride, RideCategory, RideStatus, User
+from ..rideshare_pilot_route import active_policy
 from ..security import current_user
 from ..services import (
     cache_get_json, cache_set_json,
@@ -36,18 +37,25 @@ def popular_routes(session: Session = Depends(get_session)):
     снятых поездок делали маршрут первой карточкой «Здесь часто ездят» (ревью Opus 23.10).
     `count` — сколько РАЗНЫХ водителей ездит по маршруту: один водитель с десятком активных поездок
     иначе сам делал свой маршрут «популярным» (приёмка PR210)."""
-    cached = cache_get_json("popular_routes:v3")
-    if cached is not None:
-        return cached
-    rides = session.exec(
-        select(Ride.from_city, Ride.to_city, Ride.driver_id)
-        .where(Ride.status.in_((RideStatus.active, RideStatus.done)))
-        .order_by(Ride.id.desc()).limit(SCAN_LIMIT)
-    ).all()
+    pilot = active_policy()
+    if pilot is None:
+        cached = cache_get_json("popular_routes:v3")
+        if cached is not None:
+            return cached
+    query = (select(Ride.from_city, Ride.to_city, Ride.driver_id)
+             .where(Ride.status.in_((RideStatus.active, RideStatus.done)))
+             .order_by(Ride.id.desc()).limit(SCAN_LIMIT))
+    if pilot is None:
+        rides = session.exec(query).all()
+    else:
+        candidates = session.exec(query.add_columns(Ride.category, Ride.waypoints)).all()
+        rides = [(ride.from_city, ride.to_city, ride.driver_id) for ride in candidates
+                 if ride.category not in (RideCategory.parcel, RideCategory.cargo) and pilot.allows_route(ride)]
     # dict.fromkeys — разные (маршрут, водитель) без потери порядка: при равенстве выше свежий маршрут.
     cnt = Counter((f, t) for f, t, _driver in dict.fromkeys(rides) if f and t)
     result = [{"from_city": f, "to_city": t, "count": n} for (f, t), n in cnt.most_common(6)]
-    cache_set_json("popular_routes:v3", result, 120)
+    if pilot is None:
+        cache_set_json("popular_routes:v3", result, 120)
     return result
 
 
@@ -63,17 +71,20 @@ def feed(session: Session = Depends(get_session)):
     """Живая лента карты: сколько поездок СОСТОЯЛОСЬ за день/неделю/месяц/год (по времени
     выезда), сколько водителей реально возили людей за месяц, самый частый маршрут недели
     среди состоявшихся поездок + сумма донатов за всё время. Из реальных данных. Кеш 60с."""
-    cached = cache_get_json("feed:v3")
-    if cached is not None:
-        return cached
+    pilot = active_policy()
+    if pilot is None:
+        cached = cache_get_json("feed:v3")
+        if cached is not None:
+            return cached
     now = utcnow()
     year_edge = now - timedelta(days=365)
-    trips = session.exec(
-        select(Ride.depart_at, Ride.driver_id, Ride.from_city, Ride.to_city)
-        .join(Booking, Booking.ride_id == Ride.id)
-        .where(Booking.status.in_(HAPPENED), Ride.depart_at >= year_edge)
-        .order_by(Booking.id.desc()).limit(SCAN_LIMIT)
-    ).all()
+    query = (select(Ride.depart_at, Ride.driver_id, Ride.from_city, Ride.to_city)
+             .join(Booking, Booking.ride_id == Ride.id)
+             .where(Booking.status.in_(HAPPENED), Ride.depart_at >= year_edge)
+             .order_by(Booking.id.desc()).limit(SCAN_LIMIT))
+    if pilot is not None:
+        query = query.add_columns(Ride.category, Ride.waypoints)
+    trips = session.exec(query).all()
 
     def within(days: int):
         edge = now - timedelta(days=days)
@@ -81,7 +92,9 @@ def feed(session: Session = Depends(get_session)):
 
     week = within(7)
     month = within(30)
-    top = Counter((t.from_city, t.to_city) for t in week if t.from_city and t.to_city).most_common(1)
+    top = Counter((t.from_city, t.to_city) for t in week if t.from_city and t.to_city and (
+        pilot is None or (t.category not in (RideCategory.parcel, RideCategory.cargo) and pilot.allows_route(t))
+    )).most_common(1)
     top_route = ({"from_city": top[0][0][0], "to_city": top[0][0][1], "count": top[0][1]} if top else None)
     # Донаты пользователей за всё время — сумма подтверждённых (succeeded) платежей purpose=donate, в рублях.
     donate_kop = sum(
@@ -95,7 +108,8 @@ def feed(session: Session = Depends(get_session)):
         "top_route": top_route,
         "donations_total": donate_kop // 100,   # ₽, за всё время
     }
-    cache_set_json("feed:v3", result, 60)
+    if pilot is None:
+        cache_set_json("feed:v3", result, 60)
     return result
 
 

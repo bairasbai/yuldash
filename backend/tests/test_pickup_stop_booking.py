@@ -278,7 +278,7 @@ def test_strict_pilot_preserves_booked_place_and_rejects_new_booking_through_old
     newcomer = user_factory("Новый пассажир")
     ride = _publish(client, driver, "strict-legacy", frm=origin, to="Баймак", waypoints="", pin=False)
     booking = _book(client, passenger, ride["id"])
-    assert booking.status_code == 200, booking.text
+    assert booking.status_code == 200 and booking.json()["status"] == "pending", booking.text
 
     monkeypatch.setattr(settings, "rideshare_pilot_only", True)
     balance = _seats(ride["id"])
@@ -288,6 +288,11 @@ def test_strict_pilot_preserves_booked_place_and_rejects_new_booking_through_old
     assert refused.json()["detail"]["code"] == "pilot_route_unavailable"
     replay = _book(client, passenger, ride["id"])
     assert replay.status_code == 200 and replay.json()["id"] == booking.json()["id"], replay.text
+    assert _seats(ride["id"]) == balance
+
+    confirm = client.post(f"/bookings/{booking.json()['id']}/confirm", headers=driver["auth"])
+    assert confirm.status_code == 403, confirm.text
+    assert confirm.json()["detail"]["code"] == "pilot_route_unavailable"
     assert _seats(ride["id"]) == balance
 
     cancelled = client.post(f"/bookings/{booking.json()['id']}/cancel", headers=passenger["auth"])
@@ -309,8 +314,13 @@ def test_strict_pilot_filters_public_pages_before_limit_and_preserves_participan
                        waypoints=stop, depart=(depart + timedelta(hours=1)).isoformat(), pin=False)
     booked = _book(client, passenger, previous["id"])
     assert booked.status_code == 200, booked.text
+    confirmation = f"/bookings/{booked.json()['id']}/confirm"
+    confirmed = client.post(confirmation, headers=driver["auth"])
+    assert confirmed.status_code == 200, confirmed.text
 
     monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    replay = client.post(confirmation, headers=driver["auth"])
+    assert replay.status_code == 200 and replay.json()["status"] == "confirmed", replay.text
     params = {"date": local_date(depart).isoformat(), "limit": 1}
     found = client.get("/rides", params=params)
     assert found.status_code == 200, found.text
@@ -324,6 +334,20 @@ def test_strict_pilot_filters_public_pages_before_limit_and_preserves_participan
     assert client.get(f"/rides/{previous['id']}", headers=passenger["auth"]).status_code == 200
     assert client.get(f"/rides/{previous['id']}", headers=driver["auth"]).status_code == 200
     assert client.get(f"/r/{allowed['id']}/preview").status_code == 200
+
+    from app.routers import discovery
+
+    legacy_hint = {"from_city": origin, "to_city": "Баймак", "count": 1}
+    cache = {"popular_routes:v3": [legacy_hint], "feed:v3": {"top_route": legacy_hint}}
+    monkeypatch.setattr(discovery, "cache_get_json", cache.get)
+    popular = client.get("/popular-routes")
+    assert popular.status_code == 200, popular.text
+    assert any(item["from_city"] == origin and item["to_city"] == destination for item in popular.json())
+    assert legacy_hint not in popular.json()
+    stats = client.get("/feed")
+    assert stats.status_code == 200 and stats.json()["top_route"] != legacy_hint, stats.text
+    presets = client.get("/settlements/popular-routes")
+    assert presets.status_code == 200 and presets.json()["routes"] == [], presets.text
 
 
 def test_strict_pilot_disables_legacy_offer_actions_outside_the_corridor(

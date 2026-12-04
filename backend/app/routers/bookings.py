@@ -2049,6 +2049,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         raise herr(400, "Эту бронь уже нельзя подтвердить", "Был бронде инде раҫлап булмай",
                    code="booking_cannot_confirm" if keyed else None)
     guard_rideshare(ride.category)
+    rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
     ride_reschedule.require_answer(booking)
     # ⬇️ Пауза «Справедливости» (§2). Подтверждение — это ВСТУПЛЕНИЕ в сделку, а не «начатая
     # поездка»: публикация была до паузы, а обязательство везти человека возникает вот здесь.
