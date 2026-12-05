@@ -132,12 +132,13 @@ internal class RidePublicationDraftStore(
         const val EDITOR_KEY = "ride_publication_editor"
         const val ATTEMPT_KEY = "ride_publication_prepared"
         private const val SERIES_KEY = "ride_publication_series"
+        val SESSION_KEYS = listOf(EDITOR_KEY, ATTEMPT_KEY, SERIES_KEY)
         private const val VERSION = 1
         private const val MAX_BODY_BYTES = 64 * 1024
         private const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
 
         fun clear(editor: SharedPreferences.Editor) {
-            editor.remove(EDITOR_KEY).remove(ATTEMPT_KEY).remove(SERIES_KEY)
+            SESSION_KEYS.forEach(editor::remove)
         }
     }
 }
