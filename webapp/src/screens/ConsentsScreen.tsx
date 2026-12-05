@@ -49,7 +49,8 @@ function ConsentsForm({ generation }: { generation: string }) {
         rows.forEach((c) => {
           map[String(c.kind)] = c.granted_at;
         });
-        setGranted(map);
+        // Начальный снимок мог прийти уже после подтверждённой записи.
+        setGranted((prev) => ({ ...map, ...prev }));
         // Сервер — источник правды: он помнит согласие и после переустановки браузера.
         let next = flags.consents();
         (Object.keys(map) as ConsentKind[]).forEach((k) => {

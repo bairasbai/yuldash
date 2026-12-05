@@ -153,6 +153,32 @@ await check('recording a locally mirrored consent keeps its checkbox and mirror 
   assert.equal(h.local.offer, true, 'The local mirror must agree with the successful server grant');
 });
 
+await check('a late initial list cannot remove or overwrite a confirmed consent', async h => {
+  const oldDate = '2026-09-11T10:00:00Z';
+  const privacy = { kind: 'privacy', granted_at: oldDate };
+  for (const rows of [[privacy], [privacy, { ...granted, granted_at: oldDate }]]) {
+    const pending = deferred();
+    h.fetch = () => pending.promise;
+    h.local = empty();
+    h.generation++;
+    h.dirty = true;
+    await settle(h);
+    offer(h).props.onChange();
+    await settle(h);
+    assert.equal(offer(h).props.disabled, true);
+    pending.resolve(rows);
+    await settle(h);
+    assert.equal(offer(h).props.checked, true);
+    assert.equal(offer(h).props.disabled, true, 'GET must not re-enable the recorded action');
+    const row = all(h.tree).find(node => node.type === 'label' && node.key === 'offer');
+    const content = JSON.stringify(row);
+    assert.ok(content.includes(granted.granted_at), 'Keep the date returned by the newer POST');
+    assert.ok(!content.includes(oldDate), 'Do not replace it with a stale date');
+    const privacyRow = all(h.tree).find(node => node.type === 'label' && node.key === 'privacy');
+    assert.ok(JSON.stringify(privacyRow).includes(oldDate), 'Keep other consents returned by GET');
+  }
+});
+
 await check('failed final consent does not report all done and a new explicit attempt can succeed', async h => {
   h.fetch = async () => ['privacy', 'geo'].map(kind => ({ kind, granted_at: granted.granted_at }));
   h.grant = async () => { throw new Error('Local fixture 503'); };
