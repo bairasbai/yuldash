@@ -108,6 +108,46 @@ class RidePublicationApiTest {
         assertEquals(CommandIntent.State.Applied, saved().state)
     }
 
+    @Test fun lostPilotRefusalKeepsBothLanguagesOnReopen() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(RidePublicationApi.publish(generation(), body, draft, null, retry = false).isFailure)
+        assertEquals("/me", request().path)
+        val submitted = request()
+        val slot = saved()
+        assertEquals("/rides/commands/v1", submitted.path)
+        assertEquals(slot.key, submitted.getHeader("Idempotency-Key"))
+
+        startBookingCommandSession(server)
+        assertEquals(slot, saved())
+        assertEquals("/me", request().path)
+        val receipt = """{"scope":"ride.create","state":"rejected","current":null,
+            "result_code":"pilot_route_unavailable","ru":"Этот маршрут пока не открыт в Попутке.",
+            "ba":"Был маршрут Попуткала әлегә асылмаған."}"""
+        server.enqueue(MockResponse().setBody(receipt))
+        val unknown = saved()
+        assertTrue(unknown.shouldReadOnOpen { error("The unknown command does not require the draft") })
+        val refusal = RidePublicationApi.check(generation(), unknown, close = false).getOrThrow()
+        val read = request()
+        assertEquals("GET", read.method)
+        assertEquals("/command-intents/" + slot.key, read.path)
+        assertEquals(CommandIntent.State.Rejected, refusal.state)
+        assertEquals("Этот маршрут пока не открыт в Попутке.", refusal.rejectionReason?.ru)
+        assertEquals("Был маршрут Попуткала әлегә асылмаған.", refusal.rejectionReason?.ba)
+        startBookingCommandSession(server)
+        val rejected = saved()
+        assertEquals("/me", request().path)
+        assertEquals(CommandIntent.State.Rejected, rejected.state)
+        assertTrue(rejected.shouldReadOnOpen { error("The rejected receipt explains the previous command") })
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(RidePublicationApi.check(generation(), rejected, close = false).isFailure)
+        assertEquals("/command-intents/" + slot.key, request().path)
+        assertEquals(rejected, saved())
+        server.enqueue(MockResponse().setBody(receipt))
+        assertEquals(refusal, RidePublicationApi.check(generation(), rejected, close = false).getOrThrow())
+        assertEquals("/command-intents/" + slot.key, request().path)
+        assertEquals(7, server.requestCount)
+    }
+
     @Test fun oldServerNeverFallsBackAndCloseUsesNullTargetAndStoredHash() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(404))
         assertTrue(RidePublicationApi.publish(generation(), body, draft, null, retry = false).isFailure)

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, text, update
 from sqlmodel import Session, select
 
-from .. import rideshare_disruption
+from .. import rideshare_disruption, rideshare_pilot_route
 from ..config import settings
 from ..request_segments import LIVE_RESPONSE_STATUSES
 from ..db import get_session
@@ -189,7 +189,9 @@ def _create_request(body: RequestIn, user: User, session: Session, traveler_orig
     # Заявка «посылка/груз» — та же новая доставка, что и поездка этой категории: выключатель
     # посылок закрывает и её (приёмка волны 1, 16.10.2026; замок — `features.py`).
     guard_delivery_ride(body.category)
-    closed = rideshare_off_for(body.category)
+    pilot = rideshare_pilot_route.active_policy()
+    pilot_issue = pilot.issue(body.from_city, body.to_city, body.category) if pilot is not None else None
+    closed = rideshare_off_for(body.category) or pilot_issue is not None
     ensure_active(session, user.id)   # пауза лестницы «Справедливости» (§2) блокирует новую заявку
     # Анти-флуд: каждая заявка будит пушем водителей, караулящих это направление
     # (notify_request_watchers ниже). Без потолка один человек рассылал их сотнями (аудит 2026-08-06).
@@ -236,6 +238,7 @@ def _create_request(body: RequestIn, user: User, session: Session, traveler_orig
     if twin is not None:
         return twin
     guard_rideshare(body.category)
+    rideshare_pilot_route.require_admitted(pilot_issue)
 
     req = RideRequest(
         passenger_id=user.id,
@@ -298,6 +301,9 @@ def requests_near(
             session.rollback()  # снять aborted-транзакцию, иначе следующий запрос упадёт InFailedSqlTransaction
             log.warning(f"[GEO] requests PostGIS prefilter skipped: {type(e).__name__}")   # в str(e) — SQL с координатами
     reqs = session.exec(q.order_by(RideRequest.id.desc())).all()
+    pilot = rideshare_pilot_route.active_policy()
+    if pilot is not None:
+        reqs = [request for request in reqs if pilot.allows_route(request)]
     pax = {u.id: u for u in session.exec(select(User).where(User.id.in_({r.passenger_id for r in reqs}))).all()} if reqs else {}
     is_insider = trust_level(session, user) >= INSIDER_LEVEL   # заявки «только для своих» видит лишь L3
     # Кого не показываем: заблокированные + пассажиры на паузе §2. Общим множеством, как в
@@ -357,6 +363,7 @@ def admin_request_for_phone(body: AdminRequestIn, user: User = Depends(require_t
     """Админ создаёт заявку ЗА пользователя по телефону (после звонка «перезвоните мне»).
     Находит/создаёт юзера по номеру → заводит заявку → водители видят её как обычную."""
     guard_rideshare()
+    rideshare_pilot_route.require_new_route(body.from_city, body.to_city, RideCategory.regular)
     phone = body.phone.strip()
     if not phone:
         raise herr(400, "Нужен телефон", "Телефон кәрәк")
@@ -445,6 +452,12 @@ def edit_request(request_id: int, body: RequestEditIn, user: User = Depends(curr
                             "Отмени заявку и создай новую.",
                        "Заявкаға инде яуап биргәндәр — юлды, ваҡытты, урындарҙы һәм хаҡты үҙгәртергә һуң. "
                        "Заявканы кире алып, яңыһын төҙө.")
+    if body.from_city is not None or body.to_city is not None:
+        rideshare_pilot_route.require_new_route(
+            body.from_city if body.from_city is not None else req.from_city,
+            body.to_city if body.to_city is not None else req.to_city,
+            req.category,
+        )
     changed = False
     body.desired_at = client_dt_to_utc(body.desired_at)   # правка времени — то же соглашение, что и создание
     body.comment = strip_legacy_relative_phone(body.comment)   # телефон близкого от старых клиентов — как при создании
@@ -679,7 +692,10 @@ def _feed_route_choices(session, user, reqs, passengers, entry, memo=None, scan=
     choices, detours = {}, {}
     query = select(Ride).where(Ride.driver_id == user.id, Ride.status == RideStatus.active,
                                Ride.depart_at >= utcnow() - timedelta(hours=2))
+    pilot = rideshare_pilot_route.active_policy(entry)
     for rides in _ride_chunks(session, query, scan):
+        if pilot is not None:
+            rides = [ride for ride in rides if pilot.allows_route(ride)]
         for req in reqs:
             detour = _detour_km(req, rides)
             if detour is not None:
@@ -725,11 +741,13 @@ def requests_feed(response: Response, on_route: bool = False, user: User = Depen
     is_insider = trust_level(session, user) >= INSIDER_LEVEL
     entry = snapshot_cached()
     memo = {}   # сверка маршрута (рейс, откуда, куда) — одна на запрос, а не на каждую заявку
+    pilot = rideshare_pilot_route.active_policy(entry)
     out = []
     for batch in _request_chunks(session, query, scan):
         reqs = [r for r in batch if r.passenger_id not in hidden
                 and (not r.only_trusted or is_insider)
-                and (not r.women_only or gender_of(user) == "female")]
+                and (not r.women_only or gender_of(user) == "female")
+                and (pilot is None or pilot.allows_route(r))]
         if not reqs:
             continue
         pax = {u.id: u for u in session.exec(select(User).where(
@@ -828,6 +846,7 @@ def _bound_section(session, req, driver, ride):
     if passenger is None:
         raise herr(409, "Это предложение недоступно", "Был тәҡдим мөмкин түгел")
     guard_ride_creation(ride.category)
+    rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
     ride_seats.require_open_boarding(ride)
     # Правила «только для своих» и «только женщины» на РЕЙСЕ применяем так же строго, как при обычной
     # брони, но отказ говорим нейтральный и тем же текстом, что «не подходит маршрут» (ревью PR190,
@@ -842,6 +861,18 @@ def _bound_section(session, req, driver, ride):
     if section is None:
         raise _ride_no_longer_fits()
     return section
+
+
+def _require_pilot_offer(session: Session, request: RideRequest, ride_id: int | None) -> None:
+    pilot = rideshare_pilot_route.active_policy()
+    if pilot is None:
+        return
+    rideshare_pilot_route.require_admitted(pilot.issue(request.from_city, request.to_city, request.category))
+    if ride_id is not None:
+        ride = session.get(Ride, ride_id)
+        if ride is None:
+            raise _ride_no_longer_fits()
+        rideshare_pilot_route.require_admitted(pilot.issue(ride.from_city, ride.to_city, ride.category, ride.waypoints))
 
 
 def _ride_no_longer_fits():
@@ -910,10 +941,12 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
                        "Яуап икенсе рейс менән ебәрелгән инде. Яңы тәҡдимдән алда уны кире ал.")
         if dup.price != body.price or dup.comment != body.comment:
             guard_rideshare(req.category)
+            _require_pilot_offer(session, req, dup.ride_id)
         if dup.ride_id is None and dup.status in LIVE_RESPONSE_STATUSES:
             rideshare_disruption.require_publication(session, user.id, req.category, lock=True)
         return {"ok": True, "id": dup.id}     # идемпотентно — повторный отклик не плодим
     guard_rideshare(req.category)
+    rideshare_pilot_route.require_new_route(req.from_city, req.to_city, req.category)
     bound_ride, section = None, None
     if body.ride_id is not None:
         bound_ride = session.exec(select(Ride).where(Ride.id == body.ride_id, Ride.driver_id == user.id)
@@ -1127,6 +1160,7 @@ def request_responses(request_id: int, user: User = Depends(current_user), sessi
     drivers, profiles, ratings, trips = drivers_bundle(session, driver_ids)
     booking_links, closed_segments = _response_booking_context(session, resps, {req.id: req}, user)
     traveler_rides = _traveler_response_rides(session, resps)
+    pilot = rideshare_pilot_route.active_policy()
     out: list = []
     for r in resps:
         d = drivers.get(r.driver_id)
@@ -1135,14 +1169,14 @@ def request_responses(request_id: int, user: User = Depends(current_user), sessi
             session, r, req, user, d, avg, cnt,
             profile=profiles.get(r.driver_id), trips_count=trips.get(r.driver_id, 0),
             accepted_booking_id=booking_links.get(r.id), hide_segment=r.id in closed_segments,
-            traveler_ride=traveler_rides.get(r.ride_id),
+            traveler_ride=traveler_rides.get(r.ride_id), pilot=pilot,
         ))
     return out
 
 
 def _traveler_response_rides(session, responses):
     ids = {r.ride_id for r in responses if r.ride_id and r.status == "offered" and (
-        r.traveler_driver_consent or r.traveler_owner_waiting
+        settings.rideshare_pilot_only or r.traveler_driver_consent or r.traveler_owner_waiting
     )}
     return {ride.id: ride for ride in session.exec(select(Ride).where(Ride.id.in_(ids))).all()} if ids else {}
 
@@ -1179,7 +1213,8 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
                   d: Optional[User] = None, avg: float = 0.0, cnt: int = 0,
                   profile: Optional[DriverProfile] = None, trips_count: int = 0,
                   accepted_booking_id: int | None = None, hide_segment: bool = False,
-                  traveler_ride: Optional[Ride] = None, publication_restricted: bool = False) -> ResponseOut:
+                  traveler_ride: Optional[Ride] = None, publication_restricted: bool = False,
+                  pilot: rideshare_pilot_route.PilotRoute | None = None) -> ResponseOut:
     """Карточка отклика глазами КОНКРЕТНОГО смотрящего: can_counter/can_accept зависят от того,
     чей сейчас ход. Без этого обе стороны видели бы активные кнопки одновременно и жали их
     вслепую — «принять» свою же цену для торга бессмысленно."""
@@ -1190,6 +1225,10 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
     last = (getattr(r, "last_offer_by", "") or "driver")
     live = (r.status == "offered" and req.status == "active"
             and not publication_restricted and not rideshare_off_for(req.category))
+    if live and pilot is not None:
+        live = pilot.allows_route(req) and (
+            r.ride_id is None or (traveler_ride is not None and pilot.allows_route(traveler_ride))
+        )
     version = None
     if (role and live and request_traveler_mode(req) != "self" and
             (r.traveler_owner_waiting or r.traveler_driver_consent) and (r.ride_id is None or traveler_ride)):
@@ -1253,6 +1292,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
     drivers, profiles, ratings, trips = drivers_bundle(session, {user.id})
     booking_links, closed_segments = _response_booking_context(session, resps, reqs, user)
     traveler_rides = _traveler_response_rides(session, resps)
+    pilot = rideshare_pilot_route.active_policy()
     restrictions = rideshare_disruption.active_restrictions(session, utcnow(), {user.id})
     out: list = []
     for r in resps:
@@ -1263,7 +1303,7 @@ def my_responses(user: User = Depends(current_user), session: Session = Depends(
                 session, r, req, user, drivers.get(user.id), avg, cnt,
                 profile=profiles.get(user.id), trips_count=trips.get(user.id, 0),
                 accepted_booking_id=booking_links.get(r.id), hide_segment=r.id in closed_segments,
-                traveler_ride=traveler_rides.get(r.ride_id),
+                traveler_ride=traveler_rides.get(r.ride_id), pilot=pilot,
                 publication_restricted=rideshare_disruption.blocks_offer(r, req, restrictions),
             ))
     return out
@@ -1289,6 +1329,7 @@ def counter_offer(response_id: int, body: CounterIn,
         raise herr(409, "Торг уже закрыт", "Һатыулашыу инде ябылған")
     if req.status != "active":
         raise herr(409, "Заявка уже закрыта", "Заявка инде ябылған")
+    _require_pilot_offer(session, req, resp.ride_id)
     if resp.ride_id is None:
         rideshare_disruption.require_publication(session, resp.driver_id, req.category, lock=True, disclose=role == "driver")
     if (getattr(resp, "last_offer_by", "") or "driver") == role:
@@ -1443,6 +1484,7 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     # Приём отклика сам создаёт поездку категории заявки с подтверждённой бронью — мимо замка
     # в rides.py/bookings.py. Одна общая точка для приложения, админа, автоподбора и Telegram ✅.
     guard_ride_creation(req.category)
+    rideshare_pilot_route.require_new_route(req.from_city, req.to_city, req.category)
     # Быстрый понятный отказ; настоящая защита — атомарный захват заявки ниже.
     if req.status != "active":
         raise herr(400, "Заявка уже закрыта", "Заявка инде ябылған")
@@ -1615,6 +1657,7 @@ def _traveler_offer(session: Session, response_id: int, user: User):
         return req, resp, role, None, None
     if req.status != "active" or resp.status != "offered":
         raise herr(409, "Предложение закрыто.", "Тәҡдим ябылған.")
+    rideshare_pilot_route.require_new_route(req.from_city, req.to_city, req.category)
     driver = session.get(User, resp.driver_id)
     _guard_request_parties(session, req, driver)
     ride = None
@@ -1819,7 +1862,8 @@ def match_rides(request_id: int, response: Response, user: User = Depends(curren
         raise herr(404, "Заявка не найдена", "Заявка табылманы")
     if req.passenger_id != user.id:
         raise herr(403, "Нет доступа к этой заявке", "Был заявкаға рөхсәт юҡ")
-    if rideshare_off_for(req.category):
+    pilot = rideshare_pilot_route.active_policy()
+    if rideshare_off_for(req.category) or (pilot is not None and not pilot.allows_route(req)):
         return []
     q = select(Ride).where(
         Ride.status == RideStatus.active,
@@ -1847,6 +1891,8 @@ def match_rides(request_id: int, response: Response, user: User = Depends(curren
         drivers = {d.id: d for d in session.exec(select(User).where(
             User.id.in_({r.driver_id for r in batch}))).all()}
         for ride in batch:
+            if pilot is not None and not pilot.allows_route(ride):
+                continue
             driver = drivers.get(ride.driver_id)
             if req.women_only and gender_of(driver) != "female":
                 continue

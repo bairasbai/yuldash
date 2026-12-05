@@ -15,6 +15,7 @@ from .flood import TOO_MANY_RIDES
 from .idempotency import Command, CommandInput, Scope
 from .ride_timetable import INVALID_TIMETABLE
 from .rideshare_disruption import BLOCKED_CODE
+from .rideshare_pilot_route import ROUTE_REFUSALS
 from .logs import log
 from .models import CommandReceipt
 from .schemas import RideSeriesIn, RideSeriesItem, RideSeriesOut
@@ -28,6 +29,7 @@ DATE_KEY_SUFFIX_LENGTH = 13
 
 REFUSALS = {
     RIDESHARE_UNAVAILABLE: RIDESHARE_OFF_TEXT,
+    **ROUTE_REFUSALS,
     "stop_boarding_times_invalid": INVALID_TIMETABLE,
     BLOCKED_CODE: (
         409, "Новые поездки Попутки временно недоступны. Решение есть в разделе «Разборы».",

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from datetime import timedelta, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlmodel import Session, select
@@ -234,6 +235,184 @@ def test_pilot_order_leaves_off_and_other_corridors_unchanged(client, user_facto
     ride = _publish(client, driver, "without-pilot-check", waypoints=waypoints,
                     frm=origin, to="Баймак" if enable else destination, pin=False)
     assert ride["waypoints"] == waypoints
+
+
+def test_strict_pilot_checks_both_directions_and_rejects_other_endpoints(client, user_factory, monkeypatch, pilot_order):
+    from app.config import settings
+
+    origin, stop, spur, farther_spur, destination = pilot_order
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    driver = user_factory("Водитель строгого пилота", role=UserRole.driver)
+    _publish(client, driver, "strict-forward", frm=origin, to=destination,
+             waypoints=" | ".join((stop, spur, farther_spur)), pin=False)
+    _publish(client, driver, "strict-reverse", frm=destination, to=origin,
+             waypoints=" | ".join((farther_spur, spur, stop)), pin=False)
+
+    for end in ("Баймак", "Ахмерово", "Ахмерово (Бакалинский р-н)"):
+        refused = client.post("/rides", headers=driver["auth"], json={
+            "from_city": origin, "to_city": end, "depart_at": _when(), "seats_total": 1, "price": 0,
+        })
+        if refused.status_code == 200:
+            _MY_RIDES.append(refused.json()["id"])
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"]["code"] == "pilot_route_unavailable"
+
+    monkeypatch.setattr(settings, "rideshare_pilot_stop_order", {})
+    refused = client.post("/rides", headers=driver["auth"], json={
+        "from_city": origin, "to_city": destination, "depart_at": _when(), "seats_total": 1, "price": 0,
+    })
+    if refused.status_code == 200:
+        _MY_RIDES.append(refused.json()["id"])
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "pilot_route_unavailable"
+
+
+def test_strict_pilot_preserves_booked_place_and_rejects_new_booking_through_old_api(
+    client, user_factory, monkeypatch, pilot_order,
+):
+    from app.config import settings
+
+    origin, _, _, _, _ = pilot_order
+    driver = user_factory("Водитель прежнего рейса", role=UserRole.driver)
+    passenger = user_factory("Пассажир прежнего рейса")
+    newcomer = user_factory("Новый пассажир")
+    ride = _publish(client, driver, "strict-legacy", frm=origin, to="Баймак", waypoints="", pin=False)
+    booking = _book(client, passenger, ride["id"])
+    assert booking.status_code == 200 and booking.json()["status"] == "pending", booking.text
+
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    balance = _seats(ride["id"])
+    refused = client.post("/api/v1/bookings", headers=newcomer["auth"],
+                          json={"ride_id": ride["id"], "seats": 1})
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "pilot_route_unavailable"
+    replay = _book(client, passenger, ride["id"])
+    assert replay.status_code == 200 and replay.json()["id"] == booking.json()["id"], replay.text
+    assert _seats(ride["id"]) == balance
+
+    confirm = client.post(f"/bookings/{booking.json()['id']}/confirm", headers=driver["auth"])
+    assert confirm.status_code == 403, confirm.text
+    assert confirm.json()["detail"]["code"] == "pilot_route_unavailable"
+    assert _seats(ride["id"]) == balance
+
+    cancelled = client.post(f"/bookings/{booking.json()['id']}/cancel", headers=passenger["auth"])
+    assert cancelled.status_code == 200, cancelled.text
+
+
+def test_strict_pilot_filters_public_pages_before_limit_and_preserves_participant_access(
+    client, user_factory, monkeypatch, pilot_order,
+):
+    from app.config import settings
+
+    origin, stop, _, _, destination = pilot_order
+    depart = (utcnow() + timedelta(days=63)).replace(hour=8, tzinfo=timezone.utc)
+    driver = user_factory("Водитель двух маршрутов", role=UserRole.driver)
+    passenger = user_factory("Пассажир другого маршрута")
+    previous = _publish(client, driver, "other-corridor", frm=origin, to="Баймак",
+                        waypoints="", depart=depart.isoformat(), pin=False)
+    allowed = _publish(client, driver, "pilot-corridor", frm=origin, to=destination,
+                       waypoints=stop, depart=(depart + timedelta(hours=1)).isoformat(), pin=False)
+    booked = _book(client, passenger, previous["id"])
+    assert booked.status_code == 200, booked.text
+    confirmation = f"/bookings/{booked.json()['id']}/confirm"
+    confirmed = client.post(confirmation, headers=driver["auth"])
+    assert confirmed.status_code == 200, confirmed.text
+
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    replay = client.post(confirmation, headers=driver["auth"])
+    assert replay.status_code == 200 and replay.json()["status"] == "confirmed", replay.text
+    params = {"date": local_date(depart).isoformat(), "limit": 1}
+    found = client.get("/rides", params=params)
+    assert found.status_code == 200, found.text
+    assert [item["id"] for item in found.json()] == [allowed["id"]]
+    nearby = client.get("/rides/near", params=params)
+    assert nearby.status_code == 200, nearby.text
+    assert nearby.json()["count"] == 1
+    assert [item["id"] for item in nearby.json()["items"]] == [allowed["id"]]
+    for path in (f"/rides/{previous['id']}", f"/r/{previous['id']}/preview", f"/r/{previous['id']}"):
+        assert client.get(path).status_code == 404
+    assert client.get(f"/rides/{previous['id']}", headers=passenger["auth"]).status_code == 200
+    assert client.get(f"/rides/{previous['id']}", headers=driver["auth"]).status_code == 200
+    assert client.get(f"/r/{allowed['id']}/preview").status_code == 200
+
+    from app.routers import discovery
+
+    legacy_hint = {"from_city": origin, "to_city": "Баймак", "count": 1}
+    cache = {"popular_routes:v3": [legacy_hint], "feed:v3": {"top_route": legacy_hint}}
+    monkeypatch.setattr(discovery, "cache_get_json", cache.get)
+    popular = client.get("/popular-routes")
+    assert popular.status_code == 200, popular.text
+    assert any(item["from_city"] == origin and item["to_city"] == destination for item in popular.json())
+    assert legacy_hint not in popular.json()
+    stats = client.get("/feed")
+    assert stats.status_code == 200 and stats.json()["top_route"] != legacy_hint, stats.text
+    presets = client.get("/settlements/popular-routes")
+    assert presets.status_code == 200 and presets.json()["routes"] == [], presets.text
+
+
+def test_strict_pilot_disables_legacy_offer_actions_outside_the_corridor(
+    client, user_factory, monkeypatch, pilot_order,
+):
+    from app.config import settings
+
+    origin, _, _, _, _ = pilot_order
+    driver = user_factory("Водитель старого отклика", role=UserRole.driver)
+    passenger = user_factory("Пассажир старой заявки")
+    route = {"from_city": origin, "to_city": "Баймак"}
+    advertised = client.post("/requests", headers=passenger["auth"], json=route)
+    assert advertised.status_code == 200, advertised.text
+    request_id = advertised.json()["id"]
+    offer = client.post(f"/requests/{request_id}/respond", headers=driver["auth"], json={"price": 300})
+    assert offer.status_code == 200, offer.text
+    offer_id = offer.json()["id"]
+    path = f"/requests/{request_id}/responses"
+    shown = client.get(path, headers=passenger["auth"]).json()[0]
+    assert shown["can_accept"] and shown["can_counter"] and shown["offer_version"]
+
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    answer = client.get(path, headers=passenger["auth"])
+    assert answer.status_code == 200, answer.text
+    stored = answer.json()[0]
+    assert stored["id"] == offer_id and stored["offer_version"] is None
+    assert not stored["can_accept"] and not stored["can_counter"]
+    assert client.get("/match/rides", params={"request_id": request_id}, headers=passenger["auth"]).json() == []
+    refused = [
+        client.post(f"/responses/{offer_id}/counter", headers=passenger["auth"], json={"price": 200}),
+        client.post(f"/responses/{offer_id}/accept", headers=passenger["auth"],
+                    json={"offer_version": shown["offer_version"]}),
+        client.post("/requests", headers=passenger["auth"], json={**route, "comment": "Новая заявка"}),
+    ]
+    for result in refused:
+        assert result.status_code == 403, result.text
+        assert result.json()["detail"]["code"] == "pilot_route_unavailable"
+    exact = client.post("/requests", headers=passenger["auth"], json=route)
+    assert exact.status_code == 200 and exact.json()["id"] == request_id, exact.text
+
+
+def test_strict_pilot_records_a_final_refusal_for_a_keyed_booking(
+    client, user_factory, monkeypatch, pilot_order,
+):
+    from app.config import settings
+    from test_command_trip_transitions import _post
+
+    origin, _, _, _, _ = pilot_order
+    driver = user_factory("Водитель рейса вне пилота", role=UserRole.driver)
+    passenger = user_factory("Пассажир с повтором")
+    ride = _publish(client, driver, "pilot-final-refusal", frm=origin, to="Баймак", waypoints="", pin=False)
+    path = "/bookings/commands/v1"
+    body = {"ride_id": ride["id"], "seats": 1}
+    key = "cmd1_" + uuid4().hex
+
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    refused = _post(client, passenger, path, key, body)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "pilot_route_unavailable"
+
+    monkeypatch.setattr(settings, "rideshare_pilot_only", False)
+    same = _post(client, passenger, path, key, body)
+    assert same.status_code == 403 and same.json() == refused.json(), same.text
+    fresh = _post(client, passenger, path, "cmd1_" + uuid4().hex, body)
+    assert fresh.status_code == 200, fresh.text
 
 
 def test_numbered_catalog_names_require_an_unambiguous_full_match():

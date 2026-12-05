@@ -20,6 +20,7 @@ from ..models import MedicalPartner, Ride, RideStatus, User
 from ..ride_seats import any_free_sql
 from ..security import current_user
 from ..visibility import FEED_MAX, visible_rides
+from ..rideshare_pilot_route import market_page
 from ..services import public_rides_payload, rides_out
 from ..timeutil import utcnow
 from datetime import timedelta
@@ -68,7 +69,7 @@ def rides_to_partner(partner_id: int, user: User = Depends(current_user), sessio
         any_free_sql(),          # RS-02 А: место на всём пути или хотя бы на одном участке
         Ride.depart_at >= utcnow() - timedelta(hours=_PAST_GRACE_HOURS),
     ).order_by(Ride.depart_at)
-    rides = session.exec(q.limit(FEED_MAX)).all()   # потолок витрины, как в ленте (волна 89)
+    rides = market_page(session.exec, q, FEED_MAX)   # потолок витрины, как в ленте (волна 89)
     # Те же правила видимости, что в ленте. Раньше эта витрина их не знала: пассажирка
     # заблокировала водителя, в ленте он исчез — а здесь спокойно предлагался снова
     # (аудит 2026-08-08, волна 71). Место, где человек едет в больницу, — последнее,

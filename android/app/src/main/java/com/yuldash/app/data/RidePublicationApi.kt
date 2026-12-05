@@ -1,12 +1,14 @@
 package com.yuldash.app.data
 
 import android.content.SharedPreferences
+import com.yuldash.app.LocalizedText
 import org.json.JSONObject
 
 internal data class RidePublicationOutcome(
     val state: CommandIntent.State,
     val ride: RideDto? = null,
     val rejectionMessage: String? = null,
+    val rejectionReason: LocalizedText? = null,
 ) {
     companion object {
         const val SCOPE = "ride.create"
@@ -38,8 +40,11 @@ internal data class RidePublicationOutcome(
                 }
                 "rejected", "closed_no_effect" -> {
                     require(body.isNull("ref_id") && body.isNull("ref_kind") && body.isNull("current"))
+                    val ru = body.optNullableString("ru")?.takeIf(String::isNotBlank)
+                    val ba = body.optNullableString("ba")?.takeIf(String::isNotBlank)
                     RidePublicationOutcome(
                         if (state == "rejected") CommandIntent.State.Rejected else CommandIntent.State.Closed,
+                        rejectionReason = if (state == "rejected" && ru != null && ba != null) LocalizedText(ru, ba) else null,
                     )
                 }
                 else -> error("Unexpected publication result")

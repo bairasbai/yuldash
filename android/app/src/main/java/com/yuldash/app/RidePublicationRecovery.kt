@@ -43,6 +43,7 @@ internal fun rememberRidePublication(
     var publishError by remember(session) { mutableStateOf<String?>(null) }
     var publicationSlot by remember(session) { mutableStateOf<RidePublicationIntent.Slot?>(null) }
     var publicationStatus by remember(session) { mutableStateOf<RidePublicationOutcome?>(null) }
+    var rejectedReceiptUnavailable by remember(session) { mutableStateOf(false) }
     var publicationReady by remember(session) { mutableStateOf(false) }
     var publicationLoading by remember(session) { mutableStateOf(true) }
     var publicationRead by remember(session) { mutableIntStateOf(0) }
@@ -53,6 +54,7 @@ internal fun rememberRidePublication(
     fun applyPublication(slot: RidePublicationIntent.Slot, outcome: RidePublicationOutcome) {
         publicationSlot = slot.copy(state = outcome.state)
         publicationStatus = outcome
+        rejectedReceiptUnavailable = false
         publishError = null
         if (outcome.state == CommandIntent.State.Applied) {
             onPublicationResolved()
@@ -66,6 +68,7 @@ internal fun rememberRidePublication(
     LaunchedEffect(session, publicationRead) {
         publicationLoading = true
         publicationReady = false
+        rejectedReceiptUnavailable = false
         try {
             val saved = RidePublicationApi.saved(session).getOrElse {
                 if (ApiClient.isCurrentSession(session)) publishError = failedCheck
@@ -73,10 +76,13 @@ internal fun rememberRidePublication(
             }
             if (!ApiClient.isCurrentSession(session)) return@LaunchedEffect
             publicationSlot = saved
-            if (saved != null && (saved.state == CommandIntent.State.Unknown ||
-                    (saved.state == CommandIntent.State.Applied && publicationDraftHash(bodyForDraft()) == saved.draft.hash))) {
+            if (saved != null && saved.shouldReadOnOpen { publicationDraftHash(bodyForDraft()) }) {
                 RidePublicationApi.check(session, saved, close = false).onSuccess { outcome ->
                     if (ApiClient.isCurrentSession(session)) applyPublication(saved, outcome)
+                }.onFailure {
+                    if (ApiClient.isCurrentSession(session) && saved.state == CommandIntent.State.Rejected) {
+                        rejectedReceiptUnavailable = true
+                    }
                 }
             }
             if (ApiClient.isCurrentSession(session)) publicationReady = true
@@ -121,6 +127,7 @@ internal fun rememberRidePublication(
         if (rideCategoryClosed(categorySent)) return
         publishError = null
         publicationStatus = null
+        rejectedReceiptUnavailable = false
         publishing = true
         publishScope.launch {
             try {
@@ -157,10 +164,11 @@ internal fun rememberRidePublication(
     }
 
     val pending = publicationSlot?.state == CommandIntent.State.Unknown
-    val notice: (@Composable () -> Unit)? = if (publicationLoading || !publicationReady || pending || publicationStatus != null) {
+    val notice: (@Composable () -> Unit)? = if (publicationLoading || !publicationReady || pending ||
+        rejectedReceiptUnavailable || publicationStatus != null) {
         {
             RidePublicationNotice(
-                ready = publicationReady, loading = publicationLoading, busy = publishing,
+                ready = publicationReady && !rejectedReceiptUnavailable, loading = publicationLoading, busy = publishing,
                 pending = pending, outcome = publicationStatus, onReload = { publicationRead++ },
                 onCheck = { checkPublication(false) }, onClose = { checkPublication(true) },
             )
@@ -250,7 +258,8 @@ private fun RidePublicationNotice(
                     else -> appText("Поездка больше недоступна.", "Сәфәр бүтән асыҡ түгел.")
                 }
                 CommandIntent.State.Closed -> appText("Запрос закрыт. Можно опубликовать поездку.", "Һорау ябылды. Сәфәрҙе баҫтырырға мөмкин.")
-                CommandIntent.State.Rejected -> outcome.rejectionMessage
+                CommandIntent.State.Rejected -> outcome.rejectionReason?.let { appText(it.ru, it.ba) }
+                    ?: outcome.rejectionMessage
                     ?: appText("Сервер отклонил запрос. Проверь данные поездки.", "Сервер һорауҙы кире ҡаҡты. Сәфәр мәғлүмәтен тикшер.")
                 CommandIntent.State.Unknown -> return@Column
             }

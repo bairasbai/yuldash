@@ -10,6 +10,8 @@ from sqlmodel import Session
 
 from .. import geo
 from ..db import get_session
+from ..models import RideCategory
+from ..rideshare_pilot_route import active_policy
 
 router = APIRouter(tags=["settlements"])
 
@@ -35,4 +37,9 @@ def districts(q: str = "", limit: int = 60, session: Session = Depends(get_sessi
 @router.get("/settlements/popular-routes")
 def popular_routes(session: Session = Depends(get_session)):
     """Пресеты популярных межгород-маршрутов (§4) — чипы в UI создания поездки/заявки."""
-    return {"routes": geo.popular_routes_payload(session)}
+    routes = geo.popular_routes_payload(session)
+    pilot = active_policy()
+    if pilot is not None:
+        routes = [route for route in routes if pilot.issue(
+            route["from"]["name_ru"], route["to"]["name_ru"], RideCategory.regular) is None]
+    return {"routes": routes}

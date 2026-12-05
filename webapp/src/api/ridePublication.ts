@@ -12,7 +12,8 @@ const RETRY_WINDOW = 24 * 60 * 60 * 1000;
 
 export type PublicationResult =
   | { state: "applied"; ride: Ride | null }
-  | { state: "unseen" | "rejected" | "closed_no_effect" };
+  | { state: "rejected"; reason?: { ru: string; ba: string }; message?: string }
+  | { state: "unseen" | "closed_no_effect" };
 
 export class PublicationProblem extends Error {
   constructor(
@@ -44,6 +45,7 @@ export async function checkRidePublication(
   const path = "/command-intents/" + encodeURIComponent(command.key);
   const view = await apiCommand<{
     state: string; scope: string | null; ref_kind: string | null; ref_id: number | null; current: Ride | null;
+    ru?: string; ba?: string;
   }>(path + (close ? "/close" : ""), owner, close ? {
     method: "POST", signal, body: JSON.stringify({ scope: SCOPE, target_id: null, payload_hash: command.hash }),
   } : { method: "GET", signal });
@@ -61,6 +63,10 @@ export async function checkRidePublication(
   }
   if (view.state === "closed_no_effect" || view.state === "rejected") {
     await settle(owner, command, view.state);
+    if (view.state === "rejected" && typeof view.ru === "string" && view.ru &&
+        typeof view.ba === "string" && view.ba) {
+      return { state: "rejected", reason: { ru: view.ru, ba: view.ba } };
+    }
     return { state: view.state };
   }
   throw new Error("Unexpected publication state");
@@ -109,6 +115,9 @@ export async function publishRide(
       ![401, 404, 405, 408, 429].includes(error.status) ? error : undefined;
     if (refusal && !signal.aborted) {
       const result = await checkRidePublication(owner, command, false, signal).catch(() => undefined);
+      if (result?.state === "rejected" && !result.reason) {
+        return { command, result: { ...result, message: refusal.message } };
+      }
       if (result && result.state !== "unseen") return { command, result };
     }
     throw new PublicationProblem("unknown", command, refusal);

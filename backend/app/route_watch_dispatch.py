@@ -13,6 +13,7 @@ from sqlmodel import Session, select, update
 from .config import settings
 from .features import delivery_categories_when_open
 from .models import Notification, Ride, RideStatus, RouteWatch, User
+from .rideshare_pilot_route import active_policy
 from .route_watch_models import RouteWatchEvent, RouteWatchNotice
 from .timeutil import RIDE_PAST_GRACE_HOURS, local_date, utcnow
 
@@ -98,7 +99,8 @@ def _rides(session: Session, ride_ids: Sequence[int], now: datetime) -> list[Rid
     paused = suspended_user_ids(session)
     if paused:
         query = query.where(Ride.driver_id.not_in(paused))
-    return list(session.exec(query))
+    pilot = active_policy()
+    return [ride for ride in session.exec(query) if pilot is None or pilot.allows_route(ride)]
 
 
 def _watches(now: datetime):

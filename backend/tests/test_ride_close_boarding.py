@@ -126,7 +126,7 @@ def test_close_and_last_seat_serialize(client, user_factory, monkeypatch, entry)
         if entry == "cancel":
             return client.post(f"/bookings/{bid}/cancel", headers=passenger["auth"])
         if entry == "manual_create":
-            return book(client, passenger, ride_id, seats=1, large_baggage=True)
+            return book(client, passenger, ride_id, seats=1, pickup_stop="Сибай", large_baggage=True)
         if entry == "manual_confirm":
             return client.post(f"/bookings/{bid}/confirm", headers=driver["auth"])
         if entry == "offer":
@@ -145,6 +145,11 @@ def test_close_and_last_seat_serialize(client, user_factory, monkeypatch, entry)
     else:
         if result.status_code != 200:
             _assert_closed(result)
+        elif entry == "manual_create":
+            created = result.json()
+            assert created["status"] == "pending"
+            assert created["pickup_stop"] == ""
+            assert created["manual_request_expires_at"]
         claims_seat = result.status_code == 200 and entry != "manual_create"
         assert state(ride_id)[0] == (0 if claims_seat else 1)
     _assert_closed(book(client, user_factory("Опоздавший к закрытию"), ride_id, seats=1))
