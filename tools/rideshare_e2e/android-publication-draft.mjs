@@ -2,10 +2,14 @@ import { A, AF, ACC, androidAs, fault, q, q1, sleep, standHealthy, ufaClock, use
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 
 const stamp = process.argv[2];
+const scope = process.argv[3] ?? "all";
+if (!["all", "refusal"].includes(scope)) throw new Error("Unknown Android publication proof scope");
 if (!/^[A-Za-z][A-Za-z0-9]{0,29}$/.test(stamp ?? "")) throw new Error("An isolated run stamp is required");
 A.setSerial(process.env.ANDROID_SERIAL);
 const sc = new Scenario("W1-E2E-04-Android-publication-" + stamp, {
-  requirement: "W1-E2E-04", coverage: "Android publication draft and same-command recovery after process death", android: true,
+  requirement: "W1-E2E-04", android: true,
+  coverage: scope === "refusal" ? "Android cold recovery of a refused draft and explicit cancel" :
+    "Android publication draft and same-command recovery after process death",
 });
 const path = "/rides/commands/v1";
 const route = { from: "Сибай", to: "Кусеево", stops: ["Мукасово 1-е (Баймакский р-н)"], seats: 2 };
@@ -85,7 +89,7 @@ await runScenario(sc, async () => {
     await A.tapText("Готово");
   }
 
-  await sc.step("cut before the write and repeat the same prepared request after a restart", async () => {
+  if (scope === "all") await sc.step("cut before the write and repeat the same prepared request after a restart", async () => {
     const details = { ...route, price: 553 };
     const previous = rides();
     const offset = await wireFrom();
@@ -120,7 +124,7 @@ await runScenario(sc, async () => {
     await visibleEditor(details, false);
   });
 
-  await sc.step("kill Android after the server commits while the response is held", async () => {
+  if (scope === "all") await sc.step("kill Android after the server commits while the response is held", async () => {
     const details = { ...route, price: 559 };
     const previous = rides();
     const offset = await wireFrom();
@@ -165,7 +169,8 @@ await runScenario(sc, async () => {
     await openPublication({ restart: true });
     await A.scrollTo(issue);
     await visibleEditor(details, true);
-    await A.scrollTap("Отмена");
+    // The form footer is above the system bar and below the regular scrolling cutoff.
+    await A.scrollTap("Отмена", { bottom: 0.96, swipeFrom: 0.68, accepts: node => A.actionNode(node)?.enabled === "true" });
     await A.waitFor("Создать поездку", { gone: true, timeout: 15000 });
     await openPublication({ restart: true });
     await visibleEditor(details, false);
