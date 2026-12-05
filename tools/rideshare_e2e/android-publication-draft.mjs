@@ -39,15 +39,27 @@ async function openPublication({ restart = false } = {}) {
 }
 
 async function visibleEditor(details, matches) {
-  for (const city of [details.from, details.to, ...(details.stops ?? [])]) {
+  const destination = details.to === "Кусеево" ? "Кусеево (Баймакский р-н)" : details.to;
+  if (!matches) {
+    await A.scrollTo("Куда", { swipeFrom: 0.58 });
+  }
+  for (const city of [details.from, destination]) {
     if (matches) await A.scrollTo(city, { swipeFrom: 0.58 });
     sc.check(A.dump().some(node => node.class === "android.widget.EditText" && node.text === city) === matches,
       matches ? "the cold editor restores the typed route field" : "the new editor has no old route field", { city });
   }
   if (!matches) return;
   await A.scrollTo(String(details.price), { swipeFrom: 0.58 });
-  sc.check(A.dump().some(node => node.class === "android.widget.EditText" && node.text === String(details.price)),
+  const fields = A.dump().filter(node => node.class === "android.widget.EditText");
+  sc.check(fields.some(node => node.text === String(details.price)),
     "the cold editor restores the entered price", { price: details.price });
+  sc.check(fields.some(node => node.text === String(details.seats)),
+    "the cold editor restores the entered number of seats", { seats: details.seats });
+  for (const stop of details.stops ?? []) {
+    await A.scrollTo(stop, { swipeFrom: 0.58 });
+    sc.check(A.dump().some(node => node.class === "android.widget.EditText" && node.text === stop),
+      "the cold editor restores the selected stop", { stop });
+  }
 }
 
 await runScenario(sc, async () => {

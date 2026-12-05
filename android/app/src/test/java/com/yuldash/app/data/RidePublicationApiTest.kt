@@ -1,6 +1,7 @@
 package com.yuldash.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -87,6 +88,33 @@ class RidePublicationApiTest {
         assertTrue(withRidePublicationDraft(original) { owner -> saveEditor(owner, draft) }.isFailure)
         assertNull(withRidePublicationDraft(generation()) { owner -> editor(owner) }.getOrThrow())
         assertEquals(0, server.requestCount)
+    }
+
+    @Test fun aFailedLegacyCleanupBlocksNewPublicationUntilTheWriteSucceeds() = runBlocking {
+        val settings = RuntimeEnvironment.getApplication().getSharedPreferences("yuldash_booking_commands", Context.MODE_PRIVATE)
+        val key = RideSeriesStore.prefKey("old-test-account")
+        assertTrue(settings.edit().putString(key, "{\"ride\":\"synthetic route\",").commit())
+        val failing = object : SharedPreferences by settings {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = settings.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun commit() = false
+                }
+            }
+        }
+        RidePublicationApi.init(failing)
+        try {
+            assertFalse(RidePublicationApi.pruneDrafts(generation()))
+            val rejected = RidePublicationApi.publish(generation(), body, draft, null, retry = false)
+            assertEquals(CommandIntent.Problem.Storage,
+                (rejected.exceptionOrNull() as RidePublicationIntent.Failure).problem)
+            assertEquals("/me", request().path)
+            assertEquals(1, server.requestCount)
+        } finally {
+            RidePublicationApi.init(settings)
+        }
+        assertTrue(RidePublicationApi.pruneDrafts(generation()))
+        assertEquals("""{"unreadable":true}""", settings.getString(key, null))
     }
 
     @Test fun lostSeriesReplyCanRecoverOneReceiptAndRepeatOnlyTheOtherDate() = runBlocking {

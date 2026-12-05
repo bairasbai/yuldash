@@ -2,6 +2,7 @@ package com.yuldash.app.data
 
 import android.content.SharedPreferences
 import com.yuldash.app.LocalizedText
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -66,6 +67,8 @@ internal data class RidePublicationSubmission(val slot: RidePublicationIntent.Sl
 
 internal object RidePublicationApi {
     private var prefs: SharedPreferences? = null
+    private var legacyCleanupPending = false
+    private const val LEGACY_CLEANUP_REVISION = "rideshare_series_cleanup_revision"
     private val store = RidePublicationIntent(
         read = { checkNotNull(prefs).getString(RidePublicationIntent.prefKey(it), null) },
         write = { account, value -> checkNotNull(prefs).edit().putString(RidePublicationIntent.prefKey(account), value).commit() },
@@ -82,7 +85,7 @@ internal object RidePublicationApi {
 
     fun init(storage: SharedPreferences) { prefs = storage }
 
-    fun pruneDrafts(generation: Long) {
+    fun pruneDrafts(generation: Long): Boolean =
         scrubLegacySeriesBodies { rows ->
             accessRidePublicationDraft(generation) { owner ->
                 prune(owner)
@@ -99,11 +102,10 @@ internal object RidePublicationApi {
                 }
             }
         }
-    }
 
-    fun scrubLegacySeriesBodies(retain: (Map<String, JSONObject>) -> Unit = {}) {
-        val storage = prefs ?: return
-        runCatching {
+    fun scrubLegacySeriesBodies(retain: (Map<String, JSONObject>) -> Unit = {}): Boolean {
+        val storage = prefs ?: return false
+        val cleaned = runCatching {
             val prefix = RideSeriesStore.prefKey("")
             val rows = buildMap {
                 storage.all.forEach { (key, value) ->
@@ -115,16 +117,27 @@ internal object RidePublicationApi {
                 }
             }
             retain(rows)
-            if (rows.isNotEmpty()) {
+            if (rows.isNotEmpty() || legacyCleanupPending) {
                 val editor = storage.edit()
                 rows.forEach { (key, row) ->
                     row.remove("ride")
                     editor.putString(key, row.toString())
                 }
+                // SharedPreferences may report a failed sync after changing its in-memory values.
+                editor.putString(LEGACY_CLEANUP_REVISION, UUID.randomUUID().toString())
                 check(editor.commit())
             }
+        }.isSuccess
+        legacyCleanupPending = !cleaned
+        return cleaned
+    }
+
+    private fun requireLegacyCleanup(owner: BookingCommandApi.CommandOwner) {
+        if (legacyCleanupPending && !pruneDrafts(owner.generation)) {
+            throw RidePublicationIntent.Failure(CommandIntent.Problem.Storage)
         }
     }
+
     fun purge(account: String) {
         runCatching { store.purge(account) }
         if (runCatching { checkNotNull(prefs).edit().remove(RideSeriesStore.prefKey(account)).commit() }.getOrDefault(false)) {
@@ -144,6 +157,7 @@ internal object RidePublicationApi {
     suspend fun reserveSeries(generation: Long, intent: RideSeriesIntent): Result<RideSeriesStore.Slot> =
         seriesOwner(generation) { owner ->
             use(owner) {
+                requireLegacyCleanup(owner)
                 if (store.current(owner.account)?.state == CommandIntent.State.Unknown) {
                     throw RidePublicationIntent.Failure(CommandIntent.Problem.Unknown)
                 }
@@ -152,7 +166,12 @@ internal object RidePublicationApi {
         }
 
     suspend fun replaceSeriesDates(generation: Long, key: String, dates: Set<String>, departures: List<String>) =
-        seriesOwner(generation) { owner -> use(owner) { seriesStore(owner).replaceRejected(owner.account, key, dates, departures) } }
+        seriesOwner(generation) { owner ->
+            use(owner) {
+                requireLegacyCleanup(owner)
+                seriesStore(owner).replaceRejected(owner.account, key, dates, departures)
+            }
+        }
 
     suspend fun releaseSeries(generation: Long, key: String) =
         seriesOwner(generation) { owner -> use(owner) { seriesStore(owner).release(owner.account, key) } }
@@ -161,6 +180,7 @@ internal object RidePublicationApi {
         val slot = activeSeries(owner, key).getOrElse { return@seriesOwner Result.failure(it) }
         val body = slot.rideBody
         if (!slot.mayRepeat() || body == null) return@seriesOwner recoverSeries(owner, slot, null)
+        use(owner) { requireLegacyCleanup(owner) }.getOrElse { return@seriesOwner Result.failure(it) }
         val pending = slot.pending.map { it.date }
         val intent = RideSeriesIntent(slot.key, body, pending)
         val updates = ApiClient.ridePublicationRequest("POST", "/rides/series", intent.requestBody().toString(),
@@ -225,6 +245,7 @@ internal object RidePublicationApi {
         val snapshot = runCatching { CommandFingerprint.create(RidePublicationOutcome.SCOPE, null, body) }
             .getOrElse { return Result.failure(RidePublicationIntent.Failure(CommandIntent.Problem.Storage)) }
         val slot = use(owner) {
+            requireLegacyCleanup(owner)
             if (seriesStore(owner).current(owner.account) != null) throw RidePublicationIntent.Failure(CommandIntent.Problem.Unknown)
             store.prepare(owner.account, snapshot.payloadHash, draft, previousKey, retry)
         }
