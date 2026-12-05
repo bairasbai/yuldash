@@ -249,3 +249,33 @@ def test_opposite_passenger_answers_take_effect_only_once_on_postgres(client, us
     assert sorted([accepted.status_code, cancelled.status_code]) == [200, 409]
     assert details(client, passenger, bid)["status"] == ("confirmed" if accepted.status_code == 200 else "cancelled")
     assert _state(rid)[0] == ("1,1" if accepted.status_code == 200 else "2,2")
+
+
+@pytest.mark.parametrize("minutes", [25, 40])
+@pytest.mark.parametrize("pickup", ["", "Ургаза"])
+def test_midnight_reschedule_notice_names_passenger_pickup(client, user_factory, clock, monkeypatch, minutes, pickup):
+    day = clock[0].replace(hour=18, minute=50)
+    clock[0] = day - timedelta(hours=2, minutes=minutes)
+    driver, passenger, rid, bid, _ = scenario(user_factory, clock, pickup=pickup)
+    monkeypatch.setattr(ride_reschedule.trip_wake, "poke", lambda _: None)
+    monkeypatch.setattr(ride_reschedule, "notify_map_changed", lambda: None)
+    sent = []
+    monkeypatch.setattr(ride_reschedule, "send_recorded_notification",
+                        lambda _, note, **_opts: sent.append(note.ref_id))
+    assert propose(client, driver, rid, day).status_code == 200
+    assert propose(client, driver, rid, day).status_code == 200
+    category = "ride_reschedule" if minutes > 30 else "booking"
+    with Session(engine) as session:
+        rows = session.exec(select(Notification).where(
+            Notification.user_id == passenger["id"], Notification.ref_kind == "booking",
+            Notification.ref_id == bid, Notification.type == category,
+        )).all()
+    assert len(rows) == 1 and sent == [bid]
+    departure = (day + timedelta(hours=5)).strftime("%d.%m %H:%M")
+    assert departure in rows[0].body_ru and departure in rows[0].body_ba
+    next_day = (day + timedelta(hours=5, minutes=25)).strftime("%d.%m %H:%M")
+    if pickup:
+        assert f"Ваша посадка {next_day}" in rows[0].body_ru
+        assert f"Һеҙҙең ултырыу ваҡыты Өфө буйынса {next_day}" in rows[0].body_ba
+    else:
+        assert next_day not in rows[0].body_ru and next_day not in rows[0].body_ba

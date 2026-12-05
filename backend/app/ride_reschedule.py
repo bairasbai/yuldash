@@ -83,20 +83,28 @@ def pickup_time(ride: Ride, departure: datetime, pickup: str | None, offsets: li
     return departure + timedelta(minutes=offsets[stops.index(pickup)])
 
 
-def _notice(session: Session, booking: Booking, new_departure: datetime, *, answer_required: bool) -> Notification:
-    local = local_now(new_departure).strftime("%d.%m %H:%M")
+def _notice(session: Session, booking: Booking, new_departure: datetime, new_pickup: datetime,
+            *, answer_required: bool) -> Notification:
+    departure = local_now(new_departure).strftime("%d.%m %H:%M")
+    if new_pickup != new_departure:
+        pickup = local_now(new_pickup).strftime("%d.%m %H:%M")
+        ru = f"Ваша посадка {pickup} по Уфе. Выезд рейса {departure}."
+        ba = f"Һеҙҙең ултырыу ваҡыты Өфө буйынса {pickup}. Рейстың сығыу ваҡыты {departure}."
+    else:
+        ru = f"Новое время выезда {departure} по Уфе."
+        ba = f"Яңы сығыу ваҡыты Өфө буйынса {departure}."
     if answer_required:
         return stage_notification(
             session, booking.passenger_id, "ride_reschedule",
             "Выезд перенесён", "Сығыу ваҡыты үҙгәрҙе",
-            f"Новое время выезда {local} по Уфе. Открой бронь, чтобы согласиться или отменить бесплатно.",
-            f"Яңы сығыу ваҡыты Өфө буйынса {local}. Ризалашыу йәки бушлай кире алыу өсөн бронде ас.",
+            f"{ru} Открой бронь, чтобы согласиться или отменить бесплатно.",
+            f"{ba} Ризалашыу йәки бушлай кире алыу өсөн бронде ас.",
             ref_kind="booking", ref_id=booking.id,
         )
     return stage_notification(
         session, booking.passenger_id, "booking", "Время выезда обновлено", "Сығыу ваҡыты яңыртылды",
-        f"Новое время выезда {local} по Уфе. Проверь время посадки в брони.",
-        f"Яңы сығыу ваҡыты Өфө буйынса {local}. Брондә ултырыу ваҡытын тикшер.",
+        f"{ru} Проверь время посадки в брони.",
+        f"{ba} Брондә ултырыу ваҡытын тикшер.",
         ref_kind="booking", ref_id=booking.id,
     )
 
@@ -159,7 +167,7 @@ def propose(session: Session, ride: Ride, depart_at: datetime, minutes: list[int
             booking.schedule_offer_pickup_at = pickup_at
             booking.schedule_offer_state = "pending"
         session.add(booking)
-        notices.append(_notice(session, booking, depart_at, answer_required=answer_required))
+        notices.append(_notice(session, booking, depart_at, pickup_at, answer_required=answer_required))
     session.add(ride)
     return notices
 
