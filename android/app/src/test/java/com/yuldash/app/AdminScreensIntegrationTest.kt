@@ -2,6 +2,8 @@ package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -13,6 +15,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -32,6 +35,7 @@ import org.robolectric.annotation.GraphicsMode
  *  - ResponsesScreen     (GET /requests/{id}/responses, ResponseDto)
  *  - AdminDriversScreen  (GET /admin/drivers/pending,   PendingDriverDto)
  *  - AdminReportsScreen  (GET /admin/reports,           AdminReportDto)
+ *  - AdminSupportScreen  (GET /admin/support/tickets,   AdminSupportTicketDto)
  *
  * Здесь — только стабильные сценарии (успех + пусто). «Плохие» сценарии сети (нет интернета / 500 / битый JSON)
  * детально покрыты быстрыми unit-тестами `ApiClientCriticalBadPathTest` — в интеграции они упираются в реальный
@@ -135,7 +139,7 @@ class AdminScreensIntegrationTest {
     private companion object {
         /** Адреса, ради которых поднят этот сервер (по одному на проверяемый экран).
          *  Всё, что не отсюда, — чужое: получает 404 и очередь не трогает. */
-        val SERVED = listOf("/requests/", "/admin/drivers/pending", "/admin/reports")
+        val SERVED = listOf("/requests/", "/admin/drivers/pending", "/admin/reports", "/admin/support/tickets")
     }
 
     /** Сколько ответов этот тест поставил в очередь. Нужен диагностике: без него нельзя
@@ -398,6 +402,37 @@ class AdminScreensIntegrationTest {
                 e,
             )
         }
+    }
+
+    @Test
+    fun adminSupportClosedFilterLoadsOnlyClosedTickets() {
+        ApiClient.saveToken("synthetic-support-admin")
+        ApiClient.saveRole("admin")
+        val opened = """{"id":1,"subject":"Открытый вопрос","status":"open"}"""
+        val closed = """{"id":2,"subject":"Закрытый вопрос","status":"closed"}"""
+        fun queueTickets(data: String) = enqueue(MockResponse().setBody(data))
+        fun requestPath() = checkNotNull(server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)).path
+
+        queueTickets("[$opened]")
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                AdminSupportScreen(onBack = {})
+            }
+        }
+        waitForText("Открытый вопрос")
+        assertEquals("/admin/support/tickets?status=open", requestPath())
+
+        queueTickets("[$closed]")
+        composeRule.onNodeWithText("Закрытые").performScrollTo().performClick()
+        waitForText("Закрытый вопрос")
+        composeRule.onNodeWithText("Открытый вопрос").assertDoesNotExist()
+        assertEquals("/admin/support/tickets?status=closed", requestPath())
+
+        queueTickets("[$opened,$closed]")
+        composeRule.onNodeWithText("Все").performScrollTo().performClick()
+        waitForText("Открытый вопрос")
+        composeRule.onNodeWithText("Закрытый вопрос").assertExists()
+        assertEquals("/admin/support/tickets?status=all", requestPath())
     }
 
     // ---------- ResponsesScreen: отклики водителей на заявку ----------
