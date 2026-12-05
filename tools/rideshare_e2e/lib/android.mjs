@@ -213,13 +213,15 @@ export async function swipeDown(frac = 0.5, { from = null } = {}) {
   await sleep(600);
 }
 /** Scroll until `want` is visible away from the bars: first down the content, then back up. */
-export async function scrollTo(want, { max = 8, index = 0, bottom = 0.88, swipeFrom, inScrollable = false } = {}) {
+export async function scrollTo(want, {
+  max = 8, index = 0, bottom = 0.88, swipeFrom, inScrollable = false, accepts = () => true,
+} = {}) {
   const [, h] = screenSize();
   let nodes;
   const ok = () => {
     nodes = dump();
     const n = find(nodes, want, { index });
-    return n && n.box[3] < h * bottom && n.box[1] > h * 0.08 ? n : null;
+    return n && n.box[3] < h * bottom && n.box[1] > h * 0.08 && accepts(n) ? n : null;
   };
   async function scrollInList(dir) {
     const [list] = nodes.filter(n => n.scrollable === "true" && n.box &&

@@ -112,18 +112,23 @@ function prepareDisplay() {
 }
 
 async function observe(sc, profile, screen, label, { action = false, fixed = false, inScrollable = false } = {}) {
-  const node = fixed ? await A.waitFor(label) : await A.scrollTo(label, { bottom: 0.94, inScrollable });
-  const visible = action ? A.actionNode(node) : node;
   const [width, height] = A.screenSize();
-  const bounds = visible?.box;
-  const fits = bounds && bounds[0] >= 0 && bounds[2] <= width &&
-    bounds[1] >= 0 && bounds[3] <= height && bounds[2] > bounds[0] && bounds[3] > bounds[1];
   const minActionSize = 48 * 420 / 160;
-  const reachable = !action || visible?.enabled === "true" && bounds &&
-    bounds[2] - bounds[0] >= minActionSize && bounds[3] - bounds[1] >= minActionSize;
-  sc.check(fits && reachable,
+  function usable(node) {
+    const bounds = node?.box;
+    const fits = bounds && bounds[0] >= 0 && bounds[2] <= width &&
+      bounds[1] >= 0 && bounds[3] <= height && bounds[2] > bounds[0] && bounds[3] > bounds[1];
+    return fits && (!action || node.enabled === "true" &&
+      bounds[2] - bounds[0] >= minActionSize && bounds[3] - bounds[1] >= minActionSize);
+  }
+  const visibleNode = node => action ? A.actionNode(node) : node;
+  const node = fixed ? await A.waitFor(label) : await A.scrollTo(label, {
+    bottom: 0.94, inScrollable, accepts: candidate => usable(visibleNode(candidate)),
+  });
+  const visible = visibleNode(node);
+  sc.check(usable(visible),
     "Android reports usable localized control bounds on the narrow screen",
-    { screen, lang: profile.lang, theme: profile.theme, fontScale: profile.font, appFont: profile.appFont, bounds, width, height, minActionSize });
+    { screen, lang: profile.lang, theme: profile.theme, fontScale: profile.font, appFont: profile.appFont, bounds: visible?.box, width, height, minActionSize });
   A.screencap(`android-layout-${screen}-${profile.lang}-${profile.theme}-${profile.font}`);
 }
 
@@ -149,7 +154,7 @@ async function visitAndroidScreens(sc, profile, fixture) {
     return;
   }
   if (fixture.phase === "confirmed") {
-    await observe(sc, profile, "search", copy.search, { action: true });
+    await observe(sc, profile, "search", copy.search, { action: true, inScrollable: true });
     if (fixture.driver) {
       await AF.nav("Профиль");
       await A.scrollTap(copy.cabinetEntry);
