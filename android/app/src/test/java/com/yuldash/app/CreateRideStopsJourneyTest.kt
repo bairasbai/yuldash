@@ -81,6 +81,10 @@ class CreateRideStopsJourneyTest {
                 CreateRideScreen(onBack = {}, onPublish = { published += it }, prefill = RideCreatePrefill(date = "02.01.2030, 10:00"))
             }
         }
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodesWithText("Откуда").fetchSemanticsNodes().isNotEmpty()
+        }
         edit("Откуда", "Уфа")
         edit("Куда", "Сибай")
         list().performScrollToNode(hasText("Добавить остановку"))
