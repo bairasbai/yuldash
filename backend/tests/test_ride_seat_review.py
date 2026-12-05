@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
 
 import pytest
@@ -42,6 +42,18 @@ def _notices(driver):
 def _tick(dry_run=False):
     with Session(engine) as session:
         return ride_seat_review.remind_due(session, dry_run)
+
+
+def _concurrent_ticks():
+    gate = Barrier(2)
+
+    def run():
+        gate.wait(timeout=5)
+        return _tick()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(run), pool.submit(run)]
+        return sorted(task.result(timeout=10) for task in tasks)
 
 
 def test_worker_boundary_language_and_rollout(client, review_setup, monkeypatch):
@@ -105,6 +117,55 @@ def test_reminder_rolls_back_with_notification_and_is_rescheduled_once(client, r
     assert [note.ref_id for note in _notices(driver)] == [ride_id, ride_id]
 
 
+@pytest.mark.parametrize("edit_path", ["reschedule", "edit"])
+@pytest.mark.parametrize("reviewed,intermediate_tick", [(True, False), (False, False), (True, True)])
+def test_reminder_when_departure_returns_to_previous_time(
+    client, review_setup, monkeypatch, edit_path, reviewed, intermediate_tick,
+):
+    driver, _, now = review_setup
+    start = now + timedelta(minutes=75)
+    ride_id = _ride(driver, start)
+    url = f"/rides/{ride_id}"
+    sent = []
+    monkeypatch.setattr(settings, "rideshare_schedule_change_enabled", True)
+    monkeypatch.setattr("app.routers.ride_reschedule.utcnow", lambda: now)
+    monkeypatch.setattr(ride_seat_review, "send_recorded_notification", lambda _, note: sent.append(note.ref_id))
+
+    def review():
+        response = client.get(url, headers=driver["auth"])
+        assert response.status_code == 200, response.text
+        return response.json()["seat_review"]
+
+    def move(departure, version):
+        payload = {"depart_at": departure.replace(tzinfo=timezone.utc).isoformat(),
+                   "expected_terms_version": version}
+        response = client.post(f"{url}/{edit_path}", json=payload, headers=driver["auth"])
+        assert response.status_code == 200, response.text
+
+    assert _tick() == 1
+    initial = review()["terms_version"]
+    if reviewed:
+        response = client.post(f"{url}/seat-review", json={"terms_version": initial}, headers=driver["auth"])
+        assert response.status_code == 200 and response.json()["confirmed"]
+    postponed = start + timedelta(minutes=40)
+    move(postponed, initial)
+    if intermediate_tick:
+        assert _tick() == 1
+    move(start, initial + 1)
+    assert not review()["confirmed"] and review()["terms_version"] == initial + 2
+    response = client.post(f"{url}/seat-review", json={"terms_version": initial}, headers=driver["auth"])
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "ride_seat_review_stale"
+    if reviewed and engine.dialect.name == "postgresql":
+        assert _concurrent_ticks() == [0, 1]
+    else:
+        assert _tick() == int(reviewed)
+    if edit_path == "reschedule":
+        move(start, initial + 1)  # same request after lost response
+        assert review()["terms_version"] == initial + 2
+    assert _tick() == 0
+    assert [note.ref_id for note in _notices(driver)] == sent == [ride_id] * (1 + reviewed + intermediate_tick)
+
+
 def test_only_owner_can_confirm_the_current_full_route_count(client, review_setup, monkeypatch):
     driver, other, now = review_setup
     ride_id = _ride(driver, now + timedelta(hours=1), seats_left=0, seats_free_max=2,
@@ -150,16 +211,8 @@ def test_only_owner_can_confirm_the_current_full_route_count(client, review_setu
 def test_two_workers_send_one_notice(client, review_setup, monkeypatch):
     driver, _, now = review_setup
     ride_id = _ride(driver, now + timedelta(minutes=90))
-    gate = Barrier(2)
     monkeypatch.setattr(ride_seat_review, "send_recorded_notification", lambda *_: None)
-
-    def run():
-        gate.wait(timeout=5)
-        return _tick()
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        tasks = [pool.submit(run), pool.submit(run)]
-        assert sorted(task.result(timeout=10) for task in tasks) == [0, 1]
+    assert _concurrent_ticks() == [0, 1]
     assert [note.ref_id for note in _notices(driver)] == [ride_id]
 
 

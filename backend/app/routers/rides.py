@@ -737,7 +737,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         if ride.stop_boarding_minutes_json and body.stop_boarding_minutes is None:
             raise herr(409, "Подтверди время остановок после изменения выезда.",
                        "Сығыу ваҡыты үҙгәргәс, туҡталыштарҙың ваҡытын раҫла.", code="stop_boarding_times_required")
-        ride.depart_at = body.depart_at
+        ride_seat_review.change_departure(ride, body.depart_at)
         changed.append(("время", "ваҡыт"))
     timetable_changed = False
     if body.stop_boarding_minutes is not None:

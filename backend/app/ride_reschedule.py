@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 from sqlmodel import Session, select, update
 
-from . import meeting_points, ride_seats, ride_timetable, trip_wake
+from . import meeting_points, ride_seat_review, ride_seats, ride_timetable, trip_wake
 from .booking_payment import check_direct_payment_allowed
 from .config import settings
 from .driver_pay_settings import passenger_ride
@@ -126,7 +126,7 @@ def propose(session: Session, ride: Ride, depart_at: datetime, minutes: list[int
                    "Ваҡыт үҙгәргәндә туҡталыштар араһындағы юл ваҡыты һаҡлана.", code="schedule_change_offsets_fixed")
     offsets = saved_offsets if minutes is None else minutes
     old_departure = ride.depart_at
-    ride.depart_at = depart_at
+    ride_seat_review.change_departure(ride, depart_at)
     if minutes is not None:
         ride.stop_boarding_minutes_json = ride_timetable.encode(ride, offsets)
     else:

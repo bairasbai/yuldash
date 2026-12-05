@@ -17,6 +17,18 @@ REVIEW_WINDOW = timedelta(hours=2)
 REMINDER_LIMIT = 25
 
 
+def change_departure(ride: Ride, depart_at: datetime) -> None:
+    if depart_at == ride.depart_at:
+        return
+    # A reminder already acted on must not suppress a new review if the
+    # schedule later returns to this time. An unacknowledged reminder remains
+    # valid on return, so rapid edits don't re-send it for the same departure.
+    if (ride.seat_review_notice_depart_at == ride.depart_at
+            and ride.seat_review_confirmed_version == ride.terms_version):
+        ride.seat_review_notice_depart_at = None
+    ride.depart_at = depart_at
+
+
 def for_driver(ride: Ride, now: datetime) -> RideSeatReviewOut | None:
     if not settings.rideshare_seat_review_enabled or (
         ride.status != RideStatus.active or ride.category == RideCategory.parcel
