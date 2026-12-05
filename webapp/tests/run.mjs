@@ -193,6 +193,7 @@ const ALL_SUITES = [
   { test: "sos-booking-link-test", src: null, out: null, bundle: false },
   // «Поделиться с близким»: ссылка на экране, «Скопировать» / «Отправить», без «отправлена» и «получили».
   { test: "share-trip-link-test", src: null, out: null, bundle: false },
+  { test: "published-ride-share-test", src: "src/utils/publishedRideShare.ts", out: "published-ride-share.mjs", bundle: true },
   // Водитель по ссылке на бронь уходит в кабинет / на экран поездки, а не на пассажирскую «Бронь».
   { test: "booking-link-driver-test", src: null, out: null, bundle: false },
   // Паритет с Android, шаг 2 (16.10.2026): лента «Ближайшие поездки» как в приложении (PR #147/#148).

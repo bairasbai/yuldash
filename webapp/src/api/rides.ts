@@ -94,6 +94,7 @@ export interface Ride {
   stop_boarding_minutes?: number[];
   has_departed?: boolean;
   boarding_closed?: boolean;
+  only_trusted?: boolean;
   seat_review?: RideSeatReview | null;
   direct_booking_policy_v52?: boolean;
   segment_price?: number | null;

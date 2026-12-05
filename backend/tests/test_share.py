@@ -66,6 +66,11 @@ def test_share_page_html_and_og(client, user_factory):
     assert "Сибай" in body and "Магнитогорск" in body
     # Кнопки deep-link + скачивания на месте.
     assert "intent://" in body and "yuldash.apk" in body
+    browser_url = f"https://app.yulbash.ru/rides/{ride['id']}"
+    assert f'href="{browser_url}"' in body
+    assert "Открыть в браузере" in body
+    bashkir = client.get(f"/r/{ride['id']}?lang=ba").text
+    assert f'href="{browser_url}"' in bashkir and "Браузерҙа асыу" in bashkir
 
 
 def test_share_page_html_no_pii(client, user_factory):

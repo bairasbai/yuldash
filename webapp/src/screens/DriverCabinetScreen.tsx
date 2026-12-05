@@ -64,6 +64,7 @@ import {
   SettingsNavRow,
 } from "../components/cabinetUi";
 import { formatWhen, priceLabel } from "../utils/format";
+import { sharePublishedRide } from "../utils/publishedRideShare";
 import { onboardPassengers, rideCancelOnboardWarning } from "../utils/rideCancelWarning";
 import {
   IconArrow,
@@ -259,21 +260,8 @@ export default function DriverCabinetScreen() {
    * готовый: маршрут, время, цена и ссылка.
    */
   async function shareRide(r: Ride) {
-    const when = formatWhen(r.depart_at, ru);
-    const text = appText(
-      `Еду ${r.from_city} → ${r.to_city}, ${when}. ${priceLabel(r.price, true)}, свободно мест: ${r.seats_left}. Юлдаш: https://yulbash.ru`,
-      `${r.from_city} → ${r.to_city} барам, ${when}. ${priceLabel(r.price, false)}, буш урын: ${r.seats_left}. Юлдаш: https://yulbash.ru`
-    );
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: "Юлдаш", text });
-        return;
-      } catch {
-        /* отменил — не ошибка */
-      }
-    }
     try {
-      await navigator.clipboard.writeText(text);
+      if (!await sharePublishedRide(r, ru, navigator)) return;
       setFinishNote(appText("Ссылка скопирована", "Һылтанма күсерелде"));
       window.setTimeout(() => setFinishNote(""), 1600);
     } catch {
@@ -576,9 +564,11 @@ export default function DriverCabinetScreen() {
                     onChanged={(next) => setRides((prev) => prev.map((x) => (x.id === r.id ? (next ?? x) : x)))}
                   />
                   <div className="driver-ride__row">
-                    <button type="button" className="driver-ride__ghost" onClick={() => void shareRide(r)}>
-                      <IconShare size={18} /> {appText("Поделиться", "Бүлешеү")}
-                    </button>
+                    {!r.only_trusted && (
+                      <button type="button" className="driver-ride__ghost" onClick={() => void shareRide(r)}>
+                        <IconShare size={18} /> {appText("Поделиться", "Бүлешеү")}
+                      </button>
+                    )}
                   </div>
                   {/* Поездка висит без броней — сервер знает почему: нет фото, не пройдена
                       проверка, цена выше средней. Подсказка, а не упрёк: всё хорошо — блока нет. */}

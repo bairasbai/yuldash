@@ -707,6 +707,8 @@ def _render_html(p: dict, lang: str) -> str:
     other_lang_label = _t(lang, "Башҡортса", "Русский")
 
     open_app = _t(lang, "Открыть в приложении", "Ҡушымтала асыу")
+    open_browser = _t(lang, "Открыть в браузере", "Браузерҙа асыу")
+    browser_url = f"https://app.yulbash.ru/rides/{p['id']}"
     download = _t(lang, "Скачать Юлдаш", "Юлдашты йөкләү")
     tagline = _t(lang, "Попутки между своими", "Үҙебеҙҙекеләр араһында юллашыу")
     seats_label = _t(lang, "свободно мест", "буш урын")
@@ -801,6 +803,7 @@ def _render_html(p: dict, lang: str) -> str:
 
   <div class="cta">
     <a class="btn btn-primary" href="{e(intent_url)}">{e(open_app)}</a>
+    <a class="btn btn-ghost" href="{e(browser_url)}">{e(open_browser)}</a>
     <a class="btn btn-ghost" href="{APK_URL}">{e(download)}</a>
   </div>
 
