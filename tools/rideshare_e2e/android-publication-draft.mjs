@@ -9,8 +9,9 @@ const sc = new Scenario("W1-E2E-04-Android-publication-" + stamp, {
 });
 const path = "/rides/commands/v1";
 const route = { from: "Сибай", to: "Кусеево", stops: ["Мукасово 1-е (Баймакский р-н)"], seats: 2 };
+// A held response can add a disposition record with the original request's wire number.
 const writes = async offset => (await wireSince(offset)).filter(row =>
-  row.client === "android" && row.method === "POST" && row.path === path);
+  row.client === "android" && row.method === "POST" && row.path === path && row.held == null);
 const restoreCalls = async (offset, key) => (await wireSince(offset)).filter(row =>
   row.client === "android" && row.method === "GET" && row.path === "/command-intents/" + key);
 
@@ -137,9 +138,12 @@ await runScenario(sc, async () => {
       const readAt = await wireFrom();
       await openPublication({ restart: true, expectSuccess: true });
       await knownSuccess();
-      sc.check((await restoreCalls(readAt, held.publicationKey)).some(row => row.status === 200) &&
-        !(await writes(readAt)).length && JSON.stringify(rides()) === JSON.stringify(afterWrite),
-      "the new process reads the recorded success and does not submit a new write");
+      sc.check((await restoreCalls(readAt, held.publicationKey)).some(row => row.status === 200),
+        "the new process reads the successful receipt for the original command");
+      sc.check((await wireSince(readAt)).some(row => row.outcome === "response_hold_abandoned" && row.held === held.n),
+        "closing the original connection abandons the held response");
+      sc.check(!(await writes(readAt)).length && JSON.stringify(rides()) === JSON.stringify(afterWrite),
+        "recovery does not submit a new publication or create another ride");
       await openPublication({ restart: true });
       await visibleEditor(details, false);
     } finally {

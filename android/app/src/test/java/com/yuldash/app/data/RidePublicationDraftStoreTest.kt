@@ -18,6 +18,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class RidePublicationDraftStoreTest {
     private val files = mutableMapOf<String, String>()
+    private val committed = mutableMapOf<String, String>()
     private var now = 1_000_000L
     private var canErase = true
     private val owner = RidePublicationDraftStore.Owner("http://example.test", 7, "original-login")
@@ -26,11 +27,11 @@ class RidePublicationDraftStoreTest {
     private fun open() = RidePublicationDraftStore(
         read = files::get,
         write = { key, value ->
-            if (value == null && !canErase) false
-            else {
-                if (value == null) files.remove(key) else files[key] = value
-                true
-            }
+            val text = checkNotNull(value)
+            files[key] = text
+            val saved = canErase || !text.startsWith(RidePublicationDraftStore.ERASED_PREFIX)
+            if (saved) committed[key] = text
+            saved
         },
         clock = { now },
     )
@@ -41,7 +42,7 @@ class RidePublicationDraftStoreTest {
             open().saveEditor(owner, form)
             assertEquals(form, open().editor(owner))
             assertNull(open().editor(other))
-            assertTrue(files.isEmpty())
+            assertTrue(files.values.all { it.startsWith(RidePublicationDraftStore.ERASED_PREFIX) })
         }
     }
 
@@ -58,7 +59,7 @@ class RidePublicationDraftStoreTest {
         open().saveEditor(owner, form)
         now--
         assertNull(open().editor(owner))
-        assertTrue(files.isEmpty())
+        assertTrue(files.values.all { it.startsWith(RidePublicationDraftStore.ERASED_PREFIX) })
     }
 
     @Test fun successOnlyClearsMatchingEditorAndExplicitCancelClearsCurrentEditor() {
@@ -93,14 +94,18 @@ class RidePublicationDraftStoreTest {
         assertEquals(form, open().editor(owner))
     }
 
-    @Test fun failedEraseNeedsExplicitRetry() {
+    @Test fun failedEraseAfterChangingMemoryStillNeedsDurableRetry() {
         open().saveEditor(owner, form)
+        fun reopened() = RidePublicationDraftStore(committed::get, { _, _ -> error("Unexpected disk write") }, { now })
         canErase = false
-        assertThrows(IllegalStateException::class.java) { open().discard(owner) }
-        assertEquals(form, open().editor(owner))
-        canErase = true
-        open().discard(owner)
+        assertThrows(IllegalStateException::class.java) { open().discard() }
         assertNull(open().editor(owner))
+        assertEquals(form, reopened().editor(owner))
+        val failedMarker = files[RidePublicationDraftStore.EDITOR_KEY]
+        canErase = true
+        open().discard()
+        assertFalse(failedMarker == committed[RidePublicationDraftStore.EDITOR_KEY])
+        assertNull(reopened().editor(owner))
     }
 
     @Test fun legacySeriesMigratesBodyAndKeepsTheAppliedAndPendingDates() {
@@ -157,7 +162,7 @@ class RidePublicationDraftStoreTest {
         },
         readBody = { if (encrypted) open().series(owner, "driver") else null },
         writeBody = { body, created -> if (encrypted) { open().saveSeries(owner, "driver", body, created); true } else false },
-        eraseBody = { open().clearSeries(owner); true },
+        eraseBody = { open().clearSeries(); true },
         failedAccounts = mutableSetOf(),
         clock = { now },
     )

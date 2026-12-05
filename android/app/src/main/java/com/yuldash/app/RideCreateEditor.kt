@@ -98,7 +98,6 @@ internal fun CreateRideScreen(
     val scope = rememberCoroutineScope()
     var opened by remember(session, prefillKey) { mutableStateOf<RideCreateEditor?>(null) }
     var storageFailed by remember(session, prefillKey) { mutableStateOf(false) }
-    var hadStoredForm by remember(session, prefillKey) { mutableStateOf(false) }
     var retryCleanup by remember(session, prefillKey) { mutableStateOf<(() -> Unit)?>(null) }
     var publicationConfirmed by remember(session, prefillKey) { mutableStateOf(false) }
     val closed = remember(session, prefillKey) { AtomicBoolean(false) }
@@ -117,7 +116,6 @@ internal fun CreateRideScreen(
     LaunchedEffect(session, prefillKey) {
         val saved = withRidePublicationDraft(session) { owner -> editor(owner) }
         storageFailed = saved.isFailure
-        hadStoredForm = saved.getOrNull() != null
         val current = saved.getOrNull()?.takeIf { prefillKey == null || it.prefill == prefillKey }
         opened = runCatching {
             if (current == null) RideCreateEditor(prefill)
@@ -140,7 +138,6 @@ internal fun CreateRideScreen(
             true
         }.getOrDefault(false).also {
             if (!closed.get()) storageFailed = !it
-            if (it) hadStoredForm = true
         }
     }
     val initial = remember(form) { form.snapshot() }
@@ -157,12 +154,12 @@ internal fun CreateRideScreen(
         publicationConfirmed = expected != null
         scope.launch {
             val cleared = withRidePublicationDraft(session) { owner ->
-                if (expected == null) discard(owner) else {
+                if (expected == null) discard() else {
                     if (commandKey != null) clearAttempt(owner, commandKey)
                     clearEditor(owner, expected)
                 }
             }
-            if (cleared.isFailure && (hadStoredForm || expected != null)) {
+            if (cleared.isFailure) {
                 retryCleanup = { finish(expected, commandKey, action) }
                 closed.set(false)
                 return@launch

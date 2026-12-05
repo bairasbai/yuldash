@@ -79,7 +79,7 @@ internal object RidePublicationApi {
         write = { account, value -> checkNotNull(prefs).edit().putString(RideSeriesStore.prefKey(account), value).commit() },
         readBody = { accessRidePublicationDraft(owner.generation) { series(it, owner.account) }.getOrNull() },
         writeBody = { body, created -> accessRidePublicationDraft(owner.generation) { saveSeries(it, owner.account, body, created) }.isSuccess },
-        eraseBody = { accessRidePublicationDraft(owner.generation) { clearSeries(it) }.isSuccess },
+        eraseBody = { accessRidePublicationDraft(owner.generation) { clearSeries() }.isSuccess },
         failedAccounts = failedSeriesAccounts,
     )
 

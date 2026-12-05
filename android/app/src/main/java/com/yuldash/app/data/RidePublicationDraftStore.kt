@@ -38,8 +38,8 @@ internal class RidePublicationDraftStore(
     }
 
     fun clearEditor(owner: Owner, expected: Editor? = null): Boolean {
-        val current = editor(owner) ?: return true
-        if (expected != null && current.id != expected.id) return false
+        val current = editor(owner)
+        if (expected != null && current != null && current.id != expected.id) return false
         erase(EDITOR_KEY)
         return true
     }
@@ -65,15 +65,11 @@ internal class RidePublicationDraftStore(
     }
 
     fun clearAttempt(owner: Owner, key: String) {
-        if (current(ATTEMPT_KEY, owner, clock())?.data?.opt("key") == key) erase(ATTEMPT_KEY)
+        val attempt = current(ATTEMPT_KEY, owner, clock())
+        if (attempt == null || attempt.data.opt("key") == key) erase(ATTEMPT_KEY)
     }
 
-    fun discard(owner: Owner) {
-        val now = clock()
-        if (current(EDITOR_KEY, owner, now) != null) erase(EDITOR_KEY)
-        if (current(ATTEMPT_KEY, owner, now) != null) erase(ATTEMPT_KEY)
-        if (current(SERIES_KEY, owner, now) != null) erase(SERIES_KEY)
-    }
+    fun discard() = SESSION_KEYS.forEach(::erase)
 
     fun series(owner: Owner, account: String): String? =
         current(SERIES_KEY, owner, clock())?.data?.takeIf { it.opt("account") == account }?.getString("body")
@@ -89,9 +85,7 @@ internal class RidePublicationDraftStore(
         if (current(SERIES_KEY, owner, clock()) == null) saveSeries(owner, account, body, created)
     }
 
-    fun clearSeries(owner: Owner) {
-        if (current(SERIES_KEY, owner, clock()) != null) erase(SERIES_KEY)
-    }
+    fun clearSeries() = erase(SERIES_KEY)
 
     fun prune(owner: Owner) {
         val now = clock()
@@ -100,6 +94,7 @@ internal class RidePublicationDraftStore(
 
     private fun current(key: String, owner: Owner, now: Long): Entry? {
         val value = read(key) ?: return null
+        if (value.startsWith(ERASED_PREFIX)) return null
         val entry = runCatching {
             val record = JSONObject(value)
             require(record.opt("version") == VERSION && record.opt("owner") == owner.stamp())
@@ -120,7 +115,9 @@ internal class RidePublicationDraftStore(
     }
 
     private fun erase(key: String) {
-        check(write(key, null))
+        // A failed preferences commit can update memory before hitting disk. A fresh marker
+        // forces the next attempt to replace the old encrypted body on disk as well.
+        check(write(key, ERASED_PREFIX + UUID.randomUUID()))
     }
 
     private fun validateBody(body: String) {
@@ -133,6 +130,7 @@ internal class RidePublicationDraftStore(
         const val ATTEMPT_KEY = "ride_publication_prepared"
         private const val SERIES_KEY = "ride_publication_series"
         val SESSION_KEYS = listOf(EDITOR_KEY, ATTEMPT_KEY, SERIES_KEY)
+        internal const val ERASED_PREFIX = "cleared:"
         private const val VERSION = 1
         private const val MAX_BODY_BYTES = 64 * 1024
         private const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
