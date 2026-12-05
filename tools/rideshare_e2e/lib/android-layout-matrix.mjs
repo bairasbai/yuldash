@@ -36,10 +36,11 @@ async function openAndroidSettings() {
   await AF.nav("Профиль");
   // The profile remembers its scroll position. An already visible settings row is sufficient.
   const languageLabel = /^(Язык|Тел)$/;
-  let language = await A.scrollTo(/^(Настройки|Көйләүҙәр|Язык|Тел)$/, { swipeFrom: 0.6 });
+  const profileList = { max: 20, inScrollable: true };
+  let language = await A.scrollTo(/^(Настройки|Көйләүҙәр|Язык|Тел)$/, profileList);
   if (!languageLabel.test(language.text || language["content-desc"])) {
     await A.tapText(/^(Настройки|Көйләүҙәр)$/);
-    language = await A.scrollTo(languageLabel, { swipeFrom: 0.6 });
+    language = await A.scrollTo(languageLabel, profileList);
   }
   return (language.text || language["content-desc"]) === labels.ba.language ? "ba" : "ru";
 }
