@@ -3,7 +3,9 @@
 → аватар молча не сохранялся. Фикс: тип берём из содержимого (_detect_image_ext), а не из
 заявленного клиентом расширения. Защита (не-картинка → отказ) сохранена.
 """
-JPG = bytes.fromhex("ffd8ffe000104a464946000101") + b"\x00" * 24
+
+from photo_fixtures import jpeg_fixture
+JPG = jpeg_fixture()
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 48
 WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 24
 GARBAGE = b"definitely not an image" * 4

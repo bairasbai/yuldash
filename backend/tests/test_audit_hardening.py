@@ -16,6 +16,8 @@ from app.db import engine
 from app.models import BookingStatus, UserRole
 from app.timeutil import utcnow
 
+from photo_fixtures import jpeg_fixture
+
 
 def _booking(passenger_id, driver_id, status=BookingStatus.done):
     with Session(engine) as s:
@@ -310,7 +312,7 @@ def test_push_notification_uses_recipient_language(client, user_factory, monkeyp
 
 
 # ============== Порт из pr88: фото-доказательства споров ==============
-_JPG = bytes.fromhex("ffd8ffe000104a464946000101") + b"\x00" * 24
+_JPG = jpeg_fixture()
 
 
 def _upload_evidence(client, auth):

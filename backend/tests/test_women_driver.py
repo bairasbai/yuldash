@@ -18,6 +18,8 @@ from datetime import timedelta
 from app.timeutil import utcnow
 from app.models import UserRole
 
+from photo_fixtures import jpeg_fixture
+
 
 def _confirm_gender(client, admin, drv):
     """Модератор сверил пол с фото прав — без этого шага бейдж не появится."""
@@ -285,7 +287,7 @@ def _upload_doc(client, drv):
     """Загрузка фото документа — ссылку выдаёт сервер, чужую он не примет."""
     import base64
     r = client.post("/upload/photo", headers=drv["auth"],
-                    json={"photo_b64": base64.b64encode(bytes([0xFF, 0xD8, 0xFF]) + b"fake-jpeg").decode(), "ext": "jpg"})
+                    json={"photo_b64": base64.b64encode(jpeg_fixture()).decode(), "ext": "jpg"})
     assert r.status_code == 200, r.text
     return r.json()["url"]
 

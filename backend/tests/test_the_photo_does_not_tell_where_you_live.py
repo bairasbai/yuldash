@@ -22,9 +22,11 @@
 """
 from __future__ import annotations
 
+from io import BytesIO
 import struct
 
 import pytest
+from PIL import Image
 
 from app.imagemeta import _blind_gps_pointer, strip_image_metadata
 
@@ -47,9 +49,9 @@ def _exif_с_координатами() -> bytes:
 
 def _снимок_с_координатами() -> bytes:
     """Минимальный JPEG, как его отдаёт телефон: картинка плюс координаты."""
-    exif = _exif_с_координатами()
-    app1 = b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif
-    return b"\xff\xd8" + app1 + b"\xff\xdb\x00\x04\x00\x00" + b"\xff\xd9"
+    with BytesIO() as out:
+        Image.new("RGB", (16, 12), "blue").save(out, "JPEG", exif=_exif_с_координатами())
+        return out.getvalue()
 
 
 def test_координаты_съёмки_не_доживают_до_сервера():

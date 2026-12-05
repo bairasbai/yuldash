@@ -25,12 +25,14 @@ from datetime import datetime
 
 # Служебные блоки, которые вырезаем.
 #
-# JPEG: APP1..APP15 — это EXIF (в т.ч. GPS), XMP, IPTC, профили; COM — комментарий.
-# APP0 (JFIF) оставляем: он описывает плотность пикселей и ничего личного не несёт,
-# а некоторые старые декодеры на его отсутствие обижаются.
-_JPEG_DROP = {0xFFFE} | {0xFFE0 + i for i in range(1, 16)}
-_JPEG_SOS = 0xFFDA          # начало сжатых данных: дальше сегментов нет
-_JPEG_STANDALONE = {0xFFD8, 0xFFD9} | {0xFFD0 + i for i in range(8)}   # без длины
+# JPEG: только структурные маркеры плюс стандартный JFIF без миниатюры.
+# APP-сегменты с пользовательскими данными и комментарии не копируются.
+_JPEG_STRUCTURAL = {*range(0xC0, 0xD0), 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF}
+
+
+class InvalidJPEG(ValueError):
+    """Нельзя подтвердить границы метаданных JPEG."""
+
 
 # PNG: текстовые чанки и eXIf. tIME — время правки файла, тоже лишнее.
 _PNG_DROP = {b"eXIf", b"tEXt", b"zTXt", b"iTXt", b"tIME"}
@@ -40,31 +42,57 @@ _WEBP_DROP = {b"EXIF", b"XMP "}
 
 
 def _strip_jpeg(data: bytes) -> bytes:
-    out = bytearray(data[:2])            # SOI
-    i = 2
-    n = len(data)
-    while i + 1 < n:
-        if data[i] != 0xFF:              # рассинхрон — дальше не разбираем, копируем как есть
-            out += data[i:]
-            return bytes(out)
-        marker = struct.unpack(">H", data[i:i + 2])[0]
-        if marker in _JPEG_STANDALONE:
-            out += data[i:i + 2]
-            i += 2
-            continue
-        if i + 4 > n:
+    """Пройти структуру до EOI, сохраняя сжатые сканы без перекодирования."""
+    if not data.startswith(b"\xff\xd8"):
+        raise InvalidJPEG
+    out = bytearray(data[:2])
+    pos = 2
+    saw_scan = False
+    while pos < len(data) and data[pos] == 0xFF:
+        start = pos
+        while pos < len(data) and data[pos] == 0xFF:
+            pos += 1
+        if pos == len(data):
             break
-        seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
-        if seg_len < 2 or i + 2 + seg_len > n:
-            out += data[i:]              # битая длина — не портим файл, отдаём остаток
+        marker = data[pos]
+        if marker == 0xD9 and saw_scan:
+            out += data[start:pos + 1]
             return bytes(out)
-        if marker == _JPEG_SOS:
-            out += data[i:]              # SOS и всё после — сжатые данные
-            return bytes(out)
-        if marker not in _JPEG_DROP:
-            out += data[i:i + 2 + seg_len]
-        i += 2 + seg_len
-    return bytes(out)
+        if marker not in _JPEG_STRUCTURAL and not (0xE0 <= marker <= 0xEF or marker == 0xFE):
+            break
+        if pos + 3 > len(data):
+            break
+        length = struct.unpack_from(">H", data, pos + 1)[0]
+        end = pos + 1 + length
+        if length < 2 or end > len(data):
+            break
+        jfif = (
+            marker == 0xE0 and length == 16
+            and data[pos + 3:pos + 8] == b"JFIF\x00"
+            and data[end - 2:end] == b"\x00\x00"
+        )
+        if marker in _JPEG_STRUCTURAL or jfif:
+            out += data[start:end]
+        pos = end
+        if marker == 0xDA:
+            saw_scan = True
+            # Экранированный FF и рестарт-маркеры принадлежат текущему скану.
+            cursor = pos
+            while (marker_start := data.find(b"\xff", cursor)) != -1:
+                cursor = marker_start + 1
+                while cursor < len(data) and data[cursor] == 0xFF:
+                    cursor += 1
+                if cursor == len(data):
+                    raise InvalidJPEG
+                code = data[cursor]
+                if code and not 0xD0 <= code <= 0xD7:
+                    out += data[pos:marker_start]
+                    pos = marker_start
+                    break
+                cursor += 1
+            else:
+                raise InvalidJPEG
+    raise InvalidJPEG
 
 
 def _strip_png(data: bytes) -> bytes:
@@ -134,16 +162,19 @@ def _blind_gps_pointer(data: bytes) -> bytes:
     return bytes(out)
 
 
-_STRIPPERS = {"jpg": _strip_jpeg, "jpeg": _strip_jpeg, "png": _strip_png, "webp": _strip_webp}
+_STRIPPERS = {"png": _strip_png, "webp": _strip_webp}
 
 
 def strip_image_metadata(data: bytes, ext: str) -> bytes:
     """Фото без служебных блоков (EXIF/GPS, XMP, комментарии). Пиксели не трогаем.
 
-    Неизвестный формат или неожиданная структура → возвращаем исходные байты: загрузка
-    фото важнее идеальной чистки, а всё, что мы принимаем, покрыто разборщиками выше.
+    JPEG без целой цепочки маркеров отклоняется: исходник нельзя публиковать вместо
+    очищенного снимка. Политика остальных форматов не меняется.
     """
-    fn = _STRIPPERS.get((ext or "").lower())
+    image_ext = (ext or "").lower()
+    if image_ext in ("jpg", "jpeg"):
+        return _strip_jpeg(data)
+    fn = _STRIPPERS.get(image_ext)
     if fn is None:
         return data
     try:

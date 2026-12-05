@@ -87,9 +87,10 @@ def test_маленькое_фото_не_трогаем(client, driver):
 
 
 def test_битый_файл_не_роняет_загрузку(client, driver):
-    """Не разобрали картинку — сохраняем как есть: загрузка важнее идеального веса."""
+    """Не публикуем JPEG, когда не можем проверить границы его метаданных."""
     broken = bytes.fromhex("ffd8ffe000104a46494600010100000100010000") + b"\x00" * 5000
 
     r = _upload(client, driver, broken)
 
-    assert r.status_code in (200, 400), r.status_code   # либо приняли как есть, либо честно отвергли
+    assert r.status_code == 400
+    assert r.json()["detail"]["code"] == "image_jpeg_invalid"

@@ -17,6 +17,8 @@ from app.timeutil import utcnow
 from boarding_helpers import board
 from test_api import trip_starts
 
+from photo_fixtures import jpeg_fixture
+
 
 # ----------------------------- helpers -----------------------------
 def _publish(client, drv, frm="Баймак", to="Сибай", seats=3, price=300, **extra):
@@ -543,7 +545,7 @@ def test_driver_profile_verify_moderate(client, user_factory):
     client.post("/driver/profile", headers=drv["auth"], json={"car_make": "Lada", "car_model": "Vesta", "seats": 4})
     # неполная заявка → 400
     assert client.post("/driver/verify", headers=drv["auth"], json={"license_url": "a"}).status_code == 400
-    img = base64.b64encode(b"\xff\xd8\xfffake-jpeg").decode()
+    img = base64.b64encode(jpeg_fixture()).decode()
     license_url = client.post("/upload/photo", headers=drv["auth"], json={"photo_b64": img, "ext": "jpg"}).json()["url"]
     car_photo_url = client.post("/upload/photo", headers=drv["auth"], json={"photo_b64": img, "ext": "jpg"}).json()["url"]
     ok = client.post("/driver/verify", headers=drv["auth"], json={"license_url": license_url, "car_photo_url": car_photo_url})
@@ -559,7 +561,7 @@ def test_driver_profile_verify_moderate(client, user_factory):
 def test_driver_verify_rejects_foreign_secure_docs(client, user_factory):
     owner = user_factory("DocOwner", role=UserRole.driver)
     attacker = user_factory("DocAttacker", role=UserRole.driver)
-    img = base64.b64encode(b"\xff\xd8\xfffake-jpeg").decode()
+    img = base64.b64encode(jpeg_fixture()).decode()
     license_url = client.post("/upload/photo", headers=owner["auth"], json={"photo_b64": img, "ext": "jpg"}).json()["url"]
     car_photo_url = client.post("/upload/photo", headers=owner["auth"], json={"photo_b64": img, "ext": "jpg"}).json()["url"]
 
@@ -579,7 +581,7 @@ def test_driver_verify_rejects_foreign_secure_docs(client, user_factory):
 # ----------------------------- загрузки -----------------------------
 def test_upload_photo_and_bad_b64(client, user_factory):
     u = user_factory("UpUser")
-    good = base64.b64encode(b"\xff\xd8\xfffake-jpeg").decode()   # валидная JPEG-сигнатура
+    good = base64.b64encode(jpeg_fixture()).decode()   # валидная JPEG-сигнатура
     r = client.post("/upload/photo", headers=u["auth"], json={"photo_b64": good, "ext": "jpg"})
     assert r.status_code == 200 and "/secure/docs/" in r.json()["url"]
     assert client.post("/upload/photo", headers=u["auth"], json={"photo_b64": "!!!notb64!!!", "ext": "jpg"}).status_code == 400
@@ -763,7 +765,7 @@ def test_upload_chat_photo_public(client, user_factory):
     """Фото чата → публичный URL (/media/chat/...), не приватный /secure/docs."""
     import base64 as _b64
     u = user_factory("ChatPhoto")
-    img = _b64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg").decode()
+    img = _b64.b64encode(jpeg_fixture()).decode()
     r = client.post("/upload/chat-photo", headers=u["auth"], json={"photo_b64": img, "ext": "jpg"})
     assert r.status_code == 200
     url = r.json()["url"]
@@ -811,7 +813,7 @@ def test_ad_stats_admin_only(client, user_factory):
 def test_upload_daily_quota(client, user_factory):
     from app.config import settings
     u = user_factory("QuotaUser")
-    img = base64.b64encode(b"\xff\xd8\xfffake").decode()
+    img = base64.b64encode(jpeg_fixture()).decode()
     orig = settings.max_uploads_per_day
     settings.max_uploads_per_day = 2
     try:

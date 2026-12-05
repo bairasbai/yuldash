@@ -29,6 +29,8 @@ import pytest
 
 from app.config import settings
 
+from photo_fixtures import jpeg_fixture
+
 LIVE_URL = os.environ.get("JOURNEY_BASE_URL", "").rstrip("/")
 LIVE_LOG = os.environ.get("JOURNEY_SERVER_LOG", "")
 LIVE_ADMIN_PHONE = os.environ.get("JOURNEY_ADMIN_PHONE", "")
@@ -136,7 +138,7 @@ class Kit:
 
     def upload_doc(self, who: Person) -> str:
         """Фото документа так же, как шлёт приложение: крошечный JPEG → приватный /secure/docs URL."""
-        b64 = base64.b64encode(b"\xff\xd8\xffjourney-doc-" + secrets.token_bytes(8)).decode()
+        b64 = base64.b64encode(jpeg_fixture()).decode()
         r = self.api.post("/upload/photo", headers=who.auth, json={"photo_b64": b64, "ext": "jpg"})
         assert r.status_code == 200, r.text
         return r.json()["url"]

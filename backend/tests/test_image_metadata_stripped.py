@@ -13,7 +13,7 @@ import struct
 
 import pytest
 
-from app.imagemeta import strip_image_metadata
+from app.imagemeta import InvalidJPEG, strip_image_metadata
 from app.services import _detect_image_ext
 
 
@@ -103,12 +103,10 @@ def test_фото_без_метаданных_не_меняется(ext, make):
 
 
 # ----------------------------- не ломаемся на мусоре -----------------------------
-def test_битый_файл_не_роняет_загрузку():
-    """Обрезанный/кривой файл — не повод отказать человеку в загрузке."""
-    broken = _jpeg()[:14]                       # оборвали посреди сегмента
-    assert strip_image_metadata(broken, "jpg")  # что-то вернули, не упали
-    assert strip_image_metadata(b"", "jpg") == b""
-    assert strip_image_metadata(b"\xff\xd8\xff\xff\xff", "jpg")
+@pytest.mark.parametrize("broken", [_jpeg()[:14], b"", b"\xff\xd8\xff\xff\xff"])
+def test_битый_jpeg_отклоняется(broken):
+    with pytest.raises(InvalidJPEG):
+        strip_image_metadata(broken, "jpg")
 
 
 def test_чужие_форматы_не_трогаем():

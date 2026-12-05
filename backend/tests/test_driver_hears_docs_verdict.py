@@ -12,6 +12,8 @@ from app.config import settings
 from app.db import engine
 from app.models import DriverProfile, Notification, User, UserRole
 
+from photo_fixtures import jpeg_fixture
+
 
 def _titles(user_id: int) -> list[str]:
     with Session(engine) as s:
@@ -80,8 +82,8 @@ def test_autocheck_verdict_tells_driver(client, user_factory, monkeypatch):
         "result": "reject", "score": 0.1, "data": {"reasons": ["not_a_license"]}})
     drv = user_factory("Autocheck Driver", role=UserRole.driver)
     urls = []
-    for tag in (b"lic", b"car"):
-        b64 = base64.b64encode(b"\xff\xd8\xff" + tag).decode()
+    for color in ("blue", "red"):
+        b64 = base64.b64encode(jpeg_fixture(color)).decode()
         up = client.post("/upload/photo", headers=drv["auth"], json={"photo_b64": b64, "ext": "jpg"})
         assert up.status_code == 200, up.text
         urls.append(up.json()["url"])

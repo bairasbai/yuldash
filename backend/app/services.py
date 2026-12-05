@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 from .errors import herr
 from .db import engine
 from .driver_pay_settings import methods_for_drivers, passenger_ride
-from .imagemeta import shrink_image, strip_audio_metadata, strip_image_metadata
+from .imagemeta import InvalidJPEG, shrink_image, strip_audio_metadata, strip_image_metadata
 from .logs import log
 from .observability import scrub_text
 from .models import (
@@ -168,7 +168,14 @@ def _validate_upload(data: bytes, allowed_ext: set[str], ext: str, kind: str, sn
         # файл как есть, а к API можно прийти и напрямую — правило должно жить на сервере.
         # Сначала ужимаем (волна 97), потом срезаем метаданные: Pillow при пересохранении
         # выбрасывает EXIF сам, но полагаться на это нельзя — исходник мог не пережаться.
-        data = strip_image_metadata(shrink_image(data, ext), ext)
+        try:
+            data = strip_image_metadata(shrink_image(data, ext), ext)
+        except InvalidJPEG:
+            raise herr(
+                400, "Не удалось обработать JPEG. Выбери другое фото.",
+                "JPEG һүрәтен эшкәртеп булманы. Башҡа фото һайла.",
+                code="image_jpeg_invalid",
+            ) from None
     else:
         # Голосовые чистим здесь же. У фото метаданные срезаются с волны 21, а голосовые всё
         # это время сохранялись байт-в-байт — и лежат они по ПУБЛИЧНОЙ ссылке, чтобы собеседник

@@ -11,9 +11,11 @@ from app.db import engine
 from app.models import DriverProfile, User, UserRole
 from app.routers import drivers
 
+from photo_fixtures import jpeg_fixture
+
 
 def _jpg():
-    return base64.b64encode(b"\xff\xd8\xfffake-jpeg").decode()
+    return base64.b64encode(jpeg_fixture()).decode()
 
 
 def _upload_two_docs(client, auth):
