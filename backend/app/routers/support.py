@@ -300,11 +300,12 @@ class AdminTicketOut(BaseModel):
 @router.get("/admin/support/tickets", response_model=List[AdminTicketOut])
 def admin_tickets(status: str = "open", user: User = Depends(require_telegram_admin),
                   session: Session = Depends(get_session)):
-    """Тикеты для поддержки. ?status=open (по умолчанию — только открытые) | all (все).
+    """Тикеты для поддержки. ?status=open (по умолчанию), closed или all.
     Открытые сверху, внутри — свежие по последней активности. Только для админа."""
     q = select(SupportTicket)
     if status != "all":
-        q = q.where(SupportTicket.status == SupportTicketStatus.open)
+        selected = SupportTicketStatus.closed if status == "closed" else SupportTicketStatus.open
+        q = q.where(SupportTicket.status == selected)
     # open выше closed (булево-desc, как read_at в notifications.py), затем по свежести.
     rows = session.exec(
         q.order_by(
