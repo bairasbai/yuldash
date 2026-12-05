@@ -32,11 +32,13 @@ class CreateRideStopsJourneyTest {
     private val queries = CopyOnWriteArrayList<String>()
     private val published = CopyOnWriteArrayList<Ride>()
     private lateinit var server: MockWebServer
+    private lateinit var crypto: com.yuldash.app.data.JvmAndroidKeyStoreFixture
     @Volatile private var reject = false
     private val stop = "Берёзовка (Иглинский р-н)"
 
     @Before fun prepare() {
         ApiClient.resetForTest()
+        crypto = com.yuldash.app.data.JvmAndroidKeyStoreFixture.install()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -70,6 +72,7 @@ class CreateRideStopsJourneyTest {
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
+        if (::crypto.isInitialized) crypto.close()
     }
 
     private fun mount() {
@@ -77,6 +80,10 @@ class CreateRideStopsJourneyTest {
             if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 CreateRideScreen(onBack = {}, onPublish = { published += it }, prefill = RideCreatePrefill(date = "02.01.2030, 10:00"))
             }
+        }
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodesWithText("Откуда").fetchSemanticsNodes().isNotEmpty()
         }
         edit("Откуда", "Уфа")
         edit("Куда", "Сибай")

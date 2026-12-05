@@ -233,6 +233,7 @@ check(cabinet.includes('navigate("/wallet")'), "кошелёк пассажир�
 const ak = (f) => readFileSync(join(ROOT, "android/app/src/main/java/com/yuldash/app", f), "utf8");
 const web = (f) => readFileSync(join(ROOT, "webapp/src", f), "utf8");
 const aCreate = ak("CreateRideScreen.kt");
+const aEditor = ak("RideCreateEditor.kt");
 const wCreate = web("screens/CreateRideScreen.tsx");
 // Правило остановок (23.10.2026): одна и та же строка до ввода в обоих клиентах.
 const stopsRule = ["Выбери село или город из подсказок. Точное место договоритесь в чате. До четырёх остановок.",
@@ -266,7 +267,7 @@ check(
   "кнопка «Застрял на трассе» / «Юлда ҡалдым» одинакова в приложении и на сайте"
 );
 check(
-  aCreate.includes('mutableStateOf(template?.seatsTotal?.toString() ?: "4")') && aCreate.includes("SeatOptionsCard(") &&
+  aEditor.includes('template?.seatsTotal?.toString() ?: "4"') && aCreate.includes("SeatOptionsCard(") &&
     wCreate.includes("useState(initialReturnDraft?.seats ?? SEATS_DEFAULT)") && wCreate.includes("<SeatOptionsFields") &&
     wCreate.includes("back_max_two: backMaxTwo") && wCreate.includes("front_seat_available: frontSeatAvailable"),
   "создание поездки: 4 места по умолчанию и тумблеры «сзади двое» / «переднее свободно» в обоих клиентах"

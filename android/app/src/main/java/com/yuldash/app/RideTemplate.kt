@@ -23,11 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.CommandIntent
+import com.yuldash.app.data.CommandFingerprint
 import com.yuldash.app.data.RidePublicationApi
 import com.yuldash.app.data.RideReturnTemplate
 import com.yuldash.app.data.getReturnTemplate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 internal data class RideCreatePrefill(val date: String? = null, val template: RideReturnTemplate? = null) {
     companion object {
@@ -40,7 +42,10 @@ internal data class RideCreatePrefill(val date: String? = null, val template: Ri
 }
 
 internal fun createRideStateKey(ownerId: Int?, savedPrefill: String?): String =
-    if (savedPrefill == null) "$ownerId:CreateRide" else "$ownerId:CreateRide:$savedPrefill"
+    if (savedPrefill == null) "$ownerId:CreateRide" else {
+        val hash = CommandFingerprint.create("ride.create.prefill", null, JSONObject().put("value", savedPrefill)).payloadHash
+        "$ownerId:CreateRide:$hash"
+    }
 
 @Composable
 internal fun CreateRideDestination(

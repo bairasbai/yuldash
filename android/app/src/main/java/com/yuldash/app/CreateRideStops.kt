@@ -2,7 +2,6 @@ package com.yuldash.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -189,11 +188,9 @@ internal class StopPricesStore(
 }
 
 @Composable
-internal fun rememberStopPricesStore(initial: List<Int> = emptyList()): StopPricesStore {
+internal fun rememberStopPricesStore(enabled: MutableState<Boolean>, values: MutableState<List<String>>): StopPricesStore {
     val err = appText("Проверь цены остановок: каждая больше предыдущей и меньше цены маршрута.",
                       "Туҡталыш хаҡтарын тикшер: һәр береһе алдағыһынан ҙур һәм юл хаҡынан бәләкәй.")
-    val enabled = rememberSaveable { mutableStateOf(initial.isNotEmpty()) }
-    val values = rememberSaveable { mutableStateOf<List<String>>(ArrayList(initial.map(Int::toString))) }
     return remember(err, enabled, values) { StopPricesStore(err, enabled, values) }
 }
 
