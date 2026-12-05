@@ -24,18 +24,21 @@ async function until(get, description) {
   throw new Error("Missing evidence: " + description);
 }
 
-async function openPublication({ restart = false } = {}) {
+const published = "Поездка опубликована";
+
+async function openPublication({ restart = false, expectSuccess = false } = {}) {
   if (restart) {
     const previous = A.pid();
     A.forceStop();
     A.launch();
-    await A.waitFor(/^(Профиль|Создать поездку)$/, { timeout: 45000 });
+    await A.waitFor(/^(Профиль|Создать поездку|Поездка опубликована)$/, { timeout: 45000 });
     sc.check(Boolean(previous && A.pid() && previous !== A.pid()), "Android starts a different process");
   }
-  if (await A.has("Создать поездку")) return;
+  const target = expectSuccess ? /^(Создать поездку|Поездка опубликована)$/ : /^Создать поездку$/;
+  if (await A.has(target)) return;
   await AF.goHome();
   await A.scrollTap("Я водитель");
-  await A.waitFor("Создать поездку");
+  await A.waitFor(target);
 }
 
 async function visibleEditor(details, matches) {
@@ -76,6 +79,7 @@ await runScenario(sc, async () => {
     await AF.publishRide({ ...details, hh: local.hh, mm: local.mm, day: local.day });
   };
   async function knownSuccess() {
+    await A.waitFor(published, { timeout: 25000 });
     await A.waitFor("Готово", { timeout: 25000 });
     await A.tapText("Готово");
   }
@@ -131,7 +135,7 @@ await runScenario(sc, async () => {
         afterWrite.at(-1)?.id === committed.ref_id && afterWrite.at(-1)?.price === details.price,
       "a separate database read proves the commit before process death");
       const readAt = await wireFrom();
-      await openPublication({ restart: true });
+      await openPublication({ restart: true, expectSuccess: true });
       await knownSuccess();
       sc.check((await restoreCalls(readAt, held.publicationKey)).some(row => row.status === 200) &&
         !(await writes(readAt)).length && JSON.stringify(rides()) === JSON.stringify(afterWrite),
