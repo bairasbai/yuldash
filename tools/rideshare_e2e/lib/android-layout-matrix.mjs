@@ -127,9 +127,11 @@ async function observe(sc, profile, screen, label, { action = false, fixed = fal
     bottom: 0.94, inScrollable, accepts: candidate => usable(visibleNode(candidate)),
   });
   const visible = visibleNode(node);
+  const measured = action ? "enabled action" : "text";
   sc.check(usable(visible),
-    "Android reports usable localized control bounds on the narrow screen",
-    { screen, lang: profile.lang, theme: profile.theme, fontScale: profile.font, appFont: profile.appFont, bounds: visible?.box, width, height, minActionSize });
+    `Android reports visible localized ${measured} bounds on the narrow screen`,
+    { screen, measured, lang: profile.lang, theme: profile.theme, fontScale: profile.font, appFont: profile.appFont,
+      bounds: visible?.box, width, height, ...(action && { minActionSize }) });
   A.screencap(`android-layout-${screen}-${profile.lang}-${profile.theme}-${profile.font}`);
 }
 
