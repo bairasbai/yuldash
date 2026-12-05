@@ -108,8 +108,8 @@ export function tripCardAction(nodes, anchor, { action, status, price }) {
   return null;
 }
 
-export function find(nodes, want, { index = 0, clickableAncestor = true } = {}) {
-  const hits = nodes.filter((n) => matches(n, want) && n.box && n.box[2] > n.box[0] && n.box[3] > n.box[1]);
+export function find(nodes, want, { index = 0, clickableAncestor = true, accepts = () => true } = {}) {
+  const hits = nodes.filter((n) => matches(n, want) && n.box && n.box[2] > n.box[0] && n.box[3] > n.box[1] && accepts(n));
   return hits[index] || null;
 }
 export function center(n) { return [Math.round((n.box[0] + n.box[2]) / 2), Math.round((n.box[1] + n.box[3]) / 2)]; }
@@ -214,14 +214,14 @@ export async function swipeDown(frac = 0.5, { from = null } = {}) {
 }
 /** Scroll until `want` is visible away from the bars: first down the content, then back up. */
 export async function scrollTo(want, {
-  max = 8, index = 0, bottom = 0.88, swipeFrom, inScrollable = false, accepts = () => true,
+  max = 8, index = 0, bottom = 0.88, swipeFrom, inScrollable = false, accepts,
 } = {}) {
   const [, h] = screenSize();
   let nodes;
   const ok = () => {
     nodes = dump();
-    const n = find(nodes, want, { index });
-    return n && n.box[3] < h * bottom && n.box[1] > h * 0.08 && accepts(n) ? n : null;
+    const n = find(nodes, want, { index, accepts });
+    return n && n.box[3] < h * bottom && n.box[1] > h * 0.08 ? n : null;
   };
   async function scrollInList(dir) {
     const [list] = nodes.filter(n => n.scrollable === "true" && n.box &&
