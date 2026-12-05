@@ -278,12 +278,13 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
     await sleep(1800);
     // The keyboard changes the usable viewport and can intercept a tap on a suggested stop.
     A.hideKeyboard();
-    await A.scrollTo(s, { swipeFrom: 0.58 });
-    const suggestion = await A.waitFor(s);
-    const action = A.actionNode(suggestion);
-    A.tapXY(...A.center(action || suggestion));
+    const accepts = node => node.class !== "android.widget.EditText" && Boolean(A.actionNode(node));
+    const suggestion = await A.scrollTo(s, { swipeFrom: 0.58, accepts });
+    A.tapXY(...A.center(A.actionNode(suggestion)));
     await sleep(600);
-    if (!A.dump().some(node => node.class === "android.widget.EditText" && node.text === s)) {
+    const selected = A.dump();
+    if (!selected.some(node => node.class === "android.widget.EditText" && node.text === s) ||
+        A.find(selected, s, { accepts })) {
       throw new Error("Stop suggestion was not selected: " + s);
     }
   }
