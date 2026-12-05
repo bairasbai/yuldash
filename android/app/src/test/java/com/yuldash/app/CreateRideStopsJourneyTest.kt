@@ -32,11 +32,13 @@ class CreateRideStopsJourneyTest {
     private val queries = CopyOnWriteArrayList<String>()
     private val published = CopyOnWriteArrayList<Ride>()
     private lateinit var server: MockWebServer
+    private lateinit var crypto: com.yuldash.app.data.JvmAndroidKeyStoreFixture
     @Volatile private var reject = false
     private val stop = "Берёзовка (Иглинский р-н)"
 
     @Before fun prepare() {
         ApiClient.resetForTest()
+        crypto = com.yuldash.app.data.JvmAndroidKeyStoreFixture.install()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -70,6 +72,7 @@ class CreateRideStopsJourneyTest {
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
+        if (::crypto.isInitialized) crypto.close()
     }
 
     private fun mount() {

@@ -1,5 +1,6 @@
 package com.yuldash.app.data
 
+import android.content.Context
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -7,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -14,12 +16,14 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class RidePublicationApiTest {
     private lateinit var server: MockWebServer
+    private lateinit var crypto: JvmAndroidKeyStoreFixture
     private val depart = "2030-01-02T10:00:00+05:00"
     private val body = JSONObject().put("from_city", "Сибай").put("to_city", "Акъяр").put("depart_at", depart)
         .put("recurrence", "weekly").put("waypoints", "Ургаза (Баймакский р-н)").put("pickup", "Test pickup")
@@ -27,6 +31,7 @@ class RidePublicationApiTest {
 
     @Before fun setup() {
         ApiClient.resetForTest()
+        crypto = JvmAndroidKeyStoreFixture.install()
         server = MockWebServer().apply { start() }
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
         ApiClient.testTimeoutMs = 2000
@@ -37,11 +42,39 @@ class RidePublicationApiTest {
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
+        if (::crypto.isInitialized) crypto.close()
     }
 
     private fun request() = checkNotNull(server.takeRequest(3, TimeUnit.SECONDS))
     private fun generation() = ApiClient.queueSessionGeneration()
     private suspend fun saved() = checkNotNull(RidePublicationApi.saved(generation()).getOrThrow())
+
+    @Test fun startupMovesTheMatchingLegacyBodyBeforeAnyNetworkRequest() = runBlocking {
+        val intent = RideSeriesIntent.create(body, listOf(depart))
+        val date = intent.dates.single()
+        val row = JSONObject().put("depart_at", date.departureUtc).put("command_key", date.commandKey)
+            .put("hash", date.payloadHash).put("state", "Unknown").put("already", false)
+        val legacy = JSONObject().put("key", intent.baseKey).put("created", System.currentTimeMillis())
+            .put("ride", intent.rideBody).put("dates", JSONArray(listOf(row))).toString()
+        val base = server.url("/").toString().trimEnd('/')
+        val account = CommandIntent.account(base, 7, "2026-01-01T00:00:00Z")
+        val legacyKey = RideSeriesStore.prefKey(account)
+        val otherAccount = CommandIntent.account(base, 8, "2026-01-01T00:00:00Z")
+        val otherKey = RideSeriesStore.prefKey(otherAccount)
+        val context = RuntimeEnvironment.getApplication()
+        val settings = context.getSharedPreferences("yuldash_booking_commands", Context.MODE_PRIVATE)
+        assertTrue(settings.edit().putString(legacyKey, legacy).putString(otherKey, legacy).commit())
+
+        ApiClient.init(context)
+        assertEquals(0, server.requestCount)
+        assertFalse(JSONObject(settings.getString(legacyKey, null)!!).has("ride"))
+        assertFalse(JSONObject(settings.getString(otherKey, null)!!).has("ride"))
+        assertNull(withRidePublicationDraft(generation()) { owner -> series(owner, otherAccount) }.getOrThrow())
+        val recovered = RidePublicationApi.savedSeries(generation()).getOrThrow()!!
+        assertEquals("/me", request().path)
+        assertEquals(intent.rideBody, recovered.rideBody)
+        assertEquals(date, recovered.pending.single().date)
+    }
 
     @Test fun lostSeriesReplyCanRecoverOneReceiptAndRepeatOnlyTheOtherDate() = runBlocking {
         val series = RideSeriesIntent.create(JSONObject(body.toString()).put("recurrence", "none"),
@@ -54,9 +87,13 @@ class RidePublicationApiTest {
         assertEquals("/rides/series", sent.path)
         assertEquals(slot.key, sent.getHeader("Idempotency-Key"))
         assertEquals(2, JSONObject(sent.body.readUtf8()).getJSONArray("departures").length())
+        val commandSettings = RuntimeEnvironment.getApplication().getSharedPreferences("yuldash_booking_commands", Context.MODE_PRIVATE)
+        val metadata = commandSettings.all.entries.single { it.key.startsWith(RideSeriesStore.prefKey("")) }.value as String
+        assertFalse(JSONObject(metadata).has("ride"))
+        assertFalse(metadata.contains("Test pickup"))
         assertTrue(RidePublicationApi.publish(generation(), body, draft, null, false).isFailure)
         assertEquals(2, server.requestCount)
-        startBookingCommandSession(server)
+        ApiClient.init(RuntimeEnvironment.getApplication())
         assertEquals(slot, RidePublicationApi.savedSeries(generation()).getOrThrow())
         assertEquals("/me", request().path)
         val (first, second) = series.dates
@@ -89,9 +126,10 @@ class RidePublicationApiTest {
         val slot = saved()
         assertEquals(slot.key, first.getHeader("Idempotency-Key"))
         assertEquals(CommandFingerprint.create("ride.create", null, body).payloadHash, slot.hash)
-        startBookingCommandSession(server)
+        ApiClient.init(RuntimeEnvironment.getApplication())
         assertEquals(slot, saved())
         assertEquals("/me", request().path)
+        assertEquals(originalBytes, RidePublicationApi.preparedBody(generation(), slot).getOrThrow())
 
         val edited = JSONObject(body.toString()).put("recurrence", "none")
         val changed = RidePublicationApi.publish(generation(), edited, draft, slot.key, retry = true)

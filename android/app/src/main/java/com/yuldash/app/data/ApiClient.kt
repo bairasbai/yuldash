@@ -130,6 +130,10 @@ object ApiClient {
         if (bookingChatReceiptOwner(owner.generation) != owner) return@synchronized null
         secureAuthPrefs?.let(action)
     }
+    internal fun <T> encryptedRideDraft(generation: Long, action: (android.content.SharedPreferences) -> T): T? =
+        synchronized(sessionLock) {
+            secureAuthPrefs?.takeIf { it === prefs && isCurrentSession(generation) }?.let(action)
+        }
     private fun sameSession(generation: Long) = sessionGeneration == generation
     internal fun isCurrentSession(generation: Long): Boolean = sameSession(generation) && !token.isNullOrBlank()
     /** Only short publication actions; never put the export file I/O under this monitor. */
@@ -332,7 +336,7 @@ object ApiClient {
         Outbox.init(app)
         // Startup can invalidate auth without going through logout (corruption,
         // interrupted login/logout). Do not hand the previous user's offline data to a guest.
-        if (token.isNullOrBlank()) clearAssociatedPersonalData()
+        if (token.isNullOrBlank()) clearAssociatedPersonalData() else RidePublicationApi.pruneDrafts(sessionGeneration)
         mutableSessionChanges.value = sessionGeneration
     }
 
@@ -580,6 +584,7 @@ object ApiClient {
         }
         TripPassStore.clearAll()
         secureAuthPrefs?.let(BookingChatReceiptStore::clearAll)
+        RidePublicationApi.scrubLegacySeriesBodies()
         if (snapshotReset) OfflineTripSnapshots.logoutCleanup()
         Outbox.clearAll()
         clearVoiceCache()

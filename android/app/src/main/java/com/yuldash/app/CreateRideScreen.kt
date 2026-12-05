@@ -8,7 +8,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
@@ -169,7 +168,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -279,62 +277,23 @@ internal fun createRideValid(from: String, to: String, price: String, allowNegot
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun CreateRideScreen(
-    onBack: () -> Unit, onPublish: (Ride) -> Unit, prefill: RideCreatePrefill = RideCreatePrefill(),
-    onPublicationResolved: () -> Unit = {},
-    onOpenReturnTemplate: ((com.yuldash.app.data.RideReturnTemplate) -> Unit)? = null,
-    onSeriesPublished: (() -> Unit)? = null, onMyTrips: () -> Unit = onBack,
+internal fun RideCreateEditor.Content(
+    onBack: () -> Unit, onPublish: (Ride) -> Unit, onPublicationResolved: () -> Unit,
+    onOpenReturnTemplate: ((com.yuldash.app.data.RideReturnTemplate) -> Unit)?,
+    onSeriesPublished: (() -> Unit)?, onMyTrips: () -> Unit,
+    beforePublication: suspend (com.yuldash.app.data.RidePublicationDraftStore.Editor) -> Boolean,
+    editorOpen: () -> Boolean, onSinglePublished: (String, () -> Unit) -> Unit,
+    storageError: String?, storageAction: (@Composable () -> Unit)?,
 ) {
-    // rememberSaveable, а не remember: Android выгружает приложение из памяти, пока человек
-    // отвечает на звонок или смотрит карту в другом приложении. Экран после этого
-    // восстанавливается (`screen` живёт в SavedStateHandle), а вот заполненная форма — нет:
-    // водитель возвращался к пустым полям и заполнял всё заново. В «Посылках» и «Такси»
-    // длинные формы уже переживают выгрузку — здесь было исключением.
-    // Переведены только поля, которые человек ввёл руками. Загруженное с сервера
-    // (`partners`, `geoRoutes`, `priceHintDto`) и временное (`showPicker`, `publishing`)
-    // переживать выгрузку не должно — оно перезапросится или начнётся заново.
-    val template = prefill.template
-    var from by rememberSaveable { mutableStateOf(template?.fromCity.orEmpty()) }
-    var to by rememberSaveable { mutableStateOf(template?.toCity.orEmpty()) }
-    // F15: если открыли из баннера «на праздник» — дата события уже стоит (можно поменять пикером).
-    var dateTime by rememberSaveable { mutableStateOf(prefill.date.orEmpty()) }
-    var seats by rememberSaveable { mutableStateOf(template?.seatsTotal?.toString() ?: "4") }
-    var backMaxTwo by rememberSaveable { mutableStateOf(template?.backMaxTwo ?: false) }
-    var frontSeatAvailable by rememberSaveable { mutableStateOf(template?.frontSeatAvailable ?: true) }
-    var price by rememberSaveable { mutableStateOf(template?.price?.toString() ?: "300") }
-    var comment by rememberSaveable { mutableStateOf("") }
-    var petsAllowed by rememberSaveable { mutableStateOf(template?.petsAllowed ?: false) }
-    var childSeat by rememberSaveable { mutableStateOf(template?.childSeat ?: false) }
-    var womenOnly by rememberSaveable { mutableStateOf(template?.womenOnly ?: false) }
-    var smoking by rememberSaveable { mutableStateOf(template?.smoking ?: false) }
-    var baggage by rememberSaveable { mutableStateOf(template?.baggage ?: false) }
-    var airConditioner by rememberSaveable { mutableStateOf(template?.airConditioner ?: false) }
-    var onlyTrusted by rememberSaveable { mutableStateOf(template?.onlyTrusted ?: false) }
-    var quiet by rememberSaveable { mutableStateOf(template?.quiet ?: false) }
-    // Водитель заранее говорит, берёт ли подростков без сопровождения. Честнее, чем отказывать
-    // на месте, когда ребёнок уже стоит у дороги.
-    var noMinors by rememberSaveable { mutableStateOf(template?.noMinors ?: false) }
-    var waypoints by rememberSaveable { mutableStateOf(template?.waypoints.orEmpty()) }
-    var boardingTimes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var recurrence by rememberSaveable { mutableStateOf("none") }
-    var seriesDates by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var category by rememberSaveable { mutableStateOf(template?.category ?: "regular") }
-    var partnerId by rememberSaveable { mutableStateOf<Int?>(null) }   // F22: клиника-назначение (для category=hospital)
     var partners by remember { mutableStateOf<List<com.yuldash.app.data.MedicalPartnerDto>>(emptyList()) }
-    LaunchedEffect(Unit) { ApiClient.getMedicalPartners().onSuccess { partners = it } }   // справочник клиник (тихо; форма работает и без него)
-    var receiverName by rememberSaveable { mutableStateOf("") }   // посылка: кому отдать
-    var parcelSize by rememberSaveable { mutableStateOf("") }     // посылка: габарит/вес
-    var pickup by rememberSaveable { mutableStateOf("") }
-    var pickupLat by rememberSaveable { mutableStateOf<Double?>(null) }
-    var pickupLng by rememberSaveable { mutableStateOf<Double?>(null) }
-    var pickupPointId by rememberSaveable { mutableStateOf<Int?>(null) }   // F14: id выбранной точки справочника (null = ручной ввод/карта)
+    LaunchedEffect(Unit) { ApiClient.getMedicalPartners().onSuccess { partners = it } }
     val isBa = LocalAppLanguage.current == AppLanguage.Ba
     var showPicker by remember { mutableStateOf(false) }
     // Подсказка цены + честный расчёт бензина по маршруту (аддитивные поля сервера).
     var priceHintDto by remember { mutableStateOf<PriceHintDto?>(null) }
     val priceHint = priceHintDto?.takeIf { it.count > 0 }?.avg ?: 0
     var showDeparturePicker by remember { mutableStateOf(false) }
-    val stopPricesStore = rememberStopPricesStore(template?.stopPrices.orEmpty())
+    val stopPricesStore = rememberStopPricesStore(stopPricesEnabled, stopPrices)
     var geoRoutes by remember { mutableStateOf<List<SettlementRouteDto>>(emptyList()) }
     LaunchedEffect(Unit) { ApiClient.getSettlementPopularRoutes().onSuccess { geoRoutes = it } }
     LaunchedEffect(from, to) {
@@ -364,22 +323,25 @@ internal fun CreateRideScreen(
 
     var publishedRide by remember { mutableStateOf<Ride?>(null) }
     val series = if (onSeriesPublished != null) {
-        rememberRideSeries(::publicationBody, seriesDates, stopPricesStore.errorText, onPublicationResolved, onSeriesPublished)
+        rememberRideSeries(::publicationBody, seriesDates, stopPricesStore.errorText, onPublicationResolved,
+            { beforePublication(snapshot()) }, onSeriesPublished)
     } else null
     val seriesMode = recurrence == "series" && series != null
     val hasSeries = series?.slot != null
     val seriesLabel = if (seriesDates.isEmpty()) "" else appText(
         "Выбрано дат: ${seriesDates.size}", "Һайланған көндәр: ${seriesDates.size}",
     )
-    val publication = rememberRidePublication(::publicationBody, stopPricesStore.errorText, if (isBa) "ba" else "ru", onPublicationResolved) {
-        if (onOpenReturnTemplate == null) onPublish(it) else publishedRide = it
+    val publication = rememberRidePublication(::publicationBody, stopPricesStore.errorText, if (isBa) "ba" else "ru",
+        onPublicationResolved, this::snapshot, beforePublication, editorOpen) { ride, key ->
+        onSinglePublished(key) { if (onOpenReturnTemplate == null) onPublish(ride) else publishedRide = ride }
     }
     val notice: (@Composable () -> Unit)? = if (!hasSeries && series?.ready != false &&
-        publication.notice == null && template == null) null else {
+        publication.notice == null && template == null && storageAction == null) null else {
         {
             if (series != null) RideSeriesResults(series)
             if (!hasSeries) publication.notice?.invoke()
             if (template != null) RideReturnTemplateNotice(template)
+            storageAction?.invoke()
         }
     }
     if (RideCategoryBlocked(category, onBack, onBack, onParcel = { category = "parcel" }, recovery = notice, onMyTrips = onMyTrips) {
@@ -402,7 +364,7 @@ internal fun CreateRideScreen(
             onFrontSeatAvailable = { frontSeatAvailable = it; seats = clampSeatsText(seats, backMaxTwo, it) },
             priceHint = priceHint,
             fuelDistanceKm = priceHintDto?.distanceKm, fuelEstimateKop = priceHintDto?.fuelEstimateKop,
-            loading = publication.busy || series?.busy == true, error = series?.error ?: publication.error,
+            loading = publication.busy || series?.busy == true, error = series?.error ?: publication.error ?: storageError,
             onFromChange = { from = it }, onToChange = { to = it },
             onSeatsChange = { seats = clampSeatsText(it.filter(Char::isDigit), backMaxTwo, frontSeatAvailable) },
             onPriceChange = { price = it.filter(Char::isDigit) },
@@ -426,7 +388,7 @@ internal fun CreateRideScreen(
             },
             onPublish = if (seriesMode) checkNotNull(series).publish else publication.publish,
             publishLabel = if (seriesMode) appText("Опубликовать серию", "Серияны баҫтырырға") else publication.label,
-            publicationEnabled = !hasSeries && (series == null || series.ready) && publication.ready &&
+            publicationEnabled = storageAction == null && !hasSeries && (series == null || series.ready) && publication.ready &&
                 (!seriesMode || seriesDates.size >= 2),
             publicationNotice = notice,
             allowNegotiatedPrice = template?.price == 0,

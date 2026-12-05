@@ -35,6 +35,7 @@ internal fun rememberRideSeries(
     departures: List<String>,
     stopPriceError: String,
     onPublicationResolved: () -> Unit,
+    beforePublication: suspend () -> Boolean,
     onPublished: () -> Unit,
 ): RideSeriesUi {
     val generation = ApiClient.queueSessionGeneration()
@@ -112,6 +113,7 @@ internal fun rememberRideSeries(
             if (slot == null && departures.size >= 2) run publish@{
                 val body = bodyForDraft()
                 if (rideCategoryClosed(body.getString("category"))) return@publish
+                if (!beforePublication()) return@publish
                 if (!prepareRidePublicationBody(body, language, firstRideDeparture(departures))) {
                     error = stopPriceError
                     return@publish

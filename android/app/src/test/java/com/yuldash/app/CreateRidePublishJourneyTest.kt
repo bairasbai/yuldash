@@ -42,6 +42,7 @@ class CreateRidePublishJourneyTest {
     private val keys = CopyOnWriteArrayList<String>()
     private val published = CopyOnWriteArrayList<Ride>()
     private lateinit var server: MockWebServer
+    private lateinit var crypto: com.yuldash.app.data.JvmAndroidKeyStoreFixture
     @Volatile private var rejectFirst = false
     @Volatile private var revealReceipt = false
     private val resolved = AtomicInteger()
@@ -60,6 +61,7 @@ class CreateRidePublishJourneyTest {
         Locale.setDefault(Locale.Category.FORMAT, Locale.FRANCE)
         Locale.setDefault(Locale.Category.DISPLAY, Locale.JAPAN)
         ApiClient.resetForTest()
+        crypto = com.yuldash.app.data.JvmAndroidKeyStoreFixture.install()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -113,6 +115,7 @@ class CreateRidePublishJourneyTest {
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
+        if (::crypto.isInitialized) crypto.close()
         Locale.setDefault(originalLocale)
         Locale.setDefault(Locale.Category.FORMAT, originalFormatLocale)
         Locale.setDefault(Locale.Category.DISPLAY, originalDisplayLocale)
