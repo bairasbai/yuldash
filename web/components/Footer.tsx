@@ -2,11 +2,11 @@
 
 import Image from "next/image";
 import { useLang } from "./lang";
-import { SOCIAL, LEGAL } from "./config";
+import { SOCIAL, LEGAL, legalHref } from "./config";
 import { KuraiBloom } from "./Ornament";
 
 export function Footer() {
-  const { tr } = useLang();
+  const { lang, tr } = useLang();
   const year = new Date().getFullYear();
 
   return (
@@ -43,9 +43,9 @@ export function Footer() {
             <ul className="space-y-2.5 text-white/55">
               <li><a href="/safety" className="transition-colors hover:text-white">{tr("nav_trust")}</a></li>
               <li><a href="/help" className="transition-colors hover:text-white">{tr("foot_help")}</a></li>
-              <li><a href={LEGAL.privacy} className="transition-colors hover:text-white">{tr("foot_privacy")}</a></li>
-              <li><a href={LEGAL.terms} className="transition-colors hover:text-white">{tr("foot_terms")}</a></li>
-              <li><a href={LEGAL.deleteAccount} className="transition-colors hover:text-white">{tr("foot_delete")}</a></li>
+              <li><a href={legalHref(LEGAL.privacy, lang)} className="transition-colors hover:text-white">{tr("foot_privacy")}</a></li>
+              <li><a href={legalHref(LEGAL.terms, lang)} className="transition-colors hover:text-white">{tr("foot_terms")}</a></li>
+              <li><a href={legalHref(LEGAL.deleteAccount, lang)} className="transition-colors hover:text-white">{tr("foot_delete")}</a></li>
             </ul>
           </nav>
 

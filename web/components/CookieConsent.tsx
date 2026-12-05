@@ -3,12 +3,12 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import { useLang } from "./lang";
-import { LEGAL } from "./config";
+import { LEGAL, legalHref } from "./config";
 
 const KEY = "yuldash_cookie_ok";
 
 export function CookieConsent() {
-  const { tr } = useLang();
+  const { lang, tr } = useLang();
   const [show, setShow] = useState(false);
 
   useEffect(() => {
@@ -46,7 +46,7 @@ export function CookieConsent() {
           <div className="glass flex flex-col items-center gap-3 rounded-canon px-5 py-4 sm:flex-row">
             <p className="flex-1 text-center text-sm text-white/70 sm:text-left">
               {tr("cookie_text")}{" "}
-              <a href={LEGAL.privacy} className="text-green-glow underline-offset-2 hover:underline">
+              <a href={legalHref(LEGAL.privacy, lang)} className="text-green-glow underline-offset-2 hover:underline">
                 {tr("foot_privacy")}
               </a>
             </p>

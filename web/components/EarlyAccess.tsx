@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { LEGAL } from "./config";
+import { LEGAL, legalHref } from "./config";
 import { useLang } from "./lang";
 import { Reveal } from "./Reveal";
 import { BorderBeam } from "./BorderBeam";
@@ -18,7 +18,7 @@ const PHONE_RE = /^\+?\d{10,15}$/;
 type Role = "passenger" | "driver";
 
 export function EarlyAccess() {
-  const { tr } = useLang();
+  const { lang, tr } = useLang();
   const [role, setRole] = useState<Role>("passenger");
   const [phone, setPhone] = useState("");
   const [city, setCity] = useState("");
@@ -149,7 +149,7 @@ export function EarlyAccess() {
                   <p className="text-center text-xs text-white/40">
                     {tr("ea_privacy")}{" "}
                     <a
-                      href={LEGAL.privacy}
+                      href={legalHref(LEGAL.privacy, lang)}
                       className="text-green-glow underline-offset-2 hover:underline"
                     >
                       {tr("foot_privacy")}

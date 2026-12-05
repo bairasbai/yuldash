@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { LEGAL } from "@/components/config";
 import { LegalView } from "@/components/LegalView";
 import { DELETE_ACCOUNT } from "@/components/legal-content";
 
@@ -14,5 +15,5 @@ export const metadata: Metadata = {
 };
 
 export default function Page() {
-  return <LegalView doc={DELETE_ACCOUNT} />;
+  return <LegalView doc={DELETE_ACCOUNT} path={LEGAL.deleteAccount} />;
 }
