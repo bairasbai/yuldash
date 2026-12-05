@@ -1018,8 +1018,10 @@ def notify_request_watchers(session: Session, request: RideRequest) -> int:
     непротухшие подписки, автору заявки себе не шлём, forward/both, опц. день, анти-спам 1/сутки.
     Возвращает число оповещённых. Не роняет создание заявки."""
     from .features import rideshare_off_for
+    from .rideshare_pilot_route import active_policy
 
-    if rideshare_off_for(request.category):
+    pilot = active_policy()
+    if rideshare_off_for(request.category) or (pilot is not None and not pilot.allows_route(request)):
         return 0
     try:
         now = utcnow()

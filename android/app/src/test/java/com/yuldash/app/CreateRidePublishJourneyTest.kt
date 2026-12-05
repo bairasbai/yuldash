@@ -13,6 +13,9 @@ import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.RidePublicationDraftStore
+import com.yuldash.app.data.withRidePublicationDraft
+import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
 import org.junit.*
@@ -42,6 +45,7 @@ class CreateRidePublishJourneyTest {
     private val keys = CopyOnWriteArrayList<String>()
     private val published = CopyOnWriteArrayList<Ride>()
     private lateinit var server: MockWebServer
+    private lateinit var crypto: com.yuldash.app.data.JvmAndroidKeyStoreFixture
     @Volatile private var rejectFirst = false
     @Volatile private var revealReceipt = false
     private val resolved = AtomicInteger()
@@ -60,6 +64,7 @@ class CreateRidePublishJourneyTest {
         Locale.setDefault(Locale.Category.FORMAT, Locale.FRANCE)
         Locale.setDefault(Locale.Category.DISPLAY, Locale.JAPAN)
         ApiClient.resetForTest()
+        crypto = com.yuldash.app.data.JvmAndroidKeyStoreFixture.install()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -113,6 +118,7 @@ class CreateRidePublishJourneyTest {
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
+        if (::crypto.isInitialized) crypto.close()
         Locale.setDefault(originalLocale)
         Locale.setDefault(Locale.Category.FORMAT, originalFormatLocale)
         Locale.setDefault(Locale.Category.DISPLAY, originalDisplayLocale)
@@ -130,6 +136,32 @@ class CreateRidePublishJourneyTest {
         assertEquals("Сибай", published.single().to)
         assertEquals(750, published.single().price)
         assertEquals(3, published.single().seats)
+    }
+
+    @Test fun cancellationWaitsForProtectedDraftCleanupWhenTheStoreCannotOpen() {
+        val session = ApiClient.queueSessionGeneration()
+        val saved = RidePublicationDraftStore.Editor("""{"from":"Уфа","to":"Сибай"}""", null)
+        runBlocking { withRidePublicationDraft(session) { saveEditor(it, saved) }.getOrThrow() }
+        val secureField = ApiClient::class.java.getDeclaredField("secureAuthPrefs").apply { isAccessible = true }
+        val secure = checkNotNull(secureField.get(ApiClient))
+        val closed = AtomicInteger()
+        try {
+            secureField.set(ApiClient, null)
+            compose.setContent {
+                CreateRideScreen(onBack = { closed.incrementAndGet() }, onPublish = {})
+            }
+            awaitInList("Не удалось сохранить черновик на телефоне.")
+            list().performScrollToNode(hasText("Отмена"))
+            compose.onNodeWithText("Отмена").performClick()
+            awaitInList("Повторить удаление")
+            assertEquals(0, closed.get())
+            secureField.set(ApiClient, secure)
+            compose.onNodeWithText("Повторить удаление").performClick()
+            compose.waitUntil(15000) { closed.get() == 1 }
+            assertNull(runBlocking { withRidePublicationDraft(session) { editor(it) }.getOrThrow() })
+        } finally {
+            secureField.set(ApiClient, secure)
+        }
     }
 
     @Test fun bashkirPublicationUsesTranslatedDeparturePicker() {
@@ -303,7 +335,9 @@ class CreateRidePublishJourneyTest {
             }
         }
         val isBa = language == AppLanguage.Ba
-        edit(if (isBa) "Ҡайҙан" else "Откуда", "Уфа")
+        val fromLabel = if (isBa) "Ҡайҙан" else "Откуда"
+        awaitInList(fromLabel)
+        edit(fromLabel, "Уфа")
         edit(if (isBa) "Ҡайҙа" else "Куда", "Сибай")
         val dateLabel = if (isBa) "Дата һәм ваҡыт" else "Дата и время"
         val datePlaceholder = if (isBa) "Дата һәм ваҡыт һайла" else "Выбери дату и время"

@@ -16,7 +16,7 @@ from .. import idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
 from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
-from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption, rideshare_replacement
+from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption, rideshare_pilot_route, rideshare_replacement
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
@@ -717,6 +717,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     existing = _active_booking(session, ride.id, user.id)
     if existing is None:
         guard_rideshare(ride.category)
+        rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
         ride_seats.require_open_boarding(ride)
     if keyed and existing is None:
         guard_delivery_ride(ride.category)
@@ -2048,6 +2049,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         raise herr(400, "Эту бронь уже нельзя подтвердить", "Был бронде инде раҫлап булмай",
                    code="booking_cannot_confirm" if keyed else None)
     guard_rideshare(ride.category)
+    rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
     ride_reschedule.require_answer(booking)
     # ⬇️ Пауза «Справедливости» (§2). Подтверждение — это ВСТУПЛЕНИЕ в сделку, а не «начатая
     # поездка»: публикация была до паузы, а обязательство везти человека возникает вот здесь.

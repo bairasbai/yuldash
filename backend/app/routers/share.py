@@ -36,6 +36,7 @@ from ..models import (
     TripShare, User,
 )
 from ..features import ride_market_visible
+from ..rideshare_pilot_route import active_policy
 from ..services import public_ride_payload, ride_out
 from ..timeutil import utcnow
 from .location import driver_point_for_booking
@@ -608,7 +609,9 @@ def _shareable(ride: Ride, session: Session):
 
     Смотрим глазами АНОНИМА (`user=None`): по этой ссылке заходят из мессенджера, без входа.
     """
-    if ride.status != RideStatus.active or not ride_market_visible(ride.category):
+    pilot = active_policy()
+    if (ride.status != RideStatus.active or not ride_market_visible(ride.category)
+            or (pilot is not None and not pilot.allows_route(ride))):
         return None
     # «Только для своих» тут отдельной строкой НЕ проверяем: `visible_rides` прячет такие
     # поездки от анонима сама. Дубль был бы вторым местом, где живёт то же правило, — ровно

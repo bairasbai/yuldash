@@ -18,6 +18,7 @@ from .ride_stops import parse_stops
 from .safety_logic import is_female
 from .timeutil import RIDE_PAST_GRACE_HOURS
 from .visibility import visible_rides
+from .rideshare_pilot_route import active_policy
 
 
 LATE_WINDOW = timedelta(hours=3)
@@ -156,9 +157,11 @@ def _alternatives(session: Session, booking: Booking, segment: OriginalSegment, 
     if segment.front_seat:
         occupied = select(Booking.ride_id).where(Booking.front_seat.is_(True), ride_seats.held_seat_condition())
         query = query.where(Ride.front_seat_available.is_(True), Ride.id.not_in(occupied))
+    pilot = active_policy(entry)
     choices = [
         candidate for ride in visible_rides(session.exec(query).all(), user, session)
-        if (candidate := _candidate(ride, segment, start, end, entry, now)) is not None
+        if (pilot is None or pilot.allows_route(ride))
+        and (candidate := _candidate(ride, segment, start, end, entry, now)) is not None
     ]
     return sorted(choices, key=lambda row: (row.pickup_at, row.ride_id))[:MAX_RESULTS]
 

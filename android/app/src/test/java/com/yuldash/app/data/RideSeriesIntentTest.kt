@@ -58,10 +58,19 @@ class RideSeriesIntentTest {
     @Test
     fun replacementPreservesPublishedAndUnselectedRefusedDates() {
         val stored = mutableMapOf<String, String>()
-        val store = RideSeriesStore(stored::get, { account, value ->
-            if (value != null) stored[account] = value else stored.remove(account)
-            true
-        }, clock = { 1000L })
+        var body: String? = null
+        val store = RideSeriesStore(
+            read = stored::get,
+            write = { account, value ->
+                if (value != null) stored[account] = value else stored.remove(account)
+                true
+            },
+            readBody = { body },
+            writeBody = { value, _ -> body = value; true },
+            eraseBody = { body = null; true },
+            failedAccounts = mutableSetOf(),
+            clock = { 1000L },
+        )
         val third = "2030-11-05T05:00:00Z"
         val initial = RideSeriesIntent.create(draft, listOf(early, late, third), baseKey)
         store.reserve("driver", initial)

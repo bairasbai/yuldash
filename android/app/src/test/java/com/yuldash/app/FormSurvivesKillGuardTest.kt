@@ -28,12 +28,6 @@ class FormSurvivesKillGuardTest {
 
     /** Экран → поля, которые человек вводит руками и терять которые нельзя. */
     private val guarded = mapOf(
-        "CreateRideScreen.kt" to listOf(
-            "from", "to", "dateTime", "seats", "price", "comment",
-            "petsAllowed", "childSeat", "womenOnly", "smoking", "baggage",
-            "airConditioner", "onlyTrusted", "quiet", "noMinors",
-            "recurrence", "category", "receiverName", "parcelSize", "pickup",
-        ),
         // Анкета бизнеса и редактор купона: заполняются один раз и вручную, потерять их
         // особенно обидно — человек уходит искать свой адрес или ИНН в другом приложении.
         "PartnerCabinetScreen.kt" to listOf(
@@ -87,6 +81,19 @@ class FormSurvivesKillGuardTest {
                 "Возьми rememberSaveable (как в «Посылках» и «Такси»):\n" + bad.joinToString("\n"),
             bad.isEmpty(),
         )
+    }
+
+    @Test
+    fun `поля публикации идут через шифрованный черновик`() {
+        val dir = requireNotNull(sourcesDir())
+        val editor = File(dir, "RideCreateEditor.kt").readText()
+        val screen = File(dir, "CreateRideScreen.kt").readText()
+        val root = File(dir, "YuldashApp.kt").readText()
+        assertTrue("Форма должна сохранять и читать данные через шифрованное хранилище",
+            editor.contains("saveEditor(owner, snapshot)") && editor.contains("editor(owner)"))
+        assertTrue("Форма и шаблон не должны попадать в SavedState",
+            "rememberSaveable" !in editor && "rememberSaveable" !in screen &&
+                !root.contains("rootNavigationStateSaver<String?>(\"createRidePrefill\""))
     }
 
     @Test

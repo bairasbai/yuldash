@@ -20,29 +20,32 @@ internal data class RideSeriesResult(
 internal class RideSeriesStore(
     private val read: (String) -> String?,
     private val write: (String, String?) -> Boolean,
+    private val readBody: () -> String?,
+    private val writeBody: (String, Long) -> Boolean,
+    private val eraseBody: () -> Boolean,
+    private val failedAccounts: MutableSet<String>,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     data class Row(val date: RideSeriesDate, val result: RideSeriesResult = RideSeriesResult())
 
-    data class Slot(val key: String, val rideBody: String, val createdAt: Long, val rows: List<Row>) {
+    data class Slot(val key: String, val rideBody: String?, val createdAt: Long, val rows: List<Row>) {
         val pending: List<Row> get() = rows.filter { it.result.state == CommandIntent.State.Unknown }
         fun mayRepeat(now: Long = System.currentTimeMillis()): Boolean =
             pending.isNotEmpty() && now - createdAt in 0L until RETRY_MS
     }
 
     companion object {
-        private const val RETRY_MS = 24 * 60 * 60 * 1000L
+        const val RETRY_MS = 24 * 60 * 60 * 1000L
         fun prefKey(account: String) = "rideshare_series_intent:$account"
     }
-
-    private val failedAccounts = mutableSetOf<String>()
 
     fun current(account: String): Slot? = storage {
         check(account !in failedAccounts)
         read(account)?.let { value ->
             val record = JSONObject(value)
             val key = record.getString("key")
-            val body = record.getString("ride")
+            val legacyBody = record.opt("ride") as? String
+            val body = (legacyBody ?: readBody())?.let(::JSONObject)
             val createdAt = record.getLong("created")
             require(createdAt >= 0)
             val entries = record.getJSONArray("dates")
@@ -52,8 +55,7 @@ internal class RideSeriesStore(
                 val departure = item.getString("depart_at")
                 val commandKey = item.getString("command_key")
                 val baseKey = commandKey.substringBeforeLast('-')
-                val date = RideSeriesIntent.create(JSONObject(body), listOf(departure), baseKey).dates.single()
-                require(date.departureUtc == departure && date.commandKey == commandKey && date.payloadHash == item.getString("hash"))
+                val date = RideSeriesIntent.storedDate(departure, commandKey, item.getString("hash"))
                 val result = RideSeriesResult(
                     CommandIntent.State.valueOf(item.getString("state")),
                     if (item.isNull("ride_id")) null else item.getInt("ride_id"),
@@ -65,13 +67,24 @@ internal class RideSeriesStore(
             }
             val dates = rows.map { it.date.departureUtc }
             require(dates == dates.distinct().sorted() && rows.any { it.date.commandKey.substringBeforeLast('-') == key })
-            Slot(key, body, createdAt, rows)
+            val matches = body != null && rows.all { (date) ->
+                val baseKey = date.commandKey.substringBeforeLast('-')
+                RideSeriesIntent.create(body, listOf(date.departureUtc), baseKey).dates.single() == date
+            }
+            require(legacyBody == null || matches)
+            val usableBody = if (matches && (legacyBody == null || writeBody(legacyBody, createdAt))) body.toString() else null
+            Slot(key, usableBody, createdAt, rows).also {
+                if (legacyBody != null) save(account, it)
+            }
         }
     }
 
     fun reserve(account: String, intent: RideSeriesIntent): Slot {
         if (current(account) != null) throw RidePublicationIntent.Failure(CommandIntent.Problem.Unknown)
-        return newSlot(intent).also { save(account, it) }
+        return newSlot(intent).also {
+            check(writeBody(intent.rideBody, it.createdAt))
+            save(account, it)
+        }
     }
 
     fun settle(account: String, key: String, updates: Map<RideSeriesDate, RideSeriesResult>): Slot {
@@ -91,7 +104,8 @@ internal class RideSeriesStore(
             throw RidePublicationIntent.Failure(CommandIntent.Problem.Superseded)
         }
         val retained = prior.rows.filter { it.date.departureUtc !in dates }
-        val retry = newSlot(RideSeriesIntent.create(JSONObject(prior.rideBody), departures))
+        val body = prior.rideBody ?: throw RidePublicationIntent.Failure(CommandIntent.Problem.Storage)
+        val retry = newSlot(RideSeriesIntent.create(JSONObject(body), departures))
         if (retry.rows.size != dates.size || retry.rows.any { row ->
                 retained.any { it.date.departureUtc == row.date.departureUtc }
             }) {
@@ -103,12 +117,8 @@ internal class RideSeriesStore(
 
     fun release(account: String, key: String) {
         if (matching(account, key).pending.isNotEmpty()) throw RidePublicationIntent.Failure(CommandIntent.Problem.Unknown)
+        if (!eraseBody()) throw RidePublicationIntent.Failure(CommandIntent.Problem.Storage)
         persist(account, null)
-    }
-
-    fun purge(account: String) {
-        persist(account, null)
-        failedAccounts.remove(account)
     }
 
     private fun matching(account: String, key: String): Slot = current(account)?.takeIf { it.key == key }
@@ -122,7 +132,7 @@ internal class RideSeriesStore(
                 .put("hash", date.payloadHash).put("state", result.state.name).put("already", result.already)
                 .put("ride_id", result.rideId).put("code", result.code).put("ru", result.ru).put("ba", result.ba)
         }
-        persist(account, JSONObject().put("key", slot.key).put("ride", slot.rideBody).put("created", slot.createdAt)
+        persist(account, JSONObject().put("key", slot.key).put("created", slot.createdAt)
             .put("dates", JSONArray(values)).toString())
     }
 

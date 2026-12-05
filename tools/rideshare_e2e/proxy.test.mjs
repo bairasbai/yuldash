@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
 import { createInterface } from "node:readline";
@@ -47,7 +48,7 @@ test("wire faults mark when a write can reach the API", { timeout: 15_000 }, asy
   const proxy = spawn(process.execPath, [script], {
     cwd: fileURLToPath(new URL(".", import.meta.url)),
     env: { ...process.env, PROXY_PORT: "0", PROXY_CONTROL_PORT: "0",
-      UPSTREAM_PORT: String(upstream.address().port), WIRE_LOG: "" },
+      UPSTREAM_PORT: String(upstream.address().port), WIRE_LOG: "", RSACC_PROVE_PUBLICATION_WIRE: "1" },
     windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
   const proxyClosed = once(proxy, "close");
@@ -124,6 +125,24 @@ test("wire faults mark when a write can reach the API", { timeout: 15_000 }, asy
     assert.equal((await send(controlPort, "/fault", { method: "POST", body: { mode: "clear" } })).status, 200);
     assert.equal((await send(dataPort, path, { method: "POST", key: "retry" })).status, 200);
     assert.equal(requests.filter(key => key === "retry").length, 1);
+  });
+
+  await t.test("only the synthetic publication key and body digest survive both sends", async () => {
+    const path = "/rides/commands/v1";
+    const key = "cmd1_12345678-1234-1234-1234-123456789abc";
+    const body = { comment: "synthetic-draft-text", price: 550 };
+    await arm("before-forward", path);
+    await assert.rejects(send(dataPort, path, { method: "POST", key, body }), { code: "ECONNRESET" });
+    assert.equal(requests.includes(key), false);
+    const first = await logEntry("held_before_forward", path);
+    assert.equal(first.publicationKey, key);
+    assert.equal(first.publicationSha256, createHash("sha256").update(JSON.stringify(body)).digest("hex"));
+    assert.equal((await send(dataPort, path, { method: "POST", key, body })).status, 200);
+    assert.equal(requests.filter(value => value === key).length, 1);
+    const evidence = (await send(controlPort, "/log")).body.filter(row => row.path === path);
+    assert.deepEqual(evidence.map(row => [row.publicationKey, row.publicationSha256]),
+      [[key, first.publicationSha256], [key, first.publicationSha256]]);
+    assert(!JSON.stringify(evidence).includes(body.comment));
   });
 
   await t.test("held response stays unread until the test checks the result and drops it", async () => {

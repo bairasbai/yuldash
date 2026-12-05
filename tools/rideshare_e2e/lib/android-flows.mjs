@@ -276,12 +276,16 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
     A.tapXY(...A.center(target)); await sleep(400);
     A.typeText(s.split("(")[0].trim());
     await sleep(1800);
-    const after = A.dump();
-    const edit = after.filter((n) => n.class === "android.widget.EditText" && n.focused === "true")[0];
-    const sug = after.filter((n) => n.text === s && n.class !== "android.widget.EditText" && n.box[1] >= edit.box[3]).sort((a, b) => a.box[1] - b.box[1])[0];
-    if (!sug) throw new Error("stop suggestion missing: " + s);
-    A.tapXY(...A.center(sug)); await sleep(600);
+    // The keyboard changes the usable viewport and can intercept a tap on a suggested stop.
     A.hideKeyboard();
+    await A.scrollTo(s, { swipeFrom: 0.58 });
+    const suggestion = await A.waitFor(s);
+    const action = A.actionNode(suggestion);
+    A.tapXY(...A.center(action || suggestion));
+    await sleep(600);
+    if (!A.dump().some(node => node.class === "android.widget.EditText" && node.text === s)) {
+      throw new Error("Stop suggestion was not selected: " + s);
+    }
   }
   A.screencap("android-publish-form");
   await A.scrollTap("Опубликовать");

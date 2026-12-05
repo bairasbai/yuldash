@@ -42,6 +42,10 @@ const receipt = (state, current = null) => ({
 const reply = body => new Response(JSON.stringify(body), { status: 200 });
 const posts = [];
 let mode = "lost";
+const pilotReason = {
+  ru: "Этот маршрут пока не открыт в Попутке. Выбери остановки пилотного маршрута.",
+  ba: "Был маршрут Попуткала әлегә асылмаған. Пилот маршрутының туҡталыштарын һайла.",
+};
 globalThis.fetch = async (url, request) => {
   const path = new URL(url).pathname;
   assert.equal(new URL(url).origin, "https://publication.test");
@@ -56,6 +60,10 @@ globalThis.fetch = async (url, request) => {
     assert.deepEqual(JSON.parse(request.body), form);
     posts.push([saved.key, request.body]);
     if (mode === "lost") throw new TypeError("lost after write");
+    if (mode === "pilot-refusal") {
+      return new Response(JSON.stringify({ detail: { code: "pilot_route_unavailable", ru: pilotReason.ru, ba: pilotReason.ba } }),
+        { status: 403 });
+    }
     return reply(ride);
   }
   assert.ok(path.startsWith("/command-intents/cmd1_"));
@@ -64,6 +72,7 @@ globalThis.fetch = async (url, request) => {
     assert.deepEqual(JSON.parse(request.body), { scope: "ride.create", target_id: null, payload_hash: saved.hash });
     return reply(receipt("closed_no_effect"));
   }
+  if (mode === "pilot-refusal") return reply({ ...receipt("rejected"), ...pilotReason });
   return reply(receipt("applied", mode === "expired" ? { ...ride, status: "expired" } : ride));
 };
 
@@ -107,6 +116,16 @@ assert.deepEqual(await first.checkRidePublication(owner, next, true, signal()), 
 await assert.rejects(send(second, { revision: next.key, retry: next }), error => error.kind === "unknown");
 assert.equal(posts.length, 3);
 console.log("PASS closed request cannot be sent again");
+
+assert.equal(await second.releaseRidePublication(owner, next), true);
+mode = "pilot-refusal";
+const refused = await send(first, { revision: next.key });
+const reason = { state: "rejected", reason: pilotReason };
+assert.deepEqual(refused.result, reason);
+assert.deepEqual(await second.checkRidePublication(owner, refused.command, false, signal()), reason);
+assert.equal((await pendingIn(first)).state, "rejected");
+assert.equal(posts.length, 4, "reading the refused publication must not submit again");
+console.log("PASS pilot refusal preserves the saved explanation in both languages");
 
 const generationB = await second.setSession(token(9), "fixture-refresh-B");
 const other = second.bookingCommandOwner({ id: 9, created_at: "2026-01-02T10:00:00Z" }, generationB);

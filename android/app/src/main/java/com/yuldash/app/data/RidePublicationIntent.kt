@@ -13,7 +13,13 @@ internal class RidePublicationIntent(
     data class Draft(val hash: String, val departAt: String, val stopLanguage: String)
     data class Slot(
         val key: String, val hash: String, val createdAt: Long, val state: CommandIntent.State, val draft: Draft,
-    )
+    ) {
+        fun shouldReadOnOpen(currentDraftHash: () -> String): Boolean = when (state) {
+            CommandIntent.State.Unknown, CommandIntent.State.Rejected -> true
+            CommandIntent.State.Applied -> currentDraftHash() == draft.hash
+            CommandIntent.State.Closed -> false
+        }
+    }
 
     class Failure(
         val problem: CommandIntent.Problem, val slot: Slot? = null, val refusal: ApiException? = null,
