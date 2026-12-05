@@ -34,6 +34,7 @@ import org.robolectric.annotation.Config
 class ApiClientRidesTest {
 
     private lateinit var server: MockWebServer
+    private var crypto: JvmAndroidKeyStoreFixture? = null
 
     @Before
     fun setup() {
@@ -46,6 +47,7 @@ class ApiClientRidesTest {
     fun teardown() {
         ApiClient.testBaseUrl = null
         server.shutdown()
+        crypto?.close()
     }
 
     private fun json(body: String) = MockResponse().setResponseCode(200).setBody(body)
@@ -409,6 +411,7 @@ class ApiClientRidesTest {
 
     @Test
     fun publishRide_sendsPostWithSnakeCaseBody() = runBlocking {
+        crypto = JvmAndroidKeyStoreFixture.install()
         startBookingCommandSession(server)
         val depart = "2026-07-05T09:30:00+05:00"
         val input = JSONObject().put("from_city", "Уфа").put("to_city", "Стерлитамак")

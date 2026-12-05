@@ -16,6 +16,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.RidePublicationApi
+import com.yuldash.app.data.RidePublicationDraftStore
 import com.yuldash.app.data.RidePublicationIntent
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -32,7 +33,10 @@ internal fun rememberRidePublication(
     stopPriceError: String,
     stopLanguage: String,
     onPublicationResolved: () -> Unit,
-    onPublish: (Ride) -> Unit,
+    editorSnapshot: () -> RidePublicationDraftStore.Editor,
+    beforePublication: suspend (RidePublicationDraftStore.Editor) -> Boolean,
+    editorOpen: () -> Boolean,
+    onApplied: (Ride?, String) -> Unit,
 ): RidePublicationUi {
     val publishScope = rememberCoroutineScope()
     val errPublish = appText("Не удалось опубликовать. Проверь сеть и повтори.", "Баҫтырып булманы. Селтәрҙе тикшереп ҡабатла.")
@@ -59,8 +63,8 @@ internal fun rememberRidePublication(
         if (outcome.state == CommandIntent.State.Applied) {
             onPublicationResolved()
             val ride = outcome.ride
-            if (ride?.status == "active" && publicationDraftHash(bodyForDraft()) == slot.draft.hash) {
-                onPublish(ride.toUiRide())
+            if (publicationDraftHash(bodyForDraft()) == slot.draft.hash) {
+                onApplied(ride?.takeIf { it.status == "active" }?.toUiRide(), slot.key)
             }
         }
     }
@@ -109,6 +113,7 @@ internal fun rememberRidePublication(
     fun publishPublication() {
         if (publishing || !publicationReady) return
         val body = bodyForDraft()
+        val form = editorSnapshot()
         val hash = publicationDraftHash(body)
         val previous = publicationSlot
         if (previous?.state == CommandIntent.State.Applied && hash == previous.draft.hash) {
@@ -131,21 +136,28 @@ internal fun rememberRidePublication(
         publishing = true
         publishScope.launch {
             try {
-                val prepared = try {
-                    prepareRidePublicationBody(body, if (draft.stopLanguage == "ba") AppLanguage.Ba else AppLanguage.Ru)
-                } catch (error: Exception) {
-                    if (error is kotlinx.coroutines.CancellationException) throw error
-                    publishError = when (error) {
-                        is RideStopException -> stopErrors.getValue(error.problem)
-                        is RideTimetableInputException -> timetableError
-                        else -> serverSaid(error, errPublish)
-                    }
+                if (!beforePublication(form)) return@launch
+                val exact = if (retry) RidePublicationApi.preparedBody(session, checkNotNull(previous)).getOrElse {
+                    publishError = problems.getValue(CommandIntent.Problem.Storage)
                     return@launch
+                } else null
+                val request = if (exact != null) JSONObject(exact) else {
+                    val prepared = try {
+                        prepareRidePublicationBody(body, if (draft.stopLanguage == "ba") AppLanguage.Ba else AppLanguage.Ru)
+                    } catch (error: Exception) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        publishError = when (error) {
+                            is RideStopException -> stopErrors.getValue(error.problem)
+                            is RideTimetableInputException -> timetableError
+                            else -> serverSaid(error, errPublish)
+                        }
+                        return@launch
+                    }
+                    if (!prepared) { publishError = stopPriceError; return@launch }
+                    body.put("depart_at", draft.departAt)
                 }
                 if (!ApiClient.isCurrentSession(session) || rideCategoryClosed(categorySent)) return@launch
-                if (!prepared) { publishError = stopPriceError; return@launch }
-                body.put("depart_at", draft.departAt)
-                val submitted = RidePublicationApi.publish(session, body, draft, previous?.key, retry)
+                val submitted = RidePublicationApi.publish(session, request, draft, previous?.key, retry, editorOpen)
                 if (!ApiClient.isCurrentSession(session)) return@launch
                 submitted.onSuccess { (slot, outcome) ->
                     applyPublication(slot, outcome)

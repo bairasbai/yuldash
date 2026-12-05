@@ -71,6 +71,7 @@ internal object SessionKeys {
      */
     val SURVIVES_LOGOUT = mapOf(
         CommandIntent.PREF_KEY to "отпечатки незавершённых команд, доступные только подтверждённому владельцу; очищаются при удалении аккаунта",
+        "rideshare_series_cleanup_revision" to "случайная отметка подтверждённой записи очистки, без привязки к пользователю или маршруту",
         "secure_clear_pending" to "отметка удаления недоступного зашифрованного офлайн-кеша; сохраняется до подтверждённой очистки",
         "auth_store_state" to "источник сессии и отметка выхода; не содержит ключей, запрещает восстановление старого аккаунта",
         "app_language" to "язык интерфейса — настройка телефона; сбросить значит встретить нового человека чужим языком",
@@ -101,6 +102,7 @@ internal object SessionKeys {
      * а не в `CLEARED_BY_FILE`: поштучно её удалять не нужно, сброс забирает ящик целиком.
      */
     val CLEARED_BY_STORE: Map<String, List<String>> = mapOf(
+        "yuldash_secure" to RidePublicationDraftStore.SESSION_KEYS, // AuthStorePolicy стирает черновик и подготовленные тела при выходе и новом входе
         SNAPSHOT_META_PREFS to listOf(SNAPSHOT_BARRIERS_KEY), // хэши запретов; снимать только после подтверждённой очистки payload
         SNAPSHOT_SECURE_PREFS to emptyList(), // динамические owner/scope namespace очищает владелец snapshot repository
         "yuldash_trippass_v2" to listOf(OfflineMigration.JOURNAL, TripPassDeletion.KEY),

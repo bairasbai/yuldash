@@ -404,7 +404,7 @@ private fun YuldashAppContent() {
     var driverProfileId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("driverProfileId", screenStateOwner)) { mutableStateOf(0) }   // чей публичный профиль открыть (0 = никакой)
     var createRideReturnScreen by rememberSaveable(saver = rootNavigationStateSaver<Screen>("createRideReturnScreen")) { mutableStateOf(Screen.Home) }
     var createRideReturnHomeTab by rememberSaveable(saver = rootNavigationStateSaver<HomeTab>("createRideReturnHomeTab")) { mutableStateOf(HomeTab.Request) }
-    var createRidePrefill by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<String?>("createRidePrefill", screenStateOwner)) { mutableStateOf<String?>(null) }
+    var createRidePrefill by remember(screenStateOwner) { mutableStateOf<String?>(null) }
     var trustedContactsReturnScreen by rememberSaveable(saver = rootNavigationStateSaver<Screen>("trustedContactsReturnScreen")) { mutableStateOf(Screen.SimpleMode) }
     var trustedContactsReturnHomeTab by rememberSaveable(saver = rootNavigationStateSaver<HomeTab>("trustedContactsReturnHomeTab")) { mutableStateOf(HomeTab.Profile) }
     var selectedBookingStatus by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<String>("selectedBookingStatus", screenStateOwner)) { mutableStateOf("") }

@@ -11,8 +11,9 @@ internal object AuthStorePolicy {
         runCatching { prefs.edit().let { write(it); it.commit() } }.getOrDefault(false)
 
     private fun state(plain: SharedPreferences, value: String) = commit(plain) { it.putString(STATE_KEY, value) }
-    private fun clear(prefs: SharedPreferences) = commit(prefs) { editor ->
+    private fun clear(prefs: SharedPreferences, secure: Boolean = false) = commit(prefs) { editor ->
         SessionKeys.CLEARED_ON_LOGOUT.forEach { editor.remove(it) }
+        if (secure) RidePublicationDraftStore.clear(editor)
     }
     private fun requireSaved(ok: Boolean) { check(ok) { "Session storage unavailable" } }
 
@@ -117,7 +118,10 @@ internal object AuthStorePolicy {
     fun writeSession(plain: SharedPreferences, selected: Selection, write: (SharedPreferences.Editor) -> Unit): Boolean {
         if (selected.source != "plain" && selected.source != "secure") return false
         if (!state(plain, "pending")) return false
-        if (!commit(selected.prefs, write)) return false
+        if (!commit(selected.prefs) { editor ->
+            if (selected.source == "secure") RidePublicationDraftStore.clear(editor)
+            write(editor)
+        }) return false
         if (selected.source == "secure" && !clear(plain)) return false
         return state(plain, selected.source)
     }
@@ -126,7 +130,7 @@ internal object AuthStorePolicy {
         // A marker failure must not skip synchronous erasure of the stores that remain writable.
         // The false result still reports that durable logout was not fully confirmed.
         var success = state(plain, "logout")
-        listOfNotNull(plain, secure, current).distinct().forEach { if (!clear(it)) success = false }
+        listOfNotNull(plain, secure, current).distinct().forEach { if (!clear(it, it === secure)) success = false }
         return success
     }
 }

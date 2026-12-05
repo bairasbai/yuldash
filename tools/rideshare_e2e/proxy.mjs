@@ -10,6 +10,7 @@
 // After independently checking the database, POST /fault/release {id: response_held.n}.
 import http from "node:http";
 import net from "node:net";
+import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 
 const LISTEN = Number(process.env.PROXY_PORT || 8000);
@@ -22,6 +23,7 @@ let down = false;
 const sockets = new Set();
 const heldResponses = new Map();
 const requestFaultModes = new Set(["drop", "before-forward", "hold-response"]);
+const provePublicationWire = process.env.RSACC_PROVE_PUBLICATION_WIRE === "1";
 
 function family(ua = "") { return /okhttp|Dalvik|Android/i.test(ua) && !/Chrome/i.test(ua) ? "android" : /Chrome|Mozilla/i.test(ua) ? "browser" : /node|undici/i.test(ua) ? "harness" : "other"; }
 function record(e) {
@@ -44,14 +46,37 @@ function takeFault(method, path) {
   return f;
 }
 
+function publicationProof(req, path) {
+  if (!provePublicationWire || req.method !== "POST" || path !== "/rides/commands/v1") return null;
+  const key = req.headers["idempotency-key"];
+  if (!/^cmd1_[a-f0-9-]{36}$/.test(key ?? "")) return null;
+  const sha = createHash("sha256");
+  let bytes = 0;
+  let proof;
+  req.on("data", chunk => {
+    bytes += chunk.length;
+    if (bytes <= 65536) sha.update(chunk);
+  });
+  req.on("end", () => {
+    if (bytes > 0 && bytes <= 65536) proof = { publicationKey: key, publicationSha256: sha.digest("hex") };
+  });
+  return () => proof;
+}
+
 const server = http.createServer((req, res) => {
   const path = req.url;
   const fam = family(req.headers["user-agent"]);
   if (down) { record({ method: req.method, path: cleanPath(path), client: fam, outcome: "refused_down" }); req.socket.destroy(); return; }
-  const fault = takeFault(req.method, path.split("?")[0]);
+  const route = path.split("?")[0];
+  const fault = takeFault(req.method, route);
+  const proof = publicationProof(req, route);
   if (fault?.mode === "before-forward") {
-    record({ method: req.method, path: cleanPath(path), client: fam, outcome: "held_before_forward", fault: fault.tag || null });
-    req.socket.destroy();
+    const cut = () => {
+      record({ method: req.method, path: cleanPath(path), client: fam, outcome: "held_before_forward", fault: fault.tag || null, ...proof?.() });
+      req.socket.destroy();
+    };
+    if (proof) req.once("end", cut);
+    else cut();
     return;
   }
 
@@ -59,7 +84,7 @@ const server = http.createServer((req, res) => {
   const up = http.request({ host: "127.0.0.1", port: UP, method: req.method, path, headers: req.headers }, (ur) => {
     if (fault) {
       ur.on("end", () => {
-        const event = { method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode, ms: Date.now() - t0, fault: fault.tag || null };
+        const event = { method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode, ms: Date.now() - t0, fault: fault.tag || null, ...proof?.() };
         if (fault.mode === "drop") {
           record({ ...event, outcome: "response_dropped_after_server" });
           req.socket.destroy();
@@ -77,7 +102,7 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(ur.statusCode, ur.headers);
     ur.pipe(res);
-    ur.on("end", () => record({ method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode, ms: Date.now() - t0 }));
+    ur.on("end", () => record({ method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode, ms: Date.now() - t0, ...proof?.() }));
   });
   up.on("error", (e) => { record({ method: req.method, path: cleanPath(path), client: fam, outcome: "upstream_error", error: e.code }); res.destroy(); });
   req.pipe(up);

@@ -156,11 +156,20 @@ class ActiveTripBoardingCodeLoadTest {
             }
             throw failure
         }
-        compose.onNodeWithText("Не удалось загрузить код").performScrollTo().assertIsDisplayed()
+        val error = compose.onNodeWithText("Не удалось загрузить код")
+        compose.waitUntil(10000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.mainClock.advanceTimeByFrame()
+            runCatching {
+                compose.onNode(hasScrollAction()).performScrollToNode(hasText("Не удалось загрузить код"))
+                error.isDisplayed()
+            }.getOrDefault(false)
+        }
+        error.assertIsDisplayed()
         compose.onAllNodesWithText("Код загружается").assertCountEquals(0)
         codeStatus = 200
         codeBody = """{"code":"5678"}"""
-        compose.onNodeWithText("Повторить загрузку кода").performClick()
+        compose.onNodeWithText("Повторить загрузку кода").performScrollTo().assertIsEnabled().performClick()
         waitFor("5678")
         compose.onNodeWithText("5678").performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithText("Не удалось загрузить код").assertCountEquals(0)

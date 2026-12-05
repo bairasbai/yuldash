@@ -27,9 +27,19 @@ internal data class RideSeriesIntent(
     companion object {
         const val MAX_DATES = 10
         private val keyPattern = Regex("[A-Za-z0-9_-]{16,115}")
+        private val hashPattern = Regex("[a-f0-9]{64}")
 
         fun minute(value: String): String =
             OffsetDateTime.parse(value).toInstant().truncatedTo(ChronoUnit.MINUTES).toString()
+
+        fun storedDate(utc: String, key: String, hash: String): RideSeriesDate {
+            require(minute(utc) == utc && hash.matches(hashPattern))
+            val baseKey = key.substringBeforeLast('-')
+            require(baseKey.matches(keyPattern) && key == commandKey(utc, baseKey))
+            return RideSeriesDate(utc, key, hash)
+        }
+
+        private fun commandKey(utc: String, baseKey: String) = "$baseKey-${utc.take(16).filter(Char::isDigit)}"
 
         fun create(
             draft: JSONObject,
@@ -43,8 +53,7 @@ internal data class RideSeriesIntent(
             return RideSeriesIntent(baseKey, ride.toString(), dates.map { utc ->
                 val dateBody = JSONObject().put("ride", ride).put("depart_at", utc)
                 val fingerprint = CommandFingerprint.create("ride.create", null, dateBody)
-                val suffix = utc.take(16).filter(Char::isDigit)
-                RideSeriesDate(utc, "$baseKey-$suffix", fingerprint.payloadHash)
+                RideSeriesDate(utc, commandKey(utc, baseKey), fingerprint.payloadHash)
             })
         }
     }
