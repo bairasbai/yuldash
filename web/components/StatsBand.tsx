@@ -92,6 +92,7 @@ export function StatsBand() {
             </div>
           ))}
         </div>
+        <p className="mt-4 text-center text-sm text-white/70">{tr("pilot_support_hours")}</p>
       </Reveal>
     </section>
   );
