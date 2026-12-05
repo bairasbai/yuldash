@@ -335,7 +335,9 @@ class CreateRidePublishJourneyTest {
             }
         }
         val isBa = language == AppLanguage.Ba
-        edit(if (isBa) "Ҡайҙан" else "Откуда", "Уфа")
+        val fromLabel = if (isBa) "Ҡайҙан" else "Откуда"
+        awaitInList(fromLabel)
+        edit(fromLabel, "Уфа")
         edit(if (isBa) "Ҡайҙа" else "Куда", "Сибай")
         val dateLabel = if (isBa) "Дата һәм ваҡыт" else "Дата и время"
         val datePlaceholder = if (isBa) "Дата һәм ваҡыт һайла" else "Выбери дату и время"

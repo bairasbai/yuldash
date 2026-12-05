@@ -135,6 +135,7 @@ class RidePublicationApiTest {
         assertTrue(RidePublicationApi.publish(generation(), body, draft, null, false).isFailure)
         assertEquals(2, server.requestCount)
         ApiClient.init(RuntimeEnvironment.getApplication())
+        enqueueBookingCommandProfile(server)
         assertEquals(slot, RidePublicationApi.savedSeries(generation()).getOrThrow())
         assertEquals("/me", request().path)
         val (first, second) = series.dates
@@ -168,6 +169,7 @@ class RidePublicationApiTest {
         assertEquals(slot.key, first.getHeader("Idempotency-Key"))
         assertEquals(CommandFingerprint.create("ride.create", null, body).payloadHash, slot.hash)
         ApiClient.init(RuntimeEnvironment.getApplication())
+        enqueueBookingCommandProfile(server)
         assertEquals(slot, saved())
         assertEquals("/me", request().path)
         assertEquals(originalBytes, RidePublicationApi.preparedBody(generation(), slot).getOrThrow())

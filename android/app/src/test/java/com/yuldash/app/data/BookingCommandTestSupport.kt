@@ -9,6 +9,10 @@ internal const val COMMAND_TEST_TOKEN = "test.eyJzdWIiOiI3In0.signature"
 internal fun startBookingCommandSession(server: MockWebServer) {
     ApiClient.init(RuntimeEnvironment.getApplication())
     ApiClient.saveToken(COMMAND_TEST_TOKEN)
+    enqueueBookingCommandProfile(server)
+}
+
+internal fun enqueueBookingCommandProfile(server: MockWebServer) {
     server.enqueue(MockResponse().setBody("""{"id":7,"created_at":"2026-01-01T00:00:00Z"}"""))
 }
 
