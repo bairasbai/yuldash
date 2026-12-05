@@ -103,7 +103,7 @@ def test_admin_status_filter(client, user_factory):
         return {row["id"]: row["status"] for row in response.json()}
 
     open_rows = listed("open")
-    assert listed() == listed("legacy-unknown") == open_rows
+    assert listed() == open_rows
     assert open_rows.get(opened["id"]) == "open"
     assert set(open_rows.values()) == {"open"}
     closed_rows = listed("closed")
@@ -126,3 +126,15 @@ def test_admin_open_on_top(client, user_factory):
     if "closed" in statuses and "open" in statuses:
         assert statuses.index("open") < statuses.index("closed")
     assert opened["id"] in [it["id"] for it in rows]
+
+
+def test_admin_rejects_unknown_ticket_filter(client, user_factory):
+    admin = user_factory("AdminInvalidFilter", role=UserRole.admin)
+    ordinary = user_factory("CustomerInvalidFilter")
+    for bad in ("", "pending", "Closed"):
+        params = {"status": bad}
+        denied = client.get("/admin/support/tickets", params=params, headers=ordinary["auth"])
+        assert denied.status_code == 403
+        rejected = client.get("/admin/support/tickets", params=params, headers=admin["auth"])
+        assert rejected.status_code == 400
+        assert rejected.json()["detail"]["code"] == "support_ticket_status_invalid"

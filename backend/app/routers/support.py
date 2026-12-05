@@ -302,6 +302,11 @@ def admin_tickets(status: str = "open", user: User = Depends(require_telegram_ad
                   session: Session = Depends(get_session)):
     """Тикеты для поддержки. ?status=open (по умолчанию), closed или all.
     Открытые сверху, внутри — свежие по последней активности. Только для админа."""
+    if status not in ("open", "closed", "all"):
+        raise herr(
+            400, "Неизвестный фильтр обращений", "Мөрәжәғәттәрҙең билдәһеҙ фильтры",
+            code="support_ticket_status_invalid",
+        )
     q = select(SupportTicket)
     if status != "all":
         selected = SupportTicketStatus.closed if status == "closed" else SupportTicketStatus.open
