@@ -34,10 +34,14 @@ function bookingDestination({ bookingId, userId }, type) {
 async function openAndroidSettings() {
   await AF.goHome();
   await AF.nav("Профиль");
-  await A.scrollTap(/^(Настройки|Көйләүҙәр)$/);
-  // Settings may reopen at a saved scroll position with its heading outside the viewport.
-  const language = await A.scrollTo(/^(Язык|Тел)$/, { swipeFrom: 0.6 });
-  return language.text === labels.ba.language ? "ba" : "ru";
+  // The profile remembers its scroll position. An already visible settings row is sufficient.
+  const languageLabel = /^(Язык|Тел)$/;
+  let language = await A.scrollTo(/^(Настройки|Көйләүҙәр|Язык|Тел)$/, { swipeFrom: 0.6 });
+  if (!languageLabel.test(language.text || language["content-desc"])) {
+    await A.tapText(/^(Настройки|Көйләүҙәр)$/);
+    language = await A.scrollTo(languageLabel, { swipeFrom: 0.6 });
+  }
+  return (language.text || language["content-desc"]) === labels.ba.language ? "ba" : "ru";
 }
 
 async function selectedSetting(row, choices) {
@@ -107,8 +111,8 @@ function prepareDisplay() {
   };
 }
 
-async function observe(sc, profile, screen, label, { action = false, fixed = false, swipeFrom } = {}) {
-  const node = fixed ? await A.waitFor(label) : await A.scrollTo(label, { bottom: 0.94, swipeFrom });
+async function observe(sc, profile, screen, label, { action = false, fixed = false, inScrollable = false } = {}) {
+  const node = fixed ? await A.waitFor(label) : await A.scrollTo(label, { bottom: 0.94, inScrollable });
   const visible = action ? A.actionNode(node) : node;
   const [width, height] = A.screenSize();
   const bounds = visible?.box;
@@ -162,7 +166,7 @@ async function visitAndroidScreens(sc, profile, fixture) {
       await observe(sc, profile, "booking", copy.openTrip, { action: true });
       await A.scrollTap(copy.openTrip, { bottom: 0.96 });
     }
-    const tripBody = { swipeFrom: 0.55 };
+    const tripBody = { inScrollable: true };
     await observe(sc, profile, "active-trip", fixture.driver ? copy.depart : copy.code,
       fixture.driver ? { action: true, fixed: true } : tripBody);
     // Start the gesture above the persistent decision bar on the narrow screen.

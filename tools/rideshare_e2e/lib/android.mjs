@@ -213,14 +213,42 @@ export async function swipeDown(frac = 0.5, { from = null } = {}) {
   await sleep(600);
 }
 /** Scroll until `want` is visible away from the bars: first down the content, then back up. */
-export async function scrollTo(want, { max = 8, index = 0, bottom = 0.88, swipeFrom } = {}) {
+export async function scrollTo(want, { max = 8, index = 0, bottom = 0.88, swipeFrom, inScrollable = false } = {}) {
   const [, h] = screenSize();
-  const ok = () => { const n = find(dump(), want, { index }); return n && n.box[3] < h * bottom && n.box[1] > h * 0.08 ? n : null; };
+  let nodes;
+  const ok = () => {
+    nodes = dump();
+    const n = find(nodes, want, { index });
+    return n && n.box[3] < h * bottom && n.box[1] > h * 0.08 ? n : null;
+  };
+  async function scrollInList(dir) {
+    const [list] = nodes.filter(n => n.scrollable === "true" && n.box &&
+      n.box[3] - n.box[1] >= h * 0.09).sort((a, b) => (b.box[3] - b.box[1]) - (a.box[3] - a.box[1]));
+    if (!list) throw new Error("android: no visible scrollable list for " + want);
+    const [left, top, right, bottom] = list.box;
+    const x = Math.round((left + right) / 2);
+    const upper = Math.round(top + (bottom - top) * 0.24);
+    const lower = Math.round(top + (bottom - top) * 0.76);
+    const [start, end] = dir === "up" ? [lower, upper] : [upper, lower];
+    sh(`input swipe ${x} ${start} ${x} ${end} 400`, { quiet: true });
+    log("android.swipe", { dir, scrollBounds: list.box });
+    await sleep(600);
+  }
   let n = ok();
   if (n) return n;
-  for (let i = 0; i < max; i++) { await swipeUp(0.35, { from: swipeFrom }); if ((n = ok())) return n; }
-  for (let i = 0; i < max * 2; i++) { await swipeDown(0.35, { from: i % 2 ? 0.25 : 0.5 }); if ((n = ok())) return n; }
-  throw new Error("android: not reachable by scrolling: " + want);
+  for (let i = 0; i < max; i++) {
+    if (inScrollable) await scrollInList("up");
+    else await swipeUp(0.35, { from: swipeFrom });
+    if ((n = ok())) return n;
+  }
+  for (let i = 0; i < max * 2; i++) {
+    if (inScrollable) await scrollInList("down");
+    else await swipeDown(0.35, { from: i % 2 ? 0.25 : 0.5 });
+    if ((n = ok())) return n;
+  }
+  const error = new Error("android: not reachable by scrolling: " + want);
+  error.screen = texts(nodes).slice(0, 80);
+  throw error;
 }
 export async function scrollTap(want, opts = {}) {
   const n = await scrollTo(want, opts);
