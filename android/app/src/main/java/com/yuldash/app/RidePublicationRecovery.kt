@@ -36,7 +36,7 @@ internal fun rememberRidePublication(
     editorSnapshot: () -> RidePublicationDraftStore.Editor,
     beforePublication: suspend (RidePublicationDraftStore.Editor) -> Boolean,
     editorOpen: () -> Boolean,
-    onPublish: (Ride, String) -> Unit,
+    onApplied: (Ride?, String) -> Unit,
 ): RidePublicationUi {
     val publishScope = rememberCoroutineScope()
     val errPublish = appText("Не удалось опубликовать. Проверь сеть и повтори.", "Баҫтырып булманы. Селтәрҙе тикшереп ҡабатла.")
@@ -63,8 +63,8 @@ internal fun rememberRidePublication(
         if (outcome.state == CommandIntent.State.Applied) {
             onPublicationResolved()
             val ride = outcome.ride
-            if (ride?.status == "active" && publicationDraftHash(bodyForDraft()) == slot.draft.hash) {
-                onPublish(ride.toUiRide(), slot.key)
+            if (publicationDraftHash(bodyForDraft()) == slot.draft.hash) {
+                onApplied(ride?.takeIf { it.status == "active" }?.toUiRide(), slot.key)
             }
         }
     }

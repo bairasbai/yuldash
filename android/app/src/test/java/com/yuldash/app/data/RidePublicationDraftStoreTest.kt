@@ -62,11 +62,18 @@ class RidePublicationDraftStoreTest {
     }
 
     @Test fun successOnlyClearsMatchingEditorAndExplicitCancelClearsCurrentEditor() {
-        val edited = form.copy(form = """{"from":"Сибай","to":"Баймак"}""")
+        val edited = RidePublicationDraftStore.Editor("""{"from":"Сибай","to":"Баймак"}""", null)
         open().saveEditor(owner, edited)
         assertFalse(open().clearEditor(owner, expected = form))
         assertEquals(edited, open().editor(owner))
         assertTrue(open().clearEditor(owner))
+        assertNull(open().editor(owner))
+    }
+
+    @Test fun resultClearsTheSameDraftEvenWhenItsLastEditHasNotReachedDisk() {
+        open().saveEditor(owner, form)
+        val edited = form.copy(form = """{"from":"Сибай","to":"Баймак"}""")
+        assertTrue(open().clearEditor(owner, expected = edited))
         assertNull(open().editor(owner))
     }
 

@@ -1,6 +1,7 @@
 package com.yuldash.app.data
 
 import android.content.SharedPreferences
+import java.util.UUID
 import org.json.JSONObject
 
 /** Access only through the encrypted store, serialized by the session monitor. */
@@ -18,12 +19,12 @@ internal class RidePublicationDraftStore(
             .put("base", base).put("id", userId).put("login", loginScope).toString()
     }
 
-    data class Editor(val form: String, val prefill: String?)
+    data class Editor(val form: String, val prefill: String?, val id: String = UUID.randomUUID().toString())
 
     private data class Entry(val created: Long, val changed: Long, val data: JSONObject)
 
     fun editor(owner: Owner): Editor? = current(EDITOR_KEY, owner, clock())?.data?.let {
-        Editor(it.getString("form"), (it.opt("prefill") as? String))
+        Editor(it.getString("form"), (it.opt("prefill") as? String), it.getString("id"))
     }
 
     fun saveEditor(owner: Owner, editor: Editor) {
@@ -31,13 +32,14 @@ internal class RidePublicationDraftStore(
         require((editor.prefill?.toByteArray(Charsets.UTF_8)?.size ?: 0) <= MAX_BODY_BYTES)
         val now = clock()
         val existing = current(EDITOR_KEY, owner, now)
-        val data = JSONObject().put("form", editor.form).put("prefill", editor.prefill ?: JSONObject.NULL)
-        save(EDITOR_KEY, owner, Entry(existing?.created ?: now, now, data))
+        val data = JSONObject().put("form", editor.form).put("prefill", editor.prefill ?: JSONObject.NULL).put("id", editor.id)
+        val created = existing?.takeIf { it.data.opt("id") == editor.id }?.created ?: now
+        save(EDITOR_KEY, owner, Entry(created, now, data))
     }
 
     fun clearEditor(owner: Owner, expected: Editor? = null): Boolean {
         val current = editor(owner) ?: return true
-        if (expected != null && current != expected) return false
+        if (expected != null && current.id != expected.id) return false
         erase(EDITOR_KEY)
         return true
     }

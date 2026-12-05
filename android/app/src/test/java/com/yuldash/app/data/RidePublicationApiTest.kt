@@ -63,17 +63,30 @@ class RidePublicationApiTest {
         val otherKey = RideSeriesStore.prefKey(otherAccount)
         val context = RuntimeEnvironment.getApplication()
         val settings = context.getSharedPreferences("yuldash_booking_commands", Context.MODE_PRIVATE)
-        assertTrue(settings.edit().putString(legacyKey, legacy).putString(otherKey, legacy).commit())
+        val corruptKey = RideSeriesStore.prefKey(CommandIntent.account(base, 9, "2026-01-01T00:00:00Z"))
+        assertTrue(settings.edit().putString(legacyKey, legacy).putString(otherKey, legacy)
+            .putString(corruptKey, "{\"ride\":\"Test pickup\",").commit())
 
         ApiClient.init(context)
         assertEquals(0, server.requestCount)
         assertFalse(JSONObject(settings.getString(legacyKey, null)!!).has("ride"))
         assertFalse(JSONObject(settings.getString(otherKey, null)!!).has("ride"))
+        assertEquals("""{"unreadable":true}""", settings.getString(corruptKey, null))
         assertNull(withRidePublicationDraft(generation()) { owner -> series(owner, otherAccount) }.getOrThrow())
         val recovered = RidePublicationApi.savedSeries(generation()).getOrThrow()!!
         assertEquals("/me", request().path)
         assertEquals(intent.rideBody, recovered.rideBody)
         assertEquals(date, recovered.pending.single().date)
+    }
+
+    @Test fun oldPublicationCallbacksCannotWriteIntoTheNewLogin() = runBlocking {
+        val draft = RidePublicationDraftStore.Editor("""{"comment":"first synthetic account"}""", null)
+        val original = generation()
+        assertTrue(withRidePublicationDraft(original) { owner -> saveEditor(owner, draft) }.isSuccess)
+        ApiClient.saveToken("test.eyJzdWIiOiI5In0.signature")
+        assertTrue(withRidePublicationDraft(original) { owner -> saveEditor(owner, draft) }.isFailure)
+        assertNull(withRidePublicationDraft(generation()) { owner -> editor(owner) }.getOrThrow())
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun lostSeriesReplyCanRecoverOneReceiptAndRepeatOnlyTheOtherDate() = runBlocking {

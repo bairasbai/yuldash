@@ -21,13 +21,16 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.RidePublicationDraftStore
 import com.yuldash.app.data.RideReturnTemplate
 import com.yuldash.app.data.withRidePublicationDraft
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** UI fields are kept out of the Android instance-state bundle. */
-internal class RideCreateEditor(val prefill: RideCreatePrefill, restored: JSONObject? = null) {
+internal class RideCreateEditor(
+    val prefill: RideCreatePrefill, restored: JSONObject? = null, private val draftId: String = UUID.randomUUID().toString(),
+) {
     val template = prefill.template
     var from by mutableStateOf(restored?.optString("from") ?: template?.fromCity.orEmpty())
     var to by mutableStateOf(restored?.optString("to") ?: template?.toCity.orEmpty())
@@ -74,7 +77,7 @@ internal class RideCreateEditor(val prefill: RideCreatePrefill, restored: JSONOb
             .put("receiver_name", receiverName).put("parcel_size", parcelSize)
             .put("pickup", pickup).put("lat", pickupLat).put("lng", pickupLng).put("pickup_point", pickupPointId)
             .put("stop_prices_enabled", stopPricesEnabled.value).put("stop_prices", JSONArray(stopPrices.value))
-        return RidePublicationDraftStore.Editor(form.toString(), prefill.saved())
+        return RidePublicationDraftStore.Editor(form.toString(), prefill.saved(), draftId)
     }
 }
 
@@ -90,7 +93,7 @@ internal fun CreateRideScreen(
     onOpenReturnTemplate: ((RideReturnTemplate) -> Unit)? = null,
     onSeriesPublished: (() -> Unit)? = null, onMyTrips: () -> Unit = onBack,
 ) {
-    val session by ApiClient.sessionChanges.collectAsState()
+    val session = ApiClient.sessionChanges.collectAsState().value
     val prefillKey = prefill.saved()
     val scope = rememberCoroutineScope()
     var opened by remember(session, prefillKey) { mutableStateOf<RideCreateEditor?>(null) }
@@ -118,7 +121,7 @@ internal fun CreateRideScreen(
         val current = saved.getOrNull()?.takeIf { prefillKey == null || it.prefill == prefillKey }
         opened = runCatching {
             if (current == null) RideCreateEditor(prefill)
-            else RideCreateEditor(RideCreatePrefill.restore(current.prefill), JSONObject(current.form))
+            else RideCreateEditor(RideCreatePrefill.restore(current.prefill), JSONObject(current.form), current.id)
         }.getOrElse {
             storageFailed = true
             RideCreateEditor(prefill)

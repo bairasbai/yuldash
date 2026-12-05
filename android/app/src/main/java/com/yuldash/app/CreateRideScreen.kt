@@ -333,7 +333,11 @@ internal fun RideCreateEditor.Content(
     )
     val publication = rememberRidePublication(::publicationBody, stopPricesStore.errorText, if (isBa) "ba" else "ru",
         onPublicationResolved, this::snapshot, beforePublication, editorOpen) { ride, key ->
-        onSinglePublished(key) { if (onOpenReturnTemplate == null) onPublish(ride) else publishedRide = ride }
+        onSinglePublished(key) {
+            if (ride == null) onMyTrips()
+            else if (onOpenReturnTemplate == null) onPublish(ride)
+            else publishedRide = ride
+        }
     }
     val notice: (@Composable () -> Unit)? = if (!hasSeries && series?.ready != false &&
         publication.notice == null && template == null && storageAction == null) null else {

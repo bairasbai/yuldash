@@ -108,8 +108,9 @@ internal object RidePublicationApi {
             val rows = buildMap {
                 storage.all.forEach { (key, value) ->
                     if (key.startsWith(prefix) && value is String) {
-                        val row = runCatching { JSONObject(value) }.getOrNull() ?: return@forEach
-                        if (row.has("ride")) put(key, row)
+                        val row = runCatching { JSONObject(value) }.getOrNull()
+                        if (row == null) put(key, JSONObject().put("unreadable", true))
+                        else if (row.has("ride")) put(key, row)
                     }
                 }
             }
