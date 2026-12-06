@@ -17,8 +17,11 @@ Android-исходников рядом нет (бэкенд выкачен от
 """
 from __future__ import annotations
 
+import ast
+import io
 import pathlib
 import re
+import tokenize
 
 import pytest
 
@@ -65,13 +68,34 @@ def _server_ref_kinds() -> set[str]:
     return kinds | {v for v in _NOTIFY_LINK.values() if v}
 
 
+def _source_lines_without_examples(source: str) -> list[str]:
+    # Сохраняем номера строк для окна поиска и код после docstring на той же строке.
+    lines = source.split("\n")
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT:
+            row, column = token.start
+            lines[row - 1] = lines[row - 1][:column]
+    for scope in ast.walk(ast.parse(source)):
+        if not isinstance(scope, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if ast.get_docstring(scope, clean=False) is None:
+            continue
+        doc = scope.body[0]
+        first, last = doc.lineno - 1, doc.end_lineno - 1
+        prefix = lines[first].encode("utf-8")[:doc.col_offset].decode("utf-8")
+        suffix = lines[last].encode("utf-8")[doc.end_col_offset:].decode("utf-8")
+        lines[first:last + 1] = [prefix] + [""] * (last - first)
+        lines[last] += suffix
+    return lines
+
+
 def _server_push_types() -> set[str]:
     """Типы ИМЕННО пушей. Рядом живут кадры веб-сокета с таким же ключом `type`
     ("message", "loc", "refresh") — их отсеиваем по окружению: пуш всегда рождается
     возле send_push / push_notification / data=."""
     out: set[str] = set()
     for path in sorted(_BACKEND.rglob("*.py")):
-        lines = path.read_text(encoding="utf-8").split("\n")
+        lines = _source_lines_without_examples(path.read_text(encoding="utf-8"))
         for i, line in enumerate(lines):
             m = re.search(r'"type"\s*:\s*"([a-z_]+)"', line)
             if not m:
@@ -142,6 +166,33 @@ def test_every_push_leads_somewhere():
         + "\n".join(f"  • {t}" for t in dead)
         + "\nЛибо добавь переход, либо впиши в _PUSH_WITHOUT_ROUTE с причиной."
     )
+
+
+def test_push_guard_ignores_protocol_examples_but_detects_unrouted_push(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "_BACKEND", tmp_path)
+    monkeypatch.setitem(globals(), "_skip_without_app", lambda: None)
+    monkeypatch.setitem(globals(), "_push_routes", lambda: ({"chat", "order_chat"}, 'startsWith("parcel")'))
+    source = tmp_path / "pushes.py"
+    source.write_text(
+        '''
+def notify():
+    send_push(data={"type": "chat"})
+    send_push(data={"type": "parcel_status"})
+    send_push(data={"type": "order_chat"})
+    # Example reply: {"type": "ack"}
+
+async def socket():
+    """Handshake frame: {"type": "auth"}."""
+''',
+        encoding="utf-8",
+    )
+    assert _server_push_types() == {"chat", "order_chat", "parcel_status"}
+    test_every_push_leads_somewhere()
+
+    with source.open("a", encoding="utf-8") as stream:
+        stream.write('    send_push(data={"type": "unrouted_notice"})\n')
+    with pytest.raises(AssertionError, match="unrouted_notice"):
+        test_every_push_leads_somewhere()
 
 
 def test_chat_pushes_do_not_share_one_type():
