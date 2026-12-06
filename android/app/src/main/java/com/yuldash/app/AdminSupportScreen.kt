@@ -57,7 +57,15 @@ import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.AdminSupportTicketDto
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.SupportTicketDto
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+
+private enum class AdminSupportFilter(val status: String, val ru: String, val ba: String) {
+    Open("open", "Открытые", "Асыҡтар"),
+    All("all", "Все", "Барыһы"),
+    Closed("closed", "Закрытые", "Ябыҡтар"),
+}
 
 /**
  * Очередь обращений и разбор одного. Открытый тред живёт в этом же экране: обращений
@@ -68,17 +76,19 @@ internal fun AdminSupportScreen(onBack: () -> Unit) {
     var items by remember { mutableStateOf<List<AdminSupportTicketDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
-    var onlyOpen by remember { mutableStateOf(true) }
+    var filter by remember { mutableStateOf(AdminSupportFilter.Open) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var thread by remember { mutableStateOf<SupportTicketDto?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(onlyOpen, reloadKey) {
-        loading = true; error = false
-        ApiClient.adminSupportTickets(if (onlyOpen) "open" else "all")
-            .onSuccess { items = it; loading = false }
-            .onFailure { error = true; loading = false }
+    LaunchedEffect(filter, reloadKey) {
+        loading = true
+        error = false
+        val result = ApiClient.adminSupportTickets(filter.status)
+        currentCoroutineContext().ensureActive()
+        result.onSuccess { items = it }.onFailure { error = true }
+        loading = false
     }
 
     Scaffold(
@@ -97,8 +107,8 @@ internal fun AdminSupportScreen(onBack: () -> Unit) {
                 loading = loading,
                 error = error,
                 items = items,
-                onlyOpen = onlyOpen,
-                onOnlyOpen = { onlyOpen = it },
+                filter = filter,
+                onFilter = { filter = it },
                 onRetry = { reloadKey += 1 },
                 onOpen = { id ->
                     scope.launch { ApiClient.adminSupportThread(id).onSuccess { thread = it } }
@@ -133,12 +143,12 @@ internal fun AdminSupportScreen(onBack: () -> Unit) {
 
 /** Очередь: открытые сверху, внутри — по свежести последней активности. */
 @Composable
-internal fun AdminSupportList(
+private fun AdminSupportList(
     loading: Boolean,
     error: Boolean,
     items: List<AdminSupportTicketDto>,
-    onlyOpen: Boolean,
-    onOnlyOpen: (Boolean) -> Unit,
+    filter: AdminSupportFilter,
+    onFilter: (AdminSupportFilter) -> Unit,
     onRetry: () -> Unit,
     onOpen: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -159,12 +169,12 @@ internal fun AdminSupportList(
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(listOf(true, false)) { flag ->
+                items(AdminSupportFilter.entries, key = { it.status }) { option ->
                     NearbyFilterChip(
                         Icons.Default.SupportAgent,
-                        if (flag) appText("Открытые", "Асыҡтар") else appText("Все", "Барыһы"),
-                        onlyOpen == flag,
-                    ) { onOnlyOpen(flag) }
+                        appText(option.ru, option.ba),
+                        filter == option,
+                    ) { onFilter(option) }
                 }
             }
         }
