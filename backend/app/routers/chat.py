@@ -55,10 +55,9 @@ def _hidden_receipt(msg: Message, user_id: int, key: Optional[str]):
     return None
 
 # ---- Чат такси-заказа (B7b-1) ----
-# Namespace ключей ConnectionManager: booking-чат живёт на booking_id (>0), трек-каналы — на
-# отрицательных, /ws/map — на 2_000_000_000. Чат заказа кладём на 1_500_000_000 + order_id:
-# не пересекается ни с чем (booking_id до этих величин не дорастёт).
-INSTANT_CHAT_KEY_BASE = 1_500_000_000
+# Внутренний целочисленный канал Redis/WS: отдельный namespace, затем два поля по 64 бита
+# для положительных ID заказа и назначенного водителя. Ключ не передаётся клиенту.
+INSTANT_CHAT_KEY_BASE = 1 << 128
 # Писать можно ТОЛЬКО в активном заказе (после accept и до done/отмены).
 ORDER_CHAT_WRITABLE = (InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard)
 # Читать историю можно и после завершения/отмены (read-only) — для споров/чека/забытых вещей.
@@ -70,7 +69,7 @@ ORDER_CHAT_READABLE = ORDER_CHAT_WRITABLE + (InstantOrderStatus.done, InstantOrd
 # «звони, домофон не работает»). До этого по посылке можно было только ПОЗВОНИТЬ: тяжело для
 # одной фразы и не оставляет следа, если потом спор. Чат — зеркало такси-чата, ничего своего.
 # Namespace ключей ConnectionManager (см. карту выше + location.py): booking-чат — booking_id (>0),
-# трек брони — отрицательные, INSTANT_LOC_BASE = 1e9, чат заказа = 1.5e9, /ws/map = 2e9,
+# трек брони — отрицательные, INSTANT_LOC_BASE = 1e9, чат заказа использует отдельный namespace, /ws/map = 2e9,
 # трек посылки = 3e9. Чат посылки кладём на 4e9 — не пересекается ни с чем.
 PARCEL_CHAT_KEY_BASE = 4_000_000_000
 # Писать можно, пока посылка В РАБОТЕ: курьер её взял и ещё не закрыл (в т.ч. везёт обратно —
@@ -163,8 +162,12 @@ def _guard_booking_chat_open(booking: Booking, ride: Ride) -> None:
                    "Сәфәр тамамланды — яҙышыу тик уҡыу өсөн")
 
 
-def _order_chat_key(order_id: int) -> int:
-    return INSTANT_CHAT_KEY_BASE + order_id
+def _order_chat_key(order_id: int, driver_id: int) -> int:
+    return INSTANT_CHAT_KEY_BASE | (order_id << 64) | driver_id
+
+
+def _same_taxi_chat_pair(order: InstantOrder | None, passenger_id: int, driver_id: int) -> bool:
+    return order is not None and (order.passenger_id, order.driver_id) == (passenger_id, driver_id)
 
 
 def _окно_моё(session: Session, я: int, второй, *, участник: bool = True) -> bool:
@@ -213,17 +216,21 @@ def _parcel_for_chat(session: Session, parcel_id: int, user_id: int, write: bool
     return parcel
 
 
-def _order_for_chat(session: Session, order_id: int, user_id: int, write: bool) -> InstantOrder:
+def _order_for_chat(session: Session, order_id: int, user_id: int, write: bool, *,
+                    lock: bool = False) -> InstantOrder:
     """Доступ к чату заказа: ТОЛЬКО участники (пассажир + НАЗНАЧЕННЫЙ водитель — кандидат
     с оффером участником ещё не является). Окно статусов: писать — accepted..onboard,
     читать — плюс done/cancelled (read-only). 403 чужому, 409 вне окна."""
-    order = session.get(InstantOrder, order_id)
+    order = session.get(InstantOrder, order_id, with_for_update=lock, populate_existing=lock)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     is_passenger = user_id == order.passenger_id
     is_driver = order.driver_id is not None and user_id == order.driver_id
     if not (is_passenger or is_driver):
         raise herr(403, "Нет доступа к чату этого заказа", "Был заказ яҙышыуына рөхсәт юҡ")
+    if write and order.driver_id is None:
+        raise herr(409, "Чат доступен после принятия заказа",
+                   "Заказ ҡабул ителгәс яҙышыу асыла")
     allowed = ORDER_CHAT_WRITABLE if write else ORDER_CHAT_READABLE
     # Забытые вещи: участник завершённого заказа нажал «забыл вещь» → чат снова открыт на запись
     # до lost_item_until (48ч). Иначе связаться было НЕЧЕМ: телефон виден только пока заказ
@@ -420,7 +427,7 @@ async def websocket_endpoint(websocket: WebSocket, booking_id: int):
 async def instant_chat_ws(websocket: WebSocket, order_id: int):
     """WebSocket чата такси-заказа — зеркало booking-чата. Токен ТОЛЬКО первым сообщением
     {"type":"auth","token":...} (query-string утекает в логи прокси). Доступ: участники
-    заказа, писать можно пока заказ активен (accepted..onboard)."""
+    заказа, писать можно в активном заказе и в действующем окне «Забыл вещь»."""
     await websocket.accept()
     token = None
     try:
@@ -445,7 +452,7 @@ async def instant_chat_ws(websocket: WebSocket, order_id: int):
         passenger_id, driver_id = order.passenger_id, order.driver_id
 
     other_id = driver_id if user_id == passenger_id else passenger_id
-    key = _order_chat_key(order_id)
+    key = _order_chat_key(order_id, driver_id)
     manager.register(key, websocket)
     # Сторож открытого канала (волна 141): раньше токен перепроверялся раз в 15 ОТПРАВЛЕННЫХ
     # сообщений — то есть у молчащего слушателя не перепроверялся никогда. Вышел из аккаунта,
@@ -454,7 +461,7 @@ async def instant_chat_ws(websocket: WebSocket, order_id: int):
         websocket, token,
         lambda s2: (lambda o: _окно_моё(
             s2, user_id, other_id,
-            участник=bool(o) and user_id in (o.passenger_id, o.driver_id),
+            участник=_same_taxi_chat_pair(o, passenger_id, driver_id),
         ))(s2.get(InstantOrder, order_id)),
         on_close=lambda: manager.disconnect(key, websocket))
     msgs = 0
@@ -475,16 +482,22 @@ async def instant_chat_ws(websocket: WebSocket, order_id: int):
                             await websocket.close(code=1008, reason="Token revoked")
                             break
                 with Session(engine) as session:
+                    # Проверка права, пары и запись атомарны относительно переназначения.
+                    try:
+                        current = _order_for_chat(session, order_id, user_id, write=True, lock=True)
+                    except HTTPException:
+                        session.rollback()
+                        await websocket.close(code=1008, reason="Access ended")
+                        break
+                    if not _same_taxi_chat_pair(current, passenger_id, driver_id):
+                        session.rollback()
+                        await websocket.close(code=1008, reason="Assignment changed")
+                        break
                     if is_blocked(session, user_id, other_id):
                         continue
-                    # То же окно, что у REST и handshake: активный заказ либо
-                    # ещё действующее lost-item окно. Проверяем заново перед записью.
-                    try:
-                        _order_for_chat(session, order_id, user_id, write=True)
-                    except HTTPException:
-                        break
                     # Анти-флуд (см. пояснение в booking-чате): сокет не должен обходить REST-потолок.
                     if _chat_burst_reached(session, user_id, Message.order_id == order_id):
+                        session.rollback()
                         await _reject(websocket, payload)
                         continue
                     sender = session.get(User, user_id)
@@ -528,7 +541,8 @@ async def instant_chat_ws(websocket: WebSocket, order_id: int):
 def send_order_message(order_id: int, body: MessageIn, user: User = Depends(current_user),
                        session: Session = Depends(get_session)):
     """REST-отправка в чат заказа (фолбэк, когда WS лежит). Голос/медиа — только наш URL."""
-    order = _order_for_chat(session, order_id, user.id, write=True)
+    order = _order_for_chat(session, order_id, user.id, write=True, lock=True)
+    key = _order_chat_key(order_id, order.driver_id)
     other_id = order.driver_id if user.id == order.passenger_id else order.passenger_id
     if is_blocked(session, user.id, other_id):
         raise herr(403, "Переписка недоступна", "Яҙышыу мөмкин түгел")
@@ -548,7 +562,7 @@ def send_order_message(order_id: int, body: MessageIn, user: User = Depends(curr
     session.commit()
     session.refresh(msg)
     # Живая доставка открытым чатам (WS) — поля совместимы с клиентским ChatSocket.
-    notify_chat_message(_order_chat_key(order_id), {
+    notify_chat_message(key, {
         "type": "message",
         "id": msg.id,
         "sender_id": msg.sender_id,

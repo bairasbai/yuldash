@@ -1,4 +1,5 @@
 """Taxi REST/WS writable-window parity, with unchanged order participants."""
+import json
 from datetime import timedelta
 from threading import Event
 
@@ -28,7 +29,7 @@ def case(client, user_factory, monkeypatch):
     pushes, broadcasts = [], []
     original_register = chat.manager.register
     original_disconnect = chat.manager.disconnect
-    key = chat._order_chat_key(oid)
+    key = chat._order_chat_key(oid, driver['id'])
 
     def register(channel, ws):
         original_register(channel, ws)
@@ -96,7 +97,7 @@ def test_lost_item_message_saved_once_broadcast_and_correct_push(client, case, a
     saved = rows(case)
     assert [m.text for m in saved].count('WS lost item') == 1
     assert len(saved) == 2
-    assert case['broadcasts'] == [(chat._order_chat_key(oid), frame)]
+    assert case['broadcasts'] == [(chat._order_chat_key(oid, case['driver']['id']), frame)]
     peer = 'driver' if actor == 'passenger' else 'passenger'
     assert case['pushes'] == [(case[peer]['id'], {'type': 'order_chat', 'id': oid})]
     assert all(m.booking_id is None and m.parcel_id is None for m in saved)
@@ -184,3 +185,20 @@ def test_block_after_handshake_drops_message(client, case, monkeypatch):
         ws.send_json({'type': 'message', 'text': 'blocked'})
         assert checked.wait(2)
     assert not rows(case) and not case['pushes'] and not case['broadcasts']
+
+
+def test_taxi_channel_key_represents_order_and_assigned_driver():
+    first = chat._order_chat_key(41, 123)
+    assert len({first, chat._order_chat_key(42, 123), chat._order_chat_key(41, 124)}) == 3
+    assert first > (1 << 127)
+    assert int(json.loads(json.dumps({"booking_id": first}))["booking_id"]) == first
+
+
+def test_taxi_chat_pair_matches_current_assignment():
+    order = InstantOrder(passenger_id=83, driver_id=123)
+    assert chat._same_taxi_chat_pair(order, 83, 123)
+    assert not chat._same_taxi_chat_pair(order, 84, 123)
+    assert not chat._same_taxi_chat_pair(order, 83, 124)
+    order.driver_id = None
+    assert not chat._same_taxi_chat_pair(order, 83, 123)
+    assert not chat._same_taxi_chat_pair(None, 83, 123)
