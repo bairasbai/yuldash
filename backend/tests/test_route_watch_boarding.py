@@ -1,0 +1,106 @@
+from datetime import timedelta
+
+import pytest
+from sqlmodel import Session, select
+
+from app import route_watch_dispatch as dispatch, route_watch_worker
+from app.db import engine
+from app.models import Notification, Ride, RouteWatch, UserRole
+from app.routers import rides
+from app.route_watch_models import RouteWatchEvent
+from app.timeutil import local_date, utcnow
+from test_route_watch_dispatch import _route, _watch
+
+
+def _publish(client, driver, depart_at):
+    response = client.post("/rides", headers=driver["auth"], json={
+        **_route(driver["id"]), "seats_total": 3, "price": 500,
+        "depart_at": depart_at.isoformat() + "Z",
+    })
+    assert response.status_code == 200, response.text
+    ride_id = response.json()["id"]
+    with Session(engine) as session:
+        event = session.exec(select(RouteWatchEvent).where(RouteWatchEvent.ride_id == ride_id)).one()
+        assert event.finished_at is None
+        return ride_id, event.id
+
+
+def _close(client, driver, ride_id):
+    response = client.post(f"/rides/{ride_id}/close-boarding", headers=driver["auth"])
+    assert response.status_code == 200, response.text
+    with Session(engine) as session:
+        ride = session.get(Ride, ride_id)
+        assert ride.boarding_closed and ride.seats_left == 3
+
+
+def _notice_state(watch_id, user_id):
+    with Session(engine) as session:
+        notices = session.exec(select(Notification).where(
+            Notification.type == "route_watch", Notification.user_id == user_id,
+        ).order_by(Notification.id)).all()
+        return [n.ref_id for n in notices], session.get(RouteWatch, watch_id).last_notified_at
+
+
+def test_closed_boarding_is_not_a_match_and_does_not_spend_quota(client, user_factory, monkeypatch):
+    driver, passenger = user_factory(role=UserRole.driver), user_factory()
+    now = utcnow()
+    depart_at = now + timedelta(days=2)
+    watch_id = _watch(passenger["id"], driver["id"], now)
+    monkeypatch.setattr(rides, "notify_route_watchers", lambda *_: 0)
+    attempted = []
+
+    def capture(_session, item):
+        user_id, _title, _body, data, still_current = item
+        if user_id == passenger["id"] and still_current():
+            attempted.append(int(data["id"]))
+
+    monkeypatch.setattr(route_watch_worker, "send_push_item", capture)
+    closed_id, closed_event_id = _publish(client, driver, depart_at)
+    _close(client, driver, closed_id)
+
+    criteria = {**_route(driver["id"]), "date": local_date(depart_at).isoformat()}
+    for path in ("/rides", "/rides/near"):
+        result = client.get(path, headers=passenger["auth"], params=criteria)
+        assert result.status_code == 200, result.text
+        rows = result.json() if path == "/rides" else result.json()["items"]
+        assert closed_id not in {row["id"] for row in rows}
+
+    route_watch_worker.run_due(engine, now=utcnow() + timedelta(seconds=1))
+    with Session(engine) as session:
+        assert session.get(RouteWatchEvent, closed_event_id).finished_at is not None
+    assert _notice_state(watch_id, passenger["id"]) == ([], None)
+    assert attempted == []
+
+    next_id, _ = _publish(client, driver, depart_at + timedelta(hours=2))
+    route_watch_worker.run_due(engine, now=utcnow() + timedelta(seconds=1))
+    route_watch_worker.run_due(engine, now=utcnow() + timedelta(seconds=2))
+    notices, quota = _notice_state(watch_id, passenger["id"])
+    assert notices == attempted == [next_id]
+    assert quota is not None
+
+
+@pytest.mark.parametrize("prepare_payload_first", [False, True])
+def test_closure_after_inbox_write_suppresses_stale_transport(
+    client, user_factory, monkeypatch, prepare_payload_first,
+):
+    driver, passenger = user_factory(role=UserRole.driver), user_factory()
+    now = utcnow()
+    watch_id = _watch(passenger["id"], driver["id"], now)
+    monkeypatch.setattr(rides, "notify_route_watchers", lambda *_: 0)
+    ride_id, event_id = _publish(client, driver, now + timedelta(days=2))
+    current = utcnow() + timedelta(seconds=1)
+    notices = dispatch.dispatch_event(engine, event_id, now=current)
+    assert [n.watch_id for n in notices] == [watch_id]
+    prior_state = _notice_state(watch_id, passenger["id"])
+    assert prior_state[0] == [ride_id]
+
+    check = None
+    if prepare_payload_first:
+        item, = dispatch.push_items(engine, notices, now=current)
+        check = item[-1]
+        assert check()
+    _close(client, driver, ride_id)
+    if check is not None:
+        assert not check()
+    assert list(dispatch.push_items(engine, notices, now=current)) == []
+    assert _notice_state(watch_id, passenger["id"]) == prior_state
