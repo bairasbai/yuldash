@@ -423,6 +423,41 @@ async def websocket_endpoint(websocket: WebSocket, booking_id: int):
 
 
 # ============================ Чат такси-заказа (B7b-1) ============================
+def _write_instant_chat_message(order_id: int, user_id: int, passenger_id: int,
+                                driver_id: int, other_id: int, text: str) -> tuple[dict, str] | None:
+    """Синхронная транзакция записи. Вызывается из пула потоков, не из цикла WS."""
+    with Session(engine) as session:
+        current = _order_for_chat(session, order_id, user_id, write=True, lock=True)
+        if not _same_taxi_chat_pair(current, passenger_id, driver_id):
+            raise HTTPException(status_code=409, detail="Assignment changed")
+        if is_blocked(session, user_id, other_id):
+            return None
+        _guard_chat_burst(session, user_id, Message.order_id == order_id)
+        sender = session.get(User, user_id)
+        sender_name = (sender.name if sender else None) or "Новое сообщение"
+        msg = Message(order_id=order_id, sender_id=user_id, text=text,
+                      flag=moderate_text(text, check_contact=True),
+                      from_admin=bool(sender and sender.role == UserRole.admin))
+        session.add(msg)
+        session.commit()
+        session.refresh(msg)
+        return {
+            "type": "message",
+            "id": msg.id,
+            "sender_id": msg.sender_id,
+            "text": msg.text,
+            "flag": msg.flag,
+            "from_admin": msg.from_admin,
+            "timestamp": msg.created_at.isoformat(),
+        }, sender_name
+
+
+def _push_instant_chat_message(order_id: int, recipient_id: int, sender_name: str, text: str) -> None:
+    with Session(engine) as session:
+        send_push(session, recipient_id, sender_name, (text or "Сообщение")[:120],
+                  {"type": "order_chat", "id": order_id})
+
+
 @router.websocket("/ws/instant/{order_id}/chat")
 async def instant_chat_ws(websocket: WebSocket, order_id: int):
     """WebSocket чата такси-заказа — зеркало booking-чата. Токен ТОЛЬКО первым сообщением
@@ -481,55 +516,25 @@ async def instant_chat_ws(websocket: WebSocket, order_id: int):
                         except Exception:
                             await websocket.close(code=1008, reason="Token revoked")
                             break
-                with Session(engine) as session:
-                    # Проверка права, пары и запись атомарны относительно переназначения.
-                    try:
-                        current = _order_for_chat(session, order_id, user_id, write=True, lock=True)
-                    except HTTPException:
-                        session.rollback()
-                        await websocket.close(code=1008, reason="Access ended")
-                        break
-                    if not _same_taxi_chat_pair(current, passenger_id, driver_id):
-                        session.rollback()
-                        await websocket.close(code=1008, reason="Assignment changed")
-                        break
-                    if is_blocked(session, user_id, other_id):
-                        continue
-                    # Анти-флуд (см. пояснение в booking-чате): сокет не должен обходить REST-потолок.
-                    if _chat_burst_reached(session, user_id, Message.order_id == order_id):
-                        session.rollback()
+                try:
+                    saved = await run_in_threadpool(
+                        _write_instant_chat_message, order_id, user_id, passenger_id,
+                        driver_id, other_id, (payload.get("text") or "")[:4000],
+                    )
+                except HTTPException as error:
+                    if error.status_code == 429:
                         await _reject(websocket, payload)
                         continue
-                    sender = session.get(User, user_id)
-                    text = (payload.get("text") or "")[:4000]
-                    # B8-6: анти-фишинг (плашка получателю); B8-9: бейдж «Юлдаш ✓» у админа.
-                    msg = Message(order_id=order_id, sender_id=user_id, text=text,
-                                  flag=moderate_text(text, check_contact=True),
-                                  from_admin=bool(sender and sender.role == UserRole.admin))
-                    session.add(msg)
-                    session.commit()
-                    session.refresh(msg)
-                    await manager.broadcast(key, {
-                        "type": "message",
-                        "id": msg.id,
-                        "sender_id": msg.sender_id,
-                        "text": msg.text,
-                        "flag": msg.flag,
-                        "from_admin": msg.from_admin,
-                        "timestamp": msg.created_at.isoformat(),
-                    })
-                    # Пуш второй стороне (может быть офлайн) — как в booking-чате; send_push
-                    # блокирующий → через threadpool, чтобы не морозить event-loop.
-                    await run_in_threadpool(
-                        send_push, session, other_id,
-                        (sender.name if sender else None) or "Новое сообщение",
-                        (msg.text or "Сообщение")[:120],
-                        # Тип «order_chat», а не общий «chat»: id здесь — ЗАКАЗ ТАКСИ, а под
-                        # словом «chat» приложение открывает БРОНЬ попутки с этим номером —
-                        # то есть чужую поездку или пустой экран. REST-близнец этого же чата
-                        # починили 2026-08-06, а сокет пропустили (аудит 2026-08-08).
-                        {"type": "order_chat", "id": order_id},   # канал «Сообщения» + deep-link
-                    )
+                    await websocket.close(code=1008, reason="Access ended")
+                    break
+                if saved is None:
+                    continue
+                frame, sender_name = saved
+                await manager.broadcast(key, frame)
+                # Пуш после закрытия транзакции, в своём потоке и своей сессии.
+                await run_in_threadpool(
+                    _push_instant_chat_message, order_id, other_id, sender_name, frame["text"],
+                )
     except WebSocketDisconnect:
         pass
     finally:
