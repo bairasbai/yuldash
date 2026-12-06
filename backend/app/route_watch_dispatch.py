@@ -92,6 +92,8 @@ def _rides(session: Session, ride_ids: Sequence[int], now: datetime) -> list[Rid
         return []
     query = select(Ride).where(
         Ride.id.in_(ride_ids), Ride.status == RideStatus.active,
+        # A closed ride may retain free leg inventory, but cannot accept new passengers.
+        Ride.boarding_closed.is_(False),
         Ride.depart_at >= now - timedelta(hours=RIDE_PAST_GRACE_HOURS),
     ).order_by(Ride.depart_at, Ride.id)
     if not settings.rideshare_enabled:
