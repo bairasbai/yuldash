@@ -50,6 +50,39 @@ class RidePublicationApiTest {
     private fun generation() = ApiClient.queueSessionGeneration()
     private suspend fun saved() = checkNotNull(RidePublicationApi.saved(generation()).getOrThrow())
 
+    // These transport tests use the authenticated publication fixture, not a new
+    // login immediately after the guest suite starts asynchronous logout cleanup.
+    private suspend fun publishThroughTransport(response: MockResponse): Result<JSONObject> {
+        assertEquals(7, ApiClient.me().getOrThrow().getInt("id"))
+        assertEquals("/me", request().path)
+        server.enqueue(response)
+        val key = "cmd1_11111111-1111-1111-1111-111111111111"
+        val json = body.toString()
+        val result = ApiClient.ridePublicationRequest(
+            "POST", "/rides/commands/v1", json, generation(), ApiClient.apiBase(), key,
+        )
+        val sent = request()
+        assertEquals("POST", sent.method)
+        assertEquals("/rides/commands/v1", sent.path)
+        assertEquals("Bearer $COMMAND_TEST_TOKEN", sent.getHeader("Authorization"))
+        assertEquals(key, sent.getHeader("Idempotency-Key"))
+        assertEquals(json, sent.body.readUtf8())
+        assertEquals(2, server.requestCount)
+        return result
+    }
+
+    @Test fun publishRide_disconnectAfterRequest_returnsFailureWithoutReplay() = runBlocking {
+        val result = publishThroughTransport(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is java.io.IOException)
+    }
+
+    @Test fun publishRide_serverError500_failureWithStatus() = runBlocking {
+        val failure = publishThroughTransport(MockResponse().setResponseCode(500)).exceptionOrNull()
+        assertTrue("expected ApiException, got $failure", failure is ApiException)
+        assertEquals(500, (failure as ApiException).status)
+    }
+
     @Test fun startupMovesTheMatchingLegacyBodyBeforeAnyNetworkRequest() = runBlocking {
         val intent = RideSeriesIntent.create(body, listOf(depart))
         val date = intent.dates.single()
