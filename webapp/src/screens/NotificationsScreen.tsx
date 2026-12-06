@@ -5,7 +5,7 @@
 //  (booking→/booking/:id, request→отклики, support→/support/:id).
 //  «Прочитать всё». Все состояния: загрузка / пусто / ошибка.
 // ================================================================
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import {
@@ -141,11 +141,14 @@ export default function NotificationsScreen() {
   const [unread, setUnread] = useState(0);
   const [state, setState] = useState<Load>("loading");
   const [tab, setTab] = useState<Tab>("all");
+  const [readingAll, setReadingAll] = useState(false);
+  const readAllRequest = useRef<AbortController | null>(null);
 
   const load = useCallback((signal?: AbortSignal) => {
     setState("loading");
-    fetchNotifications(signal)
+    return fetchNotifications(signal)
       .then((r) => {
+        if (signal?.aborted) return;
         setItems(r.items);
         setUnread(r.unread);
         setState("ok");
@@ -159,7 +162,10 @@ export default function NotificationsScreen() {
   useEffect(() => {
     const ac = new AbortController();
     load(ac.signal);
-    return () => ac.abort();
+    return () => {
+      ac.abort();
+      readAllRequest.current?.abort();
+    };
   }, [load]);
 
   const tabs: { key: Tab; label: string }[] = [
@@ -189,18 +195,25 @@ export default function NotificationsScreen() {
   }
 
   async function readAll() {
-    // Помечаем сразу — так экран отзывчивее. Но если сервер не принял, надо
-    // вернуть как было: иначе счётчик показывает ноль, а непрочитанные остаются,
-    // и человек находит их снова при следующем заходе.
-    const prevItems = items;
-    const prevUnread = unread;
-    setItems((prev) => prev.map((x) => ({ ...x, read: true })));
-    setUnread(0);
+    if (readAllRequest.current) return;
+    const request = new AbortController();
+    readAllRequest.current = request;
+    setReadingAll(true);
     try {
-      await markAllRead();
+      const result = await markAllRead();
+      if (request.signal.aborted) return;
+      setUnread(result.unread);
+      if (result.unread === 0) {
+        setItems((prev) => prev.map((item) => ({ ...item, read: true })));
+      } else {
+        await load(request.signal);
+      }
     } catch {
-      setItems(prevItems);
-      setUnread(prevUnread);
+      // A lost response does not distinguish an unapplied action from an applied one.
+      if (!request.signal.aborted) await load(request.signal);
+    } finally {
+      readAllRequest.current = null;
+      if (!request.signal.aborted) setReadingAll(false);
     }
   }
 
@@ -232,7 +245,7 @@ export default function NotificationsScreen() {
       </div>
 
       {unread > 0 && state === "ok" && (
-        <button type="button" className="link-btn notif-readall" onClick={readAll}>
+        <button type="button" className="link-btn notif-readall" disabled={readingAll} onClick={readAll}>
           {appText("Прочитать всё", "Барыһын уҡылған итергә")}
         </button>
       )}
