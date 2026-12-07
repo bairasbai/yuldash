@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import com.yuldash.app.data.ColdTripPassport
 import com.yuldash.app.data.OfflineTripSnapshots
 import kotlinx.coroutines.isActive
@@ -54,10 +55,12 @@ internal fun ColdTripPassportCard(value: ColdTripPassport, isCurrent: () -> Bool
                 style = CanonBody, color = CanonMutedStrong,
             )
             TripPassRow(Icons.Default.Schedule, appText("Снимок сохранён", "Күсермә һаҡланған"),
-                formatDepart(Instant.ofEpochMilli(value.grant.grantStamp.wall).toString()))
+                formatDepart(Instant.ofEpochMilli(value.grant.grantStamp.wall).toString()),
+                modifier = Modifier.testTag("cold-passport-saved-at"))
             TripPassRow(Icons.Default.Route, appText("Маршрут", "Юл"), "${pass.fromCity} → ${pass.toCity}")
             if (pass.departAt.isNotBlank()) {
-                TripPassRow(Icons.Default.Schedule, appText("Выезд", "Сығыу"), formatDepart(pass.departAt))
+                TripPassRow(Icons.Default.Schedule, appText("Выезд", "Сығыу"), formatDepart(pass.departAt),
+                    modifier = Modifier.testTag("cold-passport-departure"))
             }
             val driver = listOf(pass.driverName, pass.driverCar).filter { it.isNotBlank() }.joinToString(" · ")
             if (driver.isNotBlank()) TripPassRow(Icons.Default.Person, appText("Водитель", "Йөрөтөүсе"), driver)
