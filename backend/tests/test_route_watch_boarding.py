@@ -104,3 +104,52 @@ def test_closure_after_inbox_write_suppresses_stale_transport(
         assert not check()
     assert list(dispatch.push_items(engine, notices, now=current)) == []
     assert _notice_state(watch_id, passenger["id"]) == prior_state
+
+
+@pytest.mark.parametrize("closed_index", [None, 0, 1, 2], ids=["both-open", "first-closed", "second-closed", "both-closed"])
+def test_series_partial_closure_after_inbox_commit_current_behavior(
+    client, user_factory, monkeypatch, closed_index,
+):
+    """Characterize #484; missing survivor push is not independent acceptance."""
+    from uuid import uuid4
+
+    from app import services
+    from test_route_watch_dispatch import _group, _notices
+
+    driver, passenger = user_factory(role=UserRole.driver), user_factory()
+    now = utcnow()
+    watch_id = _watch(passenger["id"], driver["id"], now)
+    monkeypatch.setattr(services, "_is_quiet_hour", lambda *_: False)
+    events, ride_ids = _group(
+        driver["id"], now, group=dispatch.GroupKey("series", uuid4().hex), size=2,
+    )
+    current = utcnow() + timedelta(seconds=1)
+
+    notices = dispatch.dispatch_event(engine, events[0], now=current)
+    assert [notice.ride_ids for notice in notices if notice.watch_id == watch_id] == [tuple(ride_ids)]
+    recorded = _notices(watch_id, ride_ids)
+    assert [row.ride_id for row in recorded] == ride_ids
+    assert len({row.notification_id for row in recorded}) == 1
+    assert _notice_state(watch_id, passenger["id"]) == ([ride_ids[0]], current)
+    item, = dispatch.push_items(engine, notices, now=current)
+    assert item[0] == passenger["id"] and item[3]["id"] == str(ride_ids[0])
+    assert item[-1]()
+
+    if closed_index is not None:
+        if closed_index == 2:
+            for ride_id in ride_ids:
+                _close(client, driver, ride_id)
+        else:
+            _close(client, driver, ride_ids[closed_index])
+            survivor = ride_ids[1 - closed_index]
+            with Session(engine) as session:
+                assert not session.get(Ride, survivor).boarding_closed
+        assert not item[-1]()
+        assert list(dispatch.push_items(engine, notices, now=current)) == []
+
+    for event_id in events:
+        assert dispatch.dispatch_event(engine, event_id, now=current + timedelta(days=1)) == []
+    assert _notice_state(watch_id, passenger["id"]) == ([ride_ids[0]], current)
+    assert [(row.ride_id, row.notification_id) for row in _notices(watch_id, ride_ids)] == [
+        (row.ride_id, row.notification_id) for row in recorded
+    ]
