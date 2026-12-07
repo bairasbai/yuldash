@@ -2889,6 +2889,13 @@ internal fun OfflineTripBanner(modifier: Modifier = Modifier) {
                         "Һаҡланған сәфәрҙе күрһәтәбеҙ. Хәбәр һәм хәлдәрҙе селтәр булғас ебәрербеҙ."),
                     color = CanonWarn, fontSize = 14.sp, lineHeight = 20.sp
                 )
+                Text(
+                    appText(
+                        "Данные могли измениться. Если номер машины не совпадает, не садись и не называй код. Проверь поездку, когда появится связь.",
+                        "Мәғлүмәт үҙгәргән булыуы мөмкин. Машина номеры тап килмәһә, ултырма һәм кодты әйтмә. Бәйләнеш булғас, сәфәрҙе тикшер.",
+                    ),
+                    style = CanonBody, color = CanonWarn,
+                )
             }
         }
     }
@@ -2919,7 +2926,15 @@ internal fun TripPassCard(pass: com.yuldash.app.data.TripPass, modifier: Modifie
                 Text(appText("Паспорт поездки", "Сәфәр паспорты"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
             TripPassRow(Icons.Default.Route, appText("Маршрут", "Юл"), "${pass.fromCity} → ${pass.toCity}")
-            if (pass.departAt.isNotBlank()) TripPassRow(Icons.Default.Schedule, appText("Время", "Ваҡыт"), formatDepart(pass.departAt))
+            if (pass.savedAt > 0L) {
+                TripPassRow(Icons.Default.Schedule, appText("Снимок сохранён", "Күсермә һаҡланған"),
+                    formatDepart(java.time.Instant.ofEpochMilli(pass.savedAt).toString()),
+                    modifier = Modifier.testTag("warm-passport-saved-at"))
+            }
+            if (pass.departAt.isNotBlank()) {
+                TripPassRow(Icons.Default.Schedule, appText("Выезд", "Сығыу"), formatDepart(pass.departAt),
+                    modifier = Modifier.testTag("warm-passport-departure"))
+            }
             val driverLine = listOf(pass.driverName, pass.driverCar).filter { it.isNotBlank() }.joinToString(" · ")
             if (driverLine.isNotBlank()) TripPassRow(Icons.Default.Person, appText("Водитель", "Йөрөтөүсе"), driverLine)
             // Номер отдельной строкой, а не в хвосте описания машины: его сверяют глазами
