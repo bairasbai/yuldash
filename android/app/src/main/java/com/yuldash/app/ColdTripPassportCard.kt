@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import com.yuldash.app.data.ColdTripPassport
 import com.yuldash.app.data.OfflineTripSnapshots
 import kotlinx.coroutines.isActive
+import java.time.Instant
 
 @Composable
 internal fun ColdTripPassportCard(value: ColdTripPassport, isCurrent: () -> Boolean, onHide: () -> Unit) {
@@ -45,9 +46,18 @@ internal fun ColdTripPassportCard(value: ColdTripPassport, isCurrent: () -> Bool
                 Spacer(Modifier.width(CanonSpace.sm))
                 Text(appText("Паспорт поездки", "Сәфәр паспорты"), style = CanonBodyStrong, color = CanonText)
             }
+            Text(
+                appText(
+                    "Данные могли измениться. Если номер машины не совпадает, не садись и не называй код. Проверь поездку, когда появится связь.",
+                    "Мәғлүмәт үҙгәргән булыуы мөмкин. Машина номеры тап килмәһә, ултырма һәм кодты әйтмә. Бәйләнеш булғас, сәфәрҙе тикшер.",
+                ),
+                style = CanonBody, color = CanonMutedStrong,
+            )
+            TripPassRow(Icons.Default.Schedule, appText("Снимок сохранён", "Күсермә һаҡланған"),
+                formatDepart(Instant.ofEpochMilli(value.grant.grantStamp.wall).toString()))
             TripPassRow(Icons.Default.Route, appText("Маршрут", "Юл"), "${pass.fromCity} → ${pass.toCity}")
             if (pass.departAt.isNotBlank()) {
-                TripPassRow(Icons.Default.Schedule, appText("Время", "Ваҡыт"), formatDepart(pass.departAt))
+                TripPassRow(Icons.Default.Schedule, appText("Выезд", "Сығыу"), formatDepart(pass.departAt))
             }
             val driver = listOf(pass.driverName, pass.driverCar).filter { it.isNotBlank() }.joinToString(" · ")
             if (driver.isNotBlank()) TripPassRow(Icons.Default.Person, appText("Водитель", "Йөрөтөүсе"), driver)

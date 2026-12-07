@@ -300,6 +300,12 @@ for (const lang of ["ru", "ba"]) await test("F07 offline card renders original c
   const view = await viewOf(PassCard, { pass });
   assert(text(view.tree).includes("QA001"));
   assert(text(view.tree).includes("4931"));
+  const date = new Date(pass.savedAt);
+  const pad = value => String(value).padStart(2, "0");
+  const stamp = `${pad(date.getDate())}.${pad(date.getMonth() + 1)}, ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const label = lang === "ba" ? "Күсермә һаҡланған" : "Снимок сохранён";
+  assert(all(view.tree).some(node => node.props?.className === "info-row" && text(node) === label + stamp));
+  assert(text(view.tree).includes(lang === "ba" ? "ултырма һәм кодты әйтмә" : "не садись и не называй код"));
 });
 await test("F07 hide unmounts private fields while the disk write is running and keeps the receipt", async () => {
   await save();

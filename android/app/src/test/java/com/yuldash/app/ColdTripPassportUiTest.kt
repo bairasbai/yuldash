@@ -39,6 +39,7 @@ import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.ui.theme.YuldashTheme
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -133,7 +134,18 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         val lifecycleOwner = TestOwner()
         mount(saved, language, dark, lifecycleOwner)
         val calls = requests.size
-        show(if (language == AppLanguage.Ba) "Сәфәр паспорты" else "Паспорт поездки")
+        val ba = language == AppLanguage.Ba
+        show(if (ba) "Сәфәр паспорты" else "Паспорт поездки")
+        show(if (ba) "Күсермә һаҡланған" else "Снимок сохранён")
+        show(if (ba) "Сығыу" else "Выезд")
+        val savedLabel = formatDepart(Instant.ofEpochMilli(saved.grant.grantStamp.wall).toString())
+        assertTrue(saved.pass.departAt.isNotBlank())
+        val departLabel = formatDepart(saved.pass.departAt)
+        assertNotEquals(departLabel, savedLabel)
+        show(savedLabel)
+        show(departLabel)
+        show(if (ba) "Мәғлүмәт үҙгәргән булыуы мөмкин. Машина номеры тап килмәһә, ултырма һәм кодты әйтмә. Бәйләнеш булғас, сәфәрҙе тикшер."
+            else "Данные могли измениться. Если номер машины не совпадает, не садись и не называй код. Проверь поездку, когда появится связь.")
         assertTrue(OfflineTripSnapshots.canDrawCold(saved))
         assertFalse(OfflineTripSnapshots.allowsLive(11))
         assertNull(OfflineTripSnapshots.privatePass(11))
