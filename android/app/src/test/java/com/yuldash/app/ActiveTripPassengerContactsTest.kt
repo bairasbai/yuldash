@@ -841,7 +841,8 @@ class ActiveTripPassengerContactsTest {
         val warning = "Данные могли измениться. Если номер машины не совпадает, не садись и не называй код. Проверь поездку, когда появится связь."
         openScreen()
         awaitCompletePassport()
-        scrollTo("Водитель отметит посадку")
+        scrollTo(phone)
+        compose.onNodeWithText(phone).assertIsDisplayed()
         fun assertNoWarning() {
             assertTrue(runCatching { scrollTo(warning) }.exceptionOrNull() is AssertionError)
             compose.onAllNodesWithText(warning).assertCountEquals(0)
