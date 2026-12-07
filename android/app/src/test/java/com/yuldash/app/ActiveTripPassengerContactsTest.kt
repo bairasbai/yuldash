@@ -22,6 +22,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -89,6 +90,8 @@ class ActiveTripPassengerContactsTest {
     private val acceptedTerminalHint = mutableStateOf<ActiveTripTerminalHint?>(null)
     @Volatile private var unlocked = true
     @Volatile private var codeUnavailable = false
+    @Volatile private var roleFailure = 0
+    @Volatile private var responseBoardingCode = "5678"
     @Volatile private var holdRetry = false
     @Volatile private var oldRetryCode = "5678"
     @Volatile private var holdFreshCode = false
@@ -159,6 +162,8 @@ class ActiveTripPassengerContactsTest {
                         // can legitimately refresh details and must stay outside this race window.
                         if (isolateOnboardRole && status == "onboard" && onboardRoleReads.incrementAndGet() > 1 &&
                             !releaseLaterOnboardRole.await(30, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
+                        if (roleFailure == 503) return MockResponse().setResponseCode(503).setBody("{}")
+                        if (roleFailure == -1) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
                     }
                     if (request.path == "/bookings/42/boarding-code") {
                         val attempt = codeCalls.incrementAndGet()
@@ -210,7 +215,7 @@ class ActiveTripPassengerContactsTest {
                             .put("counterparty_name", "Айдар").put("my_stars", 0).put("my_rating_tags", "").toString()
                         "/bookings/42/tip", "/trips/42/tip" -> """{"already_thanked":false}"""
                         "/bookings/42/messages" -> """{"items":[]}"""
-                        "/bookings/42/boarding-code" -> """{"code":"5678"}"""
+                        "/bookings/42/boarding-code" -> JSONObject().put("code", responseBoardingCode).toString()
                         "/bookings/42/details" -> details()
                         else -> return MockResponse().setResponseCode(404).setBody("{}")
                     }
@@ -830,6 +835,55 @@ class ActiveTripPassengerContactsTest {
     private fun scrollTo(text: String) {
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .performScrollToNode(hasText(text))
+    }
+
+    @Test fun openPassengerShowsSavedDetailsTimeOnlyAfterTransportFailure() {
+        val warning = "Данные могли измениться. Если номер машины не совпадает, не садись и не называй код. Проверь поездку, когда появится связь."
+        openScreen()
+        awaitCompletePassport()
+        scrollTo("Водитель отметит посадку")
+        fun assertNoWarning() {
+            assertTrue(runCatching { scrollTo(warning) }.exceptionOrNull() is AssertionError)
+            compose.onAllNodesWithText(warning).assertCountEquals(0)
+        }
+        assertNoWarning()
+        val t0 = requireNotNull(TripPassStore.load(context, 42))
+        assertTrue(t0.savedAt > 0L)
+        val beforeDetails = detailsCalls.get()
+        responseBoardingCode = "9876"
+        runBlocking { assertEquals("9876", ApiClient.getBoardingCode(42).getOrThrow()) }
+        compose.waitUntil(15000) {
+            settle()
+            TripPassStore.load(context, 42)?.boardingCode == "9876"
+        }
+        assertEquals(t0.savedAt, requireNotNull(TripPassStore.load(context, 42)).savedAt)
+        assertEquals(beforeDetails, detailsCalls.get())
+        roleFailure = 503
+        val beforeHttp = roleCalls.get()
+        pumpPollPeriod()
+        assertTrue(roleCalls.get() > beforeHttp)
+        assertNoWarning()
+        roleFailure = -1
+        val beforeDisconnect = roleCalls.get()
+        pumpPollPeriod()
+        assertTrue(roleCalls.get() > beforeDisconnect)
+        compose.waitUntil(15000) {
+            settle()
+            runCatching { scrollTo(warning); compose.onNodeWithText(warning).assertIsDisplayed() }.isSuccess
+        }
+        fun assertRow(tag: String, label: String, value: String) {
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+                .performScrollToNode(hasTestTag(tag))
+            val within = hasAnyAncestor(hasTestTag(tag))
+            compose.onNode(hasText(label) and within, useUnmergedTree = true).assertIsDisplayed()
+            compose.onNode(hasText(value) and within, useUnmergedTree = true).assertIsDisplayed()
+        }
+        val savedLabel = formatDepart(java.time.Instant.ofEpochMilli(t0.savedAt).toString())
+        val departureLabel = formatDepart(t0.departAt)
+        assertNotEquals(savedLabel, departureLabel)
+        assertRow("warm-passport-saved-at", "Снимок сохранён", savedLabel)
+        assertRow("warm-passport-departure", "Выезд", departureLabel)
+        assertTrue(requests.all { it.startsWith("GET ") })
     }
 
     @Test fun driverPhaseChangeRecoversPrivateDetailsWithoutManualRetry() {
