@@ -2976,7 +2976,10 @@ internal fun TripPassCard(pass: com.yuldash.app.data.TripPass, modifier: Modifie
                         runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
                     })
             }
-            if (pass.boardingCode.isNotBlank()) TripPassRow(Icons.Default.Pin, appText("Код посадки", "Ултырыу коды"), pass.boardingCode)
+            if (pass.boardingCode.isNotBlank()) {
+                TripPassRow(Icons.Default.Pin, appText("Код посадки", "Ултырыу коды"), pass.boardingCode,
+                    modifier = Modifier.testTag("warm-passport-boarding-code"))
+            }
             if (pass.payAmount != null || pass.price > 0 || pass.payMethod != null) {
                 val method = pass.payMethod?.takeIf { it in payMethodKeys }?.let { payMethodLabel(it) }
                     ?: appText("Способ оплаты не сохранён", "Түләү ысулы һаҡланмаған")

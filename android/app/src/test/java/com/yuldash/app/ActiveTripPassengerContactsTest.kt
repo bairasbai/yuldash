@@ -884,6 +884,9 @@ class ActiveTripPassengerContactsTest {
         assertNotEquals(savedLabel, departureLabel)
         assertRow("warm-passport-saved-at", "Снимок сохранён", savedLabel)
         assertRow("warm-passport-departure", "Выезд", departureLabel)
+        assertRow("warm-passport-boarding-code", "Код посадки", "9876")
+        compose.onAllNodes(hasText("5678") and hasAnyAncestor(hasTestTag("warm-passport-boarding-code")),
+            useUnmergedTree = true).assertCountEquals(0)
         assertTrue(requests.all { it.startsWith("GET ") })
     }
 
