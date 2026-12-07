@@ -107,10 +107,10 @@ def test_closure_after_inbox_write_suppresses_stale_transport(
 
 
 @pytest.mark.parametrize("closed_index", [None, 0, 1, 2], ids=["both-open", "first-closed", "second-closed", "both-closed"])
-def test_series_partial_closure_after_inbox_commit_current_behavior(
+def test_series_partial_closure_after_inbox_commit_targets_open_rides(
     client, user_factory, monkeypatch, closed_index,
 ):
-    """Characterize #484; missing survivor push is not independent acceptance."""
+    """Keep the saved inbox and quota stable; refresh only the external push."""
     from uuid import uuid4
 
     from app import services
@@ -140,12 +140,38 @@ def test_series_partial_closure_after_inbox_commit_current_behavior(
             for ride_id in ride_ids:
                 _close(client, driver, ride_id)
         else:
-            _close(client, driver, ride_ids[closed_index])
-            survivor = ride_ids[1 - closed_index]
+            closed_id = ride_ids[closed_index]
+            _close(client, driver, closed_id)
             with Session(engine) as session:
-                assert not session.get(Ride, survivor).boarding_closed
+                closed_ride = session.get(Ride, closed_id)
+                closed_ride.seats_left = 0
+                session.add(closed_ride)
+                session.commit()
         assert not item[-1]()
-        assert list(dispatch.push_items(engine, notices, now=current)) == []
+        refreshed = list(dispatch.push_items(engine, notices, now=current))
+        if closed_index == 2:
+            assert refreshed == []
+        else:
+            survivor = ride_ids[1 - closed_index]
+            new_item, = refreshed
+            assert new_item[0] == passenger["id"]
+            assert new_item[1] in ("Появилась поездка", "Сәфәр барлыҡҡа килде")
+            assert new_item[3] == {"type": "ride", "id": str(survivor)}
+            assert new_item[-1]()
+
+            # The surviving ride must still be visible to this subscriber.
+            with Session(engine) as session:
+                ride = session.get(Ride, survivor)
+                ride.only_trusted = True
+                session.add(ride)
+                session.commit()
+            assert not new_item[-1]()
+            assert list(dispatch.push_items(engine, notices, now=current)) == []
+
+        response = client.get("/notifications", headers=passenger["auth"])
+        assert response.status_code == 200, response.text
+        inbox = [n for n in response.json()["items"] if n["type"] == "route_watch"]
+        assert [(n["ref_kind"], n["ref_id"]) for n in inbox] == [("ride", ride_ids[0])]
 
     for event_id in events:
         assert dispatch.dispatch_event(engine, event_id, now=current + timedelta(days=1)) == []
