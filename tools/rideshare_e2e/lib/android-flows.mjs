@@ -261,21 +261,29 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
     if (head || !nodes.some((n) => n["content-desc"] === "Убрать остановку")) break;
     await A.swipeDown(0.25, { from: 0.4 });
   }
-  for (const s of stops) {
+  for (const [stopIndex, s] of stops.entries()) {
     await A.scrollTap("Добавить остановку");
     await sleep(600);
     const [, height] = A.screenSize();
     let target;
     for (let attempt = 0; attempt < 5; attempt++) {
-      const emptyFields = A.dump().filter(n => n.class === "android.widget.EditText" && n.text === "");
+      const nodes = A.dump();
+      const removeButtons = nodes.filter(node => node["content-desc"] === "Убрать остановку" && node.box);
+      const emptyFields = nodes.filter(node => node.class === "android.widget.EditText" && node.text === "" && node.box &&
+        removeButtons.some(button => node.box[2] <= button.box[0] && node.box[1] < button.box[3] && node.box[3] > button.box[1]));
       target = emptyFields.sort((a, b) => b.box[1] - a.box[1])[0];
       if (target && target.box[3] < height * 0.72) break;
       await A.swipeUp(0.18);
     }
     if (!target || target.box[3] >= height * 0.72) throw new Error("Stop field has no room for suggestions");
     A.tapXY(...A.center(target)); await sleep(400);
-    A.typeText(s.split("(")[0].trim());
+    const query = s.split("(")[0].trim();
+    A.typeText(query);
     await sleep(1800);
+    if (beforePublish) A.screencap(`android-stop-lookup-${stopIndex + 1}`);
+    if (!A.dump().some(node => node.class === "android.widget.EditText" && node.text === query && node.focused === "true")) {
+      throw new Error("Stop query was not typed in the focused field: " + query);
+    }
     // The keyboard changes the usable viewport and can intercept a tap on a suggested stop.
     A.hideKeyboard();
     const accepts = node => node.class !== "android.widget.EditText" && Boolean(A.actionNode(node));
