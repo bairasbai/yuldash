@@ -118,10 +118,11 @@ def test_pending_manual_rows_hold_neither_route_seats_nor_front_seat(client, use
         assert manual[0].status == BookingStatus.pending
 
 
-def _manual_pending(ride_id, passenger_id, *, expires=None, front=False, pickup="", dropoff=""):
+def _manual_pending(ride_id, passenger_id, *, expires=None, front=False, pickup="", dropoff="", boarding_assistance=False):
     with Session(engine) as session:
         booking = Booking(ride_id=ride_id, passenger_id=passenger_id, front_seat=front, pickup_stop=pickup,
-                          dropoff_stop=dropoff, manual_request_expires_at=expires or utcnow() + timedelta(minutes=20))
+                          dropoff_stop=dropoff, manual_request_expires_at=expires or utcnow() + timedelta(minutes=20),
+                          boarding_assistance=boarding_assistance)
         session.add(booking)
         session.commit()
         return booking.id
@@ -129,27 +130,34 @@ def _manual_pending(ride_id, passenger_id, *, expires=None, front=False, pickup=
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
 @pytest.mark.parametrize("front", [False, True])
-def test_two_pending_manual_confirmations_have_one_winner(client, user_factory, front):
+@pytest.mark.parametrize("assisted", [False, True])
+def test_two_pending_manual_confirmations_have_one_winner(client, user_factory, front, assisted):
     driver = user_factory("Водитель гонки ручных заявок", role=UserRole.driver)
     ride_id = _publish(client, driver, seats=2 if front else 1)["id"]
-    ids = [_manual_pending(ride_id, user_factory(f"Участник ручной гонки {i}")["id"], front=front) for i in range(2)]
+    ids = [_manual_pending(ride_id, user_factory(f"Участник ручной гонки {i}")["id"],
+                           front=front, boarding_assistance=assisted) for i in range(2)]
     headers = [{**driver["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex} for _ in ids]
     gate = Barrier(2)
+    action = "confirm-boarding-assistance" if assisted else "confirm"
+    body = {"boarding_assistance_seen": True} if assisted else None
+
+    def submit(booking_id, headers):
+        return client.post(f"/bookings/{booking_id}/commands/v1/{action}", headers=headers, json=body)
 
     def confirm(booking_id, headers):
         gate.wait(timeout=5)
-        return client.post(f"/bookings/{booking_id}/commands/v1/confirm", headers=headers)
+        return submit(booking_id, headers)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         posts = [pool.submit(confirm, booking, auth) for booking, auth in zip(ids, headers)]
         replies = [post.result(timeout=12) for post in posts]
     assert sorted(reply.status_code for reply in replies) == [200, 409]
     winner = next(i for i, reply in enumerate(replies) if reply.status_code == 200)
-    replay = client.post(f"/bookings/{ids[winner]}/commands/v1/confirm", headers=headers[winner])
+    replay = submit(ids[winner], headers[winner])
     assert replay.status_code == 200, replay.text
     assert replay.json()["id"] == ids[winner]
     loser = 1 - winner
-    rejected_replay = client.post(f"/bookings/{ids[loser]}/commands/v1/confirm", headers=headers[loser])
+    rejected_replay = submit(ids[loser], headers[loser])
     assert rejected_replay.status_code == 409
     assert rejected_replay.json()["detail"]["code"] == replies[loser].json()["detail"]["code"]
     with Session(engine) as session:
@@ -180,6 +188,76 @@ def test_expired_booking_and_after_start_booking_do_not_take_a_seat(client, user
 def _noon_tomorrow():
     local = local_now(utcnow() + timedelta(days=1))
     return local.replace(hour=12, minute=0, second=0, microsecond=0).isoformat()
+
+
+def test_boarding_assistance_is_free_and_requires_driver_acknowledgement(client, user_factory, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", True)
+    driver = user_factory("Водитель с помощью при посадке", role=UserRole.driver)
+    passenger = user_factory("Пассажир с просьбой")
+    ride_id = _publish(client, driver, seats=2, price=520, depart_at=_noon_tomorrow())["id"]
+    assisted_path = "/bookings/with-boarding-assistance/commands/v1"
+    intent = {"ride_id": ride_id, "boarding_assistance": True, "expected_price": 520}
+    request_headers = {**passenger["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}
+
+    assert client.get("/bookings/capabilities").json()["boarding_assistance"] is True
+    assert client.post(assisted_path, headers=passenger["auth"], json=intent).status_code == 422
+    assert client.post(assisted_path, headers=request_headers, json={**intent, "boarding_assistance": False}).status_code == 422
+    requested = client.post(assisted_path, headers=request_headers, json=intent)
+    assert requested.status_code == 200, requested.text
+    pending = requested.json()
+    assert pending["status"] == "pending" and pending["boarding_assistance"] is True
+    assert pending["manual_request_expires_at"]
+    assert pending["price"] == pending["pay_amount"] == 520
+    assert client.get(f"/rides/{ride_id}").json()["seats_left"] == 2
+
+    booking_id = pending["id"]
+    driver_decision = f"/bookings/{booking_id}/commands/v1"
+    queue = client.get("/driver/bookings", headers=driver["auth"]).json()
+    assert any(row["booking_id"] == booking_id and row["boarding_assistance"] for row in queue)
+    old = client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
+    assert old.status_code == 409 and old.json()["detail"]["code"] == "booking_boarding_assistance_ack_required"
+    legacy_headers = {**driver["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}
+    old_keyed = client.post(driver_decision + "/confirm", headers=legacy_headers)
+    assert old_keyed.status_code == 409 and old_keyed.json()["detail"]["code"] == "booking_boarding_assistance_ack_required"
+    assert client.get(f"/rides/{ride_id}").json()["seats_left"] == 2
+
+    monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", False)
+    assert "boarding_assistance" not in client.get("/bookings/capabilities").json()
+    assert client.post(assisted_path, headers=request_headers, json=intent).json()["id"] == booking_id
+    ack = {"boarding_assistance_seen": True}
+    confirm_path = driver_decision + "/confirm-boarding-assistance"
+    confirm_headers = {**driver["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}
+    assert client.post(confirm_path, headers=confirm_headers, json={}).status_code == 422
+    assert client.post(confirm_path, headers={**passenger["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}, json=ack).status_code == 403
+    for _ in range(2):
+        confirmed = client.post(confirm_path, headers=confirm_headers, json=ack)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["id"] == booking_id and confirmed.json()["price"] == 520
+        assert confirmed.json()["status"] == "confirmed"
+        assert client.get(f"/rides/{ride_id}").json()["seats_left"] == 1
+
+
+def test_boarding_assistance_cannot_downgrade_or_change_an_ordinary_booking(client, user_factory, monkeypatch):
+    driver = user_factory("Водитель без помощи по умолчанию", role=UserRole.driver)
+    passenger = user_factory("Пассажир обычной брони")
+    ride_id = _publish(client, driver, seats=2, depart_at=_noon_tomorrow())["id"]
+    intent = {"ride_id": ride_id, "boarding_assistance": True}
+    assisted_path = "/bookings/with-boarding-assistance/commands/v1"
+    monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", False)
+    assert "boarding_assistance" not in client.get("/bookings/capabilities").json()
+    blocked = client.post(assisted_path, headers={**passenger["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}, json=intent)
+    assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "booking_boarding_assistance_unavailable"
+    assert client.get(f"/rides/{ride_id}").json()["seats_left"] == 2
+
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    ordinary = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id})
+    assert ordinary.status_code == 200, ordinary.text
+    assert ordinary.json()["status"] == "confirmed" and ordinary.json()["boarding_assistance"] is False
+    conflict = client.post(assisted_path, headers={**passenger["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}, json=intent)
+    assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "booking_manual_options_conflict"
+    assert client.get(f"/rides/{ride_id}").json()["seats_left"] == 1
 
 
 def test_direct_booking_is_instant_unless_the_request_needs_review(client, user_factory, monkeypatch):

@@ -36,6 +36,10 @@ def uses_v52_policy(ride: Ride) -> bool:
     return settings.rideshare_booking_policy_v52 and ride.category not in (RideCategory.parcel, RideCategory.cargo)
 
 
+def boarding_assistance_enabled() -> bool:
+    return settings.rideshare_enabled and settings.rideshare_booking_policy_v52 and settings.rideshare_boarding_assistance_enabled
+
+
 def boarding_assistance_visible(booking: Booking) -> bool:
     return booking.boarding_assistance and booking.status in (
         BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard,
