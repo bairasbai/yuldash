@@ -207,7 +207,7 @@ const profiles = [
   { lang: "ba", theme: "dark", font: "2.0" },
 ];
 
-async function runAndroidLayouts(selectedProfiles, visit, reopen) {
+export async function runAndroidLayouts(selectedProfiles, visit, reopen) {
   const restoreDisplay = prepareDisplay();
   const previousAppearance = await readAndroidAppearance();
   const errors = [];

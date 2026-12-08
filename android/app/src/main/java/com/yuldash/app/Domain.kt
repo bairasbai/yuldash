@@ -75,6 +75,7 @@ internal data class Ride(
     val canReschedule: Boolean = false,
     val directBookingPolicyV52: Boolean = false,
     val canEditStops: Boolean? = null,
+    val boardingAssistanceAvailable: Boolean = false,
 )
 
 internal data class PopularRoute(

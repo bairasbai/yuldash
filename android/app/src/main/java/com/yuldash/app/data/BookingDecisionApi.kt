@@ -6,7 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class BookingDecisionAction(val scope: String, val endpoint: String, val driverStatus: String? = null) {
-    Confirm("booking.confirm", "confirm"), Decline("booking.cancel", "cancel"),
+    Confirm("booking.confirm", "confirm"), ConfirmAssisted("booking.confirm", "confirm-boarding-assistance"),
+    Decline("booking.cancel", "cancel"),
     PassengerCancel("booking.cancel", "cancel"), NoShow("booking.no_show", "no-show"),
     Boarded("booking.driver_status", "driver-status", "boarded"),
     DriverDone("booking.driver_status", "driver-status", "done");
@@ -194,7 +195,8 @@ internal object BookingDecisionApi {
         prior: BookingDecision,
         action: BookingDecisionAction,
     ): Boolean = when (prior.action) {
-        BookingDecisionAction.Confirm -> action == BookingDecisionAction.NoShow || action.driverStatus != null
+        BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted ->
+            action == BookingDecisionAction.NoShow || action.driverStatus != null
         BookingDecisionAction.Boarded -> when (action) {
             BookingDecisionAction.DriverDone -> true
             BookingDecisionAction.Boarded, BookingDecisionAction.NoShow -> {
@@ -363,6 +365,7 @@ internal object BookingDecisionApi {
 
     private fun body(action: BookingDecisionAction, terms: String?, reason: String? = null): JSONObject? {
         action.driverStatus?.let { return JSONObject().put("status", it) }
+        if (action == BookingDecisionAction.ConfirmAssisted) return JSONObject().put("boarding_assistance_seen", true)
         if (!action.needsTerms) return null
         require(terms != null && terms.matches(BookingDecisionStore.hashPattern))
         val reasonCode = if (action == BookingDecisionAction.PassengerCancel) reason else ""

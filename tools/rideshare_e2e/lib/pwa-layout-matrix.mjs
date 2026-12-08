@@ -174,7 +174,7 @@ async function inspectControl(sc, control, profile, screen) {
     { screen: screen.name, ...state });
 }
 
-async function runPwaLayouts(page, selectedProfiles, visit) {
+export async function runPwaLayouts(page, selectedProfiles, visit) {
   assert.equal(new URL(page.url()).origin, PWA, "A loopback PWA is required");
   const previous = await readAppearance(page);
   const previousUrl = page.url();

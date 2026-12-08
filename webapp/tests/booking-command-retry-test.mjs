@@ -157,6 +157,39 @@ assert.equal((await restarted.reconcileBookingCommand(ownerA(), lostConflict, fa
 console.log("PASS lost conflict response recovers the existing booking without resending the name");
 
 await restore();
+const assistanceIntent = {
+  ride_id: body.ride_id, seats: 1, expected_price: 520, boarding_assistance: true,
+  pickup_stop: "1-е Туркменево (Баймакский р-н)", dropoff_stop: "Мукасово 1-е (Баймакский р-н)",
+};
+const assistanceRoute = ["Кусеево", assistanceIntent.pickup_stop, assistanceIntent.dropoff_stop, "Сибай"];
+const assistanceCalls = [];
+let assistanceSupported = false;
+globalThis.fetch = async (url, options) => {
+  const path = new URL(url).pathname;
+  assistanceCalls.push({ path, key: options.headers["Idempotency-Key"], body: options.body });
+  if (path === "/bookings/capabilities") return reply({ traveler_name: true, ...(assistanceSupported && { boarding_assistance: true }) });
+  assert.equal(path, "/bookings/with-boarding-assistance/commands/v1");
+  assert.deepEqual(JSON.parse(options.body), assistanceIntent);
+  if (assistanceCalls.length === 3) return reply({ detail: "old server after routing" }, 404);
+  return reply({ ...booking, boarding_assistance: true });
+};
+await assert.rejects(api.createBooking(assistanceIntent, signal(), ownerA()), problem("unsupported"));
+assert.equal(assistanceCalls.length, 1);
+assert.equal(await api.readBookingCommand(ownerA(), body.ride_id), undefined);
+assistanceSupported = true;
+await assert.rejects(api.createBooking(assistanceIntent, signal(), ownerA(), undefined, false, undefined, assistanceRoute), problem("unsupported"));
+const savedAssistance = await restarted.readBookingCommand(ownerA(), body.ride_id);
+assert.equal(savedAssistance.boardingAssistance, true);
+const restoredAssistance = await restarted.restorePublicBookingInput(savedAssistance);
+assert.deepEqual(JSON.parse(JSON.stringify(restoredAssistance)), assistanceIntent);
+assert.equal((await restarted.createBooking(restoredAssistance, signal(), ownerA(), savedAssistance, true)).id, booking.id);
+assert.equal(assistanceCalls[3].key, assistanceCalls[2].key);
+assert.equal(assistanceCalls[3].path, assistanceCalls[2].path);
+assert.deepEqual(JSON.parse(assistanceCalls[3].body), JSON.parse(assistanceCalls[2].body));
+assert.equal((await restarted.commandFingerprint("booking.create", body.ride_id, restoredAssistance)).payloadHash, savedAssistance.hash);
+console.log("PASS assisted booking keeps the route, original key and payload after restart without falling back to ordinary booking");
+
+await restore();
 const publicSegment = {
   ride_id: body.ride_id, pickup_stop: "Баймак", dropoff_stop: "Ургаза", seats: 2,
   expected_price: 300, expected_terms_version: 0, pay_method: "cash", pay_amount: 600, front_seat: false,

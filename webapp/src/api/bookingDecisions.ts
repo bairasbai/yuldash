@@ -9,7 +9,7 @@ import {
 
 const RETRY_WINDOW = 24 * 60 * 60 * 1000;
 const statuses = ["pending", "confirmed", "onboard", "done", "cancelled"];
-const scopeOf = (action: BookingDecisionAction) => action === "confirm" ? "booking.confirm" : "booking.cancel";
+const scopeOf = (action: BookingDecisionAction) => action === "confirm" || action === "confirm_assisted" ? "booking.confirm" : "booking.cancel";
 const termsPattern = /^[a-f0-9]{64}$/;
 type DecisionBookingRow = BookingRow & { declined?: boolean };
 type BookingState = Pick<DecisionBookingRow, "id" | "status" | "declined" | "contact_then_cancel">;
@@ -42,6 +42,7 @@ function bookingState(row: DecisionBookingRow, decision: BookingDecision, owner:
 
 function requestBody(decision: Pick<BookingDecision, "action" | "termsKey" | "reason">) {
   if (decision.action === "confirm") return undefined;
+  if (decision.action === "confirm_assisted") return { boarding_assistance_seen: true };
   if (!decision.termsKey || !termsPattern.test(decision.termsKey)) throw new BookingDecisionProblem("storage");
   const reason = decision.action === "passenger_cancel" ? decision.reason : "";
   if (reason !== "" && !CANCEL_REASONS.some(option => option.code === reason)) throw new BookingDecisionProblem("storage");
@@ -112,7 +113,9 @@ async function sendDecision(
     if (hold !== "held") throw new BookingDecisionProblem("storage");
     signal.throwIfAborted();
   }
-  const path = "/bookings/" + decision.bookingId + "/commands/v1/" + (decision.action === "confirm" ? "confirm" : "cancel");
+  const endpoint = decision.action === "confirm_assisted" ? "confirm-boarding-assistance"
+    : decision.action === "confirm" ? "confirm" : "cancel";
+  const path = "/bookings/" + decision.bookingId + "/commands/v1/" + endpoint;
   let booking: BookingState;
   try {
     booking = bookingState(await apiCommand<DecisionBookingRow>(path, owner, {
