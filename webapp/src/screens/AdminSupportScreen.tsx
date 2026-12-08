@@ -9,7 +9,7 @@
 //  и тишина в ответ читается как «им всё равно». Поэтому отвечать нужно
 //  отовсюду, а не только с телефона.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -37,30 +37,25 @@ export default function AdminSupportScreen() {
 
   const [state, setState] = useState<State>("loading");
   const [filter, setFilter] = useState<Filter>("open");
+  const [reloadKey, setReloadKey] = useState(0);
   const [tickets, setTickets] = useState<AdminTicket[]>([]);
   const [open, setOpen] = useState<TicketThread | null>(null);
 
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      setState("loading");
-      fetchAdminTickets(filter, signal)
-        .then((list) => {
-          setTickets(list);
-          setState("ready");
-        })
-        .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
-          setState("error");
-        });
-    },
-    [filter]
-  );
-
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+    const controller = new AbortController();
+    setState("loading");
+    fetchAdminTickets(filter, controller.signal)
+      .then((list) => {
+        if (controller.signal.aborted) return;
+        setTickets(list);
+        setState("ready");
+      })
+      .catch((e) => {
+        if (controller.signal.aborted || e?.name === "AbortError") return;
+        setState("error");
+      });
+    return () => controller.abort();
+  }, [filter, reloadKey]);
 
   // ---- Открытый тред ----
   if (open) {
@@ -69,7 +64,7 @@ export default function AdminSupportScreen() {
         thread={open}
         onBack={() => {
           setOpen(null);
-          load();
+          setReloadKey((key) => key + 1);
         }}
         onChange={setOpen}
       />
@@ -87,7 +82,6 @@ export default function AdminSupportScreen() {
           )}
         </AdminIntro>
 
-        {/* В приложении два чипа — «Открытые» и «Все»; «Закрытые» есть только в вебе, тем же чипом. */}
         <div className="afilter-row" role="group" aria-label={appText("Фильтр обращений", "Мөрәжәғәт фильтры")}>
           {(
             [
@@ -108,7 +102,7 @@ export default function AdminSupportScreen() {
           </>
         )}
         {state === "error" && (
-          <ListedError message={appText("Не удалось загрузить. Проверь сеть.", "Йөкләп булманы. Селтәрҙе тикшер.")} onRetry={() => load()} />
+          <ListedError message={appText("Не удалось загрузить. Проверь сеть.", "Йөкләп булманы. Селтәрҙе тикшер.")} onRetry={() => setReloadKey((key) => key + 1)} />
         )}
 
         {state === "ready" && tickets.length === 0 && (
