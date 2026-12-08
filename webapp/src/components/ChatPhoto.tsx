@@ -18,23 +18,32 @@ import { IconCamera } from "./Icons";
 /** Кнопка «приложить фото»: грузим файл → отдаём готовый текст сообщения. */
 export function ChatPhotoButton({
   onReady,
+  onAttachment,
   onProblem,
-}: {
-  onReady: (text: string) => void;
+  disabled = false,
+}: ({
+  onReady: (text: string) => void; onAttachment?: never;
+} | {
+  onReady?: never; onAttachment: (file: File) => Promise<void>;
+}) & {
   /** Экран покажет это человеку: выбрал фото, а его не отправили — надо сказать. */
   onProblem?: (message: string) => void;
+  disabled?: boolean;
 }) {
   const { appText } = useLang();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function pick(file: File | undefined) {
-    if (!file || busy) return;
+    if (!file || busy || disabled) return;
     setBusy(true);
     onProblem?.("");
     try {
-      const { url } = await uploadChatPhoto(file);
-      if (url) onReady(`${IMG_PREFIX}${url}`);
+      if (onAttachment) await onAttachment(file);
+      else {
+        const { url } = await uploadChatPhoto(file);
+        if (url) onReady(`${IMG_PREFIX}${url}`);
+      }
     } catch (e) {
       // Выбрал фото, оно не ушло — и раньше об этом никто не сообщал.
       // Отдельно про размер: сервер отвергает большие файлы, а человек снимает
@@ -66,7 +75,7 @@ export function ChatPhotoButton({
       <button
         type="button"
         onClick={() => inputRef.current?.click()}
-        disabled={busy}
+        disabled={busy || disabled}
         aria-label={appText("Приложить фото", "Фото тағыу")}
       >
         <IconCamera size={20} />

@@ -34,7 +34,7 @@ const buttonModule = await bundle(`export{ChatVoiceButton}from'./components/Chat
 const screenSource = await readFile(new URL('../src/screens/TripChatScreen.tsx', import.meta.url), 'utf8');
 const parentMocks = { ...basic, '../components/Icons': iconModule };
 for (const [, clause, path] of screenSource.matchAll(/import\s+([\s\S]*?)\s+from\s+"([^"]+)";/g)) {
-  if (path in parentMocks || ['../api/client', '../api/chat'].includes(path)) continue;
+  if (path in parentMocks || ['../api/client', '../api/chat', '../api/chatMedia'].includes(path)) continue;
   const names = (clause.match(/\{([\s\S]*?)\}/)?.[1] ?? '').split(',').map(s => s.trim()).filter(s => s && !s.startsWith('type ')).map(s => s.split(/\s+as\s+/)[0]);
   parentMocks[path] = 'export default function Stub(){return null;}\n' + names.map(name => `export function ${name}(){return null;}`).join('\n');
 }
@@ -61,7 +61,8 @@ async function reset({ lang = 'ru' } = {}) {
   unmount();
   Object.assign(h, { instance: null, current: null, effects: [], dirty: true, lang, bookingId: 42, myId: 7,
     keys: 0, voiceQueueAttempts: 0, requests: [], posts: [], rows: [], receipts: new Map(), streams: [], recorders: [], mics: [], sent: [], problems: [], timers: new Map(), timerId: 0, dropAck: false, failHistory: false, historyRows: null,
-    onSend: async url => { h.sent.push(url); }, postHold: null, uploadHold: null, emitOnTrackStop: false, callbacksAtTrackStop: 0, reject401: 0, recorderMime: 'audio/webm' });
+    onSend: async url => { h.sent.push(url); }, postHold: null, uploadHold: null, emitOnTrackStop: false, callbacksAtTrackStop: 0, reject401: 0,
+    recorderMime: 'audio/webm', mediaCapability: false, dropUpload: false, uploaded: new Map() });
   parentModule.setRefreshHandler(null);
   globalThis.localStorage = new Store(); globalThis.sessionStorage = new Store();
   h.generation = await parentModule.setSession('synthetic-A', 'synthetic-refresh-A');
@@ -82,7 +83,20 @@ async function reset({ lang = 'ru' } = {}) {
   globalThis.fetch = async (url, init = {}) => {
     const path = new URL(url).pathname, method = init.method ?? 'GET', headers = new Headers(init.headers);
     h.requests.push({ path, method, headers, body: init.body });
-    if (path === '/voice') return h.uploadHold ? h.uploadHold.promise : reply({ url: '/voice/synthetic.webm' });
+    if (path === '/upload/chat-media/capabilities') return reply({ retry_v1: h.mediaCapability });
+    if (path === '/voice') {
+      if (h.uploadHold) return h.uploadHold.promise;
+      return reply({ url: h.kind === 'parent' ? await init.body.get('file').text() : '/voice/synthetic.webm' });
+    }
+    if (path === '/voice/commands/v1' || path === '/upload/chat-photo/commands/v1') {
+      const key = headers.get('Idempotency-Key');
+      assert.match(key, /^[0-9a-f]{32}$/);
+      const value = await init.body.get('file').text();
+      if (!h.uploaded.has(key)) h.uploaded.set(key, value);
+      assert.equal(h.uploaded.get(key), value);
+      if (h.dropUpload) { h.dropUpload = false; throw TypeError('Controlled committed upload response lost'); }
+      return reply({ url: value });
+    }
     if (/\/bookings\/\d+\/message-page$/.test(path) && method === 'GET') {
       if (h.failHistory) throw TypeError('Controlled history disconnect');
       return reply({ messages: h.historyRows ?? h.rows, has_more: false });
@@ -114,7 +128,13 @@ async function settle() { for (let i = 0; i < 35; i++) { await new Promise(setIm
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)];
 const text = tree => typeof tree === 'string' ? tree : [tree?.props?.children].flat(Infinity).map(child => typeof child === 'object' ? text(child) : typeof child === 'string' ? child : '').join(' ');
 const voiceParent = () => nodes(h.tree).find(node => node.type?.name === 'ChatVoiceButton');
+const voiceCallback = () => {
+  const attach = voiceParent().props.onAttachment;
+  return url => attach(new Blob([url], { type: 'audio/webm' }), 'voice.webm');
+};
+const submitVoice = url => voiceCallback()(url);
 const retry = () => nodes(h.tree).find(node => node.type === 'button' && /Повторить отправку|Ҡабат ебәреү/.test(text(node)));
+const retryUpload = () => nodes(h.tree).find(node => node.type === 'button' && /^(Повторить|Ҡабатлау)$/.test(text(node).trim()));
 function stream() {
   const value = { stopped: 0, getTracks: () => [{ stop() { value.stopped++; if (h.emitOnTrackStop) for (const mr of h.recorders) if (mr.stream === value && mr.onstop) { h.callbacksAtTrackStop++; void mr.onstop(); } } }] };
   h.streams.push(value); return value;
@@ -199,15 +219,16 @@ await check('old upload finally cannot reset a new booking recording', async () 
 });
 
 await check('ordinary current owner voice POST is confirmed once without history fallback or offline queue', async () => {
-  render('parent'); await settle(); const initialGets = h.requests.filter(request => request.method === 'GET').length;
-  await voiceParent().props.onSend('/voice/current-owner.webm'); await settle();
+  render('parent'); await settle(); const historyReads = () => h.requests.filter(request => request.path.endsWith('/message-page')).length;
+  const initialGets = historyReads();
+  await submitVoice('/voice/current-owner.webm'); await settle();
   assert.equal(h.posts.length, 1); assert.ok(h.posts[0].key); assert.equal(h.rows.length, 1);
-  assert.equal(h.requests.filter(request => request.method === 'GET').length, initialGets);
+  assert.equal(historyReads(), initialGets);
   assert.equal(voiceParent().props.disabled, false); assert.equal(h.voiceQueueAttempts, 0);
 });
 await check('actual chat parent uses an owned stable request key and reconciles committed lost ACK from own history', async () => {
   render('parent'); await settle(); h.dropAck = true;
-  await voiceParent().props.onSend('/voice/committed.webm'); await settle();
+  await submitVoice('/voice/committed.webm'); await settle();
   assert.equal(h.posts.length, 1); assert.ok(h.posts[0].key, 'Actual PWA voice POST must include an intent key');
   assert.equal(h.posts[0].owner, 'Bearer synthetic-A'); assert.equal(h.rows.length, 1);
   assert.ok(h.requests.filter(request => request.method === 'GET').length >= 2, 'Ambiguous ACK must fetch authoritative history');
@@ -215,7 +236,7 @@ await check('actual chat parent uses an owned stable request key and reconciles 
 });
 for (const lang of ['ru', 'ba']) await check(`unknown ACK and failed GET retain manual same-key same-asset retry (${lang})`, async () => {
   render('parent'); await settle(); h.failHistory = true; h.dropAck = true;
-  await voiceParent().props.onSend('/voice/manual-retry.webm'); await settle();
+  await submitVoice('/voice/manual-retry.webm'); await settle();
   assert.equal(h.posts.length, 1); const first = h.posts[0]; assert.ok(first.key);
   assert.doesNotMatch(text(h.tree), /Голосовое не ушло|Тауыш китмәне/); assert.ok(retry(), 'An unknown delivery needs an explicit retry action');
   const click = retry().props.onClick; click(); click(); await settle();
@@ -225,16 +246,16 @@ for (const lang of ['ru', 'ba']) await check(`unknown ACK and failed GET retain 
 await check('foreign sender with exact asset URL cannot acknowledge a lost outgoing voice', async () => {
   render('parent'); await settle(); h.dropAck = true;
   h.historyRows = [{ id: 90, sender_id: 999, text: '', voice_url: '/voice/own.webm' }];
-  await voiceParent().props.onSend('/voice/own.webm'); await settle(); assert.ok(retry());
+  await submitVoice('/voice/own.webm'); await settle(); assert.ok(retry());
 });
 await check('own sender with another asset URL cannot acknowledge a lost outgoing voice', async () => {
   render('parent'); await settle(); h.dropAck = true;
   h.historyRows = [{ id: 90, sender_id: 7, text: '', voice_url: '/voice/another.webm' }];
-  await voiceParent().props.onSend('/voice/own.webm'); await settle(); assert.ok(retry());
+  await submitVoice('/voice/own.webm'); await settle(); assert.ok(retry());
 });
 await check('unknown voice disables a new recording and cannot be overwritten by another asset', async () => {
   render('parent'); await settle(); h.dropAck = true; h.failHistory = true;
-  const send = voiceParent().props.onSend; await send('/voice/pending.webm'); await settle();
+  const send = voiceCallback(); await send('/voice/pending.webm'); await settle();
   const first = h.posts[0]; assert.equal(voiceParent().props.disabled, true);
   await send('/voice/replacement.webm'); await settle(); assert.equal(h.posts.length, 1);
   retry().props.onClick(); await settle();
@@ -245,40 +266,59 @@ await check('real HTTP401 refresh retains the original voice key, target, asset 
   parentModule.setRefreshHandler(async () => {
     refreshes++; assert.equal(await parentModule.rotateSession('synthetic-A-renewed', 'synthetic-refresh-renewed', h.generation), true); return true;
   });
-  await voiceParent().props.onSend('/voice/refresh.webm'); await settle();
+  await submitVoice('/voice/refresh.webm'); await settle();
   assert.equal(refreshes, 1); assert.equal(h.posts.length, 2); assert.equal(h.rows.length, 1);
   assert.ok(h.posts[0].key); assert.equal(h.posts[0].key, h.posts[1].key);
   assert.deepEqual(h.posts[0].body, h.posts[1].body); assert.equal(h.posts[0].path, h.posts[1].path);
   assert.equal(h.posts[1].owner, 'Bearer synthetic-A-renewed'); assert.equal(parentModule.getSessionGeneration(), h.generation);
 });
 await check('retained parent callback after account change sends no voice under B', async () => {
-  render('parent'); await settle(); const callback = voiceParent().props.onSend; await changeOwner();
+  render('parent'); await settle(); const callback = voiceCallback(); await changeOwner();
   await callback('/voice/private-A.webm'); await settle(); assert.equal(h.posts.length, 0);
 });
 await check('retained parent callback after unmount sends no message', async () => {
-  render('parent'); await settle(); const callback = voiceParent().props.onSend; unmount();
+  render('parent'); await settle(); const callback = voiceCallback(); unmount();
   await callback('/voice/private-A.webm'); await settle(); assert.equal(h.posts.length, 0);
 });
 await check('retained parent callback after booking target change cannot send to the old target', async () => {
-  render('parent'); await settle(); const callback = voiceParent().props.onSend; h.bookingId = 43; render('parent'); await settle();
+  render('parent'); await settle(); const callback = voiceCallback(); h.bookingId = 43; render('parent'); await settle();
   await callback('/voice/private-old-target.webm'); await settle(); assert.equal(h.posts.length, 0);
 });
 await check('old POST finally cannot unlock a different booking voice still waiting for its response', async () => {
   render('parent'); await settle(); const oldHold = deferred(); h.postHold = oldHold;
-  const old = voiceParent().props.onSend('/voice/old-pending.webm'); await settle();
+  const old = submitVoice('/voice/old-pending.webm'); await settle();
   h.bookingId = 43; render('parent'); await settle(); const newHold = deferred(); h.postHold = newHold;
-  const next = voiceParent().props.onSend('/voice/new-pending.webm'); await settle();
+  const next = submitVoice('/voice/new-pending.webm'); await settle();
   assert.equal(h.posts.length, 2); oldHold.resolve(reply({ id: 80, sender_id: 7, text: '', voice_url: '/voice/old-pending.webm' }));
   await old; await settle();
-  await voiceParent().props.onSend('/voice/new-pending.webm'); await settle(); assert.equal(h.posts.length, 2);
+  await submitVoice('/voice/new-pending.webm'); await settle(); assert.equal(h.posts.length, 2);
   newHold.resolve(reply({ id: 81, sender_id: 7, text: '', voice_url: '/voice/new-pending.webm' }));
   await next; await settle(); assert.equal(voiceParent().props.disabled, false);
 });
 await check('navigation discards only the in-screen retry intent and never automatically sends it on remount', async () => {
   render('parent'); await settle(); h.dropAck = true; h.failHistory = true;
-  await voiceParent().props.onSend('/voice/not-restored.webm'); await settle(); assert.ok(retry());
+  await submitVoice('/voice/not-restored.webm'); await settle(); assert.ok(retry());
   unmount(); h.failHistory = false; render('parent'); await settle();
   assert.equal(h.posts.length, 1); assert.equal(retry(), undefined); assert.equal(voiceParent().props.disabled, false);
+});
+await check('a lost upload response retries the same stored object before sending one voice message', async () => {
+  render('parent'); await settle(); h.mediaCapability = true; h.dropUpload = true;
+  await submitVoice('/voice/keyed.webm'); await settle();
+  assert.equal(h.posts.length, 0); assert.equal(h.uploaded.size, 1); assert.ok(retryUpload());
+  const click = retryUpload().props.onClick; click(); click(); await settle();
+  const uploads = h.requests.filter(request => request.path === '/voice/commands/v1');
+  assert.equal(uploads.length, 2);
+  assert.equal(uploads[0].headers.get('Idempotency-Key'), uploads[1].headers.get('Idempotency-Key'));
+  assert.equal(h.uploaded.size, 1); assert.equal(h.posts.length, 1);
+  assert.equal(h.posts[0].body.voice_url, '/voice/keyed.webm'); assert.equal(retryUpload(), undefined);
+});
+await check('a failed upload cannot be replayed by the next account', async () => {
+  render('parent'); await settle(); h.mediaCapability = true; h.dropUpload = true;
+  await submitVoice('/voice/stale.webm'); await settle();
+  const click = retryUpload().props.onClick;
+  await changeOwner(); click(); await settle();
+  assert.equal(h.requests.filter(request => request.path === '/voice/commands/v1').length, 1);
+  assert.equal(h.posts.length, 0);
 });
 console.log(`Voice network boundary: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

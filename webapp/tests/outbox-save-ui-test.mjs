@@ -25,7 +25,7 @@ mocks.react = `const h=()=>globalThis.__outboxUI;
 mocks['react/jsx-runtime'] = `export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang'] = `export const useLang=()=>({appText:ru=>ru});`;
 mocks['../api/client'] = `export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}export const getSessionGeneration=()=>globalThis.__outboxUI.generation;`;
-mocks['../api/chat'] = `import {ApiError} from '../api/client';
+mocks['../api/chat'] = `import {ApiError} from '../api/client'; export const IMG_PREFIX='[img]';
   export const sendMessageRest=async(id,text,voice,key)=>{globalThis.__outboxUI.sends.push([id,text,key]);throw new ApiError(0,'offline');};
   export const fetchChatMessagePage=async()=>({messages:[],has_more:false});export const openBookingChat=()=>({send:()=>false,close:()=>{}});
   export const openTripLocation=()=>null;export const editMessage=()=>null;export const deleteMessage=()=>null;`;

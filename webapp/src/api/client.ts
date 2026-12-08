@@ -539,7 +539,10 @@ export function apiDelete<T>(
 export function apiUpload<T>(
   path: string,
   form: FormData,
-  opts?: { signal?: AbortSignal; _generation?: string }
+  opts?: { signal?: AbortSignal; _generation?: string; idempotencyKey?: string }
 ): Promise<T> {
-  return request<T>(path, { method: "POST", body: form, signal: opts?.signal, _generation: opts?._generation });
+  return request<T>(path, {
+    method: "POST", body: form, signal: opts?.signal, _generation: opts?._generation,
+    headers: opts?.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined,
+  });
 }

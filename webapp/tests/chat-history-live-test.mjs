@@ -31,9 +31,9 @@ const mocks = lang => ({
   "/i18n/lang": langMock(lang),
   "react-router-dom": `export const useNavigate=()=>()=>{},useParams=()=>({id:'42'}),useLocation=()=>({key:'default',state:null});`,
   "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
-  "/api/client": `export const getSessionGeneration=()=>globalThis.__chatHistoryLive.generation;`,
+  "/api/client": `export class ApiError extends Error {}; export const getSessionGeneration=()=>globalThis.__chatHistoryLive.generation;`,
   "/api/bookings": `export const fetchBookingDetails=async()=>({role:'passenger',driver_name:'Synthetic driver',from_city:'Сибай',to_city:'Акъяр'});`,
-  "/api/chat": `export const fetchChatMessagePage=(booking)=>{const h=globalThis.__chatHistoryLive;h.gets++;h.inFlight++;h.maxConcurrent=Math.max(h.maxConcurrent,h.inFlight);let result;
+  "/api/chat": `export const IMG_PREFIX='[img]'; export const fetchChatMessagePage=(booking)=>{const h=globalThis.__chatHistoryLive;h.gets++;h.inFlight++;h.maxConcurrent=Math.max(h.maxConcurrent,h.inFlight);let result;
       try{result=h.fetch(h.gets,booking);}catch(error){result=Promise.reject(error);}return Promise.resolve(result).then(messages=>({messages,has_more:false})).finally(()=>h.inFlight--);};
     export const openBookingChat=(booking,handlers)=>{const h=globalThis.__chatHistoryLive;h.handlers=handlers;handlers.onOpen?.();return{close(){},send:async()=>null};};
     export const sendMessageRest=(...args)=>{const h=globalThis.__chatHistoryLive;h.posts.push(args);return h.post(...args);};

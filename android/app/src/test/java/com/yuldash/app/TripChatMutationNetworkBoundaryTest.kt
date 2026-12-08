@@ -52,6 +52,7 @@ class TripChatMutationNetworkBoundaryTest {
     private val requests = CopyOnWriteArrayList<String>()
     private val failures = CopyOnWriteArrayList<String>()
     private val keys = CopyOnWriteArrayList<String>()
+    private val mediaKeys = CopyOnWriteArrayList<String>()
     private val ledger = linkedMapOf<String, JSONObject>()
     private val files = mutableListOf<File>()
     private val held = CountDownLatch(1)
@@ -63,6 +64,7 @@ class TripChatMutationNetworkBoundaryTest {
     @Volatile private var hideLedger = false
     @Volatile private var mounted = true
     @Volatile private var uploadCount = 0
+    @Volatile private var mediaRetrySupported = false
     @Volatile private var failHistory = false
     @Volatile private var holdHistory = false
     private val historyHeld = CountDownLatch(1)
@@ -124,14 +126,19 @@ class TripChatMutationNetworkBoundaryTest {
                         } else text = JSONObject(request.body.readUtf8()).getString("text")
                         return MockResponse().setResponseCode(if (operationMode == "lost" || operationMode == "held-lost") 503 else 200).setBody("{}")
                     }
-                    if (path == "/upload/chat-photo" || path == "/voice") {
+                    if (path == "/upload/chat-media/capabilities") {
+                        return MockResponse().setBody(JSONObject().put("retry_v1", mediaRetrySupported).toString())
+                    }
+                    if (path == "/upload/chat-photo" || path == "/voice" ||
+                        path == "/upload/chat-photo/commands/v1" || path == "/voice/commands/v1") {
                         uploadCount++
+                        if (path.endsWith("/commands/v1")) mediaKeys += request.getHeader("Idempotency-Key").orEmpty()
                         if (mode == "upload-held") {
                             held.countDown()
                             if (!release.await(12, TimeUnit.SECONDS)) failures += "held upload timed out"
                         }
                         if (mode == "upload-fail") return MockResponse().setResponseCode(503).setBody("{}")
-                        return MockResponse().setBody(JSONObject().put("url", server.url(if (path == "/voice") "/voice.m4a" else "/photo.jpg").toString()).toString())
+                        return MockResponse().setBody(JSONObject().put("url", server.url(if (path.startsWith("/voice")) "/voice.m4a" else "/photo.jpg").toString()).toString())
                     }
                     if (request.method == "POST" && path == "/bookings/42/messages") {
                         val key = request.getHeader("Idempotency-Key").orEmpty()
@@ -733,6 +740,34 @@ class TripChatMutationNetworkBoundaryTest {
     }
     @Test fun voiceUploadAfterOwnerChangeCannotSubmitMessage() = voiceUploadBoundary(true)
     @Test fun voiceUploadAfterUnmountCannotSubmitMessage() = voiceUploadBoundary(false)
+
+    @Test fun retryAfterLostUploadUsesOneVoiceKeyAndSendsOneMessage() {
+        mediaRetrySupported = true
+        val file = voiceFile()
+        mode = "upload-fail"; chat.sendVoice(file.absolutePath); idle()
+        assertFalse(file.exists())
+        assertTrue(chat.canRetryAction)
+        assertTrue(keys.isEmpty())
+        assertEquals(1, mediaKeys.size)
+        assertTrue(mediaKeys.first().isNotBlank())
+        mode = "normal"; chat.retryAction(); idle()
+        assertEquals(2, mediaKeys.size)
+        assertEquals(mediaKeys[0], mediaKeys[1])
+        assertEquals(1, keys.size)
+        assertFalse(chat.canRetryAction)
+    }
+
+    @Test fun keyedPhotoRetryCannotDispatchUnderAReplacementAccount() {
+        mediaRetrySupported = true
+        mode = "upload-fail"; chat.sendPhoto(byteArrayOf(1, 2, 3)); idle()
+        assertTrue(chat.canRetryAction)
+        assertEquals(1, mediaKeys.size)
+        ApiClient.saveToken("header.eyJzdWIiOiIzMyJ9.signature")
+        mode = "normal"; chat.retryAction(); idle()
+        assertEquals(1, mediaKeys.size)
+        assertTrue(keys.isEmpty())
+    }
+
     private fun voiceRetryBoundary(ownerChange: Boolean) {
         val file = voiceFile()
         mode = "post-lost"; chat.sendVoice(file.absolutePath); idle()
