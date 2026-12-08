@@ -234,7 +234,7 @@ class ActiveTripBoardingCodeRetryInstrumentedTest {
                 if (preparing == null) requests += "${parts[0]} $path"
                 if (preparing == null && disconnectRole && path == "/bookings/42/role") return@use
                 var status = 200
-                val response = if (preparing != null) when (path.substringAfterLast('/')) {
+                val responseText: String = if (preparing != null) when (path.substringAfterLast('/')) {
                     "role" -> """{"role":"passenger","status":"confirmed","driver_phase":"departed"}"""
                     "details" -> details(preparing)
                     "boarding-code" -> JSONObject().put("code", if (preparing == 42) "1234" else "other").toString()
@@ -252,7 +252,8 @@ class ActiveTripBoardingCodeRetryInstrumentedTest {
                     "/bookings/42/role" -> """{"role":"passenger","status":"confirmed","driver_phase":"departed"}"""
                     "/bookings/42/details" -> details(42)
                     else -> "{}"
-                }.toByteArray(Charsets.UTF_8)
+                }
+                val response = responseText.toByteArray(Charsets.UTF_8)
                 socket.getOutputStream().apply {
                     write("HTTP/1.1 $status ${if (status == 200) "OK" else "Service Unavailable"}\r\nContent-Type: application/json\r\nContent-Length: ${response.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
                     write(response)
