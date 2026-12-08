@@ -34,7 +34,8 @@ const contactWindow = mode === "privacy-window";
 const meetingPrivacy = mode === "privacy-meeting";
 const privacyProbe = guestMode || accountPrivacy || contactWindow || meetingPrivacy;
 const layoutRecovery = mode === "client-layout-recovery-before" || mode === "client-layout-recovery-after";
-const layoutProbe = mode === "client-layout" || mode === "client-layout-request" || layoutRecovery;
+const tripLayout = mode === "client-layout" || mode === "client-layout-request";
+const layoutProbe = tripLayout || layoutRecovery;
 const recoveryProfile = {
   lang: process.env.RSACC_LAYOUT_LANG ?? "ba",
   theme: process.env.RSACC_LAYOUT_THEME ?? "dark",
@@ -321,7 +322,7 @@ await runScenario(sc, async () => {
 
   if (acceptFault) return verifyRecoveredRequestRestart({ b, page, route, passengerName: passAcc.firstName, before: requestBaseline });
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
-  if (layoutProbe) await layoutPhase("confirmed", { bookingId: b.id });
+  if (tripLayout) await layoutPhase("confirmed", { bookingId: b.id });
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
@@ -482,7 +483,7 @@ await runScenario(sc, async () => {
     if (pair === "A") { await AF.passengerHistory({ route }); await P.driverArchive(page, { route }); }
     else { await AF.driverArchive({ route }); await P.passengerHistory(page, { route }); }
   });
-  if (layoutProbe) await layoutPhase("completed", { bookingId: b.id });
+  if (tripLayout) await layoutPhase("completed", { bookingId: b.id });
   const rideAfter = q1("SELECT seats_left, status FROM ride WHERE id = ?", ride.id);
   const others = q("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id)[0].n;
   sc.check(others === 1, "no extra bookings on the ride", { bookings: others });
