@@ -13,7 +13,6 @@ const b=await build({entryPoints:[fileURLToPath(new URL('../src/components/Requi
 const {default:Gate}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 for(const ba of [false,true]){h.ba=ba;const tree=Gate({children:'PRIVATE'});assert.equal(tree.type,'div');assert.ok(!JSON.stringify(tree).includes('PRIVATE'));const button=tree.props.children.find(c=>c.type==='button');assert.equal(button.props.children,ba?'Ҡабатлау':'Повторить');button.props.onClick();}assert.equal(h.retried,2);
 h.status='guest';assert.equal(Gate({children:'PRIVATE'}).type,'navigate');h.status='authed';assert.equal(Gate({children:'PRIVATE'}).props.children,'PRIVATE');
-console.log('Auth gate: 4 passed (RU/BA unavailable, guest, authed)');
 
 const chat = globalThis.__chatSessionGate = { status: 'unavailable', retries: 0, reads: 0 };
 for (const lang of ['ru', 'ba']) {
@@ -67,4 +66,4 @@ for (const lang of ['ru', 'ba']) {
   assert.ok(button(guest.tree, loginLabel), text(guest.tree));
   guest.unmount();
 }
-console.log('Chat session gate: 2 passed (RU/BA outage, retry, loading, restored account and guest)');
+console.log('Auth and chat session gates: 6 passed (RU/BA unavailable, retry, loading, restored account and guest)');
