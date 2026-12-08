@@ -617,6 +617,9 @@ export default function DriverCabinetScreen() {
                   )}
                   {b.large_baggage && <p className="act-card__text">{appText("Крупный багаж", "Ҙур багаж")}</p>}
                   {b.route_detour && <p className="act-card__text">{appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк")}</p>}
+                  {b.boarding_assistance && (
+                    <p className="act-card__text">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
+                  )}
                   {/* RS-03 А: точное место есть — до подтверждения виден только этот факт. */}
                   {b.meeting_point_set && (
                     <p className="act-card__text" style={{ margin: "0 0 10px" }}>

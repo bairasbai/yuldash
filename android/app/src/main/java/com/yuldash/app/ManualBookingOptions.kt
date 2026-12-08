@@ -69,4 +69,10 @@ internal fun ManualBookingDriverDetails(booking: DriverBookingDto) {
     }
     if (booking.largeBaggage) Text(appText("Крупный багаж", "Ҙур багаж"), style = CanonCaption, color = CanonMuted)
     if (booking.routeDetour) Text(appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк"), style = CanonCaption, color = CanonMuted)
+    if (booking.boardingAssistance) BoardingAssistanceNotice()
+}
+
+@Composable
+internal fun BoardingAssistanceNotice() {
+    Text(appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк"), style = CanonCaption, color = CanonMuted)
 }

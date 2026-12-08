@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 
 from .config import settings
 from .errors import herr
-from .models import Ride, RideCategory
+from .models import Booking, BookingStatus, Ride, RideCategory
 from .ride_stops import parse_stops
 from .ride_timetable import boarding_minutes
 from .workday import local_now
@@ -34,6 +34,12 @@ FINAL_REFUSALS = {
 
 def uses_v52_policy(ride: Ride) -> bool:
     return settings.rideshare_booking_policy_v52 and ride.category not in (RideCategory.parcel, RideCategory.cargo)
+
+
+def boarding_assistance_visible(booking: Booking) -> bool:
+    return booking.boarding_assistance and booking.status in (
+        BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard,
+    )
 
 
 def needs_manual_confirmation(ride: Ride, now: datetime, *, passenger_needs_review: bool) -> bool:

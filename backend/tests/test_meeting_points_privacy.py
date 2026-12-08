@@ -98,6 +98,36 @@ def test_driver_pending_sees_only_flags_passenger_sees_own(client, user_factory)
     assert r.status_code == 403
 
 
+def test_boarding_help_is_visible_only_to_the_active_booking_parties(client, user_factory):
+    driver, passenger, ride, booking_id, _ = _setup_ride_with_booking(client, user_factory, "boarding-help")
+    details_path = f"/bookings/{booking_id}/details"
+    assert client.get(details_path, headers=passenger["auth"]).json()["boarding_assistance"] is False
+
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        booking.boarding_assistance = True
+        session.add(booking)
+        session.commit()
+
+    driver_details = client.get(details_path, headers=driver["auth"]).json()
+    assert driver_details["boarding_assistance"] is True
+    _assert_no_point(driver_details, "boarding-help/pending/driver")
+    assert client.get(details_path, headers=passenger["auth"]).json()["boarding_assistance"] is True
+    rows = client.get("/driver/bookings", headers=driver["auth"]).json()
+    row = next(item for item in rows if item["booking_id"] == booking_id)
+    assert row["boarding_assistance"] is True
+    _assert_no_point(row, "boarding-help/driver-bookings")
+
+    stranger = user_factory("MPriv Boarding Help Stranger")
+    assert client.get(details_path, headers=stranger["auth"]).status_code == 403
+    assert "boarding_assistance" not in client.get(f"/rides/{ride['id']}").json()
+
+    response = client.post(f"/bookings/{booking_id}/cancel", headers=passenger["auth"], json={"reason": "changed_mind"})
+    assert response.status_code == 200, response.text
+    assert response.json()["boarding_assistance"] is False
+    assert client.get(details_path, headers=driver["auth"]).json()["boarding_assistance"] is False
+
+
 def test_confirmed_opens_to_driver_and_done_closes_immediately(client, user_factory):
     drv, pax, ride, bid, (ulat, ulng) = _setup_ride_with_booking(client, user_factory, "flow")
     # Подтверждение открывает точку водителю — и в деталях, и в ответе действия.

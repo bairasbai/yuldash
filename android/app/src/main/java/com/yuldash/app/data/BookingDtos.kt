@@ -80,6 +80,7 @@ data class BookingDetailsDto(
     val overbookingReportDriverId: Int = 0,
     val detourReportAvailable: Boolean = false,
     val scheduleOffer: BookingScheduleOfferDto? = null,
+    val boardingAssistance: Boolean = false,
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
@@ -119,6 +120,7 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         role = o.optString("role"),
         status = o.optString("status"),
         manualRequestExpiresAt = o.optString("manual_request_expires_at", "").ifBlank { null },
+        boardingAssistance = o.optBoolean("boarding_assistance"),
         overbookingReportDriverId = o.optInt("overbooking_report_driver_id"),
         detourReportAvailable = o.opt("detour_report_available") == true,
         scheduleOffer = o.optJSONObject("schedule_offer")?.toBookingScheduleOffer(),

@@ -657,6 +657,9 @@ internal fun BookingScreen(
             }
             passengerCancellation?.content?.let { content -> item(key = "passenger-cancellation") { content() } }
             passengerScheduleItem(details, detailsSession, ::isBookingDisplayCurrent) { detailsReload++ }
+            if (details?.boardingAssistance == true) {
+                item(key = "boarding-assistance") { BoardingAssistanceNotice() }
+            }
             if (bookingPending) {
                 item { PendingBookingNotice(details?.manualRequestExpiresAt) }
             } else if (bookingCancelled) {

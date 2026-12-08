@@ -73,6 +73,7 @@ interface ManualBookingFields {
   manual_request_expires_at?: string | null;
   large_baggage?: boolean;
   route_detour?: boolean;
+  boarding_assistance?: boolean;
 }
 
 export interface BookingRow extends ManualBookingFields {

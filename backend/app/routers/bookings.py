@@ -443,6 +443,7 @@ class BookingDetailsOut(BaseModel):
     manual_request_expires_at: Optional[datetime] = None
     large_baggage: bool = False
     route_detour: bool = False
+    boarding_assistance: bool = False
     contact_unlocked: bool
     completed_contact_remaining_ms: Optional[int] = None
     from_city: str
@@ -1134,6 +1135,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "manual_request_expires_at": booking.manual_request_expires_at,
         "large_baggage": booking.large_baggage,
         "route_detour": booking.route_detour,
+        "boarding_assistance": ride_booking_policy.boarding_assistance_visible(booking),
         "contact_unlocked": unlocked,
         "completed_contact_remaining_ms": _completed_contact_remaining_ms(booking, ride, now) if unlocked else None,
         "from_city": ride.from_city,
@@ -2793,6 +2795,7 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
             "manual_request_expires_at": b.manual_request_expires_at,
             "large_baggage": b.large_baggage,
             "route_detour": b.route_detour,
+            "boarding_assistance": ride_booking_policy.boarding_assistance_visible(b),
             "completed_contact_remaining_ms": _completed_contact_remaining_ms(b, ride, now) if stop_visible else None,
             # 0 = ещё не оценивал. Иначе — сколько звёзд поставил (оценку можно изменить).
             "my_stars": my_stars.get(b.id, 0),

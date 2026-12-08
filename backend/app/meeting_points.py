@@ -20,7 +20,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 from datetime import datetime
 
-from . import ride_stops
+from . import ride_booking_policy, ride_stops
 from .antifraud import moderate_open_text
 from .config import settings
 from .errors import herr
@@ -210,6 +210,7 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     status = booking.status.value if hasattr(booking.status, "value") else str(booking.status)
     is_passenger = booking.passenger_id == viewer_id
     is_driver = ride.driver_id == viewer_id
+    out["boarding_assistance"] = (is_passenger or is_driver) and ride_booking_policy.boarding_assistance_visible(booking)
     open_for_driver = is_driver and status in ("confirmed", "onboard")
     see_points = is_passenger or open_for_driver
 
@@ -374,6 +375,7 @@ class BookingPublicOut(BaseModel):
     manual_request_expires_at: Optional[datetime] = None
     large_baggage: bool = False
     route_detour: bool = False
+    boarding_assistance: bool = False
     driver_phase: str = ""
     minor_passenger: bool = False
     minor_guardian_name: str = ""
