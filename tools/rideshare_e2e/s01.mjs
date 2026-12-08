@@ -38,13 +38,13 @@ const tripLayout = mode === "client-layout" || mode === "client-layout-request";
 const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
-const recoveryProfile = {
-  lang: process.env.RSACC_LAYOUT_LANG ?? "ba",
+const layoutProfile = {
+  lang: process.env.RSACC_LAYOUT_LANG ?? (publicationLayout ? "ru" : "ba"),
   theme: process.env.RSACC_LAYOUT_THEME ?? "dark",
 };
-if (layoutRecovery && (!["ru", "ba"].includes(recoveryProfile.lang) ||
-    !["light", "dark"].includes(recoveryProfile.theme))) {
-  throw new Error("Choose a supported recovery layout language and theme");
+if ((layoutRecovery || publicationLayout) && (!["ru", "ba"].includes(layoutProfile.lang) ||
+    !["light", "dark"].includes(layoutProfile.theme))) {
+  throw new Error("Choose a supported layout language and theme");
 }
 if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
@@ -58,7 +58,7 @@ if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(pass
 }
 const requirement = layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...(layoutRecovery && { appearance: recoveryProfile }) });
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -177,8 +177,11 @@ await runScenario(sc, async () => {
     if (pair === "A") {
       await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date, seats: 3, price: PRICE, stops: R.stops });
     } else {
-      const publish = beforePublish => AF.publishRide({ from: R.from, to: R.to, stops: R.stops, hh: depart.hh, mm: depart.mm, day: depart.day, seats: 3, price: PRICE, beforePublish });
-      if (publicationLayout) await verifyAndroidPublicationLayout(sc, publish);
+      const publish = (lang, beforePublish) => AF.publishRide({
+        from: R.from, to: R.to, stops: R.stops, hh: depart.hh, mm: depart.mm, day: depart.day,
+        seats: 3, price: PRICE, lang, beforePublish,
+      });
+      if (publicationLayout) await verifyAndroidPublicationLayout(sc, layoutProfile, publish);
       else await publish();
     }
   });
@@ -218,8 +221,8 @@ await runScenario(sc, async () => {
     let runRecovery;
     if (layoutRecovery) {
       runRecovery = pair === "A"
-        ? run => verifyAndroidRecoveryLayout(sc, recoveryProfile, run)
-        : run => verifyPwaRecoveryLayout(sc, page, recoveryProfile, run);
+        ? run => verifyAndroidRecoveryLayout(sc, layoutProfile, run)
+        : run => verifyPwaRecoveryLayout(sc, page, layoutProfile, run);
     }
     const inspectOffer = mode === "client-layout-request"
       ? ({ request }) => layoutPhase("offered", { requestId: request.id })
