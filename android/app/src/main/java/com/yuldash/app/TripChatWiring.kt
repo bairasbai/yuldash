@@ -54,7 +54,16 @@ internal class TripChatTexts(
     val voiceSaved: String,
     val photoUploadFail: String = chatSendFail,
     val voiceUploadFail: String = chatSendFail,
-)
+) {
+    fun attachmentError(error: Throwable, voice: Boolean, retry: Boolean): String {
+        val fallback = when {
+            retry -> chatActionFail
+            voice -> voiceUploadFail
+            else -> photoUploadFail
+        }
+        return tripChatMutationFailure(error, fallback)
+    }
+}
 
 @Composable
 internal fun rememberTripChatTexts(queued: String, queueSaveFail: String): State<TripChatTexts> = rememberUpdatedState(
