@@ -654,6 +654,7 @@ class Booking(SQLModel, table=True):
     manual_request_expires_at: Optional[datetime] = None
     large_baggage: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     route_detour: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    boarding_assistance: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     driver_phase: str = ""           # подфаза активной поездки от водителя: "" / departed / arriving (для live-баннера пассажиру)
     # Едет несовершеннолетний (2026-08-07). До этого возраст не спрашивался нигде: подросток
     # регистрировался и садился к незнакомому человеку, а водитель об этом не знал и отвечал бы

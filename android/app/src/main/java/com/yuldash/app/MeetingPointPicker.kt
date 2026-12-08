@@ -322,6 +322,16 @@ internal class BookingMeetingDraft(
         alighting = meetingAfterStopChange(dropoff, next, alighting)
         dropoff = next
     }
+
+    fun refreshRoute(previous: Ride, updated: Ride) {
+        if (routePlaces(previous) == routePlaces(updated)) return
+        meeting = null
+        alighting = null
+        if (!segmentReady(updated, pickup, dropoff)) {
+            pickup = initialPickupStop(updated)
+            dropoff = initialDropoffStop(updated)
+        }
+    }
 }
 
 @Composable

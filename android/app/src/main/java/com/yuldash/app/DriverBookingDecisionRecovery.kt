@@ -67,6 +67,7 @@ internal class DriverCabinetBoardingActions {
 internal data class DriverDecisionUi(
     val blocked: (Int) -> Boolean,
     val confirm: (Int) -> Unit,
+    val confirmAssisted: (Int) -> Unit,
     val decline: (Int) -> Unit,
     val noShow: suspend (Int) -> Result<BookingDecisionOutcome>,
     val driverStatus: suspend (Int, BookingDecisionAction) -> Result<BookingDecisionOutcome>,
@@ -189,7 +190,7 @@ internal fun rememberDriverDecisionRecovery(
                 }
                 pending.forEach { decision ->
                     val label = when (decision.action) {
-                        BookingDecisionAction.Confirm -> appText("Подтверждение брони", "Бронды раҫлау")
+                        BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted -> appText("Подтверждение брони", "Бронды раҫлау")
                         BookingDecisionAction.NoShow -> appText("Отметка о неявке", "Килмәү билдәһе")
                         BookingDecisionAction.Boarded -> appText("Отметка о посадке", "Ултырыу билдәһе")
                         BookingDecisionAction.DriverDone -> appText("Отметка о завершении", "Тамамлау билдәһе")
@@ -236,6 +237,9 @@ internal fun rememberDriverDecisionRecovery(
     return DriverDecisionUi(
         blocked = blocked,
         confirm = { id -> launch(id, BookingDecisionAction.Confirm) { BookingDecisionApi.decide(generation, id, BookingDecisionAction.Confirm) } },
+        confirmAssisted = { id -> launch(id, BookingDecisionAction.ConfirmAssisted) {
+            BookingDecisionApi.decide(generation, id, BookingDecisionAction.ConfirmAssisted)
+        } },
         decline = { id -> launch(id, BookingDecisionAction.Decline) { BookingDecisionApi.decide(generation, id, BookingDecisionAction.Decline) } },
         noShow = { id -> performStage(id, BookingDecisionAction.NoShow) },
         driverStatus = performStage,

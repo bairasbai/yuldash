@@ -83,6 +83,39 @@ class BookingCommandApiTest {
         assertEquals(original, replay.body.readUtf8())
     }
 
+    @Test fun boardingAssistanceCannotFallBackToAnOrdinaryBooking() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"traveler_name":true}"""))
+        val unsupported = ApiClient.bookWithStatus(73, 1, boardingAssistance = true).exceptionOrNull() as CommandIntent.Failure
+        assertEquals("booking_boarding_assistance_unavailable", unsupported.rejectionCode)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/capabilities", request().path)
+        assertTrue(BookingCommandApi.savedBookingCommands(generation()).getOrThrow().isEmpty())
+
+        server.enqueue(MockResponse().setBody("""{"boarding_assistance":true}"""))
+        server.enqueue(MockResponse().setResponseCode(404))
+        val firstFailure = ApiClient.bookWithStatus(73, 1, boardingAssistance = true).exceptionOrNull() as CommandIntent.Failure
+        assertEquals(CommandIntent.Problem.Unknown, firstFailure.problem)
+        assertEquals("/bookings/capabilities", request().path)
+        val first = request()
+        val bytes = first.body.readUtf8()
+        val saved = slot()
+        assertEquals("/bookings/with-boarding-assistance/commands/v1", first.path)
+        assertTrue(JSONObject(bytes).getBoolean("boarding_assistance"))
+        assertTrue(saved.bookingTerms?.boardingAssistance == true)
+
+        startBookingCommandSession(server)
+        assertEquals(saved, slot())
+        assertEquals("/me", request().path)
+        assertTrue(ApiClient.bookWithStatus(73, 1, previousKey = saved.key, retry = true).isFailure)
+        server.enqueue(bookingCommandResponse(73, "pending"))
+        assertEquals("pending", ApiClient.bookWithStatus(73, 1, previousKey = saved.key,
+            retry = true, boardingAssistance = true).getOrThrow().status)
+        val repeat = request()
+        assertEquals(first.path, repeat.path)
+        assertEquals(saved.key, repeat.getHeader("Idempotency-Key"))
+        assertEquals(bytes, repeat.body.readUtf8())
+    }
+
     @Test fun lostReplyAndRestartKeepExactKeyAndReturnActualCancellation() = runBlocking {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         val failure = ApiClient.bookWithStatus(73, 2, pickupStop = "Өфө").exceptionOrNull() as CommandIntent.Failure

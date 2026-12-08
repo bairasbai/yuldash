@@ -22,12 +22,14 @@ export interface PublicBookingSelection {
   frontSeat?: boolean;
   largeBaggage?: boolean;
   routeDetour?: boolean;
+  boardingAssistance?: true;
 }
 export interface BookingCommand extends CommandSlot {
   rideId: number;
   /** Missing on old rows. Null means the original request omitted the version. */
   expectedTermsVersion?: number | null;
   forAnother?: true;
+  boardingAssistance?: true;
   publicSelection?: PublicBookingSelection;
 }
 export interface RidePublication extends CommandSlot {
@@ -109,7 +111,7 @@ export function readPendingBookingCommands(owner: BookingCommandOwner): Promise<
 type Reservation = { status: "reserved" | "existing"; command: BookingCommand } | { status: "full" };
 export function reserveBookingCommand(
   owner: BookingCommandOwner, rideId: number, hash: string, replaceKey?: string, expectedTermsVersion?: number | null,
-  forAnother = false, publicSelection?: PublicBookingSelection,
+  forAnother = false, publicSelection?: PublicBookingSelection, boardingAssistance = false,
 ): Promise<Reservation> {
   return transaction<Reservation>(owner, rows => {
     const prior = rows.find(row => row.rideId === rideId);
@@ -126,6 +128,7 @@ export function reserveBookingCommand(
       rideId, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), hash, createdAt: Date.now(), state: "unknown",
       ...(expectedTermsVersion !== undefined ? { expectedTermsVersion } : {}),
       ...(forAnother ? { forAnother: true as const } : {}),
+      ...(boardingAssistance ? { boardingAssistance: true as const } : {}),
       ...(publicSelection ? { publicSelection } : {}),
     };
     updated.push(command);
@@ -259,7 +262,7 @@ export function releaseRideSeries(owner: BookingCommandOwner, series: RideSeries
 }
 
 
-export type BookingDecisionAction = "confirm" | "decline" | "passenger_cancel";
+export type BookingDecisionAction = "confirm" | "confirm_assisted" | "decline" | "passenger_cancel";
 export interface BookingDecision extends CommandSlot {
   bookingId: number;
   action: BookingDecisionAction;

@@ -12,6 +12,7 @@ internal data class BookingCommandOutcome(
         const val SCOPE = "booking.create"
         const val PATH = "/bookings/commands/v1"
         const val FOR_ANOTHER_PATH = "/bookings/for-another/commands/v1"
+        const val BOARDING_ASSISTANCE_PATH = "/bookings/with-boarding-assistance/commands/v1"
 
         fun booking(response: JSONObject, rideId: Int, userId: Int): BookingCreatedDto {
             val id = response.getInt("id")

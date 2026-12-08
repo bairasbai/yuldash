@@ -362,6 +362,10 @@ class BookIn(BaseModel):
         return None if value is None else normalize_traveler_name(value)
 
 
+class AssistedBookIn(BookIn):
+    boarding_assistance: Literal[True]
+
+
 # Отказ, когда переднее уже обещано другому пассажиру. Один текст на проверку и на барьер базы.
 FRONT_SEAT_TAKEN = ("Переднее место уже занято", "Алғы урын инде алынған")
 
@@ -443,6 +447,7 @@ class BookingDetailsOut(BaseModel):
     manual_request_expires_at: Optional[datetime] = None
     large_baggage: bool = False
     route_detour: bool = False
+    boarding_assistance: bool = False
     contact_unlocked: bool
     completed_contact_remaining_ms: Optional[int] = None
     from_city: str
@@ -536,7 +541,9 @@ def _booking_retry(existing, body, pickup_stop, dropoff_stop, meet=None, alight=
         )
     ):
         raise idempotency.BookingTravelerConflict(existing)
-    if (body.large_baggage and not existing.large_baggage) or (body.route_detour and not existing.route_detour):
+    if ((body.large_baggage and not existing.large_baggage) or
+        (body.route_detour and not existing.route_detour) or
+        (isinstance(body, AssistedBookIn) and not existing.boarding_assistance)):
         raise _pickup_refusal(
             409, "booking_manual_options_conflict",
             "У тебя уже есть бронь с другими условиями. Открой её, чтобы связаться с водителем.",
@@ -606,7 +613,18 @@ def _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, mee
 @router.get("/bookings/capabilities")
 def booking_capabilities(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return {"traveler_name": True}
+    capabilities = {"traveler_name": True}
+    if ride_booking_policy.boarding_assistance_enabled():
+        capabilities["boarding_assistance"] = True
+    return capabilities
+
+
+@router.post("/bookings/with-boarding-assistance/commands/v1", response_model=meeting_points.BookingPublicOut,
+             dependencies=[Depends(idempotency.require_wire_command)])
+def book_with_boarding_assistance(body: AssistedBookIn, user: User = Depends(current_user),
+                                  session: Session = Depends(get_session), keyed_body: idempotency.KeyedBody = None):
+    # A client must never fall back to the ordinary URL if a server does not support this request.
+    return book(body, user, session, keyed_body)
 
 
 # Новый клиент отправляет «Еду не я» только на этот адрес. Старый сервер ответит
@@ -776,8 +794,13 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
     policy_enabled = ride_booking_policy.uses_v52_policy(ride)
+    boarding_assistance = isinstance(body, AssistedBookIn)
+    if boarding_assistance and (not policy_enabled or not ride_booking_policy.boarding_assistance_enabled()):
+        raise herr(409, "Просьба о помощи при посадке пока недоступна.",
+                   "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.", code="booking_boarding_assistance_unavailable")
     booking_time = utcnow()
-    passenger_needs_review = body.large_baggage or body.route_detour or body.minor_passenger or body.traveler_name is not None
+    passenger_needs_review = (body.large_baggage or body.route_detour or body.minor_passenger or
+                              body.traveler_name is not None or boarding_assistance)
     requires_manual = policy_enabled and ride_booking_policy.needs_manual_confirmation(
         ride, booking_time, passenger_needs_review=passenger_needs_review,
     )
@@ -855,7 +878,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         status=BookingStatus.confirmed if instant else BookingStatus.pending,
         confirmed_at=booking_time if instant else None,
         manual_request_expires_at=manual_until,
-        large_baggage=body.large_baggage, route_detour=body.route_detour,
+        large_baggage=body.large_baggage, route_detour=body.route_detour, boarding_assistance=boarding_assistance,
         pay_method=pay_method, pay_amount=pay_amount,
         minor_passenger=bool(body.minor_passenger),
         minor_guardian_name=guardian_name, minor_guardian_phone=guardian_phone,
@@ -1134,6 +1157,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "manual_request_expires_at": booking.manual_request_expires_at,
         "large_baggage": booking.large_baggage,
         "route_detour": booking.route_detour,
+        "boarding_assistance": ride_booking_policy.boarding_assistance_visible(booking),
         "contact_unlocked": unlocked,
         "completed_contact_remaining_ms": _completed_contact_remaining_ms(booking, ride, now) if unlocked else None,
         "from_city": ride.from_city,
@@ -2021,6 +2045,20 @@ def _booking_out(session: Session, booking: Booking, ride: Ride, viewer_id: int)
     return meeting_points.booking_public_dto(session, booking, ride, viewer_id)
 
 
+class AssistedConfirmIn(BaseModel):
+    boarding_assistance_seen: Literal[True]
+
+
+@router.post("/bookings/{booking_id}/commands/v1/confirm-boarding-assistance", response_model=meeting_points.BookingPublicOut,
+             dependencies=[Depends(idempotency.require_wire_command)])
+def confirm_booking_with_boarding_assistance(booking_id: int, body: AssistedConfirmIn, user: User = Depends(current_user),
+                                             session: Session = Depends(get_session), keyed_body: idempotency.KeyedBody = None):
+    command = keyed_body.command(idempotency.Scope.BOOKING_CONFIRM, booking_id, body)
+    return idempotency.execute(session, user.id, command, lambda: _confirm_booking(
+        booking_id, user, session, keyed=True, boarding_assistance_seen=body.boarding_assistance_seen,
+    ))
+
+
 @router.post("/bookings/{booking_id}/commands/v1/confirm", response_model=meeting_points.BookingPublicOut,
              dependencies=[Depends(idempotency.require_wire_command_without_body)])
 @router.post("/bookings/{booking_id}/confirm", response_model=meeting_points.BookingPublicOut)
@@ -2032,12 +2070,15 @@ def confirm_booking(booking_id: int, user: User = Depends(current_user), session
     return idempotency.execute(session, user.id, command, lambda: _confirm_booking(booking_id, user, session, keyed=True))
 
 
-def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bool = False):
+def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bool = False, boarding_assistance_seen: bool = False):
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
         raise herr(403, "Подтвердить бронь может только водитель", "Броньды тик водитель генә раҫлай ала")
     if keyed and is_blocked(session, user.id, booking.passenger_id):
         raise herr(403, "Недоступно", "Мөмкин түгел")
+    if boarding_assistance_seen and not booking.boarding_assistance:
+        raise herr(409, "В этой брони нет просьбы о помощи при посадке. Обнови экран.",
+                   "Был брондә ултырыуҙа ярҙам һорауы юҡ. Экранды яңырт.", code="booking_boarding_assistance_changed")
     if booking.status == BookingStatus.confirmed:
         return _booking_result(session, booking, ride, user.id, keyed)
     if booking.status == BookingStatus.cancelled and booking.cancel_reason in (
@@ -2048,6 +2089,9 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     if booking.status != BookingStatus.pending:
         raise herr(400, "Эту бронь уже нельзя подтвердить", "Был бронде инде раҫлап булмай",
                    code="booking_cannot_confirm" if keyed else None)
+    if booking.boarding_assistance and not boarding_assistance_seen:
+        raise herr(409, "Чтобы подтвердить просьбу о помощи, обнови приложение или открой бронь на сайте.",
+                   "Ярҙәм һорауын раҫлау өсөн ҡушымтаны яңырт йәки бронде сайтта ас.", code="booking_boarding_assistance_ack_required")
     guard_rideshare(ride.category)
     rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
     ride_reschedule.require_answer(booking)
@@ -2793,6 +2837,7 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
             "manual_request_expires_at": b.manual_request_expires_at,
             "large_baggage": b.large_baggage,
             "route_detour": b.route_detour,
+            "boarding_assistance": ride_booking_policy.boarding_assistance_visible(b),
             "completed_contact_remaining_ms": _completed_contact_remaining_ms(b, ride, now) if stop_visible else None,
             # 0 = ещё не оценивал. Иначе — сколько звёзд поставил (оценку можно изменить).
             "my_stars": my_stars.get(b.id, 0),

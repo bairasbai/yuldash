@@ -332,6 +332,9 @@ export default function BookingScreen() {
               driverName={d.driver_name} stage="cancelled" />
           )}
 
+          {d.boarding_assistance && (
+            <p className="sheet__note">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
+          )}
           {d.role === "passenger" && d.status === "pending" && d.manual_request_expires_at && (
             <p role="status" className="sheet__note">
               {appText("Место будет за тобой после подтверждения водителя.",
