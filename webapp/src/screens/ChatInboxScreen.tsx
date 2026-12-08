@@ -14,13 +14,14 @@ import { fetchConversations, type Conversation } from "../api/chat";
 import { fetchMyRequests, type RideRequestRow } from "../api/requests";
 import { fetchNotifUnread } from "../api/notifications";
 import { EmptyStateCard, RideCardSkeleton } from "../components/States";
+import RequireAuth from "../components/RequireAuth";
 import ScreenHeader from "../components/ScreenHeader";
 import { IconChat, IconRequest, IconSettings, IconShield } from "../components/Icons";
 import { YuChat } from "../components/BrandIcons";
 import { pluralRu } from "../utils/format";
 import { formatDepart } from "../components/NearbyRideCard";
 
-type Status = "loading" | "error" | "soon" | "ready" | "guest";
+type Status = "loading" | "error" | "soon" | "ready";
 type Tab = "active" | "requests";
 
 /** ChatCard: аватар 58, имя 19 Bold + галочка, подзаголовок 16 Bold, сообщение 14 muted, время справа. */
@@ -78,7 +79,39 @@ function ChatCard({
 export default function ChatInboxScreen() {
   const { appText, t } = useLang();
   const navigate = useNavigate();
-  const { isAuthed } = useAuth();
+  const { status, user } = useAuth();
+
+  return (
+    <>
+      <ScreenHeader title={t("navChat")} subtitle={appText("Общайся по активным поездкам и заявкам", "Актив сәфәрҙәр һәм заявкалар буйынса аралаш")} />
+      {status === "guest" ? (
+        <div className="state" style={{ paddingTop: 32 }}>
+          <div className="state__icon">
+            <YuChat size={36} />
+          </div>
+          <h2>{appText("Войди, чтобы переписываться", "Яҙышыр өсөн ин")}</h2>
+          <p>
+            {appText(
+              "Здесь появятся переписки с попутчиками — по каждой поездке своя.",
+              "Бында юлдаштар менән яҙышыу күренәсәк — һәр сәфәр буйынса үҙенеке."
+            )}
+          </p>
+          <button type="button" className="btn-primary" onClick={() => navigate("/login")}>
+            {appText("Войти", "Инеү")}
+          </button>
+        </div>
+      ) : (
+        <RequireAuth>
+          <ChatInboxContent key={user?.id} />
+        </RequireAuth>
+      )}
+    </>
+  );
+}
+
+function ChatInboxContent() {
+  const { appText, t } = useLang();
+  const navigate = useNavigate();
 
   const [tab, setTab] = useState<Tab>("active");
   const [status, setStatus] = useState<Status>("loading");
@@ -91,12 +124,6 @@ export default function ChatInboxScreen() {
   const [notifUnread, setNotifUnread] = useState(0);
 
   const load = useCallback((signal?: AbortSignal) => {
-    // Вкладка «Чаты» видна и гостю. Раньше он получал от сервера отказ и читал
-    // «Ошибка» — как будто сайт сломался. «Сначала войди» — совсем другое дело.
-    if (!isAuthed) {
-      setStatus("guest");
-      return;
-    }
     setStatus("loading");
     fetchConversations(signal)
       .then((list) => {
@@ -123,7 +150,7 @@ export default function ChatInboxScreen() {
     fetchNotifUnread(signal)
       .then(setNotifUnread)
       .catch(() => {});
-  }, [isAuthed]); // вошёл прямо отсюда — экран должен сам перезагрузиться
+  }, []);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -151,29 +178,7 @@ export default function ChatInboxScreen() {
   }
 
   return (
-    <>
-      <ScreenHeader title={t("navChat")} subtitle={appText("Общайся по активным поездкам и заявкам", "Актив сәфәрҙәр һәм заявкалар буйынса аралаш")} />
-
-      {status === "guest" && (
-        <div className="state" style={{ paddingTop: 32 }}>
-          <div className="state__icon">
-            <YuChat size={36} />
-          </div>
-          <h2>{appText("Войди, чтобы переписываться", "Яҙышыр өсөн ин")}</h2>
-          <p>
-            {appText(
-              "Здесь появятся переписки с попутчиками — по каждой поездке своя.",
-              "Бында юлдаштар менән яҙышыу күренәсәк — һәр сәфәр буйынса үҙенеке."
-            )}
-          </p>
-          <button type="button" className="btn-primary" onClick={() => navigate("/login")}>
-            {appText("Войти", "Инеү")}
-          </button>
-        </div>
-      )}
-
-      {status !== "guest" && (
-        <div className="chat-inbox">
+    <div className="chat-inbox">
           {/* Три кнопки FilledTonal: выбранная — мята с зелёной иконкой; «Система» уводит в уведомления. */}
           <div className="chat-tabs" role="tablist">
             {tabs.map((tb) => {
@@ -291,8 +296,6 @@ export default function ChatInboxScreen() {
               <small>{appText("Мы бережём твою безопасность", "Беҙ һинең хәүефһеҙлегеңде һаҡлайбыҙ")}</small>
             </span>
           </div>
-        </div>
-      )}
-    </>
+    </div>
   );
 }
