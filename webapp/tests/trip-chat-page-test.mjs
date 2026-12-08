@@ -199,11 +199,11 @@ check(/ResizeObserver/.test(screenCode), "клавиатура/фото поме
     "подсказка «Установи на экран» не лежит поверх строки ввода"
   );
   check(
-    app.includes('matchPath("/request", pathname) || matchPath("/create-ride", pathname)'),
+    app.includes('matchPath("/request", pathname) || matchPath("/create-ride", pathname)') && /\binPublicationForm\b/.test(installHidden),
     "подсказка установки скрыта на формах заявки и публикации рейса"
   );
   check(
-    app.includes('matchPath("/profile", pathname) || matchPath("/trusted", pathname)'),
+    app.includes('matchPath("/profile", pathname) || matchPath("/trusted", pathname)') && /\binProfileOrTrustedContacts\b/.test(installHidden),
     "подсказка установки не перекрывает выход и форму доверенных контактов"
   );
   check(
