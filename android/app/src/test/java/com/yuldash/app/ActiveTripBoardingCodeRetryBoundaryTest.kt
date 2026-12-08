@@ -247,7 +247,12 @@ class ActiveTripBoardingCodeRetryBoundaryTest {
         val rolePath = "GET /bookings/42/role"
         val detailsCount = requests.count { it.first == detailsPath }
         assertTrue(savedAt > 0L)
-        assertTrue(detailsCount > 0)
+        // Preparation called the real fixture endpoint; the screen can reuse that accepted DETAILS.
+        assertTrue("Setup accepted DETAILS for this booking", preparationRequests.contains(detailsPath))
+        assertEquals(42, accepted.details.bookingId)
+        assertEquals(1042, accepted.details.rideId)
+        assertTrue(OfflineTripSnapshots.privateDetails(accepted.details))
+        assertTrue(accepted.permit?.inputRoute?.valid == true)
         release.countDown()
         waitFor { JSONObject(requireNotNull(disk())).optString("boarding_code") == "5678" }
         waitFor { compose.onAllNodesWithText("5678").fetchSemanticsNodes().isNotEmpty() }
