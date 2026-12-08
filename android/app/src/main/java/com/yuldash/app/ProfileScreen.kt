@@ -1753,6 +1753,7 @@ internal fun DriverCabinetScreen(
             archiveError = archiveError,
             onRetryArchive = { loadArchive() },
             onConfirmBooking = bookingDecision.confirm,
+            onConfirmAssistedBooking = bookingDecision.confirmAssisted,
             onRejectBooking = bookingDecision.decline,
             bookingDecisionBlocked = bookingDecision.blocked,
             driverStageDecisions = bookingDecision,
@@ -2938,6 +2939,7 @@ internal fun DriverCabinetContent(
     archiveError: Boolean = false,
     onRetryArchive: () -> Unit = {},
     onConfirmBooking: (Int) -> Unit = {},   // F2: подтвердить бронь (id) — пассажиру откроются телефон/точка
+    onConfirmAssistedBooking: (Int) -> Unit = {},
     onRejectBooking: (Int) -> Unit = {},    // F2: отклонить бронь (id) — места вернутся в поездку
     bookingDecisionBlocked: (Int) -> Boolean = { false },
     driverStageDecisions: DriverDecisionUi? = null,
@@ -3277,13 +3279,9 @@ internal fun DriverCabinetContent(
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onConfirmBooking(b.bookingId) },
-                                enabled = !bookingDecisionBlocked(b.bookingId),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),   // как «Отклонить» рядом — пара одной высоты
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)
-                            ) { Text(appText("Подтвердить", "Раҫлау"), fontWeight = FontWeight.Bold) }
+                            ConfirmDriverBookingButton(b.boardingAssistance, !bookingDecisionBlocked(b.bookingId), Modifier.weight(1f)) {
+                                if (b.boardingAssistance) onConfirmAssistedBooking(b.bookingId) else onConfirmBooking(b.bookingId)
+                            }
                             DeclineBookingButton(b.passengerName, { onRejectBooking(b.bookingId) }, Modifier.weight(1f), enabled = !bookingDecisionBlocked(b.bookingId))   // сперва «Отклонить бронь?»
                         }
                     }

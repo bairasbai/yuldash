@@ -96,6 +96,7 @@ export interface Ride {
   boarding_closed?: boolean;
   seat_review?: RideSeatReview | null;
   direct_booking_policy_v52?: boolean;
+  boarding_assistance_available?: boolean;
   segment_price?: number | null;
 }
 

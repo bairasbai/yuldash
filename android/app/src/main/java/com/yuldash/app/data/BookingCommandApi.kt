@@ -30,16 +30,21 @@ internal object BookingCommandApi {
                      onPrepared: ((String, String) -> Unit)? = null): Result<BookingCreatedDto> {
         val owner = commandOwner(expectedGeneration).getOrElse { return Result.failure(it) }
         val forAnother = body.has("traveler_name")
-        if (forAnother && !retry) {
+        val boardingAssistance = body.opt("boarding_assistance") == true
+        if ((forAnother || boardingAssistance) && !retry) {
             val capability = ApiClient.bookingCommandRequest("GET", "/bookings/capabilities", null,
                 owner.generation, owner.base)
             val error = capability.exceptionOrNull()
             if (error != null && (error !is ApiException || error.status !in setOf(404, 405))) {
                 return Result.failure(error)
             }
-            if (capability.getOrNull()?.opt("traveler_name") != true) {
+            if (forAnother && capability.getOrNull()?.opt("traveler_name") != true) {
                 return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected,
                     rejectionCode = "booking_traveler_unsupported"))
+            }
+            if (boardingAssistance && capability.getOrNull()?.opt("boarding_assistance") != true) {
+                return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected,
+                    rejectionCode = "booking_boarding_assistance_unavailable"))
             }
         }
         val (snapshot, slot) = withBookingCommands(owner) {
@@ -51,14 +56,18 @@ internal object BookingCommandApi {
             val currentTerms = CommandIntent.BookingTerms(
                 if (body.isNull("expected_terms_version")) null else body.getLong("expected_terms_version"),
                 forAnother,
+                boardingAssistance,
             )
             val snapshot = bookingCommandSnapshot(rideId, body, originalTerms)
             snapshot to prepare(owner.account, rideId, snapshot.payloadHash, previousKey, retry, currentTerms)
         }.getOrElse { return Result.failure(it) }
         val wireBody = checkNotNull(snapshot.wireBody)
         onPrepared?.invoke(slot.key, wireBody)
-        val path = if (slot.bookingTerms?.forAnother == true) BookingCommandOutcome.FOR_ANOTHER_PATH
-            else BookingCommandOutcome.PATH
+        val path = when {
+            slot.bookingTerms?.boardingAssistance == true -> BookingCommandOutcome.BOARDING_ASSISTANCE_PATH
+            slot.bookingTerms?.forAnother == true -> BookingCommandOutcome.FOR_ANOTHER_PATH
+            else -> BookingCommandOutcome.PATH
+        }
         val response = ApiClient.bookingCommandRequest("POST", path, wireBody,
             owner.generation, owner.base, slot.key)
             .mapCatching { BookingCommandOutcome.booking(it, rideId, owner.userId) }
@@ -72,9 +81,9 @@ internal object BookingCommandApi {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Unknown, slot))
         }
         val refusal = response.exceptionOrNull() as? ApiException
-        if (forAnother && refusal?.status in setOf(404, 405)) {
+        if ((forAnother || boardingAssistance) && refusal?.status in setOf(404, 405)) {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Unknown, slot,
-                rejectionCode = "booking_traveler_unsupported"))
+                rejectionCode = if (boardingAssistance) "booking_boarding_assistance_unavailable" else "booking_traveler_unsupported"))
         }
         if (refusal != null && refusal.status in 400..499 && refusal.status !in setOf(401, 404, 405, 408, 429)) {
             val receipt = reconcileBookingCommand(owner, slot, close = false).getOrNull()
@@ -258,7 +267,7 @@ internal fun bookingPayload(
     guardianName: String, guardianPhone: String, frontSeat: Boolean, pickupStop: String?, dropoffStop: String?,
     expectedPrice: Int?, expectedTermsVersion: Long?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String? = null,
-    largeBaggage: Boolean = false, routeDetour: Boolean = false,
+    largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
 ): JSONObject = JSONObject().put("ride_id", rideId).put("seats", seats)
         .put("pay_method", payMethod)
         .put("pay_amount", payAmount ?: JSONObject.NULL)
@@ -266,6 +275,7 @@ internal fun bookingPayload(
             if (frontSeat) put("front_seat", true)
             if (largeBaggage) put("large_baggage", true)
             if (routeDetour) put("route_detour", true)
+            if (boardingAssistance) put("boarding_assistance", true)
             if (travelerName != null) put("traveler_name", travelerName)
             if (pickupStop != null) put("pickup_stop", pickupStop)
             if (dropoffStop != null) put("dropoff_stop", dropoffStop)

@@ -67,6 +67,30 @@ class DriverBookingDecisionApiTest {
         assertTrue(pending().isEmpty())
     }
 
+    @Test fun assistedConfirmationReplaysTheAcknowledgementAfterRestart() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.ConfirmAssisted).isFailure)
+        assertEquals("/me", request().path)
+        val first = request()
+        val body = first.body.readUtf8()
+        assertEquals("/bookings/21/commands/v1/confirm-boarding-assistance", first.path)
+        assertTrue(JSONObject(body).getBoolean("boarding_assistance_seen"))
+        val saved = pending().single()
+        assertEquals(BookingDecisionAction.ConfirmAssisted, saved.action)
+        assertEquals(saved.key, first.getHeader("Idempotency-Key"))
+
+        startBookingCommandSession(server)
+        assertEquals(saved, pending().single())
+        assertEquals("/me", request().path)
+        server.enqueue(json("""{"id":21,"ride_id":4,"passenger_id":8,"status":"confirmed"}"""))
+        assertEquals("confirmed", BookingDecisionApi.repeat(generation(), saved).getOrThrow().bookingStatus)
+        val repeated = request()
+        assertEquals(first.path, repeated.path)
+        assertEquals(saved.key, repeated.getHeader("Idempotency-Key"))
+        assertEquals(body, repeated.body.readUtf8())
+        assertTrue(pending().isEmpty())
+    }
+
     private fun noShowBooking() = """{"id":21,"ride_id":4,"passenger_id":8,"status":"cancelled","no_show":true}"""
 
     @Test fun appliedConfirmationAllowsBodylessNoShowAndTheSameKeySurvivesTwoLostReplies() = runBlocking {

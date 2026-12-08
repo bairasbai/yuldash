@@ -41,6 +41,11 @@ class GuestBookingDraftTest {
         assertFalse(draft.restore(ride).forAnother)
     }
 
+    @Test fun keepsBoardingAssistanceSelectedIfAvailabilityChangesDuringLogin() {
+        val restored = draft.copy(boardingAssistance = true).restore(ride.copy(boardingAssistanceAvailable = false))
+        assertTrue(restored.boardingAssistance)
+    }
+
     @Test fun asksForReviewOfRemovedStopsAndNewRestrictions() {
         val fresh = ride.copy(waypoints = emptyList(), frontSeatAvailable = false, noMinors = true, termsVersion = 4)
         val restored = draft.restore(fresh)

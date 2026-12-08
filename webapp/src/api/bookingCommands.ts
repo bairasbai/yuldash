@@ -10,7 +10,7 @@ export const BOOKING_RETRY_WINDOW = 24 * 60 * 60 * 1000;
 
 const publicBookingFields = new Set([
   "ride_id", "pickup_stop", "dropoff_stop", "seats", "expected_price", "expected_terms_version",
-  "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour",
+  "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour", "boarding_assistance",
 ]);
 
 function optionalUnsignedInteger(value: number | undefined): boolean {
@@ -21,27 +21,34 @@ function publicBookingSelection(body: CreateBookingInput): PublicBookingSelectio
   if (Object.entries(body).some(([field, value]) => value !== undefined && !publicBookingFields.has(field))) return;
   const { pickup_stop: pickup, dropoff_stop: dropoff, seats, expected_price: price,
     pay_method: payMethod, pay_amount: payAmount, front_seat: frontSeat,
-    large_baggage: largeBaggage, route_detour: routeDetour } = body;
-  const place = (value: unknown) => typeof value === "string" && value.length <= 120 && /\p{L}/u.test(value) &&
-    /^[\p{L} .()\-]+$/u.test(value);
+    large_baggage: largeBaggage, route_detour: routeDetour, boarding_assistance: boardingAssistance } = body;
+  const place = (value: unknown) => {
+    if (typeof value !== "string" || value.length > 120 || !/\p{L}/u.test(value)) return false;
+    // Numbered settlement names are already checked against the public route before storage.
+    const name = boardingAssistance ? value.replace(/(^| )\d{1,2}-(?:е|й|я|се|сы)(?= |$)/giu, "$1") : value;
+    return /^[\p{L} .()\-]+$/u.test(name);
+  };
   if (!pickup || !dropoff || pickup === dropoff || !place(pickup) || !place(dropoff) ||
       seats === undefined || !Number.isSafeInteger(seats) || seats < 1 || seats > 8 ||
       !optionalUnsignedInteger(price) || !optionalUnsignedInteger(payAmount) ||
       !optionalUnsignedInteger(body.expected_terms_version) ||
       (payMethod !== undefined && !["cash", "sbp", "negotiate"].includes(payMethod)) ||
+      (boardingAssistance !== undefined && boardingAssistance !== true) ||
       [frontSeat, largeBaggage, routeDetour].some(value => value !== undefined && typeof value !== "boolean")) return;
   return { version: 1, pickup, dropoff, seats, price, payMethod, payAmount, frontSeat,
-    ...(largeBaggage !== undefined && { largeBaggage }), ...(routeDetour !== undefined && { routeDetour }) };
+    ...(largeBaggage !== undefined && { largeBaggage }), ...(routeDetour !== undefined && { routeDetour }),
+    ...(boardingAssistance === true && { boardingAssistance }) };
 }
 
 const publicSelectionFields = new Set([
-  "version", "pickup", "dropoff", "seats", "price", "payMethod", "payAmount", "frontSeat", "largeBaggage", "routeDetour",
+  "version", "pickup", "dropoff", "seats", "price", "payMethod", "payAmount", "frontSeat", "largeBaggage", "routeDetour", "boardingAssistance",
 ]);
 
 export async function restorePublicBookingInput(command: BookingCommand): Promise<CreateBookingInput | undefined> {
   const selection = command.publicSelection;
   const age = Date.now() - command.createdAt;
   if (selection?.version !== 1 || command.forAnother || command.state !== "unknown" ||
+      selection.boardingAssistance !== command.boardingAssistance ||
       !Number.isSafeInteger(command.rideId) || command.rideId < 1 ||
       Object.keys(selection).some(field => !publicSelectionFields.has(field)) ||
       !Number.isSafeInteger(command.createdAt) || age < 0 || age >= BOOKING_RETRY_WINDOW) return;
@@ -51,6 +58,7 @@ export async function restorePublicBookingInput(command: BookingCommand): Promis
     expected_price: selection.price, expected_terms_version: command.expectedTermsVersion ?? undefined,
     ...(selection.largeBaggage !== undefined && { large_baggage: selection.largeBaggage }),
     ...(selection.routeDetour !== undefined && { route_detour: selection.routeDetour }),
+    ...(selection.boardingAssistance === true && { boarding_assistance: true }),
   };
   if (!publicBookingSelection(body)) return;
   const { payloadHash } = await commandFingerprint(BOOKING_COMMAND_SCOPE, command.rideId, body);
@@ -84,7 +92,8 @@ function checkedBooking(value: BookingRow | null, rideId: number, userId: number
 async function sendBookingCommand(
   owner: BookingCommandOwner, command: BookingCommand, body: string, signal: AbortSignal,
 ): Promise<BookingRow> {
-  const path = command.forAnother ? "/bookings/for-another/commands/v1" : "/bookings/commands/v1";
+  const path = command.boardingAssistance ? "/bookings/with-boarding-assistance/commands/v1"
+    : command.forAnother ? "/bookings/for-another/commands/v1" : "/bookings/commands/v1";
   const response = await apiCommand<BookingRow>(path, owner, {
     method: "POST", key: command.key, body, signal,
   });
@@ -102,12 +111,14 @@ export async function createBooking(
 ): Promise<BookingRow> {
   if (!owner) throw new BookingCommandProblem("storage");
   const forAnother = body.traveler_name !== undefined;
-  if (forAnother && !retry) {
+  const boardingAssistance = body.boarding_assistance === true;
+  if ((forAnother || boardingAssistance) && !retry) {
     try {
-      const capability = await apiCommand<{ traveler_name?: boolean }>("/bookings/capabilities", owner, {
+      const capability = await apiCommand<{ traveler_name?: boolean; boarding_assistance?: boolean }>("/bookings/capabilities", owner, {
         method: "GET", signal,
       });
-      if (capability.traveler_name !== true) throw new BookingCommandProblem("unsupported");
+      if ((forAnother && capability.traveler_name !== true) ||
+          (boardingAssistance && capability.boarding_assistance !== true)) throw new BookingCommandProblem("unsupported");
     } catch (error) {
       if (error instanceof ApiError && [404, 405].includes(error.status)) {
         throw new BookingCommandProblem("unsupported");
@@ -130,7 +141,7 @@ export async function createBooking(
     if (snapshot.wireBody === undefined) throw new Error("Missing booking body");
     wireBody = snapshot.wireBody;
     if (current) {
-      if (Boolean(current.forAnother) !== forAnother || current.hash !== snapshot.payloadHash) {
+      if (Boolean(current.forAnother) !== forAnother || Boolean(current.boardingAssistance) !== boardingAssistance || current.hash !== snapshot.payloadHash) {
         throw new BookingCommandProblem("changed", current);
       }
       const age = Date.now() - current.createdAt;
@@ -142,7 +153,7 @@ export async function createBooking(
       const publicSelection = selection && start >= 0 && (publishedRoute?.indexOf(selection.dropoff) ?? -1) > start
         ? selection : undefined;
       const reservation = await reserveBookingCommand(owner, body.ride_id, snapshot.payloadHash,
-        prior && prior.state !== "unknown" ? prior.key : undefined, body.expected_terms_version ?? null, forAnother, publicSelection);
+        prior && prior.state !== "unknown" ? prior.key : undefined, body.expected_terms_version ?? null, forAnother, publicSelection, boardingAssistance);
       if (reservation.status === "full") throw new BookingCommandProblem("full");
       if (reservation.status === "existing") throw new BookingCommandProblem("unknown", reservation.command);
       command = reservation.command;
@@ -156,7 +167,7 @@ export async function createBooking(
     onPrepared?.(command.key, preparedInput);
     return await sendBookingCommand(owner, command, wireBody, signal);
   } catch (error) {
-    if (command.forAnother && error instanceof ApiError && [404, 405].includes(error.status)) {
+    if ((command.forAnother || command.boardingAssistance) && error instanceof ApiError && [404, 405].includes(error.status)) {
       throw new BookingCommandProblem("unsupported", command);
     }
     let result: Outcome | undefined;

@@ -390,7 +390,7 @@ export default function DriverCabinetScreen() {
       {decisions.pending.map(decision => (
         <div className="act-card" key={decision.key}>
           <p>
-            {decision.action === "confirm"
+            {decision.action === "confirm" || decision.action === "confirm_assisted"
               ? appText("Подтверждение брони", "Бронды раҫлау")
               : appText("Отклонение брони", "Бронды кире ҡағыу")} №{decision.bookingId}
           </p>
@@ -617,6 +617,9 @@ export default function DriverCabinetScreen() {
                   )}
                   {b.large_baggage && <p className="act-card__text">{appText("Крупный багаж", "Ҙур багаж")}</p>}
                   {b.route_detour && <p className="act-card__text">{appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк")}</p>}
+                  {b.boarding_assistance && (
+                    <p className="act-card__text">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
+                  )}
                   {/* RS-03 А: точное место есть — до подтверждения виден только этот факт. */}
                   {b.meeting_point_set && (
                     <p className="act-card__text" style={{ margin: "0 0 10px" }}>
@@ -637,9 +640,11 @@ export default function DriverCabinetScreen() {
                       type="button"
                       className="btn-primary"
                       disabled={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id)}
-                      onClick={() => void decisions.answer(b.booking_id, "confirm")}
+                      onClick={() => void decisions.answer(b.booking_id, b.boarding_assistance ? "confirm_assisted" : "confirm")}
                     >
-                      {appText("Подтвердить", "Раҫлау")}
+                      {b.boarding_assistance
+                        ? appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
+                        : appText("Подтвердить", "Раҫлау")}
                     </button>
                     {/* Сперва «Отклонить бронь?» — одним касанием отказ больше не уходит (приёмка 18.10, п.6). */}
                     <DeclineBookingButton

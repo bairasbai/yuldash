@@ -121,6 +121,7 @@ export default function RideSheet({
   const [payMethodsStatus, setPayMethodsStatus] = useState<"ready" | "loading" | "error">("ready");
   const [largeBaggage, setLargeBaggage] = useState(initialGuestOptions?.largeBaggage ?? false);
   const [routeDetour, setRouteDetour] = useState(initialGuestOptions?.routeDetour ?? false);
+  const [boardingAssistance, setBoardingAssistance] = useState(initialGuestOptions?.boardingAssistance ?? false);
   const eff = freshRide ?? ride;
   const driverPayMethods = eff.driver_pay_methods;
   const payMethods: readonly PayMethod[] = [...(driverPayMethods?.length ? driverPayMethods : ["cash", "sbp"] as const), "negotiate"];
@@ -132,7 +133,7 @@ export default function RideSheet({
   const minorConflict = minor && eff.no_minors === true;
   const travelerConflict = forAnother && eff.women_only === true;
   const choiceConflict = frontSeatConflict || minorConflict || travelerConflict;
-  const canRetry = !command?.forAnother || retryInput !== null;
+  const canRetry = !(command?.forAnother || command?.boardingAssistance) || retryInput !== null;
   const available = eff.boarding_closed ? 0 : (seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left);
   const showBookingTerms = !parcelCategory && !ownBooking && !unresolved && !conflictBookingId &&
     (!recoveredBooking || canRebook) && available > 0;
@@ -229,8 +230,10 @@ export default function RideSheet({
       case "gone": return appText("Результат бронирования больше недоступен.", "Бронлау һөҙөмтәһе бүтән асыҡ түгел.");
       case "closed": return appText("Запрос закрыт. Бронь по нему не создана.", "Һорау ябылды. Уның буйынса бронь яһалманы.");
       case "rejected": return bookingRefusalMessage(appText);
-      case "unsupported": return appText("Сервер пока не поддерживает бронь за другого. Попробуй позже.",
-        "Сервер әлегә башҡа кеше өсөн бронлауҙы ҡабул итмәй. Һуңыраҡ ҡабатлап ҡара.");
+      case "unsupported": return boardingAssistance || command?.boardingAssistance
+        ? appText("Просьба о помощи при посадке сейчас недоступна.", "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.")
+        : appText("Сервер пока не поддерживает бронь за другого. Попробуй позже.",
+          "Сервер әлегә башҡа кеше өсөн бронлауҙы ҡабул итмәй. Һуңыраҡ ҡабатлап ҡара.");
       default: return appText("Не удалось подтвердить результат. Проверим, что сохранилось.",
         "Һөҙөмтәне раҫлап булманы. Нимә һаҡланғанын тикшерәйек.");
     }
@@ -277,12 +280,16 @@ export default function RideSheet({
         selectionOwner.current !== `${ownerGeneration}:${ride.id}` || (restoringCommand && !ownBooking)) return;
     if (retry && !canRetry) return;
     if (!retry && !ownBooking && (!isRideCategoryOpen(ride.category, getFeatures()) || payMethodsStatus !== "ready")) return;
+    if (!retry && !ownBooking && boardingAssistance && eff.boarding_assistance_available !== true) {
+      setError(commandMessage("unsupported"));
+      return;
+    }
     if (!isAuthed) {
       if (travelerConflict || seats > available) return;
       const guestBookingNonce = authStatus === "guest"
         ? rememberGuestBookingDraft(ride.id, {
           seats, pickupStop, dropoffStop, meeting: meetPickup, alighting: meetDropoff, frontSeat, minor, forAnother, payMethod,
-          largeBaggage, routeDetour,
+          largeBaggage, routeDetour, boardingAssistance,
         }, ownerGeneration)
         : undefined;
       // All guest choices travel only inside the bounded, one-use draft, never independently in history.
@@ -345,6 +352,7 @@ export default function RideSheet({
         ...(frontSeat ? { front_seat: true } : {}),
         ...(eff.direct_booking_policy_v52 && largeBaggage ? { large_baggage: true } : {}),
         ...(eff.direct_booking_policy_v52 && routeDetour ? { route_detour: true } : {}),
+        ...(boardingAssistance ? { boarding_assistance: true } : {}),
         pickup_stop: pickupStop!,
         dropoff_stop: dropoffStop!,
         // RS-03 А: точки встречи/высадки по желанию; clear не шлём вовсе при создании.
@@ -598,11 +606,25 @@ export default function RideSheet({
               <input type="checkbox" className="checkbox" checked={routeDetour} disabled={busy}
                 onChange={e => { setRouteDetour(e.target.checked); setError(null); }} />
             </label>
-            {(largeBaggage || routeDetour) && <p className="sheet__note">
+            {(largeBaggage || routeDetour) && !boardingAssistance && <p className="sheet__note">
               {appText("Водитель должен подтвердить заявку. Место будет за тобой после подтверждения.",
                 "Йөрөтөүсе заявканы раҫларға тейеш. Урын раҫлауҙан һуң һиңә ҡала.")}
             </p>}
           </fieldset>
+        )}
+
+        {(eff.boarding_assistance_available || boardingAssistance) && !ownBooking && !unresolved && !conflictBookingId && (
+          <>
+            <label className="list-row list-row--check">
+              <span className="list-row__title">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</span>
+              <input type="checkbox" className="checkbox" checked={boardingAssistance} disabled={busy}
+                onChange={e => { setBoardingAssistance(e.target.checked); setError(null); }} />
+            </label>
+            {boardingAssistance && <p className="sheet__note">
+              {appText("Помощь бесплатна. Место будет за тобой после согласия водителя.",
+                "Ярҙәм бушлай. Йөрөтөүсе ризалашҡас, урын һиңә ҡала.")}
+            </p>}
+          </>
         )}
 
         {!parcelCategory && !ownBooking && !unresolved && !conflictBookingId && (

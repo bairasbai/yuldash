@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import com.yuldash.app.data.DriverBookingDto
 
 @Composable
@@ -30,6 +33,20 @@ internal fun ManualBookingOptions(
         if (largeBaggage || routeDetour) Text(
             appText("Водитель должен подтвердить заявку. Место будет за тобой после подтверждения.",
                 "Йөрөтөүсе заявканы раҫларға тейеш. Урын раҫлауҙан һуң һиңә ҡала."),
+            style = CanonCaption, color = CanonMuted,
+        )
+    }
+}
+
+@Composable
+internal fun BoardingAssistanceOption(selected: Boolean, available: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+        ManualBookingToggle(appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк"), selected, enabled, onChange)
+        if (selected) Text(
+            if (available) appText("Помощь бесплатна. Место будет за тобой после согласия водителя.",
+                "Ярҙәм бушлай. Йөрөтөүсе ризалашҡас, урын һиңә ҡала.")
+            else appText("Просьба о помощи сейчас недоступна. Чтобы продолжить, сними отметку.",
+                "Әлегә ярҙам һорап булмай. Дауам итеү өсөн тамғаны ал."),
             style = CanonCaption, color = CanonMuted,
         )
     }
@@ -69,4 +86,21 @@ internal fun ManualBookingDriverDetails(booking: DriverBookingDto) {
     }
     if (booking.largeBaggage) Text(appText("Крупный багаж", "Ҙур багаж"), style = CanonCaption, color = CanonMuted)
     if (booking.routeDetour) Text(appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк"), style = CanonCaption, color = CanonMuted)
+    if (booking.boardingAssistance) BoardingAssistanceNotice()
+}
+
+@Composable
+internal fun BoardingAssistanceNotice() {
+    Text(appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк"), style = CanonCaption, color = CanonMuted)
+}
+
+@Composable
+internal fun ConfirmDriverBookingButton(assisted: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = CanonSpace.huge),
+        shape = CanonFieldShape, colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
+    ) {
+        Text(if (assisted) appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
+            else appText("Подтвердить", "Раҫлау"), fontWeight = FontWeight.Bold)
+    }
 }

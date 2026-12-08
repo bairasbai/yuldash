@@ -267,6 +267,8 @@ internal fun guardianPhoneBookingError(): String =
 
 @Composable
 private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? = null): String = if (
+    code == "booking_boarding_assistance_unavailable"
+) appText("Просьба о помощи при посадке сейчас недоступна.", "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.") else if (
     code == "booking_traveler_unsupported"
 ) appText("Сервер пока не поддерживает бронь за другого. Попробуй позже.",
     "Сервер әлегә башҡа кеше өсөн бронлауҙы ҡабул итмәй. Һуңыраҡ ҡабатлап ҡара.") else when (problem) {
