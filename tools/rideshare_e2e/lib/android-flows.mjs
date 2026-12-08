@@ -196,7 +196,7 @@ export async function pickSuggestion(fieldWant, query, name, { index = 0 } = {})
 }
 
 /** Driver: home «Я водитель» → create ride form → publish. Time is HH:MM today (device local). */
-export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price }) {
+export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price, beforePublish }) {
   await goHome();
   await A.scrollTap("Я водитель");
   await A.waitFor("Создать поездку", { timeout: 20000 });
@@ -288,6 +288,7 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
       throw new Error("Stop suggestion was not selected: " + s);
     }
   }
+  await beforePublish?.();
   A.screencap("android-publish-form");
   await A.scrollTap("Опубликовать");
   await sleep(2500);

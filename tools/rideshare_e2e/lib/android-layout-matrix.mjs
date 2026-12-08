@@ -266,3 +266,8 @@ export function verifyAndroidRecoveryLayout(sc, { lang, theme }, run) {
       inspectRecovery: label => observe(sc, profile, "offer-recovery", label, { action: true }),
     }));
 }
+
+export function verifyAndroidPublicationLayout(sc, publish) {
+  return runAndroidLayouts([{ lang: "ru", theme: "dark", font: "1.35" }], profile =>
+    publish(() => observe(sc, profile, "publish-trip-filled", labels.ru.publish, { action: true })));
+}

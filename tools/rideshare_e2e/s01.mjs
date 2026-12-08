@@ -9,7 +9,7 @@ import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
 import { checkDriverCabinetWindow, checkDriverReceiptWindow } from "./lib/receipt-contact-window.mjs";
 import { enterAndroidMeetingNotes, enterPwaMeetingNotes, verifyMeetingContactBoundary } from "./lib/meeting-contact-privacy.mjs";
-import { verifyAndroidLayoutPhase, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
+import { verifyAndroidLayoutPhase, verifyAndroidPublicationLayout, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
 import { verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
@@ -35,7 +35,9 @@ const meetingPrivacy = mode === "privacy-meeting";
 const privacyProbe = guestMode || accountPrivacy || contactWindow || meetingPrivacy;
 const layoutRecovery = mode === "client-layout-recovery-before" || mode === "client-layout-recovery-after";
 const tripLayout = mode === "client-layout" || mode === "client-layout-request";
-const layoutProbe = tripLayout || layoutRecovery;
+const publicationLayout = mode === "client-layout-publication";
+const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
+if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
 const recoveryProfile = {
   lang: process.env.RSACC_LAYOUT_LANG ?? "ba",
   theme: process.env.RSACC_LAYOUT_THEME ?? "dark",
@@ -172,8 +174,13 @@ await runScenario(sc, async () => {
 
   // 1. Publication
   await sc.step("publish ride with two stops", async () => {
-    if (pair === "A") await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date, seats: 3, price: PRICE, stops: R.stops });
-    else await AF.publishRide({ from: R.from, to: R.to, stops: R.stops, hh: depart.hh, mm: depart.mm, day: depart.day, seats: 3, price: PRICE });
+    if (pair === "A") {
+      await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date, seats: 3, price: PRICE, stops: R.stops });
+    } else {
+      const publish = beforePublish => AF.publishRide({ from: R.from, to: R.to, stops: R.stops, hh: depart.hh, mm: depart.mm, day: depart.day, seats: 3, price: PRICE, beforePublish });
+      if (publicationLayout) await verifyAndroidPublicationLayout(sc, publish);
+      else await publish();
+    }
   });
   const ride = lastRideOf(driverAcc);
   sc.facts.ride_id = ride.id;
@@ -186,6 +193,11 @@ await runScenario(sc, async () => {
     "published departure matches the planned minute", { stored: ride.depart_at, planned: depart.date.toISOString() });
   sc.check(ride.price === PRICE && ride.waypoints === R.stops.join(" | ") && ride.seats_left === 3 && ride.status === "active",
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
+  if (publicationLayout) {
+    sc.check(q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ?", userIdOf(driverAcc)).n === 1,
+      "the driver published exactly one ride");
+    return;
+  }
 
   const pid = userIdOf(passAcc);
   const layoutPhase = async (phase, context) => {
