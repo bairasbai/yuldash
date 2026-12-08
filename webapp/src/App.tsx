@@ -156,6 +156,7 @@ function Shell() {
   /** Чат поездки занимает весь экран: плавающим подсказкам над строкой ввода там не место. */
   const inTripChat = /^\/trip\/[^/]+\/chat\/?$/.test(pathname);
   const inPublicationForm = Boolean(matchPath("/request", pathname) || matchPath("/create-ride", pathname));
+  const inRequestResponses = Boolean(matchPath("/requests/:id/responses", pathname));
   const inProfileOrTrustedContacts = Boolean(matchPath("/profile", pathname) || matchPath("/trusted", pathname));
 
   useEffect(() => {
@@ -186,7 +187,7 @@ function Shell() {
           <Outlet />
         </Suspense>
       </main>
-      <InstallPrompt hidden={inTripChat || inPublicationForm || inProfileOrTrustedContacts} />
+      <InstallPrompt hidden={inTripChat || inPublicationForm || inProfileOrTrustedContacts || inRequestResponses} />
       {showBottomNav && <BottomNav debtBadge={debtBadge} />}
     </div>
   );
