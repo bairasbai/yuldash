@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.Lifecycle
@@ -58,6 +59,7 @@ class ActiveTripBoardingCodeRetryBoundaryTest {
     private val returned = CountDownLatch(1)
     private lateinit var server: MockWebServer
     @Volatile private var tripStatus = "confirmed"
+    @Volatile private var disconnectRole = false
     @Volatile private var lateStatus = 200
     @Volatile private var allowAutomaticCodeRecovery = true
     private var ended = 0
@@ -82,6 +84,9 @@ class ActiveTripBoardingCodeRetryBoundaryTest {
                         if (!release.await(30, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
                         returned.countDown()
                         return MockResponse().setResponseCode(lateStatus).setBody("""{"code":"5678"}""")
+                    }
+                    if (request.path == "/bookings/42/role" && disconnectRole) {
+                        return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
                     }
                     val body = when (request.path) {
                         "/bookings/42/messages" -> """{"items":[]}"""
@@ -230,6 +235,58 @@ class ActiveTripBoardingCodeRetryBoundaryTest {
 
     @Test fun compatibleRolePollWhileCodeIsPendingStillSavesNewCode() =
         successfulRetry(AppLanguage.Ru, pollWhileHeld = true)
+
+    @Test fun tappedRetryShowsOnlyNewCodeInWarmPassportRu() = retryThenLoseRoleTransport(AppLanguage.Ru)
+    @Test fun tappedRetryShowsOnlyNewCodeInWarmPassportBa() = retryThenLoseRoleTransport(AppLanguage.Ba)
+
+    private fun retryThenLoseRoleTransport(language: AppLanguage) {
+        startHeldRetry(language)
+        val accepted = requireNotNull(OfflineTripSnapshots.projection(42))
+        val savedAt = accepted.pass.savedAt
+        val detailsPath = "GET /bookings/42/details"
+        val rolePath = "GET /bookings/42/role"
+        val detailsCount = requests.count { it.first == detailsPath }
+        assertTrue(savedAt > 0L)
+        // Preparation called the real fixture endpoint; the screen can reuse that accepted DETAILS.
+        assertTrue("Setup accepted DETAILS for this booking", preparationRequests.contains(detailsPath))
+        assertEquals(42, accepted.details.bookingId)
+        assertEquals(1042, accepted.details.rideId)
+        assertTrue(OfflineTripSnapshots.privateDetails(accepted.details))
+        assertTrue(accepted.permit?.inputRoute?.valid == true)
+        release.countDown()
+        waitFor { JSONObject(requireNotNull(disk())).optString("boarding_code") == "5678" }
+        waitFor { compose.onAllNodesWithText("5678").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("5678").performScrollTo().assertIsDisplayed()
+        assertSame(accepted.details, OfflineTripSnapshots.projection(42)?.details)
+        assertEquals(savedAt, requireNotNull(TripPassStore.load(context, 42)).savedAt)
+        assertEquals(detailsCount, requests.count { it.first == detailsPath })
+
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+        disconnectRole = true
+        val rolesBefore = requests.count { it.first == rolePath }
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        waitFor { requests.count { it.first == rolePath } > rolesBefore }
+        val scroll = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        val codeRow = "warm-passport-boarding-code"
+        waitFor { runCatching { scroll.performScrollToNode(hasTestTag(codeRow)) }.isSuccess }
+        fun assertRow(tag: String, label: String, value: String) {
+            scroll.performScrollToNode(hasTestTag(tag))
+            val within = hasAnyAncestor(hasTestTag(tag))
+            compose.onNode(hasText(label) and within, useUnmergedTree = true).assertIsDisplayed()
+            compose.onNode(hasText(value) and within, useUnmergedTree = true).assertIsDisplayed()
+        }
+        val ba = language == AppLanguage.Ba
+        val savedLabel = formatDepart(java.time.Instant.ofEpochMilli(savedAt).toString())
+        val departLabel = formatDepart(accepted.pass.departAt)
+        assertNotEquals(savedLabel, departLabel)
+        assertRow("warm-passport-saved-at", if (ba) "Күсермә һаҡланған" else "Снимок сохранён", savedLabel)
+        assertRow("warm-passport-departure", if (ba) "Сығыу" else "Выезд", departLabel)
+        assertRow(codeRow, if (ba) "Ултырыу коды" else "Код посадки", "5678")
+        compose.onAllNodes(hasText("1234") and hasAnyAncestor(hasTestTag(codeRow)),
+            useUnmergedTree = true).assertCountEquals(0)
+        assertEquals(detailsCount, requests.count { it.first == detailsPath })
+        assertNoRepeatedHistoryOrTripPost()
+    }
 
     @Test fun lateSuccessfulRetryCannotReplaceNewAccountSnapshot() = switchAccount(200)
     @Test fun lateRejectedRetryCannotOfferOldScreenAnotherRequestAsNewAccount() = switchAccount(503)
