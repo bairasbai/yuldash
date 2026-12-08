@@ -13,7 +13,9 @@
 | BA, тёмная | `activePublishBaDark1209` на `b9db2b65` | `716CBF43A50DC84856CFDBD7A99A296F38BA12C399FD63F8AF721C1AE68B24C3` |
 | RU, светлая | `activePublishRuLight1209` на `b9db2b65` | `962B91C66AF76261256657EA447E362567A94972BF6AAF9924A79E465C70B2F4` |
 
-Три последних прогона используют Android APK с SHA256 `FBA67D4E76127A07C39C341F98A7F2EBBD941218F2A3C0641EF7B9DA14D89B60`. Сценарий сверил исходники APK с чекаутом, исключая JVM-тесты. Воспроизводимые результаты в `%LOCALAPPDATA%/Temp/yd-v52-detour-qa-20261203/pilot-w1-06-layout-exact`. Полная приёмка W1-E2E-06 остаётся открытой.
+Три прогона матрицы используют Android APK с SHA256 `FBA67D4E76127A07C39C341F98A7F2EBBD941218F2A3C0641EF7B9DA14D89B60`. Сценарий сверил исходники APK с чекаутом, исключая JVM-тесты. Воспроизводимые результаты в `%LOCALAPPDATA%/Temp/yd-v52-detour-qa-20261203/pilot-w1-06-layout-exact`.
+
+После включения кода [#497](https://github.com/bairasbai/yuldash/pull/497) на изолированном стенде повторно проверен вход водителя и публикация в RU/dark. Прогон `activePublishBoard1209` на `4eae81ec` прошёл 6 проверок. APK `540A9C0660C03079246C351151A6295A26A2275CE1F494666CF72D61720D8F84`, SHA256 результата `3572F7606E736454288DFDF51D109EBB336D46B88A3ECC0E474F182A96E065AD`. Полная приёмка W1-E2E-06 остаётся открытой.
 
 ## W1-E2E-06 — вход в чат после обрыва проверки профиля — 08.12.2026
 
