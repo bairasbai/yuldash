@@ -195,36 +195,55 @@ export async function pickSuggestion(fieldWant, query, name, { index = 0 } = {})
   throw new Error(`android: suggestion «${name}» not offered for «${query}»`);
 }
 
-/** Driver: home «Я водитель» → create ride form → publish. Time is HH:MM today (device local). */
-export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price, beforePublish }) {
+const publicationLabels = {
+  ru: {
+    driver: "Я водитель", create: "Создать поездку", from: "Откуда", to: "Куда",
+    departure: /^Дата и время/, day: "День", save: "Сохранить", seats: "Мест", price: "Цена, ₽",
+    stops: "Остановки по пути", addStop: "Добавить остановку", removeStop: "Убрать остановку",
+    publish: "Опубликовать",
+  },
+  ba: {
+    driver: "Мин йөрөтөүсе", create: "Сәфәр булдырыу", from: "Ҡайҙан", to: "Ҡайҙа",
+    departure: /^Дата һәм ваҡыт/, day: "Көн", save: "Һаҡларға", seats: "Урын", price: "Хаҡ, ₽",
+    stops: "Юл буйындағы туҡталыштар", addStop: "Туҡталыш өҫтәү", removeStop: "Туҡталышты алып ташлау",
+    publish: "Баҫтырыу",
+  },
+};
+
+/** Driver: home → create ride form → publish. Time is HH:MM in the device time zone. */
+export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price, beforePublish, lang = "ru" }) {
+  const copy = publicationLabels[lang];
+  if (!copy) throw new Error("Unsupported publication language: " + lang);
   await goHome();
-  await A.scrollTap("Я водитель");
-  await A.waitFor("Создать поездку", { timeout: 20000 });
-  await pickSuggestion("Откуда", from, from);
-  await pickSuggestion("Куда", to, to);
+  await A.scrollTap(copy.driver);
+  await A.waitFor(copy.create, { timeout: 20000 });
+  await pickSuggestion(copy.from, from, from);
+  await pickSuggestion(copy.to, to, to);
   for (let i = 0; i < 3; i++) {
-    await A.scrollTap(/^Дата и время/);
-    try { await A.waitFor("Сохранить", { timeout: 5000 }); break; } catch (e) { if (i === 2) throw e; }
+    await A.scrollTap(copy.departure);
+    try { await A.waitFor(copy.save, { timeout: 5000 }); break; } catch (e) { if (i === 2) throw e; }
   }
   // The dialog defaults to «now + a few hours», which is TOMORROW late in the evening: set the day explicitly.
   if (day) {
-    const dayBox = A.dump().find((n) => /^День: \d+$/.test(n["content-desc"] || ""));
-    if (dayBox && dayBox["content-desc"] !== `День: ${day}`) {
+    const isDay = new RegExp(`^${copy.day}: \\d+$`);
+    const intendedDay = `${copy.day}: ${day}`;
+    const dayBox = A.dump().find((n) => isDay.test(n["content-desc"] || ""));
+    if (dayBox && dayBox["content-desc"] !== intendedDay) {
       A.tapXY(...A.center(dayBox)); await sleep(1000);
       let opt = null;
       for (let k = 0; k < 4 && !opt; k++) {
         const menu = A.dump();
         opt = menu.filter((n) => n.text === String(day) && n.box[1] > 0).sort((a, b) => a.box[1] - b.box[1])[0];
         if (!opt) {   // the menu opens at the current value; earlier days are above — scroll the menu down
-          const first = menu.find((n) => /^День: \d+$/.test(n["content-desc"] || ""));
+          const first = menu.find((n) => isDay.test(n["content-desc"] || ""));
           const y = first ? first.box[1] + 20 : 1300;
           A.sh(`input swipe 340 ${y} 340 ${y + 450} 400`, { quiet: true }); await sleep(700);
         }
       }
       if (!opt) throw new Error("day option not offered: " + day);
       A.tapXY(...A.center(opt)); await sleep(800);
-      const now = A.dump().find((n) => /^День: \d+$/.test(n["content-desc"] || ""));
-      if (!now || now["content-desc"] !== `День: ${day}`) throw new Error("day not set: " + (now && now["content-desc"]));
+      const now = A.dump().find((n) => isDay.test(n["content-desc"] || ""));
+      if (!now || now["content-desc"] !== intendedDay) throw new Error("day not set: " + (now && now["content-desc"]));
       log("android.day", { day });
     }
   }
@@ -240,10 +259,9 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
   if (set[0] !== String(hh).padStart(2, "0") || set[1] !== String(mm).padStart(2, "0")) throw new Error("time not set: " + set.join(":"));
   A.hideKeyboard();
   A.screencap("android-publish-time");
-  await A.tapText("Сохранить");
+  await A.tapText(copy.save);
   await sleep(800);
-  // seats & price EditTexts are labelled «Мест» and «Цена, ₽»
-  for (const [lbl, val] of [["Мест", seats], ["Цена, ₽", price]]) {
+  for (const [lbl, val] of [[copy.seats, seats], [copy.price, price]]) {
     const n = await A.scrollTo(lbl);
     A.tapXY(...A.center(n)); await sleep(400);
     const focused = A.dump().filter((x) => x.class === "android.widget.EditText" && x.focused === "true")[0];
@@ -252,23 +270,23 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
     A.hideKeyboard();
   }
   // A form left half-filled by an interrupted attempt keeps its stop rows: start the stops clean.
-  await A.scrollTo("Добавить остановку");
+  await A.scrollTo(copy.addStop);
   for (let i = 0; i < 8; i++) {
     const nodes = A.dump();
-    const rm = nodes.filter((n) => n["content-desc"] === "Убрать остановку" && n.box[1] > A.screenSize()[1] * 0.1 && n.box[3] < A.screenSize()[1] * 0.88)[0];
+    const rm = nodes.filter((n) => n["content-desc"] === copy.removeStop && n.box[1] > A.screenSize()[1] * 0.1 && n.box[3] < A.screenSize()[1] * 0.88)[0];
     if (rm) { A.tapXY(...A.center(rm)); log("android.stop.removed", {}); await sleep(600); continue; }
-    const head = A.find(nodes, "Остановки по пути");
-    if (head || !nodes.some((n) => n["content-desc"] === "Убрать остановку")) break;
+    const head = A.find(nodes, copy.stops);
+    if (head || !nodes.some((n) => n["content-desc"] === copy.removeStop)) break;
     await A.swipeDown(0.25, { from: 0.4 });
   }
   for (const [stopIndex, s] of stops.entries()) {
-    await A.scrollTap("Добавить остановку");
+    await A.scrollTap(copy.addStop);
     await sleep(600);
     const [, height] = A.screenSize();
     let target;
     for (let attempt = 0; attempt < 5; attempt++) {
       const nodes = A.dump();
-      const removeButtons = nodes.filter(node => node["content-desc"] === "Убрать остановку" && node.box);
+      const removeButtons = nodes.filter(node => node["content-desc"] === copy.removeStop && node.box);
       const emptyFields = nodes.filter(node => node.class === "android.widget.EditText" && node.text === "" && node.box &&
         removeButtons.some(button => node.box[2] <= button.box[0] && node.box[1] < button.box[3] && node.box[3] > button.box[1]));
       target = emptyFields.sort((a, b) => b.box[1] - a.box[1])[0];
@@ -298,7 +316,7 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
   }
   await beforePublish?.();
   A.screencap("android-publish-form");
-  await A.scrollTap("Опубликовать");
+  await A.scrollTap(copy.publish);
   await sleep(2500);
   A.screencap("android-published");
   log("android.published", { from, to, stops, seats, price, hh, mm });
