@@ -91,13 +91,27 @@ def test_admin_only_guard(client, user_factory):
 def test_admin_status_filter(client, user_factory):
     u = user_factory("SupFilter")
     admin = user_factory("Admin2", role=UserRole.admin)
-    t = _create(client, u)
-    client.post(f"/support/tickets/{t['id']}/close", headers=u["auth"])
-    # ?status=open не показывает закрытый; ?status=all — показывает
-    open_ids = [it["id"] for it in client.get("/admin/support/tickets?status=open", headers=admin["auth"]).json()]
-    all_ids = [it["id"] for it in client.get("/admin/support/tickets?status=all", headers=admin["auth"]).json()]
-    assert t["id"] not in open_ids
-    assert t["id"] in all_ids
+    opened = _create(client, u, subject="Открытое обращение")
+    closed = _create(client, u, subject="Закрытое обращение")
+    close = client.post(f"/support/tickets/{closed['id']}/close", headers=u["auth"])
+    assert close.status_code == 200
+
+    def listed(status=None):
+        params = {"status": status} if status is not None else {}
+        response = client.get("/admin/support/tickets", params=params, headers=admin["auth"])
+        assert response.status_code == 200
+        return {row["id"]: row["status"] for row in response.json()}
+
+    open_rows = listed("open")
+    assert listed() == listed("legacy-unknown") == open_rows
+    assert open_rows.get(opened["id"]) == "open"
+    assert set(open_rows.values()) == {"open"}
+    closed_rows = listed("closed")
+    assert closed_rows.get(closed["id"]) == "closed"
+    assert set(closed_rows.values()) == {"closed"}
+    all_rows = listed("all")
+    assert all_rows.get(opened["id"]) == "open"
+    assert all_rows.get(closed["id"]) == "closed"
 
 
 def test_admin_open_on_top(client, user_factory):
