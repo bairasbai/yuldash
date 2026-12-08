@@ -167,19 +167,30 @@ def test_two_pending_manual_confirmations_have_one_winner(client, user_factory, 
         assert ride_seats.legs_free(ride) == [ride.seats_total - 1]
 
 
-def test_expired_booking_and_after_start_booking_do_not_take_a_seat(client, user_factory, monkeypatch):
+@pytest.mark.parametrize("assisted", [False, True])
+def test_expired_booking_and_after_start_booking_do_not_take_a_seat(client, user_factory, monkeypatch, assisted):
     monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
     driver = user_factory("Водитель просроченной заявки", role=UserRole.driver)
     first = user_factory("Пассажир после срока")
     second = user_factory("Пассажир после выезда")
     ride_id = _publish(client, driver, seats=1)["id"]
-    expired = _manual_pending(ride_id, first["id"], expires=utcnow() - timedelta(minutes=1))
-    started = _manual_pending(ride_id, second["id"])
-    response = client.post(f"/bookings/{expired}/confirm", headers=driver["auth"])
+    expired = _manual_pending(ride_id, first["id"], expires=utcnow() - timedelta(minutes=1), boarding_assistance=assisted)
+    started = _manual_pending(ride_id, second["id"], boarding_assistance=assisted)
+
+    def confirm(booking_id):
+        if not assisted:
+            return client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
+        return client.post(
+            f"/bookings/{booking_id}/commands/v1/confirm-boarding-assistance",
+            headers={**driver["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex},
+            json={"boarding_assistance_seen": True},
+        )
+
+    response = confirm(expired)
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "manual_booking_window_closed"
     assert client.post(f"/rides/{ride_id}/depart", headers=driver["auth"]).status_code == 200
-    response = client.post(f"/bookings/{started}/confirm", headers=driver["auth"])
+    response = confirm(started)
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "manual_booking_ride_departed"
     assert client.get(f"/rides/{ride_id}").json()["seats_left"] == 1
