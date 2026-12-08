@@ -193,8 +193,9 @@ check(/ResizeObserver/.test(screenCode), "клавиатура/фото поме
     "тач-цель ≥ 48px: поле ввода"
   );
   check(/@media \(max-width: 389px\)/.test(block), "есть правка под узкий экран (320–389px)");
+  const installHidden = app.match(/<InstallPrompt hidden=\{([^}]+)\}/)?.[1] ?? "";
   check(
-    /inTripChat/.test(app) && app.includes("<InstallPrompt hidden={inTripChat || inPublicationForm || inProfileOrTrustedContacts}"),
+    /\binTripChat\b/.test(installHidden),
     "подсказка «Установи на экран» не лежит поверх строки ввода"
   );
   check(
@@ -204,6 +205,10 @@ check(/ResizeObserver/.test(screenCode), "клавиатура/фото поме
   check(
     app.includes('matchPath("/profile", pathname) || matchPath("/trusted", pathname)'),
     "подсказка установки не перекрывает выход и форму доверенных контактов"
+  );
+  check(
+    app.includes('matchPath("/requests/:id/responses", pathname)') && /\binRequestResponses\b/.test(installHidden),
+    "подсказка установки не перекрывает отклики пассажира и сообщение об ошибке"
   );
   check(/tchat-card__write\s*\{[^}]*min-height:\s*48px/.test(block), "тач-цель ≥ 48px: «Написать»");
 }
