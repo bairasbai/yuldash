@@ -3279,14 +3279,9 @@ internal fun DriverCabinetContent(
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { if (b.boardingAssistance) onConfirmAssistedBooking(b.bookingId) else onConfirmBooking(b.bookingId) },
-                                enabled = !bookingDecisionBlocked(b.bookingId),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),   // как «Отклонить» рядом — пара одной высоты
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)
-                            ) { Text(if (b.boardingAssistance) appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
-                                else appText("Подтвердить", "Раҫлау"), fontWeight = FontWeight.Bold) }
+                            ConfirmDriverBookingButton(b.boardingAssistance, !bookingDecisionBlocked(b.bookingId), Modifier.weight(1f)) {
+                                if (b.boardingAssistance) onConfirmAssistedBooking(b.bookingId) else onConfirmBooking(b.bookingId)
+                            }
                             DeclineBookingButton(b.passengerName, { onRejectBooking(b.bookingId) }, Modifier.weight(1f), enabled = !bookingDecisionBlocked(b.bookingId))   // сперва «Отклонить бронь?»
                         }
                     }

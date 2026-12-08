@@ -1450,14 +1450,7 @@ private fun YuldashAppContent() {
                             if (isActive && isDisplayedBookingCurrent()) ApiClient.runIfCurrentSession(displayedSession) {
                                 if (isDisplayedBookingCurrent()) {
                                     val updatedRide = fresh.toUiRide().withRouteHints(ride)
-                                    if (routePlaces(ride) != routePlaces(updatedRide)) {
-                                        meetingDraft.meeting = null
-                                        meetingDraft.alighting = null
-                                        if (!segmentReady(updatedRide, meetingDraft.pickup, meetingDraft.dropoff)) {
-                                            meetingDraft.pickup = initialPickupStop(updatedRide)
-                                            meetingDraft.dropoff = initialDropoffStop(updatedRide)
-                                        }
-                                    }
+                                    meetingDraft.refreshRoute(ride, updatedRide)
                                     selectedRide = updatedRide
                                     recovery.freshTermsShown()
                                 }

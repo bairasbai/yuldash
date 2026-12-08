@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import com.yuldash.app.data.DriverBookingDto
 
 @Composable
@@ -89,4 +92,15 @@ internal fun ManualBookingDriverDetails(booking: DriverBookingDto) {
 @Composable
 internal fun BoardingAssistanceNotice() {
     Text(appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк"), style = CanonCaption, color = CanonMuted)
+}
+
+@Composable
+internal fun ConfirmDriverBookingButton(assisted: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = CanonSpace.huge),
+        shape = CanonFieldShape, colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
+    ) {
+        Text(if (assisted) appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
+            else appText("Подтвердить", "Раҫлау"), fontWeight = FontWeight.Bold)
+    }
 }
