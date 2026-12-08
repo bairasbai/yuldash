@@ -8,7 +8,7 @@
 
 | Язык и тема | Сценарий | SHA256 результата |
 | --- | --- | --- |
-| RU, тёмная | `layoutPublishTouch1208`, [#494](https://github.com/bairasbai/yuldash/pull/494) | `6B21A8018A00605BFE9CB8BD8F94C33B4361DDACAA59EAA4F5FBD557B45BA0AE` |
+| RU, тёмная | `layoutPublishLabel1208`, [#494](https://github.com/bairasbai/yuldash/pull/494) | `6B21A8018A00605BFE9CB8BD8F94C33B4361DDACAA59EAA4F5FBD557B45BA0AE` |
 | BA, светлая | `activePublishBaLight1208` на `e41a74ad` | `EC470030E24732E95BFC161276E4C3273993602A5A013CD7833B4838435CBD35` |
 | BA, тёмная | `activePublishBaDark1209` на `b9db2b65` | `716CBF43A50DC84856CFDBD7A99A296F38BA12C399FD63F8AF721C1AE68B24C3` |
 | RU, светлая | `activePublishRuLight1209` на `b9db2b65` | `962B91C66AF76261256657EA447E362567A94972BF6AAF9924A79E465C70B2F4` |
