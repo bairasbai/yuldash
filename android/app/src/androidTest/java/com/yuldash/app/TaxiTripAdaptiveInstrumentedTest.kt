@@ -54,6 +54,8 @@ class TaxiTripAdaptiveInstrumentedTest {
         }
 
         composeRule.onNodeWithText("Ильдар").assertIsDisplayed()
+        composeRule.onNodeWithText("Время подачи уточняется").assertIsDisplayed()
+        composeRule.onNodeWithText("3 мин").assertDoesNotExist()
         composeRule.onNodeWithText("Написать").assertIsDisplayed()
         composeRule.onNodeWithText("Уже выхожу").assertIsDisplayed()
         composeRule.waitForIdle()
@@ -63,7 +65,9 @@ class TaxiTripAdaptiveInstrumentedTest {
                 swipeUp(durationMillis = 700)
             }
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("Ильдар будет через 3 мин").assertIsDisplayed()
+            composeRule.onNodeWithText("Ильдар едет к тебе").assertIsDisplayed()
+            composeRule.onNodeWithText("Время подачи уточняется").assertIsDisplayed()
+            composeRule.onNodeWithText("Ильдар будет через 3 мин").assertDoesNotExist()
         }
 
         // Для ручной визуальной проверки можно передать -e holdMs 30000 и дополнительно

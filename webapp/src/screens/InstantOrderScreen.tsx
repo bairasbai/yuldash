@@ -1553,9 +1553,17 @@ function TrackingView({
   }
 
   // --- Водитель едет / в пути ---
-  const phaseTitle = enRoute
+  const phaseTitle = s === "accepted"
     ? appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
-    : appText("В пути", "Юлда");
+    : s === "arriving"
+      ? appText("Машина на месте", "Машина урынында")
+      : appText("В пути", "Юлда");
+  // eta_min — время поездки А→Б, а не время подачи назначенной машины.
+  const phaseSubtitle = s === "accepted"
+    ? appText("Время подачи уточняется", "Килеп етеү ваҡыты асыҡлана")
+    : s === "arriving"
+      ? appText("Можно выходить", "Сығырға була")
+      : appText("Хорошей дороги 🌿", "Юлың уң булһын 🌿");
 
   /* TaxiTripScreen Android: карта во весь экран, шторка с положениями. Шапка — статус и рельса;
      тело — водитель и маршрут с ценой; развёрнутая — «поделиться», ожидание, действия в пути;
@@ -1578,11 +1586,7 @@ function TrackingView({
         header={
           <div className="taxi-trip-head">
             <h1 className="taxi-trip-head__title">{phaseTitle}</h1>
-            <p className="taxi-trip-head__sub">
-              {enRoute
-                ? appText(`≈ ${Math.round(order.eta_min)} мин до подачи`, `≈ ${Math.round(order.eta_min)} мин килеүгә`)
-                : appText("Хорошей дороги 🌿", "Юлың уң булһын 🌿")}
-            </p>
+            <p className="taxi-trip-head__sub">{phaseSubtitle}</p>
             {/* Рельса прогресса — как TaxiTripProgress в шапке поездки Android. */}
             <TaxiTripProgress status={order.status} />
           </div>

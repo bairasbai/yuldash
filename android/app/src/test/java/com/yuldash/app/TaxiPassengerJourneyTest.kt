@@ -93,8 +93,12 @@ class TaxiPassengerJourneyTest {
         waitForText("Ищем машину")
         verifyCreate()
         advanceDriver("accepted", "Тестовый водитель едет")
+        compose.onNodeWithText("Время подачи уточняется").assertExists()
+        compose.onNodeWithText("37 мин").assertDoesNotExist()
         advanceDriver("arriving", "Машина на месте")
-        advanceDriver("onboard", "В пути")
+        compose.onNodeWithText("Можно выходить").assertExists()
+        compose.onNodeWithText("Время подачи уточняется").assertDoesNotExist()
+        advanceDriver("onboard", "В пути · 37 мин")
         advanceDriver("done", "Поездка завершена")
         compose.onNodeWithContentDescription("5 звёзд").performScrollTo().performClick()
         compose.onNodeWithText("Отправить оценку").performScrollTo().performClick()
@@ -155,7 +159,7 @@ class TaxiPassengerJourneyTest {
         assertEquals("Уфа, Ленина 10", body.getString("to_text"))
         assertEquals("cash", body.getString("payment_method"))
     }
-    private fun order() = """{"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА","can_rate":true}"""
+    private fun order() = """{"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"eta_min":37.0,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА","can_rate":true}"""
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)
 }

@@ -4057,17 +4057,9 @@ internal fun InstantDriverEnRouteCard(
                             fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (order.etaMin > 0 && order.status != "onboard") {
-                        Spacer(Modifier.width(8.dp))
-                        // «Сколько ещё ждать» — второе по важности число после статуса.
-                        // Меняется плавно: скачущие минуты выглядят как ошибка связи.
-                        AnimatedContent(targetState = order.etaMin.toInt(), label = "enrouteEta") { m ->
-                            Text(
-                                appText("≈ $m мин", "≈ $m мин"), color = CanonGreen2,
-                                fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
+                }
+                if (order.status == "accepted") {
+                    Text(taxiPickupTimePending(), color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption)
                 }
                 TaxiTripProgress(status = order.status)
                 // MapView не участвует в TalkBack-дереве как текстовый маршрут: даём человеку
