@@ -320,7 +320,10 @@ await runScenario(sc, async () => {
     }
   });
 
-  if (acceptFault) return verifyRecoveredRequestRestart({ b, page, route, passengerName: passAcc.firstName, before: requestBaseline });
+  if (acceptFault) {
+    await verifyRecoveredRequestRestart({ b, page, route, passengerName: passAcc.firstName, before: requestBaseline });
+    if (!layoutRecovery) return;
+  }
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
   if (tripLayout) await layoutPhase("confirmed", { bookingId: b.id });
 
