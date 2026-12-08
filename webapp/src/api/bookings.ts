@@ -26,6 +26,7 @@ export type DriverPhase = "" | "departed" | "arriving";
 
 export interface CreateBookingInput {
   ride_id: number;
+  boarding_assistance?: true;
   large_baggage?: boolean;
   route_detour?: boolean;
   /** Start by from_city name, or a published stop. Empty/absent on a route with stops means unknown. */

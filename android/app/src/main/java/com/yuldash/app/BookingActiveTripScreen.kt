@@ -328,6 +328,7 @@ internal fun BookingScreen(
     initialPayMethod: String = "negotiate",
     largeBaggage: Boolean = false, onLargeBaggageChange: (Boolean) -> Unit = {},
     routeDetour: Boolean = false, onRouteDetourChange: (Boolean) -> Unit = {},
+    boardingAssistance: Boolean = false, onBoardingAssistanceChange: (Boolean) -> Unit = {},
     trustedContacts: List<TrustedContact> = emptyList(),
     onTrustedContacts: () -> Unit = {},
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
@@ -539,6 +540,7 @@ internal fun BookingScreen(
     }
     val primaryEnabled = if (bookingId == null) !bookingBusy && recovery?.canSubmit != false &&
         (canRepeatOriginal || (canCreateBooking && requiredContactsReady && travelerReady &&
+            (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
             canBookSeats(segmentSeats, selectedSeats, bookingBusy) && segmentReady(ride, pickupStop, dropoffStop)))
         else !bookingBusy && (bookingPending || bookingCancelled || canOpenActiveTrip) &&
             !(bookingPending && passengerCancellation?.blocked == true)
@@ -828,6 +830,10 @@ internal fun BookingScreen(
             if (bookingId == null && !canRepeatOriginal) {
                 if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
                     ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy)
+                }
+                if ((displayRide.boardingAssistanceAvailable || boardingAssistance) &&
+                    recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
+                    BoardingAssistanceOption(boardingAssistance, displayRide.boardingAssistanceAvailable, !bookingBusy, onBoardingAssistanceChange)
                 }
                 if (ride.category !in setOf("parcel", "cargo") && (!ride.womenOnly || forAnother)) item {
                     BookingTravelerChoice(forAnother, travelerName, ride.womenOnly, onGuestBooking != null,

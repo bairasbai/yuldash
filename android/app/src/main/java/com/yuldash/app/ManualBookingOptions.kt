@@ -36,6 +36,20 @@ internal fun ManualBookingOptions(
 }
 
 @Composable
+internal fun BoardingAssistanceOption(selected: Boolean, available: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+        ManualBookingToggle(appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк"), selected, enabled, onChange)
+        if (selected) Text(
+            if (available) appText("Помощь бесплатна. Место будет за тобой после согласия водителя.",
+                "Ярҙәм бушлай. Йөрөтөүсе ризалашҡас, урын һиңә ҡала.")
+            else appText("Просьба о помощи сейчас недоступна. Чтобы продолжить, сними отметку.",
+                "Әлегә ярҙам һорап булмай. Дауам итеү өсөн тамғаны ал."),
+            style = CanonCaption, color = CanonMuted,
+        )
+    }
+}
+
+@Composable
 private fun ManualBookingToggle(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = CanonSpace.huge), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f), style = CanonBody, color = CanonText)

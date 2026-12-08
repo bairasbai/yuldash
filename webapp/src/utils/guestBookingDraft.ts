@@ -14,6 +14,7 @@ export interface GuestBookingOptions {
   forAnother?: boolean;
   largeBaggage?: boolean;
   routeDetour?: boolean;
+  boardingAssistance?: boolean;
 }
 
 export interface GuestBookingSelection extends GuestBookingOptions {
@@ -70,13 +71,14 @@ function validate(raw: unknown): GuestBookingDraft | null {
         (v.frontSeat !== undefined && typeof v.frontSeat !== "boolean") ||
         (v.minor !== undefined && typeof v.minor !== "boolean") ||
         (v.forAnother !== undefined && typeof v.forAnother !== "boolean") ||
-        [v.largeBaggage, v.routeDetour].some(value => value !== undefined && typeof value !== "boolean")) return null;
+        [v.largeBaggage, v.routeDetour, v.boardingAssistance].some(value => value !== undefined && typeof value !== "boolean")) return null;
     return { rideId: v.rideId, nonce: v.nonce, sourceGeneration: v.sourceGeneration, at: v.at,
       seats: v.seats, pickupStop: stop(v.pickupStop), dropoffStop: stop(v.dropoffStop),
       meeting: point(v.meeting), alighting: point(v.alighting),
       ...(v.frontSeat && { frontSeat: true }), ...(v.minor && { minor: true }),
       ...(v.forAnother && { forAnother: true }), ...(v.payMethod && { payMethod: v.payMethod }),
-      ...(v.largeBaggage && { largeBaggage: true }), ...(v.routeDetour && { routeDetour: true }) };
+      ...(v.largeBaggage && { largeBaggage: true }), ...(v.routeDetour && { routeDetour: true }),
+      ...(v.boardingAssistance && { boardingAssistance: true }) };
   } catch { return null; }
 }
 function read(key: string): unknown {
@@ -131,7 +133,8 @@ export function consumeGuestBookingDraft(nonce: unknown, rideId: number, owner: 
       meeting: draft.meeting, alighting: draft.alighting,
       ...(draft.frontSeat && { frontSeat: true }), ...(draft.minor && { minor: true }),
       ...(draft.forAnother && { forAnother: true }), ...(draft.payMethod && { payMethod: draft.payMethod }),
-      ...(draft.largeBaggage && { largeBaggage: true }), ...(draft.routeDetour && { routeDetour: true }) };
+      ...(draft.largeBaggage && { largeBaggage: true }), ...(draft.routeDetour && { routeDetour: true }),
+      ...(draft.boardingAssistance && { boardingAssistance: true }) };
   } catch { return null; }
 }
 export function clearPendingGuestBookingDraft(nonce: unknown): void {

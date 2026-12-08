@@ -1417,6 +1417,7 @@ private fun YuldashAppContent() {
                 key("booking-draft-v2", displayedOwner, displayedSession, displayedBookingId, displayedRide?.id, guestChoices) {
                 var frontSeat by remember(displayedRide?.id) { mutableStateOf(guestChoices?.front == true) }
                 var largeBaggage by rememberSaveable { mutableStateOf(guestChoices?.largeBaggage == true) }
+                var boardingAssistance by rememberSaveable { mutableStateOf(guestChoices?.boardingAssistance == true) }
                 var routeDetour by rememberSaveable { mutableStateOf(guestChoices?.routeDetour == true) }
                 val seatSelection = vm.groupSeatSelection(displayedSession)
                 var selectedSeats by rememberBookingSeats(seatSelection?.revision ?: 0,
@@ -1435,6 +1436,9 @@ private fun YuldashAppContent() {
                     rememberBookingRecovery(displayedRide?.id?.toIntOrNull().takeIf { displayedBookingId == null },
                         displayedSession, ::isDisplayedBookingCurrent)
                 }
+                val boardingAssistanceForBooking = if (recovery.retry) {
+                    recovery.slot?.bookingTerms?.boardingAssistance == true
+                } else boardingAssistance
                 var refreshBookingTerms by remember(displayedRevision) { mutableIntStateOf(0) }
                 LaunchedEffect(recovery, recovery.needsFreshTerms, recovery.loading, refreshBookingTerms) {
                     val ride = displayedRide ?: return@LaunchedEffect
@@ -1490,6 +1494,7 @@ private fun YuldashAppContent() {
                     frontSeat = frontSeat, onFrontSeatChange = { frontSeat = it },
                     largeBaggage = largeBaggage, onLargeBaggageChange = { largeBaggage = it },
                     routeDetour = routeDetour, onRouteDetourChange = { routeDetour = it },
+                    boardingAssistance = boardingAssistanceForBooking, onBoardingAssistanceChange = { boardingAssistance = it },
                     selectedSeats = selectedSeats, onSeatsChange = { if (!bookingInFlight) selectedSeats = it },
                     bookingBusy = bookingInFlight || needsGuestReview,
                     pickupStop = meetingDraft.pickup, onPickupStopChange = meetingDraft::selectPickup,
@@ -1505,7 +1510,7 @@ private fun YuldashAppContent() {
                         withGuestBookingRide(displayedRide, displayedSession, ::isDisplayedBookingUnchanged) { ride, rideId ->
                             val draft = GuestBookingDraft(
                                 rideId, ride.termsVersion, routePlaces(ride), meetingDraft.pickup, meetingDraft.dropoff,
-                                selectedSeats, frontSeat, minor, forAnother, payMethod, largeBaggage, routeDetour,
+                                selectedSeats, frontSeat, minor, forAnother, payMethod, largeBaggage, routeDetour, boardingAssistance,
                             )
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }
@@ -1528,6 +1533,7 @@ private fun YuldashAppContent() {
                             val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
                             if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
                                 (original != null || (!rideCategoryClosed(displayedRide.category) &&
+                                    (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
                                     selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
                                         segmentReady(displayedRide, pickupStop, dropoffStop)))) {
                                 bookingInFlight = true
@@ -1547,7 +1553,8 @@ private fun YuldashAppContent() {
                                             onPrepared = { key, body -> prepared = PreparedBookingRequest(rid, key, body) },
                                             travelerName = travelerName,
                                             largeBaggage = displayedRide.directBookingPolicyV52 && largeBaggage,
-                                            routeDetour = displayedRide.directBookingPolicyV52 && routeDetour)
+                                            routeDetour = displayedRide.directBookingPolicyV52 && routeDetour,
+                                            boardingAssistance = boardingAssistanceForBooking)
                                         if (!isDisplayedBookingCurrent()) return@launch
                                         ApiClient.runIfCurrentSession(displayedSession) {
                                             result.onSuccess { booking ->

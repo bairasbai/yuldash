@@ -43,7 +43,13 @@ await test("G10-traveler-flag-survives-without-names-or-contacts",()=>{
   assert(!raw.includes("Fixture Traveler"));
   publish(nonce);assert.deepEqual(draft.consumeGuestBookingDraft(nonce,42,"login-B"),options);
 });
-for(const flags of [{frontSeat:"true"},{minor:1},{minor:null},{forAnother:"true"}])await test(
+await test("G10-boarding-assistance-survives-login-once",()=>{
+  const options={...selection,boardingAssistance:true};
+  const nonce=remember(options);assert(nonce);assert.equal(publish(nonce),nonce);
+  assert.deepEqual(draft.consumeGuestBookingDraft(nonce,42,"login-B"),options);
+  assert.equal(draft.consumeGuestBookingDraft(nonce,42,"login-B"),null);
+});
+for(const flags of [{frontSeat:"true"},{minor:1},{minor:null},{forAnother:"true"},{boardingAssistance:"true"}])await test(
   "G10-invalid-option-flags-"+JSON.stringify(flags),
   ()=>assert.equal(remember({...selection,...flags}),undefined)
 );

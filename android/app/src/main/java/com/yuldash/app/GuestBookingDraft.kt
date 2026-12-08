@@ -16,6 +16,7 @@ internal data class GuestBookingDraft(
     val payMethod: String = "negotiate",
     val largeBaggage: Boolean = false,
     val routeDetour: Boolean = false,
+    val boardingAssistance: Boolean = false,
 ) {
     fun restore(ride: Ride): RestoredGuestBooking {
         val validSegment = segmentReady(ride, pickup, dropoff)
@@ -32,6 +33,7 @@ internal data class GuestBookingDraft(
             payMethod = if (payMethodUnavailable) "negotiate" else payMethod,
             largeBaggage = largeBaggage,
             routeDetour = routeDetour,
+            boardingAssistance = boardingAssistance,
             review = GuestBookingReview(
                 routeChanged = !validSegment || route != routePlaces(ride),
                 frontUnavailable = frontUnavailable,
@@ -54,6 +56,7 @@ internal data class RestoredGuestBooking(
     val payMethod: String = "negotiate",
     val largeBaggage: Boolean = false,
     val routeDetour: Boolean = false,
+    val boardingAssistance: Boolean = false,
 )
 
 internal data class GuestBookingReview(

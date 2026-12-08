@@ -390,7 +390,7 @@ export default function DriverCabinetScreen() {
       {decisions.pending.map(decision => (
         <div className="act-card" key={decision.key}>
           <p>
-            {decision.action === "confirm"
+            {decision.action === "confirm" || decision.action === "confirm_assisted"
               ? appText("Подтверждение брони", "Бронды раҫлау")
               : appText("Отклонение брони", "Бронды кире ҡағыу")} №{decision.bookingId}
           </p>
@@ -640,9 +640,11 @@ export default function DriverCabinetScreen() {
                       type="button"
                       className="btn-primary"
                       disabled={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id)}
-                      onClick={() => void decisions.answer(b.booking_id, "confirm")}
+                      onClick={() => void decisions.answer(b.booking_id, b.boarding_assistance ? "confirm_assisted" : "confirm")}
                     >
-                      {appText("Подтвердить", "Раҫлау")}
+                      {b.boarding_assistance
+                        ? appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
+                        : appText("Подтвердить", "Раҫлау")}
                     </button>
                     {/* Сперва «Отклонить бронь?» — одним касанием отказ больше не уходит (приёмка 18.10, п.6). */}
                     <DeclineBookingButton

@@ -66,6 +66,24 @@ assert.equal(writes, 2);
 console.log("PASS saved before POST, confirm without a body, conflicting action only reads, exact repeat after reload");
 
 await reset();
+const assistedWrites = [];
+globalThis.fetch = async (url, init) => {
+  assert.equal(new URL(url).pathname, "/bookings/21/commands/v1/confirm-boarding-assistance");
+  assert.equal(init.method, "POST");
+  assert.deepEqual(JSON.parse(init.body), { boarding_assistance_seen: true });
+  assistedWrites.push({ key: init.headers["Idempotency-Key"], body: init.body });
+  if (assistedWrites.length === 1) throw new TypeError("response lost");
+  return reply({ ...row, status: "confirmed" });
+};
+await assert.rejects(api.decideDriverBooking(owner, 21, "confirm_assisted", signal()), { kind: "pending" });
+const restartedAssist = await fresh(); await restartedAssist.initializeSessionStorage();
+const [assistedDecision] = await restartedAssist.readDriverDecisions(owner);
+assert.equal(assistedDecision.action, "confirm_assisted");
+assert.equal((await restartedAssist.repeatDriverDecision(owner, assistedDecision, signal())).booking.status, "confirmed");
+assert.deepEqual(assistedWrites[0], assistedWrites[1]);
+console.log("PASS assisted driver confirmation preserves explicit consent, booking target and key on retry");
+
+await reset();
 const terms = "a".repeat(64);
 const attempts = [];
 globalThis.fetch = async (url, init) => {

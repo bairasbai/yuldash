@@ -28,7 +28,7 @@ internal class CommandIntent(
 
     enum class State { Unknown, Applied, Rejected, Closed }
     enum class Problem { Storage, Full, Unknown, Changed, Expired, Superseded, Gone, Closed, Rejected }
-    data class BookingTerms(val version: Long?, val forAnother: Boolean = false)
+    data class BookingTerms(val version: Long?, val forAnother: Boolean = false, val boardingAssistance: Boolean = false)
     data class Slot(
         val rideId: Int, val key: String, val hash: String, val createdAt: Long, val state: State,
         val bookingTerms: BookingTerms? = null,
@@ -52,7 +52,8 @@ internal class CommandIntent(
             if (prior == null || prior.key != previousKey || prior.state != State.Unknown) {
                 throw Failure(Problem.Superseded, prior)
             }
-            if (prior.hash != hash || (prior.bookingTerms?.forAnother == true) != (bookingTerms?.forAnother == true)) {
+            if (prior.hash != hash || (prior.bookingTerms?.forAnother == true) != (bookingTerms?.forAnother == true) ||
+                (prior.bookingTerms?.boardingAssistance == true) != (bookingTerms?.boardingAssistance == true)) {
                 throw Failure(Problem.Changed, prior)
             }
             if (!canRetry(prior, clock())) throw Failure(Problem.Expired, prior)
@@ -96,7 +97,7 @@ internal class CommandIntent(
             val item = rows.getJSONObject(index)
             val terms = if (item.has("terms_version")) {
                 BookingTerms(if (item.isNull("terms_version")) null else item.getLong("terms_version"),
-                    item.optBoolean("for_another"))
+                    item.optBoolean("for_another"), item.optBoolean("boarding_assistance"))
             } else null
             Slot(item.getInt("ride_id"), item.getString("key"), item.getString("hash"),
                 item.getLong("created"), State.valueOf(item.getString("state")), terms).also {
@@ -114,6 +115,7 @@ internal class CommandIntent(
             slot.bookingTerms?.let {
                 item.put("terms_version", it.version ?: JSONObject.NULL)
                 if (it.forAnother) item.put("for_another", true)
+                if (it.boardingAssistance) item.put("boarding_assistance", true)
             }
             array.put(item)
         }
