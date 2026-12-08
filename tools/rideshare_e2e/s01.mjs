@@ -184,7 +184,7 @@ await runScenario(sc, async () => {
   });
   const ride = lastRideOf(driverAcc);
   sc.facts.ride_id = ride.id;
-  const storedPlace = (name) => pilot && name === "Кусеево" ? "Кусеево (Баймакский р-н)" : name;
+  const storedPlace = (name) => pilot && !publicationLayout && name === "Кусеево" ? "Кусеево (Баймакский р-н)" : name;
   const route = `${storedPlace(R.from)} → ${storedPlace(R.to)}`;
   sc.check(ride.from_city === storedPlace(R.from) && ride.to_city === storedPlace(R.to),
     "the correct endpoints and direction are stored", { expected: route, stored: [ride.from_city, ride.to_city] });
