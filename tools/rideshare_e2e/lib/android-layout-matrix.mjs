@@ -267,7 +267,7 @@ export function verifyAndroidRecoveryLayout(sc, { lang, theme }, run) {
     }));
 }
 
-export function verifyAndroidPublicationLayout(sc, publish) {
-  return runAndroidLayouts([{ lang: "ru", theme: "dark", font: "1.35" }], profile =>
-    publish(() => observe(sc, profile, "publish-trip-filled", labels.ru.publish, { action: true })));
+export function verifyAndroidPublicationLayout(sc, { lang, theme }, publish) {
+  return runAndroidLayouts([{ lang, theme, font: "1.35" }], profile =>
+    publish(lang, () => observe(sc, profile, "publish-trip-filled", labels[lang].publish, { action: true })));
 }
