@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -39,6 +40,7 @@ import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.ui.theme.YuldashTheme
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -95,15 +97,17 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.RESUMED }
     }
 
-    private fun show(text: String) {
-        val target = compose.onNodeWithText(text, useUnmergedTree = true)
+    private fun show(text: String, row: SemanticsMatcher? = null) {
+        val textMatcher = hasText(text)
+        val matcher = if (row == null) textMatcher else textMatcher and hasAnyAncestor(row)
+        val target = compose.onNode(matcher, useUnmergedTree = true)
         compose.waitUntil(5000) {
             if (runCatching { target.assertIsDisplayed() }.isSuccess) {
                 true
             } else {
                 runCatching {
                     compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
-                        .performScrollToNode(hasText(text))
+                        .performScrollToNode(matcher)
                     target.assertIsDisplayed()
                 }.isSuccess
             }
@@ -133,7 +137,20 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         val lifecycleOwner = TestOwner()
         mount(saved, language, dark, lifecycleOwner)
         val calls = requests.size
-        show(if (language == AppLanguage.Ba) "Сәфәр паспорты" else "Паспорт поездки")
+        val ba = language == AppLanguage.Ba
+        show(if (ba) "Сәфәр паспорты" else "Паспорт поездки")
+        val savedRow = hasTestTag("cold-passport-saved-at")
+        val departureRow = hasTestTag("cold-passport-departure")
+        show(if (ba) "Күсермә һаҡланған" else "Снимок сохранён", savedRow)
+        show(if (ba) "Сығыу" else "Выезд", departureRow)
+        val savedLabel = formatDepart(Instant.ofEpochMilli(saved.grant.grantStamp.wall).toString())
+        assertTrue(saved.pass.departAt.isNotBlank())
+        val departLabel = formatDepart(saved.pass.departAt)
+        assertNotEquals(departLabel, savedLabel)
+        show(savedLabel, savedRow)
+        show(departLabel, departureRow)
+        show(if (ba) "Мәғлүмәт үҙгәргән булыуы мөмкин. Машина номеры тап килмәһә, ултырма һәм кодты әйтмә. Бәйләнеш булғас, сәфәрҙе тикшер."
+            else "Данные могли измениться. Если номер машины не совпадает, не садись и не называй код. Проверь поездку, когда появится связь.")
         assertTrue(OfflineTripSnapshots.canDrawCold(saved))
         assertFalse(OfflineTripSnapshots.allowsLive(11))
         assertNull(OfflineTripSnapshots.privatePass(11))
