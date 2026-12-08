@@ -201,6 +201,7 @@ def test_boarding_assistance_is_free_and_requires_driver_acknowledgement(client,
     request_headers = {**passenger["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}
 
     assert client.get("/bookings/capabilities").json()["boarding_assistance"] is True
+    assert client.get(f"/rides/{ride_id}").json()["boarding_assistance_available"] is True
     assert client.post(assisted_path, headers=passenger["auth"], json=intent).status_code == 422
     assert client.post(assisted_path, headers=request_headers, json={**intent, "boarding_assistance": False}).status_code == 422
     requested = client.post(assisted_path, headers=request_headers, json=intent)
@@ -224,6 +225,7 @@ def test_boarding_assistance_is_free_and_requires_driver_acknowledgement(client,
 
     monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", False)
     assert "boarding_assistance" not in client.get("/bookings/capabilities").json()
+    assert client.get(f"/rides/{ride_id}").json()["boarding_assistance_available"] is False
     assert client.post(assisted_path, headers=request_headers, json=intent).json()["id"] == booking_id
     ack = {"boarding_assistance_seen": True}
     confirm_path = driver_decision + "/confirm-boarding-assistance"
