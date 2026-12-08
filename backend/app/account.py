@@ -42,7 +42,7 @@ from .timeutil import utcnow
 from .route_watch_models import RouteWatchEvent, RouteWatchNotice
 from .models import (
     Ad, AdEvent, AppReview, AppSetting, AppSettingChange, Block, Booking, BookingStatus,
-    CommandReceipt, CommissionDebt, Consent, Coupon,
+    ChatMediaUpload, CommandReceipt, CommissionDebt, Consent, Coupon,
     DriverCancel, OfferDecline, PriceComplaint,
     CouponRedemption, CouponReport, CourierApplication, CourierProfile, DebtStatus, DeviceBan, DeviceToken,
     DriverPaySettings, DriverProfile, DriverSchedule, FamilySmsLog, Incident, InstantOrder, InstantOrderStatus, InviteCode,
@@ -812,6 +812,7 @@ def delete_user_account(session: Session, user: User) -> None:
     session.execute(update(AppSettingChange).where(AppSettingChange.admin_id == uid).values(admin_id=None))
     # 3.24 Наконец — сам аккаунт.
     session.execute(delete(CommandReceipt).where(CommandReceipt.user_id == uid))
+    session.execute(delete(ChatMediaUpload).where(ChatMediaUpload.user_id == uid))
     session.execute(delete(User).where(User.id == uid))
     session.commit()
 
