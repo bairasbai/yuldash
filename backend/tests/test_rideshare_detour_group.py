@@ -5,7 +5,7 @@ import pytest
 
 from app import rideshare_detour
 from app.models import Booking, BookingStatus, Ride, RideStatus
-from app.rideshare_detour_group import open_detour_group
+from app.rideshare_detour_group import iter_open_detour_members, open_detour_group
 
 
 FREEZE = datetime(2026, 12, 9, 12)
@@ -162,6 +162,23 @@ def test_either_side_can_qualify_for_this_passage(scene):
     booking.dropoff_stop = "остановка"
     booking.detour_agreements_json = json.dumps(terms)
     assert count(booking, current_passage=lambda booking, kind, term: PASSAGE if kind == "dropoff" else None) == {10: 1}
+
+
+def test_one_booking_can_belong_to_two_different_passages(scene):
+    ride, book, _ = scene
+    booking = book(seats=3, traveler_count=2)
+    terms = rideshare_detour.agreements(booking)
+    dropoff_term = rideshare_detour.agreements(book(kind="dropoff"))["dropoff"]
+    dropoff_term.update(proposal_version=2, shared_branch=PASSAGE | {"passage": 3})
+    terms["dropoff"] = dropoff_term
+    booking.dropoff_stop = "остановка"
+    booking.detour_agreements_json = json.dumps(terms)
+    members = list(iter_open_detour_members(
+        ride, [booking], freeze_at=FREEZE,
+        current_passage=lambda booking, kind, term: term["shared_branch"],
+    ))
+    assert [(member.passage[2], member.traveler_count, member.kind, member.proposal_version)
+            for member in members] == [(2, 2, "pickup", 1), (3, 2, "dropoff", 2)]
 
 
 def test_removing_consent_or_cancelling_removes_passenger_from_open_group(scene):

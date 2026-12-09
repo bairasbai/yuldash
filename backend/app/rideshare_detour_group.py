@@ -1,7 +1,8 @@
 """Count confirmed travelers for one shared detour passage before price fixation."""
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from datetime import datetime
 
 from . import rideshare_detour
@@ -9,7 +10,21 @@ from .models import Booking, BookingStatus, Ride
 from .rideshare_detour import DetourKind
 
 
-def _passage_key(raw: object) -> tuple[str, str, int] | None:
+PassageKey = tuple[str, str, int]
+PassageVerifier = Callable[[Booking, DetourKind, dict], dict[str, int | str] | None]
+
+
+@dataclass(frozen=True, repr=False)
+class OpenDetourMember:
+    passage: PassageKey
+    booking_id: int
+    traveler_count: int
+    booking_meet_version: int
+    kind: DetourKind
+    proposal_version: int
+
+
+def _passage_key(raw: object) -> PassageKey | None:
     if not isinstance(raw, dict) or raw.keys() != {"branch_id", "route_fingerprint", "passage"}:
         return None
     branch_id, fingerprint, passage = raw["branch_id"], raw["route_fingerprint"], raw["passage"]
@@ -40,7 +55,7 @@ def open_detour_group(
     *,
     passage: dict[str, int | str],
     freeze_at: datetime,
-    current_passage: Callable[[Booking, DetourKind, dict], dict[str, int | str] | None],
+    current_passage: PassageVerifier,
 ) -> dict[int, int]:
     """Return current member booking IDs and traveler counts for a verified passage.
 
@@ -50,15 +65,31 @@ def open_detour_group(
     once fixed. The cutoff is in the server's naive UTC format.
     """
     target = _passage_key(passage)
-    if (target is None or not isinstance(freeze_at, datetime) or freeze_at.tzinfo is not None
+    if target is None:
+        return {}
+    return {member.booking_id: member.traveler_count for member in iter_open_detour_members(
+        ride, bookings, freeze_at=freeze_at, current_passage=current_passage, only=target,
+    )}
+
+
+def iter_open_detour_members(
+    ride: Ride,
+    bookings: Iterable[Booking],
+    *,
+    freeze_at: datetime,
+    current_passage: PassageVerifier,
+    only: PassageKey | None = None,
+) -> Iterator[OpenDetourMember]:
+    """Yield one verified agreement per booking and passage, preferring pickup when both match."""
+    if (not isinstance(freeze_at, datetime) or freeze_at.tzinfo is not None
             or type(ride.id) is not int or ride.id <= 0
             or type(ride.seats_total) is not int or ride.seats_total < 1
             or not rideshare_detour.before_departure(ride)):
-        return {}
+        return
 
-    members: dict[int, int] = {}
+    seen: set[tuple[int, PassageKey]] = set()
     for booking in bookings:
-        if (type(booking.id) is not int or booking.id <= 0 or booking.id in members
+        if (type(booking.id) is not int or booking.id <= 0
                 or type(booking.ride_id) is not int or booking.ride_id != ride.id
                 or booking.status != BookingStatus.confirmed or booking.onboard_at is not None
                 or booking.route_detour is not True or type(booking.meet_version) is not int
@@ -78,9 +109,14 @@ def open_detour_group(
         )
         for kind, booked_stop in booked_stops:
             term = terms.get(kind)
-            if (isinstance(term, dict) and _passage_key(term.get("shared_branch")) == target
-                    and _timely_agreement(term, booked_stop, booking.meet_version, freeze_at)
-                    and _passage_key(current_passage(booking, kind, term)) == target):
-                members[booking.id] = travelers
-                break
-    return members
+            if not isinstance(term, dict):
+                continue
+            passage = _passage_key(term.get("shared_branch"))
+            if (passage is None or (only is not None and passage != only)
+                    or (booking.id, passage) in seen
+                    or not _timely_agreement(term, booked_stop, booking.meet_version, freeze_at)
+                    or _passage_key(current_passage(booking, kind, term)) != passage):
+                continue
+            seen.add((booking.id, passage))
+            yield OpenDetourMember(passage, booking.id, travelers, booking.meet_version,
+                                  kind, term["proposal_version"])

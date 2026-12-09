@@ -15,7 +15,7 @@
 from sqlmodel import SQLModel
 
 import app.models  # noqa: F401 — импорт наполняет metadata всеми таблицами
-from app.cleanup import KEEP_FOREVER, _ALLOWED_TABLES, _rules
+from app.cleanup import CLEANED_BY_CASCADE, KEEP_FOREVER, _ALLOWED_TABLES, _rules
 from app.timeutil import utcnow
 
 
@@ -25,16 +25,23 @@ def _cleaned_tables() -> set:
 
 
 def test_у_каждой_таблицы_есть_решение_о_сроке_хранения():
-    """Либо чистим, либо записали причину, почему храним вечно. Молчания быть не должно."""
+    """Для каждой таблицы указан срок очистки, каскад или причина бессрочного хранения."""
     all_tables = set(SQLModel.metadata.tables)
-    decided = _cleaned_tables() | set(KEEP_FOREVER)
+    decided = _cleaned_tables() | set(KEEP_FOREVER) | set(CLEANED_BY_CASCADE)
     forgotten = sorted(all_tables - decided)
 
     assert forgotten == [], (
         "у этих таблиц нет решения о сроке хранения — они просто растут: "
-        f"{forgotten}. Добавь правило в cleanup._rules() ИЛИ строку в cleanup.KEEP_FOREVER "
+        f"{forgotten}. Укажи правило очистки, подтверждённый каскад или причину в cleanup.KEEP_FOREVER "
         "с причиной, почему храним бессрочно (152-ФЗ, ст. 5 п. 7: дольше цели — нельзя)."
     )
+
+
+def test_declared_retention_cascades_match_the_model():
+    for table, columns in CLEANED_BY_CASCADE.items():
+        for column, parent in columns.items():
+            assert any(fk.target_fullname == parent and fk.ondelete == "CASCADE"
+                       for fk in SQLModel.metadata.tables[table].c[column].foreign_keys)
 
 
 def test_причины_вечного_хранения_написаны_по_человечески():
