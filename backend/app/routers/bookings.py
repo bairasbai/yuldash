@@ -759,7 +759,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     # и человек просто ждал бы ответа, которого не будет. Из ленты такие поездки убраны, но
     # прямая ссылка (старый пуш, открытый экран, «поделился в чате») ленту обходит.
     # Пассажиру НЕ сообщаем, что водителя наказали, — это чужая история разбора.
-    if account_paused(session, ride.driver_id, refresh=not keyed):
+    # Проверки под замком рейса не должны коммитить пересчёт профиля.
+    if account_paused(session, ride.driver_id, refresh=False):
         raise herr(409, "Этот водитель сейчас не выходит в рейс. Посмотри другие поездки — рядом есть ещё.",
                    "Был водитель хәҙер юлға сыҡмай. Башҡа сәфәрҙәрҙе ҡара — яҡында тағы бар.")
     # «Только для своих» (L3) закрывает поездку ЦЕЛИКОМ, а не только ленту. Фильтр стоял на всех
@@ -767,7 +768,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     # знала: лента прячет, GET /rides/{id} даёт 404 — и тут же POST /bookings проходит с 200.
     # Чужой становился полноправным участником закрытой поездки (чат, детали, телефон водителя),
     # а id взять есть откуда: они последовательные, плюс пуш «карауль маршрут» (аудит 2026-08-07).
-    if getattr(ride, "only_trusted", False) and trust_level(session, user, refresh=not keyed) < INSIDER_LEVEL:
+    if getattr(ride, "only_trusted", False) and trust_level(session, user, refresh=False) < INSIDER_LEVEL:
         raise herr(403, "Поездка только для своих", "Сәфәр тик үҙ кешеләр өсөн")
     # «Только женщины» — теперь правило, а не пожелание (решение Александра, 2026-08-08).
     # Стоит РЯДОМ с «только для своих» намеренно: обе отметки закрывают поездку целиком, и
@@ -2041,7 +2042,7 @@ def respond_boarding_undo(booking_id: int, body: BoardingUndoAnswerIn,
     False — человек в машине, всё остаётся. True — не садился: только теперь onboard→confirmed.
     Сохраняем receipt ответа для безопасного повтора; новая посадка очищает nonce и receipt.
     """
-    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if booking.passenger_id != user.id:
         raise herr(403, "Исправление посадки подтверждает только пассажир этой брони",
                    "Ултырыуҙы төҙәтеүҙе тик ошо брондың пассажиры ғына раҫлай")
@@ -2161,10 +2162,8 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     # Гейт стоял на публикации и на брони, а на подтверждении — нет, и отстранённый водитель
     # спокойно доводил дело до рейса (проверено запросом: 200, аудит 2026-08-08, волна 9).
     # Отмена брони отстранённому ОСТАЁТСЯ открытой — иначе пассажир висит в ожидании.
-    if keyed:
-        ensure_active(session, user.id, refresh=False)
-    else:
-        ensure_active(session, user.id)
+    # Пересчёт профиля может закоммитить сессию и снять замки Ride → Booking.
+    ensure_active(session, user.id, refresh=False)
     # Та же вторая дверь для блокировки: бронировать заблокированного нельзя (см. create_booking),
     # а ПОДТВЕРДИТЬ бронь, поставленную до блокировки, было можно — и водитель ехал к человеку,
     # который от него закрылся (аудит 2026-08-08, волна 10). Текст глухой — про факт блокировки
