@@ -204,6 +204,34 @@ def test_http_driver_rechecks_ride_terms_after_osrm_and_requires_new_passenger_c
 
 
 @postgres
+@pytest.mark.parametrize("change,expected", [("switch_off", 404), ("driver", 403)])
+def test_http_driver_cannot_confirm_after_access_changes_during_osrm(client, joint_api, monkeypatch, change, expected):
+    case = joint_api
+    _mock_osrm(monkeypatch)
+    offer = _expect(_post(client, case, "quote", SCOPE), 200)
+    body = _accept(client, case, offer)
+
+    def change_access(call_number):
+        if call_number != 2:
+            return
+        if change == "switch_off":
+            case.config.rideshare_detour_joint_cap_enabled = False
+        else:
+            with Session(engine) as session:
+                ride = session.get(Ride, case.ride_id, with_for_update={"nowait": True})
+                ride.driver_id = case.actors["other"]["id"]
+                session.commit()
+
+    requests = _mock_driver_osrm(monkeypatch, visit=change_access)
+    _expect(_confirm(client, case, body), expected)
+    assert len(requests) == 2
+    with Session(engine) as session:
+        assert _receipts(session, case) == []
+        pending = _stored(session, case)
+        assert pending.id == offer["offer_id"] and pending.passenger_confirmed_at is not None
+
+
+@postgres
 def test_http_driver_recovers_receipt_after_the_database_committed_before_response_error(client, joint_api, monkeypatch):
     case = joint_api
     _mock_osrm(monkeypatch)
