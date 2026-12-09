@@ -172,7 +172,7 @@ _ALLOWED_TABLES = frozenset({
     "analyticsevent", "waitlistentry", "pricecomplaint",
     "pretripcheck", "carphotocheck", "taxiworkday", "dailydigestlog", "textflag", "recentplace",
     "familysmslog", "authsession", "webpushsubscription", "ridesharebankrecipientsetup",
-    "routewatchevent", "routewatchnotice",
+    "routewatchevent", "routewatchnotice", "pendingdetourcap",
 })
 
 
@@ -220,6 +220,7 @@ def _rules(now):
          "AND NOT EXISTS (SELECT 1 FROM ridesharebankcheckout b WHERE b.recipient_version = "
          "ridesharebankrecipientsetup.result_version))",
          {"c": now - BANK_RECIPIENT_RECEIPT_WINDOW, "now": now}),
+        ("истёкшие оферты заездов", "pendingdetourcap", "expires_at <= :now", {"now": now}),
         ("показы/клики рекламы >90д", "adevent", "created_at < :c", {"c": cut(ADEVENT_DAYS)}),
         ("причины отказа от офферов >90д", "offerdecline", "created_at < :c", {"c": cut(DECLINE_DAYS)}),
         ("брошенные водителем заказы >90д", "drivercancel", "at < :c", {"c": cut(DRIVER_CANCEL_DAYS)}),
