@@ -217,7 +217,11 @@ def propose(body: ProposeIn, booking_id: int,
     now = utcnow()
     if body.detour_fallback is not None:
         rideshare_detour.require_requests_open(ride)
-        rideshare_detour.require_submission_window(ride, now)
+        deadline = rideshare_detour.require_submission_window(ride, now)
+        proposal["submission_proof"] = {
+            "submitted_at": now.isoformat(),
+            "deadline_at": deadline.isoformat() if deadline is not None else None,
+        }
     proposal_id = body.proposal_id or meeting_points.new_proposal_id()
     proposal.update({"proposal_id": proposal_id, "kind": body.kind,
                      "created_at": now.isoformat(), "author_id": user.id})

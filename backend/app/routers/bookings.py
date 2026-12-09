@@ -7,7 +7,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -324,6 +324,8 @@ def _clean_pay_amount(amount: Optional[int]) -> Optional[int]:
 class BookIn(BaseModel):
     ride_id: int
     seats: int = 1
+    traveler_count: StrictInt | None = Field(default=None, ge=1)
+    baggage_seats: StrictInt | None = Field(default=None, ge=0)
     large_baggage: bool = False
     route_detour: bool = False
     # Договорённость об оплате (НЕ платёж): как решили платить + сумма (опц.).
@@ -355,6 +357,17 @@ class BookIn(BaseModel):
     meeting: Optional[meeting_points.MeetingIn] = None
     alighting: Optional[meeting_points.MeetingIn] = None
     traveler_name: Optional[str] = Field(None, max_length=120)
+
+    @model_validator(mode="after")
+    def validate_party(self) -> "BookIn":
+        if self.traveler_count is None and self.baggage_seats is None:
+            return self
+        baggage = self.baggage_seats or 0
+        if self.traveler_count is None or self.traveler_count + baggage != self.seats:
+            raise ValueError("Число людей и багажных мест должно совпадать с числом мест")
+        if baggage and not self.large_baggage:
+            raise ValueError("Для отдельного места нужно указать крупный багаж")
+        return self
 
     @field_validator("traveler_name")
     @classmethod
@@ -441,6 +454,8 @@ def _front_seat_is_taken(session: Session, ride_id: int) -> bool:
 
 class BookingDetailsOut(BaseModel):
     booking_id: int
+    traveler_count: int | None = None
+    baggage_seats: int | None = None
     ride_id: int
     role: str
     status: str
@@ -541,7 +556,8 @@ def _booking_retry(existing, body, pickup_stop, dropoff_stop, meet=None, alight=
         )
     ):
         raise idempotency.BookingTravelerConflict(existing)
-    if ((body.large_baggage and not existing.large_baggage) or
+    if ((body.traveler_count is not None and body.traveler_count != existing.traveler_count) or
+        (body.large_baggage and not existing.large_baggage) or
         (body.route_detour and not existing.route_detour) or
         (isinstance(body, AssistedBookIn) and not existing.boarding_assistance)):
         raise _pickup_refusal(
@@ -610,10 +626,17 @@ def _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, mee
     return None
 
 
+def _traveler_count_enabled() -> bool:
+    return (settings.rideshare_enabled and settings.rideshare_booking_policy_v52
+            and settings.rideshare_booking_traveler_count_enabled)
+
+
 @router.get("/bookings/capabilities")
 def booking_capabilities(response: Response):
     response.headers["Cache-Control"] = "no-store"
     capabilities = {"traveler_name": True}
+    if _traveler_count_enabled():
+        capabilities["traveler_count"] = True
     if ride_booking_policy.boarding_assistance_enabled():
         capabilities["boarding_assistance"] = True
     return capabilities
@@ -771,7 +794,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if ride.waypoints != checked_waypoints:
             raise herr(409, "Остановки в этой поездке только что изменились — выбери заново",
                        "Туҡталыштар хәҙер генә үҙгәрҙе — яңынан һайла", code="ride_terms_changed")
-        if body.traveler_name is not None or body.route_detour:
+        if body.traveler_name is not None or body.route_detour or body.traveler_count is not None:
             existing = _active_booking(session, ride.id, user.id)
         # Остановки той же правки рейса — точки и цены ниже считаются уже по свежей строке.
         entry = snapshot_cached()
@@ -797,6 +820,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
     policy_enabled = ride_booking_policy.uses_v52_policy(ride)
+    if body.traveler_count is not None and not (policy_enabled and _traveler_count_enabled()):
+        raise herr(409, "Указать число людей в этой брони пока нельзя.",
+                   "Был брондә кешеләр һанын әлегә күрһәтеп булмай.", code="booking_traveler_count_unavailable")
     boarding_assistance = isinstance(body, AssistedBookIn)
     if boarding_assistance and (not policy_enabled or not ride_booking_policy.boarding_assistance_enabled()):
         raise herr(409, "Просьба о помощи при посадке пока недоступна.",
@@ -876,7 +902,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if pay_amount is None:
         pay_amount = total_price if total_price > 0 else None
     booking = Booking(
-        ride_id=ride.id, passenger_id=user.id, seats=body.seats,
+        ride_id=ride.id, passenger_id=user.id, seats=body.seats, traveler_count=body.traveler_count,
         price=total_price, boarding_code=gen_otp(),
         status=BookingStatus.confirmed if instant else BookingStatus.pending,
         confirmed_at=booking_time if instant else None,
@@ -1171,6 +1197,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "to_city": ride.to_city,
         "depart_at": ride.depart_at.isoformat() if ride.depart_at else "",
         "seats": booking.seats,
+        **meeting_points.booking_party_fields(booking),
         "price": booking.price,
         "pay_method": booking.pay_method.value if hasattr(booking.pay_method, "value") else booking.pay_method,
         "pay_amount": booking.pay_amount,
@@ -2762,6 +2789,7 @@ def my_bookings(
             "id": b.id,
             "ride_id": b.ride_id,
             "seats": b.seats,
+            **meeting_points.booking_party_fields(b),
             "price": b.price,
             "status": b.status.value if hasattr(b.status, "value") else b.status,
             "boarding_code": b.boarding_code,
@@ -2836,6 +2864,7 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
             "passenger_rating": (round(avg, 1) if cnt > 0 else None),
             # RS-02 А: водитель видит, кто сколько мест занял и за сколько (для загрузки по участкам).
             "seats": b.seats,
+            **meeting_points.booking_party_fields(b),
             "price": b.price,
             "route": (f"{ride.from_city} → {ride.to_city}" if ride else ""),
             "from_city": ride.from_city if ride else "",

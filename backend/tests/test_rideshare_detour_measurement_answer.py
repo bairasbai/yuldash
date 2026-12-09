@@ -201,7 +201,9 @@ def test_approved_curated_landmarks_share_only_their_certified_branch(
         assert response.status_code == 200, response.text
         assert len(pushes) == previous_pushes + 1 and pushes[-1] == owner["id"]
         after = _booking_state(booking_id)
-        witness = json.loads(after[2])["pickup"]["shared_branch"]
+        accepted_terms = json.loads(after[2])["pickup"]
+        assert accepted_terms["submission_proof"] == json.loads(before[1])["submission_proof"]
+        witness = accepted_terms["shared_branch"]
         witnesses.append(witness)
         assert set(witness) == {"branch_id", "route_fingerprint", "passage"}
         assert witness["passage"] == 2 and len(witness["route_fingerprint"]) == 64
@@ -209,8 +211,9 @@ def test_approved_curated_landmarks_share_only_their_certified_branch(
         for actor in (owner, driver):
             state = client.get(f"/bookings/{booking_id}/detour", headers=actor["auth"])
             assert state.status_code == 200
-            assert "shared_branch" not in state.json()["agreements"]["pickup"]
-        assert "shared_branch" not in response.text
+            public_terms = state.json()["agreements"]["pickup"]
+            assert "shared_branch" not in public_terms and "submission_proof" not in public_terms
+        assert "shared_branch" not in response.text and "submission_proof" not in response.text
         if index == 0:
             # Reconfiguring the branch does not change an already recorded consent.
             _set_shared_branches(monkeypatch, [("changed", [landmark_id])])

@@ -199,6 +199,11 @@ def _safe_proposal(raw: str) -> Optional[dict]:
     return result
 
 
+def booking_party_fields(booking: Booking) -> dict[str, int | None]:
+    count = booking.traveler_count
+    return {"traveler_count": count, "baggage_seats": None if count is None else booking.seats - count}
+
+
 def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) -> dict:
     """Единый ответ брони (А): базовые поля + точки встречи по политике.
 
@@ -211,6 +216,8 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     is_passenger = booking.passenger_id == viewer_id
     is_driver = ride.driver_id == viewer_id
     out["boarding_assistance"] = (is_passenger or is_driver) and ride_booking_policy.boarding_assistance_visible(booking)
+    if is_passenger or is_driver:
+        out.update(booking_party_fields(booking))
     open_for_driver = is_driver and status in ("confirmed", "onboard")
     see_points = is_passenger or open_for_driver
 
@@ -370,6 +377,8 @@ class BookingPublicOut(BaseModel):
     ride_id: int
     passenger_id: int
     seats: int
+    traveler_count: int | None = None
+    baggage_seats: int | None = None
     price: int
     status: BookingStatus
     manual_request_expires_at: Optional[datetime] = None
