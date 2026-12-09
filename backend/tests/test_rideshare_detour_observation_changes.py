@@ -206,7 +206,7 @@ def test_migration_keeps_existing_observations_untracked(scene):
             "VALUES (1, 9, :departure, :cutoff, :observed, :fingerprint, 0)"
         ), {"departure": DEPARTS, "cutoff": CUTOFF, "observed": CUTOFF - TICK, "fingerprint": "a" * 64})
         current.upgrade()
-        assert conn.exec_driver_sql("SELECT changes_tracked FROM detourgroupobservation").scalar_one() is False
+        assert conn.execute(select(DetourGroupObservation.changes_tracked)).scalar_one() is False
         conn.execute(update(Booking).where(Booking.id == 1).values(meet_version=5))
         assert conn.exec_driver_sql("SELECT COUNT(*) FROM detourgroupobservationchange").scalar_one() == 0
         with pytest.raises(RuntimeError, match="recorded detour observations"):
