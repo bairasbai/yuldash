@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Response
@@ -27,7 +26,7 @@ from ..errors import herr
 from ..meeting_points import MeetingIn
 from ..models import Booking, BookingStatus, PickupPoint, Ride, User
 from ..rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
-from ..rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
+from ..rideshare_detour_osrm import DetourMeasurement, DetourMeasurementUnavailable, configured_osrm_router
 from ..rideshare_detour_route import (
     AddressDetourAnswer, AddressDetourSnapshot, prepare_address_detour_snapshot,
     recheck_address_detour_snapshot, select_address_axis,
@@ -261,7 +260,7 @@ def _detour_measurement_unavailable():
 
 
 _LandmarkVersion = tuple[datetime, str]
-_AddressMeasurement = tuple[AddressMeasurementPolicy, AddressDetourSnapshot, Decimal, _LandmarkVersion | None]
+_AddressMeasurement = tuple[AddressMeasurementPolicy, AddressDetourSnapshot, DetourMeasurement, _LandmarkVersion | None]
 
 
 def _trusted_detour_landmark(
@@ -302,17 +301,17 @@ def _measure_pending_detour(
         session.rollback()
         road = snapshot.context
         measured = router.measure_address(road.before, snapshot.pin, road.after)
-        return policy, snapshot, measured.extra_seconds, None if measured.on_route else landmark
+        return policy, snapshot, measured, landmark
     except DetourMeasurementUnavailable:
         return None
 
 
 def _verify_address_measurement(
     session: Session, ride: Ride, booking: Booking, measurement: _AddressMeasurement | None,
-) -> dict[str, int | str] | None:
+) -> tuple[dict[str, str], dict[str, int | str] | None]:
     if measurement is None:
         raise _detour_measurement_unavailable()
-    before, snapshot, extra_seconds, landmark = measurement
+    before, snapshot, measured, landmark = measurement
     try:
         config = settings.model_copy()
         policy = read_address_measurement_policy(config)
@@ -327,12 +326,16 @@ def _verify_address_measurement(
         )
     except DetourMeasurementUnavailable:
         raise _detour_measurement_unavailable() from None
-    if extra_seconds > policy.max_extra_seconds:
+    proof = rideshare_detour.road_measurement_proof(measured)
+    if proof is None:
+        raise _detour_measurement_unavailable()
+    if measured.extra_seconds > policy.max_extra_seconds:
         raise herr(409, "Заезды займут слишком много времени. Убери один.",
                    "Өҫтәмә инеүҙәр оҙаҡҡа һуҙыла. Берәйһен алып ташла.", code="detour_duration_limit")
-    if landmark is not None and landmark == _trusted_detour_landmark(session, snapshot, lock=True):
-        return snapshot.shared_branch_passage()
-    return None
+    if (not measured.on_route and landmark is not None
+            and landmark == _trusted_detour_landmark(session, snapshot, lock=True)):
+        return proof, snapshot.shared_branch_passage()
+    return proof, None
 
 
 @router.post("/bookings/{booking_id}/meeting-point/answer")
@@ -381,10 +384,11 @@ def answer(body: AnswerIn, booking_id: int,
             point = proposal["point"]
             rideshare_detour.require_fallback(booking, ride, kind, fallback, (point.get("lat"), point.get("lng")))
             shared_branch = None
+            road_measurement = None
             if requires_measurement or settings.rideshare_detour_address_measurement_enabled:
-                shared_branch = _verify_address_measurement(session, ride, booking, measurement)
+                road_measurement, shared_branch = _verify_address_measurement(session, ride, booking, measurement)
             values["detour_agreements_json"] = rideshare_detour.approved_terms(
-                booking, kind, proposal, body.base_version, shared_branch=shared_branch,
+                booking, kind, proposal, body.base_version, shared_branch=shared_branch, road_measurement=road_measurement,
             )
         else:
             rideshare_detour.protect_agreed_point(booking, kind)

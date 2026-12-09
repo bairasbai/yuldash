@@ -3,6 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from decimal import Decimal
 from threading import Barrier, Event, local
 
 import httpx
@@ -15,7 +16,7 @@ from app.db import engine
 from app.models import Booking, PickupPoint, Ride, UserRole
 from app.rideshare_detour_group import open_detour_group
 from app.rideshare_detour_measurement import read_address_measurement_policy
-from app.rideshare_detour_osrm import configured_osrm_router
+from app.rideshare_detour_osrm import DetourMeasurement, configured_osrm_router
 from app.rideshare_detour_route import current_shared_branch_passage, select_address_axis
 from app.routers import meeting
 from test_rideshare_detour_agreement import _agree, _confirm, _propose, _submission_cutoff, trip as agreement_trip
@@ -108,6 +109,53 @@ def _booking_state(bid):
         row = session.get(Booking, bid)
         return (row.meet_version, row.meet_proposal, row.detour_agreements_json,
                 row.price, row.pay_amount, row.seats, row.meet_lat, row.meet_lng)
+
+
+@pytest.mark.parametrize(("distance", "stored_distance"), [(1000, "1000"), (1000.001, "1000.001")])
+def test_measured_consent_records_exact_deltas_and_keeps_them_private(
+    client, measured_trip, monkeypatch, distance, stored_distance,
+):
+    driver, passenger, _, bid, point, pushes = measured_trip
+    requests = _mock_osrm(monkeypatch, point, pin_leg_meters=distance, extra_seconds=12.0625)
+    response = _agree(client, driver, bid)
+    assert response.status_code == 200, response.text
+    stored = _booking_state(bid)
+    assert json.loads(stored[2])["pickup"]["road_measurement"] == {
+        "extra_meters": stored_distance, "extra_seconds": "12.0625",
+    }
+    assert "road_measurement" not in response.text
+    for actor in (driver, passenger):
+        for path in ("detour", "details"):
+            public = client.get(f"/bookings/{bid}/{path}", headers=actor["auth"])
+            assert public.status_code == 200, public.text
+            assert "road_measurement" not in public.text
+        if actor is driver:
+            public = client.get("/driver/bookings", headers=actor["auth"])
+        else:
+            public = client.get("/bookings/mine", headers=actor["auth"])
+        assert public.status_code == 200 and "road_measurement" not in public.text
+
+    monkeypatch.setattr(settings, "rideshare_detour_address_axes", "")
+    retry = _agree(client, driver, bid)
+    assert retry.status_code == 200 and retry.json()["already"] is True
+    assert "road_measurement" not in retry.text
+    assert len(requests) == 2 and len(pushes) == 1
+    assert _booking_state(bid) == stored
+
+
+@pytest.mark.parametrize("bad_metric", [Decimal("NaN"), Decimal("Infinity"), Decimal("-0.001"), "1", 1])
+def test_invalid_measurement_cannot_enter_an_agreement(client, measured_trip, monkeypatch, bad_metric):
+    driver, _, _, bid, _, pushes = measured_trip
+
+    class InvalidRouter:
+        def measure_address(self, *args):
+            return DetourMeasurement(bad_metric, Decimal("1"))
+
+    monkeypatch.setattr(meeting, "configured_osrm_router", lambda config: InvalidRouter())
+    before = _booking_state(bid)
+    response = _agree(client, driver, bid)
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "detour_route_unavailable"
+    assert _booking_state(bid) == before and not pushes
 
 
 @pytest.mark.parametrize("extra_seconds,expected", [(1799.999, 200), (1800, 200), (1800.001, 409)])
@@ -216,6 +264,7 @@ def test_approved_curated_landmarks_share_only_their_certified_branch(
         after = _booking_state(booking_id)
         accepted_terms = json.loads(after[2])["pickup"]
         assert accepted_terms["submission_proof"] == json.loads(before[1])["submission_proof"]
+        assert accepted_terms["road_measurement"] == {"extra_meters": "1200", "extra_seconds": "1799"}
         witness = accepted_terms["shared_branch"]
         witnesses.append(witness)
         assert set(witness) == {"branch_id", "route_fingerprint", "passage"}
@@ -225,7 +274,7 @@ def test_approved_curated_landmarks_share_only_their_certified_branch(
             state = client.get(f"/bookings/{booking_id}/detour", headers=actor["auth"])
             assert state.status_code == 200
             public_terms = state.json()["agreements"]["pickup"]
-            assert "shared_branch" not in public_terms and "submission_proof" not in public_terms
+            assert not {"shared_branch", "submission_proof", "road_measurement"} & public_terms.keys()
         assert "shared_branch" not in response.text and "submission_proof" not in response.text
         if index == 0:
             # Reconfiguring the branch does not change an already recorded consent.
@@ -302,7 +351,9 @@ def test_untrusted_branch_does_not_replace_the_ordinary_consent(client, measured
     response = _agree(client, driver, bid, version=2, proposal_id="curated")
     assert response.status_code == 200, response.text
     after = _booking_state(bid)
-    assert "shared_branch" not in json.loads(after[2])["pickup"]
+    term = json.loads(after[2])["pickup"]
+    assert "shared_branch" not in term
+    assert term["road_measurement"]["extra_meters"] == ("1000" if reason == "on-route" else "1200")
     assert after[3:6] == before[3:6]
 
 
@@ -340,6 +391,7 @@ def test_measurement_flag_off_leaves_existing_consent_available(client, measured
     result = _agree(client, driver, bid)
     assert result.status_code == 200, result.text
     assert not requests and len(pushes) == 1
+    assert "road_measurement" not in json.loads(_booking_state(bid)[2])["pickup"]
 
 
 def test_router_uses_the_same_config_snapshot_as_the_pin(client, measured_trip, monkeypatch):
@@ -443,5 +495,7 @@ def test_two_measured_driver_answers_record_and_notify_once(client, measured_tri
     assert sorted(bool(reply.json().get("already")) for reply in replies) == [False, True]
     state = _booking_state(bid)
     assert state[0] == 2
-    assert json.loads(state[2])["pickup"]["proposal_id"] == "detour-1"
+    term = json.loads(state[2])["pickup"]
+    assert term["proposal_id"] == "detour-1"
+    assert term["road_measurement"] == {"extra_meters": "1200", "extra_seconds": "1799"}
     assert len(pushes) == 1 and len(requests) == 4
