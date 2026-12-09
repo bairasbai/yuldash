@@ -25,7 +25,7 @@ const modules = {
     export const beginDriverClick=(id,rideId,closing)=>({id,rideId,closing});
     export const finishDriverClick=(ticket,accepted)=>{if(ticket)h.gpsDone.push({ticket,accepted});};
     export const emitDriverAction=()=>{}, onDriverAction=()=>()=>{}, onDriverRideTerminal=()=>()=>{}, installDriverClickHandler=()=>{};`,
-  client: `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} }; globalThis.__drvPax.ApiError=ApiError; export const getSessionGeneration=()=>"fixture";`,
+  client: `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} }; globalThis.__drvPax.ApiError=ApiError; export const getSessionGeneration=()=>"fixture"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
   bookings: `const h=globalThis.__drvPax; export const fetchDriverBookings=()=>{h.fetches++;return Promise.resolve(h.rows)}; export const markArriving=id=>{h.arrivings.push(id);return Promise.resolve({ok:true,driver_phase:'arriving'})}; export const rateBooking=()=>Promise.resolve(); export const answerMeetingPoint=async()=>({});`,
   states: `export const LoadingList='loading';`,
   icons: `export const IconProfile='icon'; export const IconStar='icon';`,

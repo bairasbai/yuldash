@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -85,13 +85,22 @@ def _push(session, user_id: int, title_ru: str, title_ba: str, body_ru: str, bod
 
 
 @router.get("/bookings/{booking_id}/detour")
-def detour_state(booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+def detour_state(booking_id: int, response: Response, user: User = Depends(current_user),
+                 session: Session = Depends(get_session)):
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
     terms = rideshare_detour.visible_agreements(booking)
     if booking.status not in LIVE or not (terms or rideshare_detour.enabled(booking, ride)):
         raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
                    code="detour_unavailable")
-    state = {"fallbacks": rideshare_detour.fallback_options(booking, ride), "agreements": terms}
+    response.headers["Cache-Control"] = "no-store"
+    passenger = booking.passenger_id == user.id
+    fallbacks = rideshare_detour.fallback_options(booking, ride)
+    state = {
+        "fallbacks": fallbacks,
+        "agreements": terms,
+        "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, utcnow()) if passenger else {},
+        "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
+    }
     if terms and booking.onboard_at is not None:
         state["boarding_at"] = rideshare_detour.boarding_token(booking)
     return state
@@ -99,7 +108,7 @@ def detour_state(booking_id: int, user: User = Depends(current_user), session: S
 
 @router.post("/bookings/{booking_id}/detour/fulfilled")
 def confirm_detour_fulfillment(
-    booking_id: int, body: DetourFulfillmentIn, user: User = Depends(current_user),
+    booking_id: int, body: DetourFulfillmentIn, response: Response, user: User = Depends(current_user),
     session: Session = Depends(get_session),
 ):
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
@@ -112,6 +121,7 @@ def confirm_detour_fulfillment(
         booking, ride, body.kind, body.proposal_id, body.proposal_version, body.boarding_at,
     )
     session.commit()
+    response.headers["Cache-Control"] = "no-store"
     return {"kind": body.kind, "fulfilled_at": fulfilled_at}
 
 
@@ -198,6 +208,7 @@ def propose(body: ProposeIn, booking_id: int,
     # confirmed/onboard — предложение; действует прежняя точка.
     now = utcnow()
     if body.detour_fallback is not None:
+        rideshare_detour.require_requests_open(ride)
         rideshare_detour.require_submission_window(ride, now)
     proposal_id = body.proposal_id or meeting_points.new_proposal_id()
     proposal.update({"proposal_id": proposal_id, "kind": body.kind,

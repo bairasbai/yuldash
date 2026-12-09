@@ -1471,9 +1471,11 @@ internal fun DriverCabinetScreen(
         }
     }
     val bookingsLifecycle = LocalLifecycleOwner.current.lifecycle
-    val hasNamedTraveler = driverBookings.any { it.traveler != null }
-    LaunchedEffect(bookingsLifecycle, meetingSession, bookingsReload, ridesReload, hasNamedTraveler) {
-        if (!hasNamedTraveler) return@LaunchedEffect
+    val needsBookingRefresh = driverBookings.any {
+        it.traveler != null || (it.routeDetour && it.status in CONTACT_STATUSES)
+    }
+    LaunchedEffect(bookingsLifecycle, meetingSession, bookingsReload, ridesReload, needsBookingRefresh) {
+        if (!needsBookingRefresh) return@LaunchedEffect
         bookingsLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (ApiClient.isCurrentSession(meetingSession)) {
                 delay(PENDING_BOOKING_REFRESH_MS)
@@ -1646,8 +1648,8 @@ internal fun DriverCabinetScreen(
             ratingText = driverRating?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "—",
             meetingAnswers = meetingAnswers,
             onAnswerMeeting = { bid, pid, ver, accept ->
-                meetingAnswers.answer(rateScope, bid, pid, accept, meetingAnswerFailed,
-                    request = { ApiClient.answerMeetingPoint(bid, pid, ver, accept) }, onRefresh = { bookingsReload++ })
+                meetingAnswers.answerBooking(rateScope, driverBookings.firstOrNull { it.bookingId == bid },
+                    pid, ver, accept, meetingSession, meetingAnswerFailed, { bookingsReload++ }, ::loadDriverBookings)
             },
             debt = debt,
             debtPaying = debtPaying,

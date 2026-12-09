@@ -180,6 +180,18 @@ export function typeText(value, index = null) {
   }
   log("android.type", { chars: value.length, index });
 }
+/** Run one semantic click in the active sheet, guarded by its exact visible title. */
+export function clickInWindow(action, title) {
+  const encode = value => Buffer.from(value, "utf8").toString("base64");
+  const output = adb(["shell", "uiautomator", "runtest", "qa-uitext.jar", "-c", "qa.UiTextTest",
+    "-e", "value", encode(action), "-e", "window", encode(title)], { quiet: true, timeout: 25_000 });
+  if (!/OK \(1 test\)/.test(output) || !output.includes("QA_ACTION_CLICK")) {
+    const check = output.match(/\bQA_EXPECT_[A-Z_]+\b/)?.[0];
+    throw new Error("android: active sheet action was not clicked: " + action + (check ? " (" + check + ")" : ""));
+  }
+  log("android.semanticTap", { action, title });
+}
+
 /** Select-all + delete in the focused field (Compose supports Ctrl+A). */
 export function clearFocused() {
   sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A", { quiet: true });

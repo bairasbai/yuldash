@@ -150,6 +150,17 @@ export function fetchDriverRides(
   return delivery.then(readListItems);
 }
 
+export function closeRideDetourRequests(
+  id: number,
+  owner: TripPassOwner,
+  signal: AbortSignal,
+  allowAttempt: () => Promise<boolean>,
+): Promise<{ id: number; detour_requests_closed_at: string }> {
+  return client.apiCommand(`/rides/${id}/close-detour-requests`, owner, {
+    method: "POST", signal, oneShot: true, allowAttempt,
+  });
+}
+
 /**
  * Водитель двигает статус брони: «выехал» → «подъезжаю» → «завершил».
  *

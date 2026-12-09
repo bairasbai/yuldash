@@ -48,8 +48,9 @@ from qa_pg_read import QA_PORT, postgres_database_name
 from app.config import settings
 from app.db import engine
 from app.main import app
-from app.models import AppSetting
+from app.models import AppSetting, PickupPoint
 from app.owner_switches import LOGIN_METHODS
+from app.ride_stops import stop_point
 
 database = Path(sys.argv[1]).resolve()
 port = int(sys.argv[2])
@@ -99,6 +100,20 @@ run_id = uuid4().hex
 app_lifespan = app.router.lifespan_context
 
 
+def seed_detour_landmarks(session):
+    # Distinct synthetic points near both pickup stops on the reversible pilot corridor.
+    if not (settings.rideshare_booking_policy_v52 and settings.rideshare_detour_agreement_enabled):
+        raise RuntimeError("The QA detour fixture requires detour consent on the test stand")
+    for city in ("Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"):
+        point = stop_point({}, city)
+        if point is None:
+            raise RuntimeError(f"The QA detour stop is unavailable: {city}")
+        session.add(PickupPoint(
+            city=city, title_ru="Тестовые ворота", title_ba="Һынау ҡапҡаһы",
+            lat=point.lat + 0.004, lng=point.lng, is_seed=True,
+        ))
+
+
 @asynccontextmanager
 async def qa_lifespan(application):
     async with app_lifespan(application):
@@ -108,6 +123,8 @@ async def qa_lifespan(application):
                 key = f"login.{method}"
                 if session.get(AppSetting, key) is None:
                     session.add(AppSetting(key=key))
+            if os.environ.get("RSACC_DETOUR_LANDMARKS") == "1":
+                seed_detour_landmarks(session)
             session.commit()
         if pg_name:
             with database.open("x", encoding="utf-8") as marker:
