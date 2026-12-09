@@ -208,6 +208,7 @@ def propose(body: ProposeIn, booking_id: int,
     # confirmed/onboard — предложение; действует прежняя точка.
     now = utcnow()
     if body.detour_fallback is not None:
+        rideshare_detour.require_requests_open(ride)
         rideshare_detour.require_submission_window(ride, now)
     proposal_id = body.proposal_id or meeting_points.new_proposal_id()
     proposal.update({"proposal_id": proposal_id, "kind": body.kind,

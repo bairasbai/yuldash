@@ -13,6 +13,10 @@ from .timeutil import utcnow
 
 EmergencyCause = Literal["accident", "breakdown", "impassable_road"]
 DetourKind = Literal["pickup", "dropoff"]
+ROUTE_LOCKED = (
+    409, "Водитель закрыл приём новых заявок на заезд. Можно выбрать остановку по маршруту.",
+    "Йөрөтөүсе өҫтәмә инеүгә яңы ғаризалар ҡабул итеүҙе япты. Маршруттағы туҡталышты һайларға була.",
+)
 
 
 def enabled(booking: Booking, ride: Ride) -> bool:
@@ -45,6 +49,11 @@ def require_submission_window(ride: Ride, now: datetime) -> None:
                    code="detour_request_deadline")
 
 
+def require_requests_open(ride: Ride) -> None:
+    if ride.detour_requests_closed_at is not None:
+        raise herr(*ROUTE_LOCKED, code="detour_route_locked")
+
+
 def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
     """Only the booked pickup/dropoff can be a fallback in the first phase."""
     stops = ride_stops.parse_stops(ride)
@@ -59,7 +68,8 @@ def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
 
 
 def request_fallbacks(booking: Booking, ride: Ride, fallbacks: dict[str, str], now: datetime) -> dict[str, str]:
-    if (not enabled(booking, ride) or not before_departure(ride) or not submission_window_open(ride, now)
+    if (not enabled(booking, ride) or not before_departure(ride) or ride.detour_requests_closed_at is not None
+            or not submission_window_open(ride, now)
             or booking.meet_changes >= settings.meeting_point_max_changes):
         return {}
     if booking.status == BookingStatus.confirmed:

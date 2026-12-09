@@ -1698,6 +1698,40 @@ def close_ride_boarding(
     return ride_out(ride, session)
 
 
+class DetourRequestsClosedOut(BaseModel):
+    id: int
+    detour_requests_closed_at: datetime
+
+
+@router.post("/rides/{ride_id}/close-detour-requests", response_model=DetourRequestsClosedOut)
+def close_detour_requests(
+    ride_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
+):
+    """The owner permanently closes new detour requests for this ride."""
+    ensure_active(session, user.id)
+    ride_reschedule.lock_sqlite_ride(session, ride_id)
+    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
+    if ride is None:
+        raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
+    if ride.driver_id != user.id:
+        raise herr(403, "Это не твоя поездка", "Был һинең сәфәрең түгел")
+    closed_at = ride.detour_requests_closed_at
+    if closed_at is None:
+        if not (settings.rideshare_detour_route_lock_enabled and settings.rideshare_detour_agreement_enabled
+                and ride_booking_policy.uses_v52_policy(ride)):
+            raise herr(404, "Закрытие заявок на заезд пока недоступно.",
+                       "Өҫтәмә инеүгә ғаризаларҙы ябыу әлегә мөмкин түгел.", code="detour_route_lock_unavailable")
+        if ride.status != RideStatus.active:
+            raise herr(409, "Поездка не активна", "Сәфәр актив түгел", code="trip_inactive")
+        if ride.actual_departed_at is not None:
+            raise herr(409, "Рейс уже выехал.", "Рейс юлға сыҡҡан инде.", code="detour_departed")
+        closed_at = ride.detour_requests_closed_at = utcnow()
+        session.add(ride)
+        session.commit()
+    return DetourRequestsClosedOut(id=ride_id, detour_requests_closed_at=closed_at.replace(tzinfo=timezone.utc))
+
+
 @router.post("/rides/{ride_id}/depart", response_model=RideDepartureOut)
 def record_ride_departure(
     ride_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
