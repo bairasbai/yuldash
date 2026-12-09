@@ -2,12 +2,14 @@
 
 import json
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Literal
 
 from . import ride_booking_policy, ride_stops
 from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, Ride, RideStatus
+from .rideshare_detour_osrm import DetourMeasurement
 from .timeutil import utcnow
 
 
@@ -135,7 +137,9 @@ def visible_agreements(booking: Booking) -> dict:
         if _fulfilled_at(term, boarding) is None:
             term.pop("fulfilled_at", None)
         term.pop("fulfilled_boarding_at", None)
+        term.pop("shared_branch", None)
         term.pop("submission_proof", None)
+        term.pop("road_measurement", None)
     return terms
 
 
@@ -210,7 +214,17 @@ def _submission_proof(raw: object) -> dict | None:
     return raw
 
 
-def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int) -> str:
+def road_measurement_proof(measurement: DetourMeasurement) -> dict[str, str] | None:
+    """Keep the adapter's Decimal values exact in booking JSON."""
+    metrics = {"extra_meters": measurement.extra_meters, "extra_seconds": measurement.extra_seconds}
+    if any(type(value) is not Decimal or not value.is_finite() or value < 0 for value in metrics.values()):
+        return None
+    return {key: str(value) for key, value in metrics.items()}
+
+
+def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int,
+                   *, shared_branch: dict[str, int | str] | None = None,
+                   road_measurement: dict[str, str] | None = None) -> str:
     terms = agreements(booking)
     terms[kind] = {
         "proposal_id": proposal["proposal_id"],
@@ -221,6 +235,10 @@ def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: in
     proof = _submission_proof(proposal.get("submission_proof"))
     if proof is not None:
         terms[kind]["submission_proof"] = proof
+    if shared_branch is not None:
+        terms[kind]["shared_branch"] = shared_branch
+    if road_measurement is not None:
+        terms[kind]["road_measurement"] = road_measurement
     return json.dumps(terms, ensure_ascii=False, sort_keys=True)
 
 
