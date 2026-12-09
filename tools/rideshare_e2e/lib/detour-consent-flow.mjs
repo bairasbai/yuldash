@@ -27,8 +27,13 @@ export async function setDetourTimetable(pair, page, stops, departure) {
 }
 
 export async function requestDetourInBooking(pair, page) {
-  if (pair === "A") await A.scrollTap("Нужен заезд с маршрута");
-  else await page.getByRole("checkbox", { name: "Нужен заезд с маршрута" }).check();
+  const option = "Нужен заезд с маршрута";
+  if (pair === "A") {
+    await A.scrollTap(option);
+    await A.scrollTo(option, { max: 2, accepts: node => A.checkedNode(node) !== null });
+  } else {
+    await page.getByRole("checkbox", { name: option }).check();
+  }
 }
 
 export async function agreePickupDetour(sc, { pair, page, booking, pickup, passenger }) {

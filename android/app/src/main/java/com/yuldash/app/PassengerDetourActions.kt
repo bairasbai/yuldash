@@ -150,6 +150,7 @@ private fun PassengerDetourContent(
             Modifier.fillMaxWidth().padding(CanonSpace.lg),
             verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
         ) {
+            Text(appText("Заезд с маршрута", "Маршруттан ситкә инеү"), style = CanonBodyStrong, color = CanonText)
             if (locked) {
                 Text(appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…"), style = CanonCaption, color = CanonMuted)
             }
