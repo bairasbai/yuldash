@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     rideshare_replacement_enabled: bool = False
     rideshare_disruption_enabled: bool = False
     rideshare_detour_agreement_enabled: bool = False
+    rideshare_detour_osrm_enabled: bool = False
+    rideshare_detour_osrm_url: str = ""
+    rideshare_detour_osrm_max_snap_meters: int | None = Field(default=None, gt=0)
     rideshare_pilot_only: bool = False
     rideshare_pilot_stop_order: dict[str, StrictInt] = Field(default_factory=dict)
     rideshare_edit_stops_enabled: bool = False

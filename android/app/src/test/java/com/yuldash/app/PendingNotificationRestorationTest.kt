@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.awaitOfflineWriteSnapshotReset02
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -96,6 +97,7 @@ class PendingNotificationRestorationTest {
             .apply { isAccessible = true }.invoke(c.get(), notification(43))
         assertNull(vm(c).pendingBookingNavigation.value); assertEquals(0L, vm(c).privateNavigationRevision)
         val next = restore(snapshot(c)); assertNull(DeepLink.pendingCompletedBookingId.value)
+        awaitOfflineWriteSnapshotReset02()
         ApiClient.saveToken(token11); deliver(next, 43)
     }
 }
