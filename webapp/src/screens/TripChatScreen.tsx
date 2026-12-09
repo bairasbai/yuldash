@@ -833,6 +833,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   }
 
   const showJump = !atBottom && messages.length > 0;
+  const canRetryAttachment = attachmentRetry && attachment.current?.scope === voiceScope && ownerSession === getSessionGeneration();
 
   return (
     <div className="tchat" ref={frameRef} data-kb="0">
@@ -1081,21 +1082,21 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
               </button>
             </div>
           )}
-          {attachNote && (
-            <div className="chat__queued tchat__strip" role="status">
-              {attachNote}
+          {(attachNote || canRetryAttachment) && (
+            <div className="chat__queued tchat__strip tchat__attachment-status" role="status">
+              {attachNote && <span>{attachNote}</span>}
+              {canRetryAttachment && (
+                <button type="button" className="btn-soft tchat__retry" disabled={attachmentBusy}
+                  onClick={() => { if (attachment.current) void uploadAttachment(attachment.current); }}>
+                  {appText("Повторить", "Ҡабатлау")}
+                </button>
+              )}
             </div>
           )}
           {voiceUnknown && pendingVoice?.scope === voiceScope && ownerSession === getSessionGeneration() && (
             <button type="button" className="btn-soft tchat__retry" disabled={voiceBusy}
               onClick={() => void sendVoice(pendingVoice.voiceUrl)}>
               {appText("Повторить отправку", "Ҡабат ебәреү")}
-            </button>
-          )}
-          {attachmentRetry && attachment.current?.scope === voiceScope && ownerSession === getSessionGeneration() && (
-            <button type="button" className="btn-soft tchat__retry" disabled={attachmentBusy}
-              onClick={() => { if (attachment.current) void uploadAttachment(attachment.current); }}>
-              {appText("Повторить", "Ҡабатлау")}
             </button>
           )}
           {/* Быстрые ответы — один тап отправляет готовую фразу */}
