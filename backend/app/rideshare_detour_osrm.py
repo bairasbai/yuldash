@@ -1,8 +1,10 @@
 """Road measurements for Poputka detours. The adapter never calculates a fare."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException
+from hashlib import sha256
 from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
 
@@ -17,6 +19,7 @@ _PRIVATE_NETWORKS = tuple(ip_network(block) for block in (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
 ))
 _ON_ROUTE_METERS = Decimal(1000)
+_ROUTING_PROFILE = "driving"
 _LEG_SUM_RELATIVE_TOLERANCE = Decimal("1e-9")
 
 
@@ -32,6 +35,20 @@ class DetourMeasurement:
     @property
     def on_route(self) -> bool:
         return self.extra_meters <= _ON_ROUTE_METERS
+
+
+@dataclass(frozen=True, repr=False)
+class SharedAddressRoadMeasurement:
+    """Private evidence for one measured route through the supplied ordered pins."""
+
+    measurement: DetourMeasurement
+    baseline_meters: Decimal
+    baseline_seconds: Decimal
+    shared_meters: Decimal
+    shared_seconds: Decimal
+    data_version: str
+    routing_profile: str
+    route_fingerprint: str
 
 
 _LonLat = tuple[Decimal, Decimal]
@@ -51,6 +68,30 @@ class _Route:
     snapped: tuple[_LonLat, ...]
     data_version: str | None
     legs: tuple[_Leg, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class _AddressRouteComparison:
+    requested_route: tuple[str, ...]
+    baseline: _Route
+    via: _Route
+    data_version: str
+    measurement: DetourMeasurement
+
+    def fingerprint(self) -> str:
+        def route_parts(route: _Route) -> tuple:
+            return (
+                str(route.meters), str(route.seconds),
+                tuple((str(lon), str(lat)) for lon, lat in route.snapped),
+                tuple((str(leg.meters), str(leg.seconds),
+                       tuple((str(lon), str(lat)) for lon, lat in leg.shape)) for leg in route.legs),
+            )
+
+        parts = (
+            "yuldash-shared-address-v1", _ROUTING_PROFILE, self.data_version, self.requested_route,
+            route_parts(self.baseline), route_parts(self.via),
+        )
+        return sha256(json.dumps(parts, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _private_origin(value: str) -> str | None:
@@ -185,7 +226,7 @@ class _OsrmDetourRouter:
             }
             if through:
                 params["geometries"] = "geojson"
-            response = client.get(f"{self._origin}/route/v1/driving/{';'.join(points)}", params=params)
+            response = client.get(f"{self._origin}/route/v1/{_ROUTING_PROFILE}/{';'.join(points)}", params=params)
             if response.status_code not in (200, 400):
                 raise DetourMeasurementUnavailable("osrm_http_unavailable")
             payload = response.json(parse_float=Decimal)
@@ -197,28 +238,64 @@ class _OsrmDetourRouter:
         except (ValueError, TypeError, KeyError, AttributeError, DecimalException):
             raise DetourMeasurementUnavailable("osrm_invalid_response") from None
 
-    def measure_address(self, before: Sequence[Point], pin: Point, after: Sequence[Point]) -> DetourMeasurement:
-        """Compare one ordered route with the same route through a new address."""
+    def _compare_address_routes(
+        self, before: Sequence[Point], pins: Sequence[Point], after: Sequence[Point],
+    ) -> _AddressRouteComparison:
         if not before or not after:
             raise DetourMeasurementUnavailable("osrm_missing_anchors")
-        pin_index = len(before)
-        with_pin = _wire_points((*before, pin, *after))
-        without_pin = with_pin[:pin_index] + with_pin[pin_index + 1:]
+        if not pins:
+            raise DetourMeasurementUnavailable("osrm_invalid_points")
+        begin, end = len(before), len(before) + len(pins)
+        with_pins = _wire_points((*before, *pins, *after))
+        without_pins = with_pins[:begin] + with_pins[end:]
         with self._client() as client:
-            baseline = self._route(client, without_pin, through=True)
-            via = self._route(client, with_pin, through=True)
+            baseline = self._route(client, without_pins, through=True)
+            via = self._route(client, with_pins, through=True)
         if (not baseline.data_version or baseline.data_version != via.data_version
-                or baseline.snapped != via.snapped[:pin_index] + via.snapped[pin_index + 1:]):
+                or baseline.snapped != via.snapped[:begin] + via.snapped[end:]):
             raise DetourMeasurementUnavailable("osrm_anchors_changed")
-        # One baseline leg becomes two around the new pin. All other legs must agree.
-        if (baseline.legs[:pin_index - 1] != via.legs[:pin_index - 1]
-                or baseline.legs[pin_index:] != via.legs[pin_index + 1:]):
+        # Only the replaced baseline leg may change shape, distance, or duration.
+        if baseline.legs[:begin - 1] != via.legs[:begin - 1] or baseline.legs[begin:] != via.legs[end:]:
             raise DetourMeasurementUnavailable("osrm_common_legs_changed")
         extra_meters = via.meters - baseline.meters
         extra_seconds = via.seconds - baseline.seconds
         if extra_meters < 0 or extra_seconds < 0:
             raise DetourMeasurementUnavailable("osrm_routes_not_comparable")
-        return DetourMeasurement(extra_meters, extra_seconds)
+        return _AddressRouteComparison(
+            with_pins, baseline, via, baseline.data_version, DetourMeasurement(extra_meters, extra_seconds),
+        )
+
+    def measure_address(self, before: Sequence[Point], pin: Point, after: Sequence[Point]) -> DetourMeasurement:
+        """Compare one ordered route with the same route through a new address."""
+        return self._compare_address_routes(before, (pin,), after).measurement
+
+    def measure_shared_address(
+        self, before: Sequence[Point], pins: Sequence[Point], after: Sequence[Point], *, max_extra_seconds: int,
+    ) -> SharedAddressRoadMeasurement:
+        """Measure a single shared path through distinct pins in the caller's verified visit order."""
+        if type(max_extra_seconds) is not int or max_extra_seconds <= 0:
+            raise DetourMeasurementUnavailable("osrm_invalid_detour_limit")
+        # Normalize numerical coordinates before testing that the new stops are distinct.
+        try:
+            unique_pins = {_lon_lat((lon, lat)) for lat, lon in pins}
+            anchors = {_lon_lat((lon, lat)) for lat, lon in (*before, *after)}
+        except (ValueError, TypeError, DecimalException):
+            raise DetourMeasurementUnavailable("osrm_invalid_points") from None
+        if len(unique_pins) != len(pins) or unique_pins.intersection(anchors):
+            raise DetourMeasurementUnavailable("osrm_invalid_points")
+
+        comparison = self._compare_address_routes(before, pins, after)
+        start, end = len(before), len(before) + len(pins)
+        snapped_pins = set(comparison.via.snapped[start:end])
+        if len(snapped_pins) != len(pins) or snapped_pins.intersection(comparison.baseline.snapped):
+            raise DetourMeasurementUnavailable("osrm_anchors_changed")
+        if comparison.measurement.extra_seconds > max_extra_seconds:
+            raise DetourMeasurementUnavailable("osrm_detour_limit")
+        return SharedAddressRoadMeasurement(
+            comparison.measurement, comparison.baseline.meters, comparison.baseline.seconds,
+            comparison.via.meters, comparison.via.seconds, comparison.data_version,
+            _ROUTING_PROFILE, comparison.fingerprint(),
+        )
 
     def measure_branch(self, junction: Point, pin: Point) -> DetourMeasurement:
         """Measure both road legs from the junction to the pin and back."""

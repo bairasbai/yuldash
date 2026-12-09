@@ -362,3 +362,112 @@ def test_provider_response_must_match_the_ordered_request_shape(shape):
 
     with pytest.raises(DetourMeasurementUnavailable, match="^osrm_invalid_response$"):
         router.measure_branch(STOP, PIN)
+
+EXTRA_PIN = (50.33, 51.33)
+AFTER = (50.5, 51.5)
+
+
+def _shared_replies(*, pins=(PIN, EXTRA_PIN), reverse=False, extra_seconds=30, version="synthetic-graph"):
+    anchors = (START, STOP, END, AFTER)
+    if reverse:
+        anchors = anchors[::-1]
+    baseline = _reply(anchors, (200, 1000, 300), (20, 50, 30), version=version)
+    via = _reply((*anchors[:2], *pins, *anchors[2:]),
+                 (200, 600.1, 350.2, 1400.3, 300), (20, 10, 20, 20 + extra_seconds, 30), version=version)
+    return anchors[:2], anchors[2:], baseline, via
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_address_measures_exactly_one_path_in_the_supplied_order(reverse):
+    pins = (EXTRA_PIN, PIN) if reverse else (PIN, EXTRA_PIN)
+    before, after, baseline, via = _shared_replies(pins=pins, reverse=reverse)
+    router, requests = _router(baseline, via)
+
+    proof = router.measure_shared_address(before, pins, after, max_extra_seconds=30)
+
+    assert proof.measurement.extra_meters == Decimal("1350.6")
+    assert proof.measurement.extra_seconds == 30
+    assert not proof.measurement.on_route
+    assert (proof.baseline_meters, proof.baseline_seconds) == (1500, 100)
+    assert (proof.shared_meters, proof.shared_seconds) == (Decimal("2850.6"), 130)
+    assert proof.data_version == "synthetic-graph"
+    assert proof.routing_profile == "driving"
+    assert len(proof.route_fingerprint) == 64
+    assert "51.33" not in repr(proof)
+    assert len(requests) == 2
+    for request, points in zip(requests, ((*before, *after), (*before, *pins, *after)), strict=True):
+        assert request.url.path == "/route/v1/driving/" + ";".join(f"{lng},{lat}" for lat, lng in points)
+
+
+def test_shared_evidence_fingerprint_tracks_graph_order_and_actual_replacement_geometry():
+    def measured(*, pins=(PIN, EXTRA_PIN), version="synthetic-graph", adjusted=False):
+        before, after, baseline, via = _shared_replies(pins=pins, version=version)
+        if adjusted:
+            via["routes"][0]["legs"][2]["steps"][0]["geometry"]["coordinates"].insert(1, [51.312, 50.312])
+        router, _ = _router(baseline, via)
+        return router.measure_shared_address(before, pins, after, max_extra_seconds=60)
+
+    first = measured()
+    assert measured() == first
+    variants = [measured(pins=(EXTRA_PIN, PIN)), measured(version="new-graph"), measured(adjusted=True)]
+    assert all(proof.measurement == first.measurement for proof in variants)
+    assert len({proof.route_fingerprint for proof in (first, *variants)}) == 4
+
+
+@pytest.mark.parametrize("damage,reason", [
+    ("version", "osrm_anchors_changed"),
+    ("missing_graph", "osrm_anchors_changed"),
+    ("different_snap", "osrm_anchors_changed"),
+    ("same_pin_snap", "osrm_anchors_changed"),
+    ("snap_on_anchor", "osrm_anchors_changed"),
+    ("before_leg", "osrm_common_legs_changed"),
+    ("after_leg", "osrm_common_legs_changed"),
+    ("time_limit", "osrm_detour_limit"),
+])
+def test_shared_address_refuses_unproven_or_overlong_route(damage, reason, caplog):
+    before, after, baseline, via = _shared_replies(extra_seconds=31 if damage == "time_limit" else 30)
+    legs = via["routes"][0]["legs"]
+
+    def change_snap(index, point):
+        location = [point[1], point[0]]
+        via["waypoints"][index]["location"] = location
+        legs[index - 1]["steps"][0]["geometry"]["coordinates"][-1] = location
+        legs[index]["steps"][0]["geometry"]["coordinates"][0] = location
+        # Keep a valid road leg even when two pins collapse to the same snapped point.
+        legs[index]["steps"][0]["geometry"]["coordinates"].insert(1, [51.32, 50.32])
+
+    if damage == "version":
+        via["data_version"] = "rotated"
+    elif damage == "missing_graph":
+        del via["data_version"]
+        del baseline["data_version"]
+    elif damage == "different_snap":
+        change_snap(1, (50.20001, 51.20001))
+    elif damage == "same_pin_snap":
+        change_snap(2, EXTRA_PIN)
+    elif damage == "snap_on_anchor":
+        change_snap(2, END)
+    elif damage in ("before_leg", "after_leg"):
+        leg = legs[0 if damage == "before_leg" else -1]
+        leg["steps"][0]["geometry"]["coordinates"].insert(1, [51.77, 50.77])
+
+    router, _ = _router(baseline, via)
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        with pytest.raises(DetourMeasurementUnavailable, match=f"^{reason}$"):
+            router.measure_shared_address(before, (PIN, EXTRA_PIN), after, max_extra_seconds=30)
+    assert "51.33,50.33" not in caplog.text and "51.77" not in caplog.text
+
+
+@pytest.mark.parametrize(("pins", "limit", "reason"), [
+    ((), 30, "osrm_invalid_points"),
+    ((PIN, PIN), 30, "osrm_invalid_points"),
+    ((PIN, STOP), 30, "osrm_invalid_points"),
+    (((float("inf"), 51.33),), 30, "osrm_invalid_points"),
+    ((PIN,), 0, "osrm_invalid_detour_limit"),
+    ((PIN,), True, "osrm_invalid_detour_limit"),
+])
+def test_shared_address_refuses_invalid_input_before_routing(pins, limit, reason):
+    router, requests = _router()
+    with pytest.raises(DetourMeasurementUnavailable, match=f"^{reason}$"):
+        router.measure_shared_address((START, STOP), pins, (END, AFTER), max_extra_seconds=limit)
+    assert not requests
