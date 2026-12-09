@@ -179,7 +179,6 @@ def propose(body: ProposeIn, booking_id: int,
     if booking.meet_changes >= settings.meeting_point_max_changes and not (body.point and body.point.clear):
         raise herr(409, "Место уже меняли много раз — договорись в чате",
                    "Урын күп тапҡыр үҙгәртелде инде — чатта килеш", code="meeting_point_changes_limit")
-    now = utcnow().isoformat()
     if status == BookingStatus.pending:
         # Ждёт подтверждения — применяем сразу (водитель ещё ничего не обещал).
         values = _apply_values(body.kind, point)
@@ -197,9 +196,12 @@ def propose(body: ProposeIn, booking_id: int,
         session.commit()
         return _dto(session, booking_id, ride, user.id)
     # confirmed/onboard — предложение; действует прежняя точка.
+    now = utcnow()
+    if body.detour_fallback is not None:
+        rideshare_detour.require_submission_window(ride, now)
     proposal_id = body.proposal_id or meeting_points.new_proposal_id()
     proposal.update({"proposal_id": proposal_id, "kind": body.kind,
-                     "created_at": now, "author_id": user.id})
+                     "created_at": now.isoformat(), "author_id": user.id})
     result = session.execute(
         update(Booking).where(Booking.id == booking.id,
                               Booking.meet_version == body.base_version,
