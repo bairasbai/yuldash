@@ -11,8 +11,8 @@ from app import rideshare_detour, rideshare_detour_fallback
 from app.config import Settings, settings
 from app.db import engine
 from app.models import Booking, BookingStatus, LedgerEntry, Payment, Ride
-from app.ride_stops import stop_point
-from app.routers import rides
+from app.ride_stops import VILLAGE_KINDS, stop_point
+from app.routers import bookings, rides
 from app.timeutil import utcnow
 from test_rideshare_detour_agreement import _agree, _propose
 from test_rideshare_detour_emergency import _depart, agreed_trip as agreed_fixture, trip as trip_fixture
@@ -271,6 +271,36 @@ def test_an_exact_receipt_can_replay_after_done_but_changed_payload_cannot(clien
     _require_response(client.get(_path(bid), headers=driver["auth"]), 409)
 
 
+def _competing_calls(first, second, install_pause):
+    first_locked, second_at_lock, release = Event(), Event(), Event()
+
+    def pause():
+        first_locked.set()
+        if not release.wait(timeout=12):
+            raise TimeoutError("competing detour operation never reached the ride lock")
+
+    def observe_lock(conn, cursor, statement, parameters, context, executemany):
+        query = " ".join(statement.lower().split())
+        if first_locked.is_set() and " from ride where ride.id " in query and query.endswith(" for update"):
+            second_at_lock.set()
+
+    install_pause(pause)
+    event.listen(engine, "before_cursor_execute", observe_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_call = pool.submit(first)
+            try:
+                assert first_locked.wait(timeout=12)
+                second_call = pool.submit(second)
+                assert second_at_lock.wait(timeout=12)
+                assert not second_call.done()
+            finally:
+                release.set()
+            return first_call.result(timeout=24), second_call.result(timeout=24)
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_lock)
+
+
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
 @pytest.mark.parametrize("departure_first", [False, True], ids=["fallback-first", "departure-first"])
 @pytest.mark.parametrize("operation", ["propose", "accept", "withdraw"])
@@ -279,18 +309,6 @@ def test_departure_and_fallback_operations_serialize_in_both_orders(client, enab
     body = _proposal(bid)
     if operation != "propose":
         _require_response(_propose_fallback(client, driver, bid, body))
-    first_locked, second_at_lock, release = Event(), Event(), Event()
-
-    def controlled_clock():
-        first_locked.set()
-        if not release.wait(timeout=12):
-            raise TimeoutError("competing detour operation never reached the ride lock")
-        return utcnow()
-
-    def observe_lock(conn, cursor, statement, parameters, context, executemany):
-        query = " ".join(statement.lower().split())
-        if first_locked.is_set() and " from ride where ride.id " in query and query.endswith(" for update"):
-            second_at_lock.set()
 
     def depart():
         return client.post(f"/rides/{rid}/depart", headers=driver["auth"])
@@ -301,21 +319,14 @@ def test_departure_and_fallback_operations_serialize_in_both_orders(client, enab
         actor = passenger if operation == "accept" else driver
         return _answer(client, actor, bid, _decision(body, operation))
 
-    monkeypatch.setattr(rides if departure_first else rideshare_detour_fallback, "utcnow", controlled_clock)
-    event.listen(engine, "before_cursor_execute", observe_lock)
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(depart if departure_first else change_fallback)
-            try:
-                assert first_locked.wait(timeout=12)
-                second = pool.submit(change_fallback if departure_first else depart)
-                assert second_at_lock.wait(timeout=12)
-                assert not second.done()
-            finally:
-                release.set()
-            first_result, second_result = first.result(timeout=24), second.result(timeout=24)
-    finally:
-        event.remove(engine, "before_cursor_execute", observe_lock)
+    def install_pause(pause):
+        def controlled_clock():
+            pause()
+            return utcnow()
+        monkeypatch.setattr(rides if departure_first else rideshare_detour_fallback, "utcnow", controlled_clock)
+
+    first, second = (depart, change_fallback) if departure_first else (change_fallback, depart)
+    first_result, second_result = _competing_calls(first, second, install_pause)
 
     first_data = _require_response(first_result)
     if departure_first:
@@ -325,3 +336,55 @@ def test_departure_and_fallback_operations_serialize_in_both_orders(client, enab
         _require_response(second_result)
         assert (_term(bid, "pickup") is None) is (operation == "accept")
         assert _require_response(change_fallback()) == first_data
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("arrival_first", [False, True], ids=["fallback-first", "arrival-first"])
+def test_legacy_arrival_cannot_reuse_the_former_pickup_after_fallback(client, enabled, monkeypatch, arrival_first):
+    driver, passenger, rid, bid = enabled
+    proposal = _proposal(bid)
+    _require_response(_propose_fallback(client, driver, bid, proposal))
+
+    with Session(engine) as session:
+        ride = session.get(Ride, rid)
+        stop = stop_point(ride, "Ургаза")
+        assert stop and stop.kind in VILLAGE_KINDS
+        former_point = {"lat": stop.lat + 0.02, "lng": stop.lng}
+        booking = session.get(Booking, bid)
+        booking.meet_lat, booking.meet_lng = former_point["lat"], former_point["lng"]
+        session.add(booking)
+        session.commit()
+
+    monkeypatch.setattr(settings, "arrival_verify_enabled", True)
+    monkeypatch.setattr(settings, "arrival_verify_stops_enabled", True)
+    monkeypatch.setattr(settings, "stop_refuse_km", 0.75)
+    monkeypatch.setattr(bookings, "arriving_wait_left", lambda *args, **kwargs: 0)
+
+    def arriving():
+        return client.post(f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "arriving"})
+
+    def accept():
+        return _answer(client, passenger, bid, _decision(proposal))
+
+    def install_pause(pause):
+        def points(*args, **kwargs):
+            if arrival_first:
+                pause()
+            return [former_point]
+        monkeypatch.setattr(bookings.livepos, "driver_points_for_ride", points)
+        if not arrival_first:
+            def clock():
+                pause()
+                return utcnow()
+            monkeypatch.setattr(rideshare_detour_fallback, "utcnow", clock)
+
+    first, second = (arriving, accept) if arrival_first else (accept, arriving)
+    first_result, second_result = _competing_calls(first, second, install_pause)
+    _require_response(first_result)
+    _require_response(second_result, 200 if arrival_first else 409)
+
+    with Session(engine) as session:
+        saved = session.get(Booking, bid)
+        assert saved.meet_lat is saved.meet_lng is saved.arriving_at is None
+        assert not saved.arrival_verified and not saved.driver_phase
+        assert saved.status == BookingStatus.confirmed
