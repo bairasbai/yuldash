@@ -219,6 +219,14 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             actual.proof.request.bookingId == value.bookingId && freshDetails(value) && proofCurrent(actual.proof)
     }
 
+    /** Accept only the epoch change caused by registering this exact pending reply. */
+    @Synchronized fun currentPendingPassengerDetails(value: BookingDetailsDto): Boolean {
+        if (value.role != "passenger" || value.status != "pending" || !freshDetails(value)) return false
+        val request = details[value.bookingId]?.proof?.request ?: return false
+        return request.kind == SnapshotAuthorityKind.DETAILS && request.bookingId == value.bookingId &&
+            gate.current(request.ticket) && gate.beginRead(value.bookingId, request.kind)?.epoch == request.epoch + 1
+    }
+
     @Synchronized fun privateDetails(value: BookingDetailsDto?): Boolean {
         value ?: return false
         val projection = details[value.bookingId] ?: return false

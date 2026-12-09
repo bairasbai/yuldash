@@ -24,7 +24,11 @@ internal fun bookingCompositionUnavailableText(): String =
     appText("Указать число людей в этой брони пока нельзя", "Был брондә кешеләр һанын әлегә күрһәтеп булмай")
 
 internal fun LazyListScope.bookingCompositionItem(details: BookingDetailsDto?) {
-    val verified = details?.takeIf(OfflineTripSnapshots::currentAcceptedDetails) ?: return
+    // A pending reply revokes the previous private permit but still supplies fresh own-booking details.
+    val verified = details?.takeIf {
+        if (it.status == "pending") OfflineTripSnapshots.currentPendingPassengerDetails(it)
+        else OfflineTripSnapshots.currentAcceptedDetails(it)
+    } ?: return
     val travelers = verified.travelerCount ?: return
     val baggage = verified.baggageSeats ?: return
     item(key = "booking-composition-details") { BookingCompositionSummary(travelers, baggage) }
