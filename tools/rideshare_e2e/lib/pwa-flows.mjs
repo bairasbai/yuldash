@@ -32,7 +32,7 @@ export function localInput(date) {
   return t.toISOString().slice(0, 16);
 }
 
-export async function publishRide(page, { from, to, pickupChip, departAt, seats, price, stops = [] }) {
+export async function publishRide(page, { from, to, pickupChip, departAt, seats, price, stops = [], beforePublish }) {
   await navTab(page, "Профиль");
   await click(page, page.getByText("Я водитель", { exact: true }), "profile → driver cabinet");
   await page.waitForURL(/\/driver$/);
@@ -61,6 +61,7 @@ export async function publishRide(page, { from, to, pickupChip, departAt, seats,
     const field = page.locator("input[placeholder='Например, Темясово']");
     await pickPlace(page, field.last(), s.split("(")[0].trim(), s);
   }
+  await beforePublish?.();
   await shot(page, `${page._tag || "pwa"}-publish-form.png`);
   await click(page, btn(page, /^Опубликовать$/), "publish");
   await page.getByText("Поездка опубликована").first().waitFor({ timeout: 20000 });

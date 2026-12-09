@@ -340,7 +340,7 @@ await test('clear и обычное предложение показывают 
 
 const PassengerDetour = await component('src/components/PassengerDetourActions.tsx', 'PassengerDetourActions');
 
-await test('пассажир видит запасную остановку и повторяет потерянный запрос с прежним ID', async () => {
+await test('пассажир видит запасную остановку и повторяет запрос с прежним ID после 408', async () => {
   h.reset();
   const fallback = 'Уфа';
   const writes = [];
@@ -349,10 +349,13 @@ await test('пассажир видит запасную остановку и �
     assert.deepEqual(owner,{generation:'same-session',userId:1});
     assert.ok(opts.signal instanceof AbortSignal);
     if (path.endsWith('/detour')) return { fallbacks: { pickup: fallback }, agreements: {}, request_fallbacks: { pickup: fallback }, fulfillable: [] };
-    if (path.endsWith('/details')) return props.details;
+    if (path.endsWith('/details')) {
+      if (writes.length === 1) throw new Error('readback offline');
+      return props.details;
+    }
     assert.ok(path.endsWith('/meeting-point') && opts.oneShot);
     writes.push(opts.body);
-    if (writes.length === 1) throw new Error('offline');
+    if (writes.length === 1) throw Object.assign(new h.ApiError('timeout'), {status:408});
     return {};
   };
   render(PassengerDetour,props); const cleanup=await effects();

@@ -5,6 +5,27 @@ const requestLabel = "Предложить заезд";
 const pickupRequest = requestLabel + " · Посадка";
 const landmark = "Тестовые ворота";
 
+export async function setDetourTimetable(pair, page, stops, departure) {
+  const clock = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Yekaterinburg", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
+  for (const [index, stop] of stops.entries()) {
+    const time = new Date(departure.getTime() + (index + 1) * 10 * 60_000);
+    if (pair === "A") {
+      await page.getByRole("group", { name: "Время посадки на остановках" })
+        .getByLabel(stop, { exact: true }).fill(P.localInput(time));
+    } else {
+      await A.scrollTap(`${stop} · Указать время`);
+      await A.waitFor("Сохранить");
+      const [hour, minute] = clock.format(time).split(":");
+      A.typeText(hour, 0);
+      A.typeText(minute, 1);
+      A.hideKeyboard();
+      await A.tapEnabledText("Сохранить");
+    }
+  }
+}
+
 export async function requestDetourInBooking(pair, page) {
   if (pair === "A") await A.scrollTap("Нужен заезд с маршрута");
   else await page.getByRole("checkbox", { name: "Нужен заезд с маршрута" }).check();

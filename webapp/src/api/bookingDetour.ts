@@ -63,5 +63,5 @@ export function sendDetourWrite<T = unknown>(id: number, owner: TripPassOwner, s
 }
 
 export function isDetourOutcomeUncertain(error: unknown): boolean {
-  return !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
+  return !(error instanceof ApiError) || error.status === 0 || error.status === 408 || error.status >= 500;
 }

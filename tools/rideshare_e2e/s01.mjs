@@ -4,7 +4,7 @@
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
-import { agreePickupDetour, fulfillPickupDetour, requestDetourInBooking } from "./lib/detour-consent-flow.mjs";
+import { agreePickupDetour, fulfillPickupDetour, requestDetourInBooking, setDetourTimetable } from "./lib/detour-consent-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
@@ -172,16 +172,19 @@ await runScenario(sc, async () => {
   await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
-  const depart = ufaClock(20, deviceZone);
+  const nextDeparture = ufaClock(20, deviceZone);
+  const depart = detourConsent && nextDeparture.hh === 23 && nextDeparture.mm >= 40 ? ufaClock(65, deviceZone) : nextDeparture;
+  const setTimetable = detourConsent ? () => setDetourTimetable(pair, page, R.stops, depart.date) : undefined;
 
   // 1. Publication
   await sc.step("publish ride with two stops", async () => {
     if (pair === "A") {
-      await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date, seats: 3, price: PRICE, stops: R.stops });
+      await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date,
+        seats: 3, price: PRICE, stops: R.stops, beforePublish: setTimetable });
     } else {
       const publish = (lang, beforePublish) => AF.publishRide({
         from: R.from, to: R.to, stops: R.stops, hh: depart.hh, mm: depart.mm, day: depart.day,
-        seats: 3, price: PRICE, lang, beforePublish,
+        seats: 3, price: PRICE, lang, beforePublish: beforePublish ?? setTimetable,
       });
       if (publicationLayout) await verifyAndroidPublicationLayout(sc, layoutProfile, publish);
       else await publish();
@@ -198,6 +201,10 @@ await runScenario(sc, async () => {
     "published departure matches the planned minute", { stored: ride.depart_at, planned: depart.date.toISOString() });
   sc.check(ride.price === PRICE && ride.waypoints === R.stops.join(" | ") && ride.seats_left === 3 && ride.status === "active",
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
+  if (detourConsent) {
+    sc.check(JSON.stringify(JSON.parse(ride.stop_boarding_minutes_json || "[]")) === "[10,20]",
+      "pilot detour ride stores both boarding times");
+  }
   if (publicationLayout) {
     sc.check(q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ?", userIdOf(driverAcc)).n === 1,
       "the driver published exactly one ride");
