@@ -25,6 +25,7 @@ from ..db import get_session
 from ..errors import herr
 from ..meeting_points import MeetingIn
 from ..models import Booking, BookingStatus, PickupPoint, Ride, User
+from ..rideshare_detour_cap_api import detour_cap_mode, detour_cap_receipt_out
 from ..rideshare_detour_cap_driver import (
     DriverCapAnswer, ReplayedDetourCapAnswer, finalize_driver_cap_after_agreement, prepare_driver_cap_answer,
 )
@@ -122,6 +123,7 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     state = {
         "fallbacks": fallbacks,
         "agreements": terms,
+        "cap_mode": detour_cap_mode(session, settings.model_copy()),
         "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, utcnow()) if passenger else {},
         "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
     }
@@ -420,11 +422,6 @@ def _update_answer_values(session, booking: Booking, base_version: int, values: 
                    "Урын хәҙер генә үҙгәрҙе — тағы ҡара", code="meeting_point_stale")
 
 
-def _cap_answer_out(cap) -> dict:
-    return {"offer_id": cap.offer_id, "maximum_rubles": cap.maximum_rubles,
-            "proposal_version": cap.proposal_version, "kind": cap.kind}
-
-
 def _answer_with_cap(session: Session, booking_id: int, user: User, body: AnswerIn):
     viewer_id = user.id
     try:
@@ -433,7 +430,7 @@ def _answer_with_cap(session: Session, booking_id: int, user: User, body: Answer
                                                        body.cap_offer_id, body.cap_maximum_rubles),
         )
         if isinstance(verified, ReplayedDetourCapAnswer):
-            return _dto(session, booking_id, verified.ride, viewer_id, already=True, detour_cap=_cap_answer_out(verified.cap))
+            return _dto(session, booking_id, verified.ride, viewer_id, already=True, detour_cap=detour_cap_receipt_out(verified.cap))
 
         booking, ride = verified.current.booking, verified.current.ride
         snap, cap = verified.current.evidence.snapshot, verified.cap
@@ -456,7 +453,7 @@ def _answer_with_cap(session: Session, booking_id: int, user: User, body: Answer
         raise _cap_unavailable() from None
     _push(session, recorded.passenger_id, "Ответ водителя", "Йөрөтөүсөнөң яуабы",
           "Водитель согласился на новое место", "Йөрөтөүсе яңы урынға риҙа", booking_id)
-    return _dto(session, booking_id, ride, viewer_id, detour_cap=_cap_answer_out(recorded))
+    return _dto(session, booking_id, ride, viewer_id, detour_cap=detour_cap_receipt_out(recorded))
 
 
 @router.post("/bookings/{booking_id}/meeting-point/answer")

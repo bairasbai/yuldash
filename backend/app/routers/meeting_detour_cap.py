@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
@@ -11,18 +11,21 @@ from ..db import get_session
 from ..errors import herr
 from ..models import User
 from ..rideshare_detour_cap import make_detour_cap_offer
-from ..rideshare_detour_cap_api import lock_current_detour_cap_request, read_detour_cap_api_policy
+from ..rideshare_detour_cap_api import detour_cap_receipt_out, lock_current_detour_cap_request, read_detour_cap_api_policy
 from ..rideshare_detour_cap_models import PendingDetourCap
 from ..rideshare_detour_cap_pending import (
     accept_detour_cap_under_locks, offer_detour_cap_under_locks, read_detour_cap_under_locks,
 )
+from ..rideshare_detour_cap_receipt import read_detour_cap_receipt_for_offer
 from ..rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
 from ..security import current_user
+from ..services import booking_and_ride_for_user
 
 
 router = APIRouter(tags=["meeting"])
 _PATH = "/bookings/{booking_id}/meeting-point/detour-cap"
-OfferId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{24}$")]
+_OFFER_ID = r"^[A-Za-z0-9_-]{24}$"
+OfferId = Annotated[str, Field(pattern=_OFFER_ID)]
 
 
 class ProposalScope(BaseModel):
@@ -40,7 +43,11 @@ class PassengerConsent(ProposalScope):
 def _unavailable(status: int = 409):
     error = herr(status, "Заезды на этом маршруте недоступны",
                  "Был маршрутта өҫтәмә инеүҙәр әлегә мөмкин түгел.", code="detour_cap_unavailable")
-    error.headers = {"Cache-Control": "no-store"}
+    return _no_store(error)
+
+
+def _no_store(error: HTTPException) -> HTTPException:
+    error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
     return error
 
 
@@ -59,7 +66,7 @@ def _context(session, booking_id: int, user: User, scope: ProposalScope, role: L
             session, booking_id, user, proposal_id=scope.proposal_id, base_version=scope.base_version, role=role, policy=policy,
         )
     except HTTPException as error:
-        error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+        _no_store(error)
         raise
     if current is None:
         raise _unavailable()
@@ -162,3 +169,21 @@ def accept_cap(
     result = _offer_out(row, response, accepted=True)
     session.commit()
     return result
+
+
+@router.get(_PATH + "/receipts/{offer_id}")
+def read_cap_receipt(
+    booking_id: int, offer_id: Annotated[str, Path(pattern=_OFFER_ID)], response: Response,
+    user: User = Depends(current_user), session: Session = Depends(get_session),
+):
+    try:
+        booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    except HTTPException as error:
+        _no_store(error)
+        raise
+    cap = read_detour_cap_receipt_for_offer(session, booking.id, offer_id)
+    if (cap is None or cap.ride_id != ride.id or cap.driver_id != ride.driver_id
+            or cap.passenger_id != booking.passenger_id):
+        raise _unavailable(404)
+    response.headers["Cache-Control"] = "no-store"
+    return detour_cap_receipt_out(cap)
