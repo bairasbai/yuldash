@@ -251,6 +251,55 @@ export async function runAndroidLayouts(selectedProfiles, visit, reopen) {
   if (errors.length) throw new AggregateError(errors, "Android layout checks and restoration");
 }
 
+async function openDetourCabinet(copy) {
+  await AF.goHome();
+  await AF.nav("Профиль");
+  await A.scrollTap(copy.cabinetEntry);
+  await A.waitFor(copy.cabinet);
+}
+
+export function verifyAndroidDetourLayout(sc, { selectedProfiles, driver, bookingId, userId, textByLanguage, reopen }) {
+  return runAndroidLayouts(selectedProfiles.map(profile => ({ ...profile, font: "1.35" })), async appearance => {
+    const copy = labels[appearance.lang];
+    const text = textByLanguage[appearance.lang];
+    const options = { action: true, inScrollable: true };
+    if (driver) {
+      await openDetourCabinet(copy);
+      await observe(sc, appearance, "detour-close-entry", text.closeRequests, options);
+      await A.scrollTap(text.closeRequests, { inScrollable: true });
+      await observe(sc, appearance, "detour-closure-warning", text.closeRequestsWarning, { fixed: true });
+      await observe(sc, appearance, "detour-closure-confirm", text.confirmClose, { action: true, fixed: true });
+    } else {
+      bookingDestination({ bookingId, userId }, "booking");
+      await A.scrollTap(copy.openTrip, { bottom: 0.96, inScrollable: true });
+      await observe(sc, appearance, "detour-propose-entry", text.proposePickup, options);
+      await A.scrollTap(text.proposePickup, { inScrollable: true });
+      await observe(sc, appearance, "detour-picker-title", text.pickerTitle, { fixed: true });
+      await A.scrollTap(text.landmark, { inScrollable: true });
+      await observe(sc, appearance, "detour-send", text.propose, options);
+    }
+    A.back();
+  }, previous => driver ? openDetourCabinet(labels[previous.lang]) : reopen());
+}
+
+export function verifyAndroidFallbackLayout(sc, { profiles, driver, bookingId, userId, controls }) {
+  async function open(profile) {
+    const copy = labels[profile.lang];
+    if (driver) {
+      await openDetourCabinet(copy);
+    } else {
+      bookingDestination({ bookingId, userId }, "booking");
+      await A.scrollTap(copy.openTrip, { bottom: 0.96, inScrollable: true });
+    }
+  }
+  return runAndroidLayouts(profiles.map(profile => ({ ...profile, font: "1.35" })), async profile => {
+    await open(profile);
+    for (const { name, label, action } of controls[profile.lang]) {
+      await observe(sc, profile, name, label, { action, inScrollable: true });
+    }
+  }, open);
+}
+
 export function verifyAndroidLayoutPhase(sc, fixture) {
   const reopen = fixture.phase === "confirmed" && !fixture.driver ? async ({ lang }) => {
     bookingDestination(fixture, "booking");

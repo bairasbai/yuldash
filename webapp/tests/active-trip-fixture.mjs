@@ -13,6 +13,7 @@ export const getAccountSession=()=>({generation:getSessionGeneration(),userId:gl
 export const isAccountSession=owner=>owner.generation===getSessionGeneration()&&owner.userId===globalThis.__at.userId;
 export const getToken=()=>"tok";
 export const apiGet=async(p)=>globalThis.__at.get(p);
+export const apiCommand=async(p,owner,opts)=>opts.method==="GET"?globalThis.__at.get(p):globalThis.__at.post(p,JSON.parse(opts.body));
 export const apiPost=async(p,b)=>globalThis.__at.post(p,b);`;
 
 /**

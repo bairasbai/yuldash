@@ -228,7 +228,13 @@ class BookingLinkDestinationTest {
         )
         assertTrue(
             "в «Едут с тобой» пропала кнопка «Открыть поездку»",
-            src("ProfileScreen.kt").contains("AppButton(text = appText(\"Открыть поездку\", \"Сәфәрҙе асыу\"), onClick = { onOpenTrip(b.bookingId) })"),
+            src("DriverActivePassengerBookings.kt").contains("AppButton(text = appText(\"Открыть поездку\", \"Сәфәрҙе асыу\"), onClick = { onOpenTrip(b.bookingId) })"),
+        )
+        val profile = src("ProfileScreen.kt")
+        assertTrue(
+            "секция «Едут с тобой» не подключена к callback кабинета",
+            Regex("""val activePassengerBookings = rememberDriverActivePassengerBookings\([^)]*onOpenTrip = onOpenTrip,?\s*\)""")
+                .containsMatchIn(profile) && profile.contains("activePassengerBookings()"),
         )
     }
 

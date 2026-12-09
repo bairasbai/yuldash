@@ -96,6 +96,7 @@ const ALL_SUITES = [
   { test: "card-switch-test", src: null, out: null, bundle: false },
   { test: "owner-bank-test", src: null, out: null, bundle: false },
   { test: "driver-stage-retry-test", src: null, out: null, bundle: false },
+  { test: "detour-fallback-offer-test", src: null, out: null, bundle: false },
   { test: "passenger-trip-status-test", src: null, out: null, bundle: false },
   { test: "ride-publication-retry-test", src: null, out: null, bundle: false },
   { test: "ride-series-retry-test", src: null, out: null, bundle: false },
@@ -226,6 +227,7 @@ const ALL_SUITES = [
   { test: "driver-passengers-open-trip-test", src: null, out: null, bundle: false },
   // «Отклонить» бронь — сначала «Отклонить бронь?», как в Android (приёмка 18.10, п.6).
   { test: "driver-decline-confirm-test", src: null, out: null, bundle: false },
+  { test: "driver-detour-close-test", src: null, out: null, bundle: false },
   // …а пассажиру пометка на экране брони — «Отклонена», не «Отменена», как текст «Водитель отклонил бронь» (приёмка PR210).
   { test: "booking-declined-pill-test", src: null, out: null, bundle: false },
   // …и «Мои поездки»: /bookings/mine отдаёт `declined`, карточка пишет «Отклонена» (приёмка PR210).

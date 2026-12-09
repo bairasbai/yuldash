@@ -1,0 +1,111 @@
+package com.yuldash.app
+
+import android.os.SystemClock
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BoardingResult
+import com.yuldash.app.data.DriverBookingDto
+import com.yuldash.app.data.boardingUndoSecondsAt
+import kotlinx.coroutines.CoroutineScope
+
+/** Commands stay with the cabinet while a passenger card is scrolled out of the lazy list. */
+@Composable
+internal fun rememberDriverActivePassengerBookings(
+    driverBookings: List<DriverBookingDto>,
+    driverRides: List<Ride>,
+    boardingOwner: Long,
+    boardingScope: CoroutineScope?,
+    onBoardingResult: ((Int, BoardingResult) -> Unit)?,
+    onFallbackPointChanged: ((FallbackCardScope, String) -> Unit)?,
+    meetingAnswers: DriverMeetingAnswerState?,
+    onAnswerMeeting: (Int, String, Int, Boolean) -> Unit,
+    bookingDecisionBlocked: (Int) -> Boolean,
+    driverStageDecisions: DriverDecisionUi?,
+    onOpenTrip: (Int) -> Unit,
+): LazyListScope.() -> Unit {
+    val boardingActions = remember(boardingOwner) { DriverCabinetBoardingActions() }
+    val ownerId = ApiClient.myUserId()?.takeIf { ApiClient.isCurrentSession(boardingOwner) }
+    val fallbackCards = remember(boardingOwner, ownerId) { mutableMapOf<FallbackCardScope, FallbackCardState>() }
+    val fallbackScopes = if (ownerId != null && onFallbackPointChanged != null) {
+        driverFallbackScopes(driverBookings, driverRides, ownerId, boardingOwner)
+    } else emptyMap()
+    val latestFallbackScopes by rememberUpdatedState(fallbackScopes)
+    SideEffect { fallbackCards.keys.retainAll(fallbackScopes.values.toSet()) }
+    val ridingBookings = driverBookings.filter { it.status == "confirmed" || it.status == "onboard" }
+
+    return {
+        if (ridingBookings.isNotEmpty()) {
+            item(key = RIDING_HEADER_KEY) {
+                SectionHeader(
+                    appText("Едут с тобой", "Һинең менән баралар"),
+                    appText(
+                        "Поездка ещё не закончилась. Оценить сможешь, когда завершишь рейс.",
+                        "Сәфәр әле тамамланманы. Рейсты тамамлағас баһалай алаһың.",
+                    ),
+                )
+            }
+            items(ridingBookings, key = { "ride-${it.bookingId}" }) { b ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CanonSurface),
+                    shape = CanonItemShape,
+                    elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card),
+                ) {
+                    Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+                        PassengerRow(b)
+                        DriverMeetingAnswerRow(b, meetingAnswers, onAnswerMeeting)
+                        fallbackScopes[b.bookingId]?.let { authority ->
+                            key(authority) {
+                                val fallback = rememberFallbackCard(
+                                    fallbackCards.getOrPut(authority) { FallbackCardState(authority) },
+                                    authorized = true,
+                                    isCurrent = { latestFallbackScopes[b.bookingId] == authority },
+                                    onAccepted = { onFallbackPointChanged?.invoke(authority, it.kind) },
+                                )
+                                fallback()
+                            }
+                        }
+                        AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
+                        DriverBoardingControls(
+                            b.bookingId, b.status, b.boardingUndoSecondsAt(SystemClock.elapsedRealtime()),
+                            passengerId = b.passengerId, passengerName = b.passengerName,
+                            noShowAt = b.noShowAt, noShowNeedsArriving = b.noShowNeedsArriving, initialNoShowTerms = b.controlNoShowTerms,
+                            arrivingOpensAt = b.arrivingOpensAt, boardingUndo = b.boardingUndo,
+                            boardingScope = boardingScope, boardingOwner = boardingOwner,
+                            boardingActions = boardingActions,
+                            bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) }, stageDecisions = driverStageDecisions,
+                            boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
+                            onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
+                        )
+                        DriverRideShareButton(b.bookingId, b.rideId)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun List<DriverBookingDto>.withoutAcceptedFallbackPoint(
+    authority: FallbackCardScope,
+    kind: String,
+): List<DriverBookingDto> = map { booking ->
+    if (booking.bookingId != authority.bookingId || booking.rideId != authority.rideId ||
+        booking.meetingVersion != authority.meetingVersion) booking
+    else if (kind == "pickup") booking.copy(
+        meetLat = null, meetLng = null, meetNote = "", meetLandmarkRu = "", meetLandmarkBa = "",
+    ) else booking.copy(
+        alightLat = null, alightLng = null, alightNote = "", alightLandmarkRu = "", alightLandmarkBa = "",
+    )
+}

@@ -682,7 +682,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if body.seats < 1:
         raise herr(400, "Количество мест должно быть больше 0", "Урын һаны 0-дан күберәк булырға тейеш")
     # FOR UPDATE: блокируем строку поездки на время транзакции → нет овербукинга при гонке.
-    ride = session.exec(select(Ride).where(Ride.id == body.ride_id).with_for_update()).first()
+    ride = session.exec(select(Ride).where(Ride.id == body.ride_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
     if not ride or ride.status != RideStatus.active:
         # Тут скрывать нечего (в отличие от отказа по блокировке — см. test_block_stays_a_secret):
         # поездку отменили или она уже уехала. Человек смотрит на карточку, которую открыл
@@ -770,7 +771,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if ride.waypoints != checked_waypoints:
             raise herr(409, "Остановки в этой поездке только что изменились — выбери заново",
                        "Туҡталыштар хәҙер генә үҙгәрҙе — яңынан һайла", code="ride_terms_changed")
-        if body.traveler_name is not None:
+        if body.traveler_name is not None or body.route_detour:
             existing = _active_booking(session, ride.id, user.id)
         # Остановки той же правки рейса — точки и цены ниже считаются уже по свежей строке.
         entry = snapshot_cached()
@@ -788,6 +789,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if existing:
         repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight)
         return _booking_result(session, repeat, ride, user.id, keyed)
+    if body.route_detour:
+        rideshare_detour.require_requests_open(ride)
     guard_rideshare(ride.category)
     ride_seats.require_open_boarding(ride)
     if not keyed:
@@ -906,19 +909,21 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     # мест уже нет. Блокировку строки оставляем — она сериализует остальную проверку.
     span_here = ride_seats.span(ride, pickup_stop, dropoff_stop)
     attempts_left = 3   # RS-02 А3: повтор — только с начала, с полным чтением и перепроверкой
-    traveler_constraints = []
+    booking_constraints = []
     checked_version = ride.terms_version
+    if body.route_detour:
+        booking_constraints.append(Ride.detour_requests_closed_at.is_(None))
     if body.traveler_name is not None:
-        traveler_constraints.append(Ride.women_only.is_(False))
+        booking_constraints.append(Ride.women_only.is_(False))
         if body.minor_passenger:
-            traveler_constraints.append(Ride.no_minors.is_(False))
+            booking_constraints.append(Ride.no_minors.is_(False))
     while True:
         require_driver_method(session, ride, pay_method)
         no_other_booking = ~select(Booking.id).where(
             Booking.ride_id == body.ride_id, Booking.passenger_id == user.id,
             Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard]),
         ).exists()
-        conditions = (Ride.status == RideStatus.active, no_other_booking, *traveler_constraints)
+        conditions = (Ride.status == RideStatus.active, no_other_booking, *booking_constraints)
         if requires_manual:
             reserved = ride_seats.check_manual_request(session, ride, extra_where=conditions)
         else:
@@ -935,14 +940,16 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if retry is not None:
             return _booking_result(session, retry, ride, user.id, keyed)
         attempts_left -= 1
-        if attempts_left <= 0:
-            raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
         # Гонка ВЕРСИЙ, а не мест (соседняя бронь успела первой, места ещё есть): перечитываем
         # рейс и перепроверяем условия ЭТОЙ попытки — статус, цену участка и остаток.
         # Устаревшая версия клиента ловится на входе в book(), до любой попытки.
         ride = session.exec(select(Ride).where(Ride.id == body.ride_id).with_for_update()
                             .execution_options(populate_existing=True)).first()
         if ride is None or ride.status != RideStatus.active:
+            raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
+        if body.route_detour:
+            rideshare_detour.require_requests_open(ride)
+        if attempts_left <= 0:
             raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
         ride_seats.require_open_boarding(ride)
         if ride.waypoints != checked_waypoints:
@@ -1523,6 +1530,11 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     если он забывал нажать «Завершить», бронь висела активной, а места поездки не освобождались)."""
     get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
     booking, ride = get_booking(session, booking_id, user)
+    if body.status == "arriving" and not keyed and ride.driver_id == user.id:
+        # The fallback acceptance clears arrival evidence for the former pickup.
+        # Both paths must read the pickup and record their changes under Ride → Booking.
+        ride_reschedule.lock_sqlite_ride(session, ride.id)
+        booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
         raise herr(403, "Только водитель", "Тик йөрөтөүсе")
     if body.status not in {"departed", "arriving", "boarded", "done"}:
