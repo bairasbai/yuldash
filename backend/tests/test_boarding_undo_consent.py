@@ -289,6 +289,79 @@ def test_migration_preserves_old_boarding_and_is_idempotent(tmp_path):
     db.dispose()
 
 
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
+def test_undo_answer_holds_ride_and_booking_locks_before_write(client, user_factory, monkeypatch):
+    from test_booking_confirm_cancel_race import _row_is_locked
+
+    _drv, pax, rid, bid, token = _asked(client, user_factory, "ordered-locks")
+    real_execute = Session.execute
+    observed = []
+
+    def observe(session, statement, *args, **kwargs):
+        if not observed and getattr(statement, "is_update", False) and statement.table.name == "booking":
+            observed.append((_row_is_locked(Ride, rid), _row_is_locked(Booking, bid)))
+        return real_execute(session, statement, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "execute", observe)
+    result = _answer(client, pax, bid, token)
+    assert result.status_code == 200 and result.json()["status"] == "confirmed", result.text
+    assert observed == [(True, True)]
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
+def test_undo_answer_rechecks_expiry_after_waiting_for_ride_lock(client, user_factory, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    from queue import Queue
+    from time import monotonic, sleep
+
+    from sqlalchemy import event, text
+    from sqlmodel import select
+
+    _drv, pax, rid, bid, token = _asked(client, user_factory, "lock-expiry")
+    mark = _booking(bid).onboard_at
+    now = mark + timedelta(seconds=1)
+    monkeypatch.setattr(routes, "utcnow", lambda: now)
+    waiting = Queue()
+
+    def observe(conn, cursor, statement, params, context, many):
+        locking_ride = statement.startswith("SELECT ride.") and "FOR UPDATE" in statement
+        writing_answer = statement.startswith("UPDATE booking SET") and "boarding_undo_answer" in statement
+        if locking_ride or writing_answer:
+            waiting.put(cursor.connection.get_backend_pid())
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
+        holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        holder.exec(select(Ride.id).where(Ride.id == rid).with_for_update()).one()
+        holder.exec(select(Booking.id).where(Booking.id == bid).with_for_update()).one()
+        event.listen(engine, "before_cursor_execute", observe)
+        try:
+            response = pool.submit(_answer, client, pax, bid, token)
+            contender_pid = waiting.get(timeout=5)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                blockers = holder.execute(
+                    text("SELECT pg_blocking_pids(:pid)"), {"pid": contender_pid},
+                ).scalar_one()
+                if holder_pid in blockers:
+                    break
+                assert not response.done()
+                sleep(0.02)
+            else:
+                pytest.fail("Passenger answer did not wait on the locked trip")
+            now = mark + routes.BOARDING_UNDO_WINDOW
+        finally:
+            holder.rollback()
+            event.remove(engine, "before_cursor_execute", observe)
+        result = response.result(timeout=10)
+
+    assert result.status_code == 409, result.text
+    booking = _booking(bid)
+    assert booking.status == BookingStatus.onboard and booking.onboard_at == mark
+    assert booking.boarding_undo_answer is None
+    assert _notes(pax["id"], "Отметку посадки отменили") == 0
+
+
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="настоящая гонка row-lock — PostgreSQL")
 @pytest.mark.parametrize("answers", [(True, True), (False, False), (True, False), None],
                          ids=["both-confirm", "both-decline", "opposite-answers", "duplicate-request"])
