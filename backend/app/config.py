@@ -121,6 +121,10 @@ class Settings(BaseSettings):
     rideshare_detour_address_measurement_enabled: bool = False
     rideshare_detour_shared_measurement_enabled: bool = False
     rideshare_detour_cap_receipts_enabled: bool = False
+    rideshare_detour_cap_http_enabled: bool = False
+    rideshare_detour_cap_rate_generation: StrictInt | str | None = None
+    rideshare_detour_cap_rubles_per_km: StrictInt | str | None = None
+    rideshare_detour_cap_quote_seconds: StrictInt | str | None = None
     rideshare_detour_address_axes: str = Field(default="", repr=False)
     # Keep env text for the address policy to validate without failing application startup.
     rideshare_detour_address_limit_seconds: StrictInt | str | None = None

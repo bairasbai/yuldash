@@ -1,0 +1,164 @@
+"""Passenger-facing price protection for an optional address detour."""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
+from sqlmodel import Session
+
+from ..config import settings
+from ..db import get_session
+from ..errors import herr
+from ..models import User
+from ..rideshare_detour_cap import make_detour_cap_offer
+from ..rideshare_detour_cap_api import lock_current_detour_cap_request, read_detour_cap_api_policy
+from ..rideshare_detour_cap_models import PendingDetourCap
+from ..rideshare_detour_cap_pending import (
+    accept_detour_cap_under_locks, offer_detour_cap_under_locks, read_detour_cap_under_locks,
+)
+from ..rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
+from ..security import current_user
+
+
+router = APIRouter(tags=["meeting"])
+_PATH = "/bookings/{booking_id}/meeting-point/detour-cap"
+OfferId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{24}$")]
+
+
+class ProposalScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str = Field(min_length=1, max_length=40)
+    base_version: int = Field(ge=1, strict=True)
+
+
+class PassengerConsent(ProposalScope):
+    offer_id: OfferId
+    maximum_rubles: int = Field(ge=0, strict=True)
+
+
+def _unavailable(status: int = 409):
+    error = herr(status, "Заезды на этом маршруте недоступны",
+                 "Был маршрутта өҫтәмә инеүҙәр әлегә мөмкин түгел.", code="detour_cap_unavailable")
+    error.headers = {"Cache-Control": "no-store"}
+    return error
+
+
+def _active_policy():
+    config = settings.model_copy()
+    try:
+        return config, read_detour_cap_api_policy(config)
+    except DetourMeasurementUnavailable:
+        status = 404 if not config.rideshare_detour_cap_http_enabled else 409
+        raise _unavailable(status) from None
+
+
+def _context(session, booking_id: int, user: User, scope: ProposalScope, role: Literal["passenger", "participant"], policy):
+    try:
+        current = lock_current_detour_cap_request(
+            session, booking_id, user, proposal_id=scope.proposal_id, base_version=scope.base_version, role=role, policy=policy,
+        )
+    except HTTPException as error:
+        error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+        raise
+    if current is None:
+        raise _unavailable()
+    return current
+
+
+def _offer_out(row: PendingDetourCap, response: Response, *, accepted: bool | None = None) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "offer_id": row.id,
+        "maximum_rubles": row.maximum_rubles,
+        "expires_at": row.expires_at.isoformat(),
+        "proposal_version": row.proposal_version,
+        "passenger_confirmed": row.passenger_confirmed_at is not None if accepted is None else accepted,
+    }
+
+
+@router.post(_PATH + "/quote")
+def quote_cap(
+    booking_id: int, body: ProposalScope, response: Response, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    config, policy = _active_policy()
+    initial = _context(session, booking_id, user, body, "passenger", policy)
+    previous = initial.evidence
+    previous_time = initial.checked_at
+    user_id = user.id
+    session.rollback()
+    road_router = configured_osrm_router(config)
+    if road_router is None:
+        raise _unavailable()
+    snap = previous.snapshot
+    try:
+        road = road_router.measure_shared_address(
+            snap.context.before, (snap.pin,), snap.context.after, max_extra_seconds=policy.address.max_extra_seconds,
+        )
+    except DetourMeasurementUnavailable:
+        raise _unavailable() from None
+
+    final_config, final_policy = _active_policy()
+    if final_policy != policy:
+        raise _unavailable()
+    current = _context(session, booking_id, user, body, "passenger", final_policy)
+    if current.evidence != previous or current.checked_at < previous_time:
+        raise _unavailable()
+    now = current.checked_at
+    expiry = now + min(policy.quote_lifetime, current.evidence.cutoff_at - now)
+    offer = make_detour_cap_offer(current.evidence.snapshot, current.booking, road, rate=policy.rate,
+                                 shown_at=now, expires_at=expiry)
+    if offer is None:
+        raise _unavailable()
+    row = offer_detour_cap_under_locks(
+        session, current.ride, current.booking, offer, user_id=user_id, config=final_config,
+        authority=current.evidence.authority,
+    )
+    if row is None:
+        raise _unavailable()
+    result = _offer_out(row, response)
+    session.commit()
+    return result
+
+
+@router.get(_PATH)
+def read_cap(
+    booking_id: int, response: Response, proposal_id: Annotated[str, Query(min_length=1, max_length=40)],
+    base_version: Annotated[int, Query(ge=1)], user: User = Depends(current_user), session: Session = Depends(get_session),
+):
+    config, policy = _active_policy()
+    scope = ProposalScope(proposal_id=proposal_id, base_version=base_version)
+    current = _context(session, booking_id, user, scope, "participant", policy)
+    row = read_detour_cap_under_locks(
+        session, current.ride, current.booking, current.evidence.snapshot, rate=policy.rate, user_id=user.id, config=config,
+        authority=current.evidence.authority,
+    )
+    if row is None:
+        raise _unavailable()
+    return _offer_out(row, response)
+
+
+@router.post(_PATH + "/accept")
+def accept_cap(
+    booking_id: int, body: PassengerConsent, response: Response, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    config, policy = _active_policy()
+    current = _context(session, booking_id, user, body, "passenger", policy)
+    snapshot = current.evidence.snapshot
+    row = read_detour_cap_under_locks(
+        session, current.ride, current.booking, snapshot, rate=policy.rate, user_id=user.id, config=config,
+        authority=current.evidence.authority,
+    )
+    if row is None or row.id != body.offer_id or row.maximum_rubles != body.maximum_rubles:
+        raise _unavailable()
+    consent = accept_detour_cap_under_locks(
+        session, current.ride, current.booking, snapshot, offer_id=body.offer_id, maximum_rubles=body.maximum_rubles,
+        user_id=user.id, config=config, authority=current.evidence.authority,
+    )
+    if consent is None:
+        raise _unavailable()
+    result = _offer_out(row, response, accepted=True)
+    session.commit()
+    return result
