@@ -49,6 +49,7 @@ class SharedAddressRoadMeasurement:
     data_version: str
     routing_profile: str
     route_fingerprint: str
+    waypoints_fingerprint: str
 
 
 _LonLat = tuple[Decimal, Decimal]
@@ -131,6 +132,17 @@ def _wire_points(points: Sequence[Point]) -> tuple[str, ...]:
         return tuple(f"{lon:f},{lat:f}" for lon, lat in coordinates)
     except (ValueError, TypeError, DecimalException):
         raise DetourMeasurementUnavailable("osrm_invalid_points") from None
+
+
+def _waypoints_fingerprint(wire_points: tuple[str, ...]) -> str:
+    return sha256(json.dumps(wire_points, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def address_waypoints_fingerprint(
+    before: Sequence[Point], pins: Sequence[Point], after: Sequence[Point],
+) -> str:
+    """Match a private road measurement to the exact supplied waypoints."""
+    return _waypoints_fingerprint(_wire_points((*before, *pins, *after)))
 
 
 def _metric(item: dict, key: str) -> Decimal:
@@ -294,7 +306,7 @@ class _OsrmDetourRouter:
         return SharedAddressRoadMeasurement(
             comparison.measurement, comparison.baseline.meters, comparison.baseline.seconds,
             comparison.via.meters, comparison.via.seconds, comparison.data_version,
-            _ROUTING_PROFILE, comparison.fingerprint(),
+            _ROUTING_PROFILE, comparison.fingerprint(), _waypoints_fingerprint(comparison.requested_route),
         )
 
     def measure_branch(self, junction: Point, pin: Point) -> DetourMeasurement:
