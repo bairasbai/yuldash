@@ -9,10 +9,14 @@ import httpx
 import pytest
 from sqlmodel import Session
 
+from app import rideshare_detour
 from app.config import settings
 from app.db import engine
 from app.models import Booking, PickupPoint, Ride, UserRole
+from app.rideshare_detour_group import open_detour_group
+from app.rideshare_detour_measurement import read_address_measurement_policy
 from app.rideshare_detour_osrm import configured_osrm_router
+from app.rideshare_detour_route import current_shared_branch_passage, select_address_axis
 from app.routers import meeting
 from test_rideshare_detour_agreement import _agree, _confirm, _propose, _submission_cutoff, trip as agreement_trip
 from test_rideshare_detour_osrm import _reply
@@ -168,7 +172,12 @@ def test_approved_curated_landmarks_share_only_their_certified_branch(
     client, measured_trip, monkeypatch, user_factory,
 ):
     driver, passenger, rid, bid, point, pushes = measured_trip
-    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", None)
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", 180)
+    monkeypatch.setattr(settings, "rideshare_detour_route_lock_enabled", True)
+    cutoff = _submission_cutoff(rid, 180)
+    clock = [cutoff]
+    monkeypatch.setattr(meeting, "utcnow", lambda: clock[0])
+    monkeypatch.setattr(rideshare_detour, "utcnow", lambda: clock[0])
     pins = [point, {**point, "lat": point["lat"] + 0.001}, {**point, "lng": point["lng"] + 0.001}]
     landmarks = [_seed_landmark(pin) for pin in pins]
     branches = [("east", landmarks[:2]), ("west", landmarks[2:])]
@@ -184,15 +193,19 @@ def test_approved_curated_landmarks_share_only_their_certified_branch(
         _confirm(client, driver, new_bid)
         consents.append((outsider, new_bid, 0))
 
-    witnesses = []
-    # Use one transport wrapper for all three answers so it observes the current connection.
-    original_prepare = meeting._measure_pending_detour
-    for index, ((owner, booking_id, version), pin, landmark_id) in enumerate(zip(consents, pins, landmarks, strict=True)):
+    for (owner, booking_id, version), pin, landmark_id in zip(consents, pins, landmarks, strict=True):
         proposal = _propose(
             client, owner, booking_id, {**pin, "landmark_id": landmark_id},
             version=version, proposal_id="curated",
         )
         assert proposal.status_code == 200, proposal.text
+    closed = client.post(f"/rides/{rid}/close-detour-requests", headers=driver["auth"])
+    assert closed.status_code == 200, closed.text
+    clock[0] += timedelta(seconds=1)
+
+    witnesses = []
+    original_prepare = meeting._measure_pending_detour
+    for index, ((owner, booking_id, version), pin, landmark_id) in enumerate(zip(consents, pins, landmarks, strict=True)):
         monkeypatch.setattr(meeting, "_measure_pending_detour", original_prepare)
         calls = _mock_osrm(monkeypatch, pin)
         before = _booking_state(booking_id)
@@ -227,6 +240,33 @@ def test_approved_curated_landmarks_share_only_their_certified_branch(
     assert witnesses[2]["branch_id"] == "west"
     assert witnesses[2]["passage"] == witnesses[0]["passage"]
     assert witnesses[2]["route_fingerprint"] != witnesses[0]["route_fingerprint"]
+
+    with Session(engine) as session:
+        ride = session.get(Ride, rid)
+        rows = [session.get(Booking, booking_id) for _, booking_id, _ in consents]
+        policy = read_address_measurement_policy(settings)
+        catalog = meeting.geo._entry(session)
+        axis = select_address_axis(ride, catalog, policy.axes)
+        freeze_at = ride.depart_at - timedelta(hours=2)
+
+        def current_passage(booking, kind, _term):
+            return current_shared_branch_passage(
+                ride, booking, kind, catalog=catalog, axis=axis,
+                landmark=session.get(PickupPoint, booking.meet_landmark_id),
+            )
+
+        def members():
+            return open_detour_group(
+                ride, rows, passage=witnesses[0], freeze_at=freeze_at, current_passage=current_passage,
+            )
+
+        assert cutoff < clock[0] < freeze_at
+        assert members() == {rows[0].id: 1, rows[1].id: 1}
+        point = session.get(PickupPoint, landmarks[0])
+        point.lat += 0.001
+        session.add(point)
+        session.flush()
+        assert members() == {rows[1].id: 1}
 
 
 @pytest.mark.parametrize("reason", ["wrong-pin", "not-curated", "not-listed", "ambiguous-slot",
