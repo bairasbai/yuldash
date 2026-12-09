@@ -1,11 +1,14 @@
 """Read the private, value-based configuration for measuring an address detour."""
 
 import json
+import re
 from dataclasses import dataclass
 
 from .config import Settings
 from .rideshare_detour_osrm import _private_origin
-from .rideshare_detour_route import AddressArea, AddressAxis, AddressSlot, RoadAnchor, _point_is_valid, _unavailable
+from .rideshare_detour_route import (
+    AddressArea, AddressAxis, AddressSlot, RoadAnchor, SharedAddressBranch, _point_is_valid, _unavailable,
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -55,8 +58,30 @@ def _anchor(raw: object) -> RoadAnchor:
     return RoadAnchor(_name(value["place"]), point)
 
 
+def _shared_branches(raw: object) -> tuple[SharedAddressBranch, ...]:
+    if not isinstance(raw, list):
+        raise _unavailable()
+    branches = []
+    for item in raw:
+        value = _object(item, {"id", "landmark_ids"})
+        branch_id = _name(value["id"])
+        ids = value["landmark_ids"]
+        if (re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", branch_id) is None
+                or not isinstance(ids, list) or not ids
+                or any(type(item) is not int or not 0 < item <= 2_147_483_647 for item in ids)
+                or len(set(ids)) != len(ids)):
+            raise _unavailable()
+        branches.append(SharedAddressBranch(branch_id, tuple(sorted(ids))))
+    if len({branch.branch_id for branch in branches}) != len(branches):
+        raise _unavailable()
+    return tuple(sorted(branches, key=lambda branch: branch.branch_id))
+
+
 def _slot(raw: object) -> AddressSlot:
-    value = _object(raw, {"stop", "kind", "edge", "area"})
+    fields = {"stop", "kind", "edge", "area"}
+    if isinstance(raw, dict) and "shared_branches" in raw:
+        fields.add("shared_branches")
+    value = _object(raw, fields)
     kind = value["kind"]
     if kind not in ("pickup", "dropoff"):
         raise _unavailable()
@@ -65,7 +90,10 @@ def _slot(raw: object) -> AddressSlot:
     area = AddressArea(_pair(bounds["latitude"]), _pair(bounds["longitude"]))
     if not area.is_valid():
         raise _unavailable()
-    return AddressSlot(_name(value["stop"]), kind, (_name(start), _name(end)), area)
+    return AddressSlot(
+        _name(value["stop"]), kind, (_name(start), _name(end)), area,
+        _shared_branches(value.get("shared_branches", [])),
+    )
 
 
 def _axis(raw: object) -> AddressAxis:

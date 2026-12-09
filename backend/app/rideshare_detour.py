@@ -127,6 +127,7 @@ def visible_agreements(booking: Booking) -> dict:
         if _fulfilled_at(term, boarding) is None:
             term.pop("fulfilled_at", None)
         term.pop("fulfilled_boarding_at", None)
+        term.pop("shared_branch", None)
     return terms
 
 
@@ -177,7 +178,8 @@ def require_completion(booking: Booking) -> None:
                    code="detour_fulfillment_required")
 
 
-def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int) -> str:
+def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int,
+                   *, shared_branch: dict[str, int | str] | None = None) -> str:
     terms = agreements(booking)
     terms[kind] = {
         "proposal_id": proposal["proposal_id"],
@@ -185,6 +187,8 @@ def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: in
         "fallback": proposal["detour_fallback"],
         "confirmed_at": utcnow().isoformat(),
     }
+    if shared_branch is not None:
+        terms[kind]["shared_branch"] = shared_branch
     return json.dumps(terms, ensure_ascii=False, sort_keys=True)
 
 

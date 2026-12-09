@@ -6,7 +6,7 @@ import pytest
 from app.config import Settings
 from app.rideshare_detour_measurement import read_address_measurement_policy
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable
-from app.rideshare_detour_route import AddressArea, AddressAxis, AddressSlot, RoadAnchor
+from app.rideshare_detour_route import AddressArea, AddressAxis, AddressSlot, RoadAnchor, SharedAddressBranch
 
 
 ORIGIN = "http://127.0.0.1:54861"
@@ -81,6 +81,29 @@ def test_plain_environment_values_work_without_mutating_global_settings(axes, mo
     )
 
     assert read_address_measurement_policy(config).max_extra_seconds == 2200
+
+
+def test_shared_branch_configuration_preserves_explicit_membership(axes):
+    axes[0]["slots"][0]["shared_branches"] = [
+        {"id": "west", "landmark_ids": [21]},
+        {"id": "east", "landmark_ids": [12, 11]},
+    ]
+
+    slot = read_address_measurement_policy(_config(axes)).axes[0].slots[0]
+
+    assert slot.shared_branches == (SharedAddressBranch("east", (11, 12)), SharedAddressBranch("west", (21,)))
+
+
+@pytest.mark.parametrize("branches", [
+    None, {}, [{"id": "west", "landmark_ids": [True]}], [{"id": "west", "landmark_ids": [1, 1]}],
+    [{"id": "west", "landmark_ids": [2_147_483_648]}], [{"id": "west", "landmark_ids": []}],
+    [{"id": "same", "landmark_ids": [1]}, {"id": "same", "landmark_ids": [2]}],
+    [{"id": "1.24,6.35", "landmark_ids": [1]}], [{"id": "west", "landmark_ids": ["1"]}],
+])
+def test_shared_branch_configuration_refuses_malformed_records(axes, branches):
+    axes[0]["slots"][0]["shared_branches"] = branches
+
+    _assert_unavailable(_config(axes))
 
 
 def test_default_configuration_is_closed():

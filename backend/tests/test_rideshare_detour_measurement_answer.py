@@ -11,7 +11,7 @@ from sqlmodel import Session
 
 from app.config import settings
 from app.db import engine
-from app.models import Booking, Ride, UserRole
+from app.models import Booking, PickupPoint, Ride, UserRole
 from app.rideshare_detour_osrm import configured_osrm_router
 from app.routers import meeting
 from test_rideshare_detour_agreement import _agree, _confirm, _propose, _submission_cutoff, trip as agreement_trip
@@ -63,7 +63,7 @@ def measured_trip(client, trip, monkeypatch):
     return driver, passenger, rid, bid, point, pushes
 
 
-def _mock_osrm(monkeypatch, point, *, extra_seconds=1799, before_baseline=None, error=False):
+def _mock_osrm(monkeypatch, point, *, extra_seconds=1799, pin_leg_meters=1200, before_baseline=None, error=False):
     pin = point["lat"], point["lng"]
     local_session = local()
     original_prepare = meeting._measure_pending_detour
@@ -90,7 +90,7 @@ def _mock_osrm(monkeypatch, point, *, extra_seconds=1799, before_baseline=None, 
                 return httpx.Response(503)
             return httpx.Response(200, json=_reply(ANCHORS, (100, 100, 100), (30, 60, 20)))
         assert points == (*ANCHORS[:2], pin, *ANCHORS[2:])
-        return httpx.Response(200, json=_reply(points, (100, 100, 1200, 100), (30, 30, 30 + extra_seconds, 20)))
+        return httpx.Response(200, json=_reply(points, (100, 100, pin_leg_meters, 100), (30, 30, 30 + extra_seconds, 20)))
 
     monkeypatch.setattr(meeting, "_measure_pending_detour", track_transaction)
     monkeypatch.setattr(meeting, "configured_osrm_router", lambda cfg: configured_osrm_router(
@@ -140,6 +140,127 @@ def test_private_measurement_checks_duration_and_preserves_booked_terms(
         assert response.json()["detail"]["code"] == "detour_duration_limit"
         assert response.json()["detail"]["ba"] == "Өҫтәмә инеүҙәр оҙаҡҡа һуҙыла. Берәйһен алып ташла."
         assert _booking_state(bid) == before and not pushes
+
+
+def _seed_landmark(point):
+    with Session(engine) as session:
+        landmark = PickupPoint(city="Ургаза", is_seed=True, lat=point["lat"], lng=point["lng"])
+        session.add(landmark)
+        session.commit()
+        return landmark.id
+
+
+def _set_shared_branches(monkeypatch, branches, *, reverse=False, conflicting_id=None):
+    axes = json.loads(settings.rideshare_detour_address_axes)
+    axis = axes[0]
+    slot = axis["slots"][0]
+    slot["shared_branches"] = [{"id": name, "landmark_ids": ids} for name, ids in branches]
+    if conflicting_id is not None:
+        axis["slots"].append({**slot, "kind": "dropoff", "shared_branches": [
+            {"id": "sibling", "landmark_ids": [conflicting_id]},
+        ]})
+    if reverse:
+        axis["anchors"].reverse()
+    monkeypatch.setattr(settings, "rideshare_detour_address_axes", json.dumps(axes))
+
+
+def test_approved_curated_landmarks_share_only_their_certified_branch(
+    client, measured_trip, monkeypatch, user_factory,
+):
+    driver, passenger, rid, bid, point, pushes = measured_trip
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", None)
+    pins = [point, {**point, "lat": point["lat"] + 0.001}, {**point, "lng": point["lng"] + 0.001}]
+    landmarks = [_seed_landmark(pin) for pin in pins]
+    branches = [("east", landmarks[:2]), ("west", landmarks[2:])]
+    _set_shared_branches(monkeypatch, branches)
+    consents = [(passenger, bid, 1)]
+    for _ in range(2):
+        outsider = user_factory("Попутчик синтетического заезда")
+        booked = client.post("/bookings", headers=outsider["auth"], json={
+            "ride_id": rid, "pickup_stop": "Ургаза", "dropoff_stop": "Бурибай", "route_detour": True,
+        })
+        assert booked.status_code == 200, booked.text
+        new_bid = booked.json()["id"]
+        _confirm(client, driver, new_bid)
+        consents.append((outsider, new_bid, 0))
+
+    witnesses = []
+    # Use one transport wrapper for all three answers so it observes the current connection.
+    original_prepare = meeting._measure_pending_detour
+    for index, ((owner, booking_id, version), pin, landmark_id) in enumerate(zip(consents, pins, landmarks, strict=True)):
+        proposal = _propose(
+            client, owner, booking_id, {**pin, "landmark_id": landmark_id},
+            version=version, proposal_id="curated",
+        )
+        assert proposal.status_code == 200, proposal.text
+        monkeypatch.setattr(meeting, "_measure_pending_detour", original_prepare)
+        calls = _mock_osrm(monkeypatch, pin)
+        before = _booking_state(booking_id)
+        previous_pushes = len(pushes)
+        response = _agree(client, driver, booking_id, version=version + 1, proposal_id="curated")
+        assert response.status_code == 200, response.text
+        assert len(pushes) == previous_pushes + 1 and pushes[-1] == owner["id"]
+        after = _booking_state(booking_id)
+        witness = json.loads(after[2])["pickup"]["shared_branch"]
+        witnesses.append(witness)
+        assert set(witness) == {"branch_id", "route_fingerprint", "passage"}
+        assert witness["passage"] == 2 and len(witness["route_fingerprint"]) == 64
+        assert after[3:6] == before[3:6]
+        for actor in (owner, driver):
+            state = client.get(f"/bookings/{booking_id}/detour", headers=actor["auth"])
+            assert state.status_code == 200
+            assert "shared_branch" not in state.json()["agreements"]["pickup"]
+        assert "shared_branch" not in response.text
+        if index == 0:
+            # Reconfiguring the branch does not change an already recorded consent.
+            _set_shared_branches(monkeypatch, [("changed", [landmark_id])])
+            retry = _agree(client, driver, booking_id, version=version + 1, proposal_id="curated")
+            assert retry.status_code == 200 and retry.json()["already"]
+            assert _booking_state(booking_id) == after and len(calls) == 2
+            assert len(pushes) == previous_pushes + 1
+            _set_shared_branches(monkeypatch, branches)
+
+    assert witnesses[0] == witnesses[1]
+    assert witnesses[2]["branch_id"] == "west"
+    assert witnesses[2]["passage"] == witnesses[0]["passage"]
+    assert witnesses[2]["route_fingerprint"] != witnesses[0]["route_fingerprint"]
+
+
+@pytest.mark.parametrize("reason", ["wrong-pin", "not-curated", "not-listed", "ambiguous-slot",
+                                    "ambiguous-edge", "moved", "on-route"])
+def test_untrusted_branch_does_not_replace_the_ordinary_consent(client, measured_trip, monkeypatch, reason):
+    driver, passenger, _, bid, point, _ = measured_trip
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", None)
+    trusted_pin = {**point, "lat": point["lat"] + 0.001} if reason == "wrong-pin" else point
+    landmark_id = _seed_landmark(trusted_pin)
+    branches = [("east", [landmark_id if reason != "not-listed" else landmark_id + 1])]
+    if reason == "ambiguous-slot":
+        branches.append(("west", [landmark_id]))
+    _set_shared_branches(monkeypatch, branches, conflicting_id=landmark_id if reason == "ambiguous-edge" else None)
+    proposal = _propose(client, passenger, bid, {**point, "landmark_id": landmark_id}, version=1, proposal_id="curated")
+    assert proposal.status_code == 200, proposal.text
+
+    def change_source():
+        with Session(engine) as session:
+            landmark = session.get(PickupPoint, landmark_id)
+            if reason == "not-curated":
+                landmark.is_seed = False
+            else:
+                landmark.lat += 0.001
+            session.commit()
+
+    if reason == "not-curated":
+        change_source()
+    _mock_osrm(
+        monkeypatch, point, before_baseline=change_source if reason == "moved" else None,
+        pin_leg_meters=1000 if reason == "on-route" else 1200,
+    )
+    before = _booking_state(bid)
+    response = _agree(client, driver, bid, version=2, proposal_id="curated")
+    assert response.status_code == 200, response.text
+    after = _booking_state(bid)
+    assert "shared_branch" not in json.loads(after[2])["pickup"]
+    assert after[3:6] == before[3:6]
 
 
 @pytest.mark.parametrize("reason", ["no-axis", "two-axes", "outside-area", "router-error", "wrong-driver"])

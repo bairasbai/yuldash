@@ -17,6 +17,7 @@ from app.rideshare_detour_route import (
     AddressDetourAnswer,
     AddressSlot,
     RoadAnchor,
+    SharedAddressBranch,
     prepare_address_detour_snapshot,
     recheck_address_detour_snapshot,
     resolve_address_slot,
@@ -324,6 +325,36 @@ def test_snapshot_uses_only_the_current_saved_passenger_pin_and_trusted_axis(sna
     assert _recheck(snapshot, snapshot_inputs) is None
     for private in (PROPOSAL_NOTE, snapshot.raw_proposal, *(str(value) for point in (A, B, C, D, PIN) for value in point)):
         assert private not in repr(snapshot)
+
+
+def test_passage_fingerprint_keeps_directions_and_configured_revisions_separate(snapshot_inputs):
+    booking, ride, axis = (snapshot_inputs[name] for name in ("booking", "ride", "axis"))
+    booking.meet_proposal = _saved_proposal(
+        point={"lat": PIN[0], "lng": PIN[1], "clear": False, "landmark_id": 11},
+    )
+
+    def certified_axis(members, anchors=axis.anchors):
+        pickup = replace(axis.slots[0], shared_branches=(SharedAddressBranch("east", members),))
+        return replace(axis, anchors=anchors, slots=(pickup, *axis.slots[1:]))
+
+    def proof(selected_axis):
+        return prepare_address_detour_snapshot(**{**snapshot_inputs, "axis": selected_axis}).shared_branch_passage()
+
+    current = certified_axis((11, 12))
+    baseline = proof(current)
+    assert baseline["branch_id"] == "east" and baseline["passage"] == 2
+    assert proof(certified_axis((11, 12), axis.anchors[::-1])) == baseline
+    assert proof(certified_axis((11, 13)))["route_fingerprint"] != baseline["route_fingerprint"]
+    changed_anchor = replace(axis.anchors[0], point=(54.101, A[1]))
+    assert proof(certified_axis((11, 12), (changed_anchor, *axis.anchors[1:])))["route_fingerprint"] != baseline[
+        "route_fingerprint"
+    ]
+
+    ride.from_city, ride.to_city = ride.to_city, ride.from_city
+    ride.waypoints = "Гамма | Битә"
+    reverse = proof(current)
+    assert reverse["branch_id"] == "east" and reverse["passage"] == 2
+    assert reverse["route_fingerprint"] != baseline["route_fingerprint"]
 
 
 def test_snapshot_allows_dropoff_before_boarding_with_a_booked_internal_stop(snapshot_inputs):
