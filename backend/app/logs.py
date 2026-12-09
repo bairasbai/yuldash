@@ -22,15 +22,21 @@ class _HttpxUrlPrivacyFilter(logging.Filter):
     (basicConfig, другой запускатор) — и в журнал уходят ключ бота Telegram в пути, а в строке
     запроса: `api_id` sms.ru, номер, код входа и текст SOS с координатами, `apikey` и точки
     геокодера Яндекса (18.10.2026). Поэтому из строки запроса оставляем только имена параметров.
+    У OSRM координаты находятся в пути после `/route/v1/driving/`.
     """
     _telegram = re.compile(r"(https?://api\.telegram\.org/bot)[^/\s?#\"']+", re.IGNORECASE)
     # Адрес начинается только после пробела, кавычки или скобки: иначе на строке «http://http://…»
     # без «?» поиск пробует каждый «http» внутри уже начатого адреса — квадратично (P3 приёмки).
+    _osrm_route = re.compile(
+        r"(?<![^\s\"'(<\[=,])(https?://[^/\s?#\"']+/route/v1/driving/)[^\s?#\"']+",
+        re.IGNORECASE,
+    )
     _query = re.compile(r"(?<![^\s\"'(<\[=,])(https?://[^\s?#\"']+)\?([^\s#\"']*)", re.IGNORECASE)
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
         safe = self._telegram.sub(r"\1<скрыто>", message)
+        safe = self._osrm_route.sub(r"\1<скрыто>", safe)
         safe = self._query.sub(lambda m: f"{m.group(1)}?{_query_names_only(m.group(2))}", safe)
         if safe != message:
             # Change this record only; HTTPX Request/payload and logger levels stay intact.
