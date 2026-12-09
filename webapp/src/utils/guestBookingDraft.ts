@@ -1,5 +1,6 @@
 import type { MeetingPointInput, PayMethod } from "../api/bookings";
 import { getSessionGeneration } from "../api/client";
+import { validBaggageSeats } from "./bookingComposition";
 
 // A tab-local, one-use handoff. No guardian identity, token or automatic booking.
 const PREFIX = "yuldash.guestBooking.";
@@ -13,6 +14,7 @@ export interface GuestBookingOptions {
   minor?: boolean;
   forAnother?: boolean;
   largeBaggage?: boolean;
+  baggageSeats?: number;
   routeDetour?: boolean;
   boardingAssistance?: boolean;
 }
@@ -71,6 +73,7 @@ function validate(raw: unknown): GuestBookingDraft | null {
         (v.frontSeat !== undefined && typeof v.frontSeat !== "boolean") ||
         (v.minor !== undefined && typeof v.minor !== "boolean") ||
         (v.forAnother !== undefined && typeof v.forAnother !== "boolean") ||
+        (v.baggageSeats !== undefined && (v.forAnother || !validBaggageSeats(v.baggageSeats, v.seats, v.largeBaggage === true))) ||
         [v.largeBaggage, v.routeDetour, v.boardingAssistance].some(value => value !== undefined && typeof value !== "boolean")) return null;
     return { rideId: v.rideId, nonce: v.nonce, sourceGeneration: v.sourceGeneration, at: v.at,
       seats: v.seats, pickupStop: stop(v.pickupStop), dropoffStop: stop(v.dropoffStop),
@@ -78,6 +81,7 @@ function validate(raw: unknown): GuestBookingDraft | null {
       ...(v.frontSeat && { frontSeat: true }), ...(v.minor && { minor: true }),
       ...(v.forAnother && { forAnother: true }), ...(v.payMethod && { payMethod: v.payMethod }),
       ...(v.largeBaggage && { largeBaggage: true }), ...(v.routeDetour && { routeDetour: true }),
+      ...(v.baggageSeats !== undefined && { baggageSeats: v.baggageSeats }),
       ...(v.boardingAssistance && { boardingAssistance: true }) };
   } catch { return null; }
 }
@@ -134,6 +138,7 @@ export function consumeGuestBookingDraft(nonce: unknown, rideId: number, owner: 
       ...(draft.frontSeat && { frontSeat: true }), ...(draft.minor && { minor: true }),
       ...(draft.forAnother && { forAnother: true }), ...(draft.payMethod && { payMethod: draft.payMethod }),
       ...(draft.largeBaggage && { largeBaggage: true }), ...(draft.routeDetour && { routeDetour: true }),
+      ...(draft.baggageSeats !== undefined && { baggageSeats: draft.baggageSeats }),
       ...(draft.boardingAssistance && { boardingAssistance: true }) };
   } catch { return null; }
 }

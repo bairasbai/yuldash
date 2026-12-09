@@ -36,6 +36,7 @@ import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
+import { BookingCompositionSummary } from "../components/BookingComposition";
 import BoardingWait from "../components/BoardingWait";
 import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import ShareTripCard from "../components/ShareTripCard";
@@ -211,6 +212,8 @@ export default function BookingScreen() {
               </span>
               <StatusPill status={d.status} declined={d.declined === true} />
             </div>
+            {d.role === "passenger" && <BookingCompositionSummary seats={d.seats}
+              travelerCount={d.traveler_count} baggageSeats={d.baggage_seats} />}
             {/* Отказ водителя — не «отмена»: как в пуше и в Android (приёмка 18.10, п.6). */}
             {d.status === "cancelled" && d.declined && (
               <p className="taxi-note">

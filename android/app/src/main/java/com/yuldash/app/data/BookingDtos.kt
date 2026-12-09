@@ -82,6 +82,8 @@ data class BookingDetailsDto(
     val scheduleOffer: BookingScheduleOfferDto? = null,
     val boardingAssistance: Boolean = false,
     val routeDetour: Boolean = false,
+    val travelerCount: Int? = null,
+    val baggageSeats: Int? = null,
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
@@ -116,6 +118,8 @@ internal fun parseBookingMineDto(o: JSONObject): BookingMineDto {
 
 /** Полная карточка брони. */
 internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = null): BookingDetailsDto {
+    val seats = o.optInt("seats", 1)
+    val composition = bookingCompositionCounts(o, seats)
     return BookingDetailsDto(
         bookingId = o.optInt("booking_id"),
         rideId = o.optInt("ride_id"),
@@ -131,7 +135,9 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         fromCity = o.optString("from_city"),
         toCity = o.optString("to_city"),
         departAt = o.optString("depart_at"),
-        seats = o.optInt("seats", 1),
+        seats = seats,
+        travelerCount = composition?.first,
+        baggageSeats = composition?.second,
         price = o.optInt("price"),
         driverPayMethods = driverPayMethodList(o.optJSONArray("driver_pay_methods")),
         cardPayment = o.optBoolean("card_payment", false),

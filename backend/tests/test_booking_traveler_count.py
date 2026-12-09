@@ -57,6 +57,20 @@ def test_direct_booking_requires_an_explicit_valid_composition(payload):
         BookIn(ride_id=1, seats=2, **payload)
 
 
+def test_ride_details_advertise_traveler_count_only_with_supported_policy(client, trip, monkeypatch):
+    _, _, ride_id = trip
+    assert client.get(f"/rides/{ride_id}").json()["traveler_count_available"] is True
+
+    monkeypatch.setattr(settings, FLAG, False)
+    assert client.get(f"/rides/{ride_id}").json()["traveler_count_available"] is False
+    assert "traveler_count" not in client.get("/bookings/capabilities").json()
+
+    monkeypatch.setattr(settings, FLAG, True)
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", False)
+    assert client.get(f"/rides/{ride_id}").json()["traveler_count_available"] is False
+    assert "traveler_count" not in client.get("/bookings/capabilities").json()
+
+
 @pytest.mark.parametrize("keyed", [False, True])
 def test_known_composition_is_saved_on_auto_confirmation_without_changing_price_or_capacity(client, trip, keyed):
     driver, passenger, rid = trip
@@ -121,6 +135,41 @@ def test_explicit_baggage_stays_unreserved_until_manual_confirmation(client, tri
     assert confirmed.json()["status"] == "confirmed"
     assert _party(confirmed.json()) == _party(data)
     assert confirmed.json()["price"] == 1000 and _left(client, rid) == 1
+
+
+@pytest.mark.parametrize("assisted", [False, True])
+def test_versioned_composition_paths_replay_exactly_with_flag_off(client, trip, user_factory, monkeypatch, assisted):
+    _, passenger, ride_id = trip
+    other = user_factory("Пассажир без принятой команды")
+    monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", assisted)
+    path = "/bookings/with-boarding-assistance-and-traveler-count/commands/v1" if assisted else (
+        "/bookings/with-traveler-count/commands/v1"
+    )
+    headers = _key(passenger)
+    payload = {"ride_id": ride_id, "seats": 2, **PARTY}
+    if assisted:
+        payload["boarding_assistance"] = True
+
+    missing_count = {key: value for key, value in payload.items() if key not in PARTY}
+    assert client.post(path, headers=headers, json=missing_count).status_code == 422
+    refused_other_traveler = client.post(path, headers=headers, json={**payload, "traveler_name": "Тест"})
+    assert refused_other_traveler.status_code == 422
+    if assisted:
+        assert client.post(
+            path, headers=headers, json={key: value for key, value in payload.items() if key != "boarding_assistance"}
+        ).status_code == 422
+    else:
+        assert client.post(path, headers=headers, json={**payload, "boarding_assistance": True}).status_code == 422
+
+    created = client.post(path, headers=headers, json=payload)
+    assert created.status_code == 200, created.text
+    assert _party(created.json()) == _party(payload)
+    monkeypatch.setattr(settings, FLAG, False)
+    replayed = client.post(path, headers=headers, json=payload)
+    assert replayed.status_code == 200 and replayed.json()["id"] == created.json()["id"]
+    new = client.post(path, headers=_key(other), json=payload)
+    assert new.status_code == 409 and new.json()["detail"]["code"] == "booking_traveler_count_unavailable"
+    assert _left(client, ride_id) == 3
 
 
 def test_unknown_composition_remains_null_and_a_new_repeat_cannot_rewrite_it(client, trip):

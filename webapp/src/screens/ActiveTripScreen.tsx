@@ -71,6 +71,7 @@ import WeatherWarningCard, { useRouteWeather } from "../components/WeatherWarnin
 import ShareTripCard from "../components/ShareTripCard";
 import { PassengerTripStatus } from "../components/PassengerTripStatus";
 import { BookingTraveler } from "../components/BookingTraveler";
+import { BookingCompositionSummary } from "../components/BookingComposition";
 import DriverBoarding from "../components/DriverBoarding";
 import DriverNoShow from "../components/DriverNoShow";
 import { DriverStageRecovery } from "../components/DriverStageRecovery";
@@ -829,6 +830,8 @@ export default function ActiveTripScreen() {
       {header}
 
       {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop} rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} />}
+      {details.role === "passenger" && <BookingCompositionSummary seats={details.seats}
+        travelerCount={details.traveler_count} baggageSeats={details.baggage_seats} />}
       {details.role === "passenger" && details.schedule_offer && <PassengerScheduleOffer
         key={`${bookingId}:${details.schedule_offer.version}`} id={bookingId} offer={details.schedule_offer}
         onChanged={() => { void tickTrip(); void syncBookingDetails(); }} />}

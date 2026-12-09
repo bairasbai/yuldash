@@ -379,6 +379,16 @@ class AssistedBookIn(BookIn):
     boarding_assistance: Literal[True]
 
 
+class BookingWithTravelerCountIn(BookIn):
+    traveler_count: StrictInt = Field(ge=1)
+    traveler_name: None = None
+    boarding_assistance: None = None
+
+
+class AssistedBookingWithTravelerCountIn(BookingWithTravelerCountIn, AssistedBookIn):
+    boarding_assistance: Literal[True]
+
+
 # Отказ, когда переднее уже обещано другому пассажиру. Один текст на проверку и на барьер базы.
 FRONT_SEAT_TAKEN = ("Переднее место уже занято", "Алғы урын инде алынған")
 
@@ -626,20 +636,32 @@ def _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, mee
     return None
 
 
-def _traveler_count_enabled() -> bool:
-    return (settings.rideshare_enabled and settings.rideshare_booking_policy_v52
-            and settings.rideshare_booking_traveler_count_enabled)
-
 
 @router.get("/bookings/capabilities")
 def booking_capabilities(response: Response):
     response.headers["Cache-Control"] = "no-store"
     capabilities = {"traveler_name": True}
-    if _traveler_count_enabled():
+    if ride_booking_policy.traveler_count_enabled():
         capabilities["traveler_count"] = True
     if ride_booking_policy.boarding_assistance_enabled():
         capabilities["boarding_assistance"] = True
     return capabilities
+
+
+# A counted command uses a separate endpoint so an older backend cannot ignore
+# the composition fields and silently book the same seats as ordinary places.
+@router.post("/bookings/with-traveler-count/commands/v1", response_model=meeting_points.BookingPublicOut,
+             dependencies=[Depends(idempotency.require_wire_command)])
+def book_with_traveler_count(body: BookingWithTravelerCountIn, user: User = Depends(current_user),
+                             session: Session = Depends(get_session), keyed_body: idempotency.KeyedBody = None):
+    return book(body, user, session, keyed_body)
+
+
+@router.post("/bookings/with-boarding-assistance-and-traveler-count/commands/v1",
+             response_model=meeting_points.BookingPublicOut, dependencies=[Depends(idempotency.require_wire_command)])
+def book_assisted_with_traveler_count(body: AssistedBookingWithTravelerCountIn, user: User = Depends(current_user),
+                                      session: Session = Depends(get_session), keyed_body: idempotency.KeyedBody = None):
+    return book(body, user, session, keyed_body)
 
 
 @router.post("/bookings/with-boarding-assistance/commands/v1", response_model=meeting_points.BookingPublicOut,
@@ -820,7 +842,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
     policy_enabled = ride_booking_policy.uses_v52_policy(ride)
-    if body.traveler_count is not None and not (policy_enabled and _traveler_count_enabled()):
+    if body.traveler_count is not None and not (policy_enabled and ride_booking_policy.traveler_count_enabled()):
         raise herr(409, "Указать число людей в этой брони пока нельзя.",
                    "Был брондә кешеләр һанын әлегә күрһәтеп булмай.", code="booking_traveler_count_unavailable")
     boarding_assistance = isinstance(body, AssistedBookIn)

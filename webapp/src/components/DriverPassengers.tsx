@@ -40,6 +40,7 @@ import DriverBoarding from "./DriverBoarding";
 import DriverNoShow from "./DriverNoShow";
 import { SectionHeader } from "./cabinetUi";
 import { pluralRu } from "../utils/format";
+import { BookingCompositionSummary } from "./BookingComposition";
 import { BookingSegmentNote } from "./PickupStopChoice";
 import { beginDriverClick, finishDriverClick } from "../utils/driverActions";
 import { rideShareKeep, subscribeRideShare, takeRidingFocus } from "../utils/rideShareStore";
@@ -300,6 +301,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
       {(b.status !== "done" || completedContactsVisible(b.completedContactDeadline)) &&
         <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops} from={b.from_city} to={b.to_city} />}
       <MeetingPointNote b={b} />
+      <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
       <DriverProposalAnswer key={`${session}:${b.booking_id}`} b={b} onDone={reload} />
     </div>
   );

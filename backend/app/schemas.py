@@ -137,6 +137,7 @@ class RideOut(BaseModel):
     seat_review: Optional[RideSeatReviewOut] = None
     direct_booking_policy_v52: bool = False
     boarding_assistance_available: bool = False
+    traveler_count_available: bool = False
     seats_total: int
     seats_left: int
     price: int

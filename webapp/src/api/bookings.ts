@@ -26,6 +26,8 @@ export type DriverPhase = "" | "departed" | "arriving";
 
 export interface CreateBookingInput {
   ride_id: number;
+  traveler_count?: number;
+  baggage_seats?: number;
   boarding_assistance?: true;
   large_baggage?: boolean;
   route_detour?: boolean;
@@ -71,6 +73,8 @@ export interface MeetingPointInput {
 
 /** Полная строка брони (ответ POST /bookings). */
 interface ManualBookingFields {
+  traveler_count?: number | null;
+  baggage_seats?: number | null;
   manual_request_expires_at?: string | null;
   large_baggage?: boolean;
   route_detour?: boolean;
