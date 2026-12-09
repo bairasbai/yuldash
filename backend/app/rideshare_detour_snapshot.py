@@ -19,8 +19,8 @@ from .rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourGroupSn
 
 
 SnapshotReason = Literal["scheduled", "early_departure"]
-_FREEZE_LEAD = timedelta(minutes=120)
-_PASSENGER_CATEGORIES = (RideCategory.regular, RideCategory.hospital, RideCategory.urgent)
+DETOUR_FREEZE_LEAD = timedelta(minutes=120)
+DETOUR_PASSENGER_CATEGORIES = (RideCategory.regular, RideCategory.hospital, RideCategory.urgent)
 
 
 @dataclass(frozen=True, repr=False)
@@ -93,11 +93,11 @@ def lock_detour_group_inputs(
 ) -> LockedDetourGroupInputs | None:
     """Read group inputs after locking the ride and before any writes or landmark locks."""
     if (type(ride.id) is not int or ride.id <= 0
-            or ride.category not in _PASSENGER_CATEGORIES or not rideshare_detour.before_departure(ride)
+            or ride.category not in DETOUR_PASSENGER_CATEGORIES or not rideshare_detour.before_departure(ride)
             or type(ride.seats_total) is not int or ride.seats_total < 1
             or type(ride.terms_version) is not int or ride.terms_version < 0
             or not isinstance(ride.depart_at, datetime) or ride.depart_at.tzinfo is not None
-            or ride.depart_at < datetime.min + _FREEZE_LEAD):
+            or ride.depart_at < datetime.min + DETOUR_FREEZE_LEAD):
         return None
     try:
         policy = read_address_measurement_policy(config)
@@ -116,7 +116,7 @@ def lock_detour_group_inputs(
         return current_shared_branch_passage(ride, booking, kind, catalog=catalog, axis=axis,
                                              landmark=landmarks.get(landmark_id))
 
-    return LockedDetourGroupInputs(ride.depart_at - _FREEZE_LEAD, locked_detours, verify)
+    return LockedDetourGroupInputs(ride.depart_at - DETOUR_FREEZE_LEAD, locked_detours, verify)
 
 
 def seal_detour_snapshot_under_ride_lock(

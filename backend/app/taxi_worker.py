@@ -36,6 +36,7 @@ from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
 from . import ads_expire, promo_ride, ride_booking_expiry, ride_reschedule, ride_seat_review, sos_escalate, winter_escalate
+from . import rideshare_detour_scheduler
 from .config import settings
 from .db import engine
 from .logs import log
@@ -411,6 +412,7 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
     # вообще. Пишем ему и даём Александру сводку (волна 178).
     ("people_waiting", lambda s, d: waiting_on_us.remind_waiting_people(s, d), []),
     # ---------- потом то, от чего зависит ЗАКАЗ ----------
+    ("rideshare_detour_scheduled", rideshare_detour_scheduler.run_due, (0, 0)),
     ("rideshare_requests_expired", ride_booking_expiry.expire_due, 0),
     ("rideshare_schedule_expiry", ride_reschedule.expire_due, 0),
     ("scheduled_activated", lambda s, d: activate_due_scheduled(s, d), []),
@@ -469,6 +471,9 @@ def main():
     for key, label in labels.items():
         print(f"  {label}: {len(res[key])}")
     print(f"  истекло ручных заявок попутки: {res['rideshare_requests_expired']}")
+    sealed, observed = res["rideshare_detour_scheduled"]
+    prefix = "кандидаты на " if dry else ""
+    print(f"  заезды · {prefix}фиксацию: {sealed}, {prefix}наблюдение: {observed}")
     print(f"  закрыто броней без ответа на перенос: {res['rideshare_schedule_expiry']}")
     print(f"  отправлено напоминаний проверить места: {res['rideshare_seat_reviews']}")
     print("=== Готово ===")

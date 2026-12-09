@@ -119,3 +119,11 @@ class DetourScheduledPolicy(SQLModel, table=True):
     id: int = Field(default=1, primary_key=True)
     generation: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     fingerprint: str | None = Field(default=None, max_length=64)
+
+class DetourSchedulerCursor(SQLModel, table=True):
+    __table_args__ = (
+        CheckConstraint("stage IN ('seal', 'observe') AND after_ride_id >= 0", name="ck_detour_scheduler_cursor"),
+    )
+
+    stage: str = Field(primary_key=True, max_length=7)
+    after_ride_id: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
