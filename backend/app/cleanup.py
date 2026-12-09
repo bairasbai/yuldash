@@ -172,7 +172,7 @@ _ALLOWED_TABLES = frozenset({
     "analyticsevent", "waitlistentry", "pricecomplaint",
     "pretripcheck", "carphotocheck", "taxiworkday", "dailydigestlog", "textflag", "recentplace",
     "familysmslog", "authsession", "webpushsubscription", "ridesharebankrecipientsetup",
-    "routewatchevent", "routewatchnotice", "pendingdetourcap",
+    "routewatchevent", "routewatchnotice", "pendingdetourcap", "pendingjointdetourcap",
 })
 
 
@@ -221,6 +221,7 @@ def _rules(now):
          "ridesharebankrecipientsetup.result_version))",
          {"c": now - BANK_RECIPIENT_RECEIPT_WINDOW, "now": now}),
         ("истёкшие оферты заездов", "pendingdetourcap", "expires_at <= :now", {"now": now}),
+        ("истёкшие общие оферты заездов", "pendingjointdetourcap", "expires_at <= :now", {"now": now}),
         ("показы/клики рекламы >90д", "adevent", "created_at < :c", {"c": cut(ADEVENT_DAYS)}),
         ("причины отказа от офферов >90д", "offerdecline", "created_at < :c", {"c": cut(DECLINE_DAYS)}),
         ("брошенные водителем заказы >90д", "drivercancel", "at < :c", {"c": cut(DRIVER_CANCEL_DAYS)}),
@@ -359,7 +360,7 @@ _BATCH = 2000   # чанк удаления: короткая транзакци
 
 def _retention_statement(sql, table):
     statement = text(sql)
-    if table == "pendingdetourcap":
+    if table in {"pendingdetourcap", "pendingjointdetourcap"}:
         # SQLite stores SQLModel timestamps with fractional seconds, including .000000.
         statement = statement.bindparams(bindparam("now", type_=DateTime()))
     return statement
@@ -371,8 +372,10 @@ def _delete_batched(table, where, params):
     кросс-диалектно (Postgres/sqlite); коррелированные NOT EXISTS во WHERE продолжают работать."""
     # PostgreSQL may wait for a concurrent rebind. Recheck the subscription's new
     # owner in the DELETE itself after the wait, even if its numeric id is unchanged.
-    # Expired cooldowns and recipient attempts can also change before the delete.
-    recheck = f" AND ({where})" if table in {"webpushsubscription", "otpbudgetbucket", "ridesharebankrecipientsetup"} else ""
+    # Cooldowns, recipient attempts and joint offers can also change before the delete.
+    recheck = f" AND ({where})" if table in {
+        "webpushsubscription", "otpbudgetbucket", "ridesharebankrecipientsetup", "pendingjointdetourcap",
+    } else ""
     keys = {
         "otpbudgetbucket": "scope, subject, window_start",
         "otpbudgetalert": "service_day, kind",
