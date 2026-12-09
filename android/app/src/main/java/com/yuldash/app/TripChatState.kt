@@ -1,16 +1,7 @@
 package com.yuldash.app
 
-// Состояние чата попутки: лента, отправка WS→REST, очередь без сети, правка/удаление, голос, фото.
-//
-// Зачем отдельный класс. Раньше всё это жило внутри экрана «Моя поездка» вперемешку с посадкой,
-// оплатой и шерингом, а сама переписка была строкой посреди длинного списка: поле ввода висело
-// под последним сообщением где-то в середине экрана. Теперь чат — полноэкранный вид, а на
-// экране поездки — карточка «Чат по поездке». Оба вида читают ОДИН экземпляр этого класса:
-// один сокет, одна история, один черновик — ничего не дублируется и не теряется при переходе.
-//
-// Логика перенесена из BookingActiveTripScreen.kt 1:1, без переписывания: каждое обращение к
-// сети по-прежнему сверяется с `isActive` до и после запроса (тот же вход, поездка не закрыта,
-// экран жив) — поздний ответ чужому аккаунту или закрытой поездке ничего не меняет.
+// Экран чата и карточка поездки используют одно состояние, сокет и черновик.
+// Ответы применяются только в открытом чате с тем же входом.
 
 import android.content.Context
 import android.widget.Toast
@@ -22,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.BookingChatAttachment
 import com.yuldash.app.data.ChatSocket
 import com.yuldash.app.data.MessageDto
 import com.yuldash.app.data.Outbox
@@ -125,9 +117,10 @@ internal class TripChatState(
     private data class VoiceAttempt(val url: String, val key: String, val epoch: Long, var attempted: Boolean = false)
     // Only an already-uploaded recording in this screen, never a durable media queue.
     private var failedVoice: VoiceAttempt? = null
+    private var failedMedia: BookingChatAttachment? = null
     private val activeVoicePaths = ConcurrentHashMap.newKeySet<String>()
     val canRetryAction: Boolean
-        get() = !actionBusy && (failedDelete != null || failedVoice != null ||
+        get() = !actionBusy && (failedDelete != null || failedVoice != null || failedMedia != null ||
             failedEdit?.let { it.first == editingId && it.second == editVersion } == true)
 
     /**
@@ -405,21 +398,29 @@ internal class TripChatState(
         if (isActive() && !actionBusy) {
             editVersion++
             editingId = message.id; draft = message.text
-            actionError = ""; failedDelete = null; failedEdit = null; failedVoice = null
+            actionError = ""; failedDelete = null; failedEdit = null; failedVoice = null; failedMedia = null
         }
     }
 
     fun cancelEdit() {
         editVersion++; failedEdit = null
         editingId = null; draft = ""
-        if (failedDelete == null && failedVoice == null) actionError = ""
+        if (failedDelete == null && failedVoice == null && failedMedia == null) actionError = ""
     }
 
     fun retryAction() {
         if (!isActive() || actionBusy) return
         val deletion = failedDelete
+        val media = failedMedia
         if (deletion != null) delete(deletion.first, deletion.second)
         else if (failedEdit?.let { it.first == editingId && it.second == editVersion } == true) submitDraft()
+        else if (media != null) {
+            beginAction()
+            scope.launch {
+                try { uploadAttachment(media) }
+                finally { if (isActive()) actionBusy = false }
+            }
+        }
         else failedVoice?.let { attempt ->
             actionBusy = true; actionError = ""; failedVoice = null
             scope.launch {
@@ -438,7 +439,7 @@ internal class TripChatState(
         if (eid != null) {
             if (actionBusy) return
             val version = editVersion
-            actionBusy = true; actionError = ""; failedDelete = null; failedEdit = null; failedVoice = null
+            beginAction()
             scope.launch {
                 try {
                     if (!isActive()) return@launch
@@ -475,7 +476,7 @@ internal class TripChatState(
             if (failedDelete == (messageId to who)) { failedDelete = null; actionError = "" }
             return
         }
-        actionBusy = true; actionError = ""; failedDelete = null; failedEdit = null; failedVoice = null
+        beginAction()
         scope.launch {
             try {
                 if (!isActive()) return@launch
@@ -507,7 +508,7 @@ internal class TripChatState(
             return
         }
         activeVoicePaths += path
-        actionBusy = true; actionError = ""; failedDelete = null; failedEdit = null; failedVoice = null
+        beginAction()
         toast(texts.value.voiceSaved, long = false)
         scope.launch {
             try {
@@ -519,13 +520,7 @@ internal class TripChatState(
                     toast(actionError, long = true)
                     return@launch
                 }
-                val upload = ApiClient.uploadVoice(bytes)
-                if (!isActive()) return@launch
-                upload.onSuccess { url -> sendVoiceAttempt(VoiceAttempt(url, UUID.randomUUID().toString(), continuityEpoch.get())) }
-                    .onFailure {
-                        actionError = tripChatMutationFailure(it, texts.value.voiceUploadFail)
-                        toast(actionError, long = true)
-                    }
+                uploadAttachment(BookingChatAttachment(bytes, voice = true))
             } finally { if (isActive()) actionBusy = false }
         // Completion also runs for a launch cancelled before its body starts.
         }.invokeOnCompletion { ApiClient.dropVoiceFile(path); activeVoicePaths -= path }
@@ -564,21 +559,33 @@ internal class TripChatState(
 
     fun sendPhoto(bytes: ByteArray) {
         if (bookingId == null || !isActive() || actionBusy) return
-        actionBusy = true; actionError = ""; failedDelete = null; failedEdit = null; failedVoice = null
+        beginAction()
         scope.launch {
-            try {
-                if (!isActive()) return@launch
-                val upload = ApiClient.uploadChatPhoto(bytes)
-                if (!isActive()) return@launch
-                upload.onSuccess { url ->
-                    // The upload is confirmed. Persist the resulting [img] message before sending,
-                    // using the existing text queue and request key, including lost acknowledgements.
-                    sendText(ApiClient.IMG_PREFIX + url)
-                }.onFailure {
-                    actionError = tripChatMutationFailure(it, texts.value.photoUploadFail)
-                    toast(actionError, long = true)
-                }
-            } finally { if (isActive()) actionBusy = false }
+            try { uploadAttachment(BookingChatAttachment(bytes, voice = false)) }
+            finally { if (isActive()) actionBusy = false }
+        }
+    }
+
+    private fun beginAction() {
+        actionBusy = true
+        actionError = ""
+        failedDelete = null
+        failedEdit = null
+        failedVoice = null
+        failedMedia = null
+    }
+
+    private suspend fun uploadAttachment(attempt: BookingChatAttachment) {
+        if (!isActive()) return
+        val upload = attempt.upload(tripSession, isActive)
+        if (!isActive()) return
+        upload.onSuccess { url ->
+            if (attempt.voice) sendVoiceAttempt(VoiceAttempt(url, UUID.randomUUID().toString(), continuityEpoch.get()))
+            else sendText(ApiClient.IMG_PREFIX + url)
+        }.onFailure { error ->
+            failedMedia = attempt.takeIf { it.canRetry(error) }
+            actionError = texts.value.attachmentError(error, voice = attempt.voice, retry = failedMedia != null)
+            toast(actionError, long = true)
         }
     }
 

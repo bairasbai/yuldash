@@ -2,19 +2,23 @@
 прокси геокодера, партнёрская реклама + её статистика, загрузка голосовых."""
 from collections import Counter
 from datetime import timedelta
+from typing import Literal
 import uuid
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from starlette.concurrency import run_in_threadpool
 from sqlmodel import Session, select
 
+from ..chat_media_uploads import chat_media_retry_enabled, store_chat_media
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
+from ..idempotency import IdempotencyKey, validate_key
 from ..middleware import user_over_limit
 from ..models import AppReview, Booking, BookingStatus, Payment, Ride, RideCategory, RideStatus, User
 from ..rideshare_pilot_route import active_policy
-from ..security import current_user
+from ..security import bearer, current_user
 from ..services import (
     cache_get_json, cache_set_json,
     enforce_upload_quota, public_media_url, read_upload, secure_evidence_url,
@@ -305,6 +309,50 @@ async def upload_chat_photo(request: Request, user: User = Depends(current_user)
     name = f"{user.id}_{uuid.uuid4().hex}.{ext}"   # с id владельца — см. upload_voice (волна 127)
     await run_in_threadpool(get_storage().save, f"chat/{name}", data)   # см. upload_voice
     return {"url": public_media_url(f"chat/{name}")}
+
+
+@router.get("/upload/chat-media/capabilities")
+def chat_media_capabilities(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"retry_v1": chat_media_retry_enabled()}
+
+
+async def _upload_chat_media_v1(
+    request: Request, user: User, credentials: HTTPAuthorizationCredentials, session: Session,
+    key: str, area: Literal["chat", "voice"],
+):
+    if not chat_media_retry_enabled():
+        raise herr(409, "Повторяемая загрузка пока недоступна. Попробуй позже.",
+                   "Ҡабатлап йөкләү әлегә мөмкин түгел. Һуңыраҡ ҡабатла.",
+                   code="chat_media_retry_unavailable")
+    validate_key(key)
+    if user_over_limit("chat_media_upload", user.id, settings.rate_limit_chat_media_upload_per_min):
+        raise herr(429, "Слишком много попыток загрузки. Попробуй через минуту.",
+                   "Йөкләү ынтылыштары артыҡ күп. Бер минуттан ҡабатла.")
+    if area == "chat":
+        data, ext = await read_upload(request, settings.image_ext_set, "jpg", "фото", sniff_image=True)
+    else:
+        data, ext = await read_upload(request, settings.audio_ext_set, "m4a", "аудио")
+    path = await run_in_threadpool(store_chat_media, session, credentials, area, key, data, ext)
+    return {"url": public_media_url(path)}
+
+
+@router.post("/upload/chat-photo/commands/v1")
+async def upload_chat_photo_v1(
+    request: Request, idempotency_key: IdempotencyKey = None,
+    user: User = Depends(current_user), credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    session: Session = Depends(get_session),
+):
+    return await _upload_chat_media_v1(request, user, credentials, session, idempotency_key or "", "chat")
+
+
+@router.post("/voice/commands/v1")
+async def upload_voice_v1(
+    request: Request, idempotency_key: IdempotencyKey = None,
+    user: User = Depends(current_user), credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    session: Session = Depends(get_session),
+):
+    return await _upload_chat_media_v1(request, user, credentials, session, idempotency_key or "", "voice")
 
 
 @router.post("/upload/evidence")

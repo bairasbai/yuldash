@@ -12,9 +12,9 @@ const mocks = lang => ({
   "/i18n/lang": langMock(lang),
   "react-router-dom": `export const useNavigate=()=>()=>{},useParams=()=>({id:'42'}),useLocation=()=>({key:'default',state:null});`,
   "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
-  "/api/client": `export const getSessionGeneration=()=> 'synthetic-owner';`,
+  "/api/client": `export class ApiError extends Error {}; export const getSessionGeneration=()=> 'synthetic-owner';`,
   "/api/bookings": `export const fetchBookingDetails=async()=>({role:'passenger',driver_name:'Синтетический водитель',from_city:'Сибай',to_city:'Акъяр'});`,
-  "/api/chat": `export const fetchChatMessagePage=async()=>({messages:[{...globalThis.__chatMutationUnknown.initial}],has_more:false});
+  "/api/chat": `export const IMG_PREFIX='[img]'; export const fetchChatMessagePage=async()=>({messages:[{...globalThis.__chatMutationUnknown.initial}],has_more:false});
     export const openBookingChat=()=>({close(){},send:async()=>null}),sendMessageRest=async()=>{throw Error('unexpected send');};
     export const editMessage=(booking,id,value)=>{const h=globalThis.__chatMutationUnknown;h.edits.push({booking,id,value});return h.edit(value);};
     export const deleteMessage=(booking,id,scope)=>{const h=globalThis.__chatMutationUnknown;h.deletes.push({booking,id,scope});return h.remove(scope);};`,

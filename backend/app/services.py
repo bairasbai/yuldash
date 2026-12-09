@@ -218,7 +218,7 @@ async def read_upload(request, allowed_ext: set[str], default_ext: str, kind: st
     return decode_upload_b64(raw, allowed_ext, ext, kind, sniff_image, probe)
 
 
-def enforce_upload_quota(session: Session, user_id: int) -> None:
+def enforce_upload_quota(session: Session, user_id: int, *, commit: bool = True) -> None:
     """Суточная квота загрузок на юзера (анти disk-fill / спам). Считаем загрузки за 24ч,
     при превышении — 429. Записываем факт текущей загрузки."""
     edge = utcnow() - timedelta(days=1)
@@ -229,7 +229,8 @@ def enforce_upload_quota(session: Session, user_id: int) -> None:
         raise herr(429, "Слишком много загрузок за сутки. Попробуй позже.",
                    "Бер тәүлектә артыҡ күп йөкләү. Һуңыраҡ ҡабатла.")
     session.add(UploadEvent(user_id=user_id))
-    session.commit()
+    if commit:
+        session.commit()
 
 
 # ----------------------------- Брони / доступ -----------------------------

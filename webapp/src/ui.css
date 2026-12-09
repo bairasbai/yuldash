@@ -21278,6 +21278,10 @@ button.settings-row:active {
 .tchat__strip {
   border-top: 0;
 }
+.tchat__attachment-status {
+  flex-direction: column;
+  align-items: flex-start;
+}
 /* Клавиатура открыта: видимой высоты мало — прячем то, без чего можно писать
    (подсказку и быстрые фразы). Закрыл клавиатуру — они на месте. */
 .tchat[data-kb="1"] .tchat__foot .chat-disclaimer,

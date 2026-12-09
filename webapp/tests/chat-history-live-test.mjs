@@ -31,9 +31,11 @@ const mocks = lang => ({
   "/i18n/lang": langMock(lang),
   "react-router-dom": `export const useNavigate=()=>()=>{},useParams=()=>({id:'42'}),useLocation=()=>({key:'default',state:null});`,
   "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
-  "/api/client": `export const getSessionGeneration=()=>globalThis.__chatHistoryLive.generation;`,
+  "/api/client": `export class ApiError extends Error {}; export const getSessionGeneration=()=>globalThis.__chatHistoryLive.generation;`,
   "/api/bookings": `export const fetchBookingDetails=async()=>({role:'passenger',driver_name:'Synthetic driver',from_city:'Сибай',to_city:'Акъяр'});`,
-  "/api/chat": `export const fetchChatMessagePage=(booking)=>{const h=globalThis.__chatHistoryLive;h.gets++;h.inFlight++;h.maxConcurrent=Math.max(h.maxConcurrent,h.inFlight);let result;
+  "/api/chatMedia": `export const newChatMediaKey=()=> 'history-media-fixture';
+    export const chatMediaRetrySupported=async()=>false, uploadBookingChatMedia=async blob=>blob.text();`,
+  "/api/chat": `export const IMG_PREFIX='[img]'; export const fetchChatMessagePage=(booking)=>{const h=globalThis.__chatHistoryLive;h.gets++;h.inFlight++;h.maxConcurrent=Math.max(h.maxConcurrent,h.inFlight);let result;
       try{result=h.fetch(h.gets,booking);}catch(error){result=Promise.reject(error);}return Promise.resolve(result).then(messages=>({messages,has_more:false})).finally(()=>h.inFlight--);};
     export const openBookingChat=(booking,handlers)=>{const h=globalThis.__chatHistoryLive;h.handlers=handlers;handlers.onOpen?.();return{close(){},send:async()=>null};};
     export const sendMessageRest=(...args)=>{const h=globalThis.__chatHistoryLive;h.posts.push(args);return h.post(...args);};
@@ -45,6 +47,8 @@ const mocks = lang => ({
     subscribeOutbox=()=>()=>{},watchOutbox=(fn,onReceipt)=>{globalThis.__chatHistoryLive.flush=fn;globalThis.__chatHistoryLive.hiddenReceipt=onReceipt;return()=>{};};`,
 });
 const bodies = s => all(s.tree).filter(n => n.type === "ChatMessageBody").map(n => n.props.text);
+const attachVoice = (s, url) => all(s.tree).find(n => n.type === "ChatVoiceButton")
+  .props.onAttachment(new Blob([url], { type: "audio/mp4" }), "voice.m4a");
 function changed() {
   assert.equal(typeof h.handlers.onHistoryChanged, "function", "history_changed handler is absent");
   h.handlers.onHistoryChanged();
@@ -239,7 +243,7 @@ for (const lang of ["ru", "ba"]) {
     reset(); const s = await open(), receipt = deferred(); const voiceUrl = "https://synthetic.invalid/voice/history-live.m4a";
     try {
       h.post = () => receipt.promise;
-      all(s.tree).find(n => n.type === "ChatVoiceButton").props.onSend(voiceUrl); await s.settle();
+      attachVoice(s, voiceUrl); await s.settle();
       assert.equal(h.posts.length, 1); await hide(s, lang);
       receipt.resolve({ id: 20, sender_id: 7, text: "", voice_url: voiceUrl }); await s.settle();
       assert.deepEqual(bodies(s), []); assert.equal(all(s.tree).filter(n => n.type === "VoiceBubble").length, 0);
@@ -250,7 +254,7 @@ for (const lang of ["ru", "ba"]) {
     reset(); const s = await open(), receipt = deferred(); const voiceUrl = "https://synthetic.invalid/delayed.m4a";
     try {
       h.post = () => receipt.promise;
-      all(s.tree).find(n => n.type === "ChatVoiceButton").props.onSend(voiceUrl); await s.settle();
+      attachVoice(s, voiceUrl); await s.settle();
       h.server = []; h.handlers.onClose(); await s.settle();
       h.fetch = () => Promise.reject(Error("history unavailable after recovered empty snapshot"));
       receipt.resolve({ id: 20, sender_id: 7, text: "", voice_url: voiceUrl }); await s.settle();
@@ -262,7 +266,7 @@ for (const lang of ["ru", "ba"]) {
     reset(); const s = await open(), receipt = deferred(), voiceUrl = "https://synthetic.invalid/return.m4a";
     try {
       h.post = () => receipt.promise;
-      all(s.tree).find(n => n.type === "ChatVoiceButton").props.onSend(voiceUrl); await s.settle();
+      attachVoice(s, voiceUrl); await s.settle();
       h.server = [];
       if (boundary === "online") emit("window:online");
       else {
@@ -280,7 +284,7 @@ for (const lang of ["ru", "ba"]) {
     reset(); const s = await open(), voiceUrl = "https://synthetic.invalid/hidden.m4a";
     try {
       h.post = async () => { throw Error("lost committed response"); };
-      all(s.tree).find(n => n.type === "ChatVoiceButton").props.onSend(voiceUrl); await s.settle();
+      attachVoice(s, voiceUrl); await s.settle();
       assert.ok(button(s.tree, lang === "ru" ? "Повторить отправку" : "Ҡабат ебәреү"));
       h.post = async (...args) => ({ id: 20, sender_id: 7, request_id: args[3], hidden_for_me: true });
       h.fetch = () => Promise.reject(Error("history unavailable"));
@@ -297,7 +301,7 @@ for (const lang of ["ru", "ba"]) {
     try {
       h.fetch = call => call === 2 ? held.promise : clone(h.server);
       h.post = async () => { throw Error("synthetic lost voice reply"); };
-      all(s.tree).find(n => n.type === "ChatVoiceButton").props.onSend(voiceUrl); await s.settle();
+      attachVoice(s, voiceUrl); await s.settle();
       assert.equal(h.gets, 2); assert.equal(h.posts.length, 1);
       h.server = [{ ...original }, voice]; changed(); await s.settle(); assert.equal(h.gets, 2);
       held.resolve([{ ...original }]); await s.settle();

@@ -5,6 +5,7 @@ import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
 import { agreePickupDetour, detourLayoutLabels, fulfillPickupDetour, requestDetourInBooking, setDetourTimetable } from "./lib/detour-consent-flow.mjs";
+import { tryAgreedFallback } from "./lib/detour-fallback-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
@@ -39,6 +40,10 @@ const tripLayout = mode === "client-layout" || mode === "client-layout-request";
 const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 const detourConsent = mode === "detour-consent";
+const detourFallback = detourConsent && process.env.RSACC_DETOUR_FALLBACK === "1";
+const fallbackProfiles = detourFallback && process.env.RSACC_DETOUR_FALLBACK_LAYOUT === "matrix"
+  ? ["ru", "ba"].flatMap(lang => ["light", "dark"].map(theme => ({ lang, theme })))
+  : undefined;
 const closeDetourIntake = detourConsent && process.env.RSACC_CLOSE_DETOUR_REQUESTS === "1";
 const detourLayout = closeDetourIntake && ["1", "matrix"].includes(process.env.RSACC_DETOUR_LAYOUT);
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
@@ -65,7 +70,7 @@ if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(pass
 }
 const requirement = detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }) });
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }), ...(detourFallback && { detourFallback: true }), ...(fallbackProfiles && { fallbackAppearances: fallbackProfiles }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -380,6 +385,10 @@ await runScenario(sc, async () => {
       pair, page, booking: b, pickup, passenger: passAcc.firstName, closeIntake: closeDetourIntake, rideId: ride.id,
     });
   }
+  if (detourFallback) await tryAgreedFallback(sc, {
+    pair, page, bookingId: b.id, pickup, profiles: fallbackProfiles,
+    userId: pair === "A" ? userIdOf(passAcc) : undefined,
+  });
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
@@ -476,7 +485,7 @@ await runScenario(sc, async () => {
     return verifyColdPassport(b, route);
   }
 
-  if (detourConsent) await fulfillPickupDetour(sc, { pair, page, booking: b });
+  if (detourConsent && !detourFallback) await fulfillPickupDetour(sc, { pair, page, booking: b });
 
   // 9. Completion
   await sc.step("driver completes the trip", async () => {

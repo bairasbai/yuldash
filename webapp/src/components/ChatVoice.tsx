@@ -34,11 +34,15 @@ type Recording = {
 /** Кнопка записи: нажал — говоришь, нажал ещё — ушло. Без «удержания»: с ним промахиваются. */
 export function ChatVoiceButton({
   onSend,
+  onAttachment,
   onProblem,
   bookingId,
   disabled = false,
-}: {
-  onSend: (voiceUrl: string) => void | Promise<void>;
+}: ({
+  onSend: (voiceUrl: string) => void | Promise<void>; onAttachment?: never;
+} | {
+  onSend?: never; onAttachment: (blob: Blob, filename: string) => Promise<void>;
+}) & {
   /** Экран покажет это человеку: молчащая кнопка выглядит поломкой. */
   onProblem?: (message: string) => void;
   bookingId?: number;
@@ -131,10 +135,14 @@ export function ChatVoiceButton({
           const mime = blob.type.split(";", 1)[0].trim().toLowerCase();
           const extension = ({ "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav",
             "audio/mpeg": "mp3", "audio/webm": "webm" } as Record<string, string>)[mime] ?? "webm";
-          const { url } = await uploadVoice(blob, `voice.${extension}`, intent.abort.signal, intent.owner);
-          if (!current(intent)) return;
-          if (!url) throw new Error("Missing uploaded voice URL");
-          await onSend(url);
+          const filename = `voice.${extension}`;
+          if (onAttachment) await onAttachment(blob, filename);
+          else {
+            const { url } = await uploadVoice(blob, filename, intent.abort.signal, intent.owner);
+            if (!current(intent)) return;
+            if (!url) throw new Error("Missing uploaded voice URL");
+            await onSend(url);
+          }
         } catch {
           if (current(intent)) onProblem?.(appText(
             "Не получилось загрузить запись. Проверь сеть и запиши ещё раз.",

@@ -733,6 +733,9 @@ class Booking(SQLModel, table=True):
     meet_proposal: str = ""
     # Versions and route stops only. The exact points use the existing meeting retention policy.
     detour_agreements_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
+    # Частная история выбора запасного варианта заезда. Координаты и пояснения остаются в полях встречи.
+    detour_fallback_offers_json: str = Field(
+        default="", exclude=True, sa_column=Column(Text, nullable=False, server_default=""))
     meet_changes: int = 0              # прямые смены + новые предложения; потолок config.meeting_point_max_changes
     # Когда поездку закрыл человек: «Завершить» водителя, «Завершил» пассажира, «Завершить рейс».
     # От неё (и от выезда, и от «Сел») считается окно «Сообщить о проблеме» пассажира после поездки
@@ -1741,6 +1744,22 @@ class UploadEvent(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(index=True, foreign_key="user.id")
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class ChatMediaUpload(SQLModel, table=True):
+    """The stable storage location for one owner-scoped attachment upload."""
+    __table_args__ = (
+        UniqueConstraint("user_id", "area", "request_key", name="uq_chat_media_upload_owner_key"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(
+        sa_column=Column(Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False),
+    )
+    area: str = Field(max_length=5)
+    request_key: str = Field(max_length=128)
+    name: str = Field(max_length=80)
+    payload_hash: str = Field(max_length=64)
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class AppReview(SQLModel, table=True):

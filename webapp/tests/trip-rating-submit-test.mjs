@@ -22,6 +22,7 @@ const definitions={
 // Dependencies are inert; the component's loading, form and submission code is unchanged.
 const names=[];
 const body=source.replace(/import\s+([\s\S]*?)\s+from\s+"[^"]+";/g,(_,bindings)=>{
+  if(bindings.startsWith('type '))return '';
   const first=bindings.split('{')[0].trim().replace(/,$/,'').trim();
   if(first&&!first.startsWith('type '))names.push(first);
   const named=bindings.match(/\{([\s\S]*)\}/)?.[1];

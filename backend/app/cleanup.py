@@ -81,6 +81,7 @@ KEEP_FOREVER = {
     "appsetting": "Настройки владельца сохраняются, ссылка на удалённый аккаунт обнуляется.",
     "appsettingchange": "История настроек сохраняется, ссылка на удалённого автора обнуляется.",
     "commandreceipt": "Запрет повторного применения известного ключа до удаления аккаунта.",
+    "chatmediaupload": "Запрет повторной загрузки по просроченному ключу до удаления аккаунта.",
     # Аккаунт и его прямые части. Стираются целиком при удалении аккаунта (app/account.py).
     "user": "сам аккаунт — живёт, пока человек им пользуется",
     "driverprofile": "профиль водителя = часть аккаунта",
@@ -972,15 +973,20 @@ def _clean_stale_presence() -> None:
 def scrub_meeting_points(now=None) -> int:
     """RS-03 А: стирает точные точки встречи/высадки у броней — личные данные живут недолго.
 
-    Кого трогаем (обнуляем meet_*/alight_*/meet_proposal; счётчики версий — не личные данные):
+    Кого трогаем (стираем точки, предложения и договорённости заезда, сохраняем счётчики):
     • отменённая без подтверждения (confirmed_at IS NULL) — в ближайшую ночь;
     • done/cancelled — когда ride.depart_at старше `meeting_point_keep_days` (D9: от выезда —
       бронь, завершённая позже выезда, всё равно чистится от даты выезда), через JOIN ride.
     Кого НЕ трогаем: открытый SOS по брони, живой разбор (Incident не resolved/closed),
     жалоба new/reviewing — точка нужна разбору.
+    История выбора запасного варианта также сохраняется, пока открыто окно контактов.
     Пачками по 2000 (короткие транзакции). Сухой прогон — только счёт. Возврат — число строк."""
     now = now or utcnow()
-    cut = now - timedelta(days=settings.meeting_point_keep_days)
+    params = {
+        "cut": now - timedelta(days=settings.meeting_point_keep_days),
+        "now": now,
+        "contacts_since": now - timedelta(hours=settings.chat_after_trip_hours),
+    }
     # Открытые дела по брони: SOS открыт, инцидент не закрыт, жалоба в разборе.
     blocked_sql = (
         "EXISTS (SELECT 1 FROM sosevent s WHERE s.booking_id = booking.id AND s.status = 'open') "
@@ -992,30 +998,42 @@ def scrub_meeting_points(now=None) -> int:
     has_point = ("meet_lat IS NOT NULL OR meet_note != '' OR meet_landmark_id IS NOT NULL "
                  "OR alight_lat IS NOT NULL OR alight_note != '' OR alight_landmark_id IS NOT NULL "
                  "OR meet_proposal != '' OR detour_agreements_json != ''")
+    # Те же границы, что в visibility.booking_contacts_open и transit_cancel_car_open.
+    # SQL нужен и в UPDATE, чтобы переоткрытие контактов после SELECT защитило историю.
+    contacts_open = (
+        "(status = 'done' AND ("
+        "  (lost_item_until IS NOT NULL AND lost_item_until >= :now) OR EXISTS ("
+        "    SELECT 1 FROM ride r WHERE r.id = booking.ride_id AND r.depart_at >= :contacts_since))) "
+        "OR (status = 'cancelled' AND onboard_at IS NOT NULL "
+        "  AND (cancelled_by IS NULL OR cancelled_by != passenger_id) "
+        "  AND cancelled_at IS NOT NULL AND cancelled_at >= :contacts_since)"
+    )
     where = (
-        f"({has_point}) AND NOT ({blocked_sql}) AND ("
+        f"(({has_point}) OR (detour_fallback_offers_json != '' AND NOT ({contacts_open}))) "
+        f"AND NOT ({blocked_sql}) AND ("
         "(status = 'cancelled' AND confirmed_at IS NULL) "
         "OR (status IN ('done', 'cancelled') AND EXISTS ("
         "  SELECT 1 FROM ride r WHERE r.id = booking.ride_id AND r.depart_at < :cut)))"
     )
     if DRY:
         with engine.begin() as conn:
-            return int(conn.execute(text(f"SELECT count(*) FROM booking WHERE {where}"),
-                                    {"cut": cut}).scalar() or 0)
+            return int(conn.execute(text(f"SELECT count(*) FROM booking WHERE {where}"), params).scalar() or 0)
     total = 0
     wipe = text(
         "UPDATE booking SET meet_lat=NULL, meet_lng=NULL, alight_lat=NULL, alight_lng=NULL, "
         "meet_note='', alight_note='', meet_landmark_id=NULL, alight_landmark_id=NULL, "
-        f"meet_proposal='', detour_agreements_json='' WHERE id IN :ids AND ({where})"
+        "meet_proposal='', detour_agreements_json='', "
+        f"detour_fallback_offers_json=CASE WHEN {contacts_open} THEN detour_fallback_offers_json ELSE '' END "
+        f"WHERE id IN :ids AND ({where})"
     ).bindparams(bindparam("ids", expanding=True))
     while True:
         with engine.begin() as conn:
             ids = [r[0] for r in conn.execute(
-                text(f"SELECT id FROM booking WHERE {where} LIMIT 2000"), {"cut": cut}).all()]
+                text(f"SELECT id FROM booking WHERE {where} LIMIT 2000"), params).all()]
             if not ids:
                 break
             # READ COMMITTED: защита/срок могли измениться после SELECT — решает свежий UPDATE.
-            result = conn.execute(wipe, {"ids": ids, "cut": cut})
+            result = conn.execute(wipe, {"ids": ids, **params})
             total += result.rowcount
             if len(ids) < 2000:
                 break

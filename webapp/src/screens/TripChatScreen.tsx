@@ -16,14 +16,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
-import { getSessionGeneration } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchBookingDetails, type BookingDetails } from "../api/bookings";
+import { chatMediaRetrySupported, newChatMediaKey, uploadBookingChatMedia } from "../api/chatMedia";
 import {
   fetchChatMessagePage,
   sendMessageRest,
   openBookingChat,
   editMessage,
   deleteMessage,
+  IMG_PREFIX,
   type ChatMessage,
 } from "../api/chat";
 import { ChatFlagPlate, ChatSafetyDisclaimer } from "../components/ChatSafety";
@@ -203,15 +205,28 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   const [pendingVoice, setPendingVoice] = useState<VoiceIntent | null>(null);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceUnknown, setVoiceUnknown] = useState(false);
+  type Attachment = {
+    scope: typeof voiceScope; blob: Blob; filename: string; voice: boolean; key: string; messageKey: string;
+    abort: AbortController; retryV1: boolean | null; url?: string; sending: boolean;
+  };
+  const attachment = useRef<Attachment | null>(null);
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const [attachmentRetry, setAttachmentRetry] = useState(false);
   useEffect(() => {
     voiceScope.live = true;
     setPendingVoice(null);
     setVoiceBusy(false);
     setVoiceUnknown(false);
+    setAttachmentBusy(false);
+    setAttachmentRetry(false);
     return () => {
       voiceScope.live = false;
       if (voiceIntent.current?.scope === voiceScope) voiceIntent.current = null;
       if (voiceSending.current?.scope === voiceScope) voiceSending.current = null;
+      if (attachment.current?.scope === voiceScope) {
+        attachment.current.abort.abort();
+        attachment.current = null;
+      }
     };
   }, [voiceScope]);
   type Intent = { id: string; text: string; persisted: boolean; confirmed?: ChatMessage; acknowledgment: Promise<ChatMessage>; confirm: (m: ChatMessage) => void };
@@ -553,7 +568,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
 
   // ---- Отправка ----
   // Общая отправка (поле ввода и быстрые ответы): живой сокет, фолбэк — REST.
-  async function sendText(t: string): Promise<boolean> {
+  async function sendText(t: string, attachmentMessageKey?: string): Promise<boolean> {
     if (!t || textSending.current || ownerSession !== getSessionGeneration()) return false;
     const currentSession = () => ownerSession === getSessionGeneration();
     textSending.current = true;
@@ -561,10 +576,10 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
     setAttachNote("");
     // A manual retry of the rejected draft keeps its original identity. Editing creates a new intent.
     let intent = intentRef.current;
-    if (!intent || intent.text !== t) {
+    if (!intent || intent.text !== t || (attachmentMessageKey && intent.id !== attachmentMessageKey)) {
       let confirm!: (m: ChatMessage) => void;
       const acknowledgment = new Promise<ChatMessage>(resolve => { confirm = resolve; });
-      intent = { id: createOutboxId(), text: t, persisted: false, acknowledgment, confirm };
+      intent = { id: attachmentMessageKey ?? createOutboxId(), text: t, persisted: false, acknowledgment, confirm };
       intentRef.current = intent;
     }
     try {
@@ -572,7 +587,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
         try { await enqueue(bookingId, "message", t, intent.id); }
         catch {
           if (!currentSession()) return false;
-          setText(current => current || t);
+          if (!attachmentMessageKey) setText(current => current || t);
           setAttachNote(appText("Не получилось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер."));
           return false;
         }
@@ -604,7 +619,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
           try { await acknowledgeMessage(bookingId, intent.id, ownerSession); intent.persisted = false; }
           catch { /* Same durable key remains if cleanup cannot commit. */ }
           if (!currentSession()) return false;
-          setText(current => current || t);
+          if (!attachmentMessageKey) setText(current => current || t);
           setAttachNote(appText("Не получилось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер."));
           return false;
         }
@@ -617,6 +632,62 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
       textSending.current = false;
       if (currentSession()) setTextBusy(false);
     }
+  }
+
+  async function uploadAttachment(attempt: Attachment) {
+    const current = () => attempt.scope.live && voiceScopeRef.current === attempt.scope &&
+      attachment.current === attempt && ownerSession === getSessionGeneration();
+    if (!current() || attempt.sending) return;
+    attempt.sending = true;
+    setAttachmentBusy(true);
+    setAttachmentRetry(false);
+    setAttachNote("");
+    try {
+      if (!attempt.url) {
+        attempt.retryV1 ??= await chatMediaRetrySupported(attempt.abort.signal, ownerSession);
+        if (!current()) return;
+        attempt.url = await uploadBookingChatMedia(attempt.blob, attempt.filename, attempt.voice, attempt.abort.signal,
+          ownerSession, attempt.retryV1 ? attempt.key : undefined);
+      }
+      if (!current()) return;
+      if (attempt.voice) await sendVoice(attempt.url);
+      else if (!await sendText(IMG_PREFIX + attempt.url, attempt.messageKey)) {
+        if (current()) {
+          setAttachmentRetry(true);
+          setAttachNote(appText("Не удалось подтвердить действие. Проверь связь и повтори.",
+            "Ғәмәлде раҫлап булманы. Бәйләнеште тикшереп ҡабатла."));
+        }
+        return;
+      }
+      if (current()) attachment.current = null;
+    } catch (error) {
+      if (!current()) return;
+      const retry = attempt.retryV1 !== false && (!(error instanceof ApiError) || error.status === 0 || error.status >= 500 ||
+        error.status === 408 || error.status === 429 || error.code === "chat_media_retry_unavailable");
+      if (!retry) attachment.current = null;
+      setAttachmentRetry(retry);
+      setAttachNote(error instanceof ApiError && error.status >= 400 && error.status < 500 ? error.message :
+        retry ? appText("Не удалось подтвердить действие. Проверь связь и повтори.",
+          "Ғәмәлде раҫлап булманы. Бәйләнеште тикшереп ҡабатла.") :
+        attempt.voice ? appText("Не получилось загрузить запись. Проверь сеть и запиши ещё раз.",
+          "Яҙманы тейәп булманы. Селтәрҙе тикшереп, тағы яҙып ҡара.") :
+        appText("Фото не отправилось. Попробуй ещё раз.", "Фото китмәне. Тағы ҡабатла."));
+    } finally {
+      attempt.sending = false;
+      if (attempt.scope.live && voiceScopeRef.current === attempt.scope && ownerSession === getSessionGeneration()) {
+        setAttachmentBusy(false);
+      }
+    }
+  }
+
+  async function attach(blob: Blob, filename: string, voice: boolean) {
+    if (!voiceScope.live || voiceScopeRef.current !== voiceScope || attachment.current?.sending || (voice && voiceIntent.current) ||
+      ownerSession !== getSessionGeneration()) return;
+    attachment.current?.abort.abort();
+    const attempt: Attachment = { scope: voiceScope, blob, filename, voice, retryV1: null, sending: false,
+      key: newChatMediaKey(), messageKey: createOutboxId(), abort: new AbortController() };
+    attachment.current = attempt;
+    await uploadAttachment(attempt);
   }
 
   async function retryQueuedMessages() {
@@ -762,6 +833,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   }
 
   const showJump = !atBottom && messages.length > 0;
+  const canRetryAttachment = attachmentRetry && attachment.current?.scope === voiceScope && ownerSession === getSessionGeneration();
 
   return (
     <div className="tchat" ref={frameRef} data-kb="0">
@@ -1010,9 +1082,15 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
               </button>
             </div>
           )}
-          {attachNote && (
-            <div className="chat__queued tchat__strip" role="status">
-              {attachNote}
+          {(attachNote || canRetryAttachment) && (
+            <div className="chat__queued tchat__strip tchat__attachment-status" role="status">
+              {attachNote && <span>{attachNote}</span>}
+              {canRetryAttachment && (
+                <button type="button" className="btn-soft tchat__retry" disabled={attachmentBusy}
+                  onClick={() => { if (attachment.current) void uploadAttachment(attachment.current); }}>
+                  {appText("Повторить", "Ҡабатлау")}
+                </button>
+              )}
             </div>
           )}
           {voiceUnknown && pendingVoice?.scope === voiceScope && ownerSession === getSessionGeneration() && (
@@ -1035,9 +1113,10 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
               enterKeyHint="send"
               aria-label={appText("Сообщение", "Хәбәр")}
             />
-            <ChatPhotoButton onReady={(t) => void sendText(t)} onProblem={setAttachNote} />
-            <ChatVoiceButton bookingId={bookingId} disabled={pendingVoice != null}
-              onSend={sendVoice} onProblem={setAttachNote} />
+            <ChatPhotoButton disabled={attachmentBusy}
+              onAttachment={(file) => attach(file, file.name, false)} onProblem={setAttachNote} />
+            <ChatVoiceButton bookingId={bookingId} disabled={pendingVoice != null || attachmentBusy}
+              onAttachment={(blob, filename) => attach(blob, filename, true)} onProblem={setAttachNote} />
             <button type="button" onClick={() => void send()} disabled={textBusy} aria-label={appText("Отправить", "Ебәреү")}>
               <IconArrow size={20} />
             </button>

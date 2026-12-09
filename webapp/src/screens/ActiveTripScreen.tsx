@@ -32,6 +32,8 @@ import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { MeetingActions } from "../components/MeetingActions";
 import { PassengerDetourActions } from "../components/PassengerDetourActions";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
+import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
+import type { DetourKind } from "../api/bookingDetour";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchBookingDetails,
@@ -182,6 +184,8 @@ export default function ActiveTripScreen() {
   const savedTrip = useStoredTripData(true, readPass, false);
   const detailsLifetime = useRef<AbortController | null>(null);
   const [driverLoc, setDriverLoc] = useState<GeoPoint | null>(null);
+  const [fallbackPendingDetails, setFallbackPendingDetails] = useState<{ bookingId: number; kind: DetourKind; version: number }>();
+  const fallbackChangeSeq = useRef(0);
   const [rated, setRated] = useState(false);
   const [winterAskForId, setWinterAskForId] = useState<number | null>(null);
   const winterAsk = winterAskForId === bookingId; // вопрос принадлежит только текущей брони
@@ -210,7 +214,7 @@ export default function ActiveTripScreen() {
   const tripRef = useRef<TripState | null>(null);
   const boardingSnapshotRef = useRef<(BoardingUndoTerms & { status: BookingStatus }) | null>(null);
   const detailsStatusRef = useRef<BookingStatus | null>(null);
-  const detailsSyncBusyRef = useRef(false);
+  const detailsSyncBusyRef = useRef<number | null>(null);
   const detailsRequest = useRef(0);
   const lastDetailsAtRef = useRef(Date.now());
   /** Счётчик «Сел» / «Отменить» водителя: опрос, начатый до действия, его ответ не перетирает. */
@@ -272,6 +276,9 @@ export default function ActiveTripScreen() {
       if (!acceptBoardingSnapshot(d)) return;
       detailsStatusRef.current = d.status;
       lastDetailsAtRef.current = Date.now();
+      const previous = rawDetailsRef.current;
+      if (previous && (d.meeting_version ?? 0) > (previous.meeting_version ?? 0) &&
+        previous.meet_lat != null && d.meet_lat == null) setDriverLoc(null);
       rawDetailsRef.current = d;
       if (d.cancelled_in_transit === true) inTransitRef.current = true;
       setDetails(d.status === "cancelled" ? cancelledDetails(d, inTransitRef.current) : d);
@@ -310,11 +317,11 @@ export default function ActiveTripScreen() {
   );
 
   /** Фоновая сверка не переводит весь экран в loading и не скрывает старые данные при ошибке. */
-  const syncBookingDetails = useCallback(async () => {
-    if (!bookingId || currentBookingIdRef.current !== bookingId || detailsSyncBusyRef.current) return;
+  const syncBookingDetails = useCallback(async (force = false) => {
+    if (!bookingId || currentBookingIdRef.current !== bookingId || (!force && detailsSyncBusyRef.current !== null)) return;
     const boardingSeq = boardingSeqRef.current;
     const request = ++detailsRequest.current;
-    detailsSyncBusyRef.current = true;
+    detailsSyncBusyRef.current = request;
     lastDetailsAtRef.current = Date.now();
     try {
       const fresh = await fetchBookingDetails(bookingId, detailsLifetime.current?.signal, true);
@@ -323,7 +330,7 @@ export default function ActiveTripScreen() {
     } catch {
       /* Оставляем последний честный снимок; следующий редкий тик повторит. */
     } finally {
-      if (currentBookingIdRef.current === bookingId) detailsSyncBusyRef.current = false;
+      if (detailsSyncBusyRef.current === request) detailsSyncBusyRef.current = null;
     }
   }, [applyBookingDetails, bookingId, sessionGeneration]);
 
@@ -337,7 +344,7 @@ export default function ActiveTripScreen() {
     inTransitRef.current = false;
     rawDetailsRef.current = null;
     inTransitDetailsAskedRef.current = false;
-    detailsSyncBusyRef.current = false;
+    detailsSyncBusyRef.current = null;
     lastDetailsAtRef.current = Date.now();
     return () => lifetime.abort();
   }, [bookingId]);
@@ -362,11 +369,12 @@ export default function ActiveTripScreen() {
     if (!bookingId) return;
     const boardingSeq = boardingSeqRef.current;
     const reportRead = ++detourRequested.current;
+    const fallbackSeq = fallbackChangeSeq.current;
     return fetchTripState(bookingId, signal)
       .then((fresh) => {
         if (signal?.aborted || currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
         // Опрос ушёл до «Сел» / «Отменить» водителя — его ответ старше ответа самого действия.
-        if (boardingSeq !== boardingSeqRef.current) return;
+        if (boardingSeq !== boardingSeqRef.current || fallbackSeq !== fallbackChangeSeq.current) return;
         const previousStatus = tripRef.current?.status ?? detailsStatusRef.current;
         if (previousStatus === "cancelled" && fresh.status !== "cancelled") return;
         if (!acceptBoardingSnapshot(fresh)) return;
@@ -412,7 +420,24 @@ export default function ActiveTripScreen() {
     if (status === "ready") tickTrip();
   }, [status, tickTrip]);
 
-  useVisibleInterval(10000, tickTrip, !!bookingId && status === "ready");
+  const pendingFallbackKind = fallbackPendingDetails?.bookingId === bookingId &&
+    (details?.meeting_version ?? 0) <= fallbackPendingDetails.version ? fallbackPendingDetails.kind : undefined;
+  useVisibleInterval(10000, () => {
+    if (pendingFallbackKind) void syncBookingDetails();
+    return tickTrip();
+  }, !!bookingId && status === "ready");
+
+  const onFallbackChanged = useCallback((acceptedKind?: DetourKind) => {
+    if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+    if (acceptedKind) {
+      const version = rawDetailsRef.current?.meeting_version ?? 0;
+      setFallbackPendingDetails({ bookingId, kind: acceptedKind, version });
+      fallbackChangeSeq.current += 1;
+      if (acceptedKind === "pickup") setDriverLoc(null);
+    }
+    void syncBookingDetails(Boolean(acceptedKind));
+    void tickTrip();
+  }, [bookingId, sessionGeneration, syncBookingDetails, tickTrip]);
 
   /**
    * Ответ на «Сел» / «Отменить» водителя — сразу на экран. Это ответ самого действия, а не
@@ -525,14 +550,16 @@ export default function ActiveTripScreen() {
   // а точку пассажира экран сайта не рисует — лишнее соединение и лишние чужие координаты.
   const isPassenger = details?.role === "passenger";
   useEffect(() => {
-    if (!bookingId || !active || !isPassenger) return;
+    if (!bookingId || !active || !isPassenger || pendingFallbackKind === "pickup") return;
+    const fallbackSeq = fallbackChangeSeq.current;
     const conn = openTripLocation(bookingId, (p) => {
-      if (currentBookingIdRef.current === bookingId && detailsStatusRef.current !== "cancelled" && !isTerminalBookingStatus(tripRef.current?.status)) {
+      if (currentBookingIdRef.current === bookingId && fallbackSeq === fallbackChangeSeq.current &&
+        detailsStatusRef.current !== "cancelled" && !isTerminalBookingStatus(tripRef.current?.status)) {
         setDriverLoc({ lat: p.lat, lng: p.lng });
       }
     });
     return () => conn.close();
-  }, [bookingId, active, isPassenger]);
+  }, [bookingId, active, isPassenger, pendingFallbackKind, fallbackPendingDetails]);
 
   // ---- Зимняя проверка «доехал?» — только пассажиру, один раз на бронь ----
   useEffect(() => {
@@ -1005,6 +1032,7 @@ export default function ActiveTripScreen() {
           </div>
         )}
         {details.role === "passenger" && st !== "cancelled" && (["pickup", "dropoff"] as const).map((kind) => {
+          if (kind === pendingFallbackKind) return null;
           const pickup = kind === "pickup";
           const lat = pickup ? details.meet_lat : details.alight_lat;
           const lng = pickup ? details.meet_lng : details.alight_lng;
@@ -1026,6 +1054,11 @@ export default function ActiveTripScreen() {
         })}
 
       </div>
+
+      {details.route_detour && st === "confirmed" && details.status === "confirmed" &&
+        trip?.driver_phase !== "departed" && (!trip || details.role === trip.role) &&
+        <DetourFallbackOffer bookingId={bookingId} role={details.role} meetingVersion={details.meeting_version}
+          onChanged={onFallbackChanged} />}
 
       {/* RS-03 А/Б: своё точное место встречи — пассажир меняет/предлагает и отзывает. */}
       {details.role === "passenger" && trip?.role !== "driver" && <>

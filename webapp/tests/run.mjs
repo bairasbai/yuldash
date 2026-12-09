@@ -97,6 +97,7 @@ const ALL_SUITES = [
   { test: "card-switch-test", src: null, out: null, bundle: false },
   { test: "owner-bank-test", src: null, out: null, bundle: false },
   { test: "driver-stage-retry-test", src: null, out: null, bundle: false },
+  { test: "detour-fallback-offer-test", src: null, out: null, bundle: false },
   { test: "passenger-trip-status-test", src: null, out: null, bundle: false },
   { test: "ride-publication-retry-test", src: null, out: null, bundle: false },
   { test: "ride-series-retry-test", src: null, out: null, bundle: false },

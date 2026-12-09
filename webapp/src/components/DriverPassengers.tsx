@@ -33,6 +33,8 @@ import {
   type DriverBookingRow,
 } from "../api/bookings";
 import { DriverProposalAnswer } from "./DriverProposalAnswer";
+import { DetourFallbackOffer } from "./DetourFallbackOffer";
+import type { DetourKind } from "../api/bookingDetour";
 import { LoadingList } from "./States";
 import { IconProfile, IconStar } from "./Icons";
 import FileIncidentCard from "./FileIncidentCard";
@@ -179,6 +181,18 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
 
   /** После «Сел» / «Отменить» — перечитать список (без аргументов: ответ действия не сигнал отмены). */
   const reload = useCallback(() => load(), [load]);
+  function onFallbackChanged(bookingId: number, acceptedKind?: DetourKind) {
+    if (session !== getSessionGeneration()) return;
+    if (acceptedKind) {
+      setLoaded(current => current.session === session ? {
+        session,
+        rows: current.rows.map(row => row.booking_id !== bookingId ? row : acceptedKind === "pickup"
+          ? { ...row, meet_lat: null, meet_lng: null, meet_note: "", meet_landmark_ru: "", meet_landmark_ba: "" }
+          : { ...row, alight_lat: null, alight_lng: null, alight_note: "", alight_landmark_ru: "", alight_landmark_ba: "" }),
+      } : current);
+    }
+    reload();
+  }
   const stages = useDriverStages();
   useVisibleInterval(10000, reload, rows.some(row => row.status === "pending" || row.status === CONFIRMED || row.status === ONBOARD || Boolean(row.traveler_name)));
 
@@ -325,6 +339,9 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
               return (
                 <div key={b.booking_id} className="list-row list-row--stack">
                   {passengerMain(b)}
+                  {st === CONFIRMED && b.route_detour &&
+                    <DetourFallbackOffer bookingId={b.booking_id} role="driver" meetingVersion={b.meeting_version}
+                      onChanged={kind => onFallbackChanged(b.booking_id, kind)} />}
 
                   {/* Экран поездки водителя: статусы «Выехал / Подъезжаю», чат, точка для пассажира. */}
                   <button type="button" className="btn-primary trip-btn" onClick={() => onOpenTrip(b.booking_id)}>

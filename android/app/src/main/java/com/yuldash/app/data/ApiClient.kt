@@ -3785,16 +3785,15 @@ object ApiClient {
     }
     }
 
-    /** Загрузка файла через multipart/form-data (поле `file` + `ext`). В отличие от base64-JSON
-     *  не держит весь файл удвоенным в памяти как строку. Сервер принимает и multipart, и base64
-     *  (обратная совместимость). Те же auth + однократный refresh на 401, что и в call(). */
-    private suspend fun callMultipart(
+    /** Multipart-загрузка во входе владельца с одним обновлением токена при 401. */
+    internal suspend fun callMultipart(
         path: String,
         fileBytes: ByteArray,
         ext: String,
         filename: String,
         isRetry: Boolean = false,
         expectedGeneration: Long? = null,
+        idempotencyKey: String? = null,
     ): Result<JSONObject> {
         val snapshot = requestSession()
         val generation = expectedGeneration ?: snapshot.generation
@@ -3813,6 +3812,7 @@ object ApiClient {
                 setRequestProperty("Accept", "application/json")
                 deviceId?.let { setRequestProperty("X-Device-Id", it) }   // анти-фрод (B8-1)
                 usedToken?.let { setRequestProperty("Authorization", "Bearer $it") }
+                idempotencyKey?.let { setRequestProperty("Idempotency-Key", it) }
                 setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             }
             conn.outputStream.use { out ->
@@ -3834,15 +3834,14 @@ object ApiClient {
             } else if (code == 401 && !isRetry && !refreshToken.isNullOrBlank()) {
                 conn.disconnect(); conn = null
                 val refreshed = tryRefresh(usedToken, generation)
-                if (refreshed.isSuccess) callMultipart(path, fileBytes, ext, filename, isRetry = true, expectedGeneration = generation)
+                if (refreshed.isSuccess) callMultipart(path, fileBytes, ext, filename, isRetry = true,
+                    expectedGeneration = generation, idempotencyKey = idempotencyKey)
                 else Result.failure(refreshed.exceptionOrNull()!!)
             } else if (code == 401) {
-                // Как у обычного запроса: без refresh или после неудачного повтора
-                // сервер уже окончательно отверг сессию.
                 expireSession(generation)
                 Result.failure(ApiException(401, genericByStatus(401, langBa)))
             } else {
-                Result.failure(ApiException(code, errorMessage(code, text)))
+                Result.failure(ApiException(code, errorMessage(code, text), detailCode(text)))
             }
         } catch (e: Exception) {
             Result.failure(e)
