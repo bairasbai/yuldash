@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from sqlalchemy import and_, case, func, or_, text
 from sqlmodel import Session, select, update
 
-from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_control_call, ride_reschedule, ride_seat_review, ride_series, ride_timetable
+from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_control_call, ride_departure, ride_reschedule, ride_seat_review, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..booking_payment import check_direct_payment_allowed, lock_booking_payment
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT
@@ -1743,7 +1743,8 @@ def record_ride_departure(
     """Фактический выезд всего рейса отмечает водитель. Повтор возвращает исходное время."""
     ensure_active(session, user.id)
     ride_reschedule.lock_sqlite_ride(session, ride_id)
-    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()).first()
+    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
     if ride is None:
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
     if ride.driver_id != user.id:
@@ -1753,22 +1754,19 @@ def record_ride_departure(
         if not ride_booking_policy.uses_v52_policy(ride):
             raise herr(409, "Отметка выезда пока недоступна.", "Юлға сығыуҙы билдәләү әлегә мөмкин түгел.",
                        code="ride_departure_unavailable")
-        start_calls = session.exec(select(Booking).where(
-            Booking.ride_id == ride.id, Booking.status == BookingStatus.confirmed, Booking.control_call_at.is_not(None),
-        ).with_for_update()).all()
-        for booking in start_calls:
-            if pickup_of(ride, booking).kind == "start":
-                ride_control_call.require_resolved(booking)
+        departed_at, pending = ride_departure.prepare_departure_under_ride_lock(
+            session, ride, clock=utcnow, config=settings,
+        )
         changed = session.execute(
             update(Ride).where(
                 Ride.id == ride_id, Ride.status == RideStatus.active, Ride.actual_departed_at.is_(None),
-            ).values(actual_departed_at=utcnow()).execution_options(synchronize_session=False)
+            ).values(actual_departed_at=departed_at).execution_options(synchronize_session=False)
         ).rowcount
         session.refresh(ride)
         if ride.actual_departed_at is None:
             raise herr(409, "Поездка уже закрыта.", "Сәфәр ябылған инде.", code="ride_departure_closed")
         if changed:
-            notices = ride_booking_expiry.close_pending_at_departure(session, ride, ride.actual_departed_at)
+            notices = ride_booking_expiry.close_pending_at_departure(session, ride, ride.actual_departed_at, pending)
             session.commit()
             notify_map_changed()
             for note in notices:

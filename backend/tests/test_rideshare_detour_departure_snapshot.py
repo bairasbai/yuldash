@@ -51,14 +51,11 @@ def _depart(client, driver, rid):
 def _add_pending(user_factory, rid):
     passenger = user_factory("Ожидает выезда")
     with Session(engine) as session:
-        booking = Booking(ride_id=rid, passenger_id=passenger["id"], manual_request_expires_at=_cutoff_for(session, rid))
+        expires = session.get(Ride, rid).depart_at - timedelta(minutes=10)
+        booking = Booking(ride_id=rid, passenger_id=passenger["id"], manual_request_expires_at=expires)
         session.add(booking)
         session.commit()
         return booking.id
-
-
-def _cutoff_for(session, rid):
-    return session.get(Ride, rid).depart_at - timedelta(minutes=10)
 
 
 @pytest.mark.parametrize(("offset", "disabled", "sealed"), [

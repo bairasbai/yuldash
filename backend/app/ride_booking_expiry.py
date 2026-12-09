@@ -1,5 +1,6 @@
 """Close a pending request with its notification in the same transaction."""
 
+from collections.abc import Iterable
 from datetime import datetime
 
 from sqlmodel import Session, select, update
@@ -34,11 +35,10 @@ def _close_pending(session: Session, booking: Booking, now: datetime, reason: st
     )
 
 
-def close_pending_at_departure(session: Session, ride: Ride, now: datetime) -> list[Notification]:
-    """Старая бронь возвращает место. Новая ручная заявка не занимала место."""
-    rows = session.exec(select(Booking).where(
-        Booking.ride_id == ride.id, Booking.status == BookingStatus.pending,
-    ).order_by(Booking.id).with_for_update()).all()
+def close_pending_at_departure(
+    session: Session, ride: Ride, now: datetime, rows: Iterable[Booking],
+) -> list[Notification]:
+    """Закрыть уже заблокированные заявки. Старая бронь возвращает место."""
     notices = []
     release_legacy_holds = False
     for booking in rows:
