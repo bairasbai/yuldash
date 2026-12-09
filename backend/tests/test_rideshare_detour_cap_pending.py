@@ -1,5 +1,6 @@
 """Exact pending detour offers are replayable and expire on the server clock."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
@@ -237,7 +238,12 @@ def test_pending_cleanup_expires_exactly_at_deadline_and_cascades(pending_scene)
         session.commit()
     for current in (expiry - timedelta(microseconds=1), expiry):
         _, table, where, params = next(rule for rule in cleanup._rules(current) if rule[1] == "pendingdetourcap")
-        cleanup._delete_batched(table, where + " AND id = :offer_id", {**params, "offer_id": offer_id})
+        where += " AND id = :offer_id"
+        parameters = {**params, "offer_id": offer_id}
+        query = cleanup._retention_statement(f"SELECT count(*) FROM {table} WHERE {where}", table)
+        with engine.connect() as conn:
+            assert conn.execute(query, parameters).scalar_one() == int(current == expiry)
+        cleanup._delete_batched(table, where, parameters)
         with Session(engine) as session:
             assert (session.get(PendingDetourCap, offer_id) is None) is (current == expiry)
     with Session(engine) as session:
@@ -248,3 +254,30 @@ def test_pending_cleanup_expires_exactly_at_deadline_and_cascades(pending_scene)
         session.delete(session.get(Booking, proof.booking_id))
         session.commit()
         assert session.get(PendingDetourCap, fresh) is None
+
+def test_pickup_and_dropoff_keep_separate_offers_on_same_booking(pending_scene):
+    proof, road, now, config = pending_scene
+    with Session(engine) as session:
+        ride, booking, pickup, pickup_row = _save(session, pending_scene)
+        assert _accept(session, pending_scene, ride, booking, pickup.snapshot, pickup_row) is not None
+        pickup_offer_id = pickup_row.id
+
+        axes = json.loads(config.rideshare_detour_address_axes)
+        slot, = axes[0]["slots"]
+        axes[0]["slots"].append({**slot, "kind": "dropoff"})
+        both = config.model_copy(update={"rideshare_detour_address_axes": json.dumps(axes)})
+        proposal = json.loads(booking.meet_proposal)
+        proposal_id = "synthetic-dropoff-cap"
+        booking.pickup_stop, booking.dropoff_stop = "", booking.pickup_stop
+        booking.meet_version += 1
+        proposal.update(kind="dropoff", proposal_id=proposal_id, detour_fallback=booking.dropoff_stop)
+        booking.meet_proposal = json.dumps(proposal, sort_keys=True)
+        session.flush()
+
+        dropoff_scene = replace(proof, proposal_id=proposal_id), road, now, both
+        ride, booking, dropoff, row = _save(session, dropoff_scene)
+        assert row.kind == "dropoff" and row.id != pickup_offer_id
+        assert _accept(session, dropoff_scene, ride, booking, dropoff.snapshot, row, offer_id=pickup_offer_id) is None
+        assert _load(session, dropoff_scene, ride, booking, dropoff.snapshot, row) is None
+        assert _accept(session, dropoff_scene, ride, booking, dropoff.snapshot, row) is not None
+        assert session.get(PendingDetourCap, pickup_offer_id).kind == "pickup"
