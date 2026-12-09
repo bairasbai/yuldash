@@ -26,8 +26,7 @@ export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
   const passenger = pair === "A" ? "android" : "browser";
   const panel = page.locator(`[data-detour-fallback="${bookingId}"]`);
   const button = (name) => panel.getByRole("button", { name, exact: true });
-  const proposing = "Предложить запасную остановку";
-  const proposalLabel = driver === "android" ? `${proposing} · Посадка · ${pickup}` : proposing;
+  const proposalLabel = `Предложить запасную остановку · Посадка · ${pickup}`;
   const click = (client, label) => client === "android"
     ? A.scrollTap(label, { inScrollable: true }) : button(label).click();
   const show = (client, label) => client === "android"
