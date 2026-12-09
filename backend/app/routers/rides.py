@@ -35,7 +35,7 @@ from .. import workday as workday_mod
 from .. import meeting_points, ride_stop_edit
 from .. import (ride_seats, rideshare_detour, rideshare_disruption, rideshare_feed_rank,
                 rideshare_pilot_route, rideshare_replacement)
-from ..ride_stops import MAX_STOPS, parse_stops, pickup_of, split_raw
+from ..ride_stops import MAX_STOPS, parse_stops, split_raw
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import account_paused, ensure_active, guard_women_only_publish, has_verified_female_driver_profile
 from ..schemas import (DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,

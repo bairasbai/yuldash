@@ -96,6 +96,18 @@ def test_departure_early_snapshot_switch_and_boundary(client, approved_group, us
             assert snapshot is None
 
 
+def test_departure_v52_policy_remains_required(client, approved_group, monkeypatch):
+    driver, _, rid, _, _, cutoff = approved_group
+    monkeypatch.setattr(rides, "utcnow", lambda: cutoff - timedelta(seconds=1))
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", False)
+    rejected = _depart(client, driver, rid)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "ride_departure_unavailable"
+    with Session(engine) as session:
+        assert session.get(Ride, rid).actual_departed_at is None
+        assert read_detour_snapshot(session, rid) is None
+
+
 def test_departure_keeps_previously_sealed_snapshot_and_uses_fresh_time(client, approved_group, monkeypatch):
     driver, _, rid, _, _, cutoff = approved_group
     with Session(engine) as session:
@@ -162,8 +174,12 @@ def test_control_call_order_before_early_snapshot(client, approved_group, user_f
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
 @pytest.mark.parametrize("blocked_table", ["booking", "pickuppoint"])
-def test_departure_samples_clock_after_booking_and_landmark_locks(client, approved_group, monkeypatch, blocked_table):
+def test_departure_samples_clock_after_booking_and_landmark_locks(client, approved_group, user_factory, monkeypatch, blocked_table):
     driver, _, rid, bid, landmark, cutoff = approved_group
+    pending = _add_pending(user_factory, rid)
+    with Session(engine) as session:
+        session.get(Booking, pending).manual_request_expires_at = cutoff - timedelta(minutes=1)
+        session.commit()
     now = cutoff - timedelta(microseconds=1)
     monkeypatch.setattr(rides, "utcnow", lambda: now)
     waiting = Queue()
@@ -189,6 +205,11 @@ def test_departure_samples_clock_after_booking_and_landmark_locks(client, approv
                 sleep(0.02)
             else:
                 pytest.fail("The departure did not wait for the selected row")
+            if blocked_table == "pickuppoint":
+                with monkeypatch.context() as scoped, Session(engine) as sweeper:
+                    scoped.setattr(ride_booking_expiry, "utcnow", lambda: cutoff)
+                    ride_booking_expiry.expire_due(sweeper)
+                    assert sweeper.get(Booking, pending).status == BookingStatus.pending
             now = cutoff + timedelta(microseconds=1)
         finally:
             blocker.rollback()
@@ -197,3 +218,4 @@ def test_departure_samples_clock_after_booking_and_landmark_locks(client, approv
     assert response.status_code == 200 and response.json()["actual_departed_at"] == now.isoformat(), response.text
     with Session(engine) as session:
         assert read_detour_snapshot(session, rid) is None
+        assert session.get(Booking, pending).cancel_reason == "manual_booking_ride_departed"
