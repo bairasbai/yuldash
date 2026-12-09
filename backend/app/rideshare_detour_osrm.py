@@ -34,12 +34,23 @@ class DetourMeasurement:
         return self.extra_meters <= _ON_ROUTE_METERS
 
 
+_LonLat = tuple[Decimal, Decimal]
+
+
+@dataclass(frozen=True, repr=False)
+class _Leg:
+    meters: Decimal
+    seconds: Decimal
+    shape: tuple[_LonLat, ...]
+
+
 @dataclass(frozen=True, repr=False)
 class _Route:
     meters: Decimal
     seconds: Decimal
-    snapped: tuple[tuple[Decimal, Decimal], ...]
+    snapped: tuple[_LonLat, ...]
     data_version: str | None
+    legs: tuple[_Leg, ...]
 
 
 def _private_origin(value: str) -> str | None:
@@ -66,7 +77,7 @@ def _number(value: object) -> Decimal:
     return number
 
 
-def _lon_lat(location: Sequence[object]) -> tuple[Decimal, Decimal]:
+def _lon_lat(location: Sequence[object]) -> _LonLat:
     lon, lat = map(_number, location)
     if not (-180 <= lon <= 180 and -90 <= lat <= 90):
         raise ValueError
@@ -98,7 +109,35 @@ def _route_total(route: dict, legs: list, key: str) -> Decimal:
     return total
 
 
-def _parse_route(payload: dict, point_count: int, max_snap_meters: int) -> _Route:
+def _leg_shape(
+    steps: object, start: _LonLat, end: _LonLat,
+) -> tuple[_LonLat, ...]:
+    if not isinstance(steps, list) or not steps:
+        raise ValueError
+    joined: list[_LonLat] = []
+    for index, step in enumerate(steps):
+        geometry = step["geometry"]
+        coordinates = geometry["coordinates"]
+        if (geometry["type"] != "LineString" or not isinstance(coordinates, list) or not coordinates
+                or any(not isinstance(pair, list) for pair in coordinates)):
+            raise ValueError
+        points = tuple(_lon_lat(pair) for pair in coordinates)
+        zero_arrival = (index == len(steps) - 1
+                        and _number(step["distance"]) == _number(step["duration"]) == 0)
+        if zero_arrival:
+            if any(point != end for point in points):
+                raise ValueError
+            continue
+        if (len(points) < 2 or all(point == points[0] for point in points)
+                or (joined and joined[-1] != points[0])):
+            raise ValueError
+        joined.extend(points[1:] if joined else points)
+    if not joined or joined[0] != start or joined[-1] != end:
+        raise ValueError
+    return tuple(joined)
+
+
+def _parse_route(payload: dict, point_count: int, max_snap_meters: int, *, with_geometry: bool) -> _Route:
     if payload["code"] != "Ok":
         raise DetourMeasurementUnavailable("osrm_no_route")
     [route] = payload["routes"]
@@ -114,8 +153,15 @@ def _parse_route(payload: dict, point_count: int, max_snap_meters: int) -> _Rout
     version = payload.get("data_version")
     if version is not None and not isinstance(version, str):
         raise ValueError
-    return _Route(_route_total(route, legs, "distance"), _route_total(route, legs, "duration"),
-                  tuple(snapped), version if version and version.strip() else None)
+    meters = _route_total(route, legs, "distance")
+    seconds = _route_total(route, legs, "duration")
+    detailed_legs = ()
+    if with_geometry:
+        detailed_legs = tuple(
+            _Leg(_metric(leg, "distance"), _metric(leg, "duration"), _leg_shape(leg["steps"], start, end))
+            for leg, start, end in zip(legs, snapped[:-1], snapped[1:], strict=True)
+        )
+    return _Route(meters, seconds, tuple(snapped), version if version and version.strip() else None, detailed_legs)
 
 
 class _OsrmDetourRouter:
@@ -130,19 +176,22 @@ class _OsrmDetourRouter:
 
     def _route(self, client: httpx.Client, points: tuple[str, ...], *, through: bool) -> _Route:
         try:
-            response = client.get(f"{self._origin}/route/v1/driving/{';'.join(points)}", params={
+            params = {
                 "alternatives": "false",
                 "overview": "false",
-                "steps": "false",
+                "steps": "true" if through else "false",
                 "continue_straight": "true" if through else "false",
                 "radiuses": ";".join([str(self._max_snap_meters)] * len(points)),
-            })
+            }
+            if through:
+                params["geometries"] = "geojson"
+            response = client.get(f"{self._origin}/route/v1/driving/{';'.join(points)}", params=params)
             if response.status_code not in (200, 400):
                 raise DetourMeasurementUnavailable("osrm_http_unavailable")
             payload = response.json(parse_float=Decimal)
             if response.status_code != 200 and payload.get("code") not in ("NoRoute", "NoSegment"):
                 raise DetourMeasurementUnavailable("osrm_http_unavailable")
-            return _parse_route(payload, len(points), self._max_snap_meters)
+            return _parse_route(payload, len(points), self._max_snap_meters, with_geometry=through)
         except httpx.HTTPError:
             raise DetourMeasurementUnavailable("osrm_http_unavailable") from None
         except (ValueError, TypeError, KeyError, AttributeError, DecimalException):
@@ -161,6 +210,10 @@ class _OsrmDetourRouter:
         if (not baseline.data_version or baseline.data_version != via.data_version
                 or baseline.snapped != via.snapped[:pin_index] + via.snapped[pin_index + 1:]):
             raise DetourMeasurementUnavailable("osrm_anchors_changed")
+        # One baseline leg becomes two around the new pin. All other legs must agree.
+        if (baseline.legs[:pin_index - 1] != via.legs[:pin_index - 1]
+                or baseline.legs[pin_index:] != via.legs[pin_index + 1:]):
+            raise DetourMeasurementUnavailable("osrm_common_legs_changed")
         extra_meters = via.meters - baseline.meters
         extra_seconds = via.seconds - baseline.seconds
         if extra_meters < 0 or extra_seconds < 0:

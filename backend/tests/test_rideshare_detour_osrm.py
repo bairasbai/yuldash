@@ -26,9 +26,19 @@ def _settings(**overrides):
     } | overrides))
 
 
+def _step(points, distance=1, duration=1):
+    return {
+        "distance": distance,
+        "duration": duration,
+        "geometry": {"type": "LineString", "coordinates": [[lng, lat] for lat, lng in points]},
+    }
+
+
 def _reply(points, meters, seconds, *, version="synthetic-graph"):
-    legs = [{"distance": length, "duration": duration}
-            for length, duration in zip(meters, seconds, strict=True)]
+    legs = [
+        {"distance": length, "duration": duration, "steps": [_step((start, end), length, duration)]}
+        for start, end, length, duration in zip(points[:-1], points[1:], meters, seconds, strict=True)
+    ]
     return {
         "code": "Ok",
         "data_version": version,
@@ -76,6 +86,8 @@ def test_address_threshold_uses_only_the_extra_distance(distance, on_route):
         assert request.url.params["continue_straight"] == "true"
         assert request.url.params["radiuses"].split(";") == ["30"] * (request.url.path.count(";") + 1)
         assert request.url.params["overview"] == "false"
+        assert request.url.params["steps"] == "true"
+        assert request.url.params["geometries"] == "geojson"
 
 
 def test_explicit_reverse_order_is_preserved_with_both_sides_of_pin():
@@ -90,8 +102,108 @@ def test_explicit_reverse_order_is_preserved_with_both_sides_of_pin():
     assert wire[1].url.path.endswith("51.4,50.4;51.3,50.3;51.2,50.2;51.1,50.1")
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("leg_index", [0, -1])
+@pytest.mark.parametrize("change", ["geometry", "distance", "duration"])
+def test_address_rejects_a_changed_common_leg(reverse, leg_index, change, caplog):
+    points = (START, STOP, END, (50.5, 51.5))
+    if reverse:
+        points = points[::-1]
+    baseline = _reply(points, (100, 400, 200), (10, 40, 20))
+    via = _reply((*points[:2], PIN, *points[2:]), (100, 300, 400, 200), (10, 30, 40, 20))
+    route = via["routes"][0]
+    leg = route["legs"][leg_index]
+    if change == "geometry":
+        leg["steps"][0]["geometry"]["coordinates"].insert(1, [51.12345, 50.12345])
+    else:
+        leg[change] += 1
+        route[change] += 1
+        leg["steps"][0][change] += 1
+    router, _ = _router(baseline, via)
+
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        with pytest.raises(DetourMeasurementUnavailable, match="^osrm_common_legs_changed$"):
+            router.measure_address(points[:2], PIN, points[2:])
+    assert "51.3,50.3" not in caplog.text
+    assert "51.12345" not in caplog.text
+
+
+@pytest.mark.parametrize("arrival_repeats", [1, 2])
+def test_address_compares_geometry_independently_of_step_boundaries(arrival_repeats):
+    middle = (50.15, 51.15)
+    baseline = _reply((START, STOP, END), (100, 200), (10, 20))
+    baseline["routes"][0]["legs"][0]["steps"] = [_step((START, middle, STOP), 100, 10)]
+    via = _reply((START, STOP, PIN, END), (100, 150, 250), (10, 15, 25))
+    via["routes"][0]["legs"][0]["steps"] = [
+        _step((START, middle), 40, 4),
+        _step((middle, STOP), 60, 6),
+        _step((STOP,) * arrival_repeats, 0, 0),
+    ]
+    router, _ = _router(baseline, via)
+
+    measured = router.measure_address((START, STOP), PIN, (END,))
+
+    assert measured.extra_meters == 200
+    assert measured.extra_seconds == 20
+
+
+@pytest.mark.parametrize("damage", [
+    "missing_steps", "empty_steps", "wrong_geometry", "no_coordinates", "invalid_pair",
+    "nonnumeric", "out_of_range", "wrong_anchor", "discontinuous", "nonfinal_single_point",
+    "nonzero_arrival", "moving_zero_arrival",
+])
+def test_address_rejects_invalid_step_geometry(damage):
+    baseline = _reply((START, STOP, END), (100, 200), (10, 20))
+    via = _reply((START, STOP, PIN, END), (100, 150, 250), (10, 15, 25))
+    leg = via["routes"][0]["legs"][0]
+    geometry = leg["steps"][0]["geometry"]
+    if damage == "missing_steps":
+        del leg["steps"]
+    elif damage == "empty_steps":
+        leg["steps"] = []
+    elif damage == "wrong_geometry":
+        geometry["type"] = "MultiLineString"
+    elif damage == "no_coordinates":
+        geometry["coordinates"] = []
+    elif damage == "invalid_pair":
+        geometry["coordinates"][0].append(1)
+    elif damage == "nonnumeric":
+        geometry["coordinates"][0][0] = "NaN"
+    elif damage == "out_of_range":
+        geometry["coordinates"][0][1] = 91
+    elif damage == "wrong_anchor":
+        geometry["coordinates"][0][0] = 51.1001
+    elif damage == "discontinuous":
+        leg["steps"] = [_step((START, (50.15, 51.15))), _step(((50.16, 51.16), STOP))]
+    elif damage == "nonfinal_single_point":
+        leg["steps"].insert(0, _step((START,), 0, 0))
+    elif damage == "nonzero_arrival":
+        leg["steps"].append(_step((STOP, STOP), 1, 0))
+    else:
+        leg["steps"].append(_step((STOP, (50.21, 51.21), STOP), 0, 0))
+    router, _ = _router(baseline, via)
+
+    with pytest.raises(DetourMeasurementUnavailable, match="^osrm_invalid_response$"):
+        router.measure_address((START, STOP), PIN, (END,))
+
+
+def test_address_can_compare_routes_without_common_legs():
+    router, _ = _router(
+        _reply((START, END), (100,), (50,)),
+        _reply((START, PIN, END), (60, 65), (24, 30)),
+    )
+
+    measured = router.measure_address((START,), PIN, (END,))
+
+    assert measured.extra_meters == 25
+    assert measured.extra_seconds == 4
+
+
 def test_branch_uses_both_directional_road_legs():
-    router, wire = _router(_reply((STOP, PIN, STOP), (610, 410), (57, 39)))
+    payload = _reply((STOP, PIN, STOP), (610, 410), (57, 39))
+    for leg in payload["routes"][0]["legs"]:
+        del leg["steps"]
+    router, wire = _router(payload)
 
     result = router.measure_branch(STOP, PIN)
 
@@ -101,6 +213,8 @@ def test_branch_uses_both_directional_road_legs():
     [request] = wire
     assert request.url.path.endswith("51.2,50.2;51.3,50.3;51.2,50.2")
     assert request.url.params["continue_straight"] == "false"
+    assert request.url.params["steps"] == "false"
+    assert "geometries" not in request.url.params
 
 
 def test_leg_sum_allows_only_float_representation_error():
@@ -126,11 +240,9 @@ def test_incomparable_route_does_not_report_a_free_detour(distance, seconds):
 
 @pytest.mark.parametrize("changed", ["version", "snap"])
 def test_address_requires_same_graph_version_and_anchors(changed):
-    via = _reply((START, PIN, END), (51, 51), (26, 26))
-    if changed == "version":
-        via["data_version"] = "new-graph"
-    else:
-        via["waypoints"][0]["location"] = [51.1001, 50.1001]
+    first = (50.1001, 51.1001) if changed == "snap" else START
+    version = "new-graph" if changed == "version" else "synthetic-graph"
+    via = _reply((first, PIN, END), (51, 51), (26, 26), version=version)
     router, _ = _router(_reply((START, END), (100,), (50,)), via)
 
     with pytest.raises(DetourMeasurementUnavailable, match="^osrm_anchors_changed$"):

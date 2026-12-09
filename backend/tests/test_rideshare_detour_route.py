@@ -109,7 +109,16 @@ def test_only_server_anchors_reach_the_existing_adapter(catalog, axis, reverse, 
             "routes": [{
                 "distance": sum(lengths),
                 "duration": len(lengths) * 10,
-                "legs": [{"distance": length, "duration": 10} for length in lengths],
+                "legs": [
+                    {
+                        "distance": length, "duration": 10,
+                        "steps": [{
+                            "distance": length, "duration": 10,
+                            "geometry": {"type": "LineString", "coordinates": [[lng, lat] for lat, lng in (start, end)]},
+                        }],
+                    }
+                    for start, end, length in zip(points[:-1], points[1:], lengths, strict=True)
+                ],
             }],
             "waypoints": [{"location": [lng, lat], "distance": 0} for lat, lng in points],
         })
