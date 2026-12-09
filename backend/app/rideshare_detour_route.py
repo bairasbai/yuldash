@@ -1,11 +1,12 @@
 """Resolve ordered road anchors from an explicitly supplied, verified rideshare axis."""
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from .geo import fold, normalize_place
-from .models import Booking, BookingStatus, Ride, RideCategory, RideStatus
+from .models import Booking, BookingStatus, PickupPoint, Ride, RideCategory, RideStatus
 from .ride_stops import _lookup_place, split_raw
 from .rideshare_detour import DetourKind
 from .rideshare_detour_osrm import DetourMeasurementUnavailable, Point
@@ -36,6 +37,12 @@ class AddressArea:
 
 
 @dataclass(frozen=True)
+class SharedAddressBranch:
+    branch_id: str
+    landmark_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class AddressSlot:
     """A verified edge incident to a mandatory stop, for one kind of detour."""
 
@@ -43,6 +50,7 @@ class AddressSlot:
     kind: DetourKind
     edge: tuple[str, str]
     area: AddressArea | None = field(default=None, repr=False)
+    shared_branches: tuple[SharedAddressBranch, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -53,13 +61,30 @@ class AddressAxis:
     slots: tuple[AddressSlot, ...]
 
 
+_PlaceKey = tuple[str, str]
+
+
 @dataclass(frozen=True)
 class AddressRouteContext:
     before: tuple[Point, ...] = field(repr=False)
     after: tuple[Point, ...] = field(repr=False)
     area: AddressArea | None = field(default=None, repr=False)
+    shared_branch: SharedAddressBranch | None = field(default=None, repr=False)
 
-_PlaceKey = tuple[str, str]
+    def shared_branch_passage(self, route: tuple[_PlaceKey, ...]) -> dict[str, int | str] | None:
+        branch = self.shared_branch
+        if branch is None:
+            return None
+        # Keep proofs from different verified geometry or membership revisions separate.
+        encoded = json.dumps(
+            (route, self.before + self.after, branch.landmark_ids),
+            separators=(",", ":"),
+        ).encode("ascii")
+        return {
+            "branch_id": branch.branch_id,
+            "route_fingerprint": hashlib.sha256(encoded).hexdigest(),
+            "passage": len(self.before),
+        }
 
 
 def _unavailable() -> DetourMeasurementUnavailable:
@@ -85,7 +110,7 @@ def _point_is_valid(point: Point) -> bool:
 
 def _slot_splits(
     slots: tuple[AddressSlot, ...], axis_places: tuple[_PlaceKey, ...], catalog: dict,
-) -> dict[tuple[_PlaceKey, DetourKind], tuple[int, AddressArea | None]]:
+) -> dict[tuple[_PlaceKey, DetourKind], tuple[int, AddressSlot]]:
     positions = {place: index for index, place in enumerate(axis_places)}
     splits = {}
     for slot in slots:
@@ -102,7 +127,7 @@ def _slot_splits(
         key = (place, slot.kind)
         if -1 in edge or target not in edge or abs(edge[0] - edge[1]) != 1 or key in splits:
             raise _unavailable()
-        splits[key] = max(edge), area
+        splits[key] = max(edge), slot
     return splits
 
 
@@ -137,12 +162,25 @@ def select_address_axis(ride: Ride, catalog: dict, axes: tuple[AddressAxis, ...]
     return matches[0]
 
 
-def resolve_address_slot(
-    ride: Ride, booking: Booking, kind: DetourKind, catalog: dict, axis: AddressAxis | None = None,
-) -> AddressRouteContext:
-    """Return route slices for one supported detour in ride order, without routing."""
-    if ride.id is None or booking.ride_id != ride.id or kind not in ("pickup", "dropoff"):
-        raise _unavailable()
+def _shared_branch(
+    slot: AddressSlot, edge_slots: tuple[AddressSlot, ...], landmark_id: int | None,
+) -> SharedAddressBranch | None:
+    if type(landmark_id) is not int or landmark_id <= 0:
+        return None
+    if not any(landmark_id in branch.landmark_ids for branch in slot.shared_branches):
+        return None
+    configured = [branch for edge_slot in edge_slots for branch in edge_slot.shared_branches]
+    branch_ids = {branch.branch_id for branch in configured if landmark_id in branch.landmark_ids}
+    if len(branch_ids) != 1:
+        return None
+    branch_id = branch_ids.pop()
+    members = {member for branch in configured if branch.branch_id == branch_id for member in branch.landmark_ids}
+    return SharedAddressBranch(branch_id, tuple(sorted(members)))
+
+
+def _validated_axis(
+    ride: Ride, catalog: dict, axis: AddressAxis | None,
+) -> tuple[tuple[_PlaceKey, ...], tuple[Point, ...], bool, dict[tuple[_PlaceKey, DetourKind], tuple[int, AddressSlot]]]:
     if not isinstance(axis, AddressAxis) or not isinstance(axis.anchors, tuple) or not isinstance(axis.slots, tuple):
         raise _unavailable()
     if not all(isinstance(anchor, RoadAnchor) for anchor in axis.anchors):
@@ -157,6 +195,32 @@ def resolve_address_slot(
     reverse = route == axis_places[::-1]
     if route != axis_places and not reverse:
         raise _unavailable()
+    return route, points, reverse, _slot_splits(axis.slots, axis_places, catalog)
+
+
+def select_shared_address_axis(ride: Ride, catalog: dict, axes: tuple[AddressAxis, ...]) -> AddressAxis:
+    """Require a valid route and shared slots even for a snapshot with no members."""
+    axis = select_address_axis(ride, catalog, axes)
+    _, _, _, slots = _validated_axis(ride, catalog, axis)
+    if not any(slot.shared_branches for _, slot in slots.values()):
+        raise _unavailable()
+    branches_by_edge: dict[tuple[int, int], str] = {}
+    for split, slot in slots.values():
+        for branch in slot.shared_branches:
+            for landmark_id in branch.landmark_ids:
+                if branches_by_edge.setdefault((split, landmark_id), branch.branch_id) != branch.branch_id:
+                    raise _unavailable()
+    return axis
+
+
+def resolve_address_slot(
+    ride: Ride, booking: Booking, kind: DetourKind, catalog: dict, axis: AddressAxis | None = None,
+    *, landmark_id: int | None = None,
+) -> AddressRouteContext:
+    """Return route slices for one supported detour in ride order, without routing."""
+    if ride.id is None or booking.ride_id != ride.id or kind not in ("pickup", "dropoff"):
+        raise _unavailable()
+    route, points, reverse, slots = _validated_axis(ride, catalog, axis)
 
     pickup = _booking_position(booking.pickup_stop, route, 0, catalog)
     dropoff = _booking_position(booking.dropoff_stop, route, len(route) - 1, catalog)
@@ -164,14 +228,38 @@ def resolve_address_slot(
     if pickup >= dropoff or target in (0, len(route) - 1):
         raise _unavailable()
 
-    selection = _slot_splits(axis.slots, axis_places, catalog).get((route[target], kind))
+    selection = slots.get((route[target], kind))
     if selection is None:
         raise _unavailable()
-    split, area = selection
+    split, slot = selection
+    edge_slots = tuple(other for edge, other in slots.values() if edge == split)
+    shared_branch = _shared_branch(slot, edge_slots, landmark_id)
     if reverse:
         points = points[::-1]
         split = len(points) - split
-    return AddressRouteContext(points[:split], points[split:], area)
+    return AddressRouteContext(points[:split], points[split:], slot.area, shared_branch)
+
+
+def current_shared_branch_passage(
+    ride: Ride, booking: Booking, kind: DetourKind, *,
+    catalog: dict, axis: AddressAxis, landmark: PickupPoint | None,
+) -> dict[str, int | str] | None:
+    """Recheck an accepted point using the current curated landmark and configured route."""
+    if kind == "pickup":
+        landmark_id, point = booking.meet_landmark_id, (booking.meet_lat, booking.meet_lng)
+    else:
+        landmark_id, point = booking.alight_landmark_id, (booking.alight_lat, booking.alight_lng)
+    if (type(landmark_id) is not int or landmark_id <= 0 or landmark is None
+            or landmark.id != landmark_id or landmark.is_seed is not True
+            or not _point_is_valid(point) or point != (landmark.lat, landmark.lng)):
+        return None
+    try:
+        context = resolve_address_slot(ride, booking, kind, catalog, axis, landmark_id=landmark_id)
+        if context.area is not None and context.area.contains(point):
+            return context.shared_branch_passage(_route_keys(ride, catalog))
+    except DetourMeasurementUnavailable:
+        return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -209,6 +297,10 @@ class AddressDetourSnapshot:
     raw_proposal: str
     pin: Point
     context: AddressRouteContext
+    landmark_id: int | None = None
+
+    def shared_branch_passage(self) -> dict[str, int | str] | None:
+        return self.context.shared_branch_passage(self.route)
 
 
 def _saved_proposal(raw: str, passenger_id: int, proposal_id: str) -> dict:
@@ -256,7 +348,8 @@ def prepare_address_detour_snapshot(
     if not _point_is_valid(pin) or pin == (0, 0):
         raise _unavailable()
 
-    context = resolve_address_slot(ride, booking, kind, catalog, axis)
+    landmark_id = point.get("landmark_id")
+    context = resolve_address_slot(ride, booking, kind, catalog, axis, landmark_id=landmark_id)
     if context.area is None or not context.area.contains(pin):
         raise _unavailable()
     route = _route_keys(ride, catalog)
@@ -284,11 +377,12 @@ def prepare_address_detour_snapshot(
         ),
         axis=AddressAxis(
             tuple(RoadAnchor(anchor.place, anchor.point) for anchor in axis.anchors),
-            tuple(AddressSlot(slot.stop, slot.kind, slot.edge, slot.area) for slot in axis.slots),
+            tuple(AddressSlot(slot.stop, slot.kind, slot.edge, slot.area, slot.shared_branches) for slot in axis.slots),
         ),
         raw_proposal=raw_proposal,
         pin=pin,
         context=context,
+        landmark_id=landmark_id if context.shared_branch is not None else None,
     )
 
 

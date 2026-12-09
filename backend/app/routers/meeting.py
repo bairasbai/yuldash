@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from decimal import Decimal
+from datetime import datetime
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -24,9 +24,9 @@ from ..config import settings
 from ..db import get_session
 from ..errors import herr
 from ..meeting_points import MeetingIn
-from ..models import Booking, BookingStatus, Ride, User
+from ..models import Booking, BookingStatus, PickupPoint, Ride, User
 from ..rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
-from ..rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
+from ..rideshare_detour_osrm import DetourMeasurement, DetourMeasurementUnavailable, configured_osrm_router
 from ..rideshare_detour_route import (
     AddressDetourAnswer, AddressDetourSnapshot, prepare_address_detour_snapshot,
     recheck_address_detour_snapshot, select_address_axis,
@@ -307,7 +307,25 @@ def _detour_measurement_unavailable():
                 "Был маршрутта өҫтәмә инеүҙәр әлегә мөмкин түгел.", code="detour_route_unavailable")
 
 
-_AddressMeasurement = tuple[AddressMeasurementPolicy, AddressDetourSnapshot, Decimal]
+_LandmarkVersion = tuple[datetime, str]
+_AddressMeasurement = tuple[AddressMeasurementPolicy, AddressDetourSnapshot, DetourMeasurement, _LandmarkVersion | None]
+
+
+def _trusted_detour_landmark(
+    session: Session, snapshot: AddressDetourSnapshot, *, lock: bool = False,
+) -> _LandmarkVersion | None:
+    if snapshot.landmark_id is None:
+        return None
+    query = select(PickupPoint.is_seed, PickupPoint.lat, PickupPoint.lng, PickupPoint.created_at, PickupPoint.city).where(
+        PickupPoint.id == snapshot.landmark_id,
+    )
+    row = session.exec(query.with_for_update() if lock else query).one_or_none()
+    if row is None:
+        return None
+    is_seed, lat, lng, created_at, city = row
+    if is_seed is not True or (lat, lng) != snapshot.pin:
+        return None
+    return created_at, city
 
 
 def _measure_pending_detour(
@@ -326,21 +344,22 @@ def _measure_pending_detour(
         router = configured_osrm_router(config)
         if router is None:
             return None
+        landmark = _trusted_detour_landmark(session, snapshot)
         # End the read transaction before OSRM. Only detached values are used until re-locking.
         session.rollback()
         road = snapshot.context
-        extra_seconds = router.measure_address(road.before, snapshot.pin, road.after).extra_seconds
-        return policy, snapshot, extra_seconds
+        measured = router.measure_address(road.before, snapshot.pin, road.after)
+        return policy, snapshot, measured, landmark
     except DetourMeasurementUnavailable:
         return None
 
 
 def _verify_address_measurement(
     session: Session, ride: Ride, booking: Booking, measurement: _AddressMeasurement | None,
-) -> None:
+) -> tuple[dict[str, str], dict[str, int | str] | None]:
     if measurement is None:
         raise _detour_measurement_unavailable()
-    before, snapshot, extra_seconds = measurement
+    before, snapshot, measured, landmark = measurement
     try:
         config = settings.model_copy()
         policy = read_address_measurement_policy(config)
@@ -355,9 +374,16 @@ def _verify_address_measurement(
         )
     except DetourMeasurementUnavailable:
         raise _detour_measurement_unavailable() from None
-    if extra_seconds > policy.max_extra_seconds:
+    proof = rideshare_detour.road_measurement_proof(measured)
+    if proof is None:
+        raise _detour_measurement_unavailable()
+    if measured.extra_seconds > policy.max_extra_seconds:
         raise herr(409, "Заезды займут слишком много времени. Убери один.",
                    "Өҫтәмә инеүҙәр оҙаҡҡа һуҙыла. Берәйһен алып ташла.", code="detour_duration_limit")
+    if (not measured.on_route and landmark is not None
+            and landmark == _trusted_detour_landmark(session, snapshot, lock=True)):
+        return proof, snapshot.shared_branch_passage()
+    return proof, None
 
 
 @router.post("/bookings/{booking_id}/meeting-point/answer")
@@ -405,10 +431,12 @@ def answer(body: AnswerIn, booking_id: int,
         if fallback is not None:
             point = proposal["point"]
             rideshare_detour.require_fallback(booking, ride, kind, fallback, (point.get("lat"), point.get("lng")))
+            shared_branch = None
+            road_measurement = None
             if requires_measurement or settings.rideshare_detour_address_measurement_enabled:
-                _verify_address_measurement(session, ride, booking, measurement)
+                road_measurement, shared_branch = _verify_address_measurement(session, ride, booking, measurement)
             values["detour_agreements_json"] = rideshare_detour.approved_terms(
-                booking, kind, proposal, body.base_version,
+                booking, kind, proposal, body.base_version, shared_branch=shared_branch, road_measurement=road_measurement,
             )
         else:
             rideshare_detour.protect_agreed_point(booking, kind)

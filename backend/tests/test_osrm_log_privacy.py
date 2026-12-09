@@ -7,13 +7,13 @@ import app.logs  # noqa: F401 — installs the HTTPX privacy filter
 
 
 @pytest.mark.parametrize(
-    ("origin", "query", "safe_query", "status", "reason"),
+    ("origin", "query", "status", "reason"),
     [
-        ("https://10.0.0.7:5000", "?overview=full", "?overview=<скрыто>", 200, "OK"),
-        ("https://10.0.0.7", "", "", 503, "Service Unavailable"),
+        ("https://10.0.0.7:5000", "?overview=full", 200, "OK"),
+        ("https://10.0.0.7", "", 503, "Service Unavailable"),
     ],
 )
-def test_httpx_route_coordinates_are_hidden(caplog, origin, query, safe_query, status, reason):
+def test_httpx_osrm_url_is_hidden_in_full(caplog, origin, query, status, reason):
     coordinates = "57.123456,54.654321;-58.234567,55.765432"
     prefix = f"{origin}/route/v1/driving/"
     url = prefix + coordinates + query
@@ -27,10 +27,10 @@ def test_httpx_route_coordinates_are_hidden(caplog, origin, query, safe_query, s
             assert client.get(url).status_code == status
 
     [record] = [record for record in caplog.records if record.name == "httpx"]
-    expected = f'HTTP Request: GET {prefix}<скрыто>{safe_query} "HTTP/1.1 {status} {reason}"'
+    expected = f'HTTP Request: GET <osrm-url-скрыт> "HTTP/1.1 {status} {reason}"'
     assert record.msg == expected
     assert record.args == ()
     assert expected in caplog.text
-    for coordinate in ("57.123456", "54.654321", "-58.234567", "55.765432"):
-        assert coordinate not in record.getMessage()
-        assert coordinate not in caplog.text
+    for private in (origin, "57.123456", "54.654321", "-58.234567", "55.765432", "overview", "full"):
+        assert private not in record.getMessage()
+        assert private not in caplog.text
