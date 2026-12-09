@@ -293,7 +293,8 @@ def test_migration_preserves_old_boarding_and_is_idempotent(tmp_path):
 def test_undo_answer_holds_ride_and_booking_locks_before_write(client, user_factory, monkeypatch):
     from test_booking_confirm_cancel_race import _row_is_locked
 
-    _drv, pax, rid, bid, token = _asked(client, user_factory, "ordered-locks")
+    _drv, pax, ride, bid, token = _asked(client, user_factory, "ordered-locks")
+    rid = ride["id"]
     real_execute = Session.execute
     observed = []
 
@@ -318,7 +319,8 @@ def test_undo_answer_rechecks_expiry_after_waiting_for_ride_lock(client, user_fa
     from sqlalchemy import event, text
     from sqlmodel import select
 
-    _drv, pax, rid, bid, token = _asked(client, user_factory, "lock-expiry")
+    _drv, pax, ride, bid, token = _asked(client, user_factory, "lock-expiry")
+    rid = ride["id"]
     mark = _booking(bid).onboard_at
     now = mark + timedelta(seconds=1)
     monkeypatch.setattr(routes, "utcnow", lambda: now)
