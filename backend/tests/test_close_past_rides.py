@@ -226,3 +226,39 @@ def test_closeout_reconciles_old_terminal_rides_only_as_before(ride_status, book
         assert ride.status == ride_status and booking.status == expected
         if expected == BookingStatus.cancelled:
             assert booking.cancel_reason == "ride_closed" and booking.cancelled_at is not None
+
+def test_batches_commit_before_notifying_and_do_not_repeat(monkeypatch):
+    from app import cleanup, ride_closeout
+
+    now = utcnow()
+    with Session(engine) as session:
+        first = _ride(session, hours_ago=RIDE_CLOSE_GRACE_HOURS + 10)
+        second = _ride(session, hours_ago=RIDE_CLOSE_GRACE_HOURS + 10)
+        passenger = _person(session, "seed-closeout-batches", UserRole.passenger)
+        confirmed = Booking(ride_id=first, passenger_id=passenger, status=BookingStatus.confirmed)
+        pending = Booking(ride_id=second, passenger_id=passenger, status=BookingStatus.pending)
+        session.add_all([confirmed, pending])
+        session.commit()
+        expected = (confirmed.id, pending.id)
+
+    seen = []
+
+    def observe_committed(kind, rows):
+        with Session(engine) as session:
+            for object_id, _ in rows:
+                if kind == "ride":
+                    assert session.get(Ride, object_id).status == RideStatus.expired
+                else:
+                    assert session.get(Booking, object_id).status == BookingStatus.cancelled
+                seen.append((kind, object_id))
+
+    monkeypatch.setattr(ride_closeout, "_BATCH_SIZE", 1)
+    monkeypatch.setattr(cleanup, "_notify_closed", observe_committed)
+    done, expired = cleanup.close_past_rides(now)
+    assert (done, expired) == (1, 1)
+    with Session(engine) as session:
+        assert session.get(Ride, first).status == RideStatus.done
+        assert session.get(Booking, expected[0]).status == BookingStatus.done
+    assert seen == [("ride", second), ("booking_closed", expected[1])]
+    assert cleanup.close_past_rides(now) == (0, 0)
+    assert len(seen) == 2

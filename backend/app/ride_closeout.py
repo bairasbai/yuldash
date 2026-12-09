@@ -9,9 +9,9 @@ from .models import Booking, BookingStatus, Ride, RideStatus
 
 
 _BATCH_SIZE = 256
-_TRAVELLED = (BookingStatus.confirmed, BookingStatus.onboard)
-_UNCONFIRMED = (BookingStatus.pending, BookingStatus.confirmed)
-_LIVE = (BookingStatus.pending, *_TRAVELLED)
+_COMPLETABLE_BOOKINGS = (BookingStatus.confirmed, BookingStatus.onboard)
+_CANCELLABLE_BOOKINGS = (BookingStatus.pending, BookingStatus.confirmed)
+_LIVE = (BookingStatus.pending, *_COMPLETABLE_BOOKINGS)
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ def close_overdue_batch(
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     unclosed = select(Booking.id).where(
         Booking.ride_id == Ride.id,
-        or_(Booking.status.in_(_UNCONFIRMED), and_(Ride.status == RideStatus.done, Booking.status == BookingStatus.onboard)),
+        or_(Booking.status.in_(_CANCELLABLE_BOOKINGS), and_(Ride.status == RideStatus.done, Booking.status == BookingStatus.onboard)),
     ).exists()
     ride_ids = connection.execute(select(Ride.id).where(
         Ride.id > after_id, Ride.depart_at < cutoff,
@@ -45,7 +45,7 @@ def close_overdue_batch(
     ).order_by(Booking.id).with_for_update()).all()
     overdue = (Ride.id.in_(ride_ids), Ride.depart_at < cutoff)
     travelled = select(Booking.id).where(
-        Booking.ride_id == Ride.id, Booking.status.in_(_TRAVELLED),
+        Booking.ride_id == Ride.id, Booking.status.in_(_COMPLETABLE_BOOKINGS),
     ).exists()
     done = connection.execute(update(Ride).where(
         *overdue, Ride.status == RideStatus.active, travelled,
@@ -57,10 +57,10 @@ def close_overdue_batch(
     closed_rides = select(Ride.id).where(*overdue, Ride.status.in_((RideStatus.done, RideStatus.expired)))
     completed_rides = select(Ride.id).where(*overdue, Ride.status == RideStatus.done)
     connection.execute(update(Booking).where(
-        Booking.ride_id.in_(completed_rides), Booking.status.in_(_TRAVELLED),
+        Booking.ride_id.in_(completed_rides), Booking.status.in_(_COMPLETABLE_BOOKINGS),
     ).values(status=BookingStatus.done))
     cancelled = connection.execute(update(Booking).where(
-        Booking.ride_id.in_(closed_rides), Booking.status.in_(_UNCONFIRMED),
+        Booking.ride_id.in_(closed_rides), Booking.status.in_(_CANCELLABLE_BOOKINGS),
     ).values(
         status=BookingStatus.cancelled,
         cancelled_at=func.coalesce(Booking.cancelled_at, now),
