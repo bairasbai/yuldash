@@ -207,6 +207,7 @@ def test_departure_samples_clock_after_booking_and_landmark_locks(client, approv
                 pytest.fail("The departure did not wait for the selected row")
             if blocked_table == "pickuppoint":
                 with monkeypatch.context() as scoped, Session(engine) as sweeper:
+                    sweeper.execute(text("SET LOCAL lock_timeout = '3s'"))
                     scoped.setattr(ride_booking_expiry, "utcnow", lambda: cutoff)
                     ride_booking_expiry.expire_due(sweeper)
                     assert sweeper.get(Booking, pending).status == BookingStatus.pending
