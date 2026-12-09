@@ -229,6 +229,13 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
         s.add(M.RecentPlace(user_id=uid, address="Уфа, вокзал"))
         s.add(M.Consent(user_id=uid, kind="privacy"))
         s.add(M.UploadEvent(user_id=uid))
+        s.add(M.ChatMediaUpload(
+            user_id=uid,
+            area="chat",
+            request_key="account-delete-fixture",
+            name=f"{uid}_account-delete-fixture.png",
+            payload_hash="1" * 64,
+        ))
         s.add(M.Trust(user_id=uid, level=1, invited_by=oid))
         s.add(M.InviteCode(code=f"INV{uid}", owner_id=uid, uses_left=3))
         s.add(M.Block(user_id=uid, blocked_user_id=oid))

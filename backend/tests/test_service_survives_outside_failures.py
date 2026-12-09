@@ -36,7 +36,7 @@ import app.routers.rides as rides_mod
 import app.services as svc
 from app.db import engine
 from app.main import app
-from app.models import DriverPaySettings, UserRole
+from app.models import ChatMediaUpload, DriverPaySettings, UserRole
 
 from test_api import _ride
 
@@ -179,14 +179,21 @@ def test_растущие_таблицы_имеют_индексы(client):
 
     # Настройки водителя читаются по user_id. SQLite и PostgreSQL поддерживают
     # это ограничение уникальности индексом, поэтому проверяем реальную схему.
-    ограничения = inspect(engine).get_unique_constraints(DriverPaySettings.__tablename__)
+    схема = inspect(engine)
+    ограничения = схема.get_unique_constraints(DriverPaySettings.__tablename__)
     assert any(огр["column_names"] == ["user_id"] for огр in ограничения), (
         "DriverPaySettings.user_id должен иметь отдельное ограничение уникальности"
+    )
+    # Составное ограничение квитанции загрузки обслуживает поиск по ключу и очистку по владельцу.
+    ограничения = схема.get_unique_constraints(ChatMediaUpload.__tablename__)
+    assert any(огр["column_names"] == ["user_id", "area", "request_key"] for огр in ограничения), (
+        "Квитанции загрузки нужен составной индекс с владельцем в первом столбце"
     )
     # Журнал сводки растёт по строке в день. Метки SMS чистятся по service_day,
     # первой колонке составного первичного ключа; второго индекса им не нужно.
     без_индексов = [
-        t for t in без_индексов if t not in {"DailyDigestLog", "OtpBudgetAlert", "DriverPaySettings"}
+        t for t in без_индексов
+        if t not in {"DailyDigestLog", "OtpBudgetAlert", "DriverPaySettings", "ChatMediaUpload"}
     ]
     assert not без_индексов, (
         f"в этих таблицах нет ни одного индекса: {без_индексов}. Пока район маленький, это "
