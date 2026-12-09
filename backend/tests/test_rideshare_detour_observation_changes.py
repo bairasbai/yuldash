@@ -143,6 +143,13 @@ def test_moving_a_booking_records_both_observed_rides(tracked):
         session.commit()
         assert first_detour_observation_change(session, rid) is not None
         assert first_detour_observation_change(session, next_id) is not None
+        session.execute(delete(Ride).where(Ride.id == rid))
+        session.commit()
+        assert read_detour_observation(session, rid) is None
+        assert session.exec(select(DetourGroupObservationChange).where(
+            DetourGroupObservationChange.ride_id == rid,
+        )).first() is None
+        assert first_detour_observation_change(session, next_id) is not None
 
 
 @PG_ONLY
