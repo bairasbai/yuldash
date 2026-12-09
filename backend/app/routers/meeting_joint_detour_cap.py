@@ -1,4 +1,4 @@
-"""Private read, quote and passenger consent for a two-point detour cap."""
+"""Private quote, consent and receipt routes for a two-point detour cap."""
 
 from typing import Annotated
 
@@ -10,11 +10,16 @@ from sqlmodel import Session
 from starlette.exceptions import HTTPException
 
 from ..config import Settings, settings
-from ..db import get_session
+from ..db import engine, get_session
 from ..models import User
 from ..rideshare_detour_cap import _MAX_CAP_RUBLES
 from ..rideshare_detour_joint_driver import (
-    JointDetourReceiptStatus, current_joint_detour_receipt_under_locks, read_joint_detour_receipt,
+    JointDetourDriverAnswer,
+    JointDetourReceiptStatus,
+    current_joint_detour_receipt_under_locks,
+    prepare_joint_detour_driver_answer,
+    read_joint_detour_receipt,
+    store_joint_detour_driver_answer_under_locks,
 )
 from ..rideshare_detour_joint_measurement import (
     JointDetourCapCapture, JointDetourCapIntent, lock_joint_detour_cap_intent, measure_captured_joint_detour_cap,
@@ -72,7 +77,7 @@ class JointProposalScope(BaseModel):
         )
 
 
-class JointPassengerConsent(JointProposalScope):
+class JointDetourConsent(JointProposalScope):
     offer_id: OfferId
     maximum_rubles: int = Field(ge=0, le=_MAX_CAP_RUBLES, strict=True)
 
@@ -165,7 +170,7 @@ def quote_joint_cap(
 
 @router.post(_PATH + "/accept")
 def accept_joint_cap(
-    booking_id: int, body: JointPassengerConsent, user: User = Depends(current_user),
+    booking_id: int, body: JointDetourConsent, user: User = Depends(current_user),
     session: Session = Depends(get_session),
 ):
     intent = body.intent(booking_id)
@@ -176,6 +181,26 @@ def accept_joint_cap(
         raise _unavailable()
     session.commit()
     return _offer_out(offer, intent)
+
+
+@router.post(_PATH + "/confirm")
+def confirm_joint_cap(
+    booking_id: int, body: JointDetourConsent, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    answer = JointDetourDriverAnswer(body.intent(booking_id), body.offer_id, body.maximum_rubles)
+    actor_id = user.id
+    session.rollback()
+    prepared = prepare_joint_detour_driver_answer(engine, answer, actor_id, config=settings)
+    if isinstance(prepared, JointDetourReceiptStatus):
+        return _receipt_out(prepared)
+    if prepared is None:
+        raise _unavailable(404 if not settings.rideshare_detour_joint_cap_enabled else 409)
+    receipt = store_joint_detour_driver_answer_under_locks(session, prepared, user, config=settings)
+    if receipt is None:
+        raise _unavailable(404 if not settings.rideshare_detour_joint_cap_enabled else 409)
+    session.commit()
+    return _receipt_out(receipt)
 
 
 @router.get(_PATH + "/receipts/{offer_id}")

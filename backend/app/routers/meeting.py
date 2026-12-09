@@ -30,6 +30,7 @@ from ..rideshare_detour_cap_driver import (
     DriverCapAnswer, ReplayedDetourCapAnswer, finalize_driver_cap_after_agreement, prepare_driver_cap_answer,
 )
 from ..rideshare_detour_cap_receipt import read_detour_cap_receipt
+from ..rideshare_detour_joint_pending import joint_detour_cap_enabled
 from ..rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
 from ..rideshare_detour_osrm import DetourMeasurement, DetourMeasurementUnavailable, configured_osrm_router
 from ..rideshare_detour_route import (
@@ -126,8 +127,12 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
         "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, utcnow()) if passenger else {},
         "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
     }
-    if cap_mode := detour_cap_mode(session, settings.model_copy()):
+    config = settings.model_copy()
+    if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
+    if (cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed
+            and rideshare_detour.before_departure(ride) and "pickup" in terms and "dropoff" in terms):
+        state["joint_cap_enabled"] = True
     if terms and booking.onboard_at is not None:
         state["boarding_at"] = rideshare_detour.boarding_token(booking)
     return state
