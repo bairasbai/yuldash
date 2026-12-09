@@ -1646,20 +1646,8 @@ internal fun DriverCabinetScreen(
             ratingText = driverRating?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "—",
             meetingAnswers = meetingAnswers,
             onAnswerMeeting = { bid, pid, ver, accept ->
-                val row = driverBookings.firstOrNull {
-                    it.bookingId == bid && it.meetingVersion == ver && (it.status == "confirmed" || it.status == "onboard")
-                }
-                val currentProposal = row?.meetingProposal
-                if (currentProposal != null && currentProposal.proposalId == pid) {
-                    val detour = currentProposal.detourFallback != null
-                    meetingAnswers.answer(rateScope, bid, pid, accept, meetingAnswerFailed,
-                        request = { ApiClient.answerMeetingPoint(
-                            bid, pid, ver, accept, owner = meetingSession, detourProposal = detour,
-                        ) },
-                        onRefresh = { bookingsReload++ },
-                        recover = if (detour) ::loadDriverBookings else null,
-                    )
-                }
+                meetingAnswers.answerBooking(rateScope, driverBookings.firstOrNull { it.bookingId == bid },
+                    pid, ver, accept, meetingSession, meetingAnswerFailed, { bookingsReload++ }, ::loadDriverBookings)
             },
             debt = debt,
             debtPaying = debtPaying,

@@ -19,6 +19,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.DetourState
+import com.yuldash.app.data.MeetingPointApi
 import com.yuldash.app.data.detourKinds
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -78,7 +79,7 @@ private fun PassengerDetourContent(
         loading = true
         loadFailed = false
         try {
-            val result = ApiClient.getDetour(bookingId, owner)
+            val result = MeetingPointApi.detour(bookingId, owner)
             if (!current()) return
             result.onSuccess {
                 state = it
@@ -109,7 +110,7 @@ private fun PassengerDetourContent(
                 val apiError = problem as? ApiException
                 val retryable = problem != null && (apiError == null || apiError.status == 408 || apiError.status >= 500)
                 val proposal = command.proposal
-                val readback = if (retryable && proposal != null) ApiClient.readDetourProposal(bookingId, owner).getOrNull()
+                val readback = if (retryable && proposal != null) MeetingPointApi.readDetourProposal(bookingId, owner).getOrNull()
                     else null
                 if (!current()) return@launch
                 val recorded = proposal != null && readback?.proposalId == proposal.proposalId
@@ -194,7 +195,7 @@ private fun PassengerDetourContent(
                                 enabled = !locked,
                                 onClick = {
                                     submit(DetourCommand(
-                                        send = { ApiClient.fulfillDetour(bookingId, kind, agreement, boardingAt, owner) },
+                                        send = { MeetingPointApi.fulfillDetour(bookingId, kind, agreement, boardingAt, owner) },
                                         observed = { fresh ->
                                             val term = fresh.agreements[kind]
                                             fresh.boardingAt == boardingAt && term != null && term.proposalId == agreement.proposalId &&

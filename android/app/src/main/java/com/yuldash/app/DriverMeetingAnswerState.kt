@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.DriverBookingDto
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +26,21 @@ internal class DriverMeetingAnswerState(val isCurrent: () -> Boolean = { true })
     fun errorFor(id: Int, proposalId: String): String? = failures[id].takeIf { proposals[id] == proposalId }
     fun choiceFor(id: Int): Boolean = choices[id] ?: true
     fun retryFor(id: Int, proposalId: String): (() -> Unit)? = retries[id].takeIf { proposals[id] == proposalId }
+
+    fun answerBooking(
+        scope: CoroutineScope, booking: DriverBookingDto?, proposalId: String, version: Int, accept: Boolean,
+        owner: Long, fallback: String, onRefresh: () -> Unit, recover: suspend () -> Unit,
+    ) {
+        if (booking == null || booking.meetingVersion != version ||
+            booking.status !in listOf("confirmed", "onboard")) return
+        val proposal = booking.meetingProposal?.takeIf { it.proposalId == proposalId } ?: return
+        val detour = proposal.detourFallback != null
+        answer(scope, booking.bookingId, proposalId, accept, fallback,
+            request = { ApiClient.answerMeetingPoint(booking.bookingId, proposalId, version, accept, owner, detour) },
+            onRefresh = onRefresh,
+            recover = recover.takeIf { detour },
+        )
+    }
 
     fun answer(scope: CoroutineScope, id: Int, proposalId: String, accept: Boolean, fallback: String,
                request: suspend () -> Result<*>, onRefresh: () -> Unit, recover: (suspend () -> Unit)? = null) {
