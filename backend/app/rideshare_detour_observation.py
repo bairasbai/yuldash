@@ -34,6 +34,7 @@ class ObservedDetourGroup:
 def read_detour_observation(session: Session, ride_id: int) -> ObservedDetourGroup | None:
     """Read a complete candidate, distinguishing a checked empty group from lost members."""
     rows = session.exec(select(DetourGroupObservation, DetourGroupObservationMember).outerjoin(
+        DetourGroupObservationMember,
         DetourGroupObservationMember.ride_id == DetourGroupObservation.ride_id,
     ).where(DetourGroupObservation.ride_id == ride_id).execution_options(populate_existing=True)).all()
     if not rows:
@@ -57,7 +58,8 @@ def record_detour_observation_under_ride_lock(
     session: Session, ride: Ride, *, clock: Callable[[], datetime], config: Settings,
 ) -> ObservedDetourGroup | None:
     """Record a candidate in the caller's transaction, before taking other row locks or making changes."""
-    if not config.rideshare_enabled or not config.rideshare_detour_scheduled_observation_enabled:
+    if (type(ride.id) is not int or ride.id <= 0 or not config.rideshare_enabled
+            or not config.rideshare_detour_scheduled_observation_enabled):
         return None
     if session.exec(select(DetourGroupSnapshot.ride_id).where(DetourGroupSnapshot.ride_id == ride.id)).first() is not None:
         return None

@@ -1,4 +1,4 @@
-"""Private persistence for one sealed set of detour memberships per ride."""
+"""Private persistence for preliminary and sealed detour memberships."""
 
 from datetime import datetime
 
