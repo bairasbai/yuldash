@@ -137,6 +137,17 @@ def test_address_requires_same_graph_version_and_anchors(changed):
         router.measure_address((START,), PIN, (END,))
 
 
+@pytest.mark.parametrize("missing_version", [None, "", " "])
+def test_address_rejects_unversioned_graph_even_if_the_anchors_match(missing_version):
+    router, _ = _router(
+        _reply((START, END), (100,), (50,), version=missing_version),
+        _reply((START, PIN, END), (51, 51), (26, 26), version=missing_version),
+    )
+
+    with pytest.raises(DetourMeasurementUnavailable, match="^osrm_anchors_changed$"):
+        router.measure_address((START,), PIN, (END,))
+
+
 @pytest.mark.parametrize("changed_index", [0, 1, 2])
 def test_snap_radius_must_hold_even_for_trusted_anchors(changed_index):
     payload = _reply((STOP, PIN, STOP), (610, 410), (57, 39))

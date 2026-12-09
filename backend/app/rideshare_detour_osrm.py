@@ -115,7 +115,7 @@ def _parse_route(payload: dict, point_count: int, max_snap_meters: int) -> _Rout
     if version is not None and not isinstance(version, str):
         raise ValueError
     return _Route(_route_total(route, legs, "distance"), _route_total(route, legs, "duration"),
-                  tuple(snapped), version)
+                  tuple(snapped), version if version and version.strip() else None)
 
 
 class _OsrmDetourRouter:
@@ -158,7 +158,7 @@ class _OsrmDetourRouter:
         with self._client() as client:
             baseline = self._route(client, without_pin, through=True)
             via = self._route(client, with_pin, through=True)
-        if (baseline.data_version != via.data_version
+        if (not baseline.data_version or baseline.data_version != via.data_version
                 or baseline.snapped != via.snapped[:pin_index] + via.snapped[pin_index + 1:]):
             raise DetourMeasurementUnavailable("osrm_anchors_changed")
         extra_meters = via.meters - baseline.meters
