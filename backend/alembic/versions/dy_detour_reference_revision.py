@@ -123,7 +123,7 @@ def downgrade() -> None:
     elif connection.dialect.name == "sqlite":
         connection.exec_driver_sql(f"UPDATE {_OBSERVATION} SET ride_id = ride_id WHERE 0")
     if connection.exec_driver_sql(
-        f"SELECT 1 FROM {_OBSERVATION} WHERE reference_revision IS NOT NULL LIMIT 1",
+        f"SELECT 1 FROM {_OBSERVATION} LIMIT 1",
     ).scalar() is not None:
         raise RuntimeError("Refusing to remove revisions referenced by stored detour observations")
     if connection.dialect.name == "postgresql":
