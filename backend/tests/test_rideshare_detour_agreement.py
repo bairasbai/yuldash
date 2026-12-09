@@ -1,5 +1,6 @@
 """Consent on a detour uses the private meeting-point command and the ride's departure lock."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Barrier
@@ -8,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 from sqlmodel import Session
 
+from app import rideshare_detour
 from app.config import Settings, settings
 from app.db import engine
 from app.models import Booking, BookingStatus, Ride, UserRole
@@ -87,6 +89,15 @@ def test_detour_request_deadline_is_inclusive(client, trip, monkeypatch, kind, f
             assert not booking.meet_proposal and booking.meet_changes == booking.meet_version == 0
         plain = _propose(client, passenger, bid, point, kind=kind, fallback=None)
         assert plain.status_code == 200, plain.text
+        with Session(engine) as session:
+            assert "submission_proof" not in json.loads(session.get(Booking, bid).meet_proposal)
+    else:
+        with Session(engine) as session:
+            pending = json.loads(session.get(Booking, bid).meet_proposal)
+        assert pending["submission_proof"] == {
+            "submitted_at": moment.isoformat(),
+            "deadline_at": _submission_cutoff(rid, 180).isoformat(),
+        }
 
 
 def test_late_retry_preserves_the_pending_detour_and_driver_can_answer(client, trip, monkeypatch):
@@ -98,6 +109,9 @@ def test_late_retry_preserves_the_pending_detour_and_driver_can_answer(client, t
     created = _propose(client, passenger, bid, point)
     assert created.status_code == 200, created.text
 
+    with Session(engine) as session:
+        original_pending = session.get(Booking, bid).meet_proposal
+
     clock += timedelta(seconds=1)
     duplicate = _propose(client, passenger, bid, point)
     assert duplicate.status_code == 200 and duplicate.json()["already"] is True
@@ -108,6 +122,7 @@ def test_late_retry_preserves_the_pending_detour_and_driver_can_answer(client, t
     with Session(engine) as session:
         booking = session.get(Booking, bid)
         assert booking.meet_changes == booking.meet_version == 1
+        assert booking.meet_proposal == original_pending
 
     accepted = _agree(client, driver, bid)
     assert accepted.status_code == 200, accepted.text
@@ -121,6 +136,13 @@ def test_unset_detour_deadline_preserves_the_existing_window(client, trip, monke
     late = _submission_cutoff(rid, 1)
     monkeypatch.setattr(meeting, "utcnow", lambda: late)
     assert _propose(client, passenger, bid, point).status_code == 200
+    proof = {"submitted_at": late.isoformat(), "deadline_at": None}
+    with Session(engine) as session:
+        assert json.loads(session.get(Booking, bid).meet_proposal)["submission_proof"] == proof
+    assert _agree(client, driver, bid).status_code == 200
+    with Session(engine) as session:
+        signed = json.loads(session.get(Booking, bid).detour_agreements_json)
+        assert signed["pickup"]["submission_proof"] == proof
 
 
 def test_request_fallbacks_disappear_when_the_meeting_change_limit_is_reached(client, trip):
@@ -347,3 +369,141 @@ def test_detour_answer_serializes_with_recording_departure(client, trip, attempt
         assert datetime.fromisoformat(agreement["confirmed_at"]) <= datetime.fromisoformat(
             departure.json()["actual_departed_at"],
         )
+
+
+def test_admission_evidence_uses_the_same_setting_as_the_submission_guard(client, trip, monkeypatch):
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    cutoff = _submission_cutoff(rid, 120)
+    monkeypatch.setattr(meeting, "utcnow", lambda: cutoff)
+
+    class SettingsAtSubmission:
+        deadline_reads = 0
+
+        def __getattr__(self, name):
+            return getattr(settings, name)
+
+        @property
+        def rideshare_detour_request_deadline_minutes(self):
+            self.deadline_reads += 1
+            return 120 if self.deadline_reads == 1 else 180
+
+    config = SettingsAtSubmission()
+    monkeypatch.setattr(rideshare_detour, "settings", config)
+    response = _propose(client, passenger, bid, point)
+
+    assert response.status_code == 200, response.text
+    assert config.deadline_reads == 1
+    with Session(engine) as session:
+        proof = json.loads(session.get(Booking, bid).meet_proposal)["submission_proof"]
+        assert proof == {"submitted_at": cutoff.isoformat(), "deadline_at": cutoff.isoformat()}
+
+
+def test_admission_evidence_is_private_in_both_dtos_and_survives_new_ride_settings(client, trip, monkeypatch):
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", 120)
+    cutoff = _submission_cutoff(rid, 120)
+    monkeypatch.setattr(meeting, "utcnow", lambda: cutoff)
+    submission = _propose(client, passenger, bid, point)
+    assert submission.status_code == 200, submission.text
+    proof = {"submitted_at": cutoff.isoformat(), "deadline_at": cutoff.isoformat()}
+    assert "submission_proof" not in submission.json()["meeting_proposal"]
+
+    for actor in (driver, passenger):
+        details = client.get(f"/bookings/{bid}/details", headers=actor["auth"])
+        assert details.status_code == 200, details.text
+        assert "submission_proof" not in details.text and "deadline_at" not in details.text
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert json.loads(booking.meet_proposal)["submission_proof"] == proof
+        ride = session.get(Ride, rid)
+        ride.depart_at -= timedelta(minutes=15)
+        session.add(ride)
+        session.commit()
+
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", 180)
+    monkeypatch.setattr(meeting, "utcnow", lambda: cutoff + timedelta(seconds=1))
+    response = _agree(client, driver, bid)
+    assert response.status_code == 200, response.text
+    for actor in (driver, passenger):
+        state = client.get(f"/bookings/{bid}/detour", headers=actor["auth"])
+        assert state.status_code == 200, state.text
+        assert "submission_proof" not in state.json()["agreements"]["pickup"]
+        assert "deadline_at" not in state.text
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.meet_proposal == ""
+        assert json.loads(booking.detour_agreements_json)["pickup"]["submission_proof"] == proof
+
+
+def test_legacy_pending_can_be_agreed_but_does_not_infer_admission_evidence(client, trip, monkeypatch):
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    baseline = _submission_cutoff(rid, 180)
+    monkeypatch.setattr(meeting, "utcnow", lambda: baseline)
+    assert _propose(client, passenger, bid, point).status_code == 200
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        legacy = json.loads(booking.meet_proposal)
+        legacy.pop("submission_proof", None)
+        assert legacy["created_at"] == baseline.isoformat()
+        booking.meet_proposal = json.dumps(legacy)
+        session.add(booking)
+        session.commit()
+
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", 180)
+    assert _agree(client, driver, bid).status_code == 200
+    with Session(engine) as session:
+        assert "submission_proof" not in json.loads(session.get(Booking, bid).detour_agreements_json)["pickup"]
+
+
+@pytest.mark.parametrize("proof", [
+    None,
+    [],
+    {"submitted_at": "2026-12-09T09:00:00"},
+    {"deadline_at": None},
+    {"submitted_at": None, "deadline_at": None},
+    {"submitted_at": "2026-12-09", "deadline_at": None},
+    {"submitted_at": "2026-12-09T09:00:00Z", "deadline_at": None},
+    {"submitted_at": "2026-02-31T09:00:00", "deadline_at": None},
+    {"submitted_at": "2026-12-09T09:00:00", "deadline_at": 0},
+    {"submitted_at": "2026-12-09T09:00:00", "deadline_at": "2026-12-09T09:00:00+05:00"},
+    {"submitted_at": "2026-12-09T09:00:00.000001", "deadline_at": "2026-12-09T09:00:00"},
+    {"submitted_at": "2026-12-09T09:00:00", "deadline_at": None, "unknown": True},
+])
+def test_malformed_proposal_proof_is_not_promoted(proof):
+    booking = Booking(ride_id=1, passenger_id=2)
+    proposal = {"proposal_id": "test", "detour_fallback": "Ургаза",
+                "created_at": "2026-12-09T09:00:00", "submission_proof": proof}
+    term = json.loads(rideshare_detour.approved_terms(booking, "pickup", proposal, 1))["pickup"]
+
+    assert "submission_proof" not in term
+    assert term["proposal_id"] == "test" and term["proposal_version"] == 1
+
+
+def test_failed_submission_cas_and_closed_route_have_no_evidence_or_notification(client, trip, monkeypatch):
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    push_calls = []
+    monkeypatch.setattr(meeting, "_push", lambda *args, **kwargs: push_calls.append(args))
+    cutoff = _submission_cutoff(rid, 120)
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", 120)
+    monkeypatch.setattr(meeting, "utcnow", lambda: cutoff)
+
+    stale = _propose(client, passenger, bid, point, version=1)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "meeting_point_stale"
+    with Session(engine) as session:
+        booking, ride = session.get(Booking, bid), session.get(Ride, rid)
+        assert booking.meet_proposal == "" and booking.meet_changes == booking.meet_version == 0
+        ride.detour_requests_closed_at = cutoff
+        session.add(ride)
+        session.commit()
+
+    closed = _propose(client, passenger, bid, point)
+    assert closed.status_code == 409 and closed.json()["detail"]["code"] == "detour_route_locked"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.meet_proposal == "" and booking.detour_agreements_json == ""
+        assert booking.meet_changes == booking.meet_version == 0
+    assert push_calls == []

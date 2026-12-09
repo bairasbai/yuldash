@@ -28,7 +28,13 @@ internal class CommandIntent(
 
     enum class State { Unknown, Applied, Rejected, Closed }
     enum class Problem { Storage, Full, Unknown, Changed, Expired, Superseded, Gone, Closed, Rejected }
-    data class BookingTerms(val version: Long?, val forAnother: Boolean = false, val boardingAssistance: Boolean = false)
+    data class BookingTerms(
+        val version: Long?,
+        val forAnother: Boolean = false,
+        val boardingAssistance: Boolean = false,
+        val hasComposition: Boolean = false,
+        val publicCompositionWire: String? = null,
+    )
     data class Slot(
         val rideId: Int, val key: String, val hash: String, val createdAt: Long, val state: State,
         val bookingTerms: BookingTerms? = null,
@@ -53,7 +59,8 @@ internal class CommandIntent(
                 throw Failure(Problem.Superseded, prior)
             }
             if (prior.hash != hash || (prior.bookingTerms?.forAnother == true) != (bookingTerms?.forAnother == true) ||
-                (prior.bookingTerms?.boardingAssistance == true) != (bookingTerms?.boardingAssistance == true)) {
+                (prior.bookingTerms?.boardingAssistance == true) != (bookingTerms?.boardingAssistance == true) ||
+                (prior.bookingTerms?.hasComposition == true) != (bookingTerms?.hasComposition == true)) {
                 throw Failure(Problem.Changed, prior)
             }
             if (!canRetry(prior, clock())) throw Failure(Problem.Expired, prior)
@@ -81,7 +88,7 @@ internal class CommandIntent(
         if (index < 0) return false
         val current = rows[index]
         if (current.state != State.Unknown) return current.state == state
-        rows[index] = current.copy(state = state)
+        rows[index] = current.copy(state = state, bookingTerms = current.bookingTerms?.copy(publicCompositionWire = null))
         save(account, rows)
         return true
     }
@@ -97,7 +104,8 @@ internal class CommandIntent(
             val item = rows.getJSONObject(index)
             val terms = if (item.has("terms_version")) {
                 BookingTerms(if (item.isNull("terms_version")) null else item.getLong("terms_version"),
-                    item.optBoolean("for_another"), item.optBoolean("boarding_assistance"))
+                    item.optBoolean("for_another"), item.optBoolean("boarding_assistance"),
+                    item.opt("has_composition") == true, item.opt("public_composition_wire") as? String)
             } else null
             Slot(item.getInt("ride_id"), item.getString("key"), item.getString("hash"),
                 item.getLong("created"), State.valueOf(item.getString("state")), terms).also {
@@ -116,6 +124,8 @@ internal class CommandIntent(
                 item.put("terms_version", it.version ?: JSONObject.NULL)
                 if (it.forAnother) item.put("for_another", true)
                 if (it.boardingAssistance) item.put("boarding_assistance", true)
+                if (it.hasComposition) item.put("has_composition", true)
+                it.publicCompositionWire?.let { wire -> item.put("public_composition_wire", wire) }
             }
             array.put(item)
         }

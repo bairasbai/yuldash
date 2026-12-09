@@ -23,6 +23,8 @@ export interface PublicBookingSelection {
   largeBaggage?: boolean;
   routeDetour?: boolean;
   boardingAssistance?: true;
+  travelerCount?: number;
+  baggageSeats?: number;
 }
 export interface BookingCommand extends CommandSlot {
   rideId: number;
@@ -30,6 +32,7 @@ export interface BookingCommand extends CommandSlot {
   expectedTermsVersion?: number | null;
   forAnother?: true;
   boardingAssistance?: true;
+  withTravelerCount?: true;
   publicSelection?: PublicBookingSelection;
 }
 export interface RidePublication extends CommandSlot {
@@ -111,7 +114,7 @@ export function readPendingBookingCommands(owner: BookingCommandOwner): Promise<
 type Reservation = { status: "reserved" | "existing"; command: BookingCommand } | { status: "full" };
 export function reserveBookingCommand(
   owner: BookingCommandOwner, rideId: number, hash: string, replaceKey?: string, expectedTermsVersion?: number | null,
-  forAnother = false, publicSelection?: PublicBookingSelection, boardingAssistance = false,
+  forAnother = false, publicSelection?: PublicBookingSelection, boardingAssistance = false, withTravelerCount = false,
 ): Promise<Reservation> {
   return transaction<Reservation>(owner, rows => {
     const prior = rows.find(row => row.rideId === rideId);
@@ -129,6 +132,7 @@ export function reserveBookingCommand(
       ...(expectedTermsVersion !== undefined ? { expectedTermsVersion } : {}),
       ...(forAnother ? { forAnother: true as const } : {}),
       ...(boardingAssistance ? { boardingAssistance: true as const } : {}),
+      ...(withTravelerCount ? { withTravelerCount: true as const } : {}),
       ...(publicSelection ? { publicSelection } : {}),
     };
     updated.push(command);

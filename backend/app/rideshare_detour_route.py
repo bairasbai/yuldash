@@ -1,0 +1,305 @@
+"""Resolve ordered road anchors from an explicitly supplied, verified rideshare axis."""
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from .geo import fold, normalize_place
+from .models import Booking, BookingStatus, Ride, RideCategory, RideStatus
+from .ride_stops import _lookup_place, split_raw
+from .rideshare_detour import DetourKind
+from .rideshare_detour_osrm import DetourMeasurementUnavailable, Point
+
+
+@dataclass(frozen=True)
+class RoadAnchor:
+    place: str
+    point: Point = field(repr=False)
+
+
+@dataclass(frozen=True, repr=False)
+class AddressArea:
+    latitude: tuple[float, float]
+    longitude: tuple[float, float]
+
+    def is_valid(self) -> bool:
+        for bounds, limit in ((self.latitude, 90), (self.longitude, 180)):
+            if (not isinstance(bounds, tuple) or len(bounds) != 2
+                    or not all(type(value) in (int, float) for value in bounds)
+                    or not -limit <= bounds[0] < bounds[1] <= limit):
+                return False
+        return True
+
+    def contains(self, pin: Point) -> bool:
+        lat, lng = pin
+        return self.latitude[0] <= lat <= self.latitude[1] and self.longitude[0] <= lng <= self.longitude[1]
+
+
+@dataclass(frozen=True)
+class AddressSlot:
+    """A verified edge incident to a mandatory stop, for one kind of detour."""
+
+    stop: str
+    kind: DetourKind
+    edge: tuple[str, str]
+    area: AddressArea | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class AddressAxis:
+    """Server-owned ordered anchors and supported insertion edges."""
+
+    anchors: tuple[RoadAnchor, ...]
+    slots: tuple[AddressSlot, ...]
+
+
+@dataclass(frozen=True)
+class AddressRouteContext:
+    before: tuple[Point, ...] = field(repr=False)
+    after: tuple[Point, ...] = field(repr=False)
+    area: AddressArea | None = field(default=None, repr=False)
+
+_PlaceKey = tuple[str, str]
+
+
+def _unavailable() -> DetourMeasurementUnavailable:
+    return DetourMeasurementUnavailable("detour_route_unavailable")
+
+
+def _place_key(name: str, catalog: dict) -> _PlaceKey:
+    if not isinstance(name, str):
+        raise _unavailable()
+    rows = _lookup_place(catalog, name)
+    if len(rows) != 1:
+        raise _unavailable()
+    row = rows[0]
+    return fold(normalize_place(row.name_ru)), fold(row.district or "")
+
+
+def _point_is_valid(point: Point) -> bool:
+    if not isinstance(point, tuple) or len(point) != 2:
+        return False
+    lat, lng = point
+    return type(lat) in (float, int) and type(lng) in (float, int) and -90 <= lat <= 90 and -180 <= lng <= 180
+
+
+def _slot_splits(
+    slots: tuple[AddressSlot, ...], axis_places: tuple[_PlaceKey, ...], catalog: dict,
+) -> dict[tuple[_PlaceKey, DetourKind], tuple[int, AddressArea | None]]:
+    positions = {place: index for index, place in enumerate(axis_places)}
+    splits = {}
+    for slot in slots:
+        if not isinstance(slot, AddressSlot) or not isinstance(slot.edge, tuple) or len(slot.edge) != 2:
+            raise _unavailable()
+        area = slot.area
+        if area is not None and (not isinstance(area, AddressArea) or not area.is_valid()):
+            raise _unavailable()
+        place = _place_key(slot.stop, catalog)
+        if place not in axis_places[1:-1] or slot.kind not in ("pickup", "dropoff"):
+            raise _unavailable()
+        edge = tuple(positions.get(_place_key(name, catalog), -1) for name in slot.edge)
+        target = positions[place]
+        key = (place, slot.kind)
+        if -1 in edge or target not in edge or abs(edge[0] - edge[1]) != 1 or key in splits:
+            raise _unavailable()
+        splits[key] = max(edge), area
+    return splits
+
+
+def _booking_position(
+    name: str | None, route: tuple[_PlaceKey, ...], endpoint: int, catalog: dict,
+) -> int:
+    if name == "" or (name is None and len(route) == 2):
+        return endpoint
+    if name is None:
+        raise _unavailable()
+    place = _place_key(name, catalog)
+    if place not in route[1:-1]:
+        raise _unavailable()
+    return route.index(place)
+
+
+def _route_keys(ride: Ride, catalog: dict) -> tuple[_PlaceKey, ...]:
+    if not isinstance(catalog, dict) or not isinstance(ride.waypoints, str):
+        raise _unavailable()
+    return tuple(_place_key(name, catalog) for name in (ride.from_city, *split_raw(ride.waypoints), ride.to_city))
+
+
+def select_address_axis(ride: Ride, catalog: dict, axes: tuple[AddressAxis, ...]) -> AddressAxis:
+    route = _route_keys(ride, catalog)
+    matches = []
+    for axis in axes:
+        axis_places = tuple(_place_key(anchor.place, catalog) for anchor in axis.anchors)
+        if route == axis_places or route == axis_places[::-1]:
+            matches.append(axis)
+    if len(matches) != 1:
+        raise _unavailable()
+    return matches[0]
+
+
+def resolve_address_slot(
+    ride: Ride, booking: Booking, kind: DetourKind, catalog: dict, axis: AddressAxis | None = None,
+) -> AddressRouteContext:
+    """Return route slices for one supported detour in ride order, without routing."""
+    if ride.id is None or booking.ride_id != ride.id or kind not in ("pickup", "dropoff"):
+        raise _unavailable()
+    if not isinstance(axis, AddressAxis) or not isinstance(axis.anchors, tuple) or not isinstance(axis.slots, tuple):
+        raise _unavailable()
+    if not all(isinstance(anchor, RoadAnchor) for anchor in axis.anchors):
+        raise _unavailable()
+
+    route = _route_keys(ride, catalog)
+    axis_places = tuple(_place_key(anchor.place, catalog) for anchor in axis.anchors)
+    points = tuple(anchor.point for anchor in axis.anchors)
+    if (len(axis_places) < 3 or len(set(axis_places)) != len(axis_places)
+            or not all(_point_is_valid(point) for point in points) or len(set(points)) != len(points)):
+        raise _unavailable()
+    reverse = route == axis_places[::-1]
+    if route != axis_places and not reverse:
+        raise _unavailable()
+
+    pickup = _booking_position(booking.pickup_stop, route, 0, catalog)
+    dropoff = _booking_position(booking.dropoff_stop, route, len(route) - 1, catalog)
+    target = pickup if kind == "pickup" else dropoff
+    if pickup >= dropoff or target in (0, len(route) - 1):
+        raise _unavailable()
+
+    selection = _slot_splits(axis.slots, axis_places, catalog).get((route[target], kind))
+    if selection is None:
+        raise _unavailable()
+    split, area = selection
+    if reverse:
+        points = points[::-1]
+        split = len(points) - split
+    return AddressRouteContext(points[:split], points[split:], area)
+
+
+@dataclass(frozen=True)
+class AddressDetourAnswer:
+    driver_id: int
+    proposal_id: str
+    base_version: int
+    accept: bool
+    confirm_detour: bool
+
+
+@dataclass(frozen=True, repr=False)
+class AddressDetourSnapshot:
+    """Private values for measuring and then rechecking one driver answer."""
+
+    answer: AddressDetourAnswer
+    booking_id: int
+    ride_id: int
+    passenger_id: int
+    terms_version: int
+    booking_status: BookingStatus
+    ride_status: RideStatus
+    ride_category: RideCategory
+    route_detour: bool
+    driver_phase: str
+    confirmed_at: datetime | None
+    onboard_at: datetime | None
+    depart_at: datetime
+    actual_departed_at: datetime | None
+    route: tuple[_PlaceKey, ...]
+    pickup_stop: str | None
+    dropoff_stop: str | None
+    booked_span: tuple[int, int]
+    axis: AddressAxis
+    raw_proposal: str
+    pin: Point
+    context: AddressRouteContext
+
+
+def _saved_proposal(raw: str, passenger_id: int, proposal_id: str) -> dict:
+    if not isinstance(raw, str) or not raw:
+        raise _unavailable()
+    try:
+        proposal = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise _unavailable() from None
+    if (not isinstance(proposal, dict) or proposal.get("proposal_id") != proposal_id
+            or type(proposal.get("author_id")) is not int or proposal["author_id"] != passenger_id):
+        raise _unavailable()
+    return proposal
+
+
+def prepare_address_detour_snapshot(
+    ride: Ride, booking: Booking, answer: AddressDetourAnswer, *, catalog: dict,
+    axis: AddressAxis | None, agreement_enabled: bool, v52_policy_enabled: bool,
+) -> AddressDetourSnapshot:
+    """Resolve only a confirmed passenger's stored proposal before boarding or departure."""
+    if (agreement_enabled is not True or v52_policy_enabled is not True or booking.route_detour is not True
+            or ride.category in (RideCategory.parcel, RideCategory.cargo) or axis is None
+            or booking.id is None or ride.id is None or booking.ride_id != ride.id
+            or booking.status != BookingStatus.confirmed or booking.onboard_at is not None
+            or ride.status != RideStatus.active or ride.actual_departed_at is not None):
+        raise _unavailable()
+    if (type(answer.driver_id) is not int or answer.driver_id != ride.driver_id
+            or not isinstance(answer.proposal_id, str) or not answer.proposal_id
+            or type(answer.base_version) is not int or answer.base_version != booking.meet_version
+            or answer.accept is not True or answer.confirm_detour is not True):
+        raise _unavailable()
+
+    raw_proposal = booking.meet_proposal
+    proposal = _saved_proposal(raw_proposal, booking.passenger_id, answer.proposal_id)
+    kind = proposal.get("kind")
+    if kind not in ("pickup", "dropoff"):
+        raise _unavailable()
+    booked_stop = booking.pickup_stop if kind == "pickup" else booking.dropoff_stop
+    if not booked_stop or proposal.get("detour_fallback") != booked_stop:
+        raise _unavailable()
+    point = proposal.get("point")
+    if not isinstance(point, dict) or point.get("clear") is not False:
+        raise _unavailable()
+    pin = (point.get("lat"), point.get("lng"))
+    if not _point_is_valid(pin) or pin == (0, 0):
+        raise _unavailable()
+
+    context = resolve_address_slot(ride, booking, kind, catalog, axis)
+    if context.area is None or not context.area.contains(pin):
+        raise _unavailable()
+    route = _route_keys(ride, catalog)
+    return AddressDetourSnapshot(
+        answer=answer,
+        booking_id=booking.id,
+        ride_id=ride.id,
+        passenger_id=booking.passenger_id,
+        terms_version=ride.terms_version,
+        booking_status=booking.status,
+        ride_status=ride.status,
+        ride_category=ride.category,
+        route_detour=booking.route_detour,
+        driver_phase=booking.driver_phase,
+        confirmed_at=booking.confirmed_at,
+        onboard_at=booking.onboard_at,
+        depart_at=ride.depart_at,
+        actual_departed_at=ride.actual_departed_at,
+        route=route,
+        pickup_stop=booking.pickup_stop,
+        dropoff_stop=booking.dropoff_stop,
+        booked_span=(
+            _booking_position(booking.pickup_stop, route, 0, catalog),
+            _booking_position(booking.dropoff_stop, route, len(route) - 1, catalog),
+        ),
+        axis=AddressAxis(
+            tuple(RoadAnchor(anchor.place, anchor.point) for anchor in axis.anchors),
+            tuple(AddressSlot(slot.stop, slot.kind, slot.edge, slot.area) for slot in axis.slots),
+        ),
+        raw_proposal=raw_proposal,
+        pin=pin,
+        context=context,
+    )
+
+
+def recheck_address_detour_snapshot(
+    previous: AddressDetourSnapshot, ride: Ride, booking: Booking, *, catalog: dict,
+    axis: AddressAxis | None, agreement_enabled: bool, v52_policy_enabled: bool,
+) -> None:
+    """Use fresh models after waiting for the router; reject any changed snapshot."""
+    current = prepare_address_detour_snapshot(
+        ride, booking, previous.answer, catalog=catalog, axis=axis,
+        agreement_enabled=agreement_enabled, v52_policy_enabled=v52_policy_enabled,
+    )
+    if current != previous:
+        raise _unavailable()

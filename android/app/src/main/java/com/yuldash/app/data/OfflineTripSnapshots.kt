@@ -212,12 +212,10 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         return projection.details === value && projection.proof.verified() &&
             timeCurrent(projection.owner, value.bookingId, projection.stamp, projection.fingerprint)
     }
-    /** Exact accepted current DETAILS for public UI; grants no private or live permission. */
-    @Synchronized fun currentAcceptedDetails(value: BookingDetailsDto): Boolean {
-        val actual = details[value.bookingId] ?: return false
-        return actual.details === value && actual.proof.request.kind == SnapshotAuthorityKind.DETAILS &&
-            actual.proof.request.bookingId == value.bookingId && freshDetails(value) && proofCurrent(actual.proof)
-    }
+    @Synchronized fun currentAcceptedDetails(value: BookingDetailsDto): Boolean =
+        details[value.bookingId]?.matchesCurrentDetails(value, ::freshDetails, ::proofCurrent) == true
+    @Synchronized fun currentPendingPassengerDetails(value: BookingDetailsDto): Boolean =
+        details[value.bookingId]?.matchesPendingPassengerDetails(value, gate, ::freshDetails) == true
 
     @Synchronized fun privateDetails(value: BookingDetailsDto?): Boolean {
         value ?: return false

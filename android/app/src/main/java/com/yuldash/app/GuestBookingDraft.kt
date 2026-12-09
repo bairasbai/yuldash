@@ -17,6 +17,7 @@ internal data class GuestBookingDraft(
     val largeBaggage: Boolean = false,
     val routeDetour: Boolean = false,
     val boardingAssistance: Boolean = false,
+    val baggageSeats: Int = 0,
 ) {
     fun restore(ride: Ride): RestoredGuestBooking {
         val validSegment = segmentReady(ride, pickup, dropoff)
@@ -34,6 +35,7 @@ internal data class GuestBookingDraft(
             largeBaggage = largeBaggage,
             routeDetour = routeDetour,
             boardingAssistance = boardingAssistance,
+            baggageSeats = if (largeBaggage && !forAnother) boundedBaggageSeats(seats, baggageSeats) else 0,
             review = GuestBookingReview(
                 routeChanged = !validSegment || route != routePlaces(ride),
                 frontUnavailable = frontUnavailable,
@@ -57,6 +59,7 @@ internal data class RestoredGuestBooking(
     val largeBaggage: Boolean = false,
     val routeDetour: Boolean = false,
     val boardingAssistance: Boolean = false,
+    val baggageSeats: Int = 0,
 )
 
 internal data class GuestBookingReview(

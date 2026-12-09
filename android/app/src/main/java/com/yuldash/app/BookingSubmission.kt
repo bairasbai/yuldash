@@ -2,7 +2,11 @@ package com.yuldash.app
 
 import android.content.Context
 import android.widget.Toast
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.BookingCommandApi
+import com.yuldash.app.data.BookingCreatedDto
+import com.yuldash.app.data.MeetingPointInput
 
 /** Демо-поездка не бронируется; человек видит причину вместо молчащей кнопки. */
 internal fun bookingRideIdOrNotify(ride: Ride?, context: Context, language: AppLanguage): Int? {
@@ -24,3 +28,28 @@ internal fun bookingRideIdOrNotify(ride: Ride?, context: Context, language: AppL
  *  брони, чтобы открыть её, а не оставить человека с отказом (приёмка #189). */
 internal fun existingBookingIdOf(e: Throwable): Int? =
     (e as? ApiException)?.takeIf { it.status == 409 }?.detail?.optInt("booking_id", 0)?.takeIf { it > 0 }
+
+// Booking terms captured by the visible form must survive an account-safe exact retry.
+internal suspend fun submitDisplayedBooking(
+    ride: Ride, rideId: Int, generation: Long,
+    recovery: BookingRecoveryState, original: PreparedBookingRequest?,
+    seats: Int, payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
+    frontSeat: Boolean, pickupStop: String?, dropoffStop: String?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
+    travelerName: String?, largeBaggage: Boolean, routeDetour: Boolean, boardingAssistance: Boolean, baggageSeats: Int,
+    onPrepared: (String, String) -> Unit,
+): Result<BookingCreatedDto> {
+    if (original != null) return BookingCommandApi.repeatPrepared(rideId, original.wireBody, generation, original.key)
+    return ApiClient.bookWithStatus(
+        rideId, seats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat, pickupStop, dropoffStop,
+        // RS-02 А/Б: цена участка и версия условий, которые человек видел на экране.
+        expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price,
+        expectedTermsVersion = ride.termsVersion,
+        meeting = meeting, alighting = alighting, expectedGeneration = generation,
+        previousKey = recovery.slot?.key, retry = recovery.retry, onPrepared = onPrepared, travelerName = travelerName,
+        largeBaggage = ride.directBookingPolicyV52 && largeBaggage,
+        routeDetour = ride.directBookingPolicyV52 && routeDetour,
+        boardingAssistance = boardingAssistance,
+        baggageSeats = baggageSeats.takeIf { !recovery.retry && travelerName == null && ride.travelerCountAvailable },
+        publishedRoute = routePlaces(ride),
+    )
+}

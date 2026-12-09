@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.TripPassAuthorityFixture
 import com.yuldash.app.data.MemoryDiskPreferences
@@ -61,6 +62,8 @@ class BookingPendingRefreshTest {
     private val authenticationRequests = CopyOnWriteArrayList<String>()
     private val tokenA = TripPassAuthorityFixture.jwt(7)
     @Volatile private var serverStatus = "pending"
+    @Volatile private var withComposition = false
+    @Volatile private var detailsDenied = false
     private val phone = "+7 900 111-22-33"
     private val statuses = CopyOnWriteArrayList<String>()   // что экран сообщил наверх (YuldashApp.selectedBookingStatus)
 
@@ -112,7 +115,10 @@ class BookingPendingRefreshTest {
                     if (request.getHeader("Authorization") != "Bearer " + tokenA)
                         return MockResponse().setResponseCode(403).setBody("{}")
                     val body = when (request.path) {
-                        "/bookings/42/details" -> details()
+                        "/bookings/42/details" -> {
+                            if (detailsDenied) return MockResponse().setResponseCode(403).setBody("{}")
+                            details()
+                        }
                         "/bookings/42/boarding-code" -> """{"code":"4821"}"""
                         else -> return MockResponse().setResponseCode(404).setBody("{}")
                     }
@@ -148,7 +154,9 @@ class BookingPendingRefreshTest {
         return JSONObject().put("booking_id", 42).put("ride_id", 17).put("role", "passenger")
             .put("status", serverStatus).put("contact_unlocked", open)
             .put("from_city", "Город А").put("to_city", "Город Б").put("depart_at", "2031-02-03T09:00:00")
-            .put("driver_name", "Айдар").put("driver_car", "Lada Vesta").put("price", 700).put("seats", 1)
+            .put("driver_name", "Айдар").put("driver_car", "Lada Vesta").put("price", 700)
+            .put("seats", if (withComposition) 2 else 1)
+            .apply { if (withComposition) put("traveler_count", 1).put("baggage_seats", 1) }
             .put("driver_phone", if (open) phone else "").put("pickup", if (open) "Остановка «Школа»" else "")
             .toString()
     }
@@ -202,6 +210,37 @@ class BookingPendingRefreshTest {
         val after = detailsCalls()
         pump(40_000)
         assertEquals(after, detailsCalls())
+    }
+
+    @Test fun pendingCompositionIsVisibleWithoutPrivatePermissionAndDisappearsOnDenial() {
+        withComposition = true
+        owner.registry.currentState = Lifecycle.State.CREATED
+        render("pending")
+        compose.waitUntil(15_000) { statuses.lastOrNull() == "pending" }
+
+        val details = requireNotNull(OfflineTripSnapshots.projection(42)).details
+        assertTrue(OfflineTripSnapshots.freshDetails(details))
+        assertFalse(OfflineTripSnapshots.currentAcceptedDetails(details))
+        assertTrue(OfflineTripSnapshots.currentPendingPassengerDetails(details))
+        assertFalse(OfflineTripSnapshots.privateDetails(details))
+        assertFalse(OfflineTripSnapshots.allowsLive(42))
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Места для багажа · 1"))
+        compose.onNodeWithText("Пассажиры · 1").assertIsDisplayed()
+        compose.onNodeWithText("Места для багажа · 1").assertIsDisplayed()
+
+        OfflineTripSnapshots.gate.invalidate(requireNotNull(OfflineTripSnapshots.gate.ticket()), 42)
+        assertTrue(OfflineTripSnapshots.freshDetails(details))
+        assertFalse(OfflineTripSnapshots.currentPendingPassengerDetails(details))
+        detailsDenied = true
+        val denial = runBlocking { ApiClient.getBookingDetails(42).exceptionOrNull() }
+        assertEquals(403, (denial as? ApiException)?.status)
+        assertFalse(OfflineTripSnapshots.freshDetails(details))
+        assertNull(OfflineTripSnapshots.projection(42))
+        compose.waitUntil(15_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodesWithText("Места для багажа · 1").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onAllNodesWithText("Пассажиры · 1").assertCountEquals(0)
     }
 
     @Test fun confirmedBookingIsNotPolled() {

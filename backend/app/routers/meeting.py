@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -18,12 +19,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from .. import meeting_points, ride_reschedule, rideshare_detour, rideshare_detour_fallback
+from .. import geo, meeting_points, ride_reschedule, rideshare_detour, rideshare_detour_fallback
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
 from ..meeting_points import MeetingIn
 from ..models import Booking, BookingStatus, Ride, User
+from ..rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
+from ..rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
+from ..rideshare_detour_route import (
+    AddressDetourAnswer, AddressDetourSnapshot, prepare_address_detour_snapshot,
+    recheck_address_detour_snapshot, select_address_axis,
+)
 from ..security import current_user
 from ..services import booking_and_ride_for_user, lock_booking_and_ride_for_user, push_notification
 from ..timeutil import utcnow
@@ -257,7 +264,11 @@ def propose(body: ProposeIn, booking_id: int,
     now = utcnow()
     if body.detour_fallback is not None:
         rideshare_detour.require_requests_open(ride)
-        rideshare_detour.require_submission_window(ride, now)
+        deadline = rideshare_detour.require_submission_window(ride, now)
+        proposal["submission_proof"] = {
+            "submitted_at": now.isoformat(),
+            "deadline_at": deadline.isoformat() if deadline is not None else None,
+        }
     proposal_id = body.proposal_id or meeting_points.new_proposal_id()
     proposal.update({"proposal_id": proposal_id, "kind": body.kind,
                      "created_at": now.isoformat(), "author_id": user.id})
@@ -278,21 +289,99 @@ def propose(body: ProposeIn, booking_id: int,
     return _dto(session, booking_id, ride, user.id)
 
 
+def _detour_answer_already_saved(booking: Booking, body: AnswerIn) -> bool:
+    return body.confirm_detour and body.accept and any(
+        term["proposal_id"] == body.proposal_id and term["proposal_version"] == body.base_version
+        for term in rideshare_detour.agreements(booking).values()
+    )
+
+
+def _require_answer_driver(ride: Ride, viewer_id: int) -> None:
+    if ride.driver_id != viewer_id:
+        raise herr(403, "Отвечать на предложение может только водитель",
+                   "Тәҡдимгә тик йөрөтөүсе яуап бирә ала")
+
+
+def _detour_measurement_unavailable():
+    return herr(409, "Заезды на этом маршруте недоступны",
+                "Был маршрутта өҫтәмә инеүҙәр әлегә мөмкин түгел.", code="detour_route_unavailable")
+
+
+_AddressMeasurement = tuple[AddressMeasurementPolicy, AddressDetourSnapshot, Decimal]
+
+
+def _measure_pending_detour(
+    session: Session, ride: Ride, booking: Booking, consent: AddressDetourAnswer,
+) -> _AddressMeasurement | None:
+    try:
+        config = settings.model_copy()
+        policy = read_address_measurement_policy(config)
+        catalog = geo._entry(session)
+        axis = select_address_axis(ride, catalog, policy.axes)
+        snapshot = prepare_address_detour_snapshot(
+            ride, booking, consent, catalog=catalog, axis=axis,
+            agreement_enabled=config.rideshare_detour_agreement_enabled,
+            v52_policy_enabled=config.rideshare_booking_policy_v52,
+        )
+        router = configured_osrm_router(config)
+        if router is None:
+            return None
+        # End the read transaction before OSRM. Only detached values are used until re-locking.
+        session.rollback()
+        road = snapshot.context
+        extra_seconds = router.measure_address(road.before, snapshot.pin, road.after).extra_seconds
+        return policy, snapshot, extra_seconds
+    except DetourMeasurementUnavailable:
+        return None
+
+
+def _verify_address_measurement(
+    session: Session, ride: Ride, booking: Booking, measurement: _AddressMeasurement | None,
+) -> None:
+    if measurement is None:
+        raise _detour_measurement_unavailable()
+    before, snapshot, extra_seconds = measurement
+    try:
+        config = settings.model_copy()
+        policy = read_address_measurement_policy(config)
+        if policy != before:
+            raise _detour_measurement_unavailable()
+        catalog = geo._entry(session)
+        axis = select_address_axis(ride, catalog, policy.axes)
+        recheck_address_detour_snapshot(
+            snapshot, ride, booking, catalog=catalog, axis=axis,
+            agreement_enabled=config.rideshare_detour_agreement_enabled,
+            v52_policy_enabled=config.rideshare_booking_policy_v52,
+        )
+    except DetourMeasurementUnavailable:
+        raise _detour_measurement_unavailable() from None
+    if extra_seconds > policy.max_extra_seconds:
+        raise herr(409, "Заезды займут слишком много времени. Убери один.",
+                   "Өҫтәмә инеүҙәр оҙаҡҡа һуҙыла. Берәйһен алып ташла.", code="detour_duration_limit")
+
+
 @router.post("/bookings/{booking_id}/meeting-point/answer")
 def answer(body: AnswerIn, booking_id: int,
            user: User = Depends(current_user), session: Session = Depends(get_session)):
+    viewer_id = user.id
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
-    if ride.driver_id != user.id:
-        raise herr(403, "Отвечать на предложение может только водитель",
-                   "Тәҡдимгә тик йөрөтөүсе яуап бирә ала")
-    booking, ride = _relock(session, booking_id, ride.id)
-    if body.confirm_detour and body.accept and any(
-        term["proposal_id"] == body.proposal_id and term["proposal_version"] == body.base_version
-        for term in rideshare_detour.agreements(booking).values()
-    ):
-        return _dto(session, booking_id, ride, user.id, already=True)
+    _require_answer_driver(ride, viewer_id)
+    ride_id = ride.id
+    detour_consent = body.accept and body.confirm_detour
+    requires_measurement = detour_consent and settings.rideshare_detour_address_measurement_enabled
+    measurement = None
+    if requires_measurement and not _detour_answer_already_saved(booking, body):
+        consent = AddressDetourAnswer(viewer_id, body.proposal_id, body.base_version, body.accept, body.confirm_detour)
+        measurement = _measure_pending_detour(session, ride, booking, consent)
+
+    booking, ride = _relock(session, booking_id, ride_id)
+    if booking is None or ride is None or booking.ride_id != ride.id:
+        raise herr(404, "Бронь не найдена", "Урын һаҡлау табылманы")
+    _require_answer_driver(ride, viewer_id)
+    if _detour_answer_already_saved(booking, body):
+        return _dto(session, booking_id, ride, viewer_id, already=True)
     if not booking.meet_proposal and not body.confirm_detour:
-        return _dto(session, booking_id, ride, user.id, already=True)
+        return _dto(session, booking_id, ride, viewer_id, already=True)
     try:
         proposal = json.loads(booking.meet_proposal)
     except (ValueError, TypeError):
@@ -316,6 +405,8 @@ def answer(body: AnswerIn, booking_id: int,
         if fallback is not None:
             point = proposal["point"]
             rideshare_detour.require_fallback(booking, ride, kind, fallback, (point.get("lat"), point.get("lng")))
+            if requires_measurement or settings.rideshare_detour_address_measurement_enabled:
+                _verify_address_measurement(session, ride, booking, measurement)
             values["detour_agreements_json"] = rideshare_detour.approved_terms(
                 booking, kind, proposal, body.base_version,
             )
@@ -338,7 +429,7 @@ def answer(body: AnswerIn, booking_id: int,
     else:
         _push(session, booking.passenger_id, "Ответ водителя", "Йөрөтөүсөнөң яуабы",
               "Водитель оставил прежнее место — договоритесь в чате", "Йөрөтөүсе иҫке урынды ҡалдырҙы — чатта килешегеҙ", booking_id)
-    return _dto(session, booking_id, ride, user.id)
+    return _dto(session, booking_id, ride, viewer_id)
 
 
 @router.post("/bookings/{booking_id}/meeting-point/withdraw")

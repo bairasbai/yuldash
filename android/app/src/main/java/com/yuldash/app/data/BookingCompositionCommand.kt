@@ -1,0 +1,74 @@
+package com.yuldash.app.data
+
+import org.json.JSONObject
+
+internal const val BOOKING_COMPOSITION_UNAVAILABLE = "booking_traveler_count_unavailable"
+internal const val BOOKING_COMPOSITION_PATH = "/bookings/with-traveler-count/commands/v1"
+internal const val ASSISTED_BOOKING_COMPOSITION_PATH = "/bookings/with-boarding-assistance-and-traveler-count/commands/v1"
+
+private val publicCompositionFields = setOf(
+    "ride_id", "seats", "pickup_stop", "dropoff_stop", "expected_price", "expected_terms_version",
+    "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour",
+    "boarding_assistance", "traveler_count", "baggage_seats",
+)
+private val publicPlaceName = Regex("[\\p{L} .()\\-]+")
+private val placeLetter = Regex("\\p{L}")
+private val numberedPlacePrefix = Regex("(^| )[0-9]{1,2}-(?:е|й|я|се|сы)(?= |$)", RegexOption.IGNORE_CASE)
+
+internal fun bookingCompositionCounts(body: JSONObject, seats: Int): Pair<Int, Int>? {
+    val travelers = (body.opt("traveler_count") as? Int)?.takeIf { it in 1..seats } ?: return null
+    val baggage = (body.opt("baggage_seats") as? Int)?.takeIf { it == seats - travelers } ?: return null
+    return travelers to baggage
+}
+
+private fun optionalUnsignedInteger(body: JSONObject, key: String): Boolean = when (val value = body.opt(key)) {
+    null -> true
+    is Int -> value >= 0
+    is Long -> value >= 0
+    JSONObject.NULL -> key == "pay_amount"
+    else -> false
+}
+
+private fun publicCompositionStops(body: JSONObject, rideId: Int): Pair<String, String>? {
+    if (body.keys().asSequence().any { it !in publicCompositionFields } || body.opt("ride_id") != rideId) return null
+    val seats = (body.opt("seats") as? Int)?.takeIf { it in 1..8 } ?: return null
+    val (_, baggage) = bookingCompositionCounts(body, seats) ?: return null
+    val assisted = body.opt("boarding_assistance") == true
+    if ((baggage > 0 && body.opt("large_baggage") != true) ||
+        (body.has("boarding_assistance") && !assisted) ||
+        listOf("front_seat", "large_baggage", "route_detour").any { body.has(it) && body.opt(it) !is Boolean } ||
+        listOf("pay_amount", "expected_price", "expected_terms_version").any { !optionalUnsignedInteger(body, it) } ||
+        (body.has("pay_method") && body.opt("pay_method") !in setOf("cash", "sbp", "negotiate"))
+    ) return null
+    fun place(key: String): String? {
+        val name = body.opt(key) as? String ?: return null
+        if (name.length > 120 || !placeLetter.containsMatchIn(name)) return null
+        val cleaned = name.replace(numberedPlacePrefix, "$1")
+        return name.takeIf { publicPlaceName.matches(cleaned) }
+    }
+    val pickup = place("pickup_stop") ?: return null
+    val dropoff = place("dropoff_stop") ?: return null
+    return (pickup to dropoff).takeIf { pickup != dropoff }
+}
+
+/** Verify route membership before anything from this body can reach the command journal. */
+internal fun keepPublicCompositionWire(rideId: Int, wireBody: String, publishedRoute: List<String>): String? {
+    val (pickup, dropoff) = publicCompositionStops(JSONObject(wireBody), rideId) ?: return null
+    val start = publishedRoute.indexOf(pickup)
+    return wireBody.takeIf { start >= 0 && publishedRoute.indexOf(dropoff) > start }
+}
+
+/** Restore only a still-open command with the exact body and fingerprint originally prepared. */
+internal fun restorePublicCompositionWire(slot: CommandIntent.Slot, now: Long = System.currentTimeMillis()): String? {
+    val terms = slot.bookingTerms ?: return null
+    val wire = terms.publicCompositionWire ?: return null
+    if (!terms.hasComposition || terms.forAnother || slot.state != CommandIntent.State.Unknown ||
+        !CommandIntent.canRetry(slot, now)) return null
+    return runCatching {
+        val body = JSONObject(wire)
+        require(publicCompositionStops(body, slot.rideId) != null)
+        require((body.opt("boarding_assistance") == true) == terms.boardingAssistance)
+        val snapshot = bookingCommandSnapshot(slot.rideId, body, terms)
+        snapshot.wireBody?.takeIf { it == wire && snapshot.payloadHash == slot.hash }
+    }.getOrNull()
+}

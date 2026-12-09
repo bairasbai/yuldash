@@ -11,6 +11,25 @@ internal data class TripPrivateProjection(
     val codeProof: SnapshotNetworkProof? = null,
 ) {
     val fingerprint: String = privateTripFingerprint(details, pass)
+
+    /** Exact accepted current DETAILS for public UI; grants no private or live permission. */
+    fun matchesCurrentDetails(
+        value: BookingDetailsDto,
+        isFresh: (BookingDetailsDto) -> Boolean,
+        isCurrent: (SnapshotNetworkProof) -> Boolean,
+    ): Boolean = details === value && proof.request.kind == SnapshotAuthorityKind.DETAILS &&
+        proof.request.bookingId == value.bookingId && isFresh(value) && isCurrent(proof)
+
+    /** Accept only the epoch change caused by registering this exact pending reply. */
+    fun matchesPendingPassengerDetails(
+        value: BookingDetailsDto,
+        gate: SnapshotAuthorityGate,
+        isFresh: (BookingDetailsDto) -> Boolean,
+    ): Boolean = value.role == "passenger" && value.status == "pending" &&
+        matchesCurrentDetails(value, isFresh) {
+            val request = it.request
+            gate.current(request.ticket) && gate.beginRead(value.bookingId, request.kind)?.epoch == request.epoch + 1
+        }
 }
 
 /** Driver code never enters TripPass/JSON. Its lifetime belongs to the ORIGINAL DETAILS. */

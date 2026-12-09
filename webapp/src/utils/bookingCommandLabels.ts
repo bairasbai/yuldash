@@ -21,6 +21,8 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
       "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.");
     case "booking_traveler_no_minors": return appText("Водитель не берёт пассажиров младше 18 без взрослого рядом.",
       "Йөрөтөүсе оло кешеһеҙ 18-ҙән кесе юлсыларҙы алмай.");
+    case "booking_traveler_count_unavailable": return appText("Указать число людей в этой брони пока нельзя.",
+      "Был брондә кешеләр һанын әлегә күрһәтеп булмай.");
     case "booking_traveler_conflict": return appText("У тебя уже есть бронь с другими данными пассажира.",
       "Һинең юлсы мәғлүмәттәре икенсе булған бронең бар.");
     default: return appText("Сервер отклонил запрос на бронь.", "Сервер бронлау һорауын кире ҡаҡты.");

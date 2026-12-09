@@ -99,6 +99,8 @@ export default function RideDetailScreen() {
     minor: restoredSelection.minor, frontSeat: restoredSelection.frontSeat,
     ...(restoredSelection.forAnother && { forAnother: true }),
     ...(restoredSelection.largeBaggage && { largeBaggage: true }),
+    ...(restoredSelection.baggageSeats !== undefined && { baggageSeats: restoredSelection.baggageSeats }),
+    ...(restoredSelection.boardingAssistance && { boardingAssistance: true }),
     ...(restoredSelection.routeDetour && { routeDetour: true }),
   } : undefined;
   return <>

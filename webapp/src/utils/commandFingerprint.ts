@@ -42,19 +42,23 @@ function canonical(value: unknown, depth: number): string {
 }
 
 /** The serialized body is the snapshot to send with the key and hash. */
-export async function commandFingerprint(scope: string, targetId: number | null, body?: unknown) {
+export async function commandFingerprint(scope: string, targetId: number | null, body?: unknown, canonicalWire = false) {
   if (targetId !== null && !Number.isSafeInteger(targetId)) throw new TypeError("Invalid command target");
-  const wireBody = JSON.stringify(body, (_name, value: unknown) => {
+  const serialized = JSON.stringify(body, (_name, value: unknown) => {
     if (typeof value === "number" && !Number.isFinite(value)) {
       throw new TypeError("Invalid number in command JSON");
     }
     return value;
   });
   const encoder = new TextEncoder();
-  if (wireBody !== undefined && encoder.encode(wireBody).byteLength > MAX_BODY_BYTES) {
+  if (serialized !== undefined && encoder.encode(serialized).byteLength > MAX_BODY_BYTES) {
     throw new TypeError("Command JSON body is too large");
   }
-  const payload: unknown = wireBody === undefined ? null : JSON.parse(wireBody);
+  const payload: unknown = serialized === undefined ? null : JSON.parse(serialized);
+  const wireBody = canonicalWire && serialized !== undefined ? canonical(payload, 1) : serialized;
+  if (wireBody !== serialized && wireBody !== undefined && encoder.encode(wireBody).byteLength > MAX_BODY_BYTES) {
+    throw new TypeError("Command JSON body is too large");
+  }
   const envelope = canonical({ body: payload, scope, target_id: targetId }, 0);
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(envelope));
   const payloadHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");

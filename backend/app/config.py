@@ -102,6 +102,7 @@ class Settings(BaseSettings):
     taxi_worker_enabled: bool = True
     rideshare_enabled: bool = False
     rideshare_booking_policy_v52: bool = False
+    rideshare_booking_traveler_count_enabled: bool = False
     rideshare_boarding_assistance_enabled: bool = False
     rideshare_chat_media_retry_enabled: bool = False
     rideshare_seat_review_enabled: bool = False
@@ -114,6 +115,10 @@ class Settings(BaseSettings):
     rideshare_detour_agreement_enabled: bool = False
     rideshare_detour_request_deadline_minutes: int | None = Field(default=None, ge=120, le=180)
     rideshare_detour_route_lock_enabled: bool = False
+    rideshare_detour_address_measurement_enabled: bool = False
+    rideshare_detour_address_axes: str = Field(default="", repr=False)
+    # Keep env text for the address policy to validate without failing application startup.
+    rideshare_detour_address_limit_seconds: StrictInt | str | None = None
     rideshare_detour_fallback_enabled: bool = False
     rideshare_detour_osrm_enabled: bool = False
     rideshare_detour_osrm_url: str = ""

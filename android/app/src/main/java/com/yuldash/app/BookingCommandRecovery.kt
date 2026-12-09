@@ -20,10 +20,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BOOKING_COMPOSITION_UNAVAILABLE
 import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.BookingCommandOutcome
 import com.yuldash.app.data.BookingCreatedDto
 import com.yuldash.app.data.CommandIntent
+import com.yuldash.app.data.bookingCompositionCounts
+import com.yuldash.app.data.restorePublicCompositionWire
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -44,13 +47,23 @@ internal class BookingRecoveryState(val generation: Long) {
     val retry: Boolean get() = slot?.state == CommandIntent.State.Unknown
     val preparedRetry: PreparedBookingRequest? get() =
         preparedRequest?.takeIf { retry && slot?.key == it.key && slot?.rideId == it.rideId }
-    val canSubmit: Boolean get() = !loading && !needsFreshTerms &&
-        (!retry || slot?.bookingTerms?.forAnother != true || preparedRetry != null) &&
+    val needsOriginalBody: Boolean get() = retry &&
+        (slot?.bookingTerms?.let { it.forAnother || it.hasComposition } == true) && preparedRetry == null
+    val canSubmit: Boolean get() = !loading && !needsFreshTerms && !needsOriginalBody &&
         knownBooking?.status.let { it == null || it == "cancelled" }
     val guardianPhoneRejected: Boolean get() = !loading && when (problem) {
         CommandIntent.Problem.Rejected -> rejectionCode == "guardian_phone_invalid"
         null -> outcome?.let { it.state == CommandIntent.State.Rejected && it.rejectionCode == "guardian_phone_invalid" } == true
         else -> false
+    }
+
+    fun restore(saved: CommandIntent.Slot?) {
+        slot = saved
+        if (preparedRetry == null) {
+            preparedRequest = saved?.let { command ->
+                restorePublicCompositionWire(command)?.let { PreparedBookingRequest(command.rideId, command.key, it) }
+            }
+        }
     }
 
     fun apply(result: BookingCommandOutcome) {
@@ -76,7 +89,7 @@ internal class BookingRecoveryState(val generation: Long) {
         problem = error.problem
         rejectionCode = error.rejectionCode
         if (error.problem == CommandIntent.Problem.Rejected) requireFreshTerms(error.rejectionCode)
-        // Only the form that prepared this key can retain its body, and only in memory.
+        // Private values are available only to the form that prepared them, in memory.
         if (error.problem == CommandIntent.Problem.Unknown && prepared != null && failedSlot != null &&
             failedSlot.key == prepared.key && failedSlot.rideId == prepared.rideId && retry) {
             preparedRequest = prepared
@@ -88,7 +101,7 @@ internal class BookingRecoveryState(val generation: Long) {
 
     private fun requireFreshTerms(code: String?) {
         if (code in setOf("price_changed", "ride_terms_changed", "seats_not_enough", "booking_traveler_women_only",
-            "booking_traveler_no_minors", "pay_method_not_accepted", "ride_boarding_closed")) requireFreshTerms()
+            "booking_traveler_no_minors", "pay_method_not_accepted", "ride_boarding_closed", BOOKING_COMPOSITION_UNAVAILABLE)) requireFreshTerms()
     }
 
     fun requireFreshTerms() {
@@ -116,7 +129,7 @@ internal fun rememberBookingRecovery(rideId: Int?, generation: Long, current: ()
                 return@LaunchedEffect
             }.firstOrNull { it.rideId == rideId }
             if (!currentScreen()) return@LaunchedEffect
-            state.slot = saved
+            state.restore(saved)
             if (saved?.state in setOf(CommandIntent.State.Unknown, CommandIntent.State.Applied, CommandIntent.State.Rejected)) {
                 val command = checkNotNull(saved)
                 val result = BookingCommandApi.reconcileBookingCommand(generation, command, close = false)
@@ -147,7 +160,8 @@ internal fun BookingRecoveryActions(
         prepared?.let {
             val payload = JSONObject(it.wireBody)
             val stops = listOf(payload.optString("pickup_stop"), payload.optString("dropoff_stop"))
-            payload.optInt("seats") to stops.filter(String::isNotBlank).joinToString(" → ")
+            val seats = payload.optInt("seats")
+            Triple(seats, stops.filter(String::isNotBlank).joinToString(" → "), bookingCompositionCounts(payload, seats))
         }
     }
     fun active() = current() && ApiClient.isCurrentSession(state.generation)
@@ -184,9 +198,10 @@ internal fun BookingRecoveryActions(
                     Text(appText("Повторить", "Ҡабатлау"), color = CanonGreen, style = CanonBody)
                 }
             }
-            originalSelection?.let { (seats, route) ->
+            originalSelection?.let { (seats, route, composition) ->
                 if (route.isNotBlank()) Text(route, color = CanonText, style = CanonBody)
                 Text(appText("Количество мест", "Урындар һаны") + " · " + seats, color = CanonText, style = CanonBody)
+                composition?.let { (travelers, baggage) -> BookingCompositionSummary(travelers, baggage) }
             }
             state.knownBooking?.let { booking ->
                 TextButton(onClick = { ApiClient.runIfCurrentSession(state.generation) { if (active()) onOpen(booking) } },
@@ -267,6 +282,8 @@ internal fun guardianPhoneBookingError(): String =
 
 @Composable
 private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? = null): String = if (
+    code == BOOKING_COMPOSITION_UNAVAILABLE
+) bookingCompositionUnavailableText() else if (
     code == "booking_boarding_assistance_unavailable"
 ) appText("Просьба о помощи при посадке сейчас недоступна.", "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.") else if (
     code == "booking_traveler_unsupported"

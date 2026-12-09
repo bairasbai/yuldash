@@ -329,6 +329,7 @@ internal fun BookingScreen(
     largeBaggage: Boolean = false, onLargeBaggageChange: (Boolean) -> Unit = {},
     routeDetour: Boolean = false, onRouteDetourChange: (Boolean) -> Unit = {},
     boardingAssistance: Boolean = false, onBoardingAssistanceChange: (Boolean) -> Unit = {},
+    baggageSeats: Int = 0, onBaggageSeatsChange: (Int) -> Unit = {},
     trustedContacts: List<TrustedContact> = emptyList(),
     onTrustedContacts: () -> Unit = {},
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
@@ -528,7 +529,7 @@ internal fun BookingScreen(
         canRepeatOriginal -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
         bookingId == null && displayRide.boardingClosed -> appText("Посадка закрыта", "Ултыртыу ябылған")
         bookingId == null && !canCreateBooking -> appText("Мест нет", "Урын юҡ")
-        bookingId == null && recovery?.slot?.bookingTerms?.forAnother == true && recovery.retry ->
+        bookingId == null && recovery?.needsOriginalBody == true ->
             appText("Сначала проверь запрос", "Тәүҙә һорауҙы тикшер")
         bookingId == null && recovery?.retry == true -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
         bookingId == null && recovery?.outcome?.booking?.status == "cancelled" -> appText("Забронировать снова", "Яңынан бронларға")
@@ -540,6 +541,7 @@ internal fun BookingScreen(
     }
     val primaryEnabled = if (bookingId == null) !bookingBusy && recovery?.canSubmit != false &&
         (canRepeatOriginal || (canCreateBooking && requiredContactsReady && travelerReady &&
+            (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
             (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
             canBookSeats(segmentSeats, selectedSeats, bookingBusy) && segmentReady(ride, pickupStop, dropoffStop)))
         else !bookingBusy && (bookingPending || bookingCancelled || canOpenActiveTrip) &&
@@ -665,6 +667,7 @@ internal fun BookingScreen(
             if (details?.boardingAssistance == true) {
                 item(key = "boarding-assistance") { BoardingAssistanceNotice() }
             }
+            bookingCompositionItem(details)
             if (bookingPending) {
                 item { PendingBookingNotice(details?.manualRequestExpiresAt) }
             } else if (bookingCancelled) {
@@ -834,6 +837,10 @@ internal fun BookingScreen(
             if (bookingId == null && !canRepeatOriginal) {
                 if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
                     ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy)
+                }
+                if (!forAnother && (displayRide.travelerCountAvailable || baggageSeats > 0) && recovery?.retry != true) item {
+                    BookingCompositionPicker(selectedSeats, baggageSeats, largeBaggage,
+                        displayRide.travelerCountAvailable, !bookingBusy, onBaggageSeatsChange)
                 }
                 if ((displayRide.boardingAssistanceAvailable || boardingAssistance) &&
                     recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
@@ -1962,10 +1969,7 @@ internal fun ActiveTripContent(
             // Пассажир до посадки: номер водителя и точка встречи. Без сети они в паспорте ниже.
             pickupDetails?.takeIf { it.role in setOf("passenger", "driver") && it.status in setOf("pending", "confirmed", "onboard") }?.let { d -> item(key = "trip-pickup-stop") { BookingSegmentNote(d.pickupStop, d.dropoffStop, d.rideHasStops, d.fromCity, d.toCity) } }
             item(key = "trip-traveler") {
-                val details = authorityRevision.let { currentTripPrivateDetails(bookingId) }
-                visibleBookingTraveler(details?.traveler)?.let { name ->
-                    BookingTravelerText(name, details?.passengerName.takeIf { role == "driver" })
-                }
+                TripBookingParticipants(authorityRevision.let { currentTripPrivateDetails(bookingId) }, role)
             }
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
             if (bookingStatus == "confirmed" && liveTripAccess) activeControlCallItem(bookingId, controlNoShow, driverDecisions, ::isTripChatActive) { acceptBookingStatus("cancelled") }

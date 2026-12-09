@@ -1,12 +1,15 @@
 package com.yuldash.app
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EventSeat
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -94,6 +97,35 @@ class BookingDecisionBarNarrowTest {
             )
         }
     }
+
+    private fun driverActionsKeepWholeWords(language: AppLanguage, fontScale: Float) {
+        val assisted = mutableStateOf(false)
+        compose.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(
+                    LocalAppLanguage provides language,
+                    LocalDensity provides Density(LocalDensity.current.density, fontScale),
+                ) {
+                    Box(Modifier.padding(horizontal = CanonSpace.md)) {
+                        ManualBookingDriverActions("Тест", assisted.value, true, {}, {})
+                    }
+                }
+            }
+        }
+        for (needsHelp in listOf(false, true)) {
+            compose.runOnIdle { assisted.value = needsHelp }
+            compose.waitForIdle()
+            assertWholeWords(if (language == AppLanguage.Ba) {
+                if (needsHelp) "Раҫлау һәм ярҙам итеү" else "Раҫлау"
+            } else {
+                if (needsHelp) "Подтвердить и помочь" else "Подтвердить"
+            })
+            assertWholeWords(if (language == AppLanguage.Ba) "Кире ҡағыу" else "Отклонить")
+        }
+    }
+
+    @Test fun driverActionsKeepWholeWordsAtLargeFontRu() = driverActionsKeepWholeWords(AppLanguage.Ru, 1.35f)
+    @Test fun driverActionsKeepWholeWordsAtLargeFontBa() = driverActionsKeepWholeWords(AppLanguage.Ba, 1.35f)
 
     @Test fun narrowBarKeepsWholeWordsRu() = noWordIsBroken(AppLanguage.Ru)
     @Test fun narrowBarKeepsWholeWordsBa() = noWordIsBroken(AppLanguage.Ba)

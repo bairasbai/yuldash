@@ -1625,7 +1625,7 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
     trips = (trips_agg or {}).get(ride.driver_id, 0)                       # F8: завершённых поездок водителя
     since = member_since(drv.created_at if drv else None)   # F8: «С нами с <мес год>», месяц местный
     from .ride_seats import legs_free, stop_prices_out   # лениво: ride_seats → ride_stops → services (круг)
-    from .ride_booking_policy import boarding_assistance_enabled, uses_v52_policy
+    from .ride_booking_policy import boarding_assistance_enabled, traveler_count_enabled, uses_v52_policy
     policy_v52 = uses_v52_policy(ride)
     from .ride_timetable import boarding_minutes
     return RideOut(
@@ -1635,6 +1635,7 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
         has_departed=ride.actual_departed_at is not None,
         direct_booking_policy_v52=policy_v52,
         boarding_assistance_available=policy_v52 and boarding_assistance_enabled(),
+        traveler_count_available=policy_v52 and traveler_count_enabled(),
         segment_price=ride.price,            # участок не выбран — полная цена; в ленте перекрывается
         **ride.model_dump(exclude={"actual_departed_at", "created_at", "women_only"}),
         # Отметка «только женщины» — не поле, а ОБЕЩАНИЕ, и держится оно на подтверждении

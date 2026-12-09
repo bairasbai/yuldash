@@ -46,6 +46,7 @@ import RideSeatReviewAction from "../components/RideSeatReviewAction";
 import DriverPassengers from "../components/DriverPassengers";
 import RideShareNote from "../components/RideShareNote";
 import DeclineBookingButton from "../components/DeclineBookingButton";
+import { BookingCompositionSummary } from "../components/BookingComposition";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { SubHeader } from "./ConsentsScreen";
 import { useAuth } from "../auth/AuthProvider";
@@ -616,6 +617,7 @@ export default function DriverCabinetScreen() {
                   </p>}
                   {/* Просьба о переднем месте — до решения: водитель знает, кого куда посадит. */}
                   <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops} from={b.from_city} to={b.to_city} />
+                  <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
                   {b.manual_request_expires_at && (
                     <p className="act-card__text">
                       {appText("Подтверди до", "Раҫлау ваҡыты")} {formatWhen(b.manual_request_expires_at, ru)}

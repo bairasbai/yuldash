@@ -90,6 +90,7 @@ const ALL_SUITES = [
   { test: "ride-booking-path-test", src: null, out: null, bundle: false },
   { test: "command-fingerprint-test", src: null, out: null, bundle: false },
   { test: "booking-command-retry-test", src: null, out: null, bundle: false },
+  { test: "booking-composition-test", src: null, out: null, bundle: false },
   { test: "driver-booking-decision-test", src: null, out: null, bundle: false },
   { test: "driver-pay-settings-test", src: null, out: null, bundle: false },
   { test: "driver-bank-recipient-test", src: null, out: null, bundle: false },
