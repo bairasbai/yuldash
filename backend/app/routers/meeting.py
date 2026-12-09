@@ -11,9 +11,9 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -114,12 +114,13 @@ def _lock_fallback_booking(session: Session, booking_id: int, user: User) -> tup
 
 @router.get("/bookings/{booking_id}/detour/fallback-offer")
 def read_fallback_offer(booking_id: int, response: Response, user: User = Depends(current_user),
-                        session: Session = Depends(get_session)):
+                        session: Session = Depends(get_session),
+                        offer_id: Annotated[str | None, Query(min_length=1, max_length=40)] = None):
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
-    state = rideshare_detour_fallback.state(booking, ride)
-    state["can_propose"] = state["can_propose"] and ride.driver_id == user.id
     response.headers["Cache-Control"] = "no-store"
-    return state
+    if offer_id is not None:
+        return {"receipt": rideshare_detour_fallback.read_receipt(booking, offer_id)}
+    return rideshare_detour_fallback.state(booking, ride, driver=ride.driver_id == user.id)
 
 
 @router.post("/bookings/{booking_id}/detour/fallback-offer")

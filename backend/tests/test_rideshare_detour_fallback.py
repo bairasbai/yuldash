@@ -12,7 +12,7 @@ from app.config import Settings, settings
 from app.db import engine
 from app.models import Booking, BookingStatus, LedgerEntry, Payment, Ride
 from app.ride_stops import VILLAGE_KINDS, stop_point
-from app.routers import bookings, rides
+from app.routers import bookings, meeting, rides
 from app.timeutil import utcnow
 from test_rideshare_detour_agreement import _agree, _propose
 from test_rideshare_detour_emergency import _depart, agreed_trip as agreed_fixture, trip as trip_fixture
@@ -87,6 +87,14 @@ def test_actor_roles_and_private_projection(client, enabled, user_factory):
     body = _proposal(bid)
 
     _require_response(client.get(_path(bid), headers=unrelated["auth"]), 403)
+    driver_view = _require_response(client.get(_path(bid), headers=driver["auth"]))
+    assert driver_view["can_propose"] and driver_view["pending"] is None
+    assert driver_view["targets"] == [
+        {"kind": "pickup", "agreement_id": body["agreement_id"],
+         "agreement_version": body["agreement_version"], "fallback": "Ургаза"}
+    ]
+    passenger_view = _require_response(client.get(_path(bid), headers=passenger["auth"]))
+    assert not passenger_view["can_propose"] and not passenger_view["can_accept"] and passenger_view["targets"] == []
     _require_response(_propose_fallback(client, passenger, bid, body), 403)
     receipt = _propose_fallback(client, driver, bid, body)
     assert receipt.headers["cache-control"] == "no-store"
@@ -96,6 +104,8 @@ def test_actor_roles_and_private_projection(client, enabled, user_factory):
         state = client.get(_path(bid), headers=actor["auth"])
         assert state.headers["cache-control"] == "no-store"
         assert state.json()["can_propose"] is can_propose
+        assert state.json()["can_accept"] is (actor is passenger)
+        assert state.json()["targets"] == []
         assert state.json()["pending"]["fallback"] == "Ургаза"
         assert {"lat", "lng", "note", "landmark_id", "driver_id", "passenger_id"}.isdisjoint(state.json()["pending"])
 
@@ -106,6 +116,46 @@ def test_actor_roles_and_private_projection(client, enabled, user_factory):
     _require_response(_answer(client, passenger, bid, _decision(body, "withdraw")), 403)
     _require_response(_answer(client, unrelated, bid, _decision(body)), 403)
     assert _term(bid, "pickup")
+
+
+def test_role_scoped_receipt_stays_minimal_after_departure_and_never_changes_state(client, enabled, user_factory):
+    driver, passenger, rid, bid = enabled
+    unrelated = user_factory("Другой пассажир")
+    body = _proposal(bid)
+    params = {"offer_id": body["offer_id"]}
+    assert _require_response(client.get(_path(bid), headers=driver["auth"], params=params)) == {"receipt": None}
+    offered = _require_response(_propose_fallback(client, driver, bid, body))
+    assert _require_response(client.get(_path(bid), headers=passenger["auth"], params=params)) == {"receipt": offered}
+    decided = _require_response(_answer(client, passenger, bid, _decision(body, "decline")))
+    _depart(client, driver, rid)
+
+    for actor in (driver, passenger):
+        result = client.get(_path(bid), headers=actor["auth"], params=params)
+        assert result.headers["cache-control"] == "no-store"
+        assert _require_response(result) == {"receipt": decided}
+        unknown = client.get(_path(bid), headers=actor["auth"], params={"offer_id": "unrelated-offer"})
+        assert unknown.headers["cache-control"] == "no-store"
+        assert _require_response(unknown) == {"receipt": None}
+    _require_response(client.get(_path(bid), headers=unrelated["auth"], params=params), 403)
+    _require_response(client.get(_path(bid), params=params), 401)
+    assert _term(bid, "pickup")
+
+
+def test_rollout_switch_between_read_write_and_answer(client, enabled, monkeypatch):
+    driver, passenger, _, bid = enabled
+    body = _proposal(bid)
+    assert _require_response(client.get(_path(bid), headers=driver["auth"]))["targets"]
+    monkeypatch.setattr(settings, "rideshare_detour_fallback_enabled", False)
+    _require_response(_propose_fallback(client, driver, bid, body), 404)
+    params = {"offer_id": body["offer_id"]}
+    assert _require_response(client.get(_path(bid), headers=driver["auth"], params=params)) == {"receipt": None}
+    monkeypatch.setattr(settings, "rideshare_detour_fallback_enabled", True)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    monkeypatch.setattr(settings, "rideshare_detour_fallback_enabled", False)
+    view = _require_response(client.get(_path(bid), headers=passenger["auth"]))
+    assert view["can_accept"] and view["pending"]["offer_id"] == body["offer_id"]
+    accepted = _require_response(_answer(client, passenger, bid, _decision(body)))
+    assert _require_response(client.get(_path(bid), headers=driver["auth"], params=params)) == {"receipt": accepted}
 
 
 @pytest.mark.parametrize(("kind", "unchanged"), [("pickup", "dropoff"), ("dropoff", "pickup")])
@@ -204,7 +254,8 @@ def test_failed_choice_keeps_offer_and_agreement_then_works_after_flag_off(clien
     refusal = _require_response(_answer(client, passenger, bid, _decision(body)), 409)
     assert refusal["detail"]["code"] == "detour_fallback_meeting_pending"
     assert _term(bid, "pickup")
-    assert _require_response(client.get(_path(bid), headers=passenger["auth"]))["pending"]["decision"] is None
+    view = _require_response(client.get(_path(bid), headers=passenger["auth"]))
+    assert view["pending"]["decision"] is None and not view["can_accept"]
     with Session(engine) as session:
         stored = session.get(Booking, bid)
         stored.meet_proposal = ""
@@ -299,6 +350,70 @@ def _competing_calls(first, second, install_pause):
             return first_call.result(timeout=24), second_call.result(timeout=24)
     finally:
         event.remove(engine, "before_cursor_execute", observe_lock)
+
+
+def _pause_first_fallback_lock(monkeypatch, pause):
+    lock = meeting._lock_fallback_booking
+    started = Event()
+
+    def lock_then_pause(*args):
+        result = lock(*args)
+        if not started.is_set():
+            started.set()
+            pause()
+        return result
+
+    monkeypatch.setattr(meeting, "_lock_fallback_booking", lock_then_pause)
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+def test_receipt_can_be_missing_while_exact_post_is_still_running(client, enabled, monkeypatch):
+    driver, _, _, bid = enabled
+    body = _proposal(bid)
+    params = {"offer_id": body["offer_id"]}
+
+    def repeat_after_read():
+        lookup = client.get(_path(bid), headers=driver["auth"], params=params)
+        assert _require_response(lookup) == {"receipt": None}
+        return _propose_fallback(client, driver, bid, body)
+
+    first, retry = _competing_calls(
+        lambda: _propose_fallback(client, driver, bid, body), repeat_after_read,
+        lambda pause: _pause_first_fallback_lock(monkeypatch, pause),
+    )
+    receipt = _require_response(first)
+    assert receipt == {"offer_id": body["offer_id"], "revision": 1}
+    assert _require_response(retry) == receipt
+    assert _require_response(client.get(_path(bid), headers=driver["auth"], params=params)) == {"receipt": receipt}
+    assert _require_response(client.get(_path(bid), headers=driver["auth"]))["revision"] == 1
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("peer_first", [False, True], ids=["accept-first", "peer-first"])
+@pytest.mark.parametrize("peer_action", ["withdraw", "propose"])
+def test_accept_serializes_with_withdraw_or_replacement_offer(client, enabled, monkeypatch, peer_first, peer_action):
+    driver, passenger, _, bid = enabled
+    body = _proposal(bid)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    replacement = _proposal(bid, offer_id="competing-replacement", expected_revision=1)
+
+    def accept():
+        return _answer(client, passenger, bid, _decision(body))
+
+    def compete():
+        if peer_action == "withdraw":
+            return _answer(client, driver, bid, _decision(body, "withdraw"))
+        return _propose_fallback(client, driver, bid, replacement)
+
+    calls = (compete, accept) if peer_first else (accept, compete)
+    first, second = _competing_calls(*calls, lambda pause: _pause_first_fallback_lock(monkeypatch, pause))
+    accept_result, peer_result = (second, first) if peer_first else (first, second)
+    expected = "withdraw" if peer_first and peer_action == "withdraw" else "accept"
+    assert sorted([accept_result.status_code, peer_result.status_code]) == [200, 409]
+    assert _require_response(accept_result if expected == "accept" else peer_result)["decision"] == expected
+    receipt = _require_response(client.get(_path(bid), headers=driver["auth"], params={"offer_id": body["offer_id"]}))
+    assert receipt["receipt"]["decision"] == expected
+    assert (_term(bid, "pickup") is None) == (expected == "accept")
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")

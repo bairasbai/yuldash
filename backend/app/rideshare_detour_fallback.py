@@ -111,17 +111,35 @@ def _pending(booking: Booking, ride: Ride, history: list[Offer]) -> Offer | None
     return last if last.decision is None and _original_fallback(booking, ride, last) == last.fallback else None
 
 
-def state(booking: Booking, ride: Ride) -> dict:
+def state(booking: Booking, ride: Ride, *, driver: bool) -> dict:
     _require_stage(booking, ride)
     history = _history(booking)
     pending = _pending(booking, ride, history)
-    can_propose = (settings.rideshare_detour_fallback_enabled and rideshare_detour.enabled(booking, ride)
-                   and len(history) < settings.meeting_point_max_changes and pending is None
-                   and any(_known_fallback(booking, ride, kind, term)
-                           for kind, term in rideshare_detour.agreements(booking).items()))
-    if not can_propose and pending is None and not history:
+    targets = []
+    if (settings.rideshare_detour_fallback_enabled and rideshare_detour.enabled(booking, ride)
+            and len(history) < settings.meeting_point_max_changes and pending is None):
+        for kind, term in rideshare_detour.agreements(booking).items():
+            fallback = _known_fallback(booking, ride, kind, term)
+            if fallback is not None:
+                targets.append({"kind": kind, "agreement_id": term["proposal_id"],
+                                "agreement_version": term["proposal_version"], "fallback": fallback})
+    if not targets and pending is None and not history:
         raise _not_available()
-    return {"revision": len(history), "can_propose": can_propose, "pending": pending}
+    return {
+        "revision": len(history), "can_propose": driver and bool(targets),
+        "targets": targets if driver else [], "pending": pending,
+        "can_accept": not driver and pending is not None and not booking.meet_proposal,
+    }
+
+
+def read_receipt(booking: Booking, offer_id: str) -> dict | None:
+    offer = next((item for item in _history(booking) if item.offer_id == offer_id), None)
+    if offer is None:
+        return None
+    receipt = offer.receipt()
+    if offer.decision is not None:
+        receipt["decision"] = offer.decision
+    return receipt
 
 
 def propose(booking: Booking, ride: Ride, actor_id: int, body: NewOffer) -> dict:
