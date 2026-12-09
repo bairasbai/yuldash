@@ -49,16 +49,24 @@ def require_open(booking: Booking, ride: Ride) -> None:
                    "Юлға сыҡҡас, өҫтәмә инеү шарттары үҙгәрмәй", code="detour_departed")
 
 
-def submission_window_open(ride: Ride, now: datetime) -> bool:
+def _submission_deadline(ride: Ride) -> datetime | None:
     minutes = settings.rideshare_detour_request_deadline_minutes
-    return minutes is None or now <= ride.depart_at - timedelta(minutes=minutes)
+    return None if minutes is None else ride.depart_at - timedelta(minutes=minutes)
 
 
-def require_submission_window(ride: Ride, now: datetime) -> None:
-    if not submission_window_open(ride, now):
+def submission_window_open(ride: Ride, now: datetime) -> bool:
+    deadline = _submission_deadline(ride)
+    return deadline is None or now <= deadline
+
+
+def require_submission_window(ride: Ride, now: datetime) -> datetime | None:
+    """Return the exact deadline used to admit this request."""
+    deadline = _submission_deadline(ride)
+    if deadline is not None and now > deadline:
         raise herr(409, "Срок запроса на заезд прошёл. Уточни место встречи в чате.",
                    "Өҫтәмә инеүҙе һорау ваҡыты үтте. Осрашыу урынын чатта аныҡла.",
                    code="detour_request_deadline")
+    return deadline
 
 
 def require_requests_open(ride: Ride) -> None:
@@ -127,6 +135,7 @@ def visible_agreements(booking: Booking) -> dict:
         if _fulfilled_at(term, boarding) is None:
             term.pop("fulfilled_at", None)
         term.pop("fulfilled_boarding_at", None)
+        term.pop("submission_proof", None)
     return terms
 
 
@@ -177,6 +186,30 @@ def require_completion(booking: Booking) -> None:
                    code="detour_fulfillment_required")
 
 
+def _proof_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    # The submission server writes canonical timestamps in the app's naive UTC format.
+    return moment if moment.tzinfo is None and moment.isoformat() == value else None
+
+
+def _submission_proof(raw: object) -> dict | None:
+    if not isinstance(raw, dict) or raw.keys() != {"submitted_at", "deadline_at"}:
+        return None
+    submitted = _proof_time(raw["submitted_at"])
+    if submitted is None:
+        return None
+    if raw["deadline_at"] is not None:
+        deadline = _proof_time(raw["deadline_at"])
+        if deadline is None or submitted > deadline:
+            return None
+    return raw
+
+
 def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int) -> str:
     terms = agreements(booking)
     terms[kind] = {
@@ -185,6 +218,9 @@ def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: in
         "fallback": proposal["detour_fallback"],
         "confirmed_at": utcnow().isoformat(),
     }
+    proof = _submission_proof(proposal.get("submission_proof"))
+    if proof is not None:
+        terms[kind]["submission_proof"] = proof
     return json.dumps(terms, ensure_ascii=False, sort_keys=True)
 
 
