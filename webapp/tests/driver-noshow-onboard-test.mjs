@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const h = (globalThis.__drvPax = { states: [], si: 0, refs: [], ri: 0, effects: [], fetches: 0, noShows: [], arrivings: [], gpsDone: [], pendingStages: [] });
 const modules = {
-  react: `const h=globalThis.__drvPax; export function useState(v){const i=h.si++; if(!(i in h.states))h.states[i]=typeof v==='function'?v():v; return [h.states[i],x=>h.states[i]=typeof x==='function'?x(h.states[i]):x]}; export function useRef(v){const i=h.ri++;return h.refs[i]??=( {current:v} )}; export const useEffect=fn=>{h.effects.push(fn)}; export const useCallback=fn=>fn;`,
+  react: `const h=globalThis.__drvPax; export function useState(v){const i=h.si++; if(!(i in h.states))h.states[i]=typeof v==='function'?v():v; return [h.states[i],x=>h.states[i]=typeof x==='function'?x(h.states[i]):x]}; export function useRef(v){const i=h.ri++;return h.refs[i]??=( {current:v} )}; export const useEffect=fn=>{h.effects.push(fn)}; export const useLayoutEffect=useEffect; export const useCallback=fn=>fn;`,
   "react/jsx-runtime": `export const Fragment='fragment'; export const jsx=(type,props,key)=>({type,props:props??{},key}); export const jsxs=jsx;`,
   lang: `export const useLang=()=>({lang:'ru',appText:(ru,ba)=>{if(!ba||!ba.trim())throw new Error('одноязычная строка: '+ru);return ru},t:k=>k});`,
   stageRecovery: `export const DriverStageRecovery="DriverStageRecovery";`,
