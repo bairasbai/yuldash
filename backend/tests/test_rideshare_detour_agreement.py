@@ -121,6 +121,25 @@ def test_unset_detour_deadline_preserves_the_existing_window(client, trip, monke
     assert _propose(client, passenger, bid, point).status_code == 200
 
 
+def test_detour_checks_the_deadline_after_reacquiring_the_ride_lock(client, trip, monkeypatch):
+    driver, passenger, rid, bid, point = trip
+    _confirm(client, driver, bid)
+    monkeypatch.setattr(settings, "rideshare_detour_request_deadline_minutes", 120)
+    clock = _submission_cutoff(rid, 120)
+    monkeypatch.setattr(meeting, "utcnow", lambda: clock)
+    original_relock = meeting._relock
+
+    def relock_after_cutoff(session, booking_id, ride_id):
+        nonlocal clock
+        locked = original_relock(session, booking_id, ride_id)
+        clock += timedelta(microseconds=1)
+        return locked
+
+    monkeypatch.setattr(meeting, "_relock", relock_after_cutoff)
+    response = _propose(client, passenger, bid, point)
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "detour_request_deadline"
+
+
 @pytest.mark.parametrize("value", [119, 181, 120.5])
 def test_detour_request_deadline_rejects_invalid_intervals(value):
     with pytest.raises(ValidationError, match="rideshare_detour_request_deadline_minutes"):
