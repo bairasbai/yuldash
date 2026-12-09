@@ -131,7 +131,7 @@ def test_cap_failure_after_meeting_cas_rolls_back_every_write(client, cap_answer
 
 
 @POSTGRES
-@pytest.mark.parametrize("change", ["route_withdrawn", "rate", "expires"])
+@pytest.mark.parametrize("change", ["route_withdrawn", "rate", "expires", "composition"])
 def test_driver_must_recheck_after_osrm_before_any_write(client, cap_answer_case, monkeypatch, change):
     driver, passenger, _, booking_id, point, scope, clock = cap_answer_case
     offer, body, _ = _start(client, cap_answer_case, monkeypatch)
@@ -142,6 +142,12 @@ def test_driver_must_recheck_after_osrm_before_any_write(client, cap_answer_case
             assert withdrawn.status_code == 200, withdrawn.text
         elif change == "rate":
             monkeypatch.setattr(settings, "rideshare_detour_cap_rate_generation", 6)
+        elif change == "composition":
+            with Session(engine) as session:
+                booking = session.get(Booking, booking_id)
+                booking.seats = 2
+                booking.traveler_count = 2
+                session.commit()
         else:
             clock[0] += timedelta(seconds=120)
 
@@ -186,3 +192,26 @@ def test_concurrent_exact_driver_answers_produce_one_receipt_and_one_notice(clie
         saved = session.exec(select(DetourCapReceipt).where(DetourCapReceipt.offer_id == offer["offer_id"])).all()
         assert len(saved) == 1
         assert session.get(PendingDetourCap, offer["offer_id"]) is None
+
+@POSTGRES
+def test_disabled_cap_and_other_account_cannot_finish_a_new_paid_answer(client, cap_answer_case, monkeypatch, user_factory):
+    driver, passenger, _, booking_id, _, _, _ = cap_answer_case
+    offer, body, requests = _start(client, cap_answer_case, monkeypatch)
+    outsider = user_factory("Посторонний водитель")
+    assert _answer(client, booking_id, outsider, body).status_code == 403
+    assert _answer(client, booking_id, passenger, body).status_code == 403
+    monkeypatch.setattr(settings, "rideshare_detour_cap_http_enabled", False)
+    assert _answer(client, booking_id, driver, body).status_code == 409
+    assert len(requests) == 2
+    with Session(engine) as session:
+        assert session.get(Booking, booking_id).meet_proposal
+        assert session.get(PendingDetourCap, offer["offer_id"]).passenger_confirmed_at is not None
+
+
+def test_ordinary_decline_remains_available_with_cap_flag_on(client, cap_answer_case):
+    driver, _, _, booking_id, _, scope, _ = cap_answer_case
+    rejected = _answer(client, booking_id, driver, {**scope, "accept": False})
+    assert rejected.status_code == 200, rejected.text
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        assert not booking.meet_proposal and rideshare_detour.agreements(booking) == {}
