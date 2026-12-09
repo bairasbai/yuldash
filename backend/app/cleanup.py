@@ -15,7 +15,7 @@ import time
 from calendar import timegm
 from datetime import timedelta
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import DateTime, bindparam, text
 
 from .config import settings
 from .db import engine
@@ -172,7 +172,7 @@ _ALLOWED_TABLES = frozenset({
     "analyticsevent", "waitlistentry", "pricecomplaint",
     "pretripcheck", "carphotocheck", "taxiworkday", "dailydigestlog", "textflag", "recentplace",
     "familysmslog", "authsession", "webpushsubscription", "ridesharebankrecipientsetup",
-    "routewatchevent", "routewatchnotice",
+    "routewatchevent", "routewatchnotice", "pendingdetourcap",
 })
 
 
@@ -220,6 +220,7 @@ def _rules(now):
          "AND NOT EXISTS (SELECT 1 FROM ridesharebankcheckout b WHERE b.recipient_version = "
          "ridesharebankrecipientsetup.result_version))",
          {"c": now - BANK_RECIPIENT_RECEIPT_WINDOW, "now": now}),
+        ("истёкшие оферты заездов", "pendingdetourcap", "expires_at <= :now", {"now": now}),
         ("показы/клики рекламы >90д", "adevent", "created_at < :c", {"c": cut(ADEVENT_DAYS)}),
         ("причины отказа от офферов >90д", "offerdecline", "created_at < :c", {"c": cut(DECLINE_DAYS)}),
         ("брошенные водителем заказы >90д", "drivercancel", "at < :c", {"c": cut(DRIVER_CANCEL_DAYS)}),
@@ -356,6 +357,14 @@ def _rules(now):
 _BATCH = 2000   # чанк удаления: короткая транзакция вместо одной длинной блокировки на всю таблицу
 
 
+def _retention_statement(sql, table):
+    statement = text(sql)
+    if table == "pendingdetourcap":
+        # SQLite stores SQLModel timestamps with fractional seconds, including .000000.
+        statement = statement.bindparams(bindparam("now", type_=DateTime()))
+    return statement
+
+
 def _delete_batched(table, where, params):
     """Удаляем чанками по _BATCH — каждый чанк своя короткая транзакция (не держим долгий лок и
     не раздуваем WAL на больших таблицах вроде message/notification). `id IN (SELECT ... LIMIT)`
@@ -371,8 +380,10 @@ def _delete_batched(table, where, params):
     }
     columns = keys.get(table, "id")
     locator = f"({columns})" if table in keys else columns
-    sql = text(f"DELETE FROM {table} WHERE {locator} IN "
-               f"(SELECT {columns} FROM {table} WHERE {where} LIMIT :_batch){recheck}")
+    sql = _retention_statement(
+        f"DELETE FROM {table} WHERE {locator} IN "
+        f"(SELECT {columns} FROM {table} WHERE {where} LIMIT :_batch){recheck}", table,
+    )
     lock_bookings = table == "booking" and engine.dialect.name == "postgresql"
     if lock_bookings:
         # A bank checkout can attach while cleanup is running. Skip locked rows and
@@ -1025,7 +1036,8 @@ def main():
         try:
             if DRY:
                 with engine.begin() as conn:
-                    n = conn.execute(text(f"SELECT count(*) FROM {table} WHERE {where}"), params).scalar() or 0
+                    query = _retention_statement(f"SELECT count(*) FROM {table} WHERE {where}", table)
+                    n = conn.execute(query, params).scalar() or 0
                 print(f"  {label}: удалилось бы {n}")
             else:
                 n = _delete_batched(table, where, params)   # чанками: короткие транзакции, без долгого лока
