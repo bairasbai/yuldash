@@ -10,10 +10,12 @@ from sqlalchemy import delete
 from sqlmodel import Session, select
 
 from .config import Settings
-from .models import Ride
+from .models import Booking, BookingStatus, Ride
 from .rideshare_detour_group import OpenDetourMember
 from .rideshare_detour_snapshot import lock_detour_group_inputs
-from .rideshare_detour_snapshot_models import DetourGroupObservation, DetourGroupObservationMember, DetourGroupSnapshot
+from .rideshare_detour_snapshot_models import (
+    DetourGroupObservation, DetourGroupObservationChange, DetourGroupObservationMember, DetourGroupSnapshot,
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -24,6 +26,8 @@ class ObservedDetourGroup:
     cutoff_at: datetime
     observed_at: datetime
     axes_fingerprint: str
+    generation: int
+    changes_tracked: bool
     members: tuple[OpenDetourMember, ...]
 
     @property
@@ -50,8 +54,19 @@ def read_detour_observation(session: Session, ride_id: int) -> ObservedDetourGro
         return None
     return ObservedDetourGroup(
         observation.ride_id, observation.ride_terms_version, observation.planned_depart_at,
-        observation.cutoff_at, observation.observed_at, observation.axes_fingerprint, members,
+        observation.cutoff_at, observation.observed_at, observation.axes_fingerprint,
+        observation.generation, observation.changes_tracked, members,
     )
+
+
+def first_detour_observation_change(session: Session, ride_id: int) -> datetime | None:
+    """Read the first recorded mutation for the current generation, if any."""
+    return session.exec(select(DetourGroupObservationChange.first_change_at).join(
+        DetourGroupObservation, DetourGroupObservation.ride_id == DetourGroupObservationChange.ride_id,
+    ).where(
+        DetourGroupObservation.ride_id == ride_id,
+        DetourGroupObservationChange.generation == DetourGroupObservation.generation,
+    )).one_or_none()
 
 
 def record_detour_observation_under_ride_lock(
@@ -64,7 +79,11 @@ def record_detour_observation_under_ride_lock(
     if session.exec(select(DetourGroupSnapshot.ride_id).where(DetourGroupSnapshot.ride_id == ride.id)).first() is not None:
         return None
     previous = session.get(DetourGroupObservation, ride.id, populate_existing=True)
-    inputs = lock_detour_group_inputs(session, ride, config=config)
+    # A mutation can make a previously ineligible booking eligible. Lock the whole set before starting a generation.
+    bookings = session.exec(select(Booking).where(Booking.ride_id == ride.id)
+                            .order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
+    detours = [booking for booking in bookings if booking.route_detour and booking.status == BookingStatus.confirmed]
+    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=detours)
     if inputs is None:
         return None
     observed_at = clock()
@@ -79,6 +98,8 @@ def record_detour_observation_under_ride_lock(
         previous = DetourGroupObservation(ride_id=ride.id)
     else:
         session.execute(delete(DetourGroupObservationMember).where(DetourGroupObservationMember.ride_id == ride.id))
+        session.execute(delete(DetourGroupObservationChange).where(DetourGroupObservationChange.ride_id == ride.id))
+        previous.generation += 1
     previous.ride_terms_version = ride.terms_version
     previous.planned_depart_at = ride.depart_at
     previous.cutoff_at = inputs.cutoff_at

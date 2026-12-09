@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, Column
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, false
 from sqlmodel import Field, SQLModel
 
 
@@ -46,6 +46,7 @@ class DetourGroupSnapshotMember(SQLModel, table=True):
 
 class DetourGroupObservation(SQLModel, table=True):
     __table_args__ = (
+        CheckConstraint("generation > 0", name="ck_detour_observation_generation"),
         CheckConstraint(
             "ride_terms_version >= 0 AND observed_at < cutoff_at AND cutoff_at < planned_depart_at "
             "AND member_count >= 0 AND length(axes_fingerprint) = 64",
@@ -60,6 +61,8 @@ class DetourGroupObservation(SQLModel, table=True):
     observed_at: datetime
     axes_fingerprint: str = Field(max_length=64)
     member_count: int
+    generation: int = Field(default=1, sa_column=Column(BigInteger, nullable=False, server_default="1"))
+    changes_tracked: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
 
 
 class DetourGroupObservationMember(SQLModel, table=True):
@@ -79,3 +82,13 @@ class DetourGroupObservationMember(SQLModel, table=True):
     booking_meet_version: int
     kind: str = Field(max_length=7)
     proposal_version: int
+
+
+class DetourGroupObservationChange(SQLModel, table=True):
+    __table_args__ = (
+        CheckConstraint("generation > 0", name="ck_detour_observation_change_generation"),
+    )
+
+    ride_id: int = Field(primary_key=True, foreign_key="detourgroupobservation.ride_id", ondelete="CASCADE")
+    generation: int = Field(sa_column=Column(BigInteger, primary_key=True))
+    first_change_at: datetime
