@@ -349,6 +349,10 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
     }
     private fun prepareTarget() = if (chain == Chain.BOOKING) prepareBooking(a) else prepareCompleted(a)
     private fun rememberOtherWindow() {
+        if (chain == Chain.COMPLETED && releaseRoles.count > 0) {
+            // Both navigation and the active screen start a role read. The receipt can render first.
+            awaitUi { reads(b).count { it == "/bookings/${b.id}/role" } == 2 }
+        }
         otherDetails = OfflineTripSnapshots.projection(22)?.details
         otherHistory = actualHistory(22)
         otherReads = reads(b)

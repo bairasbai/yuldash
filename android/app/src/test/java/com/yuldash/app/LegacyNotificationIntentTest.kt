@@ -9,6 +9,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.FcmService
+import com.yuldash.app.data.OfflineTripSnapshots
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -113,8 +117,20 @@ class LegacyNotificationIntentTest {
         ApiClient.saveToken(tokenA);deliver(c,Intent(old));assertEmpty(c)
     }
     @Test fun missingRecipientGuestCannotCreateAnUnboundPrivateRecord() {
-        ApiClient.logout();val c=create(intent("booking_done"));assertEmpty(c)
-        ApiClient.saveToken(tokenB);deliver(c,Intent(context,MainActivity::class.java));assertEmpty(c)
+        ApiClient.logout()
+        val c = create(intent("booking_done"))
+        assertEmpty(c)
+
+        // The next account cannot enter while the previous account's offline data is being cleared.
+        runBlocking {
+            withTimeout(5_000) {
+                while (!OfflineTripSnapshots.ensureResetCommitted()) delay(10)
+            }
+        }
+
+        ApiClient.saveToken(tokenB)
+        deliver(c, Intent(context, MainActivity::class.java))
+        assertEmpty(c)
     }
     @Test fun unknownLocalIdentityCannotAcceptAnExplicitRecipient() {
         ApiClient.saveToken("opaque-session");assertEmpty(create(intent("request","11")))
