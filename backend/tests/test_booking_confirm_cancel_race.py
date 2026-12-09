@@ -200,11 +200,7 @@ def test_seats_conflict_names_the_own_booking(client, user_factory):
 def test_no_show_and_cancel_in_the_same_second_return_seats_once(client, user_factory, monkeypatch):
     """Водитель жмёт «Не пришёл», пассажир в ту же секунду — «Отменить» (приёмка #189): места возвращаются
     один раз, причина отмены пассажира не затирается «неявкой»."""
-    from datetime import timedelta
-
     from app.routers.bookings import NO_SHOW_WAIT
-    from app.timeutil import utcnow
-from app.trust_service import INSIDER_LEVEL
 
     driver = user_factory("NoShowRaceDriver", role=UserRole.driver)
     passenger = user_factory("NoShowRacePassenger")
