@@ -458,7 +458,7 @@ def cancel_upcoming_after_suspension(session: Session, user_id: int) -> int:
       • каждому задетому человеку — запись в Центр уведомлений и пуш на двух языках.
 
     Чего НЕ делаем — и это важно:
-      • поездку, которая уже началась (время выезда прошло), не рвём: люди могут быть в дороге,
+      • поездку, которая уже началась (фактический выезд отмечен или плановое время прошло), не рвём: люди могут быть в дороге,
         и оставить их посреди трассы опаснее, чем довезти;
       • брони со статусом `onboard` не трогаем по той же причине — человек уже в машине;
       • `cancelled_by` оставляем пустым. Отменил не человек, а решение разбора; запиши мы туда
@@ -477,36 +477,63 @@ def cancel_upcoming_after_suspension(session: Session, user_id: int) -> int:
 
     now = utcnow()
     задето = 0
-
-    def _снять_бронь(b: Booking) -> None:
-        b.status = BookingStatus.cancelled
-        b.cancelled_at = now
-        b.cancelled_by = None          # решение разбора, а не человек (см. док-строку)
-        b.cancel_reason = "safety"
-        session.add(b)
-
-    # 1) Он за рулём: будущие рейсы снимаем целиком. Под замком и перечитанными: встречное «Снять
-    #    поездку» или подъём не должны разойтись с паузой (порядок по id — без взаимной блокировки).
-    рейсы = session.exec(select(Ride).where(
-        Ride.driver_id == user_id,
+    ожидающие = (BookingStatus.pending, BookingStatus.confirmed)
+    мои_рейсы = select(Booking.ride_id).where(
+        Booking.passenger_id == user_id, Booking.status.in_(ожидающие),
+    )
+    будущие = select(Ride).where(
         Ride.status == RideStatus.active,
         Ride.depart_at > now,
-    ).order_by(Ride.id).with_for_update().execution_options(populate_existing=True)).all()
+        Ride.actual_departed_at.is_(None),
+        or_(Ride.driver_id == user_id, Ride.id.in_(мои_рейсы)),
+    ).order_by(Ride.id)
+
+    # Все Ride раньше Booking. Две встречные паузы берут рейсы в одном порядке.
+    if session.get_bind().dialect.name == "sqlite":
+        первый = session.exec(будущие.with_only_columns(Ride.id).limit(1)).first()
+        if первый is not None:
+            ride_reschedule.lock_sqlite_ride(session, первый)
+    рейсы = session.exec(будущие.with_for_update().execution_options(populate_existing=True)).all()
     пассажирам: list[tuple[int, str, int]] = []
+    водителям: list[tuple[int, str, int]] = []
     поднятые = []
+    снят_рейс = False
+
     for ride in рейсы:
-        ride.status = RideStatus.cancelled
-        session.add(ride)
-        if ride.boosted_until and ride.boosted_until > now:
-            поднятые.append(ride)
-        for b in session.exec(select(Booking).where(
-            Booking.ride_id == ride.id,
-            Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed]),
-        ).with_for_update().execution_options(populate_existing=True)).all():
-            _снять_бронь(b)
-            пассажирам.append((b.passenger_id, f"{ride.from_city} → {ride.to_city}", b.id))
+        за_рулём = ride.driver_id == user_id
+        бронь_рейса = select(Booking).where(Booking.ride_id == ride.id, Booking.status.in_(ожидающие))
+        if not за_рулём:
+            бронь_рейса = бронь_рейса.where(Booking.passenger_id == user_id)
+        брони = session.exec(бронь_рейса.order_by(Booking.id).with_for_update()
+                             .execution_options(populate_existing=True)).all()
+        снято_в = utcnow()
+        if (ride.status != RideStatus.active or ride.actual_departed_at is not None
+                or ride.depart_at is None or ride.depart_at <= снято_в):
+            continue
+
+        if за_рулём:
+            ride.status = RideStatus.cancelled
+            session.add(ride)
+            снят_рейс = True
+            if ride.boosted_until and ride.boosted_until > now:
+                поднятые.append(ride)
+        for b in брони:
+            держала_место = ride_seats.holds_seat(b)
+            b.status = BookingStatus.cancelled
+            b.cancelled_at = снято_в
+            b.cancelled_by = None     # решение разбора, а не человек
+            b.cancel_reason = "safety"
+            session.add(b)
+            маршрут = f"{ride.from_city} → {ride.to_city}"
+            if за_рулём:
+                пассажирам.append((b.passenger_id, маршрут, b.id))
+            else:
+                if держала_место:
+                    ride_seats.release(session, ride.id, ride_seats.span(ride, b.pickup_stop, b.dropoff_stop), b.seats)
+                водителям.append((ride.driver_id, маршрут, b.id))
+
     if поднятые:
-        # Строка водителя — последней и мягким замком, как в `rides.cancel_ride`.
+        # Строка водителя последняя, как в rides.cancel_ride. Формула переноса прежняя.
         водитель = session.exec(select(User).where(User.id == user_id).with_for_update(key_share=True)
                                 .execution_options(populate_existing=True)).first()
         профиль = session.exec(select(SafetyProfile).where(SafetyProfile.user_id == user_id)).first()
@@ -516,26 +543,7 @@ def cancel_upcoming_after_suspension(session: Session, user_id: int) -> int:
                 stash_boost_credit(водитель, ride, now, usable_from=конец_паузы)
             session.add(водитель)
 
-    # 2) Он пассажир: его места в чужих будущих рейсах освобождаем — иначе «пауза» означала бы
-    #    только «нельзя забронировать новое», и водитель ждал бы отстранённого на остановке.
-    водителям: list[tuple[int, str, int]] = []
-    мои_брони = session.exec(select(Booking).where(
-        Booking.passenger_id == user_id,
-        Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed]),
-    )).all()
-    for b in мои_брони:
-        ride = session.get(Ride, b.ride_id)
-        if not ride or ride.status != RideStatus.active or not ride.depart_at or ride.depart_at <= now:
-            continue
-        held_seat = ride_seats.holds_seat(b)
-        _снять_бронь(b)
-        # RS-02 А: пауза пассажира возвращает его место на участке брони — иначе «свободно =
-        # всего − занято» расходилось с правдой живых броней (дыра найдена разбором RS-02).
-        if held_seat:
-            ride_seats.release(session, ride.id, ride_seats.span(ride, b.pickup_stop, b.dropoff_stop), b.seats)
-        водителям.append((ride.driver_id, f"{ride.from_city} → {ride.to_city}", b.id))
-
-    if not рейсы and not водителям:
+    if not снят_рейс and not водителям:
         return 0
     # Атомарно: поездки, брони и остаток поднятия — одной транзакцией. Коммитим и когда предупреждать
     # некого: раньше поездку без броней до базы доводил лишь следующий commit вызывающего — страховка,
