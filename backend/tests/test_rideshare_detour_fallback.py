@@ -273,10 +273,12 @@ def test_an_exact_receipt_can_replay_after_done_but_changed_payload_cannot(clien
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
 @pytest.mark.parametrize("departure_first", [False, True], ids=["fallback-first", "departure-first"])
-def test_departure_and_passenger_choice_serialize_in_both_orders(client, enabled, monkeypatch, departure_first):
+@pytest.mark.parametrize("operation", ["propose", "accept", "withdraw"])
+def test_departure_and_fallback_operations_serialize_in_both_orders(client, enabled, monkeypatch, departure_first, operation):
     driver, passenger, rid, bid = enabled
     body = _proposal(bid)
-    _require_response(_propose_fallback(client, driver, bid, body))
+    if operation != "propose":
+        _require_response(_propose_fallback(client, driver, bid, body))
     first_locked, second_at_lock, release = Event(), Event(), Event()
 
     def controlled_clock():
@@ -293,17 +295,20 @@ def test_departure_and_passenger_choice_serialize_in_both_orders(client, enabled
     def depart():
         return client.post(f"/rides/{rid}/depart", headers=driver["auth"])
 
-    def accept():
-        return _answer(client, passenger, bid, _decision(body))
+    def change_fallback():
+        if operation == "propose":
+            return _propose_fallback(client, driver, bid, body)
+        actor = passenger if operation == "accept" else driver
+        return _answer(client, actor, bid, _decision(body, operation))
 
     monkeypatch.setattr(rides if departure_first else rideshare_detour_fallback, "utcnow", controlled_clock)
     event.listen(engine, "before_cursor_execute", observe_lock)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(depart if departure_first else accept)
+            first = pool.submit(depart if departure_first else change_fallback)
             try:
                 assert first_locked.wait(timeout=12)
-                second = pool.submit(accept if departure_first else depart)
+                second = pool.submit(change_fallback if departure_first else depart)
                 assert second_at_lock.wait(timeout=12)
                 assert not second.done()
             finally:
@@ -312,11 +317,11 @@ def test_departure_and_passenger_choice_serialize_in_both_orders(client, enabled
     finally:
         event.remove(engine, "before_cursor_execute", observe_lock)
 
-    _require_response(first_result)
+    first_data = _require_response(first_result)
     if departure_first:
         assert _require_response(second_result, 409)["detail"]["code"] == "detour_fallback_stage"
         assert _term(bid, "pickup")
     else:
         _require_response(second_result)
-        assert _term(bid, "pickup") is None
-        assert _require_response(_answer(client, passenger, bid, _decision(body)))["decision"] == "accept"
+        assert (_term(bid, "pickup") is None) is (operation == "accept")
+        assert _require_response(change_fallback()) == first_data
