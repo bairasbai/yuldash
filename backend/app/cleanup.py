@@ -75,6 +75,7 @@ FAMILY_SMS_DAYS = 30
 # Строки снимка живут вместе с рейсом и соответствующей бронью. Действия FK
 # применяются и при ночной чистке, и при удалении аккаунта.
 CLEANED_BY_CASCADE = {
+    "detourcapreceipt": {"booking_id": "booking.id"},
     "detourgroupsnapshot": {"ride_id": "ride.id"},
     "detourgroupsnapshotmember": {"ride_id": "detourgroupsnapshot.ride_id", "booking_id": "booking.id"},
     "detourgroupobservation": {"ride_id": "ride.id"},

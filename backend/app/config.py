@@ -120,6 +120,7 @@ class Settings(BaseSettings):
     rideshare_detour_scheduled_seal_enabled: bool = False
     rideshare_detour_address_measurement_enabled: bool = False
     rideshare_detour_shared_measurement_enabled: bool = False
+    rideshare_detour_cap_receipts_enabled: bool = False
     rideshare_detour_address_axes: str = Field(default="", repr=False)
     # Keep env text for the address policy to validate without failing application startup.
     rideshare_detour_address_limit_seconds: StrictInt | str | None = None
