@@ -26,7 +26,7 @@ export type JointDetourCapState =
   | { state: "confirmed"; receipt: JointDetourCapReceipt };
 
 function validProposalId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && [...value].length <= 40;
+  return typeof value === "string" && value.trim().length > 0 && [...value].length <= 40;
 }
 
 function validProposalVersion(value: unknown): value is number {
@@ -38,7 +38,8 @@ export function jointDetourCapScope(state: BookingDetourState): JointDetourCapSc
   const pickup = state.agreements?.pickup;
   const dropoff = state.agreements?.dropoff;
   if (!validProposalId(pickup?.proposal_id) || !validProposalVersion(pickup?.proposal_version)
-      || !validProposalId(dropoff?.proposal_id) || !validProposalVersion(dropoff?.proposal_version)) return null;
+      || !validProposalId(dropoff?.proposal_id) || !validProposalVersion(dropoff?.proposal_version)
+      || pickup.proposal_version === dropoff.proposal_version) return null;
   return {
     pickup_proposal_id: pickup.proposal_id, pickup_proposal_version: pickup.proposal_version,
     dropoff_proposal_id: dropoff.proposal_id, dropoff_proposal_version: dropoff.proposal_version,
@@ -48,7 +49,8 @@ export function jointDetourCapScope(state: BookingDetourState): JointDetourCapSc
 function checkedScope(scope: JointDetourCapScope): JointDetourCapScope {
   const { pickup_proposal_id, pickup_proposal_version, dropoff_proposal_id, dropoff_proposal_version } = scope;
   if (!validProposalId(pickup_proposal_id) || !validProposalVersion(pickup_proposal_version)
-      || !validProposalId(dropoff_proposal_id) || !validProposalVersion(dropoff_proposal_version)) {
+      || !validProposalId(dropoff_proposal_id) || !validProposalVersion(dropoff_proposal_version)
+      || pickup_proposal_version === dropoff_proposal_version) {
     throw new Error("invalid joint detour cap scope");
   }
   return { pickup_proposal_id, pickup_proposal_version, dropoff_proposal_id, dropoff_proposal_version };

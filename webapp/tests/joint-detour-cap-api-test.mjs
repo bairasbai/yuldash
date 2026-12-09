@@ -77,11 +77,14 @@ await t.test("Подсказка принимается только как true
   }
   assert.deepEqual(api.jointDetourCapScope({ agreements: agreed, joint_cap_enabled: true }), scope);
   assert.equal(api.jointDetourCapScope({ agreements: { pickup: agreed.pickup }, joint_cap_enabled: true }), null);
-  for (const version of [0, 1.5, "2", 2_147_483_648]) {
+  for (const version of [0, 1.5, "2", 2_147_483_648, agreed.dropoff.proposal_version]) {
     const pickup = { ...agreed.pickup, proposal_version: version };
     assert.equal(api.jointDetourCapScope({ agreements: { ...agreed, pickup }, joint_cap_enabled: true }), null);
     await assert.rejects(quote({ ...scope, pickup_proposal_version: version }), /invalid joint detour cap scope/);
   }
+  const blankPickup = { ...agreed.pickup, proposal_id: " \t" };
+  assert.equal(api.jointDetourCapScope({ agreements: { ...agreed, pickup: blankPickup }, joint_cap_enabled: true }), null);
+  await assert.rejects(quote({ ...scope, pickup_proposal_id: blankPickup.proposal_id }), /invalid joint detour cap scope/);
   assert.equal(requests.length, 0);
 });
 
