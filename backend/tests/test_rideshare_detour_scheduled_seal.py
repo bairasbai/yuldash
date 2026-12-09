@@ -334,7 +334,7 @@ def test_seal_detects_pre_cutoff_change_that_commits_while_waiting(scheduled_can
 def test_observation_and_scheduled_seal_default_to_the_database_clock(approved_group, monkeypatch):
     from app import rideshare_detour_observation
 
-    _, _, ride_id, _, cutoff = approved_group
+    _, _, ride_id, _, _, cutoff = approved_group
     monkeypatch.setattr(settings, "rideshare_detour_scheduled_observation_enabled", True)
     monkeypatch.setattr(settings, "rideshare_detour_scheduled_seal_enabled", True)
     monkeypatch.setattr(rideshare_detour_observation, "utcnow", lambda: cutoff + TICK)
