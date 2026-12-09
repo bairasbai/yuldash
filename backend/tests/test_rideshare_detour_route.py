@@ -1,4 +1,6 @@
+import json
 from dataclasses import replace
+from datetime import datetime
 from decimal import Decimal
 
 import httpx
@@ -6,9 +8,17 @@ import pytest
 
 from app.config import Settings
 from app.geo import SettlementRow, fold
-from app.models import Booking, Ride
+from app.models import Booking, BookingStatus, Ride, RideCategory, RideStatus
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
-from app.rideshare_detour_route import AddressAxis, AddressSlot, RoadAnchor, resolve_address_slot
+from app.rideshare_detour_route import (
+    AddressAxis,
+    AddressDetourAnswer,
+    AddressSlot,
+    RoadAnchor,
+    prepare_address_detour_snapshot,
+    recheck_address_detour_snapshot,
+    resolve_address_slot,
+)
 
 
 A = (54.1, 56.1)
@@ -264,3 +274,162 @@ def _assert_no_route(ride, booking, kind, catalog, axis):
             context = resolve_address_slot(ride, booking, kind, catalog, axis)
         router.measure_address(context.before, PIN, context.after)
     assert all(str(value) not in str(error.value) for point in (A, B, C, D, PIN) for value in point)
+
+
+PROPOSAL_ID = "synthetic-proposal"
+PROPOSAL_NOTE = "Синтетическая личная заметка"
+NOW = datetime(2026, 12, 9, 9)
+ANSWER = AddressDetourAnswer(driver_id=11, proposal_id=PROPOSAL_ID, base_version=9, accept=True, confirm_detour=True)
+
+
+def _saved_proposal(**values):
+    return json.dumps({
+        "proposal_id": PROPOSAL_ID,
+        "kind": "pickup",
+        "author_id": 25,
+        "detour_fallback": "Битә",
+        "point": {"lat": PIN[0], "lng": PIN[1], "note": PROPOSAL_NOTE, "clear": False},
+        **values,
+    }, ensure_ascii=False)
+
+
+@pytest.fixture
+def snapshot_inputs(catalog, axis):
+    return {
+        "ride": _ride(driver_id=11, terms_version=6, depart_at=NOW),
+        "booking": _booking(id=21, status=BookingStatus.confirmed, route_detour=True, meet_version=9,
+                            meet_proposal=_saved_proposal(), confirmed_at=NOW),
+        "answer": ANSWER,
+        "catalog": catalog,
+        "axis": axis,
+        "agreement_enabled": True,
+        "v52_policy_enabled": True,
+    }
+
+
+def _recheck(snapshot, inputs):
+    return recheck_address_detour_snapshot(snapshot, **{name: value for name, value in inputs.items() if name != "answer"})
+
+
+def test_snapshot_uses_only_the_current_saved_passenger_pin_and_trusted_axis(snapshot_inputs):
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+
+    assert snapshot.pin == PIN
+    assert snapshot.context.before == (A, B)
+    assert snapshot.context.after == (C, D)
+    assert snapshot.raw_proposal == snapshot_inputs["booking"].meet_proposal
+    assert _recheck(snapshot, snapshot_inputs) is None
+    for private in (PROPOSAL_NOTE, snapshot.raw_proposal, *(str(value) for point in (A, B, C, D, PIN) for value in point)):
+        assert private not in repr(snapshot)
+
+
+def test_snapshot_allows_dropoff_before_boarding_with_a_booked_internal_stop(snapshot_inputs):
+    booking = snapshot_inputs["booking"]
+    booking.pickup_stop = ""
+    booking.dropoff_stop = "Битә"
+    booking.meet_proposal = _saved_proposal(kind="dropoff")
+
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+
+    assert snapshot.pin == PIN
+    assert snapshot.context.after == (C, D)
+
+
+@pytest.mark.parametrize("answer_changes", [
+    {"driver_id": 25}, {"driver_id": 99}, {"proposal_id": "older"}, {"proposal_id": ""},
+    {"base_version": 8}, {"base_version": 10}, {"accept": False}, {"confirm_detour": False},
+])
+def test_snapshot_refuses_wrong_actor_version_or_consent(snapshot_inputs, answer_changes):
+    snapshot_inputs["answer"] = replace(ANSWER, **answer_changes)
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+@pytest.mark.parametrize("proposal_changes", [
+    {"author_id": 11}, {"author_id": True}, {"author_id": 25.0}, {"kind": "other"},
+    {"detour_fallback": None}, {"detour_fallback": "Гамма"}, {"detour_fallback": "Бета (Первый)"},
+    {"point": None}, {"point": {"lat": 54.25, "lng": 56.25, "clear": True}},
+    {"point": {"lat": 54.25, "lng": 56.25}}, {"point": {"lat": 54.25, "clear": False}},
+    {"point": {"lat": True, "lng": 56.25, "clear": False}},
+    {"point": {"lat": "54.25", "lng": 56.25, "clear": False}},
+    {"point": {"lat": 91, "lng": 56.25, "clear": False}},
+    {"point": {"lat": float("nan"), "lng": 56.25, "clear": False}},
+    {"point": {"lat": 0, "lng": 0, "clear": False}},
+])
+def test_snapshot_refuses_invalid_stored_proposal(snapshot_inputs, proposal_changes):
+    snapshot_inputs["booking"].meet_proposal = _saved_proposal(**proposal_changes)
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+@pytest.mark.parametrize("raw", ["", "not-json", "null", "[]", "123"])
+def test_snapshot_refuses_missing_or_malformed_proposal(snapshot_inputs, raw):
+    snapshot_inputs["booking"].meet_proposal = raw
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+@pytest.mark.parametrize(("model", "field", "value"), [
+    ("booking", "id", None), ("booking", "ride_id", 80), ("booking", "route_detour", False),
+    ("booking", "status", BookingStatus.pending), ("booking", "status", BookingStatus.onboard),
+    ("booking", "status", BookingStatus.cancelled), ("booking", "onboard_at", NOW),
+    ("booking", "pickup_stop", ""), ("ride", "actual_departed_at", NOW),
+    ("ride", "status", RideStatus.cancelled), ("ride", "category", RideCategory.parcel),
+    ("ride", "category", RideCategory.cargo), ("ride", "waypoints", "Гамма | Битә"),
+])
+def test_snapshot_refuses_outside_confirmed_pre_boarding_phase(snapshot_inputs, model, field, value):
+    setattr(snapshot_inputs[model], field, value)
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+@pytest.mark.parametrize(("key", "value"), [("agreement_enabled", False), ("v52_policy_enabled", False), ("axis", None)])
+def test_snapshot_needs_explicit_policy_and_verified_axis(snapshot_inputs, key, value):
+    snapshot_inputs[key] = value
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+@pytest.mark.parametrize(("model", "field", "value"), [
+    ("booking", "id", 22), ("booking", "passenger_id", 26), ("booking", "ride_id", 18),
+    ("booking", "meet_version", 10), ("booking", "meet_proposal", ""), ("booking", "onboard_at", NOW),
+    ("booking", "driver_phase", "arriving"), ("booking", "confirmed_at", None),
+    ("booking", "dropoff_stop", "Гамма"), ("booking", "route_detour", False),
+    ("ride", "driver_id", 12), ("ride", "terms_version", 7), ("ride", "actual_departed_at", NOW),
+    ("ride", "category", RideCategory.urgent), ("ride", "status", RideStatus.done),
+])
+def test_recheck_rejects_changed_booking_or_ride_even_without_shared_version_bump(snapshot_inputs, model, field, value):
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+    setattr(snapshot_inputs[model], field, value)
+    _assert_snapshot_refused(_recheck, snapshot, snapshot_inputs)
+
+
+@pytest.mark.parametrize("stored", [
+    _saved_proposal() + " ",
+    _saved_proposal(point={"lat": 54.251, "lng": 56.251, "clear": False}),
+    _saved_proposal(point={"lat": PIN[0], "lng": PIN[1], "note": "Другая заметка", "clear": False}),
+])
+def test_recheck_compares_the_exact_saved_json(snapshot_inputs, stored):
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+    snapshot_inputs["booking"].meet_proposal = stored
+    _assert_snapshot_refused(_recheck, snapshot, snapshot_inputs)
+
+
+def test_recheck_compares_every_anchor_and_slot_by_value(snapshot_inputs):
+    axis = snapshot_inputs["axis"]
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+    snapshot_inputs["axis"] = AddressAxis(
+        tuple(replace(anchor) for anchor in axis.anchors), tuple(replace(slot) for slot in axis.slots),
+    )
+    assert _recheck(snapshot, snapshot_inputs) is None
+
+    # This dropoff slot is not used by the current pickup proposal.
+    snapshot_inputs["axis"] = replace(axis, slots=(axis.slots[0], replace(axis.slots[1], edge=("Альфа", B_IN_DISTRICT))))
+    assert prepare_address_detour_snapshot(**snapshot_inputs).context == snapshot.context
+    _assert_snapshot_refused(_recheck, snapshot, snapshot_inputs)
+
+    snapshot_inputs["axis"] = replace(axis, anchors=(replace(axis.anchors[0], point=(54.1001, 56.1)), *axis.anchors[1:]))
+    _assert_snapshot_refused(_recheck, snapshot, snapshot_inputs)
+
+
+def _assert_snapshot_refused(operation, *args, **kwargs):
+    with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$") as error:
+        operation(*args, **kwargs)
+    assert PROPOSAL_NOTE not in repr(error.value)
+    assert str(PIN[0]) not in repr(error.value)
+    assert error.value.__cause__ is None
