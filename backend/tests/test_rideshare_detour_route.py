@@ -2,6 +2,7 @@ import json
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
+from math import inf, nextafter
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from app.geo import SettlementRow, fold
 from app.models import Booking, BookingStatus, Ride, RideCategory, RideStatus
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
 from app.rideshare_detour_route import (
+    AddressArea,
     AddressAxis,
     AddressDetourAnswer,
     AddressSlot,
@@ -27,6 +29,7 @@ C = (54.3, 56.3)
 D = (54.4, 56.4)
 PIN = (54.25, 56.25)
 B_IN_DISTRICT = "Бета (Первый)"
+SLOT_AREA = AddressArea(latitude=(54.24, 54.26), longitude=(56.24, 56.26))
 
 
 @pytest.fixture
@@ -60,8 +63,8 @@ def axis():
             RoadAnchor("Дельта", D),
         ),
         slots=(
-            AddressSlot(B_IN_DISTRICT, "pickup", (B_IN_DISTRICT, "Гамма")),
-            AddressSlot(B_IN_DISTRICT, "dropoff", (B_IN_DISTRICT, "Гамма")),
+            AddressSlot(B_IN_DISTRICT, "pickup", (B_IN_DISTRICT, "Гамма"), SLOT_AREA),
+            AddressSlot(B_IN_DISTRICT, "dropoff", (B_IN_DISTRICT, "Гамма"), SLOT_AREA),
         ),
     )
 
@@ -135,7 +138,7 @@ def test_only_server_anchors_reach_the_existing_adapter(catalog, axis, reverse, 
 
     context = resolve_address_slot(ride, booking, kind, catalog, axis)
     assert (context.before, context.after) == (before, after)
-    assert {name for name in vars(context)} == {"before", "after"}
+    assert {name for name in vars(context)} == {"before", "after", "area"}
     assert all(str(point) not in repr(context) for point in (*before, *after))
     measurement = _adapter(reply).measure_address(context.before, PIN, context.after)
     assert len(wire) == 2
@@ -433,3 +436,116 @@ def _assert_snapshot_refused(operation, *args, **kwargs):
     assert PROPOSAL_NOTE not in repr(error.value)
     assert str(PIN[0]) not in repr(error.value)
     assert error.value.__cause__ is None
+
+
+@pytest.mark.parametrize("pin", [
+    PIN,
+    (54.24, 56.25), (54.26, 56.25), (54.25, 56.24), (54.25, 56.26),
+    (54.24, 56.24), (54.24, 56.26), (54.26, 56.24), (54.26, 56.26),
+])
+def test_snapshot_accepts_center_edges_and_corners_of_its_area(snapshot_inputs, pin):
+    snapshot_inputs["booking"].meet_proposal = _saved_proposal(
+        point={"lat": pin[0], "lng": pin[1], "clear": False},
+    )
+
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+
+    assert snapshot.pin == pin
+    assert snapshot.context.area == SLOT_AREA
+    assert snapshot.axis.slots[0].area == SLOT_AREA
+
+
+@pytest.mark.parametrize("pin", [
+    (nextafter(54.24, -inf), 56.25), (nextafter(54.26, inf), 56.25),
+    (54.25, nextafter(56.24, -inf)), (54.25, nextafter(56.26, inf)),
+])
+def test_snapshot_rejects_nearest_point_outside_any_area_edge(snapshot_inputs, pin):
+    snapshot_inputs["booking"].meet_proposal = _saved_proposal(
+        point={"lat": pin[0], "lng": pin[1], "clear": False},
+    )
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+def test_snapshot_rejects_pin_covered_only_by_a_neighboring_slot(snapshot_inputs):
+    axis = snapshot_inputs["axis"]
+    neighboring = AddressArea(latitude=(54.23, 54.24), longitude=(56.24, 56.26))
+    other_pickup = AddressSlot("Гамма", "pickup", ("Битә", "Гамма"), neighboring)
+    other_dropoff = replace(axis.slots[1], area=neighboring)
+    snapshot_inputs["axis"] = replace(axis, slots=(axis.slots[0], other_dropoff, other_pickup))
+    snapshot_inputs["booking"].meet_proposal = _saved_proposal(
+        point={"lat": 54.235, "lng": 56.25, "clear": False},
+    )
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+def test_snapshot_uses_the_same_area_when_ride_axis_is_reversed(snapshot_inputs):
+    ride = snapshot_inputs["ride"]
+    ride.from_city, ride.to_city = ride.to_city, ride.from_city
+    ride.waypoints = "Гамма | Битә"
+
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+
+    assert (snapshot.context.before, snapshot.context.after) == ((D, C), (B, A))
+    assert snapshot.context.area == SLOT_AREA
+
+
+@pytest.mark.parametrize("area", [
+    (),
+    {},
+    AddressArea(latitude=None, longitude=(56.24, 56.26)),
+    AddressArea(latitude=[54.24, 54.26], longitude=(56.24, 56.26)),
+    AddressArea(latitude=(54.24,), longitude=(56.24, 56.26)),
+    AddressArea(latitude=(54.24, 54.26), longitude=(56.24, 56.25, 56.26)),
+    AddressArea(latitude=(True, 54.26), longitude=(56.24, 56.26)),
+    AddressArea(latitude=(54.24, 54.26), longitude=("56.24", 56.26)),
+    AddressArea(latitude=(float("nan"), 54.26), longitude=(56.24, 56.26)),
+    AddressArea(latitude=(54.24, 54.26), longitude=(56.24, inf)),
+    AddressArea(latitude=(-91.0, 54.26), longitude=(56.24, 56.26)),
+    AddressArea(latitude=(54.24, 54.26), longitude=(56.24, 181)),
+    AddressArea(latitude=(54.24, 54.24), longitude=(56.24, 56.26)),
+    AddressArea(latitude=(54.26, 54.24), longitude=(56.24, 56.26)),
+    AddressArea(latitude=(54.24, 54.26), longitude=(56.26, 56.26)),
+    AddressArea(latitude=(54.24, 54.26), longitude=(56.26, 56.24)),
+])
+def test_snapshot_rejects_malformed_or_empty_area(snapshot_inputs, area):
+    axis = snapshot_inputs["axis"]
+    snapshot_inputs["axis"] = replace(axis, slots=(replace(axis.slots[0], area=area), axis.slots[1]))
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+def test_math_resolver_allows_missing_area_but_snapshot_rejects_it(snapshot_inputs):
+    ride, booking, axis = (snapshot_inputs[name] for name in ("ride", "booking", "axis"))
+    snapshot_inputs["axis"] = replace(axis, slots=(replace(axis.slots[0], area=None), axis.slots[1]))
+
+    context = resolve_address_slot(ride, booking, "pickup", snapshot_inputs["catalog"], snapshot_inputs["axis"])
+
+    assert (context.before, context.after) == ((A, B), (C, D))
+    assert context.area is None
+    _assert_snapshot_refused(prepare_address_detour_snapshot, **snapshot_inputs)
+
+
+@pytest.mark.parametrize("changed_slot", [0, 1])
+def test_recheck_rejects_area_boundary_change_even_when_pin_is_still_inside(snapshot_inputs, changed_slot):
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+    axis = snapshot_inputs["axis"]
+    slots = list(axis.slots)
+    slots[changed_slot] = replace(slots[changed_slot], area=replace(SLOT_AREA, latitude=(54.23, 54.26)))
+    snapshot_inputs["axis"] = replace(axis, slots=tuple(slots))
+
+    current = prepare_address_detour_snapshot(**snapshot_inputs)
+    assert current.pin == snapshot.pin
+    assert (current.context.area == snapshot.context.area) is (changed_slot == 1)
+    _assert_snapshot_refused(_recheck, snapshot, snapshot_inputs)
+
+
+def test_area_bounds_are_hidden_in_representations_and_refusal(snapshot_inputs):
+    snapshot = prepare_address_detour_snapshot(**snapshot_inputs)
+    snapshot_inputs["booking"].meet_proposal = _saved_proposal(
+        point={"lat": 54.23, "lng": 56.25, "clear": False},
+    )
+
+    with pytest.raises(DetourMeasurementUnavailable) as error:
+        prepare_address_detour_snapshot(**snapshot_inputs)
+
+    protected = (snapshot.context, snapshot.axis, snapshot.axis.slots[0], snapshot.context.area, snapshot, error.value)
+    assert all(str(value) not in repr(item) for item in protected for value in (54.24, 54.26, 56.24, 56.26))

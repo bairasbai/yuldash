@@ -17,6 +17,24 @@ class RoadAnchor:
     point: Point = field(repr=False)
 
 
+@dataclass(frozen=True, repr=False)
+class AddressArea:
+    latitude: tuple[float, float]
+    longitude: tuple[float, float]
+
+    def is_valid(self) -> bool:
+        for bounds, limit in ((self.latitude, 90), (self.longitude, 180)):
+            if (not isinstance(bounds, tuple) or len(bounds) != 2
+                    or not all(type(value) in (int, float) for value in bounds)
+                    or not -limit <= bounds[0] < bounds[1] <= limit):
+                return False
+        return True
+
+    def contains(self, pin: Point) -> bool:
+        lat, lng = pin
+        return self.latitude[0] <= lat <= self.latitude[1] and self.longitude[0] <= lng <= self.longitude[1]
+
+
 @dataclass(frozen=True)
 class AddressSlot:
     """A verified edge incident to a mandatory stop, for one kind of detour."""
@@ -24,6 +42,7 @@ class AddressSlot:
     stop: str
     kind: DetourKind
     edge: tuple[str, str]
+    area: AddressArea | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -38,6 +57,7 @@ class AddressAxis:
 class AddressRouteContext:
     before: tuple[Point, ...] = field(repr=False)
     after: tuple[Point, ...] = field(repr=False)
+    area: AddressArea | None = field(default=None, repr=False)
 
 _PlaceKey = tuple[str, str]
 
@@ -65,11 +85,14 @@ def _point_is_valid(point: Point) -> bool:
 
 def _slot_splits(
     slots: tuple[AddressSlot, ...], axis_places: tuple[_PlaceKey, ...], catalog: dict,
-) -> dict[tuple[_PlaceKey, DetourKind], int]:
+) -> dict[tuple[_PlaceKey, DetourKind], tuple[int, AddressArea | None]]:
     positions = {place: index for index, place in enumerate(axis_places)}
     splits = {}
     for slot in slots:
         if not isinstance(slot, AddressSlot) or not isinstance(slot.edge, tuple) or len(slot.edge) != 2:
+            raise _unavailable()
+        area = slot.area
+        if area is not None and (not isinstance(area, AddressArea) or not area.is_valid()):
             raise _unavailable()
         place = _place_key(slot.stop, catalog)
         if place not in axis_places[1:-1] or slot.kind not in ("pickup", "dropoff"):
@@ -79,7 +102,7 @@ def _slot_splits(
         key = (place, slot.kind)
         if -1 in edge or target not in edge or abs(edge[0] - edge[1]) != 1 or key in splits:
             raise _unavailable()
-        splits[key] = max(edge)
+        splits[key] = max(edge), area
     return splits
 
 
@@ -129,13 +152,14 @@ def resolve_address_slot(
     if pickup >= dropoff or target in (0, len(route) - 1):
         raise _unavailable()
 
-    split = _slot_splits(axis.slots, axis_places, catalog).get((route[target], kind))
-    if split is None:
+    selection = _slot_splits(axis.slots, axis_places, catalog).get((route[target], kind))
+    if selection is None:
         raise _unavailable()
+    split, area = selection
     if reverse:
         points = points[::-1]
         split = len(points) - split
-    return AddressRouteContext(points[:split], points[split:])
+    return AddressRouteContext(points[:split], points[split:], area)
 
 
 @dataclass(frozen=True)
@@ -221,6 +245,8 @@ def prepare_address_detour_snapshot(
         raise _unavailable()
 
     context = resolve_address_slot(ride, booking, kind, catalog, axis)
+    if context.area is None or not context.area.contains(pin):
+        raise _unavailable()
     route = _route_keys(ride, catalog)
     return AddressDetourSnapshot(
         answer=answer,
@@ -246,7 +272,7 @@ def prepare_address_detour_snapshot(
         ),
         axis=AddressAxis(
             tuple(RoadAnchor(anchor.place, anchor.point) for anchor in axis.anchors),
-            tuple(AddressSlot(slot.stop, slot.kind, slot.edge) for slot in axis.slots),
+            tuple(AddressSlot(slot.stop, slot.kind, slot.edge, slot.area) for slot in axis.slots),
         ),
         raw_proposal=raw_proposal,
         pin=pin,
