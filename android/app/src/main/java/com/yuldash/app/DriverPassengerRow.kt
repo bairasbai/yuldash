@@ -75,6 +75,8 @@ internal fun DriverMeetingProposal(
     b: DriverBookingDto,
     busy: Boolean = false,
     isCurrent: () -> Boolean = { true },
+    canAccept: Boolean = true,
+    beforeDecision: @Composable () -> Unit = {},
     onAnswer: (accept: Boolean) -> Unit,
 ) {
     val proposal = b.meetingProposal ?: return
@@ -117,9 +119,10 @@ internal fun DriverMeetingProposal(
                 },
             )
         }
+        beforeDecision()
         Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Button(
-                onClick = { if (isCurrent()) onAnswer(true) }, enabled = !busy,
+                onClick = { if (isCurrent() && canAccept) onAnswer(true) }, enabled = !busy && canAccept,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = CanonFieldShape,
                 colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),

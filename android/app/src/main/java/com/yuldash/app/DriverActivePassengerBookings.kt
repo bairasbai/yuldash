@@ -43,8 +43,11 @@ internal fun rememberDriverActivePassengerBookings(
         driverFallbackScopes(driverBookings, driverRides, ownerId, boardingOwner)
     } else emptyMap()
     val latestFallbackScopes by rememberUpdatedState(fallbackScopes)
-    SideEffect { fallbackCards.keys.retainAll(fallbackScopes.values.toSet()) }
     val ridingBookings = driverBookings.filter { it.status == "confirmed" || it.status == "onboard" }
+    SideEffect {
+        fallbackCards.keys.retainAll(fallbackScopes.values.toSet())
+        meetingAnswers?.retainCaps(ridingBookings, boardingOwner)
+    }
 
     return {
         if (ridingBookings.isNotEmpty()) {
@@ -65,7 +68,7 @@ internal fun rememberDriverActivePassengerBookings(
                 ) {
                     Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                         PassengerRow(b)
-                        DriverMeetingAnswerRow(b, meetingAnswers, onAnswerMeeting)
+                        DriverMeetingAnswerRow(b, meetingAnswers, boardingOwner, onAnswerMeeting)
                         fallbackScopes[b.bookingId]?.let { authority ->
                             key(authority) {
                                 val fallback = rememberFallbackCard(

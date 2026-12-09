@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BookingDetailsDto
+import com.yuldash.app.data.DetourCapMode
+import com.yuldash.app.data.DetourCapScope
 import com.yuldash.app.data.DetourState
 import com.yuldash.app.data.FallbackActor
 import com.yuldash.app.data.MeetingPointApi
@@ -34,6 +36,7 @@ internal class PassengerDetourUi(val card: @Composable () -> Unit)
 
 internal data class DetourEditorScope(
     val rideId: Int, val status: String, val version: Int, val proposalId: String?, val proposalFallback: String?,
+    val proposalKind: String?,
     val fromCity: String, val toCity: String, val pickupStop: String?, val dropoffStop: String?,
     val departAt: String, val onboardAt: String?, val contactUnlocked: Boolean, val authorityEpoch: Long,
 )
@@ -41,7 +44,8 @@ internal data class DetourEditorScope(
 internal fun BookingDetailsDto.detourEditorScope(authorityEpoch: Long): DetourEditorScope? =
     if (role == "passenger" && routeDetour && status in CONTACT_STATUSES)
         DetourEditorScope(rideId, status, meetingVersion, meetingProposal?.proposalId, meetingProposal?.detourFallback,
-            fromCity, toCity, pickupStop, dropoffStop, departAt, boardingUndo.onboardAt, contactUnlocked, authorityEpoch)
+            meetingProposal?.kind, fromCity, toCity, pickupStop, dropoffStop, departAt, boardingUndo.onboardAt,
+            contactUnlocked, authorityEpoch)
     else null
 
 /** Owns the editor and pending command for the screen, independently of the lazy card. */
@@ -59,13 +63,25 @@ internal fun rememberPassengerDetourUi(
     val latestDetails by rememberUpdatedState(currentDetails)
     val latestParent by rememberUpdatedState(isCurrentParent)
     val latestChanged by rememberUpdatedState(onChanged)
-    val fallbackRefreshScope = rememberCoroutineScope()
+    val pointRefreshScope = rememberCoroutineScope()
     fun freshProjection() = OfflineTripSnapshots.projection(bookingId)?.takeIf { it.details === latestDetails() }
     val snapshotOwner = OfflineTripSnapshots.currentOwner()
     var retained by remember(bookingId, owner, snapshotOwner) { mutableStateOf<DetourEditorScope?>(null) }
     fun screenCurrent() = ApiClient.isCurrentSession(owner) && latestParent() &&
         OfflineTripSnapshots.currentOwner() == snapshotOwner &&
         OfflineTripSnapshots.terminal(bookingId) == null && OfflineTripSnapshots.allowsLive(bookingId)
+    fun reloadChangedPoint() {
+        if (snapshotOwner != null && screenCurrent()) {
+            // The invalidation hides the card. Finish reloading in the screen's scope.
+            pointRefreshScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    OfflineTripSnapshots.privateChanged(snapshotOwner, bookingId)
+                } finally {
+                    if (screenCurrent()) latestChanged()
+                }
+            }
+        }
+    }
     val projection = version.let { if (session == owner && screenCurrent()) freshProjection() else null }
     val fresh = projection?.let { it.details.detourEditorScope(it.proof.request.epoch) }
     val fallbackScope = projection?.details?.takeIf {
@@ -88,18 +104,7 @@ internal fun rememberPassengerDetourUi(
                     it.bookingId == fallbackKey.bookingId && it.rideId == fallbackKey.rideId && it.role == "passenger" &&
                         it.status == "confirmed" && it.boardingUndo.onboardAt == null && it.meetingVersion == fallbackKey.meetingVersion
                 } == true
-            }, onAccepted = {
-                if (snapshotOwner != null && screenCurrent()) {
-                    // Invalidating the point hides the action card. Finish the reload from the screen's scope.
-                    fallbackRefreshScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        try {
-                            OfflineTripSnapshots.privateChanged(snapshotOwner, bookingId)
-                        } finally {
-                            if (screenCurrent()) latestChanged()
-                        }
-                    }
-                }
-            })
+            }, onAccepted = { reloadChangedPoint() })
         }
     }
     if (session != owner || !screenCurrent() || (projection != null && fresh == null)) {
@@ -112,7 +117,7 @@ internal fun rememberPassengerDetourUi(
     val detour = if (target == null) null else key(bookingId, owner, snapshotOwner, target) {
         passengerDetourContent(bookingId, target, owner, fresh != null, isCurrent = {
             screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } == target
-        }, onChanged = { if (screenCurrent()) onChanged() })
+        }, onChanged = { if (screenCurrent()) latestChanged() }, onCapRecorded = ::reloadChangedPoint)
     }
     if (detour == null && fallback == null) return null
     return PassengerDetourUi {
@@ -139,6 +144,7 @@ private fun passengerDetourContent(
     authorized: Boolean,
     isCurrent: () -> Boolean,
     onChanged: () -> Unit,
+    onCapRecorded: () -> Unit,
 ): PassengerDetourUi? {
     val scope = rememberCoroutineScope()
     val latestCurrent by rememberUpdatedState(isCurrent)
@@ -155,13 +161,13 @@ private fun passengerDetourContent(
     var ambiguous by remember(bookingId, owner) { mutableStateOf<DetourCommand?>(null) }
     val failed = appText("Не получилось отправить. Повтори попытку.", "Ебәреп булманы. Ҡабатлап ҡара.")
     val outdated = appText("Место только что изменилось — посмотри ещё раз", "Урын хәҙер генә үҙгәрҙе — тағы ҡара")
-    suspend fun refresh() {
-        if (!current()) return
+    suspend fun refresh(): DetourState? {
+        if (!current()) return null
         loading = true
         loadFailed = false
         try {
             val result = MeetingPointApi.detour(bookingId, owner)
-            if (!current()) return
+            if (!current()) return null
             result.onSuccess {
                 state = it
                 available = true
@@ -170,6 +176,7 @@ private fun passengerDetourContent(
                 available = (it as? ApiException)?.status != 404
                 loadFailed = available
             }
+            return state
         } finally {
             loading = false
         }
@@ -234,22 +241,31 @@ private fun passengerDetourContent(
             }
         }
     }
+    val locked = busy || loading || ambiguous != null
+    val capKind = target.proposalKind?.takeIf { it in detourKinds }
+    val capProposal = target.proposalId?.takeIf {
+        target.status == "confirmed" && target.onboardAt == null && !target.proposalFallback.isNullOrBlank()
+    }?.let { runCatching { DetourCapScope(it, target.version) }.getOrNull() }
+    val cap = if (capKind != null && capProposal != null) rememberPassengerDetourCap(
+        bookingId, owner, capProposal, capKind, authorized, !locked, ::current,
+        readMode = { refresh()?.capMode }, onRecorded = onCapRecorded,
+    ) else null
+
     LaunchedEffect(authorized, ambiguous) {
         val command = ambiguous
         if (authorized && command != null) {
             refresh()
             reconcile(command)
-        } else if (authorized && !busy && !loadFailed && state == null) {
+        } else if (cap == null && authorized && !busy && !loadFailed && state == null) {
             refresh()
         }
     }
 
-    if (!available && retry == null && ambiguous == null && error == null) return null
+    if (cap == null && !available && retry == null && ambiguous == null && error == null) return null
     val summary = state
     val selected = draft?.takeIf {
         target.proposalId == null && it.version == target.version && summary?.requestFallbacks?.get(it.kind) == it.fallback
     }
-    val locked = busy || loading || ambiguous != null
     val propose = appText("Предложить заезд", "Өҫтәмә инеү тәҡдим итеү")
     val fallback = appText("Запасная остановка", "Запас туҡталыш")
     val repeat = appText("Повторить", "Ҡабатлау")
@@ -290,10 +306,10 @@ private fun passengerDetourContent(
                     verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
                 ) {
                     Text(appText("Заезд с маршрута", "Маршруттан ситкә инеү"), style = CanonBodyStrong, color = CanonText)
-                    if (locked) {
+                    if (locked && cap == null) {
                         Text(appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…"), style = CanonCaption, color = CanonMuted)
                     }
-                    if (loadFailed) {
+                    if (loadFailed && cap == null) {
                         Text(appText("Не получилось загрузить заезд", "Өҫтәмә инеүҙе тейәп булманы"), style = CanonCaption, color = CanonText)
                         if (retry == null) AppButton(text = repeat, enabled = !locked, onClick = { scope.launch { refresh() } })
                     }
@@ -309,11 +325,12 @@ private fun passengerDetourContent(
                     target.proposalFallback?.let { stop ->
                         Text("$fallback · $stop", style = CanonCaption, color = CanonMuted)
                     }
+                    cap?.content?.invoke()
                     if (summary != null) {
-                        if (retry == null) AppButton(
+                        if (retry == null && (cap == null || summary.capMode == DetourCapMode.Off)) AppButton(
                             text = appText("Обновить заезд", "Өҫтәмә инеүҙе яңыртыу"),
                             style = AppButtonStyle.Secondary, enabled = !locked,
-                            onClick = { scope.launch { refresh() } },
+                            onClick = { if (cap == null) scope.launch { refresh() } else cap.refresh() },
                         )
                         if (summary.agreements.isEmpty() && summary.requestFallbacks.isEmpty() && !locked && target.proposalFallback == null) {
                             Text(appText("Сейчас заезд недоступен", "Әле өҫтәмә инеү мөмкин түгел"), style = CanonCaption, color = CanonMuted)
