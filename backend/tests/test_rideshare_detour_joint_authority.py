@@ -3,6 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from datetime import timedelta
 from queue import Queue
 from secrets import token_urlsafe
 from time import monotonic, sleep
@@ -20,9 +21,11 @@ from app.db import engine
 from app.models import Booking, BookingStatus, PickupPoint, Ride, User, UserRole
 from app.rideshare_detour_cap_api import read_detour_cap_api_policy
 from app.rideshare_detour_cap_models import DetourCapReceipt
+from app.rideshare_detour_observation import detour_observation_time
 from app.rideshare_detour_route import current_shared_branch_passage
 from app.rideshare_detour_scheduled_policy import activate_scheduled_detour_policy
-from app.rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourScheduledPolicy
+from app.rideshare_detour_snapshot import DETOUR_FREEZE_LEAD
+from app.rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourReferenceRevision, DetourScheduledPolicy
 from test_rideshare_detour_joint_cap import CUTOFF, OBSERVED, joint_case  # noqa: F401
 from test_rideshare_detour_route import axis, catalog  # noqa: F401
 from test_rideshare_detour_shared_request import approved_request  # noqa: F401
@@ -104,7 +107,8 @@ def current_joint(joint_case, user_factory, monkeypatch):
                           driver_id=driver["id"], passenger_id=passenger["id"],
                           rate_generation=rate["generation"], rubles_per_km=rate["rubles_per_km"])
             session.add(DetourCapReceipt(**values))
-        generation = session.get(DetourScheduledPolicy, 1).generation
+        previous_policy = session.get(DetourScheduledPolicy, 1)
+        generation, fingerprint = previous_policy.generation, previous_policy.fingerprint
         assert activate_scheduled_detour_policy(session, config, expected_generation=generation)
         rid, bid, other_bid, pickup_id = ride.id, booking.id, neighbor.id, pickup.id
         session.commit()
@@ -122,6 +126,8 @@ def current_joint(joint_case, user_factory, monkeypatch):
         session.delete(session.get(Ride, rid))
         for pid in ids.values():
             session.delete(session.get(PickupPoint, pid))
+        previous_policy = session.get(DetourScheduledPolicy, 1)
+        previous_policy.generation, previous_policy.fingerprint = generation, fingerprint
         session.commit()
 
 
@@ -206,7 +212,7 @@ def test_only_the_target_booking_stays_locked_until_the_caller_finishes(current_
 
 
 @postgres
-@pytest.mark.parametrize("change", ["cancel", "cutoff", "rate", "landmark"])
+@pytest.mark.parametrize("change", ["cancel", "cutoff", "rate", "landmark", "policy", "reference"])
 def test_waiting_request_rechecks_fresh_booking_clock_and_policy(current_joint, change):
     rid, bid = current_joint.ride_id, current_joint.booking_id
     waiting = Queue()
@@ -221,6 +227,10 @@ def test_waiting_request_rechecks_fresh_booking_clock_and_policy(current_joint, 
         holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
         if change == "cancel":
             holder.exec(select(Ride).where(Ride.id == rid).with_for_update()).one()
+        elif change == "policy":
+            policy = holder.exec(select(DetourScheduledPolicy).where(DetourScheduledPolicy.id == 1).with_for_update()).one()
+        elif change == "reference":
+            reference = holder.exec(select(DetourReferenceRevision).where(DetourReferenceRevision.id == 1).with_for_update()).one()
         else:
             point = holder.exec(select(PickupPoint).where(PickupPoint.id == current_joint.pickup_id).with_for_update()).one()
         future = pool.submit(read)
@@ -241,12 +251,59 @@ def test_waiting_request_rechecks_fresh_booking_clock_and_policy(current_joint, 
                 current_joint.clock[0] = CUTOFF
             elif change == "rate":
                 current_joint.config.rideshare_detour_cap_rate_generation += 1
+            elif change == "policy":
+                policy.generation += 1
+            elif change == "reference":
+                reference.revision += 1
             else:
                 point.lat += 0.002
             holder.commit()
         finally:
             holder.rollback()
         assert future.result(timeout=10) is None
+
+
+@postgres
+def test_database_clock_rejects_the_offer_when_lock_wait_crosses_the_actual_cutoff(current_joint, monkeypatch):
+    monkeypatch.setattr(authority, "detour_observation_time", detour_observation_time)
+    with Session(engine) as session:
+        cutoff = detour_observation_time(session) + timedelta(seconds=5)
+        ride = session.get(Ride, current_joint.ride_id)
+        ride.depart_at = cutoff + DETOUR_FREEZE_LEAD
+        session.commit()
+    with Session(engine) as session:
+        before = _read(session, current_joint, "passenger", "passenger")
+        assert before is not None and before.evidence.observed_at < cutoff
+
+    waiting = Queue()
+
+    def capture():
+        with Session(engine) as session:
+            session.execute(text("SET LOCAL lock_timeout = '10s'"))
+            waiting.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            return _read(session, current_joint, "passenger", "passenger")
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
+        holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        hold_landmark = select(PickupPoint.id).where(PickupPoint.id == current_joint.pickup_id).with_for_update()
+        assert holder.exec(hold_landmark).one() == current_joint.pickup_id
+        future = pool.submit(capture)
+        try:
+            contender = waiting.get(timeout=4)
+            while detour_observation_time(holder) < cutoff:
+                blockers = holder.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": contender}).scalar_one()
+                if holder_pid in blockers:
+                    break
+                assert not future.done()
+                sleep(0.02)
+            else:
+                pytest.fail("The request must be waiting on the landmark before the real cutoff")
+            while detour_observation_time(holder) < cutoff:
+                sleep(0.02)
+            assert not future.done()
+        finally:
+            holder.rollback()
+        assert future.result(timeout=5) is None
 
 
 @postgres
