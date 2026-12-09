@@ -63,6 +63,17 @@ def _snapshot(booking_id):
         }
 
 
+def _financial_snapshot():
+    # Earlier tests may have committed unrelated rows to the shared test database.
+    with Session(engine) as session:
+        payments = session.exec(select(Payment).order_by(Payment.id))
+        ledger_entries = session.exec(select(LedgerEntry).order_by(LedgerEntry.id))
+        return {
+            "payments": [payment.model_dump() for payment in payments],
+            "ledger": [entry.model_dump() for entry in ledger_entries],
+        }
+
+
 def _term(booking_id, kind):
     with Session(engine) as session:
         return rideshare_detour.agreements(session.get(Booking, booking_id)).get(kind)
@@ -177,14 +188,17 @@ def test_accept_changes_only_agreed_point_and_preserves_seats_fare_and_other_det
     assert _agree(client, driver, bid, version=3, proposal_id="detour-drop").status_code == 200
 
     before = _snapshot(bid)
+    financial_before = _financial_snapshot()
     body = _proposal(bid, kind)
     other = _term(bid, unchanged)
     _require_response(_propose_fallback(client, driver, bid, body))
     assert _snapshot(bid) == before and _term(bid, kind)
+    assert _financial_snapshot() == financial_before
 
     answer = _decision(body)
     assert _require_response(_answer(client, passenger, bid, answer))["decision"] == "accept"
     assert _snapshot(bid) == before
+    assert _financial_snapshot() == financial_before
     assert _term(bid, kind) is None and _term(bid, unchanged) == other
     with Session(engine) as session:
         stored = session.get(Booking, bid)
@@ -200,10 +214,9 @@ def test_accept_changes_only_agreed_point_and_preserves_seats_fare_and_other_det
         else:
             assert stored.arriving_at == stored.control_call_at
             assert stored.driver_phase == "arriving" and stored.arrival_verified and stored.control_call_epoch == 4
-        assert not session.exec(select(Payment)).first()
-        assert not session.exec(select(LedgerEntry)).first()
 
     assert _require_response(_answer(client, passenger, bid, answer))["decision"] == "accept"
+    assert _financial_snapshot() == financial_before
     with Session(engine) as session:
         assert session.get(Booking, bid).meet_version == 5
 
