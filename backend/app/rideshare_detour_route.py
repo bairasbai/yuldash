@@ -120,7 +120,21 @@ def _booking_position(
 
 
 def _route_keys(ride: Ride, catalog: dict) -> tuple[_PlaceKey, ...]:
+    if not isinstance(catalog, dict) or not isinstance(ride.waypoints, str):
+        raise _unavailable()
     return tuple(_place_key(name, catalog) for name in (ride.from_city, *split_raw(ride.waypoints), ride.to_city))
+
+
+def select_address_axis(ride: Ride, catalog: dict, axes: tuple[AddressAxis, ...]) -> AddressAxis:
+    route = _route_keys(ride, catalog)
+    matches = []
+    for axis in axes:
+        axis_places = tuple(_place_key(anchor.place, catalog) for anchor in axis.anchors)
+        if route == axis_places or route == axis_places[::-1]:
+            matches.append(axis)
+    if len(matches) != 1:
+        raise _unavailable()
+    return matches[0]
 
 
 def resolve_address_slot(
@@ -128,8 +142,6 @@ def resolve_address_slot(
 ) -> AddressRouteContext:
     """Return route slices for one supported detour in ride order, without routing."""
     if ride.id is None or booking.ride_id != ride.id or kind not in ("pickup", "dropoff"):
-        raise _unavailable()
-    if not isinstance(catalog, dict) or not isinstance(ride.waypoints, str):
         raise _unavailable()
     if not isinstance(axis, AddressAxis) or not isinstance(axis.anchors, tuple) or not isinstance(axis.slots, tuple):
         raise _unavailable()
