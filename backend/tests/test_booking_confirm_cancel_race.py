@@ -12,11 +12,13 @@ import pytest
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
-from app import services
+from app import safety_logic, services
+from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, Ride, SafetyProfile, UserRole
+from app.models import Booking, BookingStatus, Ride, SafetyProfile, Trust, UserRole
 from app.routers import bookings as bookings_mod
 from app.timeutil import utcnow
+from app.trust_service import INSIDER_LEVEL
 from test_last_seat_race import _ride, _seats_left
 
 
@@ -63,6 +65,12 @@ def test_confirm_does_not_resurrect_a_booking_cancelled_in_the_same_second(clien
     assert _seats_left(ride_id) == 4, "места вернулись один раз и остались свободными"
 
 
+def assert_row_locked(model, row_id):
+    with Session(engine) as other, pytest.raises(OperationalError) as locked:
+        other.exec(select(model.id).where(model.id == row_id).with_for_update(nowait=True))
+    assert locked.value.orig.pgcode == "55P03"
+
+
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
 @pytest.mark.parametrize("confirm", [False, True], ids=["create", "confirm"])
 def test_legacy_booking_retains_row_locks_after_expired_driver_pause(client, user_factory, monkeypatch, confirm):
@@ -92,9 +100,7 @@ def test_legacy_booking_retains_row_locks_after_expired_driver_pause(client, use
         if booking_id is not None:
             target_rows.append((Booking, booking_id))
         for model, row_id in target_rows:
-            with Session(engine) as other, pytest.raises(OperationalError) as locked:
-                other.exec(select(model.id).where(model.id == row_id).with_for_update(nowait=True))
-            assert locked.value.orig.pgcode == "55P03"
+            assert_row_locked(model, row_id)
         lock_checks.append(True)
 
     if confirm:
@@ -121,6 +127,39 @@ def test_legacy_booking_retains_row_locks_after_expired_driver_pause(client, use
         assert reply.status_code == 200, reply.text
 
     assert lock_checks == [True]
+    assert _seats_left(ride_id) == 1
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
+def test_legacy_trusted_booking_retains_ride_lock_when_warning_decays(client, user_factory, monkeypatch):
+    driver = user_factory("TrustedRideDriver", role=UserRole.driver)
+    passenger = user_factory("TrustedRidePassenger")
+    ride_id = _ride(client, driver, seats=2, only_trusted=True)
+    before = utcnow()
+    cutoff = before + timedelta(seconds=1)
+    with Session(engine) as session:
+        session.add(Trust(user_id=passenger["id"], level=INSIDER_LEVEL))
+        session.add(SafetyProfile(
+            user_id=passenger["id"], standing="warned", warnings=1,
+            last_strike_at=cutoff - timedelta(days=settings.safety_strike_decay_days),
+        ))
+        session.commit()
+
+    monkeypatch.setattr(safety_logic, "utcnow", lambda: before)
+    real_trust_level = bookings_mod.trust_level
+    checked = []
+
+    def check_trust(session, user, **kwargs):
+        monkeypatch.setattr(safety_logic, "utcnow", lambda: cutoff)
+        level = real_trust_level(session, user, **kwargs)
+        assert_row_locked(Ride, ride_id)
+        checked.append(level)
+        return level
+
+    monkeypatch.setattr(bookings_mod, "trust_level", check_trust)
+    reply = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, "seats": 1})
+    assert reply.status_code == 200, reply.text
+    assert checked == [INSIDER_LEVEL]
     assert _seats_left(ride_id) == 1
 
 
@@ -165,6 +204,7 @@ def test_no_show_and_cancel_in_the_same_second_return_seats_once(client, user_fa
 
     from app.routers.bookings import NO_SHOW_WAIT
     from app.timeutil import utcnow
+from app.trust_service import INSIDER_LEVEL
 
     driver = user_factory("NoShowRaceDriver", role=UserRole.driver)
     passenger = user_factory("NoShowRacePassenger")
