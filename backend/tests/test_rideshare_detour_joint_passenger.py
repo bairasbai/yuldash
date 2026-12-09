@@ -244,6 +244,22 @@ def test_either_switch_prevents_show_read_and_accept_without_mutating_the_offer(
         session.commit()
 
 
+@postgres
+@pytest.mark.parametrize("setting", ["rideshare_detour_cap_quote_seconds", "rideshare_detour_cap_rate_generation"])
+def test_old_offer_cannot_be_confirmed_after_its_pricing_policy_changes(joint_offer, setting):
+    case = joint_offer
+    original = _show_and_commit(case, _measured(case))
+    setattr(case.config, setting, getattr(case.config, setting) + 1)
+    with Session(engine) as session:
+        assert _read(session, case, offer_id=original.offer_id) is None
+        assert _accept(session, case, original.offer_id, original.maximum_rubles) is None
+        assert _stored(session, case).passenger_confirmed_at is None
+    refreshed = _show_and_commit(case, _measured(case))
+    assert refreshed.offer_id != original.offer_id
+    assert refreshed.maximum_rubles == original.maximum_rubles
+    assert refreshed.passenger_confirmed_at is None
+
+
 def _contend(waiting, action):
     with Session(engine) as session:
         session.execute(text("SET LOCAL lock_timeout = '12s'"))
@@ -286,6 +302,30 @@ def test_concurrent_first_quotes_wait_and_replay_one_record(joint_offer):
         assert retry.result(timeout=5) == first
     with Session(engine) as session:
         assert _stored(session, case).id == first.offer_id
+
+
+@postgres
+def test_two_concurrent_passenger_consents_keep_the_first_confirmation(joint_offer):
+    case = joint_offer
+    offer = _show_and_commit(case, _measured(case))
+    waiting = Queue()
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
+        holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        case.clock[0] += timedelta(seconds=1)
+        first = _accept(holder, case, offer.offer_id, offer.maximum_rubles)
+        assert first.passenger_confirmed_at == case.clock[0]
+        retry = pool.submit(_contend, waiting, lambda session: _accept(
+            session, case, offer.offer_id, offer.maximum_rubles,
+        ))
+        try:
+            _wait_on_holder(holder, holder_pid, waiting, retry)
+            case.clock[0] += timedelta(seconds=1)
+            holder.commit()
+        finally:
+            holder.rollback()
+        assert retry.result(timeout=5) == first
+    with Session(engine) as session:
+        assert _stored(session, case).passenger_confirmed_at == first.passenger_confirmed_at
 
 
 @postgres
