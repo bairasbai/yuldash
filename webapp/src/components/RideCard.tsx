@@ -61,10 +61,12 @@ export default function RideCard({ ride, index, to }: { ride: Ride; index: numbe
     >
       <div className="ride-card__route">
         <span>{ride.from_city}</span>
-        <span className="ride-card__arrow">
-          <IconArrow size={20} />
+        <span className="ride-card__destination">
+          <span className="ride-card__arrow">
+            <IconArrow size={20} />
+          </span>
+          <span>{ride.to_city}</span>
         </span>
-        <span>{ride.to_city}</span>
       </div>
 
       <div className="ride-card__meta">
