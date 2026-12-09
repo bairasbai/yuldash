@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { A, fault, q1, sleep, wireFrom, wireSince } from "./stand.mjs";
 
 function readBooking(id) {
-  const row = q1("SELECT status, price, seats, pay_amount, meet_version, meet_lat, meet_lng, pickup_stop, " +
+  const row = q1("SELECT status, price, seats, pay_amount, meet_version, pickup_stop, dropoff_stop, " +
+    "meet_lat, meet_lng, meet_note, meet_landmark_id, alight_lat, alight_lng, alight_note, alight_landmark_id, " +
     "detour_agreements_json, detour_fallback_offers_json FROM booking WHERE id = ?", id);
   return { ...row, terms: JSON.parse(row.detour_agreements_json || "{}"),
     offers: JSON.parse(row.detour_fallback_offers_json || "[]") };
@@ -32,16 +34,22 @@ export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
     ? A.scrollTo(label, { inScrollable: true }) : button(label).waitFor({ state: "visible" });
   const writes = async (offset, client, route) => (await wireSince(offset)).filter(event =>
     event.client === client && event.method === "POST" && event.path === route);
-  const hasReceiptRead = async (offset, client, after) => (await wireSince(offset)).some(event =>
-    event.n > after && event.client === client && event.method === "GET" &&
-    event.path === `${path}?offer_id=…` && event.status === 200);
+  const hasReceiptRead = async (offset, client, after, offerId) => {
+    const digest = createHash("sha256").update(offerId).digest("hex");
+    return (await wireSince(offset)).some(event => event.n > after && event.client === client && event.method === "GET" &&
+      event.path === `${path}?offer_id=…` && event.status === 200 && event.fallbackOfferIdSha256 === digest);
+  };
 
   const original = readBooking(bookingId);
   const fareAndSeatUnchanged = row => row.price === original.price && row.seats === original.seats &&
-    row.pay_amount === original.pay_amount && row.status === original.status && row.pickup_stop === original.pickup_stop;
+    row.pay_amount === original.pay_amount && row.status === original.status &&
+    row.pickup_stop === original.pickup_stop && row.dropoff_stop === original.dropoff_stop;
+  const dropoffUnchanged = row => ["alight_lat", "alight_lng", "alight_note", "alight_landmark_id"]
+    .every(field => row[field] === original[field]);
   const originalPointStillSet = row => row.meet_version === original.meet_version &&
-    row.meet_lat === original.meet_lat && row.meet_lng === original.meet_lng &&
-    row.terms.pickup?.proposal_id === original.terms.pickup?.proposal_id && fareAndSeatUnchanged(row);
+    ["meet_lat", "meet_lng", "meet_note", "meet_landmark_id"].every(field => row[field] === original[field]) &&
+    row.detour_agreements_json === original.detour_agreements_json && dropoffUnchanged(row) && fareAndSeatUnchanged(row);
+  let resolved = [];
 
   async function offer(revision, drop = false) {
     const offset = await wireFrom();
@@ -57,12 +65,13 @@ export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
     const sent = await writes(offset, driver, path);
     sc.check(sent.length === 1 && sent[0].status === 200, "driver offer is written once", { revision });
     if (drop) sc.check(sent[0].outcome === "response_dropped_after_server" &&
-      await observe(() => hasReceiptRead(offset, driver, sent[0].n)),
+      await observe(() => hasReceiptRead(offset, driver, sent[0].n, row.offers.at(-1).offer_id)),
     "the driver reads the exact saved receipt after losing the offer response");
+    return row.offers.at(-1).offer_id;
   }
 
   await sc.step("passenger keeps the agreed point after a manual retry", async () => {
-    await offer(1, true);
+    const offerId = await offer(1, true);
     const offset = await wireFrom();
     const armed = await fault({ mode: "before-forward", method: "POST", path: `^${answer}$`,
       untilClear: true, tag: "fallback-decline-before-write" });
@@ -72,7 +81,7 @@ export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
       await show(passenger, "Повторить");
       const sent = await writes(offset, passenger, answer);
       sc.check(sent.length === 1 && sent[0].outcome === "held_before_forward" &&
-        await observe(() => hasReceiptRead(offset, passenger, sent[0].n)),
+        await observe(() => hasReceiptRead(offset, passenger, sent[0].n, offerId)),
       "the client checks the exact uncertain result without an automatic POST retry");
       const row = readBooking(bookingId);
       sc.check(row.offers.at(-1)?.decision === null && originalPointStillSet(row),
@@ -87,37 +96,43 @@ export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
     const row = readBooking(bookingId);
     sc.check(sent.length === 2 && sent[1].status === 200 && !!sent[0].fallbackBodySha256 &&
       sent[0].fallbackBodySha256 === sent[1].fallbackBodySha256 && row.offers.length === 1 &&
-      row.offers[0].decision === "decline" && originalPointStillSet(row),
+      row.offers[0].offer_id === offerId && row.offers[0].decision === "decline" && originalPointStillSet(row),
     "manual retry sends identical bytes once and decline preserves the existing point");
+    resolved = row.offers;
   });
 
   await sc.step("driver withdraws only the second fallback offer", async () => {
-    await offer(2);
+    const offerId = await offer(2);
     const offset = await wireFrom();
     await click(driver, "Отозвать предложение");
     await show(driver, proposalLabel);
     const sent = await writes(offset, driver, answer);
     const row = readBooking(bookingId);
     sc.check(sent.length === 1 && sent[0].status === 200 && row.offers.length === 2 &&
-      row.offers[1].decision === "withdraw" && originalPointStillSet(row),
+      row.offers[1].offer_id === offerId && row.offers[1].decision === "withdraw" && originalPointStillSet(row) &&
+      JSON.stringify(row.offers.slice(0, 1)) === JSON.stringify(resolved),
     "withdrawal leaves the original agreement and both offer histories intact");
+    resolved = row.offers;
   });
 
   await sc.step("passenger accepts the booked stop after a lost response", async () => {
-    await offer(3);
+    const offerId = await offer(3);
     const offset = await wireFrom();
     const armed = await fault({ mode: "drop", method: "POST", path: `^${answer}$`, count: 1, tag: "fallback-accept-after-write" });
     sc.check(armed.ok === true, "the acceptance response will be dropped after commit");
     await click(passenger, "Перейти на запасную остановку");
     const first = await observe(async () => (await writes(offset, passenger, answer))[0]);
     sc.check(first?.status === 200 && first.outcome === "response_dropped_after_server" &&
-      await observe(() => hasReceiptRead(offset, passenger, first.n)),
+      await observe(() => hasReceiptRead(offset, passenger, first.n, offerId)),
     "passenger reads an exact receipt after losing the committed acceptance");
     const row = readBooking(bookingId);
     const sent = await writes(offset, passenger, answer);
-    sc.check(sent.length === 1 && row.offers.length === 3 && row.offers[2].decision === "accept" &&
-      fareAndSeatUnchanged(row) && !row.terms.pickup && row.meet_version === original.meet_version + 1 &&
-      row.meet_lat === null && row.meet_lng === null && await observe(async () => (await wireSince(offset)).some(event =>
+    sc.check(sent.length === 1 && row.offers.length === 3 && row.offers[2].offer_id === offerId &&
+      row.offers[2].decision === "accept" && JSON.stringify(row.offers.slice(0, 2)) === JSON.stringify(resolved) &&
+      fareAndSeatUnchanged(row) && dropoffUnchanged(row) && !row.terms.pickup &&
+      JSON.stringify(row.terms.dropoff) === JSON.stringify(original.terms.dropoff) &&
+      row.meet_version === original.meet_version + 1 && row.meet_lat === null && row.meet_lng === null &&
+      row.meet_note === "" && row.meet_landmark_id === null && await observe(async () => (await wireSince(offset)).some(event =>
         event.n > first.n && event.client === passenger && event.method === "GET" &&
         event.path === `/bookings/${bookingId}/details` && event.status === 200)),
     "acceptance returns to the booked stop, refreshes the trip and does not change the fare or seat");

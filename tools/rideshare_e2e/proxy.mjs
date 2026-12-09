@@ -70,6 +70,16 @@ function commandProof(req, path) {
   return () => proof;
 }
 
+function fallbackReceiptProof(method, path) {
+  if (!proveFallbackWire || method !== "GET") return {};
+  const [route, query] = path.split("?");
+  if (!/^\/bookings\/\d+\/detour\/fallback-offer$/.test(route) || !query) return {};
+  const offerId = new URLSearchParams(query).get("offer_id");
+  return /^[a-zA-Z0-9_-]{1,40}$/.test(offerId ?? "")
+    ? { fallbackOfferIdSha256: createHash("sha256").update(offerId).digest("hex") }
+    : {};
+}
+
 const server = http.createServer((req, res) => {
   const path = req.url;
   const fam = family(req.headers["user-agent"]);
@@ -77,6 +87,7 @@ const server = http.createServer((req, res) => {
   const route = path.split("?")[0];
   const fault = takeFault(req.method, route);
   const proof = commandProof(req, route);
+  const fallbackReceipt = fallbackReceiptProof(req.method, path);
   if (fault?.mode === "before-forward") {
     const cut = () => {
       record({ method: req.method, path: cleanPath(path), client: fam, outcome: "held_before_forward", fault: fault.tag || null, ...proof?.() });
@@ -109,7 +120,8 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(ur.statusCode, ur.headers);
     ur.pipe(res);
-    ur.on("end", () => record({ method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode, ms: Date.now() - t0, ...proof?.() }));
+    ur.on("end", () => record({ method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode,
+      ms: Date.now() - t0, ...proof?.(), ...fallbackReceipt }));
   });
   up.on("error", (e) => { record({ method: req.method, path: cleanPath(path), client: fam, outcome: "upstream_error", error: e.code }); res.destroy(); });
   req.pipe(up);
