@@ -111,6 +111,7 @@ class Settings(BaseSettings):
     rideshare_detour_agreement_enabled: bool = False
     rideshare_detour_request_deadline_minutes: int | None = Field(default=None, ge=120, le=180)
     rideshare_detour_route_lock_enabled: bool = False
+    rideshare_detour_fallback_enabled: bool = False
     rideshare_pilot_only: bool = False
     rideshare_pilot_stop_order: dict[str, StrictInt] = Field(default_factory=dict)
     rideshare_edit_stops_enabled: bool = False

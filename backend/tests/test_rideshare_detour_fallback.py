@@ -1,0 +1,322 @@
+"""Fallback changes must preserve a live booking, consent, and replay semantics."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+import pytest
+from sqlalchemy import event
+from sqlmodel import Session, select
+
+from app import rideshare_detour, rideshare_detour_fallback
+from app.config import Settings, settings
+from app.db import engine
+from app.models import Booking, BookingStatus, LedgerEntry, Payment, Ride
+from app.ride_stops import stop_point
+from app.routers import rides
+from app.timeutil import utcnow
+from test_rideshare_detour_agreement import _agree, _propose
+from test_rideshare_detour_emergency import _depart, agreed_trip as agreed_fixture, trip as trip_fixture
+
+
+agreed_trip = agreed_fixture
+trip = trip_fixture
+
+
+@pytest.fixture
+def enabled(agreed_trip, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_detour_fallback_enabled", True)
+    return agreed_trip
+
+
+def _path(booking_id):
+    return f"/bookings/{booking_id}/detour/fallback-offer"
+
+
+def _proposal(booking_id, kind="pickup", offer_id="fallback-choice-1", *, expected_revision=0):
+    with Session(engine) as session:
+        term = rideshare_detour.agreements(session.get(Booking, booking_id))[kind]
+    return {"offer_id": offer_id, "kind": kind, "agreement_id": term["proposal_id"],
+            "agreement_version": term["proposal_version"], "expected_revision": expected_revision}
+
+
+def _decision(proposal, decision="accept"):
+    return {key: value for key, value in proposal.items() if key != "expected_revision"} | {
+        "revision": proposal["expected_revision"] + 1, "decision": decision,
+    }
+
+
+def _propose_fallback(client, driver, booking_id, proposal=None):
+    return client.post(_path(booking_id), headers=driver["auth"], json=proposal or _proposal(booking_id))
+
+
+def _answer(client, actor, booking_id, decision):
+    return client.post(_path(booking_id) + "/answer", headers=actor["auth"], json=decision)
+
+
+def _snapshot(booking_id):
+    with Session(engine) as session:
+        stored = session.get(Booking, booking_id)
+        ride = session.get(Ride, stored.ride_id)
+        return {
+            "status": stored.status, "seats": stored.seats, "price": stored.price,
+            "method": stored.pay_method, "pay": stored.pay_amount, "leg_free": ride.leg_free,
+        }
+
+
+def _term(booking_id, kind):
+    with Session(engine) as session:
+        return rideshare_detour.agreements(session.get(Booking, booking_id)).get(kind)
+
+
+def _require_response(response, code=200):
+    assert response.status_code == code, response.text
+    return response.json()
+
+
+def test_missing_flag_leaves_original_detour_alone(client, agreed_trip):
+    driver, _, _, bid = agreed_trip
+    assert Settings(_env_file=None).rideshare_detour_fallback_enabled is False
+    _require_response(client.get(_path(bid), headers=driver["auth"]), 404)
+    _require_response(_propose_fallback(client, driver, bid), 404)
+    assert _term(bid, "pickup")
+
+
+def test_actor_roles_and_private_projection(client, enabled, user_factory):
+    driver, passenger, _, bid = enabled
+    unrelated = user_factory("Посторонний участник")
+    body = _proposal(bid)
+
+    _require_response(client.get(_path(bid), headers=unrelated["auth"]), 403)
+    _require_response(_propose_fallback(client, passenger, bid, body), 403)
+    receipt = _propose_fallback(client, driver, bid, body)
+    assert receipt.headers["cache-control"] == "no-store"
+    assert _require_response(receipt) == {"offer_id": body["offer_id"], "revision": 1}
+
+    for actor, can_propose in ((driver, False), (passenger, False)):
+        state = client.get(_path(bid), headers=actor["auth"])
+        assert state.headers["cache-control"] == "no-store"
+        assert state.json()["can_propose"] is can_propose
+        assert state.json()["pending"]["fallback"] == "Ургаза"
+        assert {"lat", "lng", "note", "landmark_id", "driver_id", "passenger_id"}.isdisjoint(state.json()["pending"])
+
+    details = _require_response(client.get(f"/bookings/{bid}/details", headers=passenger["auth"]))
+    assert "detour_fallback_offers_json" not in details
+    assert body["offer_id"] not in str(details)
+    _require_response(_answer(client, driver, bid, _decision(body)), 403)
+    _require_response(_answer(client, passenger, bid, _decision(body, "withdraw")), 403)
+    _require_response(_answer(client, unrelated, bid, _decision(body)), 403)
+    assert _term(bid, "pickup")
+
+
+@pytest.mark.parametrize(("kind", "unchanged"), [("pickup", "dropoff"), ("dropoff", "pickup")])
+def test_accept_changes_only_agreed_point_and_preserves_seats_fare_and_other_detour(client, enabled, kind, unchanged):
+    driver, passenger, rid, bid = enabled
+    with Session(engine) as session:
+        drop = stop_point(session.get(Ride, rid), "Бурибай")
+        booking = session.get(Booking, bid)
+        booking.arriving_at = utcnow()
+        booking.driver_phase = "arriving"
+        booking.arrival_verified = True
+        booking.control_call_at = booking.arriving_at
+        booking.control_call_epoch = 4
+        session.add(booking)
+        session.commit()
+    point = {"lat": drop.lat, "lng": drop.lng, "note": "Синий знак рядом"}
+    assert _propose(client, passenger, bid, point, version=2, proposal_id="detour-drop",
+                    fallback="Бурибай", kind="dropoff").status_code == 200
+    assert _agree(client, driver, bid, version=3, proposal_id="detour-drop").status_code == 200
+
+    before = _snapshot(bid)
+    body = _proposal(bid, kind)
+    other = _term(bid, unchanged)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    assert _snapshot(bid) == before and _term(bid, kind)
+
+    answer = _decision(body)
+    assert _require_response(_answer(client, passenger, bid, answer))["decision"] == "accept"
+    assert _snapshot(bid) == before
+    assert _term(bid, kind) is None and _term(bid, unchanged) == other
+    with Session(engine) as session:
+        stored = session.get(Booking, bid)
+        prefix = "meet_" if kind == "pickup" else "alight_"
+        preserved = "meet_" if unchanged == "pickup" else "alight_"
+        assert [getattr(stored, prefix + key) for key in ("lat", "lng", "note", "landmark_id")] == [None, None, "", None]
+        assert getattr(stored, preserved + "lat") is not None
+        assert stored.meet_version == 5
+        assert stored.pickup_stop == "Ургаза" and stored.dropoff_stop == "Бурибай"
+        if kind == "pickup":
+            assert stored.arriving_at is stored.control_call_at is None
+            assert not stored.driver_phase and not stored.arrival_verified and stored.control_call_epoch == 5
+        else:
+            assert stored.arriving_at == stored.control_call_at
+            assert stored.driver_phase == "arriving" and stored.arrival_verified and stored.control_call_epoch == 4
+        assert not session.exec(select(Payment)).first()
+        assert not session.exec(select(LedgerEntry)).first()
+
+    assert _require_response(_answer(client, passenger, bid, answer))["decision"] == "accept"
+    with Session(engine) as session:
+        assert session.get(Booking, bid).meet_version == 5
+
+
+@pytest.mark.parametrize("decision", ["decline", "withdraw"])
+def test_decline_or_withdraw_leaves_agreement_and_replay_does_not_spend_limit(client, enabled, monkeypatch, decision):
+    driver, passenger, _, bid = enabled
+    monkeypatch.setattr(settings, "meeting_point_max_changes", 1)
+    body = _proposal(bid)
+    agreement = _term(bid, "pickup")
+    before = _snapshot(bid)
+    receipt = _require_response(_propose_fallback(client, driver, bid, body))
+    actor = driver if decision == "withdraw" else passenger
+    saved = _require_response(_answer(client, actor, bid, _decision(body, decision)))
+    assert _require_response(_answer(client, actor, bid, _decision(body, decision))) == saved
+    assert _require_response(_propose_fallback(client, driver, bid, body)) == receipt
+
+    new = _proposal(bid, offer_id="fallback-choice-2", expected_revision=1)
+    assert _require_response(_propose_fallback(client, driver, bid, new), 409)["detail"]["code"] == "detour_fallback_limit"
+    assert _term(bid, "pickup") == agreement and _snapshot(bid) == before
+
+
+def test_departure_blocks_new_choice_but_original_receipts_stay_replayable(client, enabled):
+    driver, passenger, rid, bid = enabled
+    body = _proposal(bid)
+    original_offer = _require_response(_propose_fallback(client, driver, bid, body))
+    saved = _require_response(_answer(client, driver, bid, _decision(body, "withdraw")))
+    next_body = _proposal(bid, offer_id="fallback-after-withdraw", expected_revision=1)
+    _require_response(_propose_fallback(client, driver, bid, next_body))
+    _depart(client, driver, rid)
+
+    assert _require_response(_propose_fallback(client, driver, bid, body)) == original_offer
+    assert _require_response(_answer(client, driver, bid, _decision(body, "withdraw"))) == saved
+    _require_response(_answer(client, passenger, bid, _decision(body, "accept")), 409)
+    assert _require_response(_answer(client, passenger, bid, _decision(next_body)), 409)["detail"]["code"] == "detour_fallback_stage"
+    assert _term(bid, "pickup")
+
+
+def test_failed_choice_keeps_offer_and_agreement_then_works_after_flag_off(client, enabled, monkeypatch):
+    driver, passenger, _, bid = enabled
+    body = _proposal(bid)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    with Session(engine) as session:
+        stored = session.get(Booking, bid)
+        stored.meet_proposal = '{"proposal_id":"ordinary-in-progress"}'
+        session.add(stored)
+        session.commit()
+    refusal = _require_response(_answer(client, passenger, bid, _decision(body)), 409)
+    assert refusal["detail"]["code"] == "detour_fallback_meeting_pending"
+    assert _term(bid, "pickup")
+    assert _require_response(client.get(_path(bid), headers=passenger["auth"]))["pending"]["decision"] is None
+    with Session(engine) as session:
+        stored = session.get(Booking, bid)
+        stored.meet_proposal = ""
+        session.add(stored)
+        session.commit()
+    monkeypatch.setattr(settings, "rideshare_detour_fallback_enabled", False)
+    assert _require_response(_answer(client, passenger, bid, _decision(body)))["decision"] == "accept"
+    assert _term(bid, "pickup") is None
+
+
+def test_new_exact_agreement_invalidates_prior_offer_without_changing_the_new_point(client, enabled, monkeypatch):
+    driver, passenger, rid, bid = enabled
+    body = _proposal(bid)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    with Session(engine) as session:
+        stop = stop_point(session.get(Ride, rid), "Ургаза")
+    point = {"lat": stop.lat, "lng": stop.lng, "note": "Новая встреча у знака"}
+    _require_response(_propose(client, passenger, bid, point, version=2, proposal_id="new-detour"))
+    _require_response(_agree(client, driver, bid, version=3, proposal_id="new-detour"))
+    refusal = _require_response(_answer(client, passenger, bid, _decision(body)), 409)
+    assert refusal["detail"]["code"] == "detour_fallback_stale"
+    assert _term(bid, "pickup")["proposal_id"] == "new-detour"
+    fresh = _proposal(bid, offer_id="fresh-choice", expected_revision=1)
+    _require_response(_propose_fallback(client, driver, bid, fresh))
+    monkeypatch.setattr(rideshare_detour_fallback.ride_stops, "stop_point", lambda *_: None)
+    _require_response(_answer(client, passenger, bid, _decision(fresh)), 409)
+    assert _term(bid, "pickup")["proposal_id"] == "new-detour"
+
+
+@pytest.mark.parametrize("stage", [BookingStatus.onboard, BookingStatus.cancelled, BookingStatus.done])
+def test_later_booking_stages_keep_old_agreement_and_dont_apply_new_terms(client, enabled, stage):
+    driver, passenger, _, bid = enabled
+    body = _proposal(bid)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    prior = _term(bid, "pickup")
+    with Session(engine) as session:
+        stored = session.get(Booking, bid)
+        stored.status = stage
+        if stage == BookingStatus.onboard:
+            stored.onboard_at = utcnow()
+        session.add(stored)
+        session.commit()
+    refusal = _require_response(_answer(client, passenger, bid, _decision(body)), 409)
+    assert refusal["detail"]["code"] == "detour_fallback_stage"
+    assert _term(bid, "pickup") == prior
+
+
+def test_an_exact_receipt_can_replay_after_done_but_changed_payload_cannot(client, enabled):
+    driver, passenger, _, bid = enabled
+    body = _proposal(bid)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    assert _require_response(_propose_fallback(client, driver, bid, body | {"expected_revision": 1}), 409)
+    response = _require_response(_answer(client, passenger, bid, _decision(body)))
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.status = BookingStatus.done
+        booking.done_at = utcnow()
+        session.add(booking)
+        session.commit()
+
+    assert _require_response(_answer(client, passenger, bid, _decision(body))) == response
+    _require_response(_answer(client, passenger, bid, _decision(body, "decline")), 409)
+    _require_response(_answer(client, passenger, bid, _decision(body) | {"kind": "dropoff"}), 409)
+    _require_response(client.get(_path(bid), headers=driver["auth"]), 409)
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("departure_first", [False, True], ids=["fallback-first", "departure-first"])
+def test_departure_and_passenger_choice_serialize_in_both_orders(client, enabled, monkeypatch, departure_first):
+    driver, passenger, rid, bid = enabled
+    body = _proposal(bid)
+    _require_response(_propose_fallback(client, driver, bid, body))
+    first_locked, second_at_lock, release = Event(), Event(), Event()
+
+    def controlled_clock():
+        first_locked.set()
+        if not release.wait(timeout=12):
+            raise TimeoutError("competing detour operation never reached the ride lock")
+        return utcnow()
+
+    def observe_lock(conn, cursor, statement, parameters, context, executemany):
+        query = " ".join(statement.lower().split())
+        if first_locked.is_set() and " from ride where ride.id " in query and query.endswith(" for update"):
+            second_at_lock.set()
+
+    def depart():
+        return client.post(f"/rides/{rid}/depart", headers=driver["auth"])
+
+    def accept():
+        return _answer(client, passenger, bid, _decision(body))
+
+    monkeypatch.setattr(rides if departure_first else rideshare_detour_fallback, "utcnow", controlled_clock)
+    event.listen(engine, "before_cursor_execute", observe_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(depart if departure_first else accept)
+            try:
+                assert first_locked.wait(timeout=12)
+                second = pool.submit(accept if departure_first else depart)
+                assert second_at_lock.wait(timeout=12)
+                assert not second.done()
+            finally:
+                release.set()
+            first_result, second_result = first.result(timeout=24), second.result(timeout=24)
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_lock)
+
+    _require_response(first_result)
+    if departure_first:
+        assert _require_response(second_result, 409)["detail"]["code"] == "detour_fallback_stage"
+        assert _term(bid, "pickup")
+    else:
+        _require_response(second_result)
+        assert _term(bid, "pickup") is None
+        assert _require_response(_answer(client, passenger, bid, _decision(body)))["decision"] == "accept"

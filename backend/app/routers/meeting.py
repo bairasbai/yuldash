@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from .. import meeting_points, ride_reschedule, rideshare_detour
+from .. import meeting_points, ride_reschedule, rideshare_detour, rideshare_detour_fallback
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -104,6 +104,53 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     if terms and booking.onboard_at is not None:
         state["boarding_at"] = rideshare_detour.boarding_token(booking)
     return state
+
+
+def _lock_fallback_booking(session: Session, booking_id: int, user: User) -> tuple[Booking, Ride]:
+    _, ride = booking_and_ride_for_user(session, booking_id, user)
+    ride_reschedule.lock_sqlite_ride(session, ride.id)
+    return lock_booking_and_ride_for_user(session, booking_id, user)
+
+
+@router.get("/bookings/{booking_id}/detour/fallback-offer")
+def read_fallback_offer(booking_id: int, response: Response, user: User = Depends(current_user),
+                        session: Session = Depends(get_session)):
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    state = rideshare_detour_fallback.state(booking, ride)
+    state["can_propose"] = state["can_propose"] and ride.driver_id == user.id
+    response.headers["Cache-Control"] = "no-store"
+    return state
+
+
+@router.post("/bookings/{booking_id}/detour/fallback-offer")
+def propose_fallback_offer(body: rideshare_detour_fallback.NewOffer, booking_id: int, response: Response,
+                           user: User = Depends(current_user), session: Session = Depends(get_session)):
+    booking, ride = _lock_fallback_booking(session, booking_id, user)
+    receipt = rideshare_detour_fallback.propose(booking, ride, user.id, body)
+    session.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return receipt
+
+
+@router.post("/bookings/{booking_id}/detour/fallback-offer/answer")
+def answer_fallback_offer(body: rideshare_detour_fallback.AnswerOffer, booking_id: int, response: Response,
+                          user: User = Depends(current_user), session: Session = Depends(get_session)):
+    booking, ride = _lock_fallback_booking(session, booking_id, user)
+    receipt, accepted = rideshare_detour_fallback.answer(booking, ride, user.id, body)
+    if accepted:
+        for field, value in _apply_values(body.kind, None).items():
+            setattr(booking, field, value)
+        booking.meet_version += 1
+        if body.kind == "pickup":
+            booking.driver_phase = ""
+            booking.arriving_at = None
+            booking.arrival_verified = False
+            booking.control_call_at = None
+            booking.control_call_epoch += 1
+    session.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return receipt
+
 
 
 @router.post("/bookings/{booking_id}/detour/fulfilled")
