@@ -650,6 +650,7 @@ class Booking(SQLModel, table=True):
     control_call_epoch: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     replacement_snapshot_json: Optional[str] = Field(default=None, exclude=True)
     seats: int = 1
+    traveler_count: Optional[int] = Field(default=None, exclude=True)
     price: int = 0
     status: BookingStatus = BookingStatus.pending
     manual_request_expires_at: Optional[datetime] = None
