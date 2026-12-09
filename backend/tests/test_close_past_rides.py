@@ -122,3 +122,107 @@ def test_second_run_changes_nothing():
     done, expired = close_past_rides()
     assert _status(rid) == first
     assert done == 0 and expired == 0
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="READ COMMITTED race requires PostgreSQL")
+@pytest.mark.parametrize(("change", "original", "expected"), [
+    ("cancel", BookingStatus.confirmed, RideStatus.expired),
+    ("confirm", BookingStatus.pending, RideStatus.done),
+    ("reschedule", BookingStatus.confirmed, RideStatus.active),
+])
+def test_closeout_uses_fresh_ride_and_booking_after_lock_wait(monkeypatch, change, original, expected):
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from time import monotonic, sleep
+
+    from sqlalchemy import event, text
+
+    from app import cleanup
+
+    now = utcnow()
+    with Session(engine) as session:
+        rid = _ride(session, hours_ago=RIDE_CLOSE_GRACE_HOURS + 10)
+        person = _person(session, "seed-racing-closeout", UserRole.passenger)
+        booking = Booking(ride_id=rid, passenger_id=person, status=original)
+        session.add(booking)
+        session.commit()
+        bid = booking.id
+    notices = []
+    monkeypatch.setattr(cleanup, "_notify_closed", lambda kind, rows: notices.extend((kind, row[0]) for row in rows))
+    waiting = Queue()
+
+    def observe(conn, cursor, statement, params, context, many):
+        normalized = " ".join(statement.lower().split())
+        if normalized.startswith("update ride set") or (
+            normalized.startswith("select ride.id ") and "for update" in normalized
+        ):
+            waiting.put(cursor.connection.get_backend_pid())
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as competing:
+        holder = competing.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        ride = competing.exec(select(Ride).where(Ride.id == rid).with_for_update()).one()
+        booking = competing.exec(select(Booking).where(Booking.id == bid).with_for_update()).one()
+        event.listen(engine, "before_cursor_execute", observe)
+        try:
+            job = pool.submit(cleanup.close_past_rides, now)
+            pid = waiting.get(timeout=5)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                blockers = competing.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": pid}).scalar_one()
+                if holder in blockers:
+                    break
+                assert not job.done()
+                sleep(0.02)
+            else:
+                pytest.fail("The closeout did not wait for the concurrent ride change")
+            if change == "cancel":
+                booking.status = BookingStatus.cancelled
+                booking.cancel_reason = "plans_changed"
+                booking.cancelled_at = now
+            elif change == "confirm":
+                booking.status = BookingStatus.confirmed
+                booking.confirmed_at = now
+            else:
+                ride.depart_at = now + timedelta(hours=1)
+            competing.commit()
+        finally:
+            competing.rollback()
+            event.remove(engine, "before_cursor_execute", observe)
+        job.result(timeout=10)
+
+    with Session(engine) as session:
+        assert session.get(Ride, rid).status == expected
+        booking = session.get(Booking, bid)
+        if change == "cancel":
+            assert booking.status == BookingStatus.cancelled and booking.cancel_reason == "plans_changed"
+            assert booking.cancelled_at == now
+        if change == "confirm":
+            assert booking.status == BookingStatus.done and booking.confirmed_at == now
+        if change == "reschedule":
+            assert booking.status == BookingStatus.confirmed
+    assert [entry for entry in notices if entry[1] == bid and entry[0] == "booking_closed"] == []
+    assert [entry[0] for entry in notices if entry == ("ride", rid)] == (["ride"] if change == "cancel" else [])
+    assert cleanup.close_past_rides(now) == (0, 0)
+
+
+@pytest.mark.parametrize(("ride_status", "booking_status", "expected"), [
+    (RideStatus.done, BookingStatus.pending, BookingStatus.cancelled),
+    (RideStatus.done, BookingStatus.confirmed, BookingStatus.done),
+    (RideStatus.expired, BookingStatus.confirmed, BookingStatus.cancelled),
+    (RideStatus.expired, BookingStatus.onboard, BookingStatus.onboard),
+])
+def test_closeout_reconciles_old_terminal_rides_only_as_before(ride_status, booking_status, expected):
+    now = utcnow()
+    with Session(engine) as session:
+        rid = _ride(session, hours_ago=RIDE_CLOSE_GRACE_HOURS + 10, status=ride_status)
+        person = _person(session, "seed-terminal-closeout", UserRole.passenger)
+        booking = Booking(ride_id=rid, passenger_id=person, status=booking_status)
+        session.add(booking)
+        session.commit()
+        bid = booking.id
+    close_past_rides(now)
+    with Session(engine) as session:
+        ride = session.get(Ride, rid)
+        booking = session.get(Booking, bid)
+        assert ride.status == ride_status and booking.status == expected
+        if expected == BookingStatus.cancelled:
+            assert booking.cancel_reason == "ride_closed" and booking.cancelled_at is not None
