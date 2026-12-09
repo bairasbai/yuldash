@@ -4,6 +4,7 @@
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
+import { agreePickupDetour, fulfillPickupDetour, requestDetourInBooking } from "./lib/detour-consent-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
@@ -37,6 +38,7 @@ const layoutRecovery = mode === "client-layout-recovery-before" || mode === "cli
 const tripLayout = mode === "client-layout" || mode === "client-layout-request";
 const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
+const detourConsent = mode === "detour-consent";
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
 const layoutProfile = {
   lang: process.env.RSACC_LAYOUT_LANG ?? (publicationLayout ? "ru" : "ba"),
@@ -46,19 +48,19 @@ if ((layoutRecovery || publicationLayout) && (!["ru", "ba"].includes(layoutProfi
     !["light", "dark"].includes(layoutProfile.theme))) {
   throw new Error("Choose a supported layout language and theme");
 }
-if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe) && process.argv[4] !== "pilot") {
+if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
 }
-const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe ? undefined : mode;
+const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent ? undefined : mode;
 const passportStages = {
   "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
 };
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
-const requirement = layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
+const requirement = detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }) });
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -247,8 +249,9 @@ await runScenario(sc, async () => {
       }
     });
     await sc.step("choose pickup/dropoff and book", async () => {
-      const configureMeetingPoints = meetingPrivacy ? () => pair === "A"
-        ? enterAndroidMeetingNotes(meetingNotes) : enterPwaMeetingNotes(page, meetingNotes) : undefined;
+      const configureMeetingPoints = detourConsent ? () => requestDetourInBooking(pair, page)
+        : meetingPrivacy ? () => pair === "A"
+          ? enterAndroidMeetingNotes(meetingNotes) : enterPwaMeetingNotes(page, meetingNotes) : undefined;
       if (pair === "A") await AF.chooseStopsAndBook({ pickup, dropoff, configureMeetingPoints });
       else await P.bookRide(page, { pickup, dropoff, configureMeetingPoints });
     });
@@ -341,6 +344,7 @@ await runScenario(sc, async () => {
   }
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
   if (tripLayout) await layoutPhase("confirmed", { bookingId: b.id });
+  if (detourConsent) await agreePickupDetour(sc, { pair, page, booking: b, pickup, passenger: passAcc.firstName });
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
@@ -436,6 +440,8 @@ await runScenario(sc, async () => {
     });
     return verifyColdPassport(b, route);
   }
+
+  if (detourConsent) await fulfillPickupDetour(sc, { pair, page, booking: b });
 
   // 9. Completion
   await sc.step("driver completes the trip", async () => {

@@ -1103,26 +1103,58 @@ object ApiClient {
      * предложение водителю. clear=true — снять свою точку. proposalId — idempotent повтор своего. */
     suspend fun proposeMeetingPoint(
         bookingId: Int, kind: String, point: MeetingPointInput, baseVersion: Int, proposalId: String? = null, owner: Long = queueSessionGeneration(),
+        detourFallback: String? = null,
     ): Result<JSONObject> = call(
         "POST", "/bookings/$bookingId/meeting-point",
         JSONObject()
             .put("kind", kind)
             .put("point", if (point.clear) JSONObject().put("clear", true) else point.toJson())
             .put("base_version", baseVersion)
-            .apply { if (proposalId != null) put("proposal_id", proposalId) },
-        auth = true, expectedGeneration = owner,
+            .apply {
+                if (proposalId != null) put("proposal_id", proposalId)
+                if (detourFallback != null) put("detour_fallback", detourFallback)
+            },
+        auth = true, expectedGeneration = owner, singleAttemptMutation = detourFallback != null, retryOnNetwork = detourFallback == null,
     )
 
     /** Водитель: ответ на предложение места. accept=true — применить точку; false — прежняя остаётся. */
     suspend fun answerMeetingPoint(
         bookingId: Int, proposalId: String, baseVersion: Int, accept: Boolean, owner: Long = queueSessionGeneration(),
+        detourProposal: Boolean = false,
     ): Result<JSONObject> = call(
         "POST", "/bookings/$bookingId/meeting-point/answer",
         JSONObject()
             .put("proposal_id", proposalId)
             .put("base_version", baseVersion)
-            .put("accept", accept),
-        auth = true, expectedGeneration = owner,
+            .put("accept", accept)
+            .apply { if (accept && detourProposal) put("confirm_detour", true) },
+        auth = true, expectedGeneration = owner, singleAttemptMutation = detourProposal, retryOnNetwork = !detourProposal,
+    )
+
+    internal suspend fun getDetour(bookingId: Int, owner: Long): Result<DetourState> =
+        call("GET", "/bookings/$bookingId/detour", null, auth = true,
+            expectedGeneration = owner, freshRead = true).mapCatching(::parseDetourState)
+
+    internal suspend fun readDetourProposal(bookingId: Int, owner: Long): Result<DetourProposalReadback> =
+        call("GET", "/bookings/$bookingId/details", null, auth = true,
+            expectedGeneration = owner, freshRead = true).mapCatching { body ->
+            if (!isCurrentSession(owner)) throw SessionChangedException()
+            require(body.opt("booking_id") == bookingId)
+            val passenger = body.opt("role") == "passenger"
+            DetourProposalReadback(
+                meetingVersion = body.optInt("meeting_version", -1),
+                proposalId = if (passenger) parseMeetingProposal(body.optJSONObject("meeting_proposal"))?.proposalId else null,
+                status = if (passenger) body.optString("status") else "",
+            )
+        }
+
+    internal suspend fun fulfillDetour(
+        bookingId: Int, kind: String, agreement: DetourAgreement, boardingAt: String, owner: Long,
+    ): Result<JSONObject> = call(
+        "POST", "/bookings/$bookingId/detour/fulfilled",
+        JSONObject().put("kind", kind).put("proposal_id", agreement.proposalId)
+            .put("proposal_version", agreement.proposalVersion).put("boarding_at", boardingAt),
+        auth = true, expectedGeneration = owner, singleAttemptMutation = true, retryOnNetwork = false,
     )
 
     /** Пассажир: отозвать своё предложение. */

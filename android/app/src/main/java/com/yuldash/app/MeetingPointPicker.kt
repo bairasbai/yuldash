@@ -150,6 +150,10 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
     }
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
         OwnMeetingPoints(d, ::current)
+        PassengerDetourActions(
+            d, session, isCurrent = ::mounted, completionScope = completionScope ?: scope,
+            onChanged = { if (isCurrentParent?.invoke() != false) onChanged() },
+        )
         BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
             onPropose = { kind, point, onSaved -> submit(onSaved) {
                 com.yuldash.app.data.ApiClient.proposeMeetingPoint(d.bookingId, kind, point, d.meetingVersion, owner = session)

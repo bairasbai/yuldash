@@ -79,7 +79,7 @@ for (const taxi of [false, true]) {
 const DRIVER = {
   "react-router-dom": ROUTER,
   "/i18n/lang": langMock("ru"),
-  "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"cabinet";`,
+  "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"cabinet"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
       "/utils/useDriverBookingDecisions": `export const useDriverBookingDecisions=()=>({pending:[],busy:false,note:"",loadError:false});`,
   "/api/driver": `export const fetchDriverStatus=async()=>({online:false,docs_status:"verified",gender:""});
     export const fetchDriverRides=async()=>[];export const fetchMySchedules=async()=>[];

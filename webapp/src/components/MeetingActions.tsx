@@ -1,10 +1,11 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import {
   proposeMeetingPoint, withdrawMeetingPoint,
   type BookingDetails, type MeetingPointInput,
 } from "../api/bookings";
+import { isDetourOutcomeUncertain, readMeetingSnapshot, sendDetourWrite } from "../api/bookingDetour";
 import { MeetingPointPicker } from "./MeetingPointPicker";
 
 /** RS-03 Б: блок «место» на экране поездки пассажира (сайт).
@@ -12,31 +13,46 @@ import { MeetingPointPicker } from "./MeetingPointPicker";
  *  confirmed/onboard — предложение водителю (прежняя действует, пока тот не ответит). */
 export function MeetingActions({ details, onChanged }: { details: BookingDetails; onChanged: () => void }) {
   const { appText } = useLang();
+  const [owner] = useState(getAccountSession);
+  const lifetime = useRef<AbortController | null>(null);
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<"pickup" | "dropoff" | null>(null);
   const [editValue, setEditValue] = useState<MeetingPointInput | null>(null);
 
-  if (details.role !== "passenger") return null;
+  const [retryWithdrawal, setRetryWithdrawal] = useState<{ proposal_id: string; base_version: number }>();
+  const proposal = details.meeting_proposal;
+  const version = details.meeting_version ?? 0;
+  const snapshot = JSON.stringify([details.status, proposal?.proposal_id, version]);
+  const currentSnapshot = useRef(snapshot);
+  currentSnapshot.current = snapshot;
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
+  if (!owner || !isAccountSession(owner) || details.role !== "passenger") return null;
   const st = details.status;
   if (st !== "pending" && st !== "confirmed" && st !== "onboard") return null;
-  const proposal = details.meeting_proposal;
-
-  const run = async (fn: () => Promise<unknown>, onSaved?: () => void) => {
-    if (sending.current) return;
+  const run = async (fn: (signal: AbortSignal, generation: string) => Promise<unknown>, onSaved?: () => void) => {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || !isAccountSession(owner) || sending.current) return;
+    const current = () => !signal.aborted && isAccountSession(owner) && currentSnapshot.current === snapshot;
     sending.current = true;
     setBusy(true); setError(null);
     try {
-      await fn();
+      await fn(signal, owner.generation);
+      if (!current()) return;
       onSaved?.();
       onChanged();
     } catch (e) {
+      if (!current()) return;
       setError(e instanceof ApiError ? e.message : appText("Не получилось изменить место. Повторить?", "Урынды үҙгәртеп булманы. Ҡабатлайынмы?"));
-      if (e instanceof ApiError && (e as any).code === "meeting_point_stale") onChanged();
+      if (e instanceof ApiError && e.code === "meeting_point_stale") onChanged();
     } finally {
       sending.current = false;
-      setBusy(false);
+      if (!signal.aborted && isAccountSession(owner)) setBusy(false);
     }
   };
 
@@ -44,8 +60,28 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
     if (!editing) return;
     const kind = editing;
     const point = editValue ?? { clear: true };
-    void run(() => proposeMeetingPoint(details.booking_id, kind, point, details.meeting_version ?? 0), () => setEditing(null));
+    void run((signal, _generation) => proposeMeetingPoint(details.booking_id, kind, point, version, undefined,
+      { signal, _generation }), () => setEditing(null));
   };
+
+  const withdraw = (body: { proposal_id: string; base_version: number }) => void run(async (signal, _generation) => {
+    if (!proposal?.detour_fallback) return withdrawMeetingPoint(details.booking_id, body.proposal_id, body.base_version, { signal, _generation });
+    try {
+      await sendDetourWrite(details.booking_id, owner, signal, { path: "meeting-point/withdraw", body });
+      if (!signal.aborted && isAccountSession(owner)) setRetryWithdrawal(undefined);
+    } catch (failure) {
+      let fresh: BookingDetails | undefined;
+      try { fresh = await readMeetingSnapshot(details.booking_id, owner, signal); } catch { /* A manual retry can reconcile the same command. */ }
+      if (signal.aborted || !isAccountSession(owner) || currentSnapshot.current !== snapshot) return;
+      if (fresh && (fresh.role !== "passenger" || fresh.meeting_proposal?.proposal_id !== body.proposal_id || fresh.meeting_version !== body.base_version)) {
+        setRetryWithdrawal(undefined);
+        onChanged();
+        return;
+      }
+      setRetryWithdrawal(isDetourOutcomeUncertain(failure) ? body : undefined);
+      throw failure;
+    }
+  });
 
   return (
     <div className="act-card">
@@ -55,9 +91,11 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
           <p className="act-card__text">
             {appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала.")}
           </p>
+          {proposal.detour_fallback && <p className="act-card__text">{appText("Запасная остановка", "Запас туҡталыш")} · {proposal.detour_fallback}</p>}
           <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy}
-            onClick={() => void run(() => withdrawMeetingPoint(details.booking_id, proposal.proposal_id, details.meeting_version ?? 0))}>
-            {appText("Отозвать предложение", "Тәҡдимде кире алыу")}
+            onClick={() => withdraw({ proposal_id: proposal.proposal_id, base_version: version })}>
+            {retryWithdrawal?.proposal_id === proposal.proposal_id && retryWithdrawal.base_version === version
+              ? appText("Повторить", "Ҡабатлау") : appText("Отозвать предложение", "Тәҡдимде кире алыу")}
           </button>
         </>
       ) : editing ? (

@@ -203,6 +203,7 @@ export interface MeetingProposal {
   proposal_id: string;
   kind: "pickup" | "dropoff";
   created_at: string;
+  detour_fallback?: string;
   point: { lat?: number | null; lng?: number | null; note?: string; landmark_id?: number | null; clear?: boolean };
 }
 
@@ -588,29 +589,32 @@ export async function fetchDriverBookings(signal?: AbortSignal): Promise<DriverB
 export function proposeMeetingPoint(
   bookingId: number, kind: "pickup" | "dropoff", point: MeetingPointInput | null,
   baseVersion: number, proposalId?: string,
+  opts?: { signal: AbortSignal; _generation: string },
 ): Promise<BookingRow & { already?: boolean }> {
   return apiPost(`/bookings/${bookingId}/meeting-point`, {
     kind, point: point ?? { clear: true }, base_version: baseVersion,
     ...(proposalId ? { proposal_id: proposalId } : {}),
-  });
+  }, opts);
 }
 
 /** Водитель: ответ на предложение места (true — применить, false — прежнее остаётся). */
 export function answerMeetingPoint(
   bookingId: number, proposalId: string, baseVersion: number, accept: boolean,
+  opts?: { signal: AbortSignal; _generation: string },
 ): Promise<BookingRow & { already?: boolean }> {
   return apiPost(`/bookings/${bookingId}/meeting-point/answer`, {
     proposal_id: proposalId, base_version: baseVersion, accept,
-  });
+  }, opts);
 }
 
 /** Пассажир: отозвать своё предложение места. */
 export function withdrawMeetingPoint(
   bookingId: number, proposalId: string, baseVersion: number,
+  opts?: { signal: AbortSignal; _generation: string },
 ): Promise<BookingRow & { already?: boolean }> {
   return apiPost(`/bookings/${bookingId}/meeting-point/withdraw`, {
     proposal_id: proposalId, base_version: baseVersion,
-  });
+  }, opts);
 }
 
 /** Ответ на «Подъезжаю»: фаза и новый срок «Не вышел» (те же поля, что в строке `/driver/bookings`). */

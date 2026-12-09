@@ -17,7 +17,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -36,13 +38,14 @@ internal fun MeetingPointSheet(
     onDismiss: () -> Unit,
     busy: Boolean = false,
     error: String? = null,
+    detourFallback: String? = null,
 ) {
-    var lat by rememberSaveable(city) { mutableStateOf(initial?.lat) }
-    var lng by rememberSaveable(city) { mutableStateOf(initial?.lng) }
-    var landmarkId by rememberSaveable(city) { mutableStateOf(initial?.landmarkId) }
-    var landmarkTitle by rememberSaveable(city) { mutableStateOf(initial?.landmarkTitle ?: "") }
-    var note by rememberSaveable(city) { mutableStateOf(initial?.note ?: "") }
-    var showMap by rememberSaveable(city) { mutableStateOf(false) }
+    var lat by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(initial?.lat) }
+    var lng by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(initial?.lng) }
+    var landmarkId by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(initial?.landmarkId) }
+    var landmarkTitle by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(initial?.landmarkTitle ?: "") }
+    var note by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(initial?.note ?: "") }
+    var showMap by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(false) }
     val isBa = LocalAppLanguage.current == AppLanguage.Ba
 
     if (showMap) {
@@ -64,6 +67,10 @@ internal fun MeetingPointSheet(
         ) {
             Text(title, style = CanonTitle, color = CanonText)
             error?.let { Text(it, style = CanonCaption, color = CanonText) }
+            detourFallback?.let { stop ->
+                val label = appText("Запасная остановка", "Запас туҡталыш")
+                Text("$label · $stop", style = CanonBody, color = CanonText)
+            }
             Text(
                 appText("Выбери ориентир или поставь точку на карте", "Билгеле урын һайла йәки картаға нөктә ҡуй"),
                 style = CanonCaption, color = CanonMuted,
@@ -83,14 +90,17 @@ internal fun MeetingPointSheet(
                 label = { Text(appText("Пояснение: ворота, подъезд, что рядом", "Аңлатма: ҡапҡа, инеү урыны, янында нимә")) },
                 modifier = Modifier.fillMaxWidth(), shape = CanonFieldShape, maxLines = 2, enabled = !busy,
             )
-            AnimatedVisibility(visible = lat != null || landmarkId != null || note.isNotBlank()) {
+            AnimatedVisibility(visible = detourFallback == null && (lat != null || landmarkId != null || note.isNotBlank())) {
                 TextButton(
                     onClick = { onDone(MeetingPointInput(clear = true)) }, enabled = !busy,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text(appText("Убрать место", "Урынды алып ташлау"), color = CanonMuted) }
             }
             AppButton(
-                text = appText("Готово", "Әҙер"), enabled = !busy, loading = busy,
+                text = if (detourFallback == null) appText("Готово", "Әҙер")
+                else appText("Предложить заезд", "Өҫтәмә инеү тәҡдим итеү"),
+                enabled = !busy && (detourFallback == null || landmarkId != null || (lat != null && lng != null)),
+                loading = busy,
                 onClick = {
                     onDone(MeetingPointInput(lat = lat, lng = lng, note = note.trim(),
                                              landmarkId = landmarkId, landmarkTitle = landmarkTitle))
@@ -100,3 +110,6 @@ internal fun MeetingPointSheet(
     }
 }
 
+@Composable
+private fun <T> rememberMeetingInput(city: String, saveable: Boolean, init: () -> MutableState<T>): MutableState<T> =
+    if (saveable) rememberSaveable(city, init = init) else remember(city, calculation = init)

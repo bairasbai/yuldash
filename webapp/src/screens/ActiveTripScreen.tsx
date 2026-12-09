@@ -30,6 +30,8 @@ import NotificationRating from "../components/NotificationRating";
 import { useLang } from "../i18n/lang";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { MeetingActions } from "../components/MeetingActions";
+import { PassengerDetourActions } from "../components/PassengerDetourActions";
+import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchBookingDetails,
@@ -1023,7 +1025,16 @@ export default function ActiveTripScreen() {
       </div>
 
       {/* RS-03 А/Б: своё точное место встречи — пассажир меняет/предлагает и отзывает. */}
-      <MeetingActions details={details} onChanged={() => void syncBookingDetails()} />
+      {details.role === "passenger" && trip?.role !== "driver" && <>
+        <MeetingActions key={`meeting:${sessionGeneration}:${bookingId}`} details={{ ...details, status: st ?? details.status }}
+          onChanged={syncBookingDetails} />
+        {details.route_detour && (st === "confirmed" || st === "onboard") &&
+          <PassengerDetourActions key={`detour:${sessionGeneration}:${bookingId}`} details={details} status={st}
+            phase={trip?.driver_phase} onChanged={syncBookingDetails} />}
+      </>}
+      {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
+        <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}
+          b={{ ...details, status: st ?? details.status }} onDone={syncBookingDetails} />}
 
       {details.role === "passenger" && trip?.status === "onboard" && <PassengerBoardingUndo key={bookingId} bookingId={bookingId} terms={trip} onChanged={applyBoarding} />}
 

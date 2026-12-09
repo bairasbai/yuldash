@@ -1,0 +1,75 @@
+import * as P from "./pwa-flows.mjs";
+import { A, AF, fault, q1, wireFrom, wireSince } from "./stand.mjs";
+
+const requestLabel = "Предложить заезд";
+const pickupRequest = requestLabel + " · Посадка";
+const landmark = "Тестовые ворота";
+
+export async function requestDetourInBooking(pair, page) {
+  if (pair === "A") await A.scrollTap("Нужен заезд с маршрута");
+  else await page.getByRole("checkbox", { name: "Нужен заезд с маршрута" }).check();
+}
+
+export async function agreePickupDetour(sc, { pair, page, booking, pickup, passenger }) {
+  await sc.step("passenger proposes a detour through the booked pickup stop", async () => {
+    const commandPath = `/bookings/${booking.id}/meeting-point`;
+    const detailPath = `/bookings/${booking.id}/details`;
+    const offset = await wireFrom();
+    const armed = await fault({ mode: "drop", method: "POST", path: `^${commandPath}$`,
+      count: 1, tag: "detour-proposal-after-write" });
+    sc.check(armed.ok === true, "one detour proposal response will be dropped after commit");
+    if (pair === "A") {
+      await A.scrollTap(pickupRequest);
+      await A.scrollTap(landmark);
+      await A.scrollTap(requestLabel);
+      await A.scrollTo(/^Ждём ответа водителя/);
+    } else {
+      await page.getByRole("button", { name: pickupRequest, exact: true }).click();
+      const picker = page.getByRole("button", { name: /Где тебя забрать|Укажи место заезда/ }).locator("..");
+      await picker.getByRole("button").first().click();
+      await picker.getByRole("button", { name: landmark, exact: true }).click();
+      await picker.getByRole("button", { name: "Готово", exact: true }).click();
+      await page.getByRole("button", { name: requestLabel, exact: true }).click();
+      await page.getByText(/^Ждём ответа водителя/).waitFor({ state: "visible" });
+    }
+    const client = pair === "A" ? "android" : "browser";
+    const events = (await wireSince(offset)).filter(event => event.client === client);
+    const writes = events.filter(event => event.method === "POST" && event.path === commandPath);
+    sc.check(writes.length === 1 && writes[0].status === 200 && writes[0].outcome === "response_dropped_after_server" &&
+      events.some(event => event.n > writes[0].n && event.method === "GET" && event.path === detailPath && event.status === 200),
+    "the passenger reads the already submitted proposal after losing its response");
+    const row = q1("SELECT meet_proposal, detour_agreements_json FROM booking WHERE id = ?", booking.id);
+    const proposal = JSON.parse(row.meet_proposal || "{}");
+    sc.check(proposal.kind === "pickup" && proposal.detour_fallback === pickup &&
+      proposal.point?.landmark_id > 0 && !row.detour_agreements_json,
+    "the real proposal stores a curated point and preserves the booked fallback before consent");
+  });
+
+  await sc.step("driver explicitly agrees to the pickup detour", async () => {
+    if (pair === "A") {
+      await P.openDriverCabinet(page);
+      const row = P.driverRow(page, passenger).first();
+      await row.getByText(`Запасная остановка · ${pickup}`, { exact: true }).waitFor();
+      await row.getByRole("button", { name: "Подтвердить заезд", exact: true }).click();
+    } else {
+      await AF.driverCardAction({ passenger, action: /^Подтвердить заезд$/ });
+    }
+    const row = q1("SELECT meet_proposal, detour_agreements_json, price FROM booking WHERE id = ?", booking.id);
+    const agreed = JSON.parse(row.detour_agreements_json || "{}").pickup;
+    sc.check(!row.meet_proposal && agreed?.fallback === pickup && !!agreed?.proposal_id && row.price === booking.price,
+      "the driver confirms the single detour agreement without changing the fare");
+  });
+}
+
+export async function fulfillPickupDetour(sc, { pair, page, booking }) {
+  await sc.step("passenger confirms fulfillment of the agreed pickup detour", async () => {
+    if (pair === "A") await A.scrollTap("Подтвердить выполнение");
+    else await page.getByRole("button", { name: "Подтвердить выполнение", exact: true }).click();
+    if (pair === "A") await A.scrollTo("Выполнение подтверждено");
+    else await page.getByText("Выполнение подтверждено", { exact: true }).waitFor();
+    const row = q1("SELECT detour_agreements_json, status FROM booking WHERE id = ?", booking.id);
+    const pickup = JSON.parse(row.detour_agreements_json || "{}").pickup;
+    sc.check(!!pickup?.fulfilled_at && !!pickup?.fulfilled_boarding_at && row.status === "onboard",
+      "passenger confirms the actual detour while the ride remains active");
+  });
+}

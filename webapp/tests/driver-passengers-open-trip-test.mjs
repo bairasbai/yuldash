@@ -31,7 +31,7 @@ async function open(lang, rows = ROWS) {
       "/i18n/lang": langMock(lang),
       "/api/bookings": `export const answerMeetingPoint=async()=>({});export const fetchDriverBookings=async()=>globalThis.__dpRows;export const markNoShow=async()=>({});export const markArriving=async()=>({});export const rateBooking=async()=>({});`,
       "/utils/useDriverStages": `export const useDriverStages=()=>({ready:true,busy:false,pending:[]});`,
-      "/api/client": `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"fixture";`,
+      "/api/client": `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"fixture"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
     },
   });
   globalThis.__dpRows = rows;
@@ -197,7 +197,7 @@ const CABINET_DRIVER = `import { ApiError } from "../api/client";
     globalThis.__cabRides=globalThis.__cabRides.map(r=>r.id===id?{...r,status}:r);
     globalThis.__cabRows=globalThis.__cabRows.map(r=>r.ride_id!==id?r:{...r,status:status==="done"&&r.status==="pending"?"cancelled":status});return {};};
   export const cancelRide=async id=>change("drop",id,"cancelled");export const completeRide=async id=>change("finish",id,"done");`;
-const CABINET_CLIENT = `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"cabinet";`;
+const CABINET_CLIENT = `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"cabinet"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`;
 const cabSettle = async h => { globalThis.__sh = h.state; await h.settle(); };
 const pendingCard = (tree, id) => all(tree).find(n => n.key === id && n.props.className === "act-card");
 const rideCard = (tree, id) => all(tree).find(n => n.key === id && n.props.className === "driver-ride");
