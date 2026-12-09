@@ -18,7 +18,7 @@ from app.rideshare_detour_observation import read_detour_observation, record_det
 from app.rideshare_detour_snapshot import lock_detour_snapshot_ride, read_detour_snapshot
 from app.rideshare_detour_snapshot_models import (
     DetourGroupObservation, DetourGroupObservationChange, DetourGroupObservationMember,
-    DetourReferenceRevision,
+    DetourReferenceRevision, DetourScheduledPolicy,
 )
 from test_rideshare_detour_snapshot import (
     CUTOFF, DEPARTS, TICK, _scene_db, _seal, configured_test_engine, detour_catalog, scene,
@@ -30,7 +30,7 @@ def observation_scene(scene):
     database, config, axes = scene
     Ride.metadata.create_all(database, tables=[
         DetourGroupObservation.__table__, DetourGroupObservationMember.__table__, DetourGroupObservationChange.__table__,
-        DetourReferenceRevision.__table__,
+        DetourReferenceRevision.__table__, DetourScheduledPolicy.__table__,
     ])
     config.rideshare_enabled = True
     return database, config, axes
