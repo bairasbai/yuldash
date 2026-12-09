@@ -77,6 +77,8 @@ FAMILY_SMS_DAYS = 30
 CLEANED_BY_CASCADE = {
     "detourgroupsnapshot": {"ride_id": "ride.id"},
     "detourgroupsnapshotmember": {"ride_id": "detourgroupsnapshot.ride_id", "booking_id": "booking.id"},
+    "detourgroupobservation": {"ride_id": "ride.id"},
+    "detourgroupobservationmember": {"ride_id": "detourgroupobservation.ride_id", "booking_id": "booking.id"},
 }
 
 
