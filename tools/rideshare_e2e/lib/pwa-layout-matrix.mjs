@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { PWA, shot } from "./pwa.mjs";
+import { PWA, log, shot } from "./pwa.mjs";
 
 const profiles = [["ru", "light"], ["ru", "dark"], ["ba", "dark"], ["ba", "light"]];
 const settingsTitle = { ru: "Настройки", ba: "Көйләүҙәр" };
@@ -162,9 +162,18 @@ function fitsViewport(state) {
     state.top >= -1 && state.bottom <= state.viewportHeight + 1;
 }
 
-async function inspectControl(sc, control, profile, screen) {
+async function inspectControl(sc, control, profile, screen, { allowRemount = false } = {}) {
   await control.waitFor({ state: "visible" });
-  await control.scrollIntoViewIfNeeded();
+  try {
+    await control.scrollIntoViewIfNeeded();
+  } catch (error) {
+    // Initial booking refresh may replace the visible control while it is being scrolled.
+    if (!allowRemount ||
+        !error.message.startsWith("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM")) throw error;
+    log("pwa.layout.control-remounted", { screen: screen.name, ...profile });
+    await control.waitFor({ state: "visible" });
+    await control.scrollIntoViewIfNeeded();
+  }
   const state = await measure(control);
   const touchTarget = !(screen.action || screen.touchTarget) || state.width >= 48 && state.height >= 48;
   const usable = !screen.action || await control.isEnabled();
@@ -234,13 +243,37 @@ export function verifyPwaLayoutPhase(sc, { page, phase, bookingId, requestId, dr
   });
 }
 
-export function verifyPwaRecoveryLayout(sc, page, { lang, theme }, run) {
+export async function verifyShortRideDestination(sc, page, { from, to }) {
+  const route = page.locator(".ride-card .ride-card__route")
+    .filter({ has: page.getByText(from, { exact: true }) })
+    .filter({ has: page.getByText(to, { exact: true }) });
+  const destination = route.getByText(to, { exact: true });
+  await destination.waitFor({ state: "visible" });
+  const { lines, viewportWidth } = await destination.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = Array.from(range.getClientRects(), rect => ({
+      left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+    }));
+    return { lines, viewportWidth: window.innerWidth };
+  });
+  const arrow = await route.locator(".ride-card__arrow").boundingBox();
+  const line = lines[0];
+  sc.check(lines.length === 1 && arrow &&
+    arrow.x >= -1 && arrow.x + arrow.width <= line.left + 1 && line.right <= viewportWidth + 1 &&
+    arrow.y < line.bottom && arrow.y + arrow.height > line.top,
+    "PWA displays the short destination on one line next to the route arrow",
+    { from, to, lines, arrow, viewportWidth });
+}
+
+export function verifyPwaRecoveryLayout(sc, page, { lang, theme, shortRoute }, run) {
   return runPwaLayouts(page, [{ lang, theme }], profile =>
     run({
       lang,
       inspectRecovery: async label => {
         const screen = { name: "offer-recovery", action: true };
         await inspectControl(sc, button(page, label), profile, screen);
+        if (shortRoute) await verifyShortRideDestination(sc, page, shortRoute);
         await shot(page, `pwa-layout-${screen.name}-${lang}-${theme}.png`);
       },
     }));
@@ -264,7 +297,11 @@ export function verifyPwaDetourLayout(sc, { page, profiles, bookingId, driver, t
     const text = textByLanguage[lang];
     async function inspect(name, control, action = true) {
       const screen = { name, action };
-      await inspectControl(sc, control, profile, screen);
+      try {
+        await inspectControl(sc, control, profile, screen, { allowRemount: true });
+      } catch (error) {
+        throw new Error(`${name} (${lang}/${theme}): ${error.message}`, { cause: error });
+      }
       await shot(page, `pwa-layout-${name}-${lang}-${theme}.png`);
     }
 
