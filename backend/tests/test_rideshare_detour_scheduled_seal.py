@@ -329,3 +329,24 @@ def test_seal_detects_pre_cutoff_change_that_commits_while_waiting(scheduled_can
         assert first_detour_observation_change(session, ride_id) == cutoff - TICK
         assert read_detour_observation(session, ride_id) == observation
         assert read_detour_snapshot(session, ride_id) is None
+
+
+def test_observation_and_scheduled_seal_default_to_the_database_clock(approved_group, monkeypatch):
+    from app import rideshare_detour_observation
+
+    _, _, ride_id, _, cutoff = approved_group
+    monkeypatch.setattr(settings, "rideshare_detour_scheduled_observation_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_detour_scheduled_seal_enabled", True)
+    monkeypatch.setattr(rideshare_detour_observation, "utcnow", lambda: cutoff + TICK)
+    with Session(engine) as session:
+        previous = session.get(DetourScheduledPolicy, 1).generation
+        active = activate_scheduled_detour_policy(session, settings, expected_generation=previous)
+        session.commit()
+        assert active is not None
+        before = session.execute(text("SELECT clock_timestamp() AT TIME ZONE 'UTC'")).scalar_one()
+        ride = lock_detour_snapshot_ride(session, ride_id)
+        candidate = record_detour_observation_under_ride_lock(session, ride, config=settings)
+        after = session.execute(text("SELECT clock_timestamp() AT TIME ZONE 'UTC'")).scalar_one()
+        assert before <= candidate.observed_at <= after < cutoff
+        assert candidate.policy_generation == active[0]
+        assert seal_observed_detour_group_under_ride_lock(session, ride, config=settings) is None

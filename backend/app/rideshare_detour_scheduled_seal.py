@@ -10,7 +10,8 @@ from .models import Ride
 from .rideshare_detour_measurement import read_address_measurement_policy
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
 from .rideshare_detour_observation import (
-    detour_reference_revision, first_detour_observation_change, lock_observed_ride_bookings, read_detour_observation,
+    detour_observation_time, detour_reference_revision, first_detour_observation_change, lock_observed_ride_bookings,
+    read_detour_observation,
 )
 from .rideshare_detour_scheduled_policy import active_scheduled_policy, scheduled_policy_fingerprint
 from .rideshare_detour_snapshot import SealedDetourGroup, read_detour_snapshot, store_detour_group_snapshot
@@ -18,7 +19,7 @@ from .rideshare_detour_snapshot_models import DetourGroupSnapshot
 
 
 def seal_observed_detour_group_under_ride_lock(
-    session: Session, ride: Ride, *, clock: Callable[[], datetime], config: Settings,
+    session: Session, ride: Ride, *, config: Settings, clock: Callable[[], datetime] | None = None,
 ) -> SealedDetourGroup | None:
     """Use the stored composition after locking a fresh Ride, before any changes."""
     if (not config.rideshare_enabled or not config.rideshare_detour_scheduled_observation_enabled
@@ -46,7 +47,7 @@ def seal_observed_detour_group_under_ride_lock(
             or scheduled_policy_fingerprint(config) != observation.axes_fingerprint):
         return None
     first_change = first_detour_observation_change(session, ride.id)
-    captured_at = clock()
+    captured_at = detour_observation_time(session) if clock is None else clock()
     if (not isinstance(captured_at, datetime) or captured_at.tzinfo is not None
             or captured_at < observation.cutoff_at
             or (first_change is not None and first_change <= observation.cutoff_at)):

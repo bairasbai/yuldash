@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlmodel import Session, select
 
 from . import geo
@@ -18,6 +18,7 @@ from .rideshare_detour_snapshot_models import (
     DetourGroupObservation, DetourGroupObservationChange, DetourGroupObservationMember, DetourGroupSnapshot,
     DetourReferenceRevision,
 )
+from .timeutil import utcnow
 
 
 @dataclass(frozen=True, repr=False)
@@ -74,6 +75,13 @@ def first_detour_observation_change(session: Session, ride_id: int) -> datetime 
     )).one_or_none()
 
 
+def detour_observation_time(session: Session) -> datetime:
+    """Use the database clock that timestamps PostgreSQL mutation markers."""
+    if session.get_bind().dialect.name == "postgresql":
+        return session.execute(text("SELECT clock_timestamp() AT TIME ZONE 'UTC'")).scalar_one()
+    return utcnow()
+
+
 def detour_reference_revision(session: Session, *, shared_lock: bool = False) -> int | None:
     query = select(DetourReferenceRevision.revision).where(DetourReferenceRevision.id == 1)
     if shared_lock:
@@ -88,7 +96,7 @@ def lock_observed_ride_bookings(session: Session, ride_id: int):
 
 
 def record_detour_observation_under_ride_lock(
-    session: Session, ride: Ride, *, clock: Callable[[], datetime], config: Settings,
+    session: Session, ride: Ride, *, config: Settings, clock: Callable[[], datetime] | None = None,
 ) -> ObservedDetourGroup | None:
     """Record a candidate in the caller's transaction, before taking other row locks or making changes."""
     if (type(ride.id) is not int or ride.id <= 0 or not config.rideshare_enabled
@@ -114,7 +122,7 @@ def record_detour_observation_under_ride_lock(
     generation = None
     if policy is not None and policy[1] == fingerprint and active_scheduled_policy(session) == policy:
         generation = policy[0]
-    observed_at = clock()
+    observed_at = detour_observation_time(session) if clock is None else clock()
     if (not isinstance(observed_at, datetime) or observed_at.tzinfo is not None
             or observed_at >= inputs.cutoff_at
             or (previous is not None and not previous.observed_at <= observed_at < previous.cutoff_at)):

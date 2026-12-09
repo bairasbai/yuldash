@@ -228,3 +228,52 @@ def test_observation_migration_refuses_to_drop_a_recorded_empty_group(dialect):
         with pytest.raises(RuntimeError, match="recorded detour observations"):
             migration.downgrade()
         assert conn.exec_driver_sql("SELECT member_count FROM detourgroupobservation").scalar_one() == 0
+
+
+@pytest.mark.parametrize("scene", [
+    "sqlite",
+    pytest.param("postgresql", marks=pytest.mark.skipif(
+        configured_test_engine.dialect.name != "postgresql", reason="requires PostgreSQL schema",
+    )),
+], indirect=True)
+def test_scheduled_policy_migration_preserves_legacy_and_guards_downgrade(scene):
+    from sqlalchemy import inspect
+
+    from app.models import Settlement
+
+    database, _, _ = scene
+    Settlement.__table__.create(database)
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    with database.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            schema = conn.get_execution_options()["schema_translate_map"][None]
+            namespace = conn.dialect.identifier_preparer.quote(schema)
+            conn.exec_driver_sql(f"SET LOCAL search_path TO {namespace}")
+        operations = Operations(MigrationContext.configure(conn))
+        for revision_id in (
+            "dw_detour_group_observation", "dx_detour_observation_changes", "dy_detour_reference_revision",
+        ):
+            module = scripts.get_revision(revision_id).module
+            module.op = operations
+            module.upgrade()
+        conn.execute(text(
+            "INSERT INTO detourgroupobservation "
+            "(ride_id, ride_terms_version, planned_depart_at, cutoff_at, observed_at, axes_fingerprint, member_count) "
+            "VALUES (1, 9, :departure, :cutoff, :observed, :fingerprint, 0)"
+        ), {"departure": DEPARTS, "cutoff": CUTOFF, "observed": CUTOFF - TICK, "fingerprint": "a" * 64})
+        module = scripts.get_revision("dz_detour_scheduled_policy").module
+        module.op = operations
+        module.upgrade()
+        assert conn.exec_driver_sql("SELECT generation, fingerprint FROM detourscheduledpolicy").one() == (0, None)
+        assert conn.exec_driver_sql("SELECT policy_generation FROM detourgroupobservation").scalar_one() is None
+        with pytest.raises(RuntimeError, match="registered detour policy or stored observations"):
+            module.downgrade()
+        conn.exec_driver_sql("DELETE FROM detourgroupobservation")
+        conn.execute(text("UPDATE detourscheduledpolicy SET generation = 1, fingerprint = :digest"), {
+            "digest": "a" * 64,
+        })
+        with pytest.raises(RuntimeError, match="registered detour policy or stored observations"):
+            module.downgrade()
+        conn.exec_driver_sql("UPDATE detourscheduledpolicy SET generation = 0, fingerprint = NULL")
+        module.downgrade()
+        assert not inspect(conn).has_table("detourscheduledpolicy")
