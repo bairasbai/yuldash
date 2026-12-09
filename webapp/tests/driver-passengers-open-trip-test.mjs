@@ -6,7 +6,7 @@
 //  нечем. А звёзды оценки висели и у тех, кто ещё едет, и у отменённых: сервер такую оценку
 //  отклоняет, человек жал звезду и читал «Оценка не ушла».
 //
-//  Стало как в Android (ProfileScreen.kt, ridingBookings / ratableBookings):
+//  Стало как в Android (DriverActivePassengerBookings.kt / ProfileScreen.kt):
 //   • «Едут с тобой» — подтверждённые и «в пути», у каждой «Открыть поездку» → /trip/{id};
 //   • «Пассажиры — оцените после поездки» — только завершённые, звёзды и возврат к поездке;
 //   • отменённых и ждущих ответа в этом блоке нет.
@@ -467,16 +467,21 @@ await t.test("перечитывание отменяет прошлый зап�
 });
 
 await t.test("надписи совпадают с Android слово в слово", () => {
-  const kt = ROOT + "../android/app/src/main/java/com/yuldash/app/ProfileScreen.kt";
-  if (!existsSync(kt)) return console.log("    (Android рядом нет — сверка пропущена)");
-  const src = readFileSync(kt, "utf8");
+  const android = ROOT + "../android/app/src/main/java/com/yuldash/app/";
+  const profile = android + "ProfileScreen.kt";
+  if (!existsSync(profile)) return console.log("    (Android рядом нет — сверка пропущена)");
+  const profileSource = readFileSync(profile, "utf8");
+  const activeSource = readFileSync(android + "DriverActivePassengerBookings.kt", "utf8");
+  assert.match(profileSource, /DriverActivePassengerBookings\(/);
   for (const s of [
     'appText("Едут с тобой", "Һинең менән баралар")',
     'appText("Открыть поездку", "Сәфәрҙе асыу")',
     '"Поездка ещё не закончилась. Оценить сможешь, когда завершишь рейс."',
     '"Сәфәр әле тамамланманы. Рейсты тамамлағас баһалай алаһың."',
+  ]) assert.ok(activeSource.includes(s), "в Android нет: " + s);
+  assert.ok(profileSource.includes(
     'appText("Пассажиры — оцените после поездки", "Пассажирҙар — сәфәрҙән һуң баһалағыҙ")',
-  ]) assert.ok(src.includes(s), "в Android нет: " + s);
+  ));
 });
 
 t.done();

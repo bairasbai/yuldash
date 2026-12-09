@@ -21,10 +21,12 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.DetourState
+import com.yuldash.app.data.FallbackActor
 import com.yuldash.app.data.MeetingPointApi
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.detourKinds
 import java.util.UUID
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -56,6 +58,8 @@ internal fun rememberPassengerDetourUi(
     val version by OfflineTripSnapshots.version.collectAsState()
     val latestDetails by rememberUpdatedState(currentDetails)
     val latestParent by rememberUpdatedState(isCurrentParent)
+    val latestChanged by rememberUpdatedState(onChanged)
+    val fallbackRefreshScope = rememberCoroutineScope()
     fun freshProjection() = OfflineTripSnapshots.projection(bookingId)?.takeIf { it.details === latestDetails() }
     val snapshotOwner = OfflineTripSnapshots.currentOwner()
     var retained by remember(bookingId, owner, snapshotOwner) { mutableStateOf<DetourEditorScope?>(null) }
@@ -64,17 +68,56 @@ internal fun rememberPassengerDetourUi(
         OfflineTripSnapshots.terminal(bookingId) == null && OfflineTripSnapshots.allowsLive(bookingId)
     val projection = version.let { if (session == owner && screenCurrent()) freshProjection() else null }
     val fresh = projection?.let { it.details.detourEditorScope(it.proof.request.epoch) }
+    val fallbackScope = projection?.details?.takeIf {
+        it.role == "passenger" && it.routeDetour && it.status == "confirmed" && it.boardingUndo.onboardAt == null
+    }?.let { details ->
+        ApiClient.myUserId()?.let { userId ->
+            FallbackCardScope(bookingId, details.rideId, userId, owner, details.meetingVersion, FallbackActor.Passenger)
+        }
+    }
+    var lastFallbackScope by remember(bookingId, owner, snapshotOwner) { mutableStateOf<FallbackCardScope?>(null) }
+    SideEffect {
+        if (!screenCurrent() || projection != null) lastFallbackScope = fallbackScope
+    }
+    val activeFallbackScope = fallbackScope ?: lastFallbackScope.takeIf { projection == null && screenCurrent() }
+    val fallback = activeFallbackScope?.let { fallbackKey ->
+        key(fallbackKey, snapshotOwner) {
+            val card = remember { FallbackCardState(fallbackKey) }
+            rememberFallbackCard(card, fallbackScope == fallbackKey, isCurrent = {
+                screenCurrent() && freshProjection()?.details?.let {
+                    it.bookingId == fallbackKey.bookingId && it.rideId == fallbackKey.rideId && it.role == "passenger" &&
+                        it.status == "confirmed" && it.boardingUndo.onboardAt == null && it.meetingVersion == fallbackKey.meetingVersion
+                } == true
+            }, onAccepted = {
+                if (snapshotOwner != null && screenCurrent()) {
+                    // Invalidating the point hides the action card. Finish the reload from the screen's scope.
+                    fallbackRefreshScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            OfflineTripSnapshots.privateChanged(snapshotOwner, bookingId)
+                        } finally {
+                            if (screenCurrent()) latestChanged()
+                        }
+                    }
+                }
+            })
+        }
+    }
     if (session != owner || !screenCurrent() || (projection != null && fresh == null)) {
         SideEffect { retained = null }
         return null
     }
     // A short gap awaiting authority may suspend the editor. It never authorizes an action.
     SideEffect { if (fresh != null) retained = fresh }
-    val target = fresh ?: retained ?: return null
-    return key(bookingId, owner, snapshotOwner, target) {
+    val target = fresh ?: retained
+    val detour = if (target == null) null else key(bookingId, owner, snapshotOwner, target) {
         passengerDetourContent(bookingId, target, owner, fresh != null, isCurrent = {
             screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } == target
         }, onChanged = { if (screenCurrent()) onChanged() })
+    }
+    if (detour == null && fallback == null) return null
+    return PassengerDetourUi {
+        fallback?.invoke()
+        detour?.card?.invoke()
     }
 }
 

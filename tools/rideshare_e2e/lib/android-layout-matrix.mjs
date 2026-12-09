@@ -282,6 +282,24 @@ export function verifyAndroidDetourLayout(sc, { selectedProfiles, driver, bookin
   }, previous => driver ? openDetourCabinet(labels[previous.lang]) : reopen());
 }
 
+export function verifyAndroidFallbackLayout(sc, { profiles, driver, bookingId, userId, controls }) {
+  async function open(profile) {
+    const copy = labels[profile.lang];
+    if (driver) {
+      await openDetourCabinet(copy);
+    } else {
+      bookingDestination({ bookingId, userId }, "booking");
+      await A.scrollTap(copy.openTrip, { bottom: 0.96, inScrollable: true });
+    }
+  }
+  return runAndroidLayouts(profiles.map(profile => ({ ...profile, font: "1.35" })), async profile => {
+    await open(profile);
+    for (const { name, label, action } of controls[profile.lang]) {
+      await observe(sc, profile, name, label, { action, inScrollable: true });
+    }
+  }, open);
+}
+
 export function verifyAndroidLayoutPhase(sc, fixture) {
   const reopen = fixture.phase === "confirmed" && !fixture.driver ? async ({ lang }) => {
     bookingDestination(fixture, "booking");
