@@ -1,6 +1,7 @@
 """Detour consent bound to the booking's existing private meeting points."""
 
 import json
+from datetime import datetime, timedelta
 from typing import Literal
 
 from . import ride_booking_policy, ride_stops
@@ -26,6 +27,14 @@ def require_open(booking: Booking, ride: Ride) -> None:
     if ride.status != RideStatus.active or ride.actual_departed_at is not None:
         raise herr(409, "После выезда условия заезда не меняются",
                    "Юлға сыҡҡас, өҫтәмә инеү шарттары үҙгәрмәй", code="detour_departed")
+
+
+def require_submission_window(ride: Ride, now: datetime) -> None:
+    minutes = settings.rideshare_detour_request_deadline_minutes
+    if minutes is not None and now > ride.depart_at - timedelta(minutes=minutes):
+        raise herr(409, "Срок запроса на заезд прошёл. Уточни место встречи в чате.",
+                   "Өҫтәмә инеүҙе һорау ваҡыты үтте. Осрашыу урынын чатта аныҡла.",
+                   code="detour_request_deadline")
 
 
 def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
