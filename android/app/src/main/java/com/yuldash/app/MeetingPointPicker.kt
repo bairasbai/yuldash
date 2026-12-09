@@ -116,7 +116,7 @@ private fun OwnMeetingPoint(d: com.yuldash.app.data.BookingDetailsDto, pickup: B
 
 /** Один блок своих точек и команд в деталях брони и в основной поездке. */
 @Composable
-internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetailsDto?, isCurrentParent: (() -> Boolean)? = null, completionScope: kotlinx.coroutines.CoroutineScope? = null, onChanged: () -> Unit) {
+internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetailsDto?, isCurrentParent: (() -> Boolean)? = null, completionScope: kotlinx.coroutines.CoroutineScope? = null, detourActions: (@Composable () -> Unit)? = null, onChanged: () -> Unit) {
     val d = details?.takeIf { it.role == "passenger" } ?: return
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val session = remember(d.bookingId) { com.yuldash.app.data.ApiClient.queueSessionGeneration() }
@@ -150,10 +150,7 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
     }
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
         OwnMeetingPoints(d, ::current)
-        PassengerDetourActions(
-            d, session, isCurrent = ::mounted, completionScope = completionScope ?: scope,
-            onChanged = { if (isCurrentParent?.invoke() != false) onChanged() },
-        )
+        detourActions?.invoke()
         BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
             onPropose = { kind, point, onSaved -> submit(onSaved) {
                 com.yuldash.app.data.ApiClient.proposeMeetingPoint(d.bookingId, kind, point, d.meetingVersion, owner = session)

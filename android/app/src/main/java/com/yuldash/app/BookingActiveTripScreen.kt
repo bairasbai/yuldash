@@ -587,6 +587,9 @@ internal fun BookingScreen(
     // Отменили в пути — экран помощи; детали отменённой брони ещё грузятся — загрузка (CancelledInTransit.kt).
     if (bookingId != null && bookingCancelledOverride(details, normalizedBookingStatus, detailsLoading, onSos, onBack, detourReport)) return
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { bookingCancelled && details?.role == "passenger" }, detailsSession, ::isBookingDisplayCurrent)
+    val detourUi = rememberPassengerDetourUi(bookingId, detailsSession, {
+        currentOwnBookingDetails(currentBookingParentDetails(bookingId?.let { OfflineTripSnapshots.projection(it)?.details }, bookingId, ride))
+    }, ::isBookingDisplayCurrent) { detailsReload++ }
     Scaffold(
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Детали поездки", "Сәфәр тураһында"), onBack) },
@@ -782,7 +785,8 @@ internal fun BookingScreen(
             // RS-03 Б: смена/предложение места и отзыв — у живой брони пассажира.
             if (details != null && bookingId != null) {
                 item(key = "booking-meeting-$bookingId") {
-                    PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent, completionScope = bookingScope) { detailsReload++ }
+                    PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
+                        completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
                 }
             }
             if (bookingTraveler != null) item { BookingTravelerText(bookingTraveler) }
@@ -1845,6 +1849,8 @@ internal fun ActiveTripContent(
     val tripContacts = (currentTripPrivateDetails(bookingId)?.let(::passengerContacts) ?: tripPass?.takeIf(OfflineTripSnapshots::matchesPass)?.contacts()).takeIf {
         terminalBooking == null && role != "driver" && (bookingStatus.isBlank() || bookingStatus in CONTACT_STATUSES)
     }
+    val detourUi = rememberPassengerDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
+        { !showChat && isTripChatActive() }) { voiceScope.launch { loadTripDetails() } }
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->
@@ -1980,8 +1986,8 @@ internal fun ActiveTripContent(
                 item(key = "trip-contacts") { ActiveTripContactsCard(c, Modifier.appearIn(1), showMeeting = !hasOwnPickup(pickupDetails), isCurrent = { isTripChatActive() && currentTripPrivateDetails(bookingId)?.let(::passengerContacts) == c }) }
             }
             item(key = "trip-meeting-points") {
-                    val meetingDetails = currentTripPrivateDetails(bookingId)
-                PassengerMeetingPoints(meetingDetails, isCurrentParent = ::isTripChatActive, completionScope = voiceScope) { voiceScope.launch { loadTripDetails() } }
+                PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
+                    completionScope = voiceScope, detourActions = detourUi?.card) { voiceScope.launch { loadTripDetails() } }
             }
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {
