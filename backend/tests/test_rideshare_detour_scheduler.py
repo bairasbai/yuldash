@@ -109,7 +109,8 @@ def test_observe_seal_retry_and_dry_run_does_not_lock_or_write(clock_and_rides):
             assert _run(dry_run=True) == (0, 1)
         finally:
             event.remove(engine, "before_cursor_execute", inspect)
-    assert statements and all(sql.startswith(("SELECT", "SET LOCAL", "SHOW")) for sql in statements)
+    assert "SET TRANSACTION READ ONLY" in statements
+    assert all(sql.startswith(("SELECT", "SET LOCAL", "SET TRANSACTION", "SHOW")) for sql in statements)
     assert all("FOR UPDATE" not in sql and "FOR SHARE" not in sql for sql in statements)
     assert _positions() == before
     assert _run() == (0, 1)

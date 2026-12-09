@@ -116,6 +116,7 @@ def _process_ride(engine: Engine, stage: Stage, ride_id: int, config: Settings, 
 
 def _dry_count(engine: Engine, stage: Stage, fingerprint: str) -> int:
     with Session(engine) as session:
+        session.execute(text("SET TRANSACTION READ ONLY"))
         _bound_statements(session)
         query = _eligible_rides(session, stage, fingerprint)
         return 0 if query is None else len(session.exec(query.order_by(Ride.id).limit(_BATCH_SIZE)).all())
