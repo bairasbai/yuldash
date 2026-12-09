@@ -4,14 +4,14 @@
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
-import { agreePickupDetour, fulfillPickupDetour, requestDetourInBooking, setDetourTimetable } from "./lib/detour-consent-flow.mjs";
+import { agreePickupDetour, detourLayoutLabels, fulfillPickupDetour, requestDetourInBooking, setDetourTimetable } from "./lib/detour-consent-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
 import { checkDriverCabinetWindow, checkDriverReceiptWindow } from "./lib/receipt-contact-window.mjs";
 import { enterAndroidMeetingNotes, enterPwaMeetingNotes, verifyMeetingContactBoundary } from "./lib/meeting-contact-privacy.mjs";
-import { verifyAndroidLayoutPhase, verifyAndroidPublicationLayout, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
-import { verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
+import { verifyAndroidDetourLayout, verifyAndroidLayoutPhase, verifyAndroidPublicationLayout, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
+import { verifyPwaDetourLayout, verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
@@ -40,15 +40,19 @@ const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 const detourConsent = mode === "detour-consent";
 const closeDetourIntake = detourConsent && process.env.RSACC_CLOSE_DETOUR_REQUESTS === "1";
+const detourLayout = closeDetourIntake && ["1", "matrix"].includes(process.env.RSACC_DETOUR_LAYOUT);
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
 const layoutProfile = {
   lang: process.env.RSACC_LAYOUT_LANG ?? (publicationLayout ? "ru" : "ba"),
   theme: process.env.RSACC_LAYOUT_THEME ?? "dark",
 };
-if ((layoutRecovery || publicationLayout) && (!["ru", "ba"].includes(layoutProfile.lang) ||
+if ((layoutRecovery || publicationLayout || detourLayout) && (!["ru", "ba"].includes(layoutProfile.lang) ||
     !["light", "dark"].includes(layoutProfile.theme))) {
   throw new Error("Choose a supported layout language and theme");
 }
+const detourProfiles = process.env.RSACC_DETOUR_LAYOUT === "matrix"
+  ? ["ru", "ba"].flatMap(lang => ["light", "dark"].map(theme => ({ lang, theme })))
+  : [layoutProfile];
 if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
 }
@@ -61,7 +65,7 @@ if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(pass
 }
 const requirement = detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }) });
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -352,6 +356,22 @@ await runScenario(sc, async () => {
   }
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
   if (tripLayout) await layoutPhase("confirmed", { bookingId: b.id });
+  if (detourLayout) {
+    await sc.step("detour controls in the selected language and theme", async () => {
+      const offset = await wireFrom();
+      await verifyPwaDetourLayout(sc, {
+        page, profiles: detourProfiles, bookingId: b.id, driver: pair === "A", textByLanguage: detourLayoutLabels,
+      });
+      await verifyAndroidDetourLayout(sc, {
+        selectedProfiles: detourProfiles, driver: pair === "B", bookingId: b.id, userId: userIdOf(passAcc),
+        textByLanguage: detourLayoutLabels,
+        reopen: () => AF.openMyBooking({ route, status: "Подтверждена", action: /^Открыть поездку$/, cardText: `${PRICE} ₽` }),
+      });
+      const writes = (await wireSince(offset)).filter(event => event.method === "POST" &&
+        (event.path === `/bookings/${b.id}/meeting-point` || event.path === `/rides/${ride.id}/close-detour-requests`));
+      sc.check(writes.length === 0, "inspecting the localized detour controls submits neither command");
+    });
+  }
   if (detourConsent) {
     await agreePickupDetour(sc, {
       pair, page, booking: b, pickup, passenger: passAcc.firstName, closeIntake: closeDetourIntake, rideId: ride.id,

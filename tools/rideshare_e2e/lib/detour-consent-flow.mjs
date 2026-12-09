@@ -1,9 +1,23 @@
 import * as P from "./pwa-flows.mjs";
 import { A, fault, q1, sleep, wireFrom, wireSince } from "./stand.mjs";
 
-const requestLabel = "Предложить заезд";
-const pickupRequest = requestLabel + " · Посадка";
-const landmark = "Тестовые ворота";
+export const detourLayoutLabels = {
+  ru: {
+    closeRequests: "Закрыть заявки на заезд",
+    closeRequestsWarning: "Ранее поданные заявки сохранятся. Открыть приём заново для этого рейса нельзя.",
+    confirmClose: "Закрыть", proposePickup: "Предложить заезд · Посадка",
+    pickerTitle: "Где тебя забрать?", landmark: "Тестовые ворота", pickerDone: "Готово",
+    propose: "Предложить заезд",
+  },
+  ba: {
+    closeRequests: "Өҫтәмә инеүгә ғаризаларҙы ябыу",
+    closeRequestsWarning: "Алдан бирелгән ғаризалар һаҡланасаҡ. Был рейсҡа ҡабул итеүҙе яңынан асып булмай.",
+    confirmClose: "Ябыу", proposePickup: "Өҫтәмә инеү тәҡдим итеү · Ултырыу",
+    pickerTitle: "Һине ҡайҙан алырға?", landmark: "Һынау ҡапҡаһы", pickerDone: "Әҙер",
+    propose: "Өҫтәмә инеү тәҡдим итеү",
+  },
+};
+const { propose: requestLabel, proposePickup: pickupRequest, landmark } = detourLayoutLabels.ru;
 
 async function waitForWire(offset, client, method, path) {
   const deadline = Date.now() + 20_000;

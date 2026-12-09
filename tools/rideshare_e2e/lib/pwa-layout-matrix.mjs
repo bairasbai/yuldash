@@ -245,3 +245,41 @@ export function verifyPwaRecoveryLayout(sc, page, { lang, theme }, run) {
       },
     }));
 }
+
+export function verifyPwaDetourLayout(sc, { page, profiles, bookingId, driver, textByLanguage }) {
+  return runPwaLayouts(page, profiles, async profile => {
+    const { lang, theme } = profile;
+    const text = textByLanguage[lang];
+    async function inspect(name, control, action = true) {
+      const screen = { name, action };
+      await inspectControl(sc, control, profile, screen);
+      await shot(page, `pwa-layout-${name}-${lang}-${theme}.png`);
+    }
+
+    await page.goto(PWA + (driver ? "/driver" : `/trip/${bookingId}`));
+    if (driver) {
+      const closeRequests = button(page, text.closeRequests);
+      await inspect("detour-close-requests", closeRequests);
+      await closeRequests.click();
+      const dialog = page.getByRole("alertdialog", { name: text.closeRequests, exact: true });
+      await inspect("detour-close-warning", dialog.getByText(text.closeRequestsWarning, { exact: true }), false);
+      await inspect("detour-close-confirm", button(dialog, text.confirmClose));
+      return;
+    }
+
+    const proposePickup = button(page, text.proposePickup);
+    await inspect("detour-pickup", proposePickup);
+    await proposePickup.click();
+    const pickerTitle = text.pickerTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pickerToggle = page.getByRole("button", { name: new RegExp(`^${pickerTitle}(?:\\s|$)`) });
+    await pickerToggle.click();
+    const picker = pickerToggle.locator("..");
+    const landmark = button(picker, text.landmark);
+    await landmark.click();
+    const done = button(picker, text.pickerDone);
+    await inspect("detour-picker", done);
+    await done.click();
+    await pickerToggle.getByText(text.landmark, { exact: true }).waitFor({ state: "visible" });
+    await inspect("detour-propose", button(page, text.propose));
+  });
+}
