@@ -65,10 +65,15 @@ def test_confirm_does_not_resurrect_a_booking_cancelled_in_the_same_second(clien
     assert _seats_left(ride_id) == 4, "места вернулись один раз и остались свободными"
 
 
-def assert_row_locked(model, row_id):
-    with Session(engine) as other, pytest.raises(OperationalError) as locked:
-        other.exec(select(model.id).where(model.id == row_id).with_for_update(nowait=True))
-    assert locked.value.orig.pgcode == "55P03"
+def _row_is_locked(model, row_id):
+    with Session(engine) as other:
+        try:
+            other.exec(select(model.id).where(model.id == row_id).with_for_update(nowait=True))
+        except OperationalError as error:
+            if error.orig.pgcode != "55P03":
+                raise
+            return True
+    return False
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
@@ -99,9 +104,7 @@ def test_legacy_booking_retains_row_locks_after_expired_driver_pause(client, use
         target_rows = [(Ride, ride_id)]
         if booking_id is not None:
             target_rows.append((Booking, booking_id))
-        for model, row_id in target_rows:
-            assert_row_locked(model, row_id)
-        lock_checks.append(True)
+        lock_checks.extend(_row_is_locked(model, row_id) for model, row_id in target_rows)
 
     if confirm:
         real_ensure_active = bookings_mod.ensure_active
@@ -126,7 +129,7 @@ def test_legacy_booking_retains_row_locks_after_expired_driver_pause(client, use
         reply = client.post("/bookings", headers=passenger["auth"], json=incoming)
         assert reply.status_code == 200, reply.text
 
-    assert lock_checks == [True]
+    assert lock_checks == ([True, True] if confirm else [True])
     assert _seats_left(ride_id) == 1
 
 
@@ -152,14 +155,13 @@ def test_legacy_trusted_booking_retains_ride_lock_when_warning_decays(client, us
     def check_trust(session, user, **kwargs):
         monkeypatch.setattr(safety_logic, "utcnow", lambda: cutoff)
         level = real_trust_level(session, user, **kwargs)
-        assert_row_locked(Ride, ride_id)
-        checked.append(level)
+        checked.append((level, _row_is_locked(Ride, ride_id)))
         return level
 
     monkeypatch.setattr(bookings_mod, "trust_level", check_trust)
     reply = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, "seats": 1})
     assert reply.status_code == 200, reply.text
-    assert checked == [INSIDER_LEVEL]
+    assert checked == [(INSIDER_LEVEL, True)]
     assert _seats_left(ride_id) == 1
 
 
