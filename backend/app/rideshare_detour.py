@@ -20,18 +20,26 @@ def enabled(booking: Booking, ride: Ride) -> bool:
             and ride_booking_policy.uses_v52_policy(ride))
 
 
+def before_departure(ride: Ride) -> bool:
+    return ride.status == RideStatus.active and ride.actual_departed_at is None
+
+
 def require_open(booking: Booking, ride: Ride) -> None:
     if not enabled(booking, ride):
         raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
                    code="detour_unavailable")
-    if ride.status != RideStatus.active or ride.actual_departed_at is not None:
+    if not before_departure(ride):
         raise herr(409, "После выезда условия заезда не меняются",
                    "Юлға сыҡҡас, өҫтәмә инеү шарттары үҙгәрмәй", code="detour_departed")
 
 
-def require_submission_window(ride: Ride, now: datetime) -> None:
+def submission_window_open(ride: Ride, now: datetime) -> bool:
     minutes = settings.rideshare_detour_request_deadline_minutes
-    if minutes is not None and now > ride.depart_at - timedelta(minutes=minutes):
+    return minutes is None or now <= ride.depart_at - timedelta(minutes=minutes)
+
+
+def require_submission_window(ride: Ride, now: datetime) -> None:
+    if not submission_window_open(ride, now):
         raise herr(409, "Срок запроса на заезд прошёл. Уточни место встречи в чате.",
                    "Өҫтәмә инеүҙе һорау ваҡыты үтте. Осрашыу урынын чатта аныҡла.",
                    code="detour_request_deadline")
@@ -48,6 +56,17 @@ def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
         elif stop == "" or (stop is None and not ride_stops.ride_has_stops_raw(ride)):
             result[kind] = end
     return result
+
+
+def request_fallbacks(booking: Booking, ride: Ride, fallbacks: dict[str, str], now: datetime) -> dict[str, str]:
+    if (not enabled(booking, ride) or not before_departure(ride) or not submission_window_open(ride, now)
+            or booking.meet_changes >= settings.meeting_point_max_changes):
+        return {}
+    if booking.status == BookingStatus.confirmed:
+        return fallbacks
+    if booking.status == BookingStatus.onboard and "dropoff" in fallbacks:
+        return {"dropoff": fallbacks["dropoff"]}
+    return {}
 
 
 def require_fallback(booking: Booking, ride: Ride, kind: str, choice: str, point) -> str:
@@ -87,6 +106,17 @@ def visible_agreements(booking: Booking) -> dict:
             term.pop("fulfilled_at", None)
         term.pop("fulfilled_boarding_at", None)
     return terms
+
+
+def fulfillment_options(booking: Booking, ride: Ride, terms: dict) -> list[DetourKind]:
+    if booking.status != BookingStatus.onboard or booking.onboard_at is None or ride.status != RideStatus.active:
+        return []
+    available: list[DetourKind] = []
+    if "pickup" in terms and not terms["pickup"].get("fulfilled_at"):
+        available.append("pickup")
+    if "dropoff" in terms and not terms["dropoff"].get("fulfilled_at") and ride.actual_departed_at is not None:
+        available.append("dropoff")
+    return available
 
 
 def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_id: str,

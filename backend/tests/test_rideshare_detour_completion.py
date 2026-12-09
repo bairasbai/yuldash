@@ -73,13 +73,20 @@ def test_driver_completion_requires_each_detour_confirmation(client, two_detours
         assert session.get(Booking, bid).status == BookingStatus.confirmed
 
     _board(client, driver, bid)
+    state_path = f"/bookings/{bid}/detour"
+    after_boarding = client.get(state_path, headers=passenger["auth"]).json()
+    assert after_boarding["request_fallbacks"] == {} and after_boarding["fulfillable"] == ["pickup"]
+    assert client.get(state_path, headers=driver["auth"]).json()["fulfillable"] == []
     pickup = _evidence(client, passenger, bid, "pickup")
     dropoff = _evidence(client, passenger, bid, "dropoff")
     first = _fulfill(client, passenger, bid, pickup)
     assert first.status_code == 200 and first.json()["fulfilled_at"], first.text
+    assert first.headers["cache-control"] == "no-store"
+    assert client.get(state_path, headers=passenger["auth"]).json()["fulfillable"] == []
     premature = _fulfill(client, passenger, bid, dropoff)
     assert premature.status_code == 409 and premature.json()["detail"]["code"] == "detour_fulfillment_before_departure"
     _depart(client, driver, rid)
+    assert client.get(state_path, headers=passenger["auth"]).json()["fulfillable"] == ["dropoff"]
     partial = _finish(client, driver, rid, bid, whole_ride, versioned)
     assert partial.status_code == 409 and partial.json()["detail"]["code"] == "detour_fulfillment_required"
     with Session(engine) as session:
@@ -164,6 +171,7 @@ def test_corrected_boarding_invalidates_an_old_fulfillment(client, two_detours):
     state = client.get(f"/bookings/{bid}/detour", headers=driver["auth"]).json()
     assert state["boarding_at"] != original["boarding_at"]
     assert "fulfilled_at" not in state["agreements"]["pickup"]
+    assert client.get(f"/bookings/{bid}/detour", headers=passenger["auth"]).json()["fulfillable"] == ["pickup"]
     old_request = _fulfill(client, passenger, bid, original)
     assert old_request.status_code == 409 and old_request.json()["detail"]["code"] == "detour_fulfillment_stale"
     current = _evidence(client, passenger, bid, "pickup")
