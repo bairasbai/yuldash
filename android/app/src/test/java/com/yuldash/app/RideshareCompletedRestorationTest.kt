@@ -41,7 +41,7 @@ class RideshareCompletedRestorationTest {
     private val receipts = AtomicInteger(); private val tips = AtomicInteger()
     private val started = CountDownLatch(1); private val release = CountDownLatch(1)
     private val dispatched = CountDownLatch(1)
-    private var heldKind: String? = null
+    @Volatile private var heldKind: String? = null
     private var commitBeforeHold = false
     @Volatile private var thanked = false
     @Volatile private var serverStars = 0
@@ -66,6 +66,9 @@ class RideshareCompletedRestorationTest {
                         else -> return MockResponse().setResponseCode(404).setBody("{}")
                     }
                     when (kind) { "receipt" -> receipts.incrementAndGet(); "tip" -> tips.incrementAndGet() }
+                    if (heldKind == "receipt" && kind == "receipt" && request.getHeader("Authorization") == "Bearer $tokenB") {
+                        holdResponse(kind)
+                    }
                     fun commit() {
                         if (kind == "thanks") thanked = true
                         if (kind == "rating") { val payload = JSONObject(body); serverStars = payload.getInt("stars"); serverTags = payload.optString("tags") }
@@ -73,8 +76,7 @@ class RideshareCompletedRestorationTest {
                     if (kind in listOf("rating", "thanks", "lost")) {
                         if (commitBeforeHold) commit()
                         if (kind == heldKind && records.count { it.first == key } == 1) {
-                            started.countDown(); if (!release.await(40, TimeUnit.SECONDS)) timeouts += kind
-                            dispatched.countDown()
+                            holdResponse(kind)
                         }
                         if (!commitBeforeHold) commit()
                     }
@@ -89,6 +91,11 @@ class RideshareCompletedRestorationTest {
         }
         ApiClient.resetForTest(); ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/'); ApiClient.testTimeoutMs = 60000; ApiClient.saveToken(tokenA)
+    }
+    private fun holdResponse(kind: String) {
+        started.countDown()
+        if (!release.await(40, TimeUnit.SECONDS)) timeouts += kind
+        dispatched.countDown()
     }
     @After fun cleanup() {
         release.countDown(); compose.runOnIdle { mounted.value = false }; pump(300)
@@ -196,10 +203,40 @@ class RideshareCompletedRestorationTest {
         assertEquals(0, posts("rating", 42)); assertEquals(2, JSONObject(records.single { it.first == key("rating", 43) }.third).getInt("stars"))
     }
     @Test fun anotherLoginCannotRestorePreviousDraftOrUsePreviousToken() {
-        mount(); draft(); compose.runOnIdle { ApiClient.saveToken(tokenB) }; restore()
-        tag("rideshareRatingCard"); compose.onNodeWithTag("rideshareReviewText").assertDoesNotExist(); node("rating").assertIsNotEnabled()
-        tag("rideshareStar2").performClick(); node("rating").performClick(); await { posts("rating") == 1 }
-        assertEquals("Bearer $tokenB", records.single { it.first == key("rating") }.second)
+        heldKind = "receipt"
+        mount()
+        await { compose.onAllNodesWithTag("rideshareRatingCard").fetchSemanticsNodes().isNotEmpty() }
+        draft()
+        checkDraft()
+        try {
+            compose.runOnIdle { ApiClient.saveToken(tokenB) }
+            restoration.emulateSavedInstanceStateRestore()
+            await {
+                started.count == 0L && records.any {
+                    it.first == "GET /bookings/42/tip" && it.second == "Bearer $tokenB"
+                }
+            }
+            compose.onNodeWithTag("rideshareCompletedList").performScrollToIndex(0)
+            compose.onNodeWithTag("rideshareReceiptLoading").assertExists()
+            compose.onNodeWithTag("rideshareRatingCard").assertDoesNotExist()
+            assertEquals(0, posts("rating"))
+        } finally {
+            release.countDown()
+        }
+        await { compose.onAllNodesWithTag("rideshareRatingCard").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("rideshareReviewText").assertDoesNotExist()
+        node("rating").assertIsNotEnabled()
+        assertEquals(0, posts("rating"))
+
+        tag("rideshareStar2").performClick()
+        node("rating").performClick()
+        await { posts("rating") >= 1 }
+        val post = records.single { it.first == key("rating") }
+        assertEquals("Bearer $tokenB", post.second)
+        val payload = JSONObject(post.third)
+        assertEquals(2, payload.getInt("stars"))
+        assertFalse("Old review text was sent", payload.has("text"))
+        assertFalse("Old rating tags were sent", payload.has("tags"))
     }
     private fun retained(kind: String) {
         val old = start(kind); restore(); compose.runOnIdle { old(); old() }; pump()
