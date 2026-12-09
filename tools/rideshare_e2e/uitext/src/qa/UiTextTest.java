@@ -17,30 +17,35 @@ public class UiTextTest extends UiAutomatorTestCase {
     if ("android.widget.EditText".contentEquals(n.getClassName())) out.add(n);
     for (int i = 0; i < n.getChildCount(); i++) edits(n.getChild(i), out);
   }
-  private AccessibilityNodeInfo exactVisible(AccessibilityNodeInfo root, String text) {
-    AccessibilityNodeInfo match = null;
-    for (AccessibilityNodeInfo candidate : root.findAccessibilityNodeInfosByText(text)) {
-      if (!candidate.isVisibleToUser() ||
-          (!text.contentEquals(candidate.getText() == null ? "" : candidate.getText()) &&
-           !text.contentEquals(candidate.getContentDescription() == null ? "" : candidate.getContentDescription()))) {
-        continue;
-      }
-      assertNull("Expected one exact visible node in the active window", match);
-      match = candidate;
+  private void collectExactVisible(AccessibilityNodeInfo node, String text,
+                                   java.util.List<AccessibilityNodeInfo> matches) {
+    if (node == null) return;
+    if (node.isVisibleToUser() && (text.equals(node.getText() == null ? "" : node.getText().toString())
+        || text.equals(node.getContentDescription() == null ? "" : node.getContentDescription().toString()))) {
+      matches.add(node);
     }
-    return match;
+    // Compose exposes virtual descendants through getChild, while the platform text search
+    // may return no results for its accessibility provider.
+    for (int i = 0; i < node.getChildCount(); i++) collectExactVisible(node.getChild(i), text, matches);
+  }
+
+  private AccessibilityNodeInfo exactVisible(AccessibilityNodeInfo root, String text, String check) {
+    java.util.List<AccessibilityNodeInfo> matches = new java.util.ArrayList<>();
+    collectExactVisible(root, text, matches);
+    assertEquals(check, 1, matches.size());
+    return matches.get(0);
   }
 
   private void clickInWindow(AccessibilityNodeInfo root, String text, String window) {
-    assertNotNull("Expected active window", root);
-    assertNotNull("Expected active sheet title", exactVisible(root, window));
-    AccessibilityNodeInfo action = exactVisible(root, text);
+    assertNotNull("QA_EXPECT_ACTIVE_WINDOW", root);
+    exactVisible(root, window, "QA_EXPECT_ONE_SHEET_TITLE");
+    AccessibilityNodeInfo action = exactVisible(root, text, "QA_EXPECT_ONE_ACTION_LABEL");
     while (action != null && action.isVisibleToUser() && action.isEnabled() && !action.isClickable()) {
       action = action.getParent();
     }
-    assertNotNull("Expected visible button", action);
-    assertTrue("Expected enabled button", action.isVisibleToUser() && action.isEnabled() && action.isClickable());
-    assertTrue("Accessibility click", action.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+    assertNotNull("QA_EXPECT_VISIBLE_BUTTON", action);
+    assertTrue("QA_EXPECT_ENABLED_BUTTON", action.isVisibleToUser() && action.isEnabled() && action.isClickable());
+    assertTrue("QA_EXPECT_ACTION_ACCEPTED", action.performAction(AccessibilityNodeInfo.ACTION_CLICK));
     System.out.println("QA_ACTION_CLICK");
   }
 

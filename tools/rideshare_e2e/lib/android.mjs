@@ -186,7 +186,8 @@ export function clickInWindow(action, title) {
   const output = adb(["shell", "uiautomator", "runtest", "qa-uitext.jar", "-c", "qa.UiTextTest",
     "-e", "value", encode(action), "-e", "window", encode(title)], { quiet: true, timeout: 25_000 });
   if (!/OK \(1 test\)/.test(output) || !output.includes("QA_ACTION_CLICK")) {
-    throw new Error("android: active sheet action was not clicked: " + action);
+    const check = output.match(/\bQA_EXPECT_[A-Z_]+\b/)?.[0];
+    throw new Error("android: active sheet action was not clicked: " + action + (check ? " (" + check + ")" : ""));
   }
   log("android.semanticTap", { action, title });
 }
