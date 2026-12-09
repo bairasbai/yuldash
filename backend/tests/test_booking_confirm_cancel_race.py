@@ -6,12 +6,17 @@
 И повтор брони после потерянного ответа молча отдавал старую бронь, даже если человек теперь отметил
 «едет подросток»: водитель не узнавал о ребёнке.
 """
-from sqlmodel import Session
+from datetime import timedelta
+
+import pytest
+from sqlalchemy.exc import OperationalError
+from sqlmodel import Session, select
 
 from app import services
 from app.db import engine
-from app.models import Booking, BookingStatus, UserRole
+from app.models import Booking, BookingStatus, Ride, SafetyProfile, UserRole
 from app.routers import bookings as bookings_mod
+from app.timeutil import utcnow
 from test_last_seat_race import _ride, _seats_left
 
 
@@ -43,8 +48,8 @@ def test_confirm_does_not_resurrect_a_booking_cancelled_in_the_same_second(clien
     else:
         real_ensure_active = bookings_mod.ensure_active
 
-        def cancel_before_update(session, user_id):
-            real_ensure_active(session, user_id)
+        def cancel_before_update(session, user_id, **kwargs):
+            real_ensure_active(session, user_id, **kwargs)
             cancel()
 
         # SQLite не держит FOR UPDATE. Проверяем условную запись после чтения pending.
@@ -56,6 +61,67 @@ def test_confirm_does_not_resurrect_a_booking_cancelled_in_the_same_second(clien
     with Session(engine) as s:
         assert s.get(Booking, bid).status == BookingStatus.cancelled, "отменённая бронь ожила"
     assert _seats_left(ride_id) == 4, "места вернулись один раз и остались свободными"
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
+@pytest.mark.parametrize("confirm", [False, True], ids=["create", "confirm"])
+def test_legacy_booking_retains_row_locks_after_expired_driver_pause(client, user_factory, monkeypatch, confirm):
+    driver = user_factory("ExpiredPauseDriver", role=UserRole.driver)
+    passenger = user_factory("ExpiredPausePassenger")
+    ride_id = _ride(client, driver, seats=2)
+    incoming = {"ride_id": ride_id, "seats": 1}
+    booking_id = None
+    if confirm:
+        pending = client.post("/bookings", headers=passenger["auth"], json=incoming)
+        assert pending.status_code == 200 and pending.json()["status"] == "pending", pending.text
+        booking_id = pending.json()["id"]
+
+    with Session(engine) as session:
+        profile = session.exec(select(SafetyProfile).where(SafetyProfile.user_id == driver["id"])).first()
+        if profile is None:
+            profile = SafetyProfile(user_id=driver["id"])
+        profile.standing = "suspended"
+        profile.suspended_until = utcnow() - timedelta(minutes=1)
+        session.add(profile)
+        session.commit()
+
+    lock_checks = []
+
+    def check_locks():
+        target_rows = [(Ride, ride_id)]
+        if booking_id is not None:
+            target_rows.append((Booking, booking_id))
+        for model, row_id in target_rows:
+            with Session(engine) as other, pytest.raises(OperationalError) as locked:
+                other.exec(select(model.id).where(model.id == row_id).with_for_update(nowait=True))
+            assert locked.value.orig.pgcode == "55P03"
+        lock_checks.append(True)
+
+    if confirm:
+        real_ensure_active = bookings_mod.ensure_active
+
+        def check_confirm(session, user_id, **kwargs):
+            real_ensure_active(session, user_id, **kwargs)
+            check_locks()
+
+        monkeypatch.setattr(bookings_mod, "ensure_active", check_confirm)
+        reply = client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
+        assert reply.status_code == 200 and reply.json()["status"] == "confirmed", reply.text
+    else:
+        real_account_paused = bookings_mod.account_paused
+
+        def check_create(session, user_id, **kwargs):
+            paused = real_account_paused(session, user_id, **kwargs)
+            if user_id == driver["id"]:
+                check_locks()
+            return paused
+
+        monkeypatch.setattr(bookings_mod, "account_paused", check_create)
+        reply = client.post("/bookings", headers=passenger["auth"], json=incoming)
+        assert reply.status_code == 200, reply.text
+
+    assert lock_checks == [True]
+    assert _seats_left(ride_id) == 1
 
 
 def test_retry_with_minor_flag_is_refused_instead_of_losing_it(client, user_factory):
