@@ -20,6 +20,7 @@ export interface BookingDetourState {
   fulfillable?: DetourKind[];
   boarding_at?: string;
   cap_mode?: unknown;
+  joint_cap_enabled?: unknown;
 }
 
 export interface DetourProposalInput {
@@ -80,9 +81,12 @@ export interface DetourCapAnswer {
   cap_maximum_rubles: number;
 }
 
-interface DetourCapAmount {
+export interface DetourCapValue {
   offer_id: string;
   maximum_rubles: number;
+}
+
+interface DetourCapAmount extends DetourCapValue {
   proposal_version: number;
 }
 
@@ -95,28 +99,42 @@ interface DetourCapReceipt extends DetourCapAmount {
   kind: DetourKind;
 }
 
-function capAmount(value: unknown, version: number): DetourCapAmount {
-  const fields = value as Partial<DetourCapAmount> | null;
+export function parseDetourCapValue(value: unknown): DetourCapValue {
+  const fields = value as Partial<DetourCapValue> | null;
   if (!fields || typeof fields.offer_id !== "string" || !/^[A-Za-z0-9_-]{24}$/.test(fields.offer_id)
       || typeof fields.maximum_rubles !== "number" || !Number.isSafeInteger(fields.maximum_rubles)
-      || fields.maximum_rubles < 0 || fields.maximum_rubles > 2_147_483_647 || fields.proposal_version !== version) {
+      || fields.maximum_rubles < 0 || fields.maximum_rubles > 2_147_483_647) {
     throw new Error("invalid detour cap");
   }
-  const { offer_id, maximum_rubles, proposal_version } = fields;
-  return { offer_id, maximum_rubles, proposal_version };
+  const { offer_id, maximum_rubles } = fields;
+  return { offer_id, maximum_rubles };
 }
 
-function capOffer(value: unknown, scope: DetourCapScope): DetourCapOffer {
-  const amount = capAmount(value, scope.base_version);
+export function parseDetourCapTiming(
+  value: unknown, requireExplicitUtc = false,
+): { expiresAt: number; passenger_confirmed: boolean } {
   const { expires_at, passenger_confirmed } = value as { expires_at?: unknown; passenger_confirmed?: unknown };
   if (typeof expires_at !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(?:Z|\+00:00)?$/.test(expires_at)
       || typeof passenger_confirmed !== "boolean") throw new Error("invalid detour cap offer");
-  const iso = expires_at.endsWith("Z") || expires_at.endsWith("+00:00") ? expires_at : expires_at + "Z";
+  const explicitUtc = expires_at.endsWith("Z") || expires_at.endsWith("+00:00");
+  if (requireExplicitUtc && !explicitUtc) throw new Error("invalid detour cap expiration");
+  const iso = explicitUtc ? expires_at : expires_at + "Z";
   const expiresAt = Date.parse(iso);
   if (!Number.isFinite(expiresAt) || new Date(expiresAt).toISOString().slice(0, 19) !== expires_at.slice(0, 19)) {
     throw new Error("invalid detour cap expiration");
   }
-  return { ...amount, expiresAt, passenger_confirmed };
+  return { expiresAt, passenger_confirmed };
+}
+
+function capAmount(value: unknown, version: number): DetourCapAmount {
+  const amount = parseDetourCapValue(value);
+  if ((value as Partial<DetourCapAmount>).proposal_version !== version) throw new Error("invalid detour cap");
+  return { ...amount, proposal_version: version };
+}
+
+function capOffer(value: unknown, scope: DetourCapScope): DetourCapOffer {
+  const amount = capAmount(value, scope.base_version);
+  return { ...amount, ...parseDetourCapTiming(value) };
 }
 
 function capPath(id: number): string {
