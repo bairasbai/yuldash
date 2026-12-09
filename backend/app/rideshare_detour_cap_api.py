@@ -92,14 +92,14 @@ def _lock_curated_landmark(session: Session, snapshot: AddressDetourSnapshot) ->
 
 def lock_current_detour_cap_request(
     session: Session, booking_id: int, user: User, *, proposal_id: str, base_version: int,
-    role: Literal["passenger", "participant"], policy: DetourCapApiPolicy,
+    role: Literal["passenger", "driver", "participant"], policy: DetourCapApiPolicy,
 ) -> LockedDetourCapRequest | None:
     """Acquire current booking and road inputs in their normal PostgreSQL lock order."""
     connection = session.connection()
     if connection.dialect.name != "postgresql" or connection.get_isolation_level() != "READ COMMITTED":
         return None
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
-    if role == "passenger" and user.id != booking.passenger_id:
+    if (role == "passenger" and user.id != booking.passenger_id) or (role == "driver" and user.id != ride.driver_id):
         raise herr(403, "Нет доступа к этой брони", "Был урын һаҡлауға инеү юҡ")
     if booking.meet_version != base_version or session.get(DetourGroupSnapshot, ride.id) is not None:
         return None

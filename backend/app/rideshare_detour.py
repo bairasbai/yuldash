@@ -224,13 +224,13 @@ def road_measurement_proof(measurement: DetourMeasurement) -> dict[str, str] | N
 
 def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int,
                    *, shared_branch: dict[str, int | str] | None = None,
-                   road_measurement: dict[str, str] | None = None) -> str:
+                   road_measurement: dict[str, str] | None = None, confirmed_at: datetime | None = None) -> str:
     terms = agreements(booking)
     terms[kind] = {
         "proposal_id": proposal["proposal_id"],
         "proposal_version": base_version,
         "fallback": proposal["detour_fallback"],
-        "confirmed_at": utcnow().isoformat(),
+        "confirmed_at": (utcnow() if confirmed_at is None else confirmed_at).isoformat(),
     }
     proof = _submission_proof(proposal.get("submission_proof"))
     if proof is not None:
