@@ -6,6 +6,9 @@ from secrets import token_urlsafe
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
 from app import rideshare_detour_joint_measurement as measurement
@@ -126,6 +129,43 @@ def test_joint_cap_http_quote_consent_read_recovery_and_exact_replay(client, joi
         assert pending.id == offer["offer_id"] and pending.passenger_confirmed_at == consent_time
         assert _receipts(session, case) == []
     assert _original_terms(case) == original_terms
+
+
+@postgres
+def test_joint_cap_http_recovers_a_commit_whose_acknowledgement_was_lost(client, joint_api, monkeypatch):
+    case = joint_api
+    requests = _mock_osrm(monkeypatch)
+    offer = _expect(_post(client, case, "quote", SCOPE), 200)
+    body = _consent_body(offer)
+    commit_time = case.clock[0] + timedelta(seconds=5)
+    case.clock[0] = commit_time
+    original = meeting_joint_detour_cap.accept_joint_detour_cap_under_locks
+
+    def lose_acknowledgement(_session):
+        raise OperationalError("COMMIT", None, RuntimeError("Synthetic connection loss after commit"))
+
+    def fail_after_write(session, *args, **kwargs):
+        offer_status = original(session, *args, **kwargs)
+        assert offer_status is not None
+        event.listen(session, "after_commit", lose_acknowledgement, once=True)
+        return offer_status
+
+    transient = TestClient(client.app, raise_server_exceptions=False)
+    try:
+        with monkeypatch.context() as failure:
+            failure.setattr(meeting_joint_detour_cap, "accept_joint_detour_cap_under_locks", fail_after_write)
+            assert _post(transient, case, "accept", body).status_code == 500
+    finally:
+        transient.close()
+
+    state = _expect(_state(client, case), 200)
+    assert state == {"state": "offered", "offer": {**offer, "passenger_confirmed": True}}
+    case.clock[0] += timedelta(seconds=1)
+    assert _expect(_post(client, case, "accept", body), 200) == state["offer"]
+    assert len(requests) == 2
+    with Session(engine) as session:
+        current = _stored(session, case)
+        assert current.id == offer["offer_id"] and current.passenger_confirmed_at == commit_time
 
 
 @postgres
