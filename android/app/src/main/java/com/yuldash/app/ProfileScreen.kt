@@ -234,8 +234,6 @@ import android.view.MotionEvent
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.viewinterop.AndroidView
 // Плашка «Ты на линии» перечитывает разрешения на возврате из системных настроек.
 import androidx.lifecycle.Lifecycle
@@ -265,7 +263,6 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BoardingResult
 import com.yuldash.app.data.applyBoardingResult
-import com.yuldash.app.data.boardingUndoSecondsAt
 import com.yuldash.app.data.observeBoardingUndo
 import com.yuldash.app.data.MyAdDto
 import com.yuldash.app.data.MyAdStatsDto
@@ -1634,15 +1631,7 @@ internal fun DriverCabinetScreen(
                 if (authority.currentAccount()) {
                     // Close the previous private point while the canonical booking is reloaded.
                     bookingsRequest++
-                    driverBookings = driverBookings.map { booking ->
-                        if (booking.bookingId != authority.bookingId || booking.rideId != authority.rideId ||
-                            booking.meetingVersion != authority.meetingVersion) booking
-                        else if (kind == "pickup") booking.copy(
-                            meetLat = null, meetLng = null, meetNote = "", meetLandmarkRu = "", meetLandmarkBa = "",
-                        ) else booking.copy(
-                            alightLat = null, alightLng = null, alightNote = "", alightLandmarkRu = "", alightLandmarkBa = "",
-                        )
-                    }
+                    driverBookings = driverBookings.withoutAcceptedFallbackPoint(authority, kind)
                     bookingsReload++
                 }
             },
@@ -3010,15 +2999,11 @@ internal fun DriverCabinetContent(
     // RS-02 А: занятое считаем из серверного seatsBooked (правда живых броней), а не «всего − остаток».
     val ridesDone = archive.count { it.status == "done" }
     val passengersServed = archive.filter { it.status == "done" }.sumOf { it.seatsBooked ?: (it.seatsTotal - it.seatsLeft).coerceAtLeast(0) }
+    val activePassengerBookings = rememberDriverActivePassengerBookings(
+        driverBookings, driverRides, boardingOwner, boardingScope, onBoardingResult, onFallbackPointChanged,
+        meetingAnswers, onAnswerMeeting, bookingDecisionBlocked, driverStageDecisions, onOpenTrip = onOpenTrip,
+    )
     // F1: подтверждение отмены — отмена каскадно снимает брони пассажиров, случайный тап недопустим.
-    val boardingActions = remember(boardingOwner) { DriverCabinetBoardingActions() }
-    val driverFallbackOwnerId = ApiClient.myUserId()?.takeIf { ApiClient.isCurrentSession(boardingOwner) }
-    val fallbackCards = remember(boardingOwner, driverFallbackOwnerId) { mutableMapOf<FallbackCardScope, FallbackCardState>() }
-    val fallbackScopes = if (driverFallbackOwnerId != null && onFallbackPointChanged != null) {
-        driverFallbackScopes(driverBookings, driverRides, driverFallbackOwnerId, boardingOwner)
-    } else emptyMap()
-    val latestFallbackScopes by rememberUpdatedState(fallbackScopes)
-    SideEffect { fallbackCards.keys.retainAll(fallbackScopes.values.toSet()) }
     var cancelTarget by remember { mutableStateOf<Ride?>(null) }
     cancelTarget?.let { target ->
         AlertDialog(
@@ -3315,53 +3300,7 @@ internal fun DriverCabinetContent(
                 }
             }
         }
-        // Едут прямо сейчас: подтверждённые и уже в пути. Оценивать их нельзя (поездка не
-        // состоялась — сервер вернёт 409), а вот «Сел» и «пассажир не вышел» нужны именно тут.
-        val ridingBookings = driverBookings.filter { it.status == "confirmed" || it.status == "onboard" }
-        if (ridingBookings.isNotEmpty()) {
-            item(key = RIDING_HEADER_KEY) {
-                SectionHeader(
-                    appText("Едут с тобой", "Һинең менән баралар"),
-                    appText(
-                        "Поездка ещё не закончилась. Оценить сможешь, когда завершишь рейс.",
-                        "Сәфәр әле тамамланманы. Рейсты тамамлағас баһалай алаһың.",
-                    ),
-                )
-            }
-            items(ridingBookings, key = { "ride-${it.bookingId}" }) { b ->
-                Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonItemShape, elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PassengerRow(b)
-                        DriverMeetingAnswerRow(b, meetingAnswers, onAnswerMeeting)
-                        fallbackScopes[b.bookingId]?.let { authority ->
-                            androidx.compose.runtime.key(authority) {
-                                val fallback = rememberFallbackCard(
-                                    fallbackCards.getOrPut(authority) { FallbackCardState(authority) },
-                                    authorized = true,
-                                    isCurrent = { latestFallbackScopes[b.bookingId] == authority },
-                                    onAccepted = { onFallbackPointChanged?.invoke(authority, it.kind) },
-                                )
-                                fallback()
-                            }
-                        }
-                        AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
-                        // Посадку отмечает водитель: «Сел» рядом с «Не пришёл» (срок от сервера; на поездке с остановками сначала «Подъезжаю»), «в пути» — «Отменить» 5 минут, потом разбор (RideshareBoarding.kt).
-                        DriverBoardingControls(
-                            b.bookingId, b.status, b.boardingUndoSecondsAt(SystemClock.elapsedRealtime()),
-                            passengerId = b.passengerId, passengerName = b.passengerName,
-                            noShowAt = b.noShowAt, noShowNeedsArriving = b.noShowNeedsArriving, initialNoShowTerms = b.controlNoShowTerms,
-                            arrivingOpensAt = b.arrivingOpensAt, boardingUndo = b.boardingUndo,
-                            boardingScope = boardingScope, boardingOwner = boardingOwner,
-                            boardingActions = boardingActions,
-                            bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) }, stageDecisions = driverStageDecisions,
-                            boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
-                            onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
-                        )
-                        DriverRideShareButton(b.bookingId, b.rideId)
-                    }
-                }
-            }
-        }
+        activePassengerBookings()
         // Оценивать можно ТОЛЬКО завершённые поездки: раньше в списке висели брони, которые
         // ещё не состоялись, и тап по звезде отвечал «Не получилось оценить» — сервер их
         // не принимает (иначе рейтинг можно накрутить, не съездив).
