@@ -45,10 +45,10 @@ export async function agreePickupDetour(sc, { pair, page, booking, pickup, passe
       count: 1, tag: "detour-proposal-after-write" });
     sc.check(armed.ok === true, "one detour proposal response will be dropped after commit");
     if (pair === "A") {
-      await A.scrollTap(pickupRequest);
+      await A.scrollTap(pickupRequest, { inScrollable: true });
       await A.scrollTap(landmark);
       await A.scrollTap(requestLabel);
-      await A.scrollTo(/^Ждём ответа водителя/);
+      await A.scrollTo(/^Ждём ответа водителя/, { inScrollable: true });
     } else {
       await page.getByRole("button", { name: pickupRequest, exact: true }).click();
       const picker = page.getByRole("button", { name: /Где тебя забрать|Укажи место заезда/ }).locator("..");
@@ -89,9 +89,9 @@ export async function agreePickupDetour(sc, { pair, page, booking, pickup, passe
 
 export async function fulfillPickupDetour(sc, { pair, page, booking }) {
   await sc.step("passenger confirms fulfillment of the agreed pickup detour", async () => {
-    if (pair === "A") await A.scrollTap("Подтвердить выполнение");
+    if (pair === "A") await A.scrollTap("Подтвердить выполнение", { inScrollable: true });
     else await page.getByRole("button", { name: "Подтвердить выполнение", exact: true }).click();
-    if (pair === "A") await A.scrollTo("Выполнение подтверждено");
+    if (pair === "A") await A.scrollTo("Выполнение подтверждено", { inScrollable: true });
     else await page.getByText("Выполнение подтверждено", { exact: true }).waitFor();
     const row = q1("SELECT detour_agreements_json, status FROM booking WHERE id = ?", booking.id);
     const pickup = JSON.parse(row.detour_agreements_json || "{}").pickup;
