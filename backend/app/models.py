@@ -451,6 +451,7 @@ class Ride(SQLModel, table=True):
     seat_review_notice_depart_at: Optional[datetime] = None
     seat_review_confirmed_version: Optional[int] = Field(default=None, sa_type=BigInteger)
     actual_departed_at: Optional[datetime] = None  # Факт выезда всего рейса, фиксируется водителем.
+    detour_requests_closed_at: Optional[datetime] = Field(default=None, exclude=True)
     # Обычная легковая — 4 пассажирских места: 1 спереди + 3 сзади (решение Александра,
     # 2026-10-14). Раньше по умолчанию было 3. Это значение только для новых поездок без
     # явного числа; старые строки в базе не трогаем.

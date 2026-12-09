@@ -1,5 +1,7 @@
 package com.yuldash.app.data
 
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,6 +19,31 @@ internal suspend fun ApiClient.getDriverRideForStopEdit(rideId: Int, generation:
         (0 until rides.length()).asSequence().map { rides.getJSONObject(it) }
             .first { it.optInt("id") == rideId }.toStopEditRideDto()
     }
+
+internal fun JSONObject.detourRequestsClosedAt(): String? =
+    (opt("detour_requests_closed_at") as? String)?.takeIf { stamp ->
+        runCatching { OffsetDateTime.parse(stamp).offset == ZoneOffset.UTC }.getOrDefault(false)
+    }
+
+internal fun JSONObject.parseDetourClosure(rideId: Int): String {
+    require(opt("id") == rideId)
+    return requireNotNull(detourRequestsClosedAt())
+}
+
+internal suspend fun ApiClient.closeRideDetourRequests(rideId: Int, owner: Long): Result<String> =
+    authorized(
+        "POST", "/rides/$rideId/close-detour-requests", null, owner,
+        oneShot = true, retryOnNetwork = false, withoutAuthReplay = true,
+    ).mapCatching { it.parseDetourClosure(rideId) }
+
+internal suspend fun ApiClient.getDriverRideForDetourClosure(rideId: Int, owner: Long): Result<RideDto?> {
+    val driverId = myUserId()?.takeIf { isCurrentSession(owner) } ?: return refusedSession(owner)
+    return authorized(
+        "GET", driverRidesPath("all"), null, owner, arrayResponse = true, freshRead = true,
+    ).mapCatching { body ->
+        parseDriverRides(body).firstOrNull { it.id == rideId }?.also { require(it.driverId == driverId) }
+    }
+}
 
 internal suspend fun ApiClient.editRideStops(
     rideId: Int,

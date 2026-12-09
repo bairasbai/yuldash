@@ -62,6 +62,8 @@ data class RideDto(
     val directBookingPolicyV52: Boolean = false,
     val canEditStops: Boolean? = null,
     val boardingAssistanceAvailable: Boolean = false,
+    val canCloseDetourRequests: Boolean = false,
+    val detourRequestsClosedAt: String? = null,
 )
 
 /** Успех редактирования остановок подтверждаем только полной карточкой с условиями. */
@@ -99,6 +101,8 @@ internal fun JSONObject.toRideDto(): RideDto {
     canReschedule = optBoolean("can_reschedule"),
     directBookingPolicyV52 = optBoolean("direct_booking_policy_v52"),
     boardingAssistanceAvailable = optBoolean("boarding_assistance_available"),
+    canCloseDetourRequests = opt("can_close_detour_requests") == true,
+    detourRequestsClosedAt = detourRequestsClosedAt(),
     stopBoardingMinutes = optJSONArray("stop_boarding_minutes")?.let { times ->
         List(times.length()) { times.optInt(it) }.takeIf { values ->
             values.all { it > 0 } && values.zipWithNext().all { (a, b) -> a < b }

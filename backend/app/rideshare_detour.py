@@ -13,6 +13,10 @@ from .timeutil import utcnow
 
 EmergencyCause = Literal["accident", "breakdown", "impassable_road"]
 DetourKind = Literal["pickup", "dropoff"]
+ROUTE_LOCKED = (
+    409, "Водитель закрыл приём новых заявок на заезд. Можно выбрать остановку по маршруту.",
+    "Йөрөтөүсе өҫтәмә инеүгә яңы ғаризалар ҡабул итеүҙе япты. Маршруттағы туҡталышты һайларға була.",
+)
 
 
 def enabled(booking: Booking, ride: Ride) -> bool:
@@ -22,6 +26,18 @@ def enabled(booking: Booking, ride: Ride) -> bool:
 
 def before_departure(ride: Ride) -> bool:
     return ride.status == RideStatus.active and ride.actual_departed_at is None
+
+
+def close_requests_refusal(ride: Ride) -> tuple[int, str, str, str] | None:
+    if not (settings.rideshare_detour_route_lock_enabled and settings.rideshare_detour_agreement_enabled
+            and ride_booking_policy.uses_v52_policy(ride)):
+        return (404, "Закрытие заявок на заезд пока недоступно.",
+                "Өҫтәмә инеүгә ғаризаларҙы ябыу әлегә мөмкин түгел.", "detour_route_lock_unavailable")
+    if ride.status != RideStatus.active:
+        return (409, "Поездка не активна", "Сәфәр актив түгел", "trip_inactive")
+    if ride.actual_departed_at is not None:
+        return (409, "Рейс уже выехал.", "Рейс юлға сыҡҡан инде.", "detour_departed")
+    return None
 
 
 def require_open(booking: Booking, ride: Ride) -> None:
@@ -45,6 +61,11 @@ def require_submission_window(ride: Ride, now: datetime) -> None:
                    code="detour_request_deadline")
 
 
+def require_requests_open(ride: Ride) -> None:
+    if ride.detour_requests_closed_at is not None:
+        raise herr(*ROUTE_LOCKED, code="detour_route_locked")
+
+
 def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
     """Only the booked pickup/dropoff can be a fallback in the first phase."""
     stops = ride_stops.parse_stops(ride)
@@ -59,7 +80,8 @@ def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
 
 
 def request_fallbacks(booking: Booking, ride: Ride, fallbacks: dict[str, str], now: datetime) -> dict[str, str]:
-    if (not enabled(booking, ride) or not before_departure(ride) or not submission_window_open(ride, now)
+    if (not enabled(booking, ride) or not before_departure(ride) or ride.detour_requests_closed_at is not None
+            or not submission_window_open(ride, now)
             or booking.meet_changes >= settings.meeting_point_max_changes):
         return {}
     if booking.status == BookingStatus.confirmed:
