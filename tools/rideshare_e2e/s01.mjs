@@ -5,6 +5,7 @@ import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
 import { agreePickupDetour, detourLayoutLabels, fulfillPickupDetour, requestDetourInBooking, setDetourTimetable } from "./lib/detour-consent-flow.mjs";
+import { tryAgreedFallback } from "./lib/detour-fallback-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
@@ -39,6 +40,7 @@ const tripLayout = mode === "client-layout" || mode === "client-layout-request";
 const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 const detourConsent = mode === "detour-consent";
+const detourFallback = detourConsent && process.env.RSACC_DETOUR_FALLBACK === "1";
 const closeDetourIntake = detourConsent && process.env.RSACC_CLOSE_DETOUR_REQUESTS === "1";
 const detourLayout = closeDetourIntake && ["1", "matrix"].includes(process.env.RSACC_DETOUR_LAYOUT);
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
@@ -377,6 +379,7 @@ await runScenario(sc, async () => {
       pair, page, booking: b, pickup, passenger: passAcc.firstName, closeIntake: closeDetourIntake, rideId: ride.id,
     });
   }
+  if (detourFallback) await tryAgreedFallback(sc, { pair, page, bookingId: b.id, pickup });
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
@@ -473,7 +476,7 @@ await runScenario(sc, async () => {
     return verifyColdPassport(b, route);
   }
 
-  if (detourConsent) await fulfillPickupDetour(sc, { pair, page, booking: b });
+  if (detourConsent && !detourFallback) await fulfillPickupDetour(sc, { pair, page, booking: b });
 
   // 9. Completion
   await sc.step("driver completes the trip", async () => {
