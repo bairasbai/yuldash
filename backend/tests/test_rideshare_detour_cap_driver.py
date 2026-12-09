@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 from app import rideshare_detour, rideshare_detour_cap_driver as driver_cap
 from app.config import settings
 from app.db import engine
-from app.models import Booking
+from app.models import Booking, BookingStatus
 from app.rideshare_detour_cap_models import DetourCapReceipt, PendingDetourCap
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
 from app.routers import meeting, meeting_detour_cap
@@ -89,6 +89,60 @@ def test_cap_answer_writes_receipt_discards_pending_and_replays_after_expiry(cli
         assert rideshare_detour.agreements(booking)["pickup"]["proposal_id"] == scope["proposal_id"]
         assert session.get(PendingDetourCap, offer["offer_id"]) is None
         assert session.get(DetourCapReceipt, (booking_id, "pickup", scope["base_version"])).maximum_rubles == 13
+
+
+def test_detour_state_distinguishes_off_from_unavailable_and_required(client, cap_answer_case, monkeypatch):
+    driver, passenger, _, booking_id, _, _, _ = cap_answer_case
+    address = f"/bookings/{booking_id}/detour"
+    expected = "required" if engine.dialect.name == "postgresql" else "unavailable"
+    for actor in (driver, passenger):
+        active = client.get(address, headers=actor["auth"])
+        assert active.status_code == 200 and active.json()["cap_mode"] == expected
+        assert active.headers["cache-control"] == "no-store"
+
+    monkeypatch.setattr(settings, "rideshare_detour_cap_rubles_per_km", None)
+    unavailable = client.get(address, headers=driver["auth"])
+    assert unavailable.status_code == 200 and unavailable.json()["cap_mode"] == "unavailable"
+    monkeypatch.setattr(settings, "rideshare_detour_cap_http_enabled", False)
+    off = client.get(address, headers=driver["auth"])
+    assert off.status_code == 200 and "cap_mode" not in off.json()
+
+
+@POSTGRES
+def test_both_participants_recover_exact_receipt_after_expiry_and_terminal_state(
+    client, cap_answer_case, monkeypatch, user_factory,
+):
+    driver, passenger, _, booking_id, _, _, clock = cap_answer_case
+    outsider = user_factory("Посторонний")
+    offer, body, requests = _start(client, cap_answer_case, monkeypatch)
+    base = f"/bookings/{booking_id}/meeting-point/detour-cap/receipts"
+    address = f"{base}/{offer['offer_id']}"
+
+    pending = client.get(address, headers=driver["auth"])
+    assert pending.status_code == 404 and pending.headers["cache-control"] == "no-store"
+    completed = _answer(client, booking_id, driver, body)
+    assert completed.status_code == 200
+    expected = completed.json()["detour_cap"]
+    assert set(expected) == {"offer_id", "maximum_rubles", "proposal_version", "kind"}
+
+    clock[0] += timedelta(minutes=12)
+    monkeypatch.setattr(settings, "rideshare_detour_cap_http_enabled", False)
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        booking.status = BookingStatus.done
+        session.commit()
+
+    for actor in (driver, passenger):
+        received = client.get(address, headers=actor["auth"])
+        assert received.status_code == 200 and received.json() == expected
+        assert received.headers["cache-control"] == "no-store"
+        unknown = client.get(f"{base}/{'x' * 24}", headers=actor["auth"])
+        assert unknown.status_code == 404 and unknown.headers["cache-control"] == "no-store"
+    rejected = client.get(address, headers=outsider["auth"])
+    assert rejected.status_code == 403 and rejected.headers["cache-control"] == "no-store"
+    assert "maximum_rubles" not in rejected.json()
+    assert client.get(address).status_code == 401
+    assert len(requests) == 4
 
 
 @pytest.mark.parametrize("override", [

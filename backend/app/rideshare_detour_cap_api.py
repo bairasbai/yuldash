@@ -12,7 +12,7 @@ from . import geo
 from .config import Settings
 from .errors import herr
 from .models import Booking, PickupPoint, Ride, User
-from .rideshare_detour_cap import DetourRate
+from .rideshare_detour_cap import ConfirmedDetourCap, DetourRate
 from .rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
 from .rideshare_detour_observation import detour_observation_time, detour_reference_revision
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
@@ -68,6 +68,29 @@ def read_detour_cap_api_policy(config: Settings) -> DetourCapApiPolicy:
     )
     lifetime = timedelta(seconds=_configured_positive(config.rideshare_detour_cap_quote_seconds))
     return DetourCapApiPolicy(read_address_measurement_policy(config), rate, lifetime, scheduled_policy_fingerprint(config))
+
+
+def detour_cap_mode(session: Session, config: Settings) -> Literal["required", "unavailable"] | None:
+    """Tell clients whether a new detour answer must carry a cap offer."""
+    if not config.rideshare_detour_cap_http_enabled:
+        return None
+    try:
+        policy = read_detour_cap_api_policy(config)
+    except DetourMeasurementUnavailable:
+        return "unavailable"
+    connection = session.connection()
+    if connection.dialect.name != "postgresql" or connection.get_isolation_level() != "READ COMMITTED":
+        return "unavailable"
+    active = active_scheduled_policy(session)
+    if active is None or active[1] != policy.axes_fingerprint or detour_reference_revision(session) is None:
+        return "unavailable"
+    return "required"
+
+
+def detour_cap_receipt_out(cap: ConfirmedDetourCap) -> dict:
+    """The minimal receipt needed for exact client reconciliation."""
+    return {"offer_id": cap.offer_id, "maximum_rubles": cap.maximum_rubles,
+            "proposal_version": cap.proposal_version, "kind": cap.kind}
 
 
 def _authority(
