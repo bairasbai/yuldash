@@ -123,10 +123,11 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     state = {
         "fallbacks": fallbacks,
         "agreements": terms,
-        "cap_mode": detour_cap_mode(session, settings.model_copy()),
         "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, utcnow()) if passenger else {},
         "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
     }
+    if cap_mode := detour_cap_mode(session, settings.model_copy()):
+        state["cap_mode"] = cap_mode
     if terms and booking.onboard_at is not None:
         state["boarding_at"] = rideshare_detour.boarding_token(booking)
     return state

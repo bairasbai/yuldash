@@ -105,7 +105,7 @@ def test_detour_state_distinguishes_off_from_unavailable_and_required(client, ca
     assert unavailable.status_code == 200 and unavailable.json()["cap_mode"] == "unavailable"
     monkeypatch.setattr(settings, "rideshare_detour_cap_http_enabled", False)
     off = client.get(address, headers=driver["auth"])
-    assert off.status_code == 200 and off.json()["cap_mode"] == "off"
+    assert off.status_code == 200 and "cap_mode" not in off.json()
 
 
 @POSTGRES

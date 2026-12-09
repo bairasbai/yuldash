@@ -70,10 +70,10 @@ def read_detour_cap_api_policy(config: Settings) -> DetourCapApiPolicy:
     return DetourCapApiPolicy(read_address_measurement_policy(config), rate, lifetime, scheduled_policy_fingerprint(config))
 
 
-def detour_cap_mode(session: Session, config: Settings) -> Literal["off", "required", "unavailable"]:
+def detour_cap_mode(session: Session, config: Settings) -> Literal["required", "unavailable"] | None:
     """Tell clients whether a new detour answer must carry a cap offer."""
     if not config.rideshare_detour_cap_http_enabled:
-        return "off"
+        return None
     try:
         policy = read_detour_cap_api_policy(config)
     except DetourMeasurementUnavailable:
