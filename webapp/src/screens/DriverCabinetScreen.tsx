@@ -41,6 +41,7 @@ import RideEditActions from "../components/RideEditActions";
 import RideRescheduleAction from "../components/RideRescheduleAction";
 import RideDepartureAction from "../components/RideDepartureAction";
 import RideCloseBoardingAction from "../components/RideCloseBoardingAction";
+import RideCloseDetourRequestsAction from "../components/RideCloseDetourRequestsAction";
 import RideSeatReviewAction from "../components/RideSeatReviewAction";
 import DriverPassengers from "../components/DriverPassengers";
 import RideShareNote from "../components/RideShareNote";
@@ -557,6 +558,7 @@ export default function DriverCabinetScreen() {
                   <RideCloseBoardingAction ride={r} onClosed={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, boarding_closed: true } : item));
                   }} />
+                  <RideCloseDetourRequestsAction ride={r} />
                   <RideSeatReviewAction ride={r} />
                   <RideRescheduleAction ride={r} onChanged={next => {
                     setRides(prev => prev.map(item => item.id === r.id ? {
@@ -573,7 +575,11 @@ export default function DriverCabinetScreen() {
                   <RideEditActions
                     ride={r}
                     editOnly
-                    onChanged={(next) => setRides((prev) => prev.map((x) => (x.id === r.id ? (next ?? x) : x)))}
+                    onChanged={next => {
+                      if (!next) return;
+                      setRides(prev => prev.map(item => item.id === r.id ? next : item));
+                      setPassengersReload(value => value + 1);
+                    }}
                   />
                   <div className="driver-ride__row">
                     <button type="button" className="driver-ride__ghost" onClick={() => void shareRide(r)}>

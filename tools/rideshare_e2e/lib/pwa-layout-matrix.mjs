@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { PWA, shot } from "./pwa.mjs";
+import { PWA, log, shot } from "./pwa.mjs";
 
 const profiles = [["ru", "light"], ["ru", "dark"], ["ba", "dark"], ["ba", "light"]];
 const settingsTitle = { ru: "Настройки", ba: "Көйләүҙәр" };
@@ -162,9 +162,18 @@ function fitsViewport(state) {
     state.top >= -1 && state.bottom <= state.viewportHeight + 1;
 }
 
-async function inspectControl(sc, control, profile, screen) {
+async function inspectControl(sc, control, profile, screen, { allowRemount = false } = {}) {
   await control.waitFor({ state: "visible" });
-  await control.scrollIntoViewIfNeeded();
+  try {
+    await control.scrollIntoViewIfNeeded();
+  } catch (error) {
+    // Initial booking refresh may replace the visible control while it is being scrolled.
+    if (!allowRemount ||
+        !error.message.startsWith("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM")) throw error;
+    log("pwa.layout.control-remounted", { screen: screen.name, ...profile });
+    await control.waitFor({ state: "visible" });
+    await control.scrollIntoViewIfNeeded();
+  }
   const state = await measure(control);
   const touchTarget = !(screen.action || screen.touchTarget) || state.width >= 48 && state.height >= 48;
   const usable = !screen.action || await control.isEnabled();
@@ -268,4 +277,46 @@ export function verifyPwaRecoveryLayout(sc, page, { lang, theme, shortRoute }, r
         await shot(page, `pwa-layout-${screen.name}-${lang}-${theme}.png`);
       },
     }));
+}
+
+export function verifyPwaDetourLayout(sc, { page, profiles, bookingId, driver, textByLanguage }) {
+  return runPwaLayouts(page, profiles, async profile => {
+    const { lang, theme } = profile;
+    const text = textByLanguage[lang];
+    async function inspect(name, control, action = true) {
+      const screen = { name, action };
+      try {
+        await inspectControl(sc, control, profile, screen, { allowRemount: true });
+      } catch (error) {
+        throw new Error(`${name} (${lang}/${theme}): ${error.message}`, { cause: error });
+      }
+      await shot(page, `pwa-layout-${name}-${lang}-${theme}.png`);
+    }
+
+    await page.goto(PWA + (driver ? "/driver" : `/trip/${bookingId}`));
+    if (driver) {
+      const closeRequests = button(page, text.closeRequests);
+      await inspect("detour-close-requests", closeRequests);
+      await closeRequests.click();
+      const dialog = page.getByRole("alertdialog", { name: text.closeRequests, exact: true });
+      await inspect("detour-close-warning", dialog.getByText(text.closeRequestsWarning, { exact: true }), false);
+      await inspect("detour-close-confirm", button(dialog, text.confirmClose));
+      return;
+    }
+
+    const proposePickup = button(page, text.proposePickup);
+    await inspect("detour-pickup", proposePickup);
+    await proposePickup.click();
+    const pickerTitle = text.pickerTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pickerToggle = page.getByRole("button", { name: new RegExp(`^${pickerTitle}(?:\\s|$)`) });
+    await pickerToggle.click();
+    const picker = pickerToggle.locator("..");
+    const landmark = button(picker, text.landmark);
+    await landmark.click();
+    const done = button(picker, text.pickerDone);
+    await inspect("detour-picker", done);
+    await done.click();
+    await pickerToggle.getByText(text.landmark, { exact: true }).waitFor({ state: "visible" });
+    await inspect("detour-propose", button(page, text.propose));
+  });
 }

@@ -73,6 +73,8 @@ def test_detour_request_deadline_is_inclusive(client, trip, monkeypatch, kind, f
         stop = stop_point(session.get(Ride, rid), fallback)
         point = {"lat": stop.lat, "lng": stop.lng}
 
+    availability = client.get(f"/bookings/{bid}/detour", headers=passenger["auth"]).json()["request_fallbacks"]
+    assert availability.get(kind) == (fallback if expected == 200 else None)
     response = _propose(client, passenger, bid, point, kind=kind, fallback=fallback)
 
     assert response.status_code == expected, response.text
@@ -121,6 +123,20 @@ def test_unset_detour_deadline_preserves_the_existing_window(client, trip, monke
     assert _propose(client, passenger, bid, point).status_code == 200
 
 
+def test_request_fallbacks_disappear_when_the_meeting_change_limit_is_reached(client, trip):
+    driver, passenger, _, bid, _ = trip
+    _confirm(client, driver, bid)
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.meet_changes = settings.meeting_point_max_changes
+        session.add(booking)
+        session.commit()
+
+    state = client.get(f"/bookings/{bid}/detour", headers=passenger["auth"]).json()
+    assert set(state["fallbacks"]) == {"pickup", "dropoff"}
+    assert state["request_fallbacks"] == {}
+
+
 def test_detour_checks_the_deadline_after_reacquiring_the_ride_lock(client, trip, monkeypatch):
     driver, passenger, rid, bid, point = trip
     _confirm(client, driver, bid)
@@ -159,8 +175,11 @@ def test_agreement_needs_both_parties_and_explicit_confirmation(client, trip, us
     assert wrong_stop.status_code == 409 and wrong_stop.json()["detail"]["code"] == "detour_fallback_changed"
     no_point = _propose(client, passenger, bid, {"note": "У магазина"})
     assert no_point.status_code == 400 and no_point.json()["detail"]["code"] == "detour_point_required"
-    original = client.get(path, headers=driver["auth"]).json()
-    assert original == {"fallbacks": {"pickup": "Ургаза", "dropoff": "Бурибай"}, "agreements": {}}
+    original = client.get(path, headers=driver["auth"])
+    assert original.headers["cache-control"] == "no-store"
+    fallbacks = {"pickup": "Ургаза", "dropoff": "Бурибай"}
+    assert original.json() == {"fallbacks": fallbacks, "agreements": {}, "request_fallbacks": {}, "fulfillable": []}
+    assert client.get(path, headers=passenger["auth"]).json()["request_fallbacks"] == fallbacks
     proposed = _propose(client, passenger, bid, point)
     assert proposed.status_code == 200, proposed.text
     assert proposed.json()["meeting_proposal"]["detour_fallback"] == "Ургаза"
@@ -178,7 +197,7 @@ def test_agreement_needs_both_parties_and_explicit_confirmation(client, trip, us
     assert accepted.json()["pickup_lat"] == point["lat"]
     assert accepted.json()["meeting_version"] == 2
     state = client.get(path, headers=driver["auth"]).json()
-    assert state == client.get(path, headers=passenger["auth"]).json()
+    assert state["agreements"] == client.get(path, headers=passenger["auth"]).json()["agreements"]
     assert state["agreements"]["pickup"]["fallback"] == "Ургаза"
     assert state["agreements"]["pickup"]["proposal_version"] == 1
     assert _agree(client, driver, bid).json()["already"] is True
@@ -186,6 +205,7 @@ def test_agreement_needs_both_parties_and_explicit_confirmation(client, trip, us
 
     monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
     assert client.get(path, headers=driver["auth"]).json() == state
+    assert client.get(path, headers=passenger["auth"]).json()["request_fallbacks"] == {}
     plain = _propose(client, passenger, bid, {"clear": True}, version=2, fallback=None)
     assert plain.status_code == 409 and plain.json()["detail"]["code"] == "detour_agreed_point"
     with Session(engine) as session:

@@ -211,7 +211,7 @@ await t.test("настоящий кабинет: первый NoShow до GPS-с
     r.order.push("HTTP");
     return r.http.promise;
   }});`,
-    "/i18n/lang":langMock("ru"),"/api/client":`export class ApiError extends Error{};export const getSessionGeneration=()=>globalThis.__cabGrant.r.session;`,
+    "/i18n/lang":langMock("ru"),"/api/client":`export class ApiError extends Error{};export const getSessionGeneration=()=>globalThis.__cabGrant.r.session; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
   "/api/bookings":`export const fetchDriverBookings=async()=>structuredClone(globalThis.__cabGrant.r.rows);export const markArriving=async()=>({});export const rateBooking=async()=>({});export const answerMeetingPoint=async()=>({});`,
   "/utils/driverActions":`export const beginDriverClick=(...args)=>{globalThis.__cabGrant.order.push("CLICK");return globalThis.__cabGrant.r.share.beginClick(...args);};export const finishDriverClick=(...args)=>{void globalThis.__cabGrant.r.share.finishClick(...args);};`,
   "/utils/rideShareStore":`export const rideShareKeep=rows=>globalThis.__cabGrant.r.share.keep(rows);export const subscribeRideShare=fn=>globalThis.__cabGrant.r.share.subscribe(fn);export const takeRidingFocus=()=>false;`

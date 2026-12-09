@@ -10,7 +10,8 @@ const h = globalThis.__meetPoint = {
   states: [], refs: [], effects: [], si: 0, ri: 0, calls: [],
   reset() { this.states = []; this.refs = []; this.effects = []; this.si = this.ri = 0; this.calls = [];
     this.lang = 'ru'; this.lookup = async city => [{id: city === 'Уфа' ? 7 : 8,city,title_ru:'у мечети '+city,title_ba:'мәсет янында '+city}];
-    this.propose = async () => ({}); this.answer = async () => ({}); },
+    this.propose = async () => ({}); this.answer = async () => ({});
+    this.detour = async () => { throw new Error('unexpected detour request'); }; },
 };
 const modules = {
   react: `const h=globalThis.__meetPoint; export function useState(value){const i=h.si++, states=h.states; if(!(i in states))states[i]=typeof value==='function'?value():value; return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]}; export function useRef(value){const i=h.ri++; return h.refs[i]??=( {current:value} )}; export const useEffect=(fn)=>{h.effects.push(fn)}; export const useCallback=fn=>fn;`,
@@ -28,7 +29,9 @@ const modules = {
     export const fetchDriverBookings=async()=>[]; export const markArriving=async()=>({}); export const markNoShow=async()=>({}); export const rateBooking=async()=>({});`,
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async(id)=>null;`,
   client: `export class ApiError extends Error {} globalThis.__meetPoint.ApiError=ApiError; export const getSessionGeneration=()=>"same-session";
-    export const isAccountSession=()=>false,apiGet=async()=>({});`,
+    export const getAccountSession=()=>({generation:getSessionGeneration(),userId:1});
+    export const isAccountSession=()=>true,apiGet=async()=>({});
+    export const apiCommand=(...args)=>globalThis.__meetPoint.detour(...args);`,
   ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,
   features: `const flags={rides:true,taxi:true,courier:true,parcels:true,ads:true,business:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
   soon: `export default ()=>null;`,
@@ -39,6 +42,7 @@ const modules = {
   rowIcons: `export const IconProfile='i',IconStar='i';`,
   cabinetUi: `export const SectionHeader='section';`,
   bookingSegment: `export const BookingSegmentNote='span';`,
+  visible: `export const useVisibleInterval=(ms,callback)=>{globalThis.__meetPoint.interval=callback};`,
   rowStub: `export default 'row-stub';`,
   geo: `export const fetchPickupPoints=async(city)=>globalThis.__meetPoint.lookup(city); export const fetchDistricts=async()=>[]; export const fetchPopularRoutes=async()=>[]; export const fetchSettlements=async()=>[];`,
 };
@@ -50,7 +54,7 @@ async function component(path, name = "default") {
       b.onResolve({filter:/.*/}, args=>{
         const p=args.path;
         const rowKey=args.importer.endsWith('DriverPassengers.tsx')?(p.endsWith('/DriverBoarding')||p.endsWith('/DriverNoShow')||p.endsWith('/FileIncidentCard')?'rowStub':p.endsWith('/cabinetUi')?'cabinetUi':p.endsWith('/Icons')?'rowIcons':p.endsWith('/PickupStopChoice')?'bookingSegment':null):null;
-        const key=p.endsWith('/utils/useDriverStages')?'stageHook':p.endsWith('/DriverStageRecovery')?'stageRecovery':rowKey??(Object.hasOwn(modules,p)?p:p.endsWith('/i18n/lang')?'lang':p.endsWith('/auth/AuthProvider')?'auth':p.endsWith('/api/bookings')?'bookings':p.endsWith('/api/bookingCommands')?'commands':p.endsWith('/api/rides')?'rides':p.endsWith('/api/geo')?'geo':p.endsWith('/api/client')?'client':p.endsWith('/booking/OwnBookingsProvider')?'ownBookings':p.endsWith('/features')?'features':p.endsWith('/ComingSoon')?'soon':p.endsWith('/analytics')?'analytics':p.endsWith('/components/States')?'states':p.endsWith('YandexMap')?'ymap':p.endsWith('/components/ScreenHeader')?'header':null);
+        const key=p.endsWith('/utils/useVisibleInterval')?'visible':p.endsWith('/utils/useDriverStages')?'stageHook':p.endsWith('/DriverStageRecovery')?'stageRecovery':rowKey??(Object.hasOwn(modules,p)?p:p.endsWith('/i18n/lang')?'lang':p.endsWith('/auth/AuthProvider')?'auth':p.endsWith('/api/bookings')?'bookings':p.endsWith('/api/bookingCommands')?'commands':p.endsWith('/api/rides')?'rides':p.endsWith('/api/geo')?'geo':(p.endsWith('/api/client')||(p==='./client'&&args.importer.endsWith('bookingDetour.ts')))?'client':p.endsWith('/booking/OwnBookingsProvider')?'ownBookings':p.endsWith('/features')?'features':p.endsWith('/ComingSoon')?'soon':p.endsWith('/analytics')?'analytics':p.endsWith('/components/States')?'states':p.endsWith('YandexMap')?'ymap':p.endsWith('/components/ScreenHeader')?'header':null);
         return key?{path:key,namespace:'mock'}:null;
       });
       b.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:modules[args.path],loader:'js'}));
@@ -223,6 +227,23 @@ await test('старая карта не меняет выбранное мес�
   }
 });
 
+await test('режим заезда требует точку и не предлагает убрать место; обычный пикер прежний', async () => {
+  for (const lang of ['ru','ba']) for (const detourMode of [true,false]) {
+    h.reset(); h.lang=lang;
+    const props={city:'Уфа',title:'Место',value:null,detourMode,onChange(){}};
+    let tree=render(Picker,props);
+    const optional=lang==='ru'?'По желанию':'Телһәләгең буйынса';
+    assert.equal(textOf(tree).includes(optional),!detourMode);
+    if (detourMode) assert.ok(textOf(tree).includes(lang==='ru'?'Выбери ориентир или поставь точку на карте':'Билгеле урын һайла йәки картаға нөктә ҡуй'));
+    click(tree,'Место');
+    tree=render(Picker,{...props,value:{note:'у ворот'}});
+    assert.equal(all(tree).find(n=>n.type==='button'&&n.props.className==='btn-primary').props.disabled,detourMode,'пояснение без точки не завершает выбор заезда');
+    tree=render(Picker,{...props,value:{landmark_id:7}});
+    assert.equal(all(tree).find(n=>n.type==='button'&&n.props.className==='btn-primary').props.disabled,false);
+    assert.equal(all(tree).some(n=>n.type==='button'&&textOf(n).includes(lang==='ru'?'Убрать место':'Урынды алып ташлау')),!detourMode);
+  }
+});
+
 const details={role:'passenger',status:'confirmed',booking_id:73,meeting_version:4,from_city:'Уфа',to_city:'Сибай',meet_lat:54.7,meet_lng:55.9};
 await test('до посадки меняются обе точки, в машине только высадка', async () => {
   for (const status of ['pending','confirmed','onboard']) {
@@ -235,6 +256,7 @@ await test('до посадки меняются обе точки, в маши�
 await test('отказ сохраняет редактор с черновиком, повтор не дублируется, успех закрывает', async () => {
   h.reset(); let changes=0;
   const props={details,onChanged(){changes++}};
+  render(Actions,props); await effects();
   click(render(Actions,props),'Изменить место высадки');
   let tree=render(Actions,props);
   byName(tree,'MeetingPointPicker')[0].props.onChange({lat:52.7,lng:58.6,note:'у ворот'});
@@ -253,13 +275,15 @@ await test('отказ сохраняет редактор с черновико
   click(tree,'Предложить водителю'); await flush();
   assert.equal(byName(render(Actions,props),'MeetingPointPicker').length,0);
   assert.equal(changes,1);
-  assert.deepEqual(h.calls[1],[73,'dropoff',{lat:52.7,lng:58.6,note:'у ворот'},4]);
+  assert.deepEqual(h.calls[1].slice(0,4),[73,'dropoff',{lat:52.7,lng:58.6,note:'у ворот'},4]);
+  assert.ok(h.calls[1][5].signal instanceof AbortSignal);
 });
 
 await test('из деталей через редактор пояснения ориентир сохраняет свой id при отправке', async () => {
   for (const kind of ['pickup','dropoff']) {
     h.reset();
     const props={details:{...details,meet_landmark_id:17,alight_landmark_id:18},onChanged(){}};
+    render(Actions,props); await effects();
     click(render(Actions,props),kind==='pickup'?'Изменить место посадки':'Изменить место высадки');
     const pickerProps=byName(render(Actions,props),'MeetingPointPicker')[0].props;
     assert.equal(pickerProps.value.landmark_id,kind==='pickup'?17:18);
@@ -276,7 +300,7 @@ await test('из деталей через редактор пояснения �
   }
 });
 
-const DriverAnswer=await component('src/components/DriverPassengers.tsx','DriverProposalAnswer');
+const DriverAnswer=await component('src/components/DriverProposalAnswer.tsx','DriverProposalAnswer');
 await test('ответ водителя: удержанный запрос не дублируется; ошибка видна и повторяет тот же выбор RU/BA', async () => {
   for (const lang of ['ru','ba']) {
     h.reset();h.lang=lang;let changes=0, reject;
@@ -284,7 +308,7 @@ await test('ответ водителя: удержанный запрос не 
     const props={b,onDone(){changes++}};
     h.answer=()=>new Promise((_,no)=>{reject=no});
     const leave=lang==='ru'?'Оставить прежнее':'Иҫкене ҡалдырыу';
-    const tree=render(DriverAnswer,props);
+    const tree=render(DriverAnswer,props); await effects();
     click(tree,leave);click(tree,leave);
     assert.equal(h.calls.length,1);
     assert.ok(all(render(DriverAnswer,props)).filter(n=>n.type==='button').every(n=>n.props.disabled));
@@ -296,7 +320,8 @@ await test('ответ водителя: удержанный запрос не 
     h.answer=async()=>({});
     click(failed,lang==='ru'?'Повторить':'Ҡабатлау');await flush();
     assert.equal(h.calls.length,2);
-    assert.deepEqual(h.calls[1],[42,'p42',3,false]);
+    assert.deepEqual(h.calls[1].slice(0,4),[42,'p42',3,false]);
+    assert.ok(h.calls[1][4].signal instanceof AbortSignal);
     assert.equal(changes,1);
   }
 });
@@ -305,6 +330,7 @@ await test('старое предложение водителю показыв�
   const stale=new h.ApiError('Место изменилось');stale.code='meeting_point_stale';
   h.answer=async()=>{throw stale};
   const tree=render(DriverAnswer,{b:{booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup'}},onDone(){changes++}});
+  await effects();
   click(tree,'Согласиться');await flush();
   assert.equal(changes,1);
 });
@@ -313,7 +339,7 @@ await test('clear и обычное предложение показывают 
   for (const lang of ['ru','ba']) for (const kind of ['pickup','dropoff']) for (const clear of [true,false]) {
     h.reset();h.lang=lang;
     const props={b:{booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind,point:{clear,lat:52.7,lng:58.6,note:'Пояснение'}}},onDone(){}};
-    const tree=render(DriverAnswer,props);
+    const tree=render(DriverAnswer,props); await effects();
     const title=clear
       ? kind==='pickup' ? (lang==='ru'?'Пассажир просит убрать точное место посадки':'Пассажир ултырыуҙың теүәл урынын алып ташлауҙы һорай') : (lang==='ru'?'Пассажир просит убрать точное место высадки':'Пассажир төшөүҙең теүәл урынын алып ташлауҙы һорай')
       : kind==='pickup' ? (lang==='ru'?'Пассажир просит встретиться в другом месте':'Пассажир башҡа урында осрашыуҙы һорай') : (lang==='ru'?'Пассажир просит высадить в другом месте':'Пассажир башҡа урында төшөрөүҙе һорай');
@@ -324,9 +350,230 @@ await test('clear и обычное предложение показывают 
     assert.equal(all(tree).filter(n=>n.type==='a').length,clear?0:1);
     if (clear) {
       click(tree,lang==='ru'?'Согласиться':'Ризалашыу');await flush();
-      assert.deepEqual(h.calls[0],[42,'p42',3,true]);
+      assert.deepEqual(h.calls[0].slice(0,4),[42,'p42',3,true]);
     }
   }
+});
+
+const PassengerDetour = await component('src/components/PassengerDetourActions.tsx', 'PassengerDetourActions');
+
+await test('пустой заезд показывает недоступность, обновление и загрузку на двух языках', async () => {
+  for (const lang of ['ru','ba']) {
+    h.reset(); h.lang=lang;
+    let reads=0, finish;
+    h.detour=async(path,owner,opts)=>{
+      assert.equal(opts.method,'GET'); reads++;
+      if (reads===1) return {agreements:{},fallbacks:{}};
+      return new Promise(resolve=>{finish=resolve});
+    };
+    const props={details,status:'confirmed',onChanged(){}};
+    render(PassengerDetour,props); const cleanup=await effects();
+    let tree=render(PassengerDetour,props);
+    assert.ok(textOf(tree).includes(lang==='ru'?'Сейчас заезд недоступен':'Әле өҫтәмә инеү мөмкин түгел'));
+    click(tree,lang==='ru'?'Обновить заезд':'Өҫтәмә инеүҙе яңыртыу');
+    tree=render(PassengerDetour,props);
+    assert.ok(textOf(tree).includes(lang==='ru'?'Обновляем заезд…':'Өҫтәмә инеүҙе яңыртабыҙ…'));
+    assert.ok(all(tree).filter(n=>n.type==='button').every(n=>n.props.disabled));
+    finish({agreements:{},fallbacks:{pickup:'Уфа'},request_fallbacks:{pickup:'Уфа'}}); await flush();
+    tree=render(PassengerDetour,props);
+    assert.equal(reads,2);
+    assert.ok(textOf(tree).includes(lang==='ru'?'Предложить заезд':'Өҫтәмә инеү тәҡдим итеү'));
+    cleanup();
+  }
+});
+
+await test('фоновое чтение не мигает и не блокирует форму; ошибка заменяет пустое состояние', async () => {
+  for (const empty of [true,false]) {
+    h.reset(); let reject;
+    h.detour=async()=>({agreements:{},request_fallbacks:empty?{}:{pickup:'Уфа'}});
+    const props={details,status:'confirmed',onChanged(){}};
+    render(PassengerDetour,props);const cleanup=await effects();
+    render(PassengerDetour,props);
+    h.detour=()=>new Promise((resolve,fail)=>{reject=fail});
+    void h.interval();
+    let tree=render(PassengerDetour,props);
+    assert.ok(!textOf(tree).includes('Обновляем заезд'));
+    assert.ok(all(tree).filter(n=>n.type==='button').every(n=>!n.props.disabled));
+    reject(new Error('offline')); await flush();
+    tree=render(PassengerDetour,props);
+    assert.ok(textOf(tree).includes('Не получилось загрузить заезд'));
+    assert.ok(!textOf(tree).includes('Сейчас заезд недоступен'));
+    assert.ok(!textOf(tree).includes('Обновить заезд'));
+    assert.equal(all(tree).filter(n=>n.type==='button'&&textOf(n).includes('Повторить')).length,1);
+    cleanup();
+  }
+});
+
+await test('404 старого сервера скрывает заезд, ошибка чтения показывает общий текст и повтор', async () => {
+  for (const status of [404,503]) {
+    h.reset();
+    h.detour=async()=>{throw Object.assign(new h.ApiError('server read detail'),{status})};
+    const props={details,status:'confirmed',onChanged(){}};
+    render(PassengerDetour,props); const cleanup=await effects();
+    let tree=render(PassengerDetour,props);
+    if (status===404) assert.equal(tree,null);
+    else {
+      assert.ok(textOf(tree).includes('Не получилось загрузить заезд'));
+      assert.ok(!textOf(tree).includes('server read detail'));
+      h.detour=async()=>({agreements:{},fallbacks:{}});
+      click(tree,'Повторить'); await flush();
+      tree=render(PassengerDetour,props);
+      assert.ok(textOf(tree).includes('Сейчас заезд недоступен'));
+    }
+    cleanup();
+  }
+});
+
+await test('закрытие потерянной команды очищает черновик и ошибку без новых записей', async () => {
+  for (const kind of ['proposal','fulfillment']) {
+    h.reset();
+    let writes=0, changed=0, readbacks=0;
+    const term={proposal_id:'agreed',proposal_version:3,fallback:'Уфа',confirmed_at:'2030-01-01'};
+    const data=kind==='proposal'
+      ? {agreements:{},fallbacks:{pickup:'Уфа'},request_fallbacks:{pickup:'Уфа'}}
+      : {agreements:{pickup:term},fallbacks:{},fulfillable:['pickup'],boarding_at:'2030-01-01T10:00:00'};
+    h.detour=async(path,owner,opts)=>{
+      if (opts.method==='POST') {writes++;throw Object.assign(new h.ApiError('Точный ответ сервера'),{status:408})}
+      if (path.endsWith('/details')) {readbacks++;throw new Error('readback offline')}
+      return data;
+    };
+    const props={details,status:kind==='proposal'?'confirmed':'onboard',onChanged(){changed++}};
+    render(PassengerDetour,props); const cleanup=await effects();
+    if (kind==='proposal') {
+      click(render(PassengerDetour,props),'Предложить заезд');
+      const picker=byName(render(PassengerDetour,props),'MeetingPointPicker')[0];
+      assert.equal(picker.props.detourMode,true);
+      picker.props.onChange({landmark_id:17});
+      click(render(PassengerDetour,props),'Предложить заезд');
+    } else click(render(PassengerDetour,props),'Подтвердить выполнение');
+    await flush();
+    let tree=render(PassengerDetour,props);
+    assert.ok(textOf(tree).includes('Точный ответ сервера'));
+    assert.ok(textOf(tree).includes('Повторить'));
+    const before=changed;
+    click(tree,'Закрыть'); await flush();
+    tree=render(PassengerDetour,props);
+    assert.equal(writes,1,'закрытие не повторяет запись');
+    assert.equal(changed,before+1,'запрашиваем актуальную бронь');
+    assert.equal(readbacks,kind==='proposal'?1:0);
+    assert.ok(!textOf(tree).includes('Точный ответ сервера'));
+    assert.ok(!textOf(tree).includes('Закрыть'));
+    assert.ok(!textOf(tree).includes('Повторить'));
+    assert.equal(byName(tree,'MeetingPointPicker').length,0,'черновик закрыт');
+    if (kind==='proposal') {
+      const pending={...props,details:{...details,meeting_version:5,meeting_proposal:{proposal_id:'saved',detour_fallback:'Уфа'}}};
+      tree=render(PassengerDetour,pending);
+      assert.ok(!textOf(tree).includes('Предложить заезд'),'активное предложение запрещает новый черновик');
+    }
+    cleanup();
+  }
+});
+
+await test('устаревшее чтение после обновления не возвращает прежние действия', async () => {
+  h.reset(); let finish;
+  h.detour=()=>new Promise(resolve=>{finish=resolve});
+  const props={details,status:'confirmed',onChanged(){}};
+  render(PassengerDetour,props); const cleanup=await effects();
+  render(PassengerDetour,{...props,details:{...details,meeting_version:5}});
+  finish({agreements:{},request_fallbacks:{pickup:'old'}}); await flush();
+  const tree=render(PassengerDetour,{...props,details:{...details,meeting_version:5}});
+  assert.ok(!textOf(tree).includes('Предложить заезд'));
+  cleanup();
+});
+
+await test('пассажир видит запасную остановку и повторяет запрос с прежним ID после 408', async () => {
+  h.reset();
+  const fallback = 'Уфа';
+  const writes = [];
+  const props = { details: { ...details, route_detour:true }, status: 'confirmed', onChanged(){} };
+  h.detour = async (path, owner, opts) => {
+    assert.deepEqual(owner,{generation:'same-session',userId:1});
+    assert.ok(opts.signal instanceof AbortSignal);
+    if (path.endsWith('/detour')) return { fallbacks: { pickup: fallback }, agreements: {}, request_fallbacks: { pickup: fallback }, fulfillable: [] };
+    if (path.endsWith('/details')) {
+      if (writes.length === 1) throw new Error('readback offline');
+      return props.details;
+    }
+    assert.ok(path.endsWith('/meeting-point') && opts.oneShot);
+    writes.push(opts.body);
+    if (writes.length === 1) throw Object.assign(new h.ApiError('timeout'), {status:408});
+    return {};
+  };
+  render(PassengerDetour,props); const cleanup=await effects();
+  click(render(PassengerDetour,props),'Предложить заезд');
+  let tree=render(PassengerDetour,props);
+  assert.ok(all(tree).find(n=>n.type==='button'&&textOf(n).includes('Предложить заезд')).props.disabled);
+  assert.ok(textOf(tree).includes('Запасная остановка'));
+  assert.ok(textOf(tree).includes(fallback));
+  assert.ok(!all(tree).some(n=>n.type==='select'));
+  byName(render(PassengerDetour,props),'MeetingPointPicker')[0].props.onChange({landmark_id:17});
+  tree=render(PassengerDetour,props);
+  click(tree,'Предложить заезд'); await flush();
+  assert.equal(writes.length,1);
+  const body=JSON.parse(writes[0]);
+  assert.deepEqual(body,{kind:'pickup',point:{landmark_id:17},proposal_id:body.proposal_id,base_version:4,detour_fallback:fallback});
+  assert.match(body.proposal_id,/^[0-9a-f-]{36}$/);
+  click(render(PassengerDetour,props),'Повторить'); await flush();
+  assert.deepEqual(writes,[writes[0],writes[0]]);
+  cleanup();
+});
+
+await test('башкирское явное согласие водителя и отказ отправляют разные условия', async () => {
+  for (const accept of [true,false]) {
+    h.reset();h.lang='ba';
+    const posts=[];
+    h.detour=async(path,owner,opts)=>{posts.push({path,body:JSON.parse(opts.body),once:opts.oneShot});return {};};
+    const b={booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup',detour_fallback:'Өфө'}};
+    const tree=render(DriverAnswer,{b,onDone(){}});const cleanup=await effects();
+    assert.ok(textOf(tree).includes('Запас туҡталыш'));
+    assert.ok(textOf(tree).includes('Ултырыу өсөн өҫтәмә инеү'));
+    click(tree,accept?'Өҫтәмә инеүҙе раҫлау':'Иҫкене ҡалдырыу');await flush();
+    assert.deepEqual(posts,[{path:'/bookings/42/meeting-point/answer',body:{proposal_id:'p42',base_version:3,accept,...(accept?{confirm_detour:true}:{})},once:true}]);
+    cleanup();
+  }
+});
+
+await test('выполнение отправляет версию и посадку, после потерянного ответа показывает сохранённое', async () => {
+  h.reset(); h.lang='ba';
+  const term={proposal_id:'p42',proposal_version:3,fallback:'Өфө',confirmed_at:'2030-01-01T09:00:00'};
+  const boarding='2030-01-01T10:00:00';
+  const posts=[];
+  h.detour=async(path,owner,opts)=>{
+    if (opts.method==='GET') return { agreements:{ pickup:posts.length?{...term,fulfilled_at:boarding}:term },
+      fallbacks:{}, fulfillable:posts.length?[]:['pickup'], boarding_at:boarding };
+    assert.equal(path,'/bookings/73/detour/fulfilled');
+    assert.equal(opts.oneShot,true);
+    posts.push(JSON.parse(opts.body));
+    throw new Error('answer lost');
+  };
+  const props={details:{...details,status:'onboard'},status:'onboard',onChanged(){}};
+  render(PassengerDetour,props); const cleanup=await effects();
+  click(render(PassengerDetour,props),'Үтәлеүен раҫлау'); await flush();
+  assert.deepEqual(posts,[{kind:'pickup',boarding_at:boarding,proposal_id:'p42',proposal_version:3}]);
+  const tree=render(PassengerDetour,props);
+  assert.ok(textOf(tree).includes('Үтәлеүе раҫланды'));
+  assert.ok(!textOf(tree).includes('Ҡабатлау'));
+  cleanup();
+});
+
+await test('потеря ответа водителю перечитывает тот же заезд и не отправляет согласие снова', async () => {
+  h.reset();
+  let reloads=0;
+  const paths=[];
+  h.detour=async(path,owner,opts)=>{
+    paths.push(path);
+    if (opts.method==='POST') throw new Error('answer lost');
+    if (path.endsWith('/details')) return {role:'driver',meeting_version:4,meeting_proposal:null};
+    return {agreements:{pickup:{proposal_id:'p42',proposal_version:3,fallback:'Уфа'}}};
+  };
+  const b={booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup',detour_fallback:'Уфа'}};
+  const props={b,onDone(){reloads++}};
+  const tree=render(DriverAnswer,props);const cleanup=await effects();
+  click(tree,'Подтвердить заезд');await flush();
+  assert.equal(render(DriverAnswer,props),null);
+  assert.deepEqual(paths,['/bookings/42/meeting-point/answer','/bookings/42/details','/bookings/42/detour']);
+  assert.equal(reloads,1);
+  cleanup();
 });
 
 if (failures) { console.log(`\nПРОВАЛЕНО: ${failures}`); process.exit(1); }
