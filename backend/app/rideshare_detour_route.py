@@ -66,7 +66,7 @@ class AddressRouteContext:
     before: tuple[Point, ...] = field(repr=False)
     after: tuple[Point, ...] = field(repr=False)
     area: AddressArea | None = field(default=None, repr=False)
-    shared_branch: SharedAddressBranch | None = None
+    shared_branch: SharedAddressBranch | None = field(default=None, repr=False)
 
 _PlaceKey = tuple[str, str]
 

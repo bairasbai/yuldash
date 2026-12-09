@@ -139,7 +139,9 @@ def test_only_server_anchors_reach_the_existing_adapter(catalog, axis, reverse, 
 
     context = resolve_address_slot(ride, booking, kind, catalog, axis)
     assert (context.before, context.after) == (before, after)
-    assert {name for name in vars(context)} == {"before", "after", "area"}
+    assert vars(context).keys() == {"before", "after", "area", "shared_branch"}
+    assert context.shared_branch is None
+    assert "shared_branch" not in repr(context)
     assert all(str(point) not in repr(context) for point in (*before, *after))
     measurement = _adapter(reply).measure_address(context.before, PIN, context.after)
     assert len(wire) == 2
