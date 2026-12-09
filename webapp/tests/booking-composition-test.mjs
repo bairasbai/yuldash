@@ -109,7 +109,10 @@ for (const values of [
   console.log("PASS invalid/direct-for-another composition is rejected before fetch");
 }
 
-for (const [body, expectedPath] of [[mixed, countPath], [{ ...mixed, boarding_assistance: true }, assistedCountPath]]) {
+for (const [body, expectedPath] of [
+  [{ ...mixed, pickup_stop: "1-е Туркменево (Баймакский р-н)" }, countPath],
+  [{ ...mixed, boarding_assistance: true }, assistedCountPath],
+]) {
   const [api, owner] = await setup();
   const posts = [];
   let capabilityReads = 0;
@@ -126,7 +129,8 @@ for (const [body, expectedPath] of [[mixed, countPath], [{ ...mixed, boarding_as
     if (posts.length === 2) return response({}, 404);
     return response(summary);
   });
-  await assert.rejects(api.createBooking(body, signal(), owner, undefined, false, undefined, route), { kind: "unknown" });
+  const publishedRoute = [body.pickup_stop, body.dropoff_stop];
+  await assert.rejects(api.createBooking(body, signal(), owner, undefined, false, undefined, publishedRoute), { kind: "unknown" });
   const restarted = await importClient();
   await restarted.initializeSessionStorage();
   const pending = await restarted.readBookingCommand(owner, rideId);

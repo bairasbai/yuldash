@@ -43,7 +43,7 @@ private fun publicCompositionStops(body: JSONObject, rideId: Int): Pair<String, 
     fun place(key: String): String? {
         val name = body.opt(key) as? String ?: return null
         if (name.length > 120 || !placeLetter.containsMatchIn(name)) return null
-        val cleaned = if (assisted) name.replace(numberedPlacePrefix, "$1") else name
+        val cleaned = name.replace(numberedPlacePrefix, "$1")
         return name.takeIf { publicPlaceName.matches(cleaned) }
     }
     val pickup = place("pickup_stop") ?: return null

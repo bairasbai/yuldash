@@ -62,6 +62,7 @@ class BookingCompositionCommandTest {
     }
 
     @Test fun restoredPublicCompositionReplaysItsExactBodyWithoutConsultingFlagsAgain() = runBlocking {
+        val route = listOf("1-е Туркменево (Баймакский р-н)", "Сибай")
         server.enqueue(MockResponse().setBody("""{"traveler_count":true}"""))
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         val failure = ApiClient.bookWithStatus(73, 2, pickupStop = route.first(), dropoffStop = route.last(),
@@ -126,6 +127,9 @@ class BookingCompositionCommandTest {
         assertEquals(wire, keepPublicCompositionWire(73, wire, route))
         assertNull(keepPublicCompositionWire(73, wire, route.asReversed()))
         assertNull(keepPublicCompositionWire(74, wire, route))
+        val address = "Полевой переулок 12"
+        val addressWire = JSONObject(wire).put("pickup_stop", address).toString()
+        assertNull(keepPublicCompositionWire(73, addressWire, listOf(address, route.last())))
         assertNull(keepPublicCompositionWire(73, public.put("meeting", JSONObject()).toString(), route))
     }
 

@@ -28,7 +28,7 @@ function publicBookingSelection(body: CreateBookingInput): PublicBookingSelectio
   const place = (value: unknown) => {
     if (typeof value !== "string" || value.length > 120 || !/\p{L}/u.test(value)) return false;
     // Numbered settlement names are already checked against the public route before storage.
-    const name = boardingAssistance ? value.replace(/(^| )\d{1,2}-(?:е|й|я|се|сы)(?= |$)/giu, "$1") : value;
+    const name = boardingAssistance || travelerCount !== undefined ? value.replace(/(^| )\d{1,2}-(?:е|й|я|се|сы)(?= |$)/giu, "$1") : value;
     return /^[\p{L} .()\-]+$/u.test(name);
   };
   if (!pickup || !dropoff || pickup === dropoff || !place(pickup) || !place(dropoff) ||
