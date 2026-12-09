@@ -31,6 +31,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
   const watch = useRef<AbortController | null>(null);
   const writing = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [view, setView] = useState<{ scope: string; data: BookingDetourState | null }>();
   const [readError, setReadError] = useState<string>();
   const [writeError, setWriteError] = useState<string>();
@@ -48,11 +49,12 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
     };
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (!owner || !isAccountSession(owner) || writing.current) return;
+  const refresh = useCallback(async (showLoading = true) => {
+    if (!owner || !isAccountSession(owner) || writing.current || (!showLoading && watch.current)) return;
     watch.current?.abort();
     const controller = new AbortController();
     watch.current = controller;
+    if (showLoading) setLoading(true);
     const current = () => !controller.signal.aborted && isAccountSession(owner) && currentScope.current === scope;
     try {
       const data = await fetchBookingDetour(id, owner, controller.signal);
@@ -62,8 +64,13 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
       setRetryAction(previous => previous?.path === "detour/fulfilled" &&
         (data?.boarding_at !== previous.body.boarding_at || data?.agreements[previous.body.kind]?.proposal_id !== previous.body.proposal_id ||
           Boolean(data?.agreements[previous.body.kind]?.fulfilled_at)) ? undefined : previous);
-    } catch (error) {
-      if (current()) setReadError(error instanceof ApiError ? error.message : "");
+    } catch {
+      if (current()) setReadError("");
+    } finally {
+      if (watch.current === controller) {
+        watch.current = null;
+        if (!controller.signal.aborted && isAccountSession(owner)) setLoading(false);
+      }
     }
   }, [owner, id, scope]);
 
@@ -73,11 +80,13 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
     void refresh();
     return () => watch.current?.abort();
   }, [refresh]);
-  useVisibleInterval(10000, refresh);
+  const refreshInBackground = useCallback(() => refresh(false), [refresh]);
+  useVisibleInterval(10000, refreshInBackground);
 
   if (!owner || !isAccountSession(owner)) return null;
   const data = view?.scope === scope ? view.data : undefined;
-  const activeEdit = edit?.version === version && !proposalId && sentProposal !== version ? edit : undefined;
+  const activeEdit = edit?.version === version && !proposalId && sentProposal !== version &&
+    edit.fallback === data?.request_fallbacks?.[edit.kind] ? edit : undefined;
   const kindLabel = (kind: DetourKind) => kind === "pickup" ? appText("Посадка", "Ултырыу") : appText("Высадка", "Төшөү");
   const fallbackLabel = appText("Запасная остановка", "Запас туҡталыш");
   const proposeLabel = appText("Предложить заезд", "Өҫтәмә инеү тәҡдим итеү");
@@ -90,6 +99,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
     const current = () => !signal.aborted && isAccountSession(owner) && currentScope.current === scope;
     writing.current = true;
     watch.current?.abort();
+    setLoading(false);
     setBusy(true);
     setWriteError(undefined);
     try {
@@ -164,17 +174,20 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
     : retryAction && status === "onboard" && data?.boarding_at === retryAction.body.boarding_at &&
       data.fulfillable?.includes(retryAction.body.kind) ? retryAction : undefined;
   const choices = !activeEdit && !proposalId && sentProposal !== version ? data?.request_fallbacks : undefined;
-  const hasActions = detourKinds.some(kind => choices?.[kind] || data?.agreements[kind]);
+  const hasActions = detourKinds.some(kind => data?.request_fallbacks?.[kind] || data?.agreements[kind]);
+  const locked = busy || loading;
   if (data === null && !activeEdit && !retry && !busy && !writeError && readError === undefined) return null;
-  if (data && !hasActions && !activeEdit && !retry && !busy && !writeError && readError === undefined) return null;
   return (
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
-      {data === undefined && readError === undefined && !busy && <p className="muted" role="status">{appText("Загружаем…", "Тейәйбеҙ…")}</p>}
+      {(locked || (data === undefined && readError === undefined)) && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
       {readError !== undefined && <div role="alert">
-        <p className="form-error">{readError || appText("Не получилось обновить условия заезда.", "Өҫтәмә инеү шарттарын яңыртып булманы.")}</p>
-        <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy} onClick={() => void refresh()}>{retryLabel}</button>
+        <p className="form-error">{appText("Не получилось загрузить заезд", "Өҫтәмә инеүҙе тейәп булманы")}</p>
+        {!retry && <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={locked} onClick={() => void refresh()}>{retryLabel}</button>}
       </div>}
+      {data && !retry && readError === undefined && <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={locked}
+        onClick={() => void refresh()}>{appText("Обновить заезд", "Өҫтәмә инеүҙе яңыртыу")}</button>}
+      {data && !hasActions && !proposalId && !locked && readError === undefined && <p className="muted">{appText("Сейчас заезд недоступен", "Әле өҫтәмә инеү мөмкин түгел")}</p>}
       {detourKinds.map(kind => {
         const term = data?.agreements[kind];
         const boarding = data?.boarding_at;
@@ -184,7 +197,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
           <p>{fallbackLabel} · {term.fallback}</p>
           {term.fulfilled_at ? <p role="status">{appText("Выполнение подтверждено", "Үтәлеүе раҫланды")}</p> :
             boarding && data?.fulfillable?.includes(kind) && <button type="button" className="btn-primary" style={{ minHeight: 48 }}
-              disabled={busy || !!retry || readError !== undefined} onClick={() => void send({ path: "detour/fulfilled", body: {
+              disabled={locked || !!retry || readError !== undefined} onClick={() => void send({ path: "detour/fulfilled", body: {
                 kind, boarding_at: boarding, proposal_id: term.proposal_id, proposal_version: term.proposal_version,
               } })}>{appText("Подтвердить выполнение", "Үтәлеүен раҫлау")}</button>}
         </div>;
@@ -193,7 +206,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
         const fallback = choices?.[kind];
         if (!fallback) return null;
         return <button key={kind} type="button" className="btn-ghost" style={{ minHeight: 48 }}
-          disabled={busy || !!retry || readError !== undefined} onClick={() => {
+          disabled={locked || !!retry || readError !== undefined} onClick={() => {
             setWriteError(undefined);
             setEdit({ kind, fallback, point: null, version });
           }}>{proposeLabel} · {kindLabel(kind)}</button>;
@@ -201,23 +214,33 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
       {activeEdit && !retry && <>
         <MeetingPointPicker city={activeEdit.kind === "pickup" ? details.pickup_stop || details.from_city : details.dropoff_stop || details.to_city}
           title={activeEdit.kind === "pickup" ? appText("Где тебя забрать?", "Һине ҡайҙан алырға?") : appText("Где тебя высадить?", "Һине ҡайҙа төшөрөргә?")}
-          value={activeEdit.point} disabled={busy} onChange={point => setEdit(current => current && { ...current, point })} />
+          value={activeEdit.point} detourMode disabled={locked} onChange={point => setEdit(current => current && { ...current, point })} />
         <p className="act-card__text">{fallbackLabel} · {activeEdit.fallback}</p>
-        <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={busy || readError !== undefined ||
+        <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={locked || readError !== undefined ||
           !activeEdit.fallback || activeEdit.fallback !== data?.request_fallbacks?.[activeEdit.kind] ||
           !hasDetourPoint(activeEdit.point)} onClick={() => {
           if (!hasDetourPoint(activeEdit.point) || !activeEdit.fallback) return;
           void send({ path: "meeting-point", body: { kind: activeEdit.kind, point: activeEdit.point,
             proposal_id: crypto.randomUUID(), base_version: activeEdit.version, detour_fallback: activeEdit.fallback } });
         }}>{proposeLabel}</button>
-        <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy} onClick={() => setEdit(undefined)}>
+        <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={locked} onClick={() => setEdit(undefined)}>
           {appText("Отмена", "Кире алыу")}
         </button>
       </>}
-      {busy && <p className="muted" role="status">{appText("Отправляем…", "Ебәрәбеҙ…")}</p>}
       {writeError && <p className="form-error" role="alert">{writeError}</p>}
-      {retry && <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy}
-        onClick={() => void send(retry)}>{retryLabel}</button>}
+      {retry && <>
+        <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={locked}
+          onClick={() => void send(retry)}>{retryLabel}</button>
+        <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={locked} onClick={() => {
+          if (!isAccountSession(owner) || writing.current) return;
+          setRetryAction(undefined);
+          setEdit(undefined);
+          setWriteError(undefined);
+          setView(undefined);
+          void refresh();
+          onChanged();
+        }}>{appText("Закрыть", "Ябыу")}</button>
+      </>}
     </section>
   );
 }
