@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from .config import Settings
 from .rideshare_detour_osrm import _private_origin
 from .rideshare_detour_route import (
-    AddressArea, AddressAxis, AddressSlot, RoadAnchor, SharedAddressBranch, _point_is_valid, _unavailable,
+    AddressArea, AddressAxis, AddressSlot, RoadAnchor, SharedAddressBranch, SharedAddressVisitOrder,
+    _point_is_valid, _unavailable,
 )
 
 
@@ -58,20 +59,29 @@ def _anchor(raw: object) -> RoadAnchor:
     return RoadAnchor(_name(value["place"]), point)
 
 
+def _landmark_ids(raw: object) -> tuple[int, ...]:
+    if (not isinstance(raw, list) or not raw
+            or any(type(item) is not int or not 0 < item <= 2_147_483_647 for item in raw)
+            or len(set(raw)) != len(raw)):
+        raise _unavailable()
+    return tuple(raw)
+
+
+def _shared_branch_id(raw: object) -> str:
+    branch_id = _name(raw)
+    if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", branch_id) is None:
+        raise _unavailable()
+    return branch_id
+
+
 def _shared_branches(raw: object) -> tuple[SharedAddressBranch, ...]:
     if not isinstance(raw, list):
         raise _unavailable()
     branches = []
     for item in raw:
         value = _object(item, {"id", "landmark_ids"})
-        branch_id = _name(value["id"])
-        ids = value["landmark_ids"]
-        if (re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", branch_id) is None
-                or not isinstance(ids, list) or not ids
-                or any(type(item) is not int or not 0 < item <= 2_147_483_647 for item in ids)
-                or len(set(ids)) != len(ids)):
-            raise _unavailable()
-        branches.append(SharedAddressBranch(branch_id, tuple(sorted(ids))))
+        branch_id = _shared_branch_id(value["id"])
+        branches.append(SharedAddressBranch(branch_id, tuple(sorted(_landmark_ids(value["landmark_ids"])))))
     if len({branch.branch_id for branch in branches}) != len(branches):
         raise _unavailable()
     return tuple(sorted(branches, key=lambda branch: branch.branch_id))
@@ -96,12 +106,35 @@ def _slot(raw: object) -> AddressSlot:
     )
 
 
+def _shared_visit_orders(raw: object) -> tuple[SharedAddressVisitOrder, ...]:
+    if not isinstance(raw, list):
+        raise _unavailable()
+    orders = []
+    for item in raw:
+        value = _object(item, {"edge", "branch_id", "forward_landmark_ids", "reverse_landmark_ids"})
+        start, end = _pair(value["edge"])
+        forward = _landmark_ids(value["forward_landmark_ids"])
+        reverse = _landmark_ids(value["reverse_landmark_ids"])
+        if set(forward) != set(reverse):
+            raise _unavailable()
+        orders.append(SharedAddressVisitOrder(
+            (_name(start), _name(end)), _shared_branch_id(value["branch_id"]), forward, reverse,
+        ))
+    if len({(order.edge, order.branch_id) for order in orders}) != len(orders):
+        raise _unavailable()
+    return tuple(orders)
+
+
 def _axis(raw: object) -> AddressAxis:
-    value = _object(raw, {"anchors", "slots"})
+    fields = {"anchors", "slots"}
+    if isinstance(raw, dict) and "shared_visit_orders" in raw:
+        fields.add("shared_visit_orders")
+    value = _object(raw, fields)
     anchors, slots = value["anchors"], value["slots"]
     if not isinstance(anchors, list) or len(anchors) < 3 or not isinstance(slots, list) or not slots:
         raise _unavailable()
-    return AddressAxis(tuple(map(_anchor, anchors)), tuple(map(_slot, slots)))
+    return AddressAxis(tuple(map(_anchor, anchors)), tuple(map(_slot, slots)),
+                       _shared_visit_orders(value.get("shared_visit_orders", [])))
 
 
 def _axes(raw: str) -> tuple[AddressAxis, ...]:

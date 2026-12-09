@@ -10,6 +10,7 @@ import pytest
 from app.config import Settings
 from app.geo import SettlementRow, fold
 from app.models import Booking, BookingStatus, PickupPoint, Ride, RideCategory, RideStatus
+from app.rideshare_detour_measurement import read_address_measurement_policy
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
 from app.rideshare_detour_route import (
     AddressArea,
@@ -18,10 +19,12 @@ from app.rideshare_detour_route import (
     AddressSlot,
     RoadAnchor,
     SharedAddressBranch,
+    SharedAddressVisitOrder,
     current_shared_branch_passage,
     prepare_address_detour_snapshot,
     recheck_address_detour_snapshot,
     resolve_address_slot,
+    resolve_shared_visit_order,
 )
 
 
@@ -627,3 +630,141 @@ def test_area_bounds_are_hidden_in_representations_and_refusal(snapshot_inputs):
 
     protected = (snapshot.context, snapshot.axis, snapshot.axis.slots[0], snapshot.context.area, snapshot, error.value)
     assert all(str(value) not in repr(item) for item in protected for value in (54.24, 54.26, 56.24, 56.26))
+
+VISIT_ORDER = SharedAddressVisitOrder((B_IN_DISTRICT, "Гамма"), "east", (13, 11, 12), (12, 13, 11))
+
+
+def _ordered_axis(axis, *orders):
+    slots = (
+        replace(axis.slots[0], shared_branches=(SharedAddressBranch("east", (11, 12)),)),
+        replace(axis.slots[1], shared_branches=(SharedAddressBranch("east", (13,)),)),
+    )
+    return replace(axis, slots=slots, shared_visit_orders=orders)
+
+
+def _current_passage(ride, booking, kind, catalog, axis, landmark_id):
+    landmark = PickupPoint(id=landmark_id, city="Битә", lat=PIN[0], lng=PIN[1], is_seed=True)
+    proof = current_shared_branch_passage(ride, booking, kind, catalog=catalog, axis=axis, landmark=landmark)
+    assert proof is not None
+    return proof["branch_id"], proof["route_fingerprint"], proof["passage"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_visit_order_uses_explicit_direction_and_merged_edge_roster(catalog, axis, reverse):
+    if reverse:
+        ride = _ride(from_city="Дельта", waypoints="Гамма | Битә", to_city="Альфа")
+        booking = _booking(pickup_stop="", dropoff_stop="Битә", alight_landmark_id=13,
+                           alight_lat=PIN[0], alight_lng=PIN[1])
+        kind, landmark_id, expected = "dropoff", 13, VISIT_ORDER.reverse
+    else:
+        ride = _ride()
+        booking = _booking(meet_landmark_id=11, meet_lat=PIN[0], meet_lng=PIN[1])
+        kind, landmark_id, expected = "pickup", 11, VISIT_ORDER.forward
+    legacy = _ordered_axis(axis)
+    configured = _ordered_axis(axis, VISIT_ORDER)
+    passage = _current_passage(ride, booking, kind, catalog, configured, landmark_id)
+
+    assert passage == _current_passage(ride, booking, kind, catalog, legacy, landmark_id)
+    assert resolve_shared_visit_order(ride, catalog, configured, passage) == expected
+    with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$"):
+        resolve_shared_visit_order(ride, catalog, legacy, passage)
+
+
+@pytest.mark.parametrize("damage", [
+    "other_branch", "other_edge", "edge_backwards", "omitted_landmark", "duplicate_landmark",
+    "unknown_landmark", "ambiguous_edge_name", "matching_slot_ambiguous",
+])
+def test_shared_visit_order_rejects_untrusted_authority(catalog, axis, damage):
+    ride = _ride()
+    booking = _booking(meet_landmark_id=11, meet_lat=PIN[0], meet_lng=PIN[1])
+    good = _ordered_axis(axis, VISIT_ORDER)
+    passage = _current_passage(ride, booking, "pickup", catalog, good, 11)
+    order = VISIT_ORDER
+    if damage == "other_branch":
+        order = replace(order, branch_id="west")
+    elif damage == "other_edge":
+        order = replace(order, edge=("Гамма", "Дельта"))
+    elif damage == "edge_backwards":
+        order = replace(order, edge=order.edge[::-1])
+    elif damage == "omitted_landmark":
+        order = replace(order, forward=(11, 12))
+    elif damage == "duplicate_landmark":
+        order = replace(order, reverse=(11, 12, 12, 13))
+    elif damage == "unknown_landmark":
+        order = replace(order, reverse=(11, 12, 17))
+    elif damage == "ambiguous_edge_name":
+        extra = replace(order, edge=("Битә", "Ғамма"))
+        good = replace(good, shared_visit_orders=(order, extra))
+    elif damage == "matching_slot_ambiguous":
+        conflicted = replace(good.slots[1], shared_branches=(
+            *good.slots[1].shared_branches, SharedAddressBranch("west", (11,)),
+        ))
+        good = replace(good, slots=(good.slots[0], conflicted))
+
+    if damage not in ("ambiguous_edge_name", "matching_slot_ambiguous"):
+        good = replace(good, shared_visit_orders=(order,))
+    with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$"):
+        resolve_shared_visit_order(ride, catalog, good, passage)
+
+
+def test_shared_visit_order_requires_current_fingerprint_and_directed_passage(catalog, axis):
+    ride = _ride()
+    booking = _booking(meet_landmark_id=11, meet_lat=PIN[0], meet_lng=PIN[1])
+    axis = _ordered_axis(axis, VISIT_ORDER)
+    expected = _current_passage(ride, booking, "pickup", catalog, axis, 11)
+    branch, fingerprint, passage = expected
+    altered_anchor = replace(axis.anchors[0], point=(A[0] + 0.001, A[1]))
+    changed = replace(axis, anchors=(altered_anchor, *axis.anchors[1:]))
+
+    for candidate, invalid in (
+        (changed, expected), (axis, (branch, fingerprint, passage + 1)), (axis, (branch, "0" * 64, passage)),
+        (axis, (branch, fingerprint, True)),
+    ):
+        with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$"):
+            resolve_shared_visit_order(ride, catalog, candidate, invalid)
+
+
+def _axis_config(axis):
+    return {
+        "anchors": [{"place": anchor.place, "point": list(anchor.point)} for anchor in axis.anchors],
+        "slots": [{
+            "stop": slot.stop, "kind": slot.kind, "edge": list(slot.edge),
+            "area": {"latitude": list(slot.area.latitude), "longitude": list(slot.area.longitude)},
+            "shared_branches": [{"id": branch.branch_id, "landmark_ids": list(branch.landmark_ids)}
+                                for branch in slot.shared_branches],
+        } for slot in axis.slots],
+    }
+
+
+def _order_policy(raw):
+    return read_address_measurement_policy(Settings(
+        _env_file=None, rideshare_detour_address_measurement_enabled=True, rideshare_detour_agreement_enabled=True,
+        rideshare_booking_policy_v52=True, rideshare_detour_osrm_enabled=True,
+        rideshare_detour_osrm_url="http://127.0.0.1:5000", rideshare_detour_osrm_max_snap_meters=30,
+        rideshare_detour_address_limit_seconds=2400,
+        rideshare_detour_address_axes=json.dumps([raw], ensure_ascii=False),
+    ))
+
+
+@pytest.mark.parametrize("damage", ["old_config", "valid", "different_sets", "boolean", "missing", "duplicate", "bad_id"])
+def test_shared_visit_order_configuration_is_optional_and_strict(axis, damage):
+    raw = _axis_config(_ordered_axis(axis))
+    order = {
+        "edge": list(VISIT_ORDER.edge), "branch_id": VISIT_ORDER.branch_id,
+        "forward_landmark_ids": list(VISIT_ORDER.forward), "reverse_landmark_ids": list(VISIT_ORDER.reverse),
+    }
+    if damage == "different_sets":
+        order["reverse_landmark_ids"][-1] = 17
+    elif damage == "boolean":
+        order["reverse_landmark_ids"][-1] = True
+    elif damage == "missing":
+        del order["reverse_landmark_ids"]
+    elif damage == "bad_id":
+        order["branch_id"] = "East"
+    if damage != "old_config":
+        raw["shared_visit_orders"] = [order, order] if damage == "duplicate" else [order]
+    if damage in ("old_config", "valid"):
+        assert _order_policy(raw).axes[0].shared_visit_orders == ((VISIT_ORDER,) if damage == "valid" else ())
+    else:
+        with pytest.raises(DetourMeasurementUnavailable):
+            _order_policy(raw)
