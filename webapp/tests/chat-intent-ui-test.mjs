@@ -18,7 +18,7 @@ mocks.react=`const h=()=>globalThis.intentUI;const same=(a,b)=>a&&b&&a.length===
 mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang']=`export const useLang=()=>({appText:ru=>ru});`;
 mocks['../api/client']=`export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}globalThis.intentErrorClass=ApiError;export const getSessionGeneration=()=>globalThis.intentUI.generation;`;
-mocks['../api/chat']=`import{ApiError}from'../api/client';const h=()=>globalThis.intentUI;
+mocks['../api/chat']=`import{ApiError}from'../api/client';const h=()=>globalThis.intentUI;export const IMG_PREFIX='[img]';
  export const fetchChatMessagePage=async()=>({messages:[],has_more:false});
  export const openBookingChat=(id,handlers)=>{h().handlers=handlers;return{send:(text,key)=>{const s=h();s.wsSends.push([id,text,key]);return s.wsBehavior(text,key);},close:()=>{h().closes++;}};};
  export const sendMessageRest=async(id,text,voice,key)=>{const s=h();s.restSends.push([id,text,key]);return s.restBehavior(text,key);};

@@ -1745,6 +1745,22 @@ class UploadEvent(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
+class ChatMediaUpload(SQLModel, table=True):
+    """The stable storage location for one owner-scoped attachment upload."""
+    __table_args__ = (
+        UniqueConstraint("user_id", "area", "request_key", name="uq_chat_media_upload_owner_key"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(
+        sa_column=Column(Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False),
+    )
+    area: str = Field(max_length=5)
+    request_key: str = Field(max_length=128)
+    name: str = Field(max_length=80)
+    payload_hash: str = Field(max_length=64)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class AppReview(SQLModel, table=True):
     """Отзыв о приложении (отдельно от Rating за поездку). Идёт на лендинг.
     Модерация: published=False по умолчанию — на сайт попадает только одобренное."""

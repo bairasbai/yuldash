@@ -103,6 +103,7 @@ class Settings(BaseSettings):
     rideshare_enabled: bool = False
     rideshare_booking_policy_v52: bool = False
     rideshare_boarding_assistance_enabled: bool = False
+    rideshare_chat_media_retry_enabled: bool = False
     rideshare_seat_review_enabled: bool = False
     rideshare_overbooking_rank_enabled: bool = False
     rideshare_future_booking_price_enabled: bool = False
@@ -1038,6 +1039,7 @@ class Settings(BaseSettings):
     chat_receipts_since: datetime | None = None
     max_upload_mb: int = 10                        # лимит размера загрузки (фото/аудио)
     max_uploads_per_day: int = 60                  # лимит загрузок на юзера в сутки (анти disk-fill / спам)
+    rate_limit_chat_media_upload_per_min: int = 20  # бюджет попыток, включая повторы и ошибочные файлы
     allowed_image_ext: str = "jpg,jpeg,png,webp"  # разрешённые расширения фото
     allowed_audio_ext: str = "m4a,mp3,ogg,wav,aac,webm"  # разрешённые расширения аудио
 

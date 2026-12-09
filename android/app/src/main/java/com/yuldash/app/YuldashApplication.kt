@@ -20,6 +20,7 @@ import io.sentry.android.core.SentryAndroid
 class YuldashApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        if (BuildConfig.YULDASH_NATIVE_QA_PINNED_API) installQaLoopbackImageLoader(this)
         initSentry()                      // сбор ошибок — до остального, чтобы поймать ранние сбои
         ApiClient.init(this)              // загрузить сохранённый токен сессии
         Analytics.init(this)              // Firebase Analytics: DAU/удержание/воронка событий
