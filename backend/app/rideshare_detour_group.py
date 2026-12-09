@@ -81,6 +81,20 @@ def iter_open_detour_members(
     only: PassageKey | None = None,
 ) -> Iterator[OpenDetourMember]:
     """Yield one verified agreement per booking and passage, preferring pickup when both match."""
+    return iter_verified_detour_agreements(
+        ride, bookings, freeze_at=freeze_at, current_passage=current_passage, only=only, one_per_booking=True,
+    )
+
+def iter_verified_detour_agreements(
+    ride: Ride,
+    bookings: Iterable[Booking],
+    *,
+    freeze_at: datetime,
+    current_passage: PassageVerifier,
+    only: PassageKey | None = None,
+    one_per_booking: bool = False,
+) -> Iterator[OpenDetourMember]:
+    """Verify each agreed side; a routing request can need two pins for one booking."""
     if (not isinstance(freeze_at, datetime) or freeze_at.tzinfo is not None
             or type(ride.id) is not int or ride.id <= 0
             or type(ride.seats_total) is not int or ride.seats_total < 1
@@ -113,7 +127,7 @@ def iter_open_detour_members(
                 continue
             passage = _passage_key(term.get("shared_branch"))
             if (passage is None or (only is not None and passage != only)
-                    or (booking.id, passage) in seen
+                    or (one_per_booking and (booking.id, passage) in seen)
                     or not _timely_agreement(term, booked_stop, booking.meet_version, freeze_at)
                     or _passage_key(current_passage(booking, kind, term)) != passage):
                 continue
