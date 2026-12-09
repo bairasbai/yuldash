@@ -18,7 +18,7 @@ from app.rideshare_detour_observation import read_detour_observation, record_det
 from app.rideshare_detour_snapshot import lock_detour_snapshot_ride, read_detour_snapshot
 from app.rideshare_detour_snapshot_models import DetourGroupObservation, DetourGroupObservationMember
 from test_rideshare_detour_snapshot import (
-    CUTOFF, DEPARTS, TICK, _memory_db, _seal, configured_test_engine, detour_catalog, scene,
+    CUTOFF, DEPARTS, TICK, _scene_db, _seal, configured_test_engine, detour_catalog, scene,
 )
 
 
@@ -77,7 +77,7 @@ def test_first_observation_at_or_after_cutoff_is_absent(observation_scene, delta
 
 @pytest.mark.parametrize(("retime", "observed_delta", "allowed"), [
     (timedelta(minutes=30), -timedelta(minutes=5), True),
-    (-timedelta(minutes=5), -timedelta(minutes=10), True),
+    (-timedelta(minutes=5), -timedelta(minutes=9), True),
     (-timedelta(minutes=30), -timedelta(minutes=5), False),
     (timedelta(minutes=30), timedelta(0), False),
     (timedelta(minutes=30), TICK, False),
@@ -193,28 +193,34 @@ def test_late_observer_waits_on_the_first_ride_transaction(observation_scene):
         assert read_detour_observation(session, 1) == original
 
 
-def test_observation_migration_refuses_to_drop_a_recorded_empty_group():
+@pytest.mark.parametrize("dialect", [
+    "sqlite",
+    pytest.param("postgresql", marks=pytest.mark.skipif(
+        configured_test_engine.dialect.name != "postgresql", reason="requires PostgreSQL schema",
+    )),
+])
+def test_observation_migration_refuses_to_drop_a_recorded_empty_group(dialect):
     revision = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("dw_detour_group_observation")
     migration = revision.module
-    database = _memory_db()
-    try:
-        with database.begin() as conn:
-            conn.exec_driver_sql("CREATE TABLE ride (id INTEGER PRIMARY KEY)")
-            conn.exec_driver_sql("CREATE TABLE booking (id INTEGER PRIMARY KEY)")
-            migration.op = Operations(MigrationContext.configure(conn))
-            migration.upgrade()
-            migration.upgrade()
+    with _scene_db(dialect) as database, database.begin() as conn:
+        if dialect == "postgresql":
+            schema = conn.get_execution_options()["schema_translate_map"][None]
+            namespace = conn.dialect.identifier_preparer.quote(schema)
+            conn.exec_driver_sql(f"SET LOCAL search_path TO {namespace}")
+        conn.exec_driver_sql("CREATE TABLE ride (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql("CREATE TABLE booking (id INTEGER PRIMARY KEY)")
+        migration.op = Operations(MigrationContext.configure(conn))
+        migration.upgrade()
+        migration.upgrade()
+        migration.downgrade()
+        assert not inspect(conn).has_table("detourgroupobservation")
+        migration.upgrade()
+        conn.exec_driver_sql("INSERT INTO ride (id) VALUES (1)")
+        conn.execute(text(
+            "INSERT INTO detourgroupobservation "
+            "(ride_id, ride_terms_version, planned_depart_at, cutoff_at, observed_at, axes_fingerprint, member_count) "
+            "VALUES (1, 0, :departure, :cutoff, :observed, :fingerprint, 0)"
+        ), {"departure": DEPARTS, "cutoff": CUTOFF, "observed": CUTOFF - TICK, "fingerprint": "a" * 64})
+        with pytest.raises(RuntimeError, match="recorded detour observations"):
             migration.downgrade()
-            assert not inspect(conn).has_table("detourgroupobservation")
-            migration.upgrade()
-            conn.exec_driver_sql("INSERT INTO ride (id) VALUES (1)")
-            conn.execute(text(
-                "INSERT INTO detourgroupobservation "
-                "(ride_id, ride_terms_version, planned_depart_at, cutoff_at, observed_at, axes_fingerprint, member_count) "
-                "VALUES (1, 0, :departure, :cutoff, :observed, :fingerprint, 0)"
-            ), {"departure": DEPARTS, "cutoff": CUTOFF, "observed": CUTOFF - TICK, "fingerprint": "a" * 64})
-            with pytest.raises(RuntimeError, match="recorded detour observations"):
-                migration.downgrade()
-            assert conn.exec_driver_sql("SELECT member_count FROM detourgroupobservation").scalar_one() == 0
-    finally:
-        database.dispose()
+        assert conn.exec_driver_sql("SELECT member_count FROM detourgroupobservation").scalar_one() == 0
