@@ -102,13 +102,13 @@ def test_only_committed_detour_booking_mutations_leave_a_marker(tracked, user_fa
 
 def test_generation_replacement_keeps_old_marker_on_rollback(tracked, monkeypatch):
     rid, _, cutoff = tracked
+    monkeypatch.setattr(settings, "rideshare_detour_scheduled_observation_enabled", False)
     with Session(engine) as session:
         session.get(Ride, rid).terms_version += 1
         session.commit()
         first_change = first_detour_observation_change(session, rid)
         assert (first_change is not None) == (engine.dialect.name == "postgresql")
 
-        monkeypatch.setattr(settings, "rideshare_detour_scheduled_observation_enabled", False)
         session.get(Ride, rid).terms_version += 1
         session.commit()
         assert _record(session, rid, cutoff - timedelta(minutes=2)) is None
