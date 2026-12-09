@@ -235,6 +235,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.viewinterop.AndroidView
 // Плашка «Ты на линии» перечитывает разрешения на возврате из системных настроек.
 import androidx.lifecycle.Lifecycle
@@ -1629,6 +1630,22 @@ internal fun DriverCabinetScreen(
             driverBookings = driverBookings,
             boardingScope = rateScope,
             boardingOwner = meetingSession,
+            onFallbackPointChanged = { authority, kind ->
+                if (authority.currentAccount()) {
+                    // Close the previous private point while the canonical booking is reloaded.
+                    bookingsRequest++
+                    driverBookings = driverBookings.map { booking ->
+                        if (booking.bookingId != authority.bookingId || booking.rideId != authority.rideId ||
+                            booking.meetingVersion != authority.meetingVersion) booking
+                        else if (kind == "pickup") booking.copy(
+                            meetLat = null, meetLng = null, meetNote = "", meetLandmarkRu = "", meetLandmarkBa = "",
+                        ) else booking.copy(
+                            alightLat = null, alightLng = null, alightNote = "", alightLandmarkRu = "", alightLandmarkBa = "",
+                        )
+                    }
+                    bookingsReload++
+                }
+            },
             driverPaySettings = {
                 Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                     var recipientRevision by remember(meetingSession) { mutableIntStateOf(0) }
@@ -2921,6 +2938,7 @@ internal fun DriverCabinetContent(
     boardingScope: CoroutineScope? = null,
     boardingOwner: Long = ApiClient.queueSessionGeneration(),
     onBoardingResult: ((Int, BoardingResult) -> Unit)? = null,
+    onFallbackPointChanged: ((FallbackCardScope, String) -> Unit)? = null,
     ratingText: String,
     onToggleOnline: (Boolean) -> Unit,
     // (bookingId, звёзды, обратный вызов «ушло/не ушло») — карточка должна знать исход,
@@ -2994,6 +3012,13 @@ internal fun DriverCabinetContent(
     val passengersServed = archive.filter { it.status == "done" }.sumOf { it.seatsBooked ?: (it.seatsTotal - it.seatsLeft).coerceAtLeast(0) }
     // F1: подтверждение отмены — отмена каскадно снимает брони пассажиров, случайный тап недопустим.
     val boardingActions = remember(boardingOwner) { DriverCabinetBoardingActions() }
+    val driverFallbackOwnerId = ApiClient.myUserId()?.takeIf { ApiClient.isCurrentSession(boardingOwner) }
+    val fallbackCards = remember(boardingOwner, driverFallbackOwnerId) { mutableMapOf<FallbackCardScope, FallbackCardState>() }
+    val fallbackScopes = if (driverFallbackOwnerId != null && onFallbackPointChanged != null) {
+        driverFallbackScopes(driverBookings, driverRides, driverFallbackOwnerId, boardingOwner)
+    } else emptyMap()
+    val latestFallbackScopes by rememberUpdatedState(fallbackScopes)
+    SideEffect { fallbackCards.keys.retainAll(fallbackScopes.values.toSet()) }
     var cancelTarget by remember { mutableStateOf<Ride?>(null) }
     cancelTarget?.let { target ->
         AlertDialog(
@@ -3308,6 +3333,17 @@ internal fun DriverCabinetContent(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         PassengerRow(b)
                         DriverMeetingAnswerRow(b, meetingAnswers, onAnswerMeeting)
+                        fallbackScopes[b.bookingId]?.let { authority ->
+                            androidx.compose.runtime.key(authority) {
+                                val fallback = rememberFallbackCard(
+                                    fallbackCards.getOrPut(authority) { FallbackCardState(authority) },
+                                    authorized = true,
+                                    isCurrent = { latestFallbackScopes[b.bookingId] == authority },
+                                    onAccepted = { onFallbackPointChanged?.invoke(authority, it.kind) },
+                                )
+                                fallback()
+                            }
+                        }
                         AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
                         // Посадку отмечает водитель: «Сел» рядом с «Не пришёл» (срок от сервера; на поездке с остановками сначала «Подъезжаю»), «в пути» — «Отменить» 5 минут, потом разбор (RideshareBoarding.kt).
                         DriverBoardingControls(
