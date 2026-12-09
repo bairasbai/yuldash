@@ -1,11 +1,8 @@
 """Keep an exact detour offer and the passenger's first consent until its expiry."""
 
-import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from decimal import Decimal
-from hashlib import sha256
 
 from sqlmodel import Session, select
 
@@ -16,6 +13,7 @@ from .rideshare_detour_cap import (
     DetourCapConfirmation, DetourCapOffer, DetourRate, _naive_utc, _proposal_kind, _travelers_for_offer,
 )
 from .rideshare_detour_cap_models import PendingDetourCap
+from .rideshare_detour_fingerprint import detour_fingerprint
 from .rideshare_detour_observation import detour_observation_time
 from .rideshare_detour_osrm import SharedAddressRoadMeasurement
 from .rideshare_detour_route import AddressDetourSnapshot
@@ -28,23 +26,8 @@ class AcceptedDetourCapOffer:
     passenger: DetourCapConfirmation
 
 
-def _encode(value: object) -> object:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, Decimal) and value.is_finite():
-        sign, digits, exponent = value.as_tuple()
-        if not any(digits):
-            return 0, (0,), 0
-        end = len(digits)
-        while digits[end - 1] == 0:
-            end -= 1
-        return sign, digits[:end], exponent + len(digits) - end
-    raise TypeError("Invalid detour offer fingerprint input")
-
-
 def _fingerprint(value: AddressDetourSnapshot | SharedAddressRoadMeasurement, scope: str) -> str:
-    content = json.dumps((scope, asdict(value)), sort_keys=True, separators=(",", ":"), default=_encode, allow_nan=False)
-    return sha256(content.encode("ascii")).hexdigest()
+    return detour_fingerprint(scope, asdict(value))
 
 
 def _access(

@@ -43,7 +43,7 @@ class LockedJointDetourCapQuote:
     quote: JointDetourCapQuote
 
 
-def _lock_intent(
+def lock_joint_detour_cap_intent(
     session: Session, intent: JointDetourCapIntent, user: User, *, role: JointDetourRole, config: Settings,
 ) -> LockedJointDetourCapRequest | None:
     if type(intent.booking_id) is not int or intent.booking_id < 1:
@@ -71,7 +71,7 @@ def measure_joint_detour_cap(
         actor = session.get(User, actor_id)
         if actor is None:
             return None
-        current = _lock_intent(session, intent, actor, role=role, config=config)
+        current = lock_joint_detour_cap_intent(session, intent, actor, role=role, config=config)
         if current is None:
             return None
         evidence, policy = current.evidence, current.policy
@@ -107,7 +107,7 @@ def recheck_joint_detour_cap_under_locks(
     """Revalidate a measurement before a write. The caller owns all commit and rollback decisions."""
     if type(user.id) is not int or user.id != measured.actor_id or role != measured.role or intent != measured.intent:
         return None
-    current = _lock_intent(session, intent, user, role=role, config=config)
+    current = lock_joint_detour_cap_intent(session, intent, user, role=role, config=config)
     if current is None or current.policy != measured.policy:
         return None
     quote = quote_joint_detour_cap(measured.evidence, current.evidence, measured.road, rate=current.policy.rate)
