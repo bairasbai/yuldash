@@ -90,6 +90,8 @@ export interface Ride {
   can_edit_stops?: boolean | null;
   can_price_new_bookings_only?: boolean | null;
   can_reschedule?: boolean | null;
+  can_close_detour_requests?: boolean;
+  detour_requests_closed_at?: string | null;
   stop_prices?: StopPrice[];
   stop_boarding_minutes?: number[];
   has_departed?: boolean;

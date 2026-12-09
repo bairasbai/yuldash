@@ -27,6 +27,7 @@ internal fun RideBookingAvailabilityActions(ride: Ride) {
     var closed by rememberSaveable(ride.id) { mutableStateOf(false) }
     RideCloseBoardingAction(ride, onClosed = { closed = true })
     if (!closed) RideSeatReviewAction(ride)
+    RideCloseDetourRequestsAction(ride)
 }
 
 @Composable
