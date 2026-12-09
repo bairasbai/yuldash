@@ -47,7 +47,8 @@ export async function agreePickupDetour(sc, { pair, page, booking, pickup, passe
     if (pair === "A") {
       await A.scrollTap(pickupRequest, { inScrollable: true });
       await A.scrollTap(landmark);
-      await A.scrollTap(requestLabel);
+      A.screencap("android-detour-point-selected");
+      await A.tapEnabledText(requestLabel);
       await A.scrollTo(/^Ждём ответа водителя/, { inScrollable: true });
     } else {
       await page.getByRole("button", { name: pickupRequest, exact: true }).click();
