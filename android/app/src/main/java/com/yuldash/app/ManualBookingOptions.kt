@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import com.yuldash.app.data.DriverBookingDto
@@ -105,5 +106,26 @@ internal fun ConfirmDriverBookingButton(assisted: Boolean, enabled: Boolean, mod
     ) {
         Text(if (assisted) appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
             else appText("Подтвердить", "Раҫлау"), fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+internal fun ManualBookingDriverActions(
+    passengerName: String,
+    assisted: Boolean,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    if (LocalDensity.current.fontScale > 1f) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+            ConfirmDriverBookingButton(assisted, enabled, Modifier.fillMaxWidth(), onConfirm)
+            DeclineBookingButton(passengerName, onDecline, Modifier.fillMaxWidth(), enabled = enabled)
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+            ConfirmDriverBookingButton(assisted, enabled, Modifier.weight(1f), onConfirm)
+            DeclineBookingButton(passengerName, onDecline, Modifier.weight(1f), enabled = enabled)
+        }
     }
 }

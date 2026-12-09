@@ -3290,12 +3290,15 @@ internal fun DriverCabinetContent(
                                 color = CanonText, fontSize = 14.sp,
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ConfirmDriverBookingButton(b.boardingAssistance, !bookingDecisionBlocked(b.bookingId), Modifier.weight(1f)) {
+                        ManualBookingDriverActions(
+                            passengerName = b.passengerName,
+                            assisted = b.boardingAssistance,
+                            enabled = !bookingDecisionBlocked(b.bookingId),
+                            onConfirm = {
                                 if (b.boardingAssistance) onConfirmAssistedBooking(b.bookingId) else onConfirmBooking(b.bookingId)
-                            }
-                            DeclineBookingButton(b.passengerName, { onRejectBooking(b.bookingId) }, Modifier.weight(1f), enabled = !bookingDecisionBlocked(b.bookingId))   // сперва «Отклонить бронь?»
-                        }
+                            },
+                            onDecline = { onRejectBooking(b.bookingId) },
+                        )
                     }
                 }
             }
