@@ -1471,9 +1471,11 @@ internal fun DriverCabinetScreen(
         }
     }
     val bookingsLifecycle = LocalLifecycleOwner.current.lifecycle
-    val hasNamedTraveler = driverBookings.any { it.traveler != null }
-    LaunchedEffect(bookingsLifecycle, meetingSession, bookingsReload, ridesReload, hasNamedTraveler) {
-        if (!hasNamedTraveler) return@LaunchedEffect
+    val needsBookingRefresh = driverBookings.any {
+        it.traveler != null || (it.routeDetour && it.status in CONTACT_STATUSES)
+    }
+    LaunchedEffect(bookingsLifecycle, meetingSession, bookingsReload, ridesReload, needsBookingRefresh) {
+        if (!needsBookingRefresh) return@LaunchedEffect
         bookingsLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (ApiClient.isCurrentSession(meetingSession)) {
                 delay(PENDING_BOOKING_REFRESH_MS)

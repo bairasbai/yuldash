@@ -1,9 +1,20 @@
 import * as P from "./pwa-flows.mjs";
-import { A, AF, fault, q1, wireFrom, wireSince } from "./stand.mjs";
+import { A, fault, q1, sleep, wireFrom, wireSince } from "./stand.mjs";
 
 const requestLabel = "Предложить заезд";
 const pickupRequest = requestLabel + " · Посадка";
 const landmark = "Тестовые ворота";
+
+async function waitForWire(offset, client, method, path) {
+  const deadline = Date.now() + 20_000;
+  do {
+    const events = (await wireSince(offset)).filter(event =>
+      event.client === client && event.method === method && event.path === path);
+    if (events.length) return events;
+    await sleep(300);
+  } while (Date.now() < deadline);
+  return [];
+}
 
 export async function setDetourTimetable(pair, page, stops, departure) {
   const clock = new Intl.DateTimeFormat("en-GB", {
@@ -73,14 +84,23 @@ export async function agreePickupDetour(sc, { pair, page, booking, pickup, passe
   });
 
   await sc.step("driver explicitly agrees to the pickup detour", async () => {
+    const offset = await wireFrom();
+    const driver = pair === "A" ? "browser" : "android";
     if (pair === "A") {
       await P.openDriverCabinet(page);
       const row = P.driverRow(page, passenger).first();
       await row.getByText(`Запасная остановка · ${pickup}`, { exact: true }).waitFor();
       await row.getByRole("button", { name: "Подтвердить заезд", exact: true }).click();
     } else {
-      await AF.driverCardAction({ passenger, action: /^Подтвердить заезд$/ });
+      await A.waitFor("Кабинет водителя");
+      const refresh = await waitForWire(offset, driver, "GET", "/driver/bookings");
+      sc.check(refresh.some(event => event.status === 200),
+        "the open Android driver cabinet refreshes the booking without being reopened");
+      await A.scrollTo(`Запасная остановка · ${pickup}`, { inScrollable: true });
+      await A.scrollTap("Подтвердить заезд", { inScrollable: true });
     }
+    const answers = await waitForWire(offset, driver, "POST", `/bookings/${booking.id}/meeting-point/answer`);
+    sc.check(answers.length === 1 && answers[0].status === 200, "the explicit driver consent returns success once");
     const row = q1("SELECT meet_proposal, detour_agreements_json, price FROM booking WHERE id = ?", booking.id);
     const agreed = JSON.parse(row.detour_agreements_json || "{}").pickup;
     sc.check(!row.meet_proposal && agreed?.fallback === pickup && !!agreed?.proposal_id && row.price === booking.price,

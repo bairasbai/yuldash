@@ -91,7 +91,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
   const fallbackLabel = appText("Запасная остановка", "Запас туҡталыш");
   const proposeLabel = appText("Предложить заезд", "Өҫтәмә инеү тәҡдим итеү");
   const retryLabel = appText("Повторить", "Ҡабатлау");
-  const writeMessage = appText("Не получилось отправить. Проверь связь и повтори.", "Ебәреп булманы. Бәйләнеште тикшер ҙә ҡабатлап ҡара.");
+  const writeMessage = appText("Не получилось отправить. Повтори попытку.", "Ебәреп булманы. Ҡабатлап ҡара.");
 
   async function send(action: DetourAction) {
     const signal = lifetime.current?.signal;

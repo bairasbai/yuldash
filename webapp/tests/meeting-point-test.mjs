@@ -526,6 +526,7 @@ await test('башкирское явное согласие водителя и
     const b={booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup',detour_fallback:'Өфө'}};
     const tree=render(DriverAnswer,{b,onDone(){}});const cleanup=await effects();
     assert.ok(textOf(tree).includes('Запас туҡталыш'));
+    assert.ok(textOf(tree).includes('Ултырыу өсөн өҫтәмә инеү'));
     click(tree,accept?'Өҫтәмә инеүҙе раҫлау':'Иҫкене ҡалдырыу');await flush();
     assert.deepEqual(posts,[{path:'/bookings/42/meeting-point/answer',body:{proposal_id:'p42',base_version:3,accept,...(accept?{confirm_detour:true}:{})},once:true}]);
     cleanup();

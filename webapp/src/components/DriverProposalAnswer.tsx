@@ -84,7 +84,10 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
   return (
     <div className="list-row__sub" style={{ display: "grid", gap: 8 }}>
       <b>
-        {proposal.point?.clear
+        {fallback
+          ? proposal.kind === "dropoff" ? appText("Заезд для высадки", "Төшөү өсөн өҫтәмә инеү")
+            : appText("Заезд для посадки", "Ултырыу өсөн өҫтәмә инеү")
+          : proposal.point?.clear
           ? proposal.kind === "dropoff" ? appText("Пассажир просит убрать точное место высадки", "Пассажир төшөүҙең теүәл урынын алып ташлауҙы һорай") : appText("Пассажир просит убрать точное место посадки", "Пассажир ултырыуҙың теүәл урынын алып ташлауҙы һорай")
           : proposal.kind === "dropoff"
           ? appText("Пассажир просит высадить в другом месте", "Пассажир башҡа урында төшөрөүҙе һорай")

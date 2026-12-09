@@ -81,8 +81,8 @@ internal fun DriverMeetingProposal(
     val context = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxWidth().padding(top = CanonSpace.xs), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
         Text(
-            if (proposal.detourFallback != null && proposal.kind == "dropoff") appText("Заезд для высадки", "Төшөрөү өсөн өҫтәмә инеү")
-            else if (proposal.detourFallback != null) appText("Заезд для посадки", "Ултыртыу өсөн өҫтәмә инеү")
+            if (proposal.detourFallback != null && proposal.kind == "dropoff") appText("Заезд для высадки", "Төшөү өсөн өҫтәмә инеү")
+            else if (proposal.detourFallback != null) appText("Заезд для посадки", "Ултырыу өсөн өҫтәмә инеү")
             else if (proposal.clear && proposal.kind == "dropoff") appText("Пассажир просит убрать точное место высадки", "Пассажир төшөүҙең теүәл урынын алып ташлауҙы һорай")
             else if (proposal.clear) appText("Пассажир просит убрать точное место посадки", "Пассажир ултырыуҙың теүәл урынын алып ташлауҙы һорай")
             else if (proposal.kind == "dropoff") appText("Пассажир просит высадить в другом месте", "Пассажир башҡа урында төшөрөүҙе һорай")
