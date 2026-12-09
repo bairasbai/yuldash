@@ -49,6 +49,7 @@ class SharedAddressRoadMeasurement:
     data_version: str
     routing_profile: str
     route_fingerprint: str
+    waypoints_fingerprint: str
 
 
 _LonLat = tuple[Decimal, Decimal]
@@ -72,6 +73,7 @@ class _Route:
 
 @dataclass(frozen=True, repr=False)
 class _AddressRouteComparison:
+    requested_baseline: tuple[str, ...]
     requested_route: tuple[str, ...]
     baseline: _Route
     via: _Route
@@ -88,7 +90,7 @@ class _AddressRouteComparison:
             )
 
         parts = (
-            "yuldash-shared-address-v1", _ROUTING_PROFILE, self.data_version, self.requested_route,
+            "yuldash-shared-address-v1", _ROUTING_PROFILE, self.data_version, self.requested_baseline, self.requested_route,
             route_parts(self.baseline), route_parts(self.via),
         )
         return sha256(json.dumps(parts, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -131,6 +133,18 @@ def _wire_points(points: Sequence[Point]) -> tuple[str, ...]:
         return tuple(f"{lon:f},{lat:f}" for lon, lat in coordinates)
     except (ValueError, TypeError, DecimalException):
         raise DetourMeasurementUnavailable("osrm_invalid_points") from None
+
+
+def _waypoints_fingerprint(baseline: tuple[str, ...], via: tuple[str, ...]) -> str:
+    requested = ("yuldash-detour-waypoints-v1", baseline, via)
+    return sha256(json.dumps(requested, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def address_waypoints_fingerprint(
+    before: Sequence[Point], pins: Sequence[Point], after: Sequence[Point],
+) -> str:
+    """Match a private road measurement to the exact supplied waypoints."""
+    return _waypoints_fingerprint(_wire_points((*before, *after)), _wire_points((*before, *pins, *after)))
 
 
 def _metric(item: dict, key: str) -> Decimal:
@@ -262,7 +276,8 @@ class _OsrmDetourRouter:
         if extra_meters < 0 or extra_seconds < 0:
             raise DetourMeasurementUnavailable("osrm_routes_not_comparable")
         return _AddressRouteComparison(
-            with_pins, baseline, via, baseline.data_version, DetourMeasurement(extra_meters, extra_seconds),
+            without_pins, with_pins, baseline, via, baseline.data_version,
+            DetourMeasurement(extra_meters, extra_seconds),
         )
 
     def measure_address(self, before: Sequence[Point], pin: Point, after: Sequence[Point]) -> DetourMeasurement:
@@ -295,6 +310,7 @@ class _OsrmDetourRouter:
             comparison.measurement, comparison.baseline.meters, comparison.baseline.seconds,
             comparison.via.meters, comparison.via.seconds, comparison.data_version,
             _ROUTING_PROFILE, comparison.fingerprint(),
+            _waypoints_fingerprint(comparison.requested_baseline, comparison.requested_route),
         )
 
     def measure_branch(self, junction: Point, pin: Point) -> DetourMeasurement:

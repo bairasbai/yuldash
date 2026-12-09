@@ -14,10 +14,8 @@ class DetourContributionQuote:
     shares_rubles: dict[int, int] | None
 
 
-def quote_detour_contribution(
-    measurement: DetourMeasurement, *,
-    rubles_per_km: int, requests: Sequence[DetourShareRequest],
-) -> DetourContributionQuote:
+def detour_contribution_rubles(measurement: DetourMeasurement, *, rubles_per_km: int) -> int:
+    """Calculate the total for one verified physical detour before any split."""
     if type(rubles_per_km) is not int or rubles_per_km <= 0:
         raise ValueError("Expected a positive whole-ruble rate per kilometer")
     for metric in (measurement.extra_meters, measurement.extra_seconds):
@@ -29,4 +27,12 @@ def quote_detour_contribution(
         numerator, denominator = measurement.extra_meters.as_integer_ratio()
         # Floor the total once, using integers to avoid Decimal context rounding.
         total_rubles = (numerator * rubles_per_km) // (denominator * 1000)
+    return total_rubles
+
+
+def quote_detour_contribution(
+    measurement: DetourMeasurement, *,
+    rubles_per_km: int, requests: Sequence[DetourShareRequest],
+) -> DetourContributionQuote:
+    total_rubles = detour_contribution_rubles(measurement, rubles_per_km=rubles_per_km)
     return DetourContributionQuote(total_rubles, split_detour_contribution(total_rubles, requests))
