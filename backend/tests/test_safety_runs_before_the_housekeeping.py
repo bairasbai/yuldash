@@ -25,8 +25,9 @@ from app.db import engine
 # Задачи, от которых зависит жизнь и справедливость человека.
 ПРО_ЧЕЛОВЕКА = ("sos_escalated", "winter_escalated", "incidents_escalated")
 # Хозяйственные задачи: заявки попутки, заказы, посылки, офферы, реклама.
-ПРО_ХОЗЯЙСТВО = ("rideshare_requests_expired", "rideshare_schedule_expiry", "scheduled_activated", "stuck_closed", "waits_retried",
-                 "waits_finished", "offers_advanced", "parcels_handled", "ads_expired", "rideshare_seat_reviews")
+ПРО_ХОЗЯЙСТВО = ("rideshare_detour_scheduled", "rideshare_requests_expired", "rideshare_schedule_expiry",
+                 "scheduled_activated", "stuck_closed", "waits_retried", "waits_finished", "offers_advanced",
+                 "parcels_handled", "ads_expired", "rideshare_seat_reviews")
 
 
 def _порядок() -> list:
