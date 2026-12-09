@@ -2042,7 +2042,7 @@ def respond_boarding_undo(booking_id: int, body: BoardingUndoAnswerIn,
     False — человек в машине, всё остаётся. True — не садился: только теперь onboard→confirmed.
     Сохраняем receipt ответа для безопасного повтора; новая посадка очищает nonce и receipt.
     """
-    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if booking.passenger_id != user.id:
         raise herr(403, "Исправление посадки подтверждает только пассажир этой брони",
                    "Ултырыуҙы төҙәтеүҙе тик ошо брондың пассажиры ғына раҫлай")

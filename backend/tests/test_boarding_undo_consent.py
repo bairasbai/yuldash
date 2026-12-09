@@ -378,10 +378,12 @@ def test_concurrent_request_and_answers_are_single_use_on_pg(client, user_factor
     if answers is not None:
         token = _request(client, drv, bid).json()["boarding_undo_request_id"]
     barrier = threading.Barrier(2, timeout=10)
-    field = "boarding_undo_request_id" if answers is None else "boarding_undo_answer"
-
     def together(conn, cursor, statement, params, context, many):
-        if statement.startswith("UPDATE booking SET") and field in statement:
+        if answers is None:
+            gate = statement.startswith("UPDATE booking SET") and "boarding_undo_request_id" in statement
+        else:
+            gate = statement.startswith("SELECT ride.") and "FOR UPDATE" in statement
+        if gate:
             barrier.wait()
 
     event.listen(engine, "before_cursor_execute", together)
