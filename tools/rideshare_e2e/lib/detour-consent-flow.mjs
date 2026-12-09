@@ -47,7 +47,48 @@ export async function requestDetourInBooking(pair, page) {
   }
 }
 
-export async function agreePickupDetour(sc, { pair, page, booking, pickup, passenger }) {
+async function closeDetourRequests(sc, { pair, page, booking, rideId }) {
+  await sc.step("driver closes intake without losing a submitted detour", async () => {
+    const title = "Закрыть заявки на заезд";
+    const done = "Новые заявки на заезд закрыты";
+    const path = `/rides/${rideId}/close-detour-requests`;
+    const client = pair === "A" ? "browser" : "android";
+    const previous = q1("SELECT meet_proposal FROM booking WHERE id = ?", booking.id);
+    const offset = await wireFrom();
+    const armed = await fault({ mode: "drop", method: "POST", path: `^${path}$`,
+      count: 1, tag: "detour-close-after-write" });
+    sc.check(armed.ok === true, "the close requests response will be dropped after write");
+
+    if (pair === "A") {
+      await P.openDriverCabinet(page);
+      await page.getByRole("button", { name: title, exact: true }).click();
+      const dialog = page.getByRole("alertdialog", { name: title, exact: true });
+      await dialog.getByRole("button", { name: "Закрыть", exact: true }).click();
+      await page.getByText(done, { exact: true }).waitFor({ state: "visible" });
+    } else {
+      await A.waitFor("Кабинет водителя");
+      await A.scrollTap(title, { inScrollable: true });
+      await A.waitFor("Ранее поданные заявки сохранятся. Открыть приём заново для этого рейса нельзя.");
+      A.clickInWindow("Закрыть", title);
+      await A.waitFor(title, { gone: true });
+      await A.scrollTo(done, { inScrollable: true });
+    }
+
+    const events = (await wireSince(offset)).filter(event => event.client === client);
+    const writes = events.filter(event => event.method === "POST" && event.path === path);
+    sc.check(writes.length === 1 && writes[0].status === 200 && writes[0].outcome === "response_dropped_after_server" &&
+      events.some(event => event.n > writes[0].n && event.method === "GET" &&
+        event.path.split("?")[0] === "/driver/rides" && event.status === 200),
+    "the owner reads the saved closure after losing its response without a second write");
+    const ride = q1("SELECT status, detour_requests_closed_at FROM ride WHERE id = ?", rideId);
+    const booked = q1("SELECT meet_proposal FROM booking WHERE id = ?", booking.id);
+    sc.check(ride.status === "active" && !!ride.detour_requests_closed_at &&
+      !!previous.meet_proposal && booked.meet_proposal === previous.meet_proposal,
+    "closing new requests does not remove the previously submitted detour or cancel the ride");
+  });
+}
+
+export async function agreePickupDetour(sc, { pair, page, booking, pickup, passenger, closeIntake, rideId }) {
   await sc.step("passenger proposes a detour through the booked pickup stop", async () => {
     const commandPath = `/bookings/${booking.id}/meeting-point`;
     const detailPath = `/bookings/${booking.id}/details`;
@@ -58,8 +99,15 @@ export async function agreePickupDetour(sc, { pair, page, booking, pickup, passe
     if (pair === "A") {
       await A.scrollTap(pickupRequest, { inScrollable: true });
       await A.scrollTap(landmark);
+      const beforeRefresh = await wireFrom();
+      const refreshed = await waitForWire(beforeRefresh, "android", "GET", detailPath);
+      sc.check(refreshed.some(event => event.status === 200),
+        "the Android detour picker stays open across a fresh booking details read");
+      await A.waitFor(landmark);
       A.screencap("android-detour-point-selected");
-      await A.tapEnabledText(requestLabel);
+      A.clickInWindow(requestLabel, "Где тебя забрать?");
+      await waitForWire(offset, "android", "POST", commandPath);
+      await A.waitFor("Моя поездка");
       await A.scrollTo(/^Ждём ответа водителя/, { inScrollable: true });
     } else {
       await page.getByRole("button", { name: pickupRequest, exact: true }).click();
@@ -82,6 +130,8 @@ export async function agreePickupDetour(sc, { pair, page, booking, pickup, passe
       proposal.point?.landmark_id > 0 && !row.detour_agreements_json,
     "the real proposal stores a curated point and preserves the booked fallback before consent");
   });
+
+  if (closeIntake) await closeDetourRequests(sc, { pair, page, booking, rideId });
 
   await sc.step("driver explicitly agrees to the pickup detour", async () => {
     const offset = await wireFrom();
