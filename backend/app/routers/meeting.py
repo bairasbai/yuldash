@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import update
 from sqlmodel import Session, select
 
@@ -25,6 +25,10 @@ from ..db import get_session
 from ..errors import herr
 from ..meeting_points import MeetingIn
 from ..models import Booking, BookingStatus, PickupPoint, Ride, User
+from ..rideshare_detour_cap_driver import (
+    DriverCapAnswer, ReplayedDetourCapAnswer, finalize_driver_cap_after_agreement, prepare_driver_cap_answer,
+)
+from ..rideshare_detour_cap_receipt import read_detour_cap_receipt
 from ..rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
 from ..rideshare_detour_osrm import DetourMeasurement, DetourMeasurementUnavailable, configured_osrm_router
 from ..rideshare_detour_route import (
@@ -54,6 +58,19 @@ class AnswerIn(BaseModel):
     base_version: int
     accept: bool
     confirm_detour: bool = Field(False, strict=True)
+    cap_offer_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{24}$")
+    cap_maximum_rubles: Optional[int] = Field(None, ge=0, strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_cap_answer(cls, raw):
+        if isinstance(raw, dict) and any(raw.get(name) is not None for name in ("cap_offer_id", "cap_maximum_rubles")):
+            if (raw.get("cap_offer_id") is None or raw.get("cap_maximum_rubles") is None
+                    or raw.get("accept") is not True or raw.get("confirm_detour") is not True
+                    or type(raw.get("base_version")) is not int or raw["base_version"] < 1
+                    or not raw.get("proposal_id")):
+                raise ValueError("Incomplete detour cap confirmation")
+        return raw
 
 
 class WithdrawIn(BaseModel):
@@ -386,15 +403,75 @@ def _verify_address_measurement(
     return proof, None
 
 
+def _cap_unavailable():
+    error = herr(409, "Заезды на этом маршруте недоступны",
+                 "Был маршрутта өҫтәмә инеүҙәр әлегә мөмкин түгел.", code="detour_cap_unavailable")
+    error.headers = {"Cache-Control": "no-store"}
+    return error
+
+
+def _update_answer_values(session, booking: Booking, base_version: int, values: dict) -> None:
+    result = session.execute(
+        update(Booking).where(Booking.id == booking.id, Booking.meet_version == base_version,
+                              Booking.status.in_(LIVE), Booking.meet_proposal == booking.meet_proposal)
+        .values(**values))
+    if result.rowcount == 0:
+        raise herr(409, "Место только что изменилось — посмотри ещё раз",
+                   "Урын хәҙер генә үҙгәрҙе — тағы ҡара", code="meeting_point_stale")
+
+
+def _cap_answer_out(cap) -> dict:
+    return {"offer_id": cap.offer_id, "maximum_rubles": cap.maximum_rubles,
+            "proposal_version": cap.proposal_version, "kind": cap.kind}
+
+
+def _answer_with_cap(session: Session, booking_id: int, user: User, body: AnswerIn):
+    viewer_id = user.id
+    try:
+        verified = prepare_driver_cap_answer(
+            session, booking_id, user, DriverCapAnswer(body.proposal_id, body.base_version,
+                                                       body.cap_offer_id, body.cap_maximum_rubles),
+        )
+        if isinstance(verified, ReplayedDetourCapAnswer):
+            return _dto(session, booking_id, verified.ride, viewer_id, already=True, detour_cap=_cap_answer_out(verified.cap))
+
+        booking, ride = verified.current.booking, verified.current.ride
+        snap, cap = verified.current.evidence.snapshot, verified.cap
+        proposal = json.loads(snap.raw_proposal)
+        rideshare_detour.require_fallback(booking, ride, cap.kind, proposal["detour_fallback"], snap.pin)
+        values = _apply_values_from_proposal(cap.kind, proposal)
+        values.update(
+            meet_version=booking.meet_version + 1, meet_proposal="",
+            detour_agreements_json=rideshare_detour.approved_terms(
+                booking, cap.kind, proposal, body.base_version, shared_branch=snap.shared_branch_passage(),
+                road_measurement=rideshare_detour.road_measurement_proof(verified.road.measurement),
+                confirmed_at=verified.confirmed_at,
+            ),
+        )
+        _update_answer_values(session, booking, body.base_version, values)
+        recorded = finalize_driver_cap_after_agreement(session, verified)
+        session.commit()
+    except DetourMeasurementUnavailable:
+        session.rollback()
+        raise _cap_unavailable() from None
+    _push(session, recorded.passenger_id, "Ответ водителя", "Йөрөтөүсөнөң яуабы",
+          "Водитель согласился на новое место", "Йөрөтөүсе яңы урынға риҙа", booking_id)
+    return _dto(session, booking_id, ride, viewer_id, detour_cap=_cap_answer_out(recorded))
+
+
 @router.post("/bookings/{booking_id}/meeting-point/answer")
 def answer(body: AnswerIn, booking_id: int,
            user: User = Depends(current_user), session: Session = Depends(get_session)):
+    if body.cap_offer_id is not None:
+        return _answer_with_cap(session, booking_id, user, body)
+
     viewer_id = user.id
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
     _require_answer_driver(ride, viewer_id)
     ride_id = ride.id
     detour_consent = body.accept and body.confirm_detour
-    requires_measurement = detour_consent and settings.rideshare_detour_address_measurement_enabled
+    requires_measurement = (detour_consent and settings.rideshare_detour_address_measurement_enabled
+                            and not settings.rideshare_detour_cap_http_enabled)
     measurement = None
     if requires_measurement and not _detour_answer_already_saved(booking, body):
         consent = AddressDetourAnswer(viewer_id, body.proposal_id, body.base_version, body.accept, body.confirm_detour)
@@ -405,7 +482,14 @@ def answer(body: AnswerIn, booking_id: int,
         raise herr(404, "Бронь не найдена", "Урын һаҡлау табылманы")
     _require_answer_driver(ride, viewer_id)
     if _detour_answer_already_saved(booking, body):
+        if settings.rideshare_detour_cap_http_enabled and any(
+            proof is not None and proof.proposal_id == body.proposal_id
+            for proof in (read_detour_cap_receipt(session, booking_id, kind, body.base_version) for kind in ("pickup", "dropoff"))
+        ):
+            raise _cap_unavailable()
         return _dto(session, booking_id, ride, viewer_id, already=True)
+    if detour_consent and settings.rideshare_detour_cap_http_enabled:
+        raise _cap_unavailable()
     if not booking.meet_proposal and not body.confirm_detour:
         return _dto(session, booking_id, ride, viewer_id, already=True)
     try:
@@ -441,15 +525,7 @@ def answer(body: AnswerIn, booking_id: int,
         else:
             rideshare_detour.protect_agreed_point(booking, kind)
         values.update(_apply_values_from_proposal(kind, proposal))
-    result = session.execute(
-        update(Booking).where(Booking.id == booking.id,
-                              Booking.meet_version == body.base_version,
-                              Booking.status.in_(LIVE),
-                              Booking.meet_proposal == booking.meet_proposal)
-        .values(**values))
-    if result.rowcount == 0:
-        raise herr(409, "Место только что изменилось — посмотри ещё раз",
-                   "Урын хәҙер генә үҙгәрҙе — тағы ҡара", code="meeting_point_stale")
+    _update_answer_values(session, booking, body.base_version, values)
     session.commit()
     if body.accept:
         _push(session, booking.passenger_id, "Ответ водителя", "Йөрөтөүсөнөң яуабы",

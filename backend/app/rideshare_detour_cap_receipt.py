@@ -19,6 +19,17 @@ def read_detour_cap_receipt(
 ) -> ConfirmedDetourCap | None:
     """Read a specific stored proof. Legacy agreement JSON never creates one."""
     row = session.get(DetourCapReceipt, (booking_id, kind, proposal_version), populate_existing=True)
+    return _proof(row)
+
+
+def read_detour_cap_receipt_for_offer(session: Session, booking_id: int, offer_id: str) -> ConfirmedDetourCap | None:
+    row = session.exec(select(DetourCapReceipt).where(
+        DetourCapReceipt.booking_id == booking_id, DetourCapReceipt.offer_id == offer_id,
+    )).one_or_none()
+    return _proof(row)
+
+
+def _proof(row: DetourCapReceipt | None) -> ConfirmedDetourCap | None:
     if row is None:
         return None
     rate = DetourRate(row.rate_generation, row.rubles_per_km)
