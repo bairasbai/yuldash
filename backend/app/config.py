@@ -1,6 +1,8 @@
+from collections import Counter
 from datetime import datetime, timezone
+from typing import Annotated, Self
 
-from pydantic import Field, SecretStr, StrictInt, field_validator
+from pydantic import Field, SecretStr, StrictInt, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_JWT_SECRET = "dev-secret-change-me"
@@ -117,6 +119,8 @@ class Settings(BaseSettings):
     rideshare_detour_osrm_max_snap_meters: int | None = Field(default=None, gt=0)
     rideshare_pilot_only: bool = False
     rideshare_pilot_stop_order: dict[str, StrictInt] = Field(default_factory=dict)
+    rideshare_pilot_detour_seconds: dict[str, Annotated[StrictInt, Field(gt=0)]] = Field(default_factory=dict)
+    rideshare_pilot_detour_limit_minutes: int | None = Field(default=None, ge=30, le=40)
     rideshare_edit_stops_enabled: bool = False
     order_stuck_hours: int = 6               # заказ «в пути» дольше N часов → авто-закрытие (телефон сел)
     order_offer_stale_min: int = 3           # оффер висит дольше N минут без ответа → двигаем дальше
@@ -1049,6 +1053,19 @@ class Settings(BaseSettings):
     s3_signed_url_ttl: int = 3600   # TTL подписанного (presigned) URL, сек (по умолч. 1 час)
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @model_validator(mode="after")
+    def _validate_pilot_detours(self) -> Self:
+        branches = self.rideshare_pilot_detour_seconds
+        ranks = self.rideshare_pilot_stop_order
+        if not branches and self.rideshare_pilot_detour_limit_minutes is not None:
+            raise ValueError("RIDESHARE_PILOT_DETOUR_LIMIT_MINUTES requires RIDESHARE_PILOT_DETOUR_SECONDS")
+        if not branches.keys() <= ranks.keys():
+            raise ValueError("Every RIDESHARE_PILOT_DETOUR_SECONDS stop must be in RIDESHARE_PILOT_STOP_ORDER")
+        junctions = Counter(rank for stop, rank in ranks.items() if stop not in branches)
+        if any(junctions[ranks[stop]] != 1 for stop in branches):
+            raise ValueError("Each pilot detour must share its rank with exactly one non-detour junction")
+        return self
 
     @field_validator("chat_receipts_since", mode="before")
     @classmethod

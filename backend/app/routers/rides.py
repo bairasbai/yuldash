@@ -249,8 +249,7 @@ def create_ride(body: RideIn, user: User = Depends(current_user), session: Sessi
         if origin and destination and client_dt_to_utc(body.depart_at) >= utcnow() - timedelta(minutes=30):
             _guard_route_cities(origin, destination)
             stops = _clean_publish_stops(body.waypoints)
-            pilot = rideshare_pilot_route.active_policy()
-            if pilot is None or pilot.issue(origin, destination, body.category, stops) is None:
+            if rideshare_pilot_route.publication_issue(origin, destination, body.category, stops) is None:
                 session.rollback()
                 geo = _ride_coordinates(origin, destination)
 
@@ -313,7 +312,9 @@ def create_ride_series(body: RideSeriesIn, user: User = Depends(current_user),
                 origin, destination = body.ride.from_city.strip(), body.ride.to_city.strip()
                 _guard_route_cities(origin, destination)
                 stops = _clean_publish_stops(body.ride.waypoints)
-                rideshare_pilot_route.require_new_route(origin, destination, body.ride.category, stops)
+                rideshare_pilot_route.require_admitted(
+                    rideshare_pilot_route.publication_issue(origin, destination, body.ride.category, stops)
+                )
                 flags = _publish_flags(body.ride.comment, body.ride.pickup, stops)
                 publication.rollback()
                 prepared = _PreparedRideSeries(group, _ride_coordinates(origin, destination), stops, flags)
@@ -433,10 +434,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     # Остановки по пути — тоже открытое поле (их видит весь район, по ним выбирают, где садиться):
     # строгая проверка формы и та же модерация, что у «Где встречаемся» (18.10.2026).
     body.waypoints = series.stops if series is not None else _clean_publish_stops(body.waypoints)
-    pilot = rideshare_pilot_route.active_policy()
-    pilot_issue = pilot.issue(body.from_city, body.to_city, body.category, body.waypoints) if pilot is not None else None
-    if pilot is None:
-        rideshare_pilot_route.require_stop_order(body)
+    pilot_issue = rideshare_pilot_route.publication_issue(body.from_city, body.to_city, body.category, body.waypoints)
     timetable_json = ride_timetable.encode(body, body.stop_boarding_minutes)
     if keyed:
         flags = series.flags if series is not None else _publish_flags(body.comment, body.pickup, body.waypoints)
