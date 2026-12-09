@@ -180,7 +180,52 @@ await t.test("Конкурирующее согласие оставляет о�
   await h.settle();
   assert.deepEqual(fake.changes, ["pickup"]);
   assert.equal(posts().length, 1);
-  assert.equal(h.tree, null);
+  assert.match(text(h.tree), /Действие больше недоступно/);
+  assert.equal(button(h.tree, withdraw), undefined);
+  assert.equal(button(h.tree, "Повторить"), undefined);
+  h.unmount();
+});
+
+await t.test("После закрытия предложения пассажир видит статус без повтора команды", async () => {
+  let expired = false;
+  const { h, fake, pick, posts } = setup("passenger", (url, init, ApiError) => {
+    if (init.method === "POST") {
+      expired = true;
+      throw new ApiError(409, "Старая версия предложения");
+    }
+    if (url.includes("?")) return { receipt: { offer_id: pending.offer_id, revision: 3 } };
+    return expired ? closed : waiting;
+  });
+  await h.settle();
+  pick(accept)();
+  await h.settle();
+  assert.match(text(h.tree), /Действие больше недоступно/);
+  assert.equal(button(h.tree, accept), undefined);
+  assert.equal(button(h.tree, "Повторить"), undefined);
+  assert.equal(posts().length, 1);
+  assert.equal(fake.calls.filter(call => call.path.includes("?offer_id=")).length, 2);
+  h.unmount();
+});
+
+await t.test("Квитанция другой версии оставляет только проверку результата", async () => {
+  let writes = 0;
+  const { h, pick, posts } = setup("passenger", (url, init, ApiError) => {
+    if (init.method === "POST") {
+      writes++;
+      throw new ApiError(503, "Ответ потерян");
+    }
+    if (url.includes("?")) return { receipt: { offer_id: pending.offer_id, revision: 2, decision: "accept" } };
+    return waiting;
+  });
+  await h.settle();
+  pick(accept)();
+  await h.settle();
+  assert.match(text(h.tree), /Не получилось проверить/);
+  pick("Проверить ещё раз")();
+  await h.settle();
+  assert.equal(writes, 1);
+  assert.equal(posts().length, 1);
+  assert.equal(button(h.tree, "Повторить"), undefined);
   h.unmount();
 });
 

@@ -1,5 +1,34 @@
 import { createHash } from "node:crypto";
+import { verifyAndroidFallbackLayout } from "./android-layout-matrix.mjs";
+import { verifyPwaFallbackLayout } from "./pwa-layout-matrix.mjs";
 import { A, fault, q1, sleep, wireFrom, wireSince } from "./stand.mjs";
+
+function layoutControls(pickup, driver, pending) {
+  const copy = {
+    ru: {
+      propose: "Предложить запасную остановку", kind: "Посадка", waiting: "Ждём ответа пассажира",
+      offered: "Водитель предложил запасную остановку", withdraw: "Отозвать предложение",
+      accept: "Перейти на запасную остановку", decline: "Оставить прежнюю точку",
+    },
+    ba: {
+      propose: "Запас туҡталышты тәҡдим итергә", kind: "Ултырыу", waiting: "Юлсының яуабын көтәбеҙ",
+      offered: "Йөрөтөүсе запас туҡталышты тәҡдим итте", withdraw: "Тәҡдимде кире алырға",
+      accept: "Запас туҡталышҡа күсергә", decline: "Элекке урынды ҡалдырырға",
+    },
+  };
+  return Object.fromEntries(Object.entries(copy).map(([lang, text]) => {
+    const stop = `${text.kind} · ${pickup}`;
+    const controls = pending ? [
+      { name: driver ? "fallback-waiting" : "fallback-offered", label: driver ? text.waiting : text.offered, action: false },
+      { name: "fallback-stop", label: stop, action: false },
+      ...(driver
+        ? [{ name: "fallback-withdraw", label: text.withdraw, action: true }]
+        : [{ name: "fallback-accept", label: text.accept, action: true },
+           { name: "fallback-decline", label: text.decline, action: true }]),
+    ] : [{ name: "fallback-propose", label: `${text.propose} · ${stop}`, action: true }];
+    return [lang, controls];
+  }));
+}
 
 function readBooking(id) {
   const row = q1("SELECT status, price, seats, pay_amount, meet_version, pickup_stop, dropoff_stop, " +
@@ -19,7 +48,7 @@ async function observe(read) {
   return null;
 }
 
-export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
+export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup, userId, profiles }) {
   const path = `/bookings/${bookingId}/detour/fallback-offer`;
   const answer = `${path}/answer`;
   const driver = pair === "A" ? "browser" : "android";
@@ -50,6 +79,28 @@ export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
     row.detour_agreements_json === original.detour_agreements_json && dropoffUnchanged(row) && fareAndSeatUnchanged(row);
   let resolved = [];
 
+  async function verifyLayout(pending) {
+    if (!profiles) return;
+    await sc.step(pending ? "localized pending fallback controls" : "localized fallback offer entry", async () => {
+      const offset = await wireFrom();
+      const before = readBooking(bookingId);
+      if (pending || pair === "A") {
+        await verifyPwaFallbackLayout(sc, {
+          page, profiles, bookingId, driver: pair === "A", controls: layoutControls(pickup, pair === "A", pending),
+        });
+      }
+      if (pending || pair === "B") {
+        await verifyAndroidFallbackLayout(sc, {
+          profiles, bookingId, userId, driver: pair === "B", controls: layoutControls(pickup, pair === "B", pending),
+        });
+      }
+      const writes = (await wireSince(offset)).filter(event => event.method === "POST" &&
+        (event.path === path || event.path === answer));
+      sc.check(writes.length === 0 && JSON.stringify(readBooking(bookingId)) === JSON.stringify(before),
+        "viewing localized fallback controls leaves the offer, point, fare and seat unchanged");
+    });
+  }
+
   async function offer(revision, drop = false) {
     const offset = await wireFrom();
     if (drop) {
@@ -69,8 +120,11 @@ export async function tryAgreedFallback(sc, { pair, page, bookingId, pickup }) {
     return row.offers.at(-1).offer_id;
   }
 
+  await verifyLayout(false);
+
   await sc.step("passenger keeps the agreed point after a manual retry", async () => {
     const offerId = await offer(1, true);
+    await verifyLayout(true);
     const offset = await wireFrom();
     const armed = await fault({ mode: "before-forward", method: "POST", path: `^${answer}$`,
       untilClear: true, tag: "fallback-decline-before-write" });

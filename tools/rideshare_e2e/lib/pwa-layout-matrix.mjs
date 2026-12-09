@@ -246,6 +246,18 @@ export function verifyPwaRecoveryLayout(sc, page, { lang, theme }, run) {
     }));
 }
 
+export function verifyPwaFallbackLayout(sc, { page, profiles, bookingId, driver, controls }) {
+  return runPwaLayouts(page, profiles, async profile => {
+    await page.goto(PWA + (driver ? "/driver" : `/trip/${bookingId}`));
+    const panel = page.locator(`[data-detour-fallback="${bookingId}"]`);
+    for (const { name, label, action } of controls[profile.lang]) {
+      const control = action ? button(panel, label) : panel.getByText(label, { exact: true });
+      await inspectControl(sc, control, profile, { name, action });
+      await shot(page, `pwa-layout-${name}-${profile.lang}-${profile.theme}.png`);
+    }
+  });
+}
+
 export function verifyPwaDetourLayout(sc, { page, profiles, bookingId, driver, textByLanguage }) {
   return runPwaLayouts(page, profiles, async profile => {
     const { lang, theme } = profile;

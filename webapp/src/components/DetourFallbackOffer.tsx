@@ -37,6 +37,7 @@ function OfferCard({ bookingId, role, onChanged }: Props) {
   const [view, setView] = useState<FallbackOfferState | null>();
   const [busy, setBusy] = useState<Busy>();
   const [error, setError] = useState<string>();
+  const [outdated, setOutdated] = useState(false);
   const [recovery, setRecovery] = useState<Recovery>();
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
@@ -127,11 +128,15 @@ function OfferCard({ bookingId, role, onChanged }: Props) {
           onChangedRef.current(acceptedKind);
         }
       }
+      if (receipt !== null && !exact) throw new Error("Unexpected fallback offer receipt");
       applyView(fresh);
       const saved = Boolean(exact && (command.path === "" || exact.decision === command.body.decision));
-      const repeatAllowed = mayRepeat && mayRepeatFallbackOffer(role, command, receipt, fresh);
+      const stillAvailable = mayRepeatFallbackOffer(role, command, receipt, fresh);
+      const superseded = !saved && !stillAvailable;
+      const repeatAllowed = mayRepeat && stillAvailable;
       setRecovery(repeatAllowed ? { command, repeatAllowed: true } : undefined);
-      setError(saved || exact?.decision ? undefined : failureMessage);
+      setOutdated(superseded);
+      setError(saved || superseded ? undefined : failureMessage);
       if (!acceptedKind) onChangedRef.current();
       return repeatAllowed;
     } catch {
@@ -145,6 +150,7 @@ function OfferCard({ bookingId, role, onChanged }: Props) {
 
   async function send(command: FallbackOfferCommand, signal: AbortSignal, current: () => boolean, wasUncertain = false) {
     if (!owner || !current()) return;
+    setOutdated(false);
     if (!online()) {
       setRecovery({ command, repeatAllowed: false });
       setError(sendError());
@@ -201,7 +207,7 @@ function OfferCard({ bookingId, role, onChanged }: Props) {
   if (!owner || !isAccountSession(owner)) return null;
   const pending = view?.pending;
   const targets = role === "driver" && view?.can_propose && !pending ? view.targets : [];
-  if (!pending && !targets.length && !error && !recovery && busy !== "write" && busy !== "verify") return null;
+  if (!pending && !targets.length && !error && !recovery && !outdated && busy !== "write" && busy !== "verify") return null;
 
   const disabled = Boolean(busy || recovery || error);
   const stopKind = (kind: DetourKind) => kind === "pickup" ? appText("Посадка", "Ултырыу") : appText("Высадка", "Төшөү");
@@ -238,6 +244,7 @@ function OfferCard({ bookingId, role, onChanged }: Props) {
       {busy === "verify" && <p role="status">
         {appText("Проверяем, сохранилось ли действие", "Ғәмәл һаҡланғанмы, тикшерәбеҙ")}
       </p>}
+      {outdated && <p role="status">{appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел")}</p>}
       {error && <div role="alert">
         <p>{error}</p>
         <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={Boolean(busy)}
