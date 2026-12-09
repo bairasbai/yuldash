@@ -45,6 +45,8 @@ def _unavailable() -> DetourMeasurementUnavailable:
 
 
 def _place_key(name: str, catalog: dict) -> _PlaceKey:
+    if not isinstance(name, str):
+        raise _unavailable()
     rows = _lookup_place(catalog, name)
     if len(rows) != 1:
         raise _unavailable()
@@ -65,13 +67,15 @@ def _slot_splits(
     positions = {place: index for index, place in enumerate(axis_places)}
     splits = {}
     for slot in slots:
+        if not isinstance(slot, AddressSlot) or not isinstance(slot.edge, tuple) or len(slot.edge) != 2:
+            raise _unavailable()
         place = _place_key(slot.stop, catalog)
         if place not in axis_places[1:-1] or slot.kind not in ("pickup", "dropoff"):
             raise _unavailable()
         edge = tuple(positions.get(_place_key(name, catalog), -1) for name in slot.edge)
         target = positions[place]
         key = (place, slot.kind)
-        if len(edge) != 2 or -1 in edge or target not in edge or abs(edge[0] - edge[1]) != 1 or key in splits:
+        if -1 in edge or target not in edge or abs(edge[0] - edge[1]) != 1 or key in splits:
             raise _unavailable()
         splits[key] = max(edge)
     return splits
@@ -94,7 +98,13 @@ def resolve_address_slot(
     ride: Ride, booking: Booking, kind: DetourKind, catalog: dict, axis: AddressAxis | None = None,
 ) -> AddressRouteContext:
     """Return route slices for one supported detour in ride order, without routing."""
-    if axis is None or ride.id is None or booking.ride_id != ride.id or kind not in ("pickup", "dropoff"):
+    if ride.id is None or booking.ride_id != ride.id or kind not in ("pickup", "dropoff"):
+        raise _unavailable()
+    if not isinstance(catalog, dict) or not isinstance(ride.waypoints, str):
+        raise _unavailable()
+    if not isinstance(axis, AddressAxis) or not isinstance(axis.anchors, tuple) or not isinstance(axis.slots, tuple):
+        raise _unavailable()
+    if not all(isinstance(anchor, RoadAnchor) for anchor in axis.anchors):
         raise _unavailable()
 
     route = tuple(_place_key(name, catalog) for name in

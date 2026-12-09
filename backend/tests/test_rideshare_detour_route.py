@@ -196,12 +196,59 @@ def test_axis_representations_omit_coordinates(axis):
     assert str(A) not in repr(axis.anchors[0])
 
 
+@pytest.mark.parametrize("invalid_axis", [
+    123,
+    AddressAxis(None, ()),
+    AddressAxis(123, ()),
+    AddressAxis((None,), ()),
+])
+def test_malformed_axis_never_reaches_osrm(catalog, invalid_axis):
+    _assert_no_route(_ride(), _booking(), "pickup", catalog, invalid_axis)
+
+
+@pytest.mark.parametrize("invalid_anchor", [None, 123, RoadAnchor(None, B), RoadAnchor(123, B)])
+def test_malformed_anchor_never_reaches_osrm(catalog, axis, invalid_anchor):
+    axis = replace(axis, anchors=(axis.anchors[0], invalid_anchor, *axis.anchors[2:]))
+    _assert_no_route(_ride(), _booking(), "pickup", catalog, axis)
+
+
+@pytest.mark.parametrize("invalid_slots", [
+    None,
+    123,
+    [AddressSlot(B_IN_DISTRICT, "pickup", (B_IN_DISTRICT, "Гамма"))],
+    (None,),
+    (123,),
+    (AddressSlot(B_IN_DISTRICT, "pickup", None),),
+    (AddressSlot(B_IN_DISTRICT, "pickup", 123),),
+    (AddressSlot(B_IN_DISTRICT, "pickup", [B_IN_DISTRICT, "Гамма"]),),
+    (AddressSlot(B_IN_DISTRICT, "pickup", (B_IN_DISTRICT,)),),
+    (AddressSlot(B_IN_DISTRICT, "pickup", (B_IN_DISTRICT, "Гамма", "Дельта")),),
+    (AddressSlot(B_IN_DISTRICT, "pickup", (B_IN_DISTRICT, 123)),),
+    (AddressSlot(123, "pickup", (B_IN_DISTRICT, "Гамма")),),
+])
+def test_malformed_slots_never_reach_osrm(catalog, axis, invalid_slots):
+    axis = replace(axis, slots=invalid_slots)
+    _assert_no_route(_ride(), _booking(), "pickup", catalog, axis)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("waypoints", 123), ("waypoints", []), ("from_city", None), ("to_city", 123),
+])
+def test_malformed_ride_fields_never_reach_osrm(catalog, axis, field, value):
+    _assert_no_route(_ride(**{field: value}), _booking(), "pickup", catalog, axis)
+
+
+@pytest.mark.parametrize("invalid_catalog", [None, 123, []])
+def test_malformed_catalog_never_reaches_osrm(axis, invalid_catalog):
+    _assert_no_route(_ride(), _booking(), "pickup", invalid_catalog, axis)
+
+
 def _assert_no_route(ride, booking, kind, catalog, axis):
     def unexpected_request(request):
         pytest.fail("Ineligible routes must stop before OSRM")
 
     router = _adapter(unexpected_request)
-    with pytest.raises(DetourMeasurementUnavailable) as error:
+    with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$") as error:
         if axis is None:
             context = resolve_address_slot(ride, booking, kind, catalog)
         else:
