@@ -393,7 +393,7 @@ await runScenario(sc, async () => {
         await P.driverRow(page, passAcc.firstName).getByRole("button", { name: "Сел", exact: true }).click();
       });
     } else if (pair === "A") await P.driverBoard(page, { passenger: passAcc.firstName });
-    else await AF.driverBoard({ passenger: passAcc.firstName });
+    else await AF.driverBoard({ passenger: passAcc.firstName, cardScoped: detourConsent });
   });
   b = booking(ride.id, pid);
   sc.check(b.status === "onboard" && !!b.onboard_at, "booking onboard in DB", { status: b.status });
@@ -453,7 +453,7 @@ await runScenario(sc, async () => {
   // 9. Completion
   await sc.step("driver completes the trip", async () => {
     const complete = async () => {
-      if (pair === "B") return AF.driverComplete({ passenger: passAcc.firstName });
+      if (pair === "B") return AF.driverComplete({ passenger: passAcc.firstName, cardScoped: detourConsent });
       await P.driverOpenTrip(page, { passenger: passAcc.firstName });
       await P.tripButton(page, "Завершить поездку");
     };
@@ -475,17 +475,17 @@ await runScenario(sc, async () => {
     }
     else {
       const receipt = await P.passengerRateAndReceipt(page, { stars: 5, bookingId: b.id });
-      if (viaRequest) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA passenger receipt preserves the agreed price");
+      if (viaRequest || detourConsent) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA passenger receipt preserves the agreed price");
     }
   });
   await sc.step("driver rates passenger and opens receipt", async () => {
     if (pair === "A") {
       await P.driverRatePassenger(page, { bookingId: b.id, stars: 4 });
       const receipt = await P.driverReceipt(page, { bookingId: b.id });
-      if (viaRequest) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA driver receipt preserves the agreed price");
+      if (viaRequest || detourConsent) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA driver receipt preserves the agreed price");
     } else {
-      const receipt = await AF.driverRateAndReceipt({ passenger: passAcc.firstName, stars: 4 });
-      if (viaRequest) sc.check(receipt.some((line) => line.replace(/\s+/g, " ").includes(`${PRICE} ₽`)), "Android driver receipt preserves the agreed price");
+      const receipt = await AF.driverRateAndReceipt({ passenger: passAcc.firstName, stars: 4, cardScoped: detourConsent });
+      if (viaRequest || detourConsent) sc.check(receipt.some((line) => line.replace(/\s+/g, " ").includes(`${PRICE} ₽`)), "Android driver receipt preserves the agreed price");
     }
   });
   const ratings = q("SELECT rater_id, ratee_id, stars FROM rating WHERE booking_id = ? ORDER BY id", b.id);

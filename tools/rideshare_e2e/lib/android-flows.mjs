@@ -384,13 +384,13 @@ export async function openDriverCabinet() {
 }
 
 /** Driver cabinet: card of the passenger (by name), then the action button inside that card. */
-export async function driverCardAction({ passenger, action, confirm = null }) {
+export async function driverCardAction({ passenger, action, confirm = null, cardScoped = false }) {
   await openDriverCabinet();
   for (let i = 0; i < 10; i++) {
     const nodes = A.dump();
     const names = nodes.filter((n) => n.text === passenger);
     for (const nm of names) {
-      const act = below(nodes, nm, action, 700);
+      const act = cardScoped ? A.tripCardAction(nodes, nm, { action }) : below(nodes, nm, action, 700);
       if (act && act.box[3] < A.screenSize()[1] * 0.9) {
         A.tapXY(...A.center(act));
         log("android.driver.action", { passenger, action: String(action) });
@@ -407,7 +407,7 @@ export async function driverCardAction({ passenger, action, confirm = null }) {
   throw new Error(`driver cabinet: no «${action}» for ${passenger}`);
 }
 export const driverDecide = ({ passenger, action }) => driverCardAction({ passenger, action: new RegExp(`^${action}$`) });
-export const driverBoard = ({ passenger }) => driverCardAction({ passenger, action: /^Сел$/ });
+export const driverBoard = ({ passenger, cardScoped }) => driverCardAction({ passenger, action: /^Сел$/, cardScoped });
 
 export async function chatOpenFromInbox({ name, text = null }) {
   await goHome();
@@ -419,8 +419,8 @@ export async function chatOpenFromInbox({ name, text = null }) {
   if (ok) { A.tapXY(...A.center(ok)); await sleep(500); }
 }
 
-export async function driverComplete({ passenger }) {
-  await driverCardAction({ passenger, action: /^Открыть поездку$/ });
+export async function driverComplete({ passenger, cardScoped }) {
+  await driverCardAction({ passenger, action: /^Открыть поездку$/, cardScoped });
   await A.waitFor("Моя поездка", { timeout: 20000 });
   await A.tapText(/^Завершить$/, { what: "bottom bar complete" });
   await A.waitFor("Завершить поездку?", { timeout: 10000 });
@@ -457,7 +457,7 @@ export async function passengerHistory({ route }) {
 }
 
 /** Driver: rate the passenger in the cabinet section «Пассажиры — оцените…», then open the receipt. */
-export async function driverRateAndReceipt({ passenger, stars }) {
+export async function driverRateAndReceipt({ passenger, stars, cardScoped }) {
   await openDriverCabinet();
   const head = await A.scrollTo(/^Пассажиры — оцените/);
   let done = false;
@@ -476,7 +476,7 @@ export async function driverRateAndReceipt({ passenger, stars }) {
   A.screencap("android-driver-rated");
   log("android.driver.rated", { passenger, stars });
   // receipt from the finished booking
-  await driverCardAction({ passenger, action: /^Открыть поездку$/ });
+  await driverCardAction({ passenger, action: /^Открыть поездку$/, cardScoped });
   await A.scrollTap(/^Квитанция/);
   await A.waitFor(/Поездка завершена|Квитанция/, { timeout: 20000 });
   A.screencap("android-driver-receipt");

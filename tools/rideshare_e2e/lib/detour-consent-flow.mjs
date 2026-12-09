@@ -58,8 +58,15 @@ export async function agreePickupDetour(sc, { pair, page, booking, pickup, passe
     if (pair === "A") {
       await A.scrollTap(pickupRequest, { inScrollable: true });
       await A.scrollTap(landmark);
+      const beforeRefresh = await wireFrom();
+      const refreshed = await waitForWire(beforeRefresh, "android", "GET", detailPath);
+      sc.check(refreshed.some(event => event.status === 200),
+        "the Android detour picker stays open across a fresh booking details read");
+      await A.waitFor(landmark);
       A.screencap("android-detour-point-selected");
-      await A.tapEnabledText(requestLabel);
+      A.clickInWindow(requestLabel, "Где тебя забрать?");
+      await waitForWire(offset, "android", "POST", commandPath);
+      await A.waitFor("Моя поездка");
       await A.scrollTo(/^Ждём ответа водителя/, { inScrollable: true });
     } else {
       await page.getByRole("button", { name: pickupRequest, exact: true }).click();
