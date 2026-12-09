@@ -90,7 +90,8 @@ internal object DetourCapApi {
     ): Result<DetourCapReceipt?> {
         val address = "${path(bookingId)}/receipts/${consent.offerId}"
         val result = ApiClient.authorized("GET", address, null, owner, freshRead = true)
-        if ((result.exceptionOrNull() as? ApiException)?.status == 404) return Result.success(null)
+        val error = result.exceptionOrNull() as? ApiException
+        if (error?.status == 404 && error.detailCode == "detour_cap_unavailable") return Result.success(null)
         return result.mapCatching { parseDetourCapReceipt(it, scope, consent, kind) }
     }
 

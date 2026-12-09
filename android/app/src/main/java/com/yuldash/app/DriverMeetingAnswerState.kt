@@ -121,6 +121,7 @@ internal class DriverMeetingAnswerState(val isCurrent: () -> Boolean = { true })
         if (target != null) {
             when (val check = capCheck(target)) {
                 is DriverDetourCapCheck.Ready -> {
+                    if (check.offer.isExpired()) return
                     val consent = check.offer.consent
                     val id = target.bookingId
                     answer(scope, id, proposalId, accept, fallback,
@@ -210,10 +211,11 @@ internal fun DriverMeetingAnswerRow(
     TripAuthorityContent(::current) {
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
             val retry = state?.retryFor(b.bookingId, proposal.proposalId)
-            val canAccept = cap == null || cap == DriverDetourCapCheck.Off || cap is DriverDetourCapCheck.Ready
+            val expired = rememberDetourCapExpired((cap as? DriverDetourCapCheck.Ready)?.offer)
+            val canAccept = cap == null || cap == DriverDetourCapCheck.Off || (cap is DriverDetourCapCheck.Ready && !expired)
             DriverMeetingProposal(b, busy = busy || retry != null, isCurrent = ::current, canAccept = canAccept,
                 beforeDecision = {
-                    DriverDetourCapStatus(cap, canRefresh = target != null && !busy && retry == null) {
+                    DriverDetourCapStatus(cap, expired, canRefresh = target != null && !busy && retry == null) {
                         if (current() && target != null) scope.launch { state?.loadCap(target) }
                     }
                 },
@@ -239,7 +241,9 @@ internal fun DriverMeetingAnswerRow(
 }
 
 @Composable
-private fun DriverDetourCapStatus(cap: DriverDetourCapCheck?, canRefresh: Boolean, onRefresh: () -> Unit) {
+private fun DriverDetourCapStatus(
+    cap: DriverDetourCapCheck?, expired: Boolean, canRefresh: Boolean, onRefresh: () -> Unit,
+) {
     val message = when (cap) {
         DriverDetourCapCheck.Loading -> appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")
         DriverDetourCapCheck.Waiting -> appText("Ждём согласия пассажира", "Юлсының ризалығын көтәбеҙ")
@@ -251,7 +255,10 @@ private fun DriverDetourCapStatus(cap: DriverDetourCapCheck?, canRefresh: Boolea
         else -> return
     }
     Text(message, style = CanonCaption, color = CanonText)
-    if (cap == DriverDetourCapCheck.Waiting || cap == DriverDetourCapCheck.Unavailable) {
+    if (expired) {
+        Text(appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел"), style = CanonCaption, color = CanonMuted)
+    }
+    if (expired || cap == DriverDetourCapCheck.Waiting || cap == DriverDetourCapCheck.Unavailable) {
         TextButton(onClick = onRefresh, enabled = canRefresh, modifier = Modifier.heightIn(min = 48.dp)) {
             Text(appText("Проверить ещё раз", "Тағы бер тикшерергә"), style = CanonCaption, color = CanonGreen2)
         }

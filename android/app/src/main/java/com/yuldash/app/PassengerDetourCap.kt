@@ -137,7 +137,7 @@ internal fun rememberPassengerDetourCap(
                 view, busy, enabled, onRefresh = { launch(::read) },
                 onQuote = { if (view == PassengerCapView.Required(null)) launch(::quote) },
                 onAccept = { offer ->
-                    if (view == PassengerCapView.Required(offer) && !offer.passengerConfirmed) {
+                    if (view == PassengerCapView.Required(offer) && !offer.passengerConfirmed && !offer.isExpired()) {
                         launch { accept(offer) }
                     }
                 },
@@ -183,12 +183,18 @@ private fun PassengerDetourCapContent(
                         enabled = canAct, style = AppButtonStyle.Secondary,
                     )
                 } else {
+                    val expired = rememberDetourCapExpired(offer)
                     val amount = kopToRub(offer.maximumRubles.toLong() * 100L)
                     Text(
                         appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма") + " · " + amount,
                         style = CanonBodyStrong, color = CanonText,
                     )
-                    if (offer.passengerConfirmed) {
+                    if (expired) {
+                        Text(
+                            appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел"),
+                            modifier = announcement, style = CanonCaption, color = CanonMuted,
+                        )
+                    } else if (offer.passengerConfirmed) {
                         Text(
                             appText("Пассажир согласился с максимумом", "Юлсы иң ҙур суммаға ризалашты"),
                             modifier = announcement, style = CanonCaption, color = CanonMuted,

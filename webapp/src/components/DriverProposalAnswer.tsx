@@ -8,6 +8,7 @@ import {
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { useLang } from "../i18n/lang";
 import { requestFareLabel } from "../utils/format";
+import { useDetourCapExpired } from "../utils/useDetourCapExpired";
 
 type AnswerBooking = Pick<DriverBookingRow, "booking_id" | "status" | "meeting_proposal" | "meeting_version">;
 interface Answer {
@@ -72,15 +73,17 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
   }, [b.booking_id, owner, proposalId, showCap, snapshot, version]);
   useEffect(() => { void loadCap(); }, [loadCap]);
 
+  const capCheck = capResult?.snapshot === snapshot ? capResult.check : undefined;
+  const expired = useDetourCapExpired(capCheck?.stage === "ready" ? capCheck.offer.expiresAt : undefined);
   if (!owner || !isAccountSession(owner) || !proposal || (b.status !== "confirmed" && b.status !== "onboard")) return null;
   const { error, retry, saved } = result?.snapshot === snapshot ? result : {};
   if (saved) return null;
-  const capCheck = capResult?.snapshot === snapshot ? capResult.check : undefined;
-  const canAccept = !fallback || capCheck?.stage === "off" || capCheck?.stage === "ready";
+  const canAccept = !fallback || capCheck?.stage === "off" || (capCheck?.stage === "ready" && !expired);
 
   function answer(accept: boolean) {
     if (!proposal || (accept && !canAccept)) return;
     const offer = accept && capCheck?.stage === "ready" ? capCheck.offer : null;
+    if (offer && offer.expiresAt <= Date.now()) return;
     void send({ proposal_id: proposal.proposal_id, base_version: version, accept,
       detour: Boolean(fallback), ...(fallback && accept ? { confirm_detour: true } : {}),
       cap: offer ? { cap_offer_id: offer.offer_id, cap_maximum_rubles: offer.maximum_rubles, kind: proposal.kind } : undefined });
@@ -126,7 +129,7 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
           setResult({ snapshot, saved: true });
           onDone();
         } else {
-          const retryExact = uncertain && (same || receipt.status === "rejected");
+          const retryExact = uncertain && same;
           setResult({ snapshot, error: message, retry: retryExact ? command : undefined });
           if (!retryExact) {
             if (same) void loadCap();
@@ -186,9 +189,11 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
       {fallback && (capCheck?.stage === "loading" || !capCheck) && (
         <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>
       )}
-      {fallback && (capCheck?.stage === "waiting" || capCheck?.stage === "unavailable") && (
+      {fallback && (expired || capCheck?.stage === "waiting" || capCheck?.stage === "unavailable") && (
         <>
-          {capCheck.stage === "waiting"
+          {expired
+            ? <p className="muted" role="status">{appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел")}</p>
+            : capCheck?.stage === "waiting"
             ? <p className="muted" role="status">{appText("Ждём согласия пассажира", "Юлсының ризалығын көтәбеҙ")}</p>
             : <p className="form-error" role="alert">
                 {appText("Не получилось проверить сумму заезда", "Өҫтәмә инеү суммаһын тикшереп булманы")}

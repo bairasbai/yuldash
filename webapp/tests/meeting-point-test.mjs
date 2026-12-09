@@ -696,5 +696,35 @@ await test('неизвестный режим блокирует согласи�
   cleanup();
 });
 
+await test('истёкшая оферта выключает согласие в обеих ролях без отправки', async () => {
+  for (const driver of [false,true]) {
+    h.reset();
+    const posts = [];
+    h.detour = async (path,owner,opts) => {
+      if (opts.method === 'POST') { posts.push(path); throw new Error('unexpected write'); }
+      if (path.startsWith(paidPath+'?')) {
+        return {...paidOffer,passenger_confirmed:driver,expires_at:'2000-01-01T00:00:00'};
+      }
+      return {cap_mode:'required'};
+    };
+    const ui = driver ? DriverAnswer : PassengerCap;
+    const props = driver ? {b:paidBooking,onDone(){}} : {...passengerProps,onChanged(){}};
+    render(ui,props); const cleanup = await effects();
+    const tree = render(ui,props);
+    assert.ok(textOf(tree).includes('Действие больше недоступно'));
+    assert.ok(action(tree,'Проверить ещё раз'));
+    if (driver) {
+      const agree = action(tree,'Подтвердить заезд');
+      assert.equal(agree?.props.disabled,true);
+      agree.props.onClick();
+      assert.equal(action(tree,'Оставить прежнее')?.props.disabled,false);
+    } else {
+      assert.equal(action(tree,'Согласиться с максимумом'),undefined);
+    }
+    assert.deepEqual(posts,[]);
+    cleanup();
+  }
+});
+
 if (failures) { console.log(`\nПРОВАЛЕНО: ${failures}`); process.exit(1); }
 console.log('\nВСЁ СОШЛОСЬ');

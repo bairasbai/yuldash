@@ -7,6 +7,7 @@ import {
 } from "../api/bookingDetour";
 import { useLang } from "../i18n/lang";
 import { requestFareLabel } from "../utils/format";
+import { useDetourCapExpired } from "../utils/useDetourCapExpired";
 import type { TripPassOwner } from "../utils/tripPass";
 
 type CapView =
@@ -91,6 +92,7 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
   }
 
   function accept(offer: DetourCapOffer) {
+    if (offer.expiresAt <= Date.now()) return;
     void run(async (signal, scope) => {
       try {
         return { stage: "required", offer: await acceptDetourCap(bookingId, owner, signal, scope, offer) };
@@ -108,8 +110,9 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
     });
   }
 
-  if (!isAccountSession(owner) || view?.stage === "off" || view?.stage === "completed") return null;
   const offer = view?.stage === "required" ? view.offer : null;
+  const expired = useDetourCapExpired(offer?.expiresAt);
+  if (!isAccountSession(owner) || view?.stage === "off" || view?.stage === "completed") return null;
   return (
     <div className="list-row__sub" style={{ display: "grid", gap: 8 }}>
       {busy && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
@@ -127,7 +130,9 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
           <p className="act-card__text">
             {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {requestFareLabel(offer.maximum_rubles)}
           </p>
-          {offer.passenger_confirmed
+          {expired
+            ? <p className="muted" role="status">{appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел")}</p>
+            : offer.passenger_confirmed
             ? <p className="muted" role="status">{appText("Пассажир согласился с максимумом", "Юлсы иң ҙур суммаға ризалашты")}</p>
             : <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={busy} onClick={() => accept(offer)}>
                 {appText("Согласиться с максимумом", "Иң ҙур суммаға ризалашыу")}
