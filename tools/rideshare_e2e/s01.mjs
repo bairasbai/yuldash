@@ -4,13 +4,15 @@
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
 import { correctBoarding, driverDeclines, passengerCancels } from "./lib/decision-flow.mjs";
+import { agreePickupDetour, detourLayoutLabels, fulfillPickupDetour, requestDetourInBooking, setDetourTimetable } from "./lib/detour-consent-flow.mjs";
+import { tryAgreedFallback } from "./lib/detour-fallback-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
 import { checkDriverCabinetWindow, checkDriverReceiptWindow } from "./lib/receipt-contact-window.mjs";
 import { enterAndroidMeetingNotes, enterPwaMeetingNotes, verifyMeetingContactBoundary } from "./lib/meeting-contact-privacy.mjs";
-import { verifyAndroidLayoutPhase, verifyAndroidPublicationLayout, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
-import { verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
+import { verifyAndroidDetourLayout, verifyAndroidLayoutPhase, verifyAndroidPublicationLayout, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
+import { verifyPwaDetourLayout, verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
@@ -37,28 +39,38 @@ const layoutRecovery = mode === "client-layout-recovery-before" || mode === "cli
 const tripLayout = mode === "client-layout" || mode === "client-layout-request";
 const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
+const detourConsent = mode === "detour-consent";
+const detourFallback = detourConsent && process.env.RSACC_DETOUR_FALLBACK === "1";
+const fallbackProfiles = detourFallback && process.env.RSACC_DETOUR_FALLBACK_LAYOUT === "matrix"
+  ? ["ru", "ba"].flatMap(lang => ["light", "dark"].map(theme => ({ lang, theme })))
+  : undefined;
+const closeDetourIntake = detourConsent && process.env.RSACC_CLOSE_DETOUR_REQUESTS === "1";
+const detourLayout = closeDetourIntake && ["1", "matrix"].includes(process.env.RSACC_DETOUR_LAYOUT);
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
 const layoutProfile = {
   lang: process.env.RSACC_LAYOUT_LANG ?? (publicationLayout ? "ru" : "ba"),
   theme: process.env.RSACC_LAYOUT_THEME ?? "dark",
 };
-if ((layoutRecovery || publicationLayout) && (!["ru", "ba"].includes(layoutProfile.lang) ||
+if ((layoutRecovery || publicationLayout || detourLayout) && (!["ru", "ba"].includes(layoutProfile.lang) ||
     !["light", "dark"].includes(layoutProfile.theme))) {
   throw new Error("Choose a supported layout language and theme");
 }
-if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe) && process.argv[4] !== "pilot") {
+const detourProfiles = process.env.RSACC_DETOUR_LAYOUT === "matrix"
+  ? ["ru", "ba"].flatMap(lang => ["light", "dark"].map(theme => ({ lang, theme })))
+  : [layoutProfile];
+if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
 }
-const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe ? undefined : mode;
+const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent ? undefined : mode;
 const passportStages = {
   "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
 };
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
-const requirement = layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
+const requirement = detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }) });
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }), ...(detourFallback && { detourFallback: true }), ...(fallbackProfiles && { fallbackAppearances: fallbackProfiles }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
 const pilot = process.argv[4] === "pilot";
 const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
@@ -170,16 +182,19 @@ await runScenario(sc, async () => {
   await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
-  const depart = ufaClock(20, deviceZone);
+  const nextDeparture = ufaClock(20, deviceZone);
+  const depart = detourConsent && nextDeparture.hh === 23 && nextDeparture.mm >= 40 ? ufaClock(65, deviceZone) : nextDeparture;
+  const setTimetable = detourConsent ? () => setDetourTimetable(pair, page, R.stops, depart.date) : undefined;
 
   // 1. Publication
   await sc.step("publish ride with two stops", async () => {
     if (pair === "A") {
-      await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date, seats: 3, price: PRICE, stops: R.stops });
+      await P.publishRide(page, { from: R.from, to: R.to, pickupChip: R.pickupChip, departAt: depart.date,
+        seats: 3, price: PRICE, stops: R.stops, beforePublish: setTimetable });
     } else {
       const publish = (lang, beforePublish) => AF.publishRide({
         from: R.from, to: R.to, stops: R.stops, hh: depart.hh, mm: depart.mm, day: depart.day,
-        seats: 3, price: PRICE, lang, beforePublish,
+        seats: 3, price: PRICE, lang, beforePublish: beforePublish ?? setTimetable,
       });
       if (publicationLayout) await verifyAndroidPublicationLayout(sc, layoutProfile, publish);
       else await publish();
@@ -196,6 +211,10 @@ await runScenario(sc, async () => {
     "published departure matches the planned minute", { stored: ride.depart_at, planned: depart.date.toISOString() });
   sc.check(ride.price === PRICE && ride.waypoints === R.stops.join(" | ") && ride.seats_left === 3 && ride.status === "active",
     "ride stored with both stops, 3 seats, price", { ride_id: ride.id, waypoints: ride.waypoints, seats_left: ride.seats_left });
+  if (detourConsent) {
+    sc.check(JSON.stringify(JSON.parse(ride.stop_boarding_minutes_json || "[]")) === "[10,20]",
+      "pilot detour ride stores both boarding times");
+  }
   if (publicationLayout) {
     sc.check(q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ?", userIdOf(driverAcc)).n === 1,
       "the driver published exactly one ride");
@@ -250,8 +269,9 @@ await runScenario(sc, async () => {
       }
     });
     await sc.step("choose pickup/dropoff and book", async () => {
-      const configureMeetingPoints = meetingPrivacy ? () => pair === "A"
-        ? enterAndroidMeetingNotes(meetingNotes) : enterPwaMeetingNotes(page, meetingNotes) : undefined;
+      const configureMeetingPoints = detourConsent ? () => requestDetourInBooking(pair, page)
+        : meetingPrivacy ? () => pair === "A"
+          ? enterAndroidMeetingNotes(meetingNotes) : enterPwaMeetingNotes(page, meetingNotes) : undefined;
       if (pair === "A") await AF.chooseStopsAndBook({ pickup, dropoff, configureMeetingPoints });
       else await P.bookRide(page, { pickup, dropoff, configureMeetingPoints });
     });
@@ -344,6 +364,31 @@ await runScenario(sc, async () => {
   }
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
   if (tripLayout) await layoutPhase("confirmed", { bookingId: b.id });
+  if (detourLayout) {
+    await sc.step("detour controls in the selected language and theme", async () => {
+      const offset = await wireFrom();
+      await verifyPwaDetourLayout(sc, {
+        page, profiles: detourProfiles, bookingId: b.id, driver: pair === "A", textByLanguage: detourLayoutLabels,
+      });
+      await verifyAndroidDetourLayout(sc, {
+        selectedProfiles: detourProfiles, driver: pair === "B", bookingId: b.id, userId: userIdOf(passAcc),
+        textByLanguage: detourLayoutLabels,
+        reopen: () => AF.openMyBooking({ route, status: "Подтверждена", action: /^Открыть поездку$/, cardText: `${PRICE} ₽` }),
+      });
+      const writes = (await wireSince(offset)).filter(event => event.method === "POST" &&
+        (event.path === `/bookings/${b.id}/meeting-point` || event.path === `/rides/${ride.id}/close-detour-requests`));
+      sc.check(writes.length === 0, "inspecting the localized detour controls submits neither command");
+    });
+  }
+  if (detourConsent) {
+    await agreePickupDetour(sc, {
+      pair, page, booking: b, pickup, passenger: passAcc.firstName, closeIntake: closeDetourIntake, rideId: ride.id,
+    });
+  }
+  if (detourFallback) await tryAgreedFallback(sc, {
+    pair, page, bookingId: b.id, pickup, profiles: fallbackProfiles,
+    userId: pair === "A" ? userIdOf(passAcc) : undefined,
+  });
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
@@ -385,7 +430,7 @@ await runScenario(sc, async () => {
         await P.driverRow(page, passAcc.firstName).getByRole("button", { name: "Сел", exact: true }).click();
       });
     } else if (pair === "A") await P.driverBoard(page, { passenger: passAcc.firstName });
-    else await AF.driverBoard({ passenger: passAcc.firstName });
+    else await AF.driverBoard({ passenger: passAcc.firstName, cardScoped: detourConsent });
   });
   b = booking(ride.id, pid);
   sc.check(b.status === "onboard" && !!b.onboard_at, "booking onboard in DB", { status: b.status });
@@ -440,10 +485,12 @@ await runScenario(sc, async () => {
     return verifyColdPassport(b, route);
   }
 
+  if (detourConsent && !detourFallback) await fulfillPickupDetour(sc, { pair, page, booking: b });
+
   // 9. Completion
   await sc.step("driver completes the trip", async () => {
     const complete = async () => {
-      if (pair === "B") return AF.driverComplete({ passenger: passAcc.firstName });
+      if (pair === "B") return AF.driverComplete({ passenger: passAcc.firstName, cardScoped: detourConsent });
       await P.driverOpenTrip(page, { passenger: passAcc.firstName });
       await P.tripButton(page, "Завершить поездку");
     };
@@ -465,17 +512,17 @@ await runScenario(sc, async () => {
     }
     else {
       const receipt = await P.passengerRateAndReceipt(page, { stars: 5, bookingId: b.id });
-      if (viaRequest) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA passenger receipt preserves the agreed price");
+      if (viaRequest || detourConsent) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA passenger receipt preserves the agreed price");
     }
   });
   await sc.step("driver rates passenger and opens receipt", async () => {
     if (pair === "A") {
       await P.driverRatePassenger(page, { bookingId: b.id, stars: 4 });
       const receipt = await P.driverReceipt(page, { bookingId: b.id });
-      if (viaRequest) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA driver receipt preserves the agreed price");
+      if (viaRequest || detourConsent) sc.check(receipt.replace(/\s+/g, " ").includes(`${PRICE} ₽`), "PWA driver receipt preserves the agreed price");
     } else {
-      const receipt = await AF.driverRateAndReceipt({ passenger: passAcc.firstName, stars: 4 });
-      if (viaRequest) sc.check(receipt.some((line) => line.replace(/\s+/g, " ").includes(`${PRICE} ₽`)), "Android driver receipt preserves the agreed price");
+      const receipt = await AF.driverRateAndReceipt({ passenger: passAcc.firstName, stars: 4, cardScoped: detourConsent });
+      if (viaRequest || detourConsent) sc.check(receipt.some((line) => line.replace(/\s+/g, " ").includes(`${PRICE} ₽`)), "Android driver receipt preserves the agreed price");
     }
   });
   const ratings = q("SELECT rater_id, ratee_id, stars FROM rating WHERE booking_id = ? ORDER BY id", b.id);

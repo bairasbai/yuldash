@@ -12,7 +12,10 @@ from .ride_stops import _lookup_place, _place_keys, split_raw
 from .schemas import RideIn
 
 
-RouteIssue = Literal["pilot_route_unavailable", "pilot_route_stop_unknown", "pilot_route_backtracking"]
+RouteIssue = Literal[
+    "pilot_route_unavailable", "pilot_route_stop_unknown", "pilot_route_backtracking",
+    "pilot_route_detours_unavailable", "pilot_route_too_many_detours", "pilot_route_detour_time_limit",
+]
 ROUTE_REFUSALS: dict[RouteIssue, tuple[int, str, str]] = {
     "pilot_route_unavailable": (
         403, "Этот маршрут пока не открыт в Попутке. Выбери остановки пилотного маршрута.",
@@ -25,6 +28,18 @@ ROUTE_REFUSALS: dict[RouteIssue, tuple[int, str, str]] = {
     "pilot_route_backtracking": (
         400, "Расставь остановки по ходу поездки, без повторов и возврата назад.",
         "Туҡталыштарҙы юл ыңғайына теҙ. Ҡабатлама һәм кире боролма.",
+    ),
+    "pilot_route_detours_unavailable": (
+        403, "Заезды на этом маршруте пока недоступны.",
+        "Был маршрутта өҫтәмә инеүҙәр әлегә мөмкин түгел.",
+    ),
+    "pilot_route_too_many_detours": (
+        400, "На один рейс можно добавить не больше двух заездов.",
+        "Бер рейсҡа ике өҫтәмә инеүҙән артығын өҫтәп булмай.",
+    ),
+    "pilot_route_detour_time_limit": (
+        400, "Заезды займут слишком много времени. Убери один из заездов.",
+        "Өҫтәмә инеүҙәр оҙаҡҡа һуҙыла. Берәйһен алып ташла.",
     ),
 }
 
@@ -43,7 +58,8 @@ class PilotRoute:
         matches = [stop for stop, aliases in self.aliases.items() if keys & aliases]
         return matches[0] if len(matches) == 1 else None
 
-    def issue(self, from_city: str, to_city: str, category: RideCategory, waypoints: str = "") -> RouteIssue | None:
+    def issue(self, from_city: str, to_city: str, category: RideCategory, waypoints: str = "",
+              *, publication: bool = False) -> RouteIssue | None:
         if category in (RideCategory.parcel, RideCategory.cargo):
             return None
         start = self.resolve(from_city)
@@ -63,6 +79,22 @@ class PilotRoute:
         positions = [self.ranks[stop] for stop in stops]
         if len(set(stops)) != len(stops) or positions != sorted(positions, reverse=self.ranks[start] > self.ranks[end]):
             return "pilot_route_backtracking"
+        if publication and settings.rideshare_pilot_detour_limit_minutes is not None:
+            return self.detour_issue(stops[1:-1], settings.rideshare_pilot_detour_limit_minutes)
+        return None
+
+    def detour_issue(self, waypoints: list[str], limit_minutes: int) -> RouteIssue | None:
+        branches = settings.rideshare_pilot_detour_seconds
+        # Only intermediate detours leave the main road and rejoin it.
+        detours = [stop for stop in waypoints if stop in branches]
+        branch_ranks = {self.ranks[stop] for stop in detours}
+        relevant = (stop for stop, rank in self.ranks.items() if rank in branch_ranks)
+        if any(len(_lookup_place(self.catalog, stop)) != 1 or self.resolve(stop) != stop for stop in relevant):
+            return "pilot_route_detours_unavailable"
+        if len(detours) > 2:
+            return "pilot_route_too_many_detours"
+        if sum(branches[stop] for stop in detours) > limit_minutes * 60:
+            return "pilot_route_detour_time_limit"
         return None
 
     def allows_route(self, route) -> bool:
@@ -109,8 +141,14 @@ def require_new_route(from_city: str, to_city: str, category: RideCategory, wayp
 
 
 def require_stop_order(ride: Ride | RideIn) -> None:
+    require_admitted(publication_issue(ride.from_city, ride.to_city, ride.category, ride.waypoints))
+
+
+def publication_issue(from_city: str, to_city: str, category: RideCategory, waypoints: str) -> RouteIssue | None:
+    """Validate the proposed route, without applying new limits to existing rides."""
     policy = active_policy()
     if policy is None and settings.rideshare_pilot_stop_order:
         policy = _build_policy(snapshot_cached(), strict=False)
     if policy is not None:
-        require_admitted(policy.issue(ride.from_city, ride.to_city, ride.category, ride.waypoints))
+        return policy.issue(from_city, to_city, category, waypoints, publication=True)
+    return None

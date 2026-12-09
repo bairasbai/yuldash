@@ -16,7 +16,8 @@ const mocks = {
     export function useRef(v){const f=active(),i=f.cursor++;return f.slots[i]??={current:v};}
     export function useMemo(fn,deps){const f=active(),i=f.cursor++;if(!eq(f.deps[i],deps)){f.deps[i]=deps;f.slots[i]=fn();}return f.slots[i];}
     export const useCallback=(fn,deps)=>useMemo(()=>fn,deps);
-    export function useEffect(fn,deps){const f=active(),i=f.cursor++;if(!eq(f.deps[i],deps)){f.deps[i]=deps;f.effects.push(()=>{f.cleanups[i]?.();f.cleanups[i]=fn();});}}`,
+    export function useEffect(fn,deps){const f=active(),i=f.cursor++;if(!eq(f.deps[i],deps)){f.deps[i]=deps;f.effects.push(()=>{f.cleanups[i]?.();f.cleanups[i]=fn();});}}
+    export const useLayoutEffect=useEffect;`,
   "react/jsx-runtime": `export const Fragment="fragment";export const jsx=(type,props,key)=>({type,props:props??{},key});export const jsxs=jsx;`,
   // Шторка рисуется в <body> через портал (useSheetExit): здесь портал отдаёт разметку как есть.
   "react-dom": `export const createPortal=(node)=>node;`,
@@ -25,6 +26,7 @@ const mocks = {
   auth: `export const useAuth=()=>globalThis.__ownBookingsHarness.auth;`,
   lang: `export const useLang=()=>({lang:globalThis.__ownBookingsHarness.lang,appText:(ru,ba)=>globalThis.__ownBookingsHarness.lang==="ba"?ba:ru});`,
   client: `export const getSessionGeneration=()=>globalThis.__ownBookingsHarness.generation;export class ApiError extends Error{}
+    export const getAccountSession=()=>null, apiCommand=async()=>{throw new Error("unexpected detour request")};
     export const isAccountSession=owner=>owner.generation===getSessionGeneration() && owner.userId===globalThis.__ownBookingsHarness.auth.user?.id;`,
   replacement: `export const fetchReplacementRides=async()=>({state:"unavailable",seats:0,items:[]});`,
   commands: bookingCommandStub(`export const createBooking=body=>{const h=globalThis.__ownBookingsHarness;h.posts.push(body);return h.book(body);};`),
@@ -89,7 +91,7 @@ const suffixes = {
   "/utils/useDriverStages":"stageHook", "/components/DriverStageRecovery":"stageRecovery", "/components/PassengerTripStatus":"passengerStatus",
   "/api/bookingDecisions":"decisions", "/utils/bookingCommandStore":"decisionStore",
   "/api/rideshareReplacement":"replacement",
-  "/api/client":"client", "/api/bookings":"bookings", "/api/bookingCommands":"commands", "/api/geo":"geo", "/api/medical":"medical", "/api/rides":"rides", "/auth/AuthProvider":"auth", "/i18n/lang":"lang",
+  "/api/client":"client", "./client":"client", "/api/bookings":"bookings", "/api/bookingCommands":"commands", "/api/geo":"geo", "/api/medical":"medical", "/api/rides":"rides", "/auth/AuthProvider":"auth", "/i18n/lang":"lang",
   "/features":"features", "/ComingSoon":"soon",
   "/analytics":"analytics", "/cabinetUi":"cabinet", "/Icons":"icons", "/components/States":"states",
   "/ConsentsScreen":"header", "/YandexMap":"map", "/components/StatusPill":"status",

@@ -6,7 +6,7 @@
 //  нечем. А звёзды оценки висели и у тех, кто ещё едет, и у отменённых: сервер такую оценку
 //  отклоняет, человек жал звезду и читал «Оценка не ушла».
 //
-//  Стало как в Android (ProfileScreen.kt, ridingBookings / ratableBookings):
+//  Стало как в Android (DriverActivePassengerBookings.kt / ProfileScreen.kt):
 //   • «Едут с тобой» — подтверждённые и «в пути», у каждой «Открыть поездку» → /trip/{id};
 //   • «Пассажиры — оцените после поездки» — только завершённые, звёзды и возврат к поездке;
 //   • отменённых и ждущих ответа в этом блоке нет.
@@ -31,7 +31,7 @@ async function open(lang, rows = ROWS) {
       "/i18n/lang": langMock(lang),
       "/api/bookings": `export const answerMeetingPoint=async()=>({});export const fetchDriverBookings=async()=>globalThis.__dpRows;export const markNoShow=async()=>({});export const markArriving=async()=>({});export const rateBooking=async()=>({});`,
       "/utils/useDriverStages": `export const useDriverStages=()=>({ready:true,busy:false,pending:[]});`,
-      "/api/client": `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"fixture";`,
+      "/api/client": `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"fixture"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
     },
   });
   globalThis.__dpRows = rows;
@@ -197,7 +197,7 @@ const CABINET_DRIVER = `import { ApiError } from "../api/client";
     globalThis.__cabRides=globalThis.__cabRides.map(r=>r.id===id?{...r,status}:r);
     globalThis.__cabRows=globalThis.__cabRows.map(r=>r.ride_id!==id?r:{...r,status:status==="done"&&r.status==="pending"?"cancelled":status});return {};};
   export const cancelRide=async id=>change("drop",id,"cancelled");export const completeRide=async id=>change("finish",id,"done");`;
-const CABINET_CLIENT = `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"cabinet";`;
+const CABINET_CLIENT = `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"cabinet"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`;
 const cabSettle = async h => { globalThis.__sh = h.state; await h.settle(); };
 const pendingCard = (tree, id) => all(tree).find(n => n.key === id && n.props.className === "act-card");
 const rideCard = (tree, id) => all(tree).find(n => n.key === id && n.props.className === "driver-ride");
@@ -467,16 +467,21 @@ await t.test("перечитывание отменяет прошлый зап�
 });
 
 await t.test("надписи совпадают с Android слово в слово", () => {
-  const kt = ROOT + "../android/app/src/main/java/com/yuldash/app/ProfileScreen.kt";
-  if (!existsSync(kt)) return console.log("    (Android рядом нет — сверка пропущена)");
-  const src = readFileSync(kt, "utf8");
+  const android = ROOT + "../android/app/src/main/java/com/yuldash/app/";
+  const profile = android + "ProfileScreen.kt";
+  if (!existsSync(profile)) return console.log("    (Android рядом нет — сверка пропущена)");
+  const profileSource = readFileSync(profile, "utf8");
+  const activeSource = readFileSync(android + "DriverActivePassengerBookings.kt", "utf8");
+  assert.match(profileSource, /DriverActivePassengerBookings\(/);
   for (const s of [
     'appText("Едут с тобой", "Һинең менән баралар")',
     'appText("Открыть поездку", "Сәфәрҙе асыу")',
     '"Поездка ещё не закончилась. Оценить сможешь, когда завершишь рейс."',
     '"Сәфәр әле тамамланманы. Рейсты тамамлағас баһалай алаһың."',
+  ]) assert.ok(activeSource.includes(s), "в Android нет: " + s);
+  assert.ok(profileSource.includes(
     'appText("Пассажиры — оцените после поездки", "Пассажирҙар — сәфәрҙән һуң баһалағыҙ")',
-  ]) assert.ok(src.includes(s), "в Android нет: " + s);
+  ));
 });
 
 t.done();

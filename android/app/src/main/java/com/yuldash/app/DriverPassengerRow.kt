@@ -73,6 +73,7 @@ internal fun PassengerRow(b: DriverBookingDto) {
 internal fun DriverMeetingProposal(
     b: DriverBookingDto,
     busy: Boolean = false,
+    isCurrent: () -> Boolean = { true },
     onAnswer: (accept: Boolean) -> Unit,
 ) {
     val proposal = b.meetingProposal ?: return
@@ -80,7 +81,9 @@ internal fun DriverMeetingProposal(
     val context = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxWidth().padding(top = CanonSpace.xs), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
         Text(
-            if (proposal.clear && proposal.kind == "dropoff") appText("Пассажир просит убрать точное место высадки", "Пассажир төшөүҙең теүәл урынын алып ташлауҙы һорай")
+            if (proposal.detourFallback != null && proposal.kind == "dropoff") appText("Заезд для высадки", "Төшөү өсөн өҫтәмә инеү")
+            else if (proposal.detourFallback != null) appText("Заезд для посадки", "Ултырыу өсөн өҫтәмә инеү")
+            else if (proposal.clear && proposal.kind == "dropoff") appText("Пассажир просит убрать точное место высадки", "Пассажир төшөүҙең теүәл урынын алып ташлауҙы һорай")
             else if (proposal.clear) appText("Пассажир просит убрать точное место посадки", "Пассажир ултырыуҙың теүәл урынын алып ташлауҙы һорай")
             else if (proposal.kind == "dropoff") appText("Пассажир просит высадить в другом месте", "Пассажир башҡа урында төшөрөүҙе һорай")
             else appText("Пассажир просит встретиться в другом месте", "Пассажир башҡа урында осрашыуҙы һорай"),
@@ -89,6 +92,10 @@ internal fun DriverMeetingProposal(
         if (proposal.clear) {
             Text(if (proposal.kind == "dropoff") appText("Точную точку и пояснение уберём. Место высадки по маршруту останется прежним; детали можно уточнить в чате.", "Теүәл нөктәне һәм аңлатманы алып ташлаясаҡбыҙ. Маршрут буйынса төшөү урыны үҙгәрмәй; ентеклектәрҙе чатта асыҡларға мөмкин.")
                  else appText("Точную точку и пояснение уберём. Место посадки по маршруту останется прежним; детали можно уточнить в чате.", "Теүәл нөктәне һәм аңлатманы алып ташлаясаҡбыҙ. Маршрут буйынса ултырыу урыны үҙгәрмәй; ентеклектәрҙе чатта асыҡларға мөмкин."), style = CanonCaption, color = CanonMuted)
+        }
+        proposal.detourFallback?.let { fallback ->
+            val label = appText("Запасная остановка", "Запас туҡталыш")
+            Text("$label · $fallback", style = CanonCaption, color = CanonMuted)
         }
         if (!proposal.clear && proposal.note.isNotBlank()) Text(proposal.note, style = CanonCaption, color = CanonMuted)
         if (!proposal.clear && proposal.lat != null && proposal.lng != null) {
@@ -99,6 +106,7 @@ internal fun DriverMeetingProposal(
                 modifier = Modifier.heightIn(min = 48.dp).clickable(
                     onClickLabel = appText("Показать предлагаемое место на карте", "Тәҡдим ителгән урынды картала күрһәтеү"),
                 ) {
+                    if (!isCurrent()) return@clickable
                     val uri = android.net.Uri.parse(
                         "geo:${proposal.lat},${proposal.lng}?q=${proposal.lat},${proposal.lng}(" + android.net.Uri.encode(label) + ")")
                     runCatching {
@@ -110,13 +118,17 @@ internal fun DriverMeetingProposal(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Button(
-                onClick = { onAnswer(true) }, enabled = !busy,
+                onClick = { if (isCurrent()) onAnswer(true) }, enabled = !busy,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = CanonFieldShape,
                 colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
-            ) { Text(appText("Согласиться", "Ризалашыу"), fontWeight = FontWeight.Bold) }
+            ) {
+                val label = if (proposal.detourFallback != null) appText("Подтвердить заезд", "Өҫтәмә инеүҙе раҫлау")
+                else appText("Согласиться", "Ризалашыу")
+                Text(label, fontWeight = FontWeight.Bold)
+            }
             OutlinedButton(
-                onClick = { onAnswer(false) }, enabled = !busy,
+                onClick = { if (isCurrent()) onAnswer(false) }, enabled = !busy,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = CanonFieldShape,
             ) { Text(appText("Оставить прежнее", "Иҫкене ҡалдырыу"), color = CanonMuted) }

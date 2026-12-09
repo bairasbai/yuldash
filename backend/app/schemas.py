@@ -206,3 +206,10 @@ class RideOut(BaseModel):
     # Деликатный opt-in сигнал: водитель указала пол «женщина». True только для female;
     # male и «не указан» дают False (мужской пол не выпячиваем, приватность водителя).
     driver_is_woman: bool = False
+
+
+class DriverRideOut(RideOut):
+    """Driver-only controls and saved state for the owner's ride."""
+
+    can_close_detour_requests: bool
+    detour_requests_closed_at: datetime | None

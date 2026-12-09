@@ -451,6 +451,7 @@ class Ride(SQLModel, table=True):
     seat_review_notice_depart_at: Optional[datetime] = None
     seat_review_confirmed_version: Optional[int] = Field(default=None, sa_type=BigInteger)
     actual_departed_at: Optional[datetime] = None  # Факт выезда всего рейса, фиксируется водителем.
+    detour_requests_closed_at: Optional[datetime] = Field(default=None, exclude=True)
     # Обычная легковая — 4 пассажирских места: 1 спереди + 3 сзади (решение Александра,
     # 2026-10-14). Раньше по умолчанию было 3. Это значение только для новых поездок без
     # явного числа; старые строки в базе не трогаем.
@@ -731,6 +732,9 @@ class Booking(SQLModel, table=True):
     meet_proposal: str = ""
     # Versions and route stops only. The exact points use the existing meeting retention policy.
     detour_agreements_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
+    # Частная история выбора запасного варианта заезда. Координаты и пояснения остаются в полях встречи.
+    detour_fallback_offers_json: str = Field(
+        default="", exclude=True, sa_column=Column(Text, nullable=False, server_default=""))
     meet_changes: int = 0              # прямые смены + новые предложения; потолок config.meeting_point_max_changes
     # Когда поездку закрыл человек: «Завершить» водителя, «Завершил» пассажира, «Завершить рейс».
     # От неё (и от выезда, и от «Сел») считается окно «Сообщить о проблеме» пассажира после поездки

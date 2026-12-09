@@ -81,12 +81,14 @@ data class BookingDetailsDto(
     val detourReportAvailable: Boolean = false,
     val scheduleOffer: BookingScheduleOfferDto? = null,
     val boardingAssistance: Boolean = false,
+    val routeDetour: Boolean = false,
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
 data class MeetingProposalDto(
     val proposalId: String, val kind: String, val createdAt: String,
     val lat: Double?, val lng: Double?, val note: String, val landmarkId: Int?, val clear: Boolean,
+    val detourFallback: String? = null,
 )
 
 
@@ -121,6 +123,7 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         status = o.optString("status"),
         manualRequestExpiresAt = o.optString("manual_request_expires_at", "").ifBlank { null },
         boardingAssistance = o.optBoolean("boarding_assistance"),
+        routeDetour = o.optBoolean("route_detour"),
         overbookingReportDriverId = o.optInt("overbooking_report_driver_id"),
         detourReportAvailable = o.opt("detour_report_available") == true,
         scheduleOffer = o.optJSONObject("schedule_offer")?.toBookingScheduleOffer(),
@@ -187,5 +190,6 @@ fun parseMeetingProposal(o: JSONObject?): MeetingProposalDto? {
         note = point?.optString("note") ?: "",
         landmarkId = if (point == null || point.isNull("landmark_id")) null else point.optInt("landmark_id"),
         clear = point?.optBoolean("clear") ?: false,
+        detourFallback = (o.opt("detour_fallback") as? String)?.takeIf(String::isNotBlank),
     )
 }

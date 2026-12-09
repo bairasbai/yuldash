@@ -24,6 +24,7 @@ const sockets = new Set();
 const heldResponses = new Map();
 const requestFaultModes = new Set(["drop", "before-forward", "hold-response"]);
 const provePublicationWire = process.env.RSACC_PROVE_PUBLICATION_WIRE === "1";
+const proveFallbackWire = process.env.RSACC_PROVE_DETOUR_FALLBACK_WIRE === "1";
 
 function family(ua = "") { return /okhttp|Dalvik|Android/i.test(ua) && !/Chrome/i.test(ua) ? "android" : /Chrome|Mozilla/i.test(ua) ? "browser" : /node|undici/i.test(ua) ? "harness" : "other"; }
 function record(e) {
@@ -46,10 +47,12 @@ function takeFault(method, path) {
   return f;
 }
 
-function publicationProof(req, path) {
-  if (!provePublicationWire || req.method !== "POST" || path !== "/rides/commands/v1") return null;
+function commandProof(req, path) {
+  if (req.method !== "POST") return null;
   const key = req.headers["idempotency-key"];
-  if (!/^cmd1_[a-f0-9-]{36}$/.test(key ?? "")) return null;
+  const publication = provePublicationWire && path === "/rides/commands/v1" && /^cmd1_[a-f0-9-]{36}$/.test(key ?? "");
+  const fallback = proveFallbackWire && /^\/bookings\/\d+\/detour\/fallback-offer(?:\/answer)?$/.test(path);
+  if (!publication && !fallback) return null;
   const sha = createHash("sha256");
   let bytes = 0;
   let proof;
@@ -58,9 +61,23 @@ function publicationProof(req, path) {
     if (bytes <= 65536) sha.update(chunk);
   });
   req.on("end", () => {
-    if (bytes > 0 && bytes <= 65536) proof = { publicationKey: key, publicationSha256: sha.digest("hex") };
+    if (bytes > 0 && bytes <= 65536) {
+      // Retain a byte-equality witness for the opted-in loopback commands.
+      const digest = sha.digest("hex");
+      proof = publication ? { publicationKey: key, publicationSha256: digest } : { fallbackBodySha256: digest };
+    }
   });
   return () => proof;
+}
+
+function fallbackReceiptProof(method, path) {
+  if (!proveFallbackWire || method !== "GET") return {};
+  const [route, query] = path.split("?");
+  if (!/^\/bookings\/\d+\/detour\/fallback-offer$/.test(route) || !query) return {};
+  const offerId = new URLSearchParams(query).get("offer_id");
+  return /^[a-zA-Z0-9_-]{1,40}$/.test(offerId ?? "")
+    ? { fallbackOfferIdSha256: createHash("sha256").update(offerId).digest("hex") }
+    : {};
 }
 
 const server = http.createServer((req, res) => {
@@ -69,7 +86,8 @@ const server = http.createServer((req, res) => {
   if (down) { record({ method: req.method, path: cleanPath(path), client: fam, outcome: "refused_down" }); req.socket.destroy(); return; }
   const route = path.split("?")[0];
   const fault = takeFault(req.method, route);
-  const proof = publicationProof(req, route);
+  const proof = commandProof(req, route);
+  const fallbackReceipt = fallbackReceiptProof(req.method, path);
   if (fault?.mode === "before-forward") {
     const cut = () => {
       record({ method: req.method, path: cleanPath(path), client: fam, outcome: "held_before_forward", fault: fault.tag || null, ...proof?.() });
@@ -102,7 +120,8 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(ur.statusCode, ur.headers);
     ur.pipe(res);
-    ur.on("end", () => record({ method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode, ms: Date.now() - t0, ...proof?.() }));
+    ur.on("end", () => record({ method: req.method, path: cleanPath(path), client: fam, status: ur.statusCode,
+      ms: Date.now() - t0, ...proof?.(), ...fallbackReceipt }));
   });
   up.on("error", (e) => { record({ method: req.method, path: cleanPath(path), client: fam, outcome: "upstream_error", error: e.code }); res.destroy(); });
   req.pipe(up);
