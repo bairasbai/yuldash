@@ -187,17 +187,17 @@ def test_new_generation_waits_for_the_booking_writer(tracked, commit_change):
         assert first_detour_observation_change(session, rid) is None
 
 
-@PG_ONLY
-@pytest.mark.parametrize("scene", ["postgresql"], indirect=True)
+@pytest.mark.parametrize("scene", ["sqlite", pytest.param("postgresql", marks=PG_ONLY)], indirect=True)
 def test_migration_keeps_existing_observations_untracked(scene):
     database, _, _ = scene
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
     old = scripts.get_revision("dw_detour_group_observation").module
     current = scripts.get_revision("dx_detour_observation_changes").module
     with database.begin() as conn:
-        schema = conn.get_execution_options()["schema_translate_map"][None]
-        namespace = conn.dialect.identifier_preparer.quote(schema)
-        conn.exec_driver_sql(f"SET LOCAL search_path TO {namespace}")
+        if conn.dialect.name == "postgresql":
+            schema = conn.get_execution_options()["schema_translate_map"][None]
+            namespace = conn.dialect.identifier_preparer.quote(schema)
+            conn.exec_driver_sql(f"SET LOCAL search_path TO {namespace}")
         old.op = current.op = Operations(MigrationContext.configure(conn))
         old.upgrade()
         conn.execute(text(
