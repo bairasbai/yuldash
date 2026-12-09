@@ -243,6 +243,12 @@ class DriverBoardingControlsTest {
         noShowReply = recoveredReply
         compose.onNodeWithText("Повторить тот же запрос").performClick()
         waitFor("Отмечена неявка", substring = true)
+        // Success can be shown while the disabled retry is still refreshing its command.
+        compose.waitUntil(15_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Snapshot.sendApplyNotifications()
+            compose.onAllNodesWithText("Повторить тот же запрос").fetchSemanticsNodes().isEmpty()
+        }
         assertEquals(listOf(firstKey, firstKey), noShowKeys.toList())
         assertEquals(2, calls.count { it == "POST /bookings/42/commands/v1/no-show " })
         assertEquals(1, calls.count { it.startsWith("GET /bookings/42/role") })
