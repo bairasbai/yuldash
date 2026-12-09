@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { PWA, shot } from "./pwa.mjs";
+import { PWA, log, shot } from "./pwa.mjs";
 
 const profiles = [["ru", "light"], ["ru", "dark"], ["ba", "dark"], ["ba", "light"]];
 const settingsTitle = { ru: "Настройки", ba: "Көйләүҙәр" };
@@ -162,9 +162,18 @@ function fitsViewport(state) {
     state.top >= -1 && state.bottom <= state.viewportHeight + 1;
 }
 
-async function inspectControl(sc, control, profile, screen) {
+async function inspectControl(sc, control, profile, screen, { allowRemount = false } = {}) {
   await control.waitFor({ state: "visible" });
-  await control.scrollIntoViewIfNeeded();
+  try {
+    await control.scrollIntoViewIfNeeded();
+  } catch (error) {
+    // Initial booking refresh may replace the visible control while it is being scrolled.
+    if (!allowRemount ||
+        !error.message.startsWith("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM")) throw error;
+    log("pwa.layout.control-remounted", { screen: screen.name, ...profile });
+    await control.waitFor({ state: "visible" });
+    await control.scrollIntoViewIfNeeded();
+  }
   const state = await measure(control);
   const touchTarget = !(screen.action || screen.touchTarget) || state.width >= 48 && state.height >= 48;
   const usable = !screen.action || await control.isEnabled();
@@ -252,7 +261,11 @@ export function verifyPwaDetourLayout(sc, { page, profiles, bookingId, driver, t
     const text = textByLanguage[lang];
     async function inspect(name, control, action = true) {
       const screen = { name, action };
-      await inspectControl(sc, control, profile, screen);
+      try {
+        await inspectControl(sc, control, profile, screen, { allowRemount: true });
+      } catch (error) {
+        throw new Error(`${name} (${lang}/${theme}): ${error.message}`, { cause: error });
+      }
       await shot(page, `pwa-layout-${name}-${lang}-${theme}.png`);
     }
 
