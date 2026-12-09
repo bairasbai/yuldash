@@ -1,6 +1,7 @@
 """Address measurement on the existing driver-consent command."""
 
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
@@ -27,6 +28,7 @@ ORIGIN = "http://127.0.0.1:54861"
 NAMES = ("Сибай", "Ургаза", "Бурибай", "Акъяр")
 ANCHORS = ((40.1, 42.1), (40.2, 42.2), (40.3, 42.3), (40.4, 42.4))
 LIMIT = 1800
+TIMEOUT_DETAIL = "synthetic private OSRM timeout detail"
 POSTGRES_ONLY = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL locks")
 trip = agreement_trip
 
@@ -68,7 +70,8 @@ def measured_trip(client, trip, monkeypatch):
     return driver, passenger, rid, bid, point, pushes
 
 
-def _mock_osrm(monkeypatch, point, *, extra_seconds=1799, pin_leg_meters=1200, before_baseline=None, error=False):
+def _mock_osrm(monkeypatch, point, *, extra_seconds=1799, pin_leg_meters=1200,
+               before_baseline=None, error=False, timeout_on=None):
     pin = point["lat"], point["lng"]
     local_session = local()
     original_prepare = meeting._measure_pending_detour
@@ -88,6 +91,8 @@ def _mock_osrm(monkeypatch, point, *, extra_seconds=1799, pin_leg_meters=1200, b
         points = tuple(tuple(reversed(tuple(map(float, pair.split(",")))))
                        for pair in request.url.path.rsplit("/", 1)[1].split(";"))
         requests.append(points)
+        if len(requests) == timeout_on:
+            raise httpx.ReadTimeout(f"{TIMEOUT_DETAIL}: {request.url}", request=request)
         if points == ANCHORS:
             if before_baseline is not None:
                 before_baseline()
@@ -382,6 +387,38 @@ def test_measurement_refusals_do_not_apply_pending_consent(client, measured_trip
         assert "Синтетическая личная заметка" not in response.text
     assert len(requests) == (1 if reason == "router-error" else 0)
     assert _booking_state(bid) == before and not pushes
+
+
+@pytest.mark.parametrize("timeout_on", [1, 2], ids=["baseline", "detour"])
+def test_osrm_read_timeout_leaves_pending_consent_private_and_unchanged(
+    client, measured_trip, monkeypatch, caplog, timeout_on,
+):
+    driver, _, _, bid, point, pushes = measured_trip
+    requests = _mock_osrm(monkeypatch, point, timeout_on=timeout_on)
+
+    def booking_row():
+        with Session(engine) as session:
+            booking = session.get(Booking, bid)
+            return tuple(getattr(booking, column.key) for column in Booking.__table__.columns)
+
+    before = booking_row()
+    with caplog.at_level(logging.INFO, logger="yuldash"), caplog.at_level(logging.INFO, logger="httpx"):
+        response = _agree(client, driver, bid)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "detour_route_unavailable"
+    assert booking_row() == before and not pushes
+    detour = (*ANCHORS[:2], (point["lat"], point["lng"]), *ANCHORS[2:])
+    assert requests == [ANCHORS, detour][:timeout_on]
+    assert any(record.name == "yuldash" and f"/bookings/{bid}/meeting-point/answer -> 409" in record.getMessage()
+               for record in caplog.records)
+    if timeout_on == 2:
+        assert any(record.name == "httpx" and 'GET <osrm-url-скрыт> "HTTP/1.1 200 OK"' in record.getMessage()
+                   for record in caplog.records)
+    private_coordinates = [str(point["lat"]), str(point["lng"])]
+    private_coordinates.extend(f"{lng},{lat}" for lat, lng in ANCHORS)
+    for captured in (response.text, caplog.text):
+        for private in (TIMEOUT_DETAIL, ORIGIN, *private_coordinates):
+            assert private not in captured
 
 
 def test_measurement_flag_off_leaves_existing_consent_available(client, measured_trip, monkeypatch):
