@@ -39,6 +39,7 @@ const tripLayout = mode === "client-layout" || mode === "client-layout-request";
 const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 const detourConsent = mode === "detour-consent";
+const closeDetourIntake = detourConsent && process.env.RSACC_CLOSE_DETOUR_REQUESTS === "1";
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
 const layoutProfile = {
   lang: process.env.RSACC_LAYOUT_LANG ?? (publicationLayout ? "ru" : "ba"),
@@ -351,7 +352,11 @@ await runScenario(sc, async () => {
   }
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
   if (tripLayout) await layoutPhase("confirmed", { bookingId: b.id });
-  if (detourConsent) await agreePickupDetour(sc, { pair, page, booking: b, pickup, passenger: passAcc.firstName });
+  if (detourConsent) {
+    await agreePickupDetour(sc, {
+      pair, page, booking: b, pickup, passenger: passAcc.firstName, closeIntake: closeDetourIntake, rideId: ride.id,
+    });
+  }
 
   // 6. Chat both ways
   await sc.step("chat: passenger → driver → passenger", async () => {
