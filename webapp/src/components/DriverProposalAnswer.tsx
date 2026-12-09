@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { answerMeetingPoint, type DriverBookingRow } from "../api/bookings";
-import { fetchBookingDetour, isDetourOutcomeUncertain, readMeetingSnapshot, sendDetourWrite } from "../api/bookingDetour";
+import {
+  answerDetourCap, detourCapMode, fetchBookingDetour, isDetourOutcomeUncertain, readDetourCap,
+  readDetourCapReceipt, readMeetingSnapshot, sendDetourWrite,
+  type DetourCapAnswer, type DetourCapOffer, type DetourKind,
+} from "../api/bookingDetour";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { useLang } from "../i18n/lang";
+import { requestFareLabel } from "../utils/format";
 
 type AnswerBooking = Pick<DriverBookingRow, "booking_id" | "status" | "meeting_proposal" | "meeting_version">;
 interface Answer {
@@ -11,7 +16,12 @@ interface Answer {
   accept: boolean;
   confirm_detour?: true;
   detour: boolean;
+  cap?: DetourCapAnswer & { kind: DetourKind };
 }
+
+type CapCheck =
+  | { stage: "loading" | "off" | "waiting" | "unavailable" }
+  | { stage: "ready"; offer: DetourCapOffer };
 
 export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: () => void }) {
   const { appText } = useLang();
@@ -20,7 +30,10 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
   const sending = useRef(false);
   const proposal = b.meeting_proposal;
   const version = b.meeting_version ?? 0;
-  const snapshot = JSON.stringify([proposal?.proposal_id, version, b.status]);
+  const proposalId = proposal?.proposal_id;
+  const fallback = proposal?.detour_fallback;
+  const showCap = Boolean(fallback && proposalId && version > 0 && (b.status === "confirmed" || b.status === "onboard"));
+  const snapshot = JSON.stringify([b.booking_id, proposalId, version, b.status]);
   const currentSnapshot = useRef(snapshot);
   currentSnapshot.current = snapshot;
   const [busy, setBusy] = useState(false);
@@ -30,15 +43,47 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
     lifetime.current = controller;
     return () => controller.abort();
   }, []);
+  const checkingCap = useRef<{ snapshot: string; signal: AbortSignal }>();
+  const [capResult, setCapResult] = useState<{ snapshot: string; check: CapCheck }>();
+  const loadCap = useCallback(async () => {
+    const signal = lifetime.current?.signal;
+    if (!showCap || !proposalId || !signal || signal.aborted || !owner || !isAccountSession(owner)
+        || (checkingCap.current?.snapshot === snapshot && checkingCap.current.signal === signal)) return;
+    const current = () => !signal.aborted && isAccountSession(owner) && currentSnapshot.current === snapshot;
+    const attempt = { snapshot, signal };
+    checkingCap.current = attempt;
+    setCapResult({ snapshot, check: { stage: "loading" } });
+    try {
+      const state = await fetchBookingDetour(b.booking_id, owner, signal);
+      if (!current()) return;
+      const mode = state ? detourCapMode(state) : "unavailable";
+      if (mode !== "required") {
+        setCapResult({ snapshot, check: { stage: mode } });
+        return;
+      }
+      const offer = await readDetourCap(b.booking_id, owner, signal, { proposal_id: proposalId, base_version: version });
+      if (!current()) return;
+      setCapResult({ snapshot, check: offer?.passenger_confirmed ? { stage: "ready", offer } : { stage: "waiting" } });
+    } catch {
+      if (current()) setCapResult({ snapshot, check: { stage: "unavailable" } });
+    } finally {
+      if (checkingCap.current === attempt) checkingCap.current = undefined;
+    }
+  }, [b.booking_id, owner, proposalId, showCap, snapshot, version]);
+  useEffect(() => { void loadCap(); }, [loadCap]);
+
   if (!owner || !isAccountSession(owner) || !proposal || (b.status !== "confirmed" && b.status !== "onboard")) return null;
   const { error, retry, saved } = result?.snapshot === snapshot ? result : {};
   if (saved) return null;
-  const fallback = proposal.detour_fallback;
+  const capCheck = capResult?.snapshot === snapshot ? capResult.check : undefined;
+  const canAccept = !fallback || capCheck?.stage === "off" || capCheck?.stage === "ready";
 
   function answer(accept: boolean) {
-    if (!proposal) return;
+    if (!proposal || (accept && !canAccept)) return;
+    const offer = accept && capCheck?.stage === "ready" ? capCheck.offer : null;
     void send({ proposal_id: proposal.proposal_id, base_version: version, accept,
-      detour: Boolean(fallback), ...(fallback && accept ? { confirm_detour: true } : {}) });
+      detour: Boolean(fallback), ...(fallback && accept ? { confirm_detour: true } : {}),
+      cap: offer ? { cap_offer_id: offer.offer_id, cap_maximum_rubles: offer.maximum_rubles, kind: proposal.kind } : undefined });
   }
 
   async function send(command: Answer) {
@@ -48,9 +93,13 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
     sending.current = true;
     setBusy(true);
     setResult(undefined);
-    const { detour, ...body } = command;
+    const { detour, cap, ...body } = command;
     try {
-      if (detour) await sendDetourWrite(b.booking_id, owner, signal, { path: "meeting-point/answer", body });
+      if (cap) {
+        const { kind, ...exact } = cap;
+        await answerDetourCap(b.booking_id, owner, signal,
+          { proposal_id: body.proposal_id, base_version: body.base_version }, kind, exact);
+      } else if (detour) await sendDetourWrite(b.booking_id, owner, signal, { path: "meeting-point/answer", body });
       else await answerMeetingPoint(b.booking_id, body.proposal_id, body.base_version, body.accept, { signal, _generation: owner.generation });
       if (!current()) return;
       setResult({ snapshot, saved: true });
@@ -64,6 +113,28 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
         return;
       }
       const uncertain = isDetourOutcomeUncertain(error);
+      if (cap) {
+        const [booking, receipt] = await Promise.allSettled([
+          readMeetingSnapshot(b.booking_id, owner, signal),
+          readDetourCapReceipt(b.booking_id, owner, signal, body.base_version, cap.kind, cap),
+        ]);
+        if (!current()) return;
+        const latest = booking.status === "fulfilled" ? booking.value : null;
+        const same = !latest || (latest.role === "driver" && latest.meeting_proposal?.proposal_id === body.proposal_id
+          && latest.meeting_version === body.base_version);
+        if (receipt.status === "fulfilled" && receipt.value) {
+          setResult({ snapshot, saved: true });
+          onDone();
+        } else {
+          const retryExact = uncertain && (same || receipt.status === "rejected");
+          setResult({ snapshot, error: message, retry: retryExact ? command : undefined });
+          if (!retryExact) {
+            if (same) void loadCap();
+            else onDone();
+          }
+        }
+        return;
+      }
       const [booking, state] = await Promise.allSettled([
         readMeetingSnapshot(b.booking_id, owner, signal),
         body.confirm_detour ? fetchBookingDetour(b.booking_id, owner, signal) : Promise.resolve(null),
@@ -107,6 +178,27 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
           {appText("На карте →", "Картала →")}
         </a>
       )}
+      {fallback && capCheck?.stage === "ready" && (
+        <p className="act-card__text">
+          {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {requestFareLabel(capCheck.offer.maximum_rubles)}
+        </p>
+      )}
+      {fallback && (capCheck?.stage === "loading" || !capCheck) && (
+        <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>
+      )}
+      {fallback && (capCheck?.stage === "waiting" || capCheck?.stage === "unavailable") && (
+        <>
+          {capCheck.stage === "waiting"
+            ? <p className="muted" role="status">{appText("Ждём согласия пассажира", "Юлсының ризалығын көтәбеҙ")}</p>
+            : <p className="form-error" role="alert">
+                {appText("Не получилось проверить сумму заезда", "Өҫтәмә инеү суммаһын тикшереп булманы")}
+              </p>}
+          <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy || Boolean(retry)}
+            onClick={() => void loadCap()}>
+            {appText("Проверить ещё раз", "Тағы бер тикшерергә")}
+          </button>
+        </>
+      )}
       {busy && <p role="status">{appText("Отправляем…", "Ебәрәбеҙ…")}</p>}
       {error && <div role="alert">
         <p>{error}</p>
@@ -115,8 +207,8 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
         </button>}
       </div>}
       <div style={{ display: "flex", gap: 8 }}>
-        <button type="button" className="btn-primary" style={{ minHeight: 48, flex: 1 }} disabled={busy || Boolean(retry)}
-          onClick={() => void answer(true)}>
+        <button type="button" className="btn-primary" style={{ minHeight: 48, flex: 1 }} disabled={busy || Boolean(retry) || !canAccept}
+          onClick={() => answer(true)}>
           {fallback ? appText("Подтвердить заезд", "Өҫтәмә инеүҙе раҫлау") : appText("Согласиться", "Ризалашыу")}
         </button>
         <button type="button" className="btn-ghost" style={{ minHeight: 48, flex: 1 }} disabled={busy || Boolean(retry)}

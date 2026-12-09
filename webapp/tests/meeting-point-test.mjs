@@ -9,7 +9,7 @@ globalThis.document ??= { body: {} };
 const h = globalThis.__meetPoint = {
   states: [], refs: [], effects: [], si: 0, ri: 0, calls: [],
   reset() { this.states = []; this.refs = []; this.effects = []; this.si = this.ri = 0; this.calls = [];
-    this.lang = 'ru'; this.lookup = async city => [{id: city === 'Уфа' ? 7 : 8,city,title_ru:'у мечети '+city,title_ba:'мәсет янында '+city}];
+    this.lang = 'ru'; this.accountCurrent = true; this.lookup = async city => [{id: city === 'Уфа' ? 7 : 8,city,title_ru:'у мечети '+city,title_ba:'мәсет янында '+city}];
     this.propose = async () => ({}); this.answer = async () => ({});
     this.detour = async () => { throw new Error('unexpected detour request'); }; },
 };
@@ -28,9 +28,9 @@ const modules = {
     export const answerMeetingPoint=(...args)=>{globalThis.__meetPoint.calls.push(args);return globalThis.__meetPoint.answer(...args)};
     export const fetchDriverBookings=async()=>[]; export const markArriving=async()=>({}); export const markNoShow=async()=>({}); export const rateBooking=async()=>({});`,
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async(id)=>null;`,
-  client: `export class ApiError extends Error {} globalThis.__meetPoint.ApiError=ApiError; export const getSessionGeneration=()=>"same-session";
+  client: `export const ApiError=globalThis.__meetPoint.ApiError??=class extends Error { constructor(status,message,code=""){super(message);this.status=status;this.code=code;} }; export const getSessionGeneration=()=>"same-session";
     export const getAccountSession=()=>({generation:getSessionGeneration(),userId:1});
-    export const isAccountSession=()=>true,apiGet=async()=>({});
+    export const isAccountSession=()=>globalThis.__meetPoint.accountCurrent,apiGet=async()=>({});
     export const apiCommand=(...args)=>globalThis.__meetPoint.detour(...args);`,
   ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,
   features: `const flags={rides:true,taxi:true,courier:true,parcels:true,ads:true,business:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
@@ -301,6 +301,7 @@ await test('из деталей через редактор пояснения �
 });
 
 const DriverAnswer=await component('src/components/DriverProposalAnswer.tsx','DriverProposalAnswer');
+const PassengerCap=await component('src/components/PassengerDetourCap.tsx','PassengerDetourCap');
 await test('ответ водителя: удержанный запрос не дублируется; ошибка видна и повторяет тот же выбор RU/BA', async () => {
   for (const lang of ['ru','ba']) {
     h.reset();h.lang=lang;let changes=0, reject;
@@ -327,7 +328,7 @@ await test('ответ водителя: удержанный запрос не 
 });
 await test('старое предложение водителю показывает отказ и перечитывает кабинет', async () => {
   h.reset();let changes=0;
-  const stale=new h.ApiError('Место изменилось');stale.code='meeting_point_stale';
+  const stale=new h.ApiError(409,'Место изменилось','meeting_point_stale');
   h.answer=async()=>{throw stale};
   const tree=render(DriverAnswer,{b:{booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup'}},onDone(){changes++}});
   await effects();
@@ -407,7 +408,7 @@ await test('фоновое чтение не мигает и не блокиру
 await test('404 старого сервера скрывает заезд, ошибка чтения показывает общий текст и повтор', async () => {
   for (const status of [404,503]) {
     h.reset();
-    h.detour=async()=>{throw Object.assign(new h.ApiError('server read detail'),{status})};
+    h.detour=async()=>{throw new h.ApiError(status,'server read detail')};
     const props={details,status:'confirmed',onChanged(){}};
     render(PassengerDetour,props); const cleanup=await effects();
     let tree=render(PassengerDetour,props);
@@ -433,7 +434,7 @@ await test('закрытие потерянной команды очищает 
       ? {agreements:{},fallbacks:{pickup:'Уфа'},request_fallbacks:{pickup:'Уфа'}}
       : {agreements:{pickup:term},fallbacks:{},fulfillable:['pickup'],boarding_at:'2030-01-01T10:00:00'};
     h.detour=async(path,owner,opts)=>{
-      if (opts.method==='POST') {writes++;throw Object.assign(new h.ApiError('Точный ответ сервера'),{status:408})}
+      if (opts.method==='POST') {writes++;throw new h.ApiError(408,'Точный ответ сервера')}
       if (path.endsWith('/details')) {readbacks++;throw new Error('readback offline')}
       return data;
     };
@@ -496,7 +497,7 @@ await test('пассажир видит запасную остановку и �
     }
     assert.ok(path.endsWith('/meeting-point') && opts.oneShot);
     writes.push(opts.body);
-    if (writes.length === 1) throw Object.assign(new h.ApiError('timeout'), {status:408});
+    if (writes.length === 1) throw new h.ApiError(408,'timeout');
     return {};
   };
   render(PassengerDetour,props); const cleanup=await effects();
@@ -522,9 +523,14 @@ await test('башкирское явное согласие водителя и
   for (const accept of [true,false]) {
     h.reset();h.lang='ba';
     const posts=[];
-    h.detour=async(path,owner,opts)=>{posts.push({path,body:JSON.parse(opts.body),once:opts.oneShot});return {};};
+    h.detour=async(path,owner,opts)=>{
+      if(opts.method==='GET') return {agreements:{},fallbacks:{}};
+      posts.push({path,body:JSON.parse(opts.body),once:opts.oneShot});return {};
+    };
     const b={booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup',detour_fallback:'Өфө'}};
-    const tree=render(DriverAnswer,{b,onDone(){}});const cleanup=await effects();
+    const props={b,onDone(){}};
+    render(DriverAnswer,props);const cleanup=await effects();
+    const tree=render(DriverAnswer,props);
     assert.ok(textOf(tree).includes('Запас туҡталыш'));
     assert.ok(textOf(tree).includes('Ултырыу өсөн өҫтәмә инеү'));
     click(tree,accept?'Өҫтәмә инеүҙе раҫлау':'Иҫкене ҡалдырыу');await flush();
@@ -568,11 +574,125 @@ await test('потеря ответа водителю перечитывает 
   };
   const b={booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup',detour_fallback:'Уфа'}};
   const props={b,onDone(){reloads++}};
-  const tree=render(DriverAnswer,props);const cleanup=await effects();
-  click(tree,'Подтвердить заезд');await flush();
+  render(DriverAnswer,props);const cleanup=await effects();
+  click(render(DriverAnswer,props),'Подтвердить заезд');await flush();
   assert.equal(render(DriverAnswer,props),null);
-  assert.deepEqual(paths,['/bookings/42/meeting-point/answer','/bookings/42/details','/bookings/42/detour']);
+  assert.deepEqual(paths,['/bookings/42/detour','/bookings/42/meeting-point/answer','/bookings/42/details','/bookings/42/detour']);
   assert.equal(reloads,1);
+  cleanup();
+});
+
+const paidBooking = {
+  booking_id: 42, status: 'confirmed', meeting_version: 3,
+  meeting_proposal: {proposal_id: 'p42', kind: 'pickup', detour_fallback: 'Уфа'},
+};
+const paidScope = {proposal_id: 'p42', base_version: 3};
+const paidOffer = {
+  offer_id: 'x'.repeat(24), maximum_rubles: 0, proposal_version: 3,
+  expires_at: '2030-01-01T09:00:00.120000', passenger_confirmed: false,
+};
+const paidPath = '/bookings/42/meeting-point/detour-cap';
+const paidReceipt = {
+  offer_id: paidOffer.offer_id, maximum_rubles: paidOffer.maximum_rubles,
+  proposal_version: paidOffer.proposal_version, kind: 'pickup',
+};
+const passengerProps = {
+  bookingId: 42, proposalId: 'p42', version: 3, kind: 'pickup',
+  owner: {generation: 'same-session', userId: 1},
+};
+const absentCap = () => new h.ApiError(409,'unavailable','detour_cap_unavailable');
+const action = (tree,label) => all(tree).find(n => n.type === 'button' && textOf(n) === label);
+
+await test('пассажир восстанавливает нулевую оферту и проверяет квитанцию при двух потерянных ответах', async () => {
+  h.reset();
+  let complete = 0;
+  let offered = false;
+  let accepted = false;
+  const posts = [];
+  h.detour = async (path,owner,opts) => {
+    assert.equal(owner.userId,1);
+    if (path === '/bookings/42/detour') return {cap_mode:'required'};
+    if (path.startsWith(paidPath+'?')) {
+      assert.equal(path,paidPath+'?proposal_id=p42&base_version=3');
+      if (accepted) throw new Error('pending read also lost');
+      if (offered) return paidOffer;
+      throw absentCap();
+    }
+    if (path === paidPath+'/receipts/'+paidOffer.offer_id) return paidReceipt;
+    assert.equal(opts.method,'POST');
+    assert.equal(opts.oneShot,true);
+    posts.push({path, body:JSON.parse(opts.body)});
+    if (path.endsWith('/quote')) offered = true;
+    if (path.endsWith('/accept')) accepted = true;
+    throw new Error('answer lost');
+  };
+  const props = {...passengerProps,onChanged(){ complete++; }};
+  render(PassengerCap,props); const cleanup = await effects();
+  click(render(PassengerCap,props),'Узнать максимум за заезд'); await flush(); await flush();
+  const shown = render(PassengerCap,props);
+  assert.ok(textOf(shown).includes('0 ₽'));
+  click(shown,'Согласиться с максимумом'); await flush(); await flush();
+  assert.equal(render(PassengerCap,props),null);
+  assert.equal(complete,1);
+  assert.deepEqual(posts,[
+    { path:paidPath+'/quote',body:paidScope },
+    { path:paidPath+'/accept',body:{...paidScope,offer_id:paidOffer.offer_id,maximum_rubles:0} },
+  ]);
+  cleanup();
+});
+
+await test('водитель сохраняет исходный максимум при ручном повторе и проверяет точную квитанцию', async () => {
+  h.reset();
+  let saved = 0;
+  const posts = [];
+  h.detour = async (path,owner,opts) => {
+    if (path === '/bookings/42/detour') return {cap_mode:'required'};
+    if (path.startsWith(paidPath+'?')) return {...paidOffer,passenger_confirmed:true};
+    if (path.endsWith('/details')) return {
+      role:'driver',meeting_version:3,meeting_proposal:paidBooking.meeting_proposal,
+    };
+    if (path === paidPath+'/receipts/'+paidOffer.offer_id) {
+      if (posts.length === 2) return paidReceipt;
+      throw new h.ApiError(404,'unavailable','detour_cap_unavailable');
+    }
+    assert.equal(path,'/bookings/42/meeting-point/answer');
+    assert.equal(opts.oneShot,true);
+    posts.push(opts.body);
+    throw new Error('answer lost');
+  };
+  const props={b:paidBooking,onDone(){saved++;}};
+  render(DriverAnswer,props);const cleanup=await effects();
+  const loaded=render(DriverAnswer,props);
+  assert.ok(textOf(loaded).includes('0 ₽'));
+  click(loaded,'Подтвердить заезд');await flush();await flush();
+  assert.equal(saved,0);
+  click(render(DriverAnswer,props),'Повторить');await flush();await flush();
+  assert.equal(saved,1);
+  assert.equal(render(DriverAnswer,props),null);
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  assert.deepEqual(JSON.parse(posts[0]),{...paidScope, accept:true, confirm_detour:true,
+    cap_offer_id:paidOffer.offer_id,cap_maximum_rubles:0});
+  cleanup();
+});
+
+await test('неизвестный режим блокирует согласие, а согласованная сумма исчезает после смены аккаунта', async () => {
+  h.reset();
+  const props={b:paidBooking,onDone(){}};
+  h.detour=async(path)=> {
+    assert.equal(path,'/bookings/42/detour');
+    return {cap_mode:'unexpected'};
+  };
+  render(DriverAnswer,props);const cleanup=await effects();
+  assert.equal(action(render(DriverAnswer,props),'Подтвердить заезд')?.props.disabled,true);
+  assert.equal(action(render(DriverAnswer,props),'Оставить прежнее')?.props.disabled,false);
+  h.detour=async(path)=> path.startsWith(paidPath+'?')
+    ? {...paidOffer,passenger_confirmed:true,maximum_rubles:154} : {cap_mode:'required'};
+  click(render(DriverAnswer,props),'Проверить ещё раз');await flush();await flush();
+  const ready=render(DriverAnswer,props);
+  assert.ok(textOf(ready).includes('154 ₽'));
+  h.accountCurrent=false;
+  click(ready,'Подтвердить заезд');await flush();
+  assert.equal(render(DriverAnswer,props),null);
   cleanup();
 });
 

@@ -19,6 +19,7 @@ export interface BookingDetourState {
   request_fallbacks?: Partial<Record<DetourKind, string>>;
   fulfillable?: DetourKind[];
   boarding_at?: string;
+  cap_mode?: unknown;
 }
 
 export interface DetourProposalInput {
@@ -60,6 +61,126 @@ export function sendDetourWrite<T = unknown>(id: number, owner: TripPassOwner, s
   return apiCommand<T>(`/bookings/${id}/${write.path}`, owner, {
     method: "POST", signal, oneShot: true, body: JSON.stringify(write.body),
   });
+}
+
+export type DetourCapMode = "off" | "required" | "unavailable";
+
+export function detourCapMode(state: BookingDetourState): DetourCapMode {
+  if (state.cap_mode === undefined) return "off";
+  return state.cap_mode === "required" ? "required" : "unavailable";
+}
+
+export interface DetourCapScope {
+  proposal_id: string;
+  base_version: number;
+}
+
+export interface DetourCapAnswer {
+  cap_offer_id: string;
+  cap_maximum_rubles: number;
+}
+
+interface DetourCapAmount {
+  offer_id: string;
+  maximum_rubles: number;
+  proposal_version: number;
+}
+
+export interface DetourCapOffer extends DetourCapAmount {
+  expiresAt: number;
+  passenger_confirmed: boolean;
+}
+
+interface DetourCapReceipt extends DetourCapAmount {
+  kind: DetourKind;
+}
+
+function capAmount(value: unknown, version: number): DetourCapAmount {
+  const fields = value as Partial<DetourCapAmount> | null;
+  if (!fields || typeof fields.offer_id !== "string" || !/^[A-Za-z0-9_-]{24}$/.test(fields.offer_id)
+      || typeof fields.maximum_rubles !== "number" || !Number.isSafeInteger(fields.maximum_rubles)
+      || fields.maximum_rubles < 0 || fields.maximum_rubles > 2_147_483_647 || fields.proposal_version !== version) {
+    throw new Error("invalid detour cap");
+  }
+  const { offer_id, maximum_rubles, proposal_version } = fields;
+  return { offer_id, maximum_rubles, proposal_version };
+}
+
+function capOffer(value: unknown, scope: DetourCapScope): DetourCapOffer {
+  const amount = capAmount(value, scope.base_version);
+  const { expires_at, passenger_confirmed } = value as { expires_at?: unknown; passenger_confirmed?: unknown };
+  if (typeof expires_at !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(?:Z|\+00:00)?$/.test(expires_at)
+      || typeof passenger_confirmed !== "boolean") throw new Error("invalid detour cap offer");
+  const iso = expires_at.endsWith("Z") || expires_at.endsWith("+00:00") ? expires_at : expires_at + "Z";
+  const expiresAt = Date.parse(iso);
+  if (!Number.isFinite(expiresAt) || new Date(expiresAt).toISOString().slice(0, 19) !== expires_at.slice(0, 19)) {
+    throw new Error("invalid detour cap expiration");
+  }
+  return { ...amount, expiresAt, passenger_confirmed };
+}
+
+function capPath(id: number): string {
+  return `/bookings/${id}/meeting-point/detour-cap`;
+}
+
+export async function readDetourCap(id: number, owner: TripPassOwner, signal: AbortSignal, scope: DetourCapScope) {
+  const query = new URLSearchParams({ proposal_id: scope.proposal_id, base_version: String(scope.base_version) });
+  try {
+    return capOffer(await apiCommand<unknown>(`${capPath(id)}?${query}`, owner, { method: "GET", signal }), scope);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409 && error.code === "detour_cap_unavailable") return null;
+    throw error;
+  }
+}
+
+export function sameDetourCap(amount: DetourCapAmount, offer: DetourCapAmount): boolean {
+  return amount.offer_id === offer.offer_id && amount.maximum_rubles === offer.maximum_rubles
+    && amount.proposal_version === offer.proposal_version;
+}
+
+export async function quoteDetourCap(id: number, owner: TripPassOwner, signal: AbortSignal, scope: DetourCapScope) {
+  const body = JSON.stringify(scope);
+  return capOffer(await apiCommand<unknown>(capPath(id) + "/quote", owner,
+    { method: "POST", body, signal, oneShot: true }), scope);
+}
+
+export async function acceptDetourCap(
+  id: number, owner: TripPassOwner, signal: AbortSignal, scope: DetourCapScope, offer: DetourCapOffer,
+) {
+  const body = JSON.stringify({ ...scope, offer_id: offer.offer_id, maximum_rubles: offer.maximum_rubles });
+  const updated = capOffer(await apiCommand<unknown>(capPath(id) + "/accept", owner,
+    { method: "POST", body, signal, oneShot: true }), scope);
+  if (!sameDetourCap(updated, offer) || !updated.passenger_confirmed) throw new Error("invalid detour cap consent");
+  return updated;
+}
+
+function capReceipt(value: unknown, version: number, kind: DetourKind, command: DetourCapAnswer): DetourCapReceipt {
+  const amount = capAmount(value, version);
+  if (amount.offer_id !== command.cap_offer_id || amount.maximum_rubles !== command.cap_maximum_rubles
+      || (value as Partial<DetourCapReceipt>).kind !== kind) throw new Error("invalid detour cap receipt");
+  return { ...amount, kind };
+}
+
+export async function answerDetourCap(
+  id: number, owner: TripPassOwner, signal: AbortSignal, scope: DetourCapScope, kind: DetourKind, command: DetourCapAnswer,
+): Promise<DetourCapReceipt> {
+  const body = JSON.stringify({ ...scope, accept: true, confirm_detour: true, ...command });
+  const result = await apiCommand<{ detour_cap?: unknown }>(`/bookings/${id}/meeting-point/answer`, owner,
+    { method: "POST", body, signal, oneShot: true });
+  return capReceipt(result.detour_cap, scope.base_version, kind, command);
+}
+
+export async function readDetourCapReceipt(
+  id: number, owner: TripPassOwner, signal: AbortSignal, version: number, kind: DetourKind, command: DetourCapAnswer,
+): Promise<DetourCapReceipt | null> {
+  try {
+    const value = await apiCommand<unknown>(`${capPath(id)}/receipts/${encodeURIComponent(command.cap_offer_id)}`,
+      owner, { method: "GET", signal });
+    return capReceipt(value, version, kind, command);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.code === "detour_cap_unavailable") return null;
+    throw error;
+  }
 }
 
 export function isDetourOutcomeUncertain(error: unknown): boolean {
