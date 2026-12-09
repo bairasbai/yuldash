@@ -9,11 +9,12 @@ from sqlmodel import Session, select
 from app import meeting_points, ride_seats
 from app.config import Settings, settings
 from app.db import engine
-from app.models import Booking, CommandReceipt, Ride, RideCategory, RideStatus
+from app.models import Booking, CommandReceipt, Ride, RideCategory, RideStatus, SafetyProfile, UserRole
 from app.ride_stops import stop_point
 from app.routers import meeting, rides
 from app.timeutil import utcnow
 from test_cancel_in_transit_honest import _board
+from test_flows import _publish
 from test_rideshare_detour_agreement import _agree, _confirm, _propose, trip as agreement_trip
 from test_rideshare_detour_completion import _evidence, _fulfill
 from test_rideshare_detour_emergency import _keyed
@@ -30,6 +31,12 @@ def closable_trip(trip, monkeypatch):
 
 def _close(client, driver, rid):
     return client.post(f"/rides/{rid}/close-detour-requests", headers=driver["auth"])
+
+
+def _driver_ride(client, driver, rid):
+    result = client.get("/driver/rides?status=all", headers=driver["auth"])
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store", result.text
+    return next(ride for ride in result.json() if ride["id"] == rid)
 
 
 def _locked_error(response):
@@ -64,6 +71,8 @@ def test_initial_close_requires_enabled_active_passenger_ride(client, closable_t
         if reason == "done":
             ride.status = RideStatus.done
         session.commit()
+    state = _driver_ride(client, driver, rid)
+    assert state["can_close_detour_requests"] is False and state["detour_requests_closed_at"] is None
     denied = _close(client, driver, rid)
     assert denied.status_code == status and denied.json()["detail"]["code"] == code, denied.text
     with Session(engine) as session:
@@ -72,12 +81,27 @@ def test_initial_close_requires_enabled_active_passenger_ride(client, closable_t
 
 def test_only_owner_can_close_and_repeat_keeps_original_timestamp(client, closable_trip, monkeypatch):
     driver, passenger, rid, _, _ = closable_trip
+    initial = _driver_ride(client, driver, rid)
+    assert initial["can_close_detour_requests"] is True and initial["detour_requests_closed_at"] is None
+    assert initial["status"] == "active" and initial["price"] == 300 and initial["seats_booked"] == 0
+    outsider = client.get("/driver/rides?status=all", headers=passenger["auth"])
+    assert outsider.status_code == 200 and outsider.json() == []
     assert _close(client, passenger, rid).status_code == 403
     first = _close(client, driver, rid)
     assert first.status_code == 200, first.text
     stamp = datetime.fromisoformat(first.json()["detour_requests_closed_at"])
     assert (first.json()["id"], stamp.utcoffset()) == (rid, timedelta(0))
-    assert "detour_requests_closed_at" not in client.get(f"/rides/{rid}", headers=passenger["auth"]).json()
+    state = _driver_ride(client, driver, rid)
+    assert state["can_close_detour_requests"] is False
+    assert state["detour_requests_closed_at"] == first.json()["detour_requests_closed_at"]
+    assert state["terms_version"] == initial["terms_version"]
+    private_fields = {"can_close_detour_requests", "detour_requests_closed_at"}
+    detail = client.get(f"/rides/{rid}", headers=passenger["auth"])
+    assert detail.status_code == 200 and private_fields.isdisjoint(detail.json()), detail.text
+    feed = client.get("/rides", params={"from_city": "Сибай", "to_city": "Акъяр", "date": "2030-01-01"})
+    assert feed.status_code == 200, feed.text
+    public_ride = next(item for item in feed.json() if item["id"] == rid)
+    assert private_fields.isdisjoint(public_ride)
     assert _close(client, passenger, rid).status_code == 403
     with Session(engine) as session:
         ride = session.get(Ride, rid)
@@ -89,6 +113,36 @@ def test_only_owner_can_close_and_repeat_keeps_original_timestamp(client, closab
     monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
     monkeypatch.setattr(settings, "rideshare_booking_policy_v52", False)
     assert _close(client, driver, rid).json() == first.json()
+    archived = _driver_ride(client, driver, rid)
+    assert archived["detour_requests_closed_at"] == first.json()["detour_requests_closed_at"]
+    assert archived["status"] == "done" and archived["can_close_detour_requests"] is False
+
+
+def test_publication_response_keeps_driver_detour_controls_out(client, user_factory):
+    driver = user_factory("Водитель нового рейса", role=UserRole.driver)
+    published = _publish(client, driver)
+    assert {"can_close_detour_requests", "detour_requests_closed_at"}.isdisjoint(published)
+
+
+def test_driver_capability_read_respects_account_pause_without_database_writes(client, closable_trip):
+    driver, _, rid, _, _ = closable_trip
+    with Session(engine) as session:
+        session.add(SafetyProfile(user_id=driver["id"], suspended_until=utcnow() + timedelta(hours=1)))
+        session.commit()
+    writes = []
+
+    def capture_write(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith(("INSERT ", "UPDATE ", "DELETE ", "REPLACE ")):
+            writes.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_write)
+    try:
+        state = _driver_ride(client, driver, rid)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_write)
+    assert state["can_close_detour_requests"] is False and state["detour_requests_closed_at"] is None
+    assert not writes
+    assert _close(client, driver, rid).status_code == 403
 
 
 @pytest.mark.parametrize(("kind", "fallback"), [("pickup", "Ургаза"), ("dropoff", "Бурибай")])

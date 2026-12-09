@@ -28,6 +28,18 @@ def before_departure(ride: Ride) -> bool:
     return ride.status == RideStatus.active and ride.actual_departed_at is None
 
 
+def close_requests_refusal(ride: Ride) -> tuple[int, str, str, str] | None:
+    if not (settings.rideshare_detour_route_lock_enabled and settings.rideshare_detour_agreement_enabled
+            and ride_booking_policy.uses_v52_policy(ride)):
+        return (404, "Закрытие заявок на заезд пока недоступно.",
+                "Өҫтәмә инеүгә ғаризаларҙы ябыу әлегә мөмкин түгел.", "detour_route_lock_unavailable")
+    if ride.status != RideStatus.active:
+        return (409, "Поездка не активна", "Сәфәр актив түгел", "trip_inactive")
+    if ride.actual_departed_at is not None:
+        return (409, "Рейс уже выехал.", "Рейс юлға сыҡҡан инде.", "detour_departed")
+    return None
+
+
 def require_open(booking: Booking, ride: Ride) -> None:
     if not enabled(booking, ride):
         raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
