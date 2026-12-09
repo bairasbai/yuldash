@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 from app import rideshare_detour_cap_api, rideshare_detour_cap_pending
 from app.config import Settings, settings
 from app.db import engine
-from app.models import Booking, Ride
+from app.models import Booking, Ride, Settlement
 from app.rideshare_detour_cap_models import PendingDetourCap
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
 from app.rideshare_detour_scheduled_policy import activate_scheduled_detour_policy
@@ -121,7 +121,8 @@ def test_passenger_quote_and_consent_then_driver_read_recover_without_new_record
     driver, passenger, _, booking_id, point, scope, clock = api_case
     other = user_factory("Посторонний")
     calls = _osrm(monkeypatch, point)
-    assert _quote(client, booking_id, driver, scope).status_code == 403
+    role_error = _quote(client, booking_id, driver, scope)
+    assert role_error.status_code == 403 and role_error.headers["cache-control"] == "no-store"
     assert _quote(client, booking_id, other, scope).status_code == 403
     assert not calls
     quoted = _quote(client, booking_id, passenger, scope)
@@ -191,3 +192,41 @@ def test_expiry_and_stale_rate_need_new_explicit_consent(client, api_case, monke
     third = _quote(client, booking_id, passenger, scope).json()
     assert second["offer_id"] != third["offer_id"]
     assert _accept(client, booking_id, passenger, scope, third).status_code == 200
+
+@POSTGRES
+@pytest.mark.parametrize("change", ["address_policy", "reference_revision", "policy_generation"])
+def test_current_offer_is_invalidated_by_authoritative_input_change(client, api_case, monkeypatch, change):
+    driver, passenger, _, booking_id, point, scope, _ = api_case
+    _osrm(monkeypatch, point)
+    before = _quote(client, booking_id, passenger, scope)
+    assert before.status_code == 200
+    original = before.json()
+    assert _accept(client, booking_id, passenger, scope, original).status_code == 200
+
+    if change == "address_policy":
+        monkeypatch.setattr(settings, "rideshare_detour_address_limit_seconds", 1900)
+    else:
+        with Session(engine) as session:
+            if change == "reference_revision":
+                place = session.exec(select(Settlement).order_by(Settlement.id)).first()
+                previous = place.name_ru
+                place.name_ru += " Синтетика"
+                session.flush()
+                place.name_ru = previous
+            else:
+                generation = session.get(DetourScheduledPolicy, 1).generation
+                different = settings.model_copy(update={
+                    "rideshare_detour_address_axes": settings.rideshare_detour_address_axes + " ",
+                })
+                activated = activate_scheduled_detour_policy(session, different, expected_generation=generation)
+                assert activated is not None
+                assert activate_scheduled_detour_policy(session, settings, expected_generation=activated[0])
+            session.commit()
+
+    assert _read(client, booking_id, driver, scope).status_code == 409
+    assert _accept(client, booking_id, passenger, scope, original).status_code == 409
+    again = _quote(client, booking_id, passenger, scope)
+    assert again.status_code == 200, again.text
+    fresh = again.json()
+    assert fresh["offer_id"] != original["offer_id"] and not fresh["passenger_confirmed"]
+    assert fresh["maximum_rubles"] == original["maximum_rubles"]

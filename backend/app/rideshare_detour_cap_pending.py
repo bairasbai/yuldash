@@ -77,17 +77,23 @@ def _time_before_cutoff(
     return now if _naive_utc(now) and now < ride.depart_at - DETOUR_FREEZE_LEAD else None
 
 
+def _snapshot_fingerprint(snapshot: AddressDetourSnapshot, authority: str | None) -> str:
+    scope = "detour-snapshot-v1" if authority is None else f"detour-snapshot-authority-v1:{authority}"
+    return _fingerprint(snapshot, scope)
+
+
 def _matches(
     row: PendingDetourCap, snapshot: AddressDetourSnapshot, booking: Booking, travelers: int, now: datetime,
+    authority: str | None,
 ) -> bool:
     return (row.shown_at <= now < row.expires_at and row.proposal_version == booking.meet_version
             and row.ride_terms_version == snapshot.terms_version and row.seats == booking.seats
-            and row.travelers == travelers and row.snapshot_fingerprint == _fingerprint(snapshot, "detour-snapshot-v1"))
+            and row.travelers == travelers and row.snapshot_fingerprint == _snapshot_fingerprint(snapshot, authority))
 
 
 def offer_detour_cap_under_locks(
     session: Session, ride: Ride, booking: Booking, offer: DetourCapOffer, *,
-    user_id: int, config: Settings, clock: Callable[[], datetime] | None = None,
+    user_id: int, config: Settings, clock: Callable[[], datetime] | None = None, authority: str | None = None,
 ) -> PendingDetourCap | None:
     """Store or replay a trusted preview for its passenger while holding Ride then Booking."""
     inputs = _access(ride, booking, offer.snapshot, config)
@@ -100,7 +106,7 @@ def offer_detour_cap_under_locks(
     if now is None or not offer.shown_at <= now < offer.expires_at <= ride.depart_at - DETOUR_FREEZE_LEAD:
         return None
     if existing is not None:
-        if (_matches(existing, offer.snapshot, booking, offer.travelers, now)
+        if (_matches(existing, offer.snapshot, booking, offer.travelers, now, authority)
                 and existing.road_fingerprint == road_digest and existing.maximum_rubles == offer.maximum_rubles
                 and (existing.rate_generation, existing.rubles_per_km) == (offer.rate.generation, offer.rate.rubles_per_km)):
             return existing
@@ -112,7 +118,7 @@ def offer_detour_cap_under_locks(
         id=offer.offer_id, booking_id=booking.id, kind=offer.kind, proposal_version=booking.meet_version,
         ride_terms_version=ride.terms_version, seats=offer.seats, travelers=offer.travelers,
         rate_generation=offer.rate.generation, rubles_per_km=offer.rate.rubles_per_km, maximum_rubles=offer.maximum_rubles,
-        snapshot_fingerprint=_fingerprint(offer.snapshot, "detour-snapshot-v1"), road_fingerprint=road_digest,
+        snapshot_fingerprint=_snapshot_fingerprint(offer.snapshot, authority), road_fingerprint=road_digest,
         shown_at=offer.shown_at, expires_at=offer.expires_at,
     )
     session.add(row)
@@ -122,7 +128,7 @@ def offer_detour_cap_under_locks(
 
 def accept_detour_cap_under_locks(
     session: Session, ride: Ride, booking: Booking, snapshot: AddressDetourSnapshot, *,
-    offer_id: str, maximum_rubles: int, user_id: int, config: Settings, clock: Callable[[], datetime] | None = None,
+    offer_id: str, maximum_rubles: int, user_id: int, config: Settings, clock: Callable[[], datetime] | None = None, authority: str | None = None,
 ) -> DetourCapConfirmation | None:
     """The current passenger accepts the stored amount once. Run the cutoff check after all row locks."""
     scope = _access(ride, booking, snapshot, config)
@@ -132,7 +138,7 @@ def accept_detour_cap_under_locks(
     row = _current(session, booking.id, kind)
     now = _time_before_cutoff(session, ride, config, clock)
     if (now is None or row is None or row.id != offer_id or row.maximum_rubles != maximum_rubles
-            or not _matches(row, snapshot, booking, travelers, now)):
+            or not _matches(row, snapshot, booking, travelers, now, authority)):
         return None
     if row.passenger_confirmed_at is None:
         row.passenger_confirmed_at = now
@@ -144,7 +150,7 @@ def accept_detour_cap_under_locks(
 
 def load_accepted_detour_cap_under_locks(
     session: Session, ride: Ride, booking: Booking, snapshot: AddressDetourSnapshot, road: SharedAddressRoadMeasurement, *,
-    rate: DetourRate, offer_id: str, user_id: int, config: Settings, clock: Callable[[], datetime] | None = None,
+    rate: DetourRate, offer_id: str, user_id: int, config: Settings, clock: Callable[[], datetime] | None = None, authority: str | None = None,
 ) -> AcceptedDetourCapOffer | None:
     """Rehydrate a still-current offer for its driver from fresh server-verified inputs."""
     scope = _access(ride, booking, snapshot, config)
@@ -154,7 +160,7 @@ def load_accepted_detour_cap_under_locks(
     row = _current(session, booking.id, kind)
     now = _time_before_cutoff(session, ride, config, clock)
     if (now is None or row is None or row.id != offer_id or row.passenger_confirmed_at is None or row.passenger_confirmed_at > now
-            or not _matches(row, snapshot, booking, travelers, now)
+            or not _matches(row, snapshot, booking, travelers, now, authority)
             or row.road_fingerprint != _fingerprint(road, "detour-measurement-v1")
             or type(rate.generation) is not int or type(rate.rubles_per_km) is not int
             or (row.rate_generation, row.rubles_per_km) != (rate.generation, rate.rubles_per_km)):
@@ -168,7 +174,7 @@ def load_accepted_detour_cap_under_locks(
 
 def read_detour_cap_under_locks(
     session: Session, ride: Ride, booking: Booking, snapshot: AddressDetourSnapshot, *,
-    rate: DetourRate, user_id: int, config: Settings, clock: Callable[[], datetime] | None = None,
+    rate: DetourRate, user_id: int, config: Settings, clock: Callable[[], datetime] | None = None, authority: str | None = None,
 ) -> PendingDetourCap | None:
     """Read the current offer. The driver sees it only after passenger consent."""
     scope = _access(ride, booking, snapshot, config)
@@ -177,7 +183,7 @@ def read_detour_cap_under_locks(
     kind, travelers = scope
     row = _current(session, booking.id, kind)
     now = _time_before_cutoff(session, ride, config, clock)
-    if (now is None or row is None or not _matches(row, snapshot, booking, travelers, now)
+    if (now is None or row is None or not _matches(row, snapshot, booking, travelers, now, authority)
             or (row.rate_generation, row.rubles_per_km) != (rate.generation, rate.rubles_per_km)
             or (user_id == ride.driver_id and (row.passenger_confirmed_at is None or row.passenger_confirmed_at > now))):
         return None

@@ -1,7 +1,9 @@
 """Read the current address and routing policy for the private detour offer commands."""
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Literal
 
 from sqlmodel import Session, select
@@ -37,6 +39,7 @@ class DetourCapRequestEvidence:
     policy_generation: int
     reference_revision: int
     cutoff_at: datetime
+    authority: str
 
 
 @dataclass(frozen=True, repr=False)
@@ -65,6 +68,18 @@ def read_detour_cap_api_policy(config: Settings) -> DetourCapApiPolicy:
     )
     lifetime = timedelta(seconds=_configured_positive(config.rideshare_detour_cap_quote_seconds))
     return DetourCapApiPolicy(read_address_measurement_policy(config), rate, lifetime, scheduled_policy_fingerprint(config))
+
+
+def _authority(
+    policy: DetourCapApiPolicy, generation: int, revision: int, cutoff: datetime,
+) -> str:
+    # Keep the proof private. The raw route config and internal OSRM origin are never stored in the offer.
+    parts = (
+        "detour-cap-authority-v1", generation, revision, cutoff.isoformat(), policy.axes_fingerprint,
+        policy.address.osrm_url, policy.address.osrm_max_snap_meters, policy.address.max_extra_seconds,
+        policy.quote_lifetime.total_seconds(),
+    )
+    return sha256(json.dumps(parts, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
 def _lock_curated_landmark(session: Session, snapshot: AddressDetourSnapshot) -> bool:
@@ -114,4 +129,5 @@ def lock_current_detour_cap_request(
     now = detour_observation_time(session)
     if now >= cutoff or (prior is not None and now < prior.observed_at):
         return None
-    return LockedDetourCapRequest(ride, booking, DetourCapRequestEvidence(snapshot, active[0], revision, cutoff), now)
+    evidence = DetourCapRequestEvidence(snapshot, active[0], revision, cutoff, _authority(policy, active[0], revision, cutoff))
+    return LockedDetourCapRequest(ride, booking, evidence, now)

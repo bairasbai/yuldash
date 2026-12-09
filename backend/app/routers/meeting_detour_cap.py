@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
@@ -54,9 +54,13 @@ def _active_policy():
 
 
 def _context(session, booking_id: int, user: User, scope: ProposalScope, role: Literal["passenger", "participant"], policy):
-    current = lock_current_detour_cap_request(
-        session, booking_id, user, proposal_id=scope.proposal_id, base_version=scope.base_version, role=role, policy=policy,
-    )
+    try:
+        current = lock_current_detour_cap_request(
+            session, booking_id, user, proposal_id=scope.proposal_id, base_version=scope.base_version, role=role, policy=policy,
+        )
+    except HTTPException as error:
+        error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+        raise
     if current is None:
         raise _unavailable()
     return current
@@ -107,7 +111,10 @@ def quote_cap(
                                  shown_at=now, expires_at=expiry)
     if offer is None:
         raise _unavailable()
-    row = offer_detour_cap_under_locks(session, current.ride, current.booking, offer, user_id=user_id, config=final_config)
+    row = offer_detour_cap_under_locks(
+        session, current.ride, current.booking, offer, user_id=user_id, config=final_config,
+        authority=current.evidence.authority,
+    )
     if row is None:
         raise _unavailable()
     result = _offer_out(row, response)
@@ -125,6 +132,7 @@ def read_cap(
     current = _context(session, booking_id, user, scope, "participant", policy)
     row = read_detour_cap_under_locks(
         session, current.ride, current.booking, current.evidence.snapshot, rate=policy.rate, user_id=user.id, config=config,
+        authority=current.evidence.authority,
     )
     if row is None:
         raise _unavailable()
@@ -141,12 +149,13 @@ def accept_cap(
     snapshot = current.evidence.snapshot
     row = read_detour_cap_under_locks(
         session, current.ride, current.booking, snapshot, rate=policy.rate, user_id=user.id, config=config,
+        authority=current.evidence.authority,
     )
     if row is None or row.id != body.offer_id or row.maximum_rubles != body.maximum_rubles:
         raise _unavailable()
     consent = accept_detour_cap_under_locks(
         session, current.ride, current.booking, snapshot, offer_id=body.offer_id, maximum_rubles=body.maximum_rubles,
-        user_id=user.id, config=config,
+        user_id=user.id, config=config, authority=current.evidence.authority,
     )
     if consent is None:
         raise _unavailable()
