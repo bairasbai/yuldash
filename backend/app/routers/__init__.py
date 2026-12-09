@@ -5,7 +5,7 @@
 внутри файла сохранён, поэтому динамический путь не перехватывает их.
 """
 from . import admin_switches, ads, antifraud, auth, bookings, meeting, carphoto, chat, command_intents, coupons, courier, debt, discovery, driver_schedule, drivers, events, family, health, incidents, instant, location, medical, notifications, parcels, payments, pickup, places, promo, referral, requests, reviews, rides, route_watch, safety, seasonal, settlements, share, stats, support, sybil, taxi, trust, waitlist, wallet, weather
-from . import ride_reschedule, rideshare_bank, rideshare_bank_owner, rideshare_bank_recipient
+from . import meeting_detour_cap, ride_reschedule, rideshare_bank, rideshare_bank_owner, rideshare_bank_recipient
 
 all_routers = [
     health.router,
@@ -20,6 +20,7 @@ all_routers = [
     rideshare_bank_recipient.router,
     command_intents.router,
     meeting.router,   # RS-03 Б: смена места встречи
+    meeting_detour_cap.router,
     drivers.router,
     driver_schedule.router,
     chat.router,

@@ -1,0 +1,117 @@
+"""Read the current address and routing policy for the private detour offer commands."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal
+
+from sqlmodel import Session, select
+
+from . import geo
+from .config import Settings
+from .errors import herr
+from .models import Booking, PickupPoint, Ride, User
+from .rideshare_detour_cap import DetourRate
+from .rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
+from .rideshare_detour_observation import detour_observation_time, detour_reference_revision
+from .rideshare_detour_osrm import DetourMeasurementUnavailable
+from .rideshare_detour_route import (
+    AddressDetourAnswer, AddressDetourSnapshot, prepare_address_detour_snapshot, select_address_axis,
+)
+from .rideshare_detour_scheduled_policy import active_scheduled_policy, scheduled_policy_fingerprint
+from .rideshare_detour_snapshot import DETOUR_FREEZE_LEAD
+from .rideshare_detour_snapshot_models import DetourGroupObservation, DetourGroupSnapshot
+from .services import lock_booking_and_ride_for_user
+
+
+@dataclass(frozen=True, repr=False)
+class DetourCapApiPolicy:
+    address: AddressMeasurementPolicy
+    rate: DetourRate
+    quote_lifetime: timedelta
+    axes_fingerprint: str
+
+
+@dataclass(frozen=True, repr=False)
+class DetourCapRequestEvidence:
+    snapshot: AddressDetourSnapshot
+    policy_generation: int
+    reference_revision: int
+    cutoff_at: datetime
+
+
+@dataclass(frozen=True, repr=False)
+class LockedDetourCapRequest:
+    ride: Ride
+    booking: Booking
+    evidence: DetourCapRequestEvidence
+    checked_at: datetime
+
+
+def _configured_positive(value: int | str | None) -> int:
+    if isinstance(value, str) and len(value) <= 10 and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or not 1 <= value <= 2_147_483_647:
+        raise DetourMeasurementUnavailable("detour_cap_policy_unavailable")
+    return value
+
+
+def read_detour_cap_api_policy(config: Settings) -> DetourCapApiPolicy:
+    if (not config.rideshare_enabled or not config.rideshare_detour_cap_receipts_enabled
+            or not config.rideshare_detour_cap_http_enabled):
+        raise DetourMeasurementUnavailable("detour_cap_policy_unavailable")
+    rate = DetourRate(
+        _configured_positive(config.rideshare_detour_cap_rate_generation),
+        _configured_positive(config.rideshare_detour_cap_rubles_per_km),
+    )
+    lifetime = timedelta(seconds=_configured_positive(config.rideshare_detour_cap_quote_seconds))
+    return DetourCapApiPolicy(read_address_measurement_policy(config), rate, lifetime, scheduled_policy_fingerprint(config))
+
+
+def _lock_curated_landmark(session: Session, snapshot: AddressDetourSnapshot) -> bool:
+    if snapshot.landmark_id is None:
+        return True
+    point = session.exec(select(PickupPoint).where(PickupPoint.id == snapshot.landmark_id)
+                         .with_for_update().execution_options(populate_existing=True)).one_or_none()
+    return point is not None and point.is_seed is True and (point.lat, point.lng) == snapshot.pin
+
+
+def lock_current_detour_cap_request(
+    session: Session, booking_id: int, user: User, *, proposal_id: str, base_version: int,
+    role: Literal["passenger", "participant"], policy: DetourCapApiPolicy,
+) -> LockedDetourCapRequest | None:
+    """Acquire current booking and road inputs in their normal PostgreSQL lock order."""
+    connection = session.connection()
+    if connection.dialect.name != "postgresql" or connection.get_isolation_level() != "READ COMMITTED":
+        return None
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+    if role == "passenger" and user.id != booking.passenger_id:
+        raise herr(403, "Нет доступа к этой брони", "Был урын һаҡлауға инеү юҡ")
+    if booking.meet_version != base_version or session.get(DetourGroupSnapshot, ride.id) is not None:
+        return None
+    active = active_scheduled_policy(session)
+    revision = detour_reference_revision(session)
+    if active is None or active[1] != policy.axes_fingerprint or revision is None:
+        return None
+
+    catalog = geo.fresh_catalog(session)
+    try:
+        axis = select_address_axis(ride, catalog, policy.address.axes)
+        snapshot = prepare_address_detour_snapshot(
+            ride, booking, AddressDetourAnswer(ride.driver_id, proposal_id, base_version, True, True),
+            catalog=catalog, axis=axis, agreement_enabled=True, v52_policy_enabled=True,
+        )
+    except DetourMeasurementUnavailable:
+        return None
+    if (not _lock_curated_landmark(session, snapshot) or detour_reference_revision(session, shared_lock=True) != revision
+            or active_scheduled_policy(session, shared_lock=True) != active
+            or not isinstance(ride.depart_at, datetime) or ride.depart_at.tzinfo is not None
+            or ride.depart_at < datetime.min + DETOUR_FREEZE_LEAD):
+        return None
+    cutoff = ride.depart_at - DETOUR_FREEZE_LEAD
+    prior = session.get(DetourGroupObservation, ride.id)
+    if prior is not None:
+        cutoff = min(cutoff, prior.cutoff_at)
+    now = detour_observation_time(session)
+    if now >= cutoff or (prior is not None and now < prior.observed_at):
+        return None
+    return LockedDetourCapRequest(ride, booking, DetourCapRequestEvidence(snapshot, active[0], revision, cutoff), now)

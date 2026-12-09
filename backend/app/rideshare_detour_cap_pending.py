@@ -164,3 +164,21 @@ def load_accepted_detour_cap_under_locks(
                        row.shown_at, row.expires_at),
         DetourCapConfirmation(row.id, booking.passenger_id, row.maximum_rubles, row.passenger_confirmed_at),
     )
+
+
+def read_detour_cap_under_locks(
+    session: Session, ride: Ride, booking: Booking, snapshot: AddressDetourSnapshot, *,
+    rate: DetourRate, user_id: int, config: Settings, clock: Callable[[], datetime] | None = None,
+) -> PendingDetourCap | None:
+    """Read the current offer. The driver sees it only after passenger consent."""
+    scope = _access(ride, booking, snapshot, config)
+    if scope is None or type(user_id) is not int or user_id not in (booking.passenger_id, ride.driver_id):
+        return None
+    kind, travelers = scope
+    row = _current(session, booking.id, kind)
+    now = _time_before_cutoff(session, ride, config, clock)
+    if (now is None or row is None or not _matches(row, snapshot, booking, travelers, now)
+            or (row.rate_generation, row.rubles_per_km) != (rate.generation, rate.rubles_per_km)
+            or (user_id == ride.driver_id and (row.passenger_confirmed_at is None or row.passenger_confirmed_at > now))):
+        return None
+    return row
