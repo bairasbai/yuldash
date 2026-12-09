@@ -324,7 +324,7 @@ def test_pause_rechecks_trip_state_after_waiting(client, user_factory, monkeypat
             else:
                 booking.status = BookingStatus.cancelled
                 booking.cancel_reason = "plans_changed"
-                ride_seats.release(trip, rid, ride_seats.span(ride), booking.seats)
+                ride_seats.release(trip, rid, ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop), booking.seats)
             trip.commit()
         finally:
             trip.rollback()
@@ -342,3 +342,59 @@ def test_pause_rechecks_trip_state_after_waiting(client, user_factory, monkeypat
             assert booking.status == BookingStatus.confirmed
         assert ride.seats_left == (2 if change == "cancels" else 1)
     assert [_уведомлений(actor["id"]) for actor in (driver, passenger)] == initial_notifications
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
+def test_concurrent_pauses_for_drivers_booked_on_each_others_rides(client, user_factory):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import text
+
+    from app.safety_logic import cancel_upcoming_after_suspension
+
+    first, second = (user_factory(label, role=UserRole.driver) for label in ("First driver", "Second driver"))
+    first_ride, second_ride = (_ride(client, driver) for driver in (first, second))
+    first_booking = _бронь(client, second, first_ride, first)
+    second_booking = _бронь(client, first, second_ride, second)
+    before = sum(_уведомлений(driver["id"]) for driver in (first, second))
+    together = Barrier(2)
+
+    def pause(driver):
+        with Session(engine) as session:
+            session.execute(text("SET LOCAL lock_timeout = '8s'"))
+            together.wait(timeout=5)
+            return cancel_upcoming_after_suspension(session, driver["id"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(pause, driver) for driver in (first, second)]
+        assert sum(job.result(timeout=12) for job in jobs) == 2
+
+    with Session(engine) as session:
+        assert all(session.get(Ride, rid).status == RideStatus.cancelled for rid in (first_ride, second_ride))
+        for bid in (first_booking, second_booking):
+            booking = session.get(Booking, bid)
+            assert booking.status == BookingStatus.cancelled and booking.cancel_reason == "safety"
+    assert sum(_уведомлений(driver["id"]) for driver in (first, second)) - before == 2
+
+
+def test_pause_cancels_unheld_manual_booking_without_returning_someone_elses_seat(client, user_factory):
+    from app.safety_logic import cancel_upcoming_after_suspension
+
+    driver = user_factory("Driver with a manual request", role=UserRole.driver)
+    passenger = user_factory("Passenger waiting for consent")
+    confirmed = user_factory("Confirmed passenger")
+    rid = _ride(client, driver, seats=2)
+    occupied = _бронь(client, confirmed, rid, driver)
+    with Session(engine) as session:
+        booking = Booking(ride_id=rid, passenger_id=passenger["id"], manual_request_expires_at=utcnow())
+        session.add(booking)
+        session.commit()
+        bid = booking.id
+        assert session.get(Ride, rid).seats_left == 1
+
+    with Session(engine) as session:
+        assert cancel_upcoming_after_suspension(session, passenger["id"]) == 1
+        assert cancel_upcoming_after_suspension(session, passenger["id"]) == 0
+        assert session.get(Booking, bid).status == BookingStatus.cancelled
+        assert session.get(Booking, occupied).status == BookingStatus.confirmed
+        assert session.get(Ride, rid).seats_left == 1
