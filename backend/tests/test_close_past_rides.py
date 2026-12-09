@@ -259,8 +259,9 @@ def test_batches_commit_before_notifying_and_do_not_repeat(monkeypatch):
     with Session(engine) as session:
         assert session.get(Ride, first).status == RideStatus.done
         assert session.get(Booking, expected[0]).status == BookingStatus.done
-    expected_notices = [("ride", second), ("booking_closed", expected[1])]
-    assert [notice for notice in seen if notice in expected_notices] == expected_notices
+    own_ids = {"ride": (first, second), "booking_closed": expected}
+    actual_notices = [(kind, object_id) for kind, object_id in seen if object_id in own_ids[kind]]
+    assert actual_notices == [("ride", second), ("booking_closed", expected[1])]
     notice_count = len(seen)
     assert cleanup.close_past_rides(now) == (0, 0)
     assert len(seen) == notice_count
