@@ -9,7 +9,7 @@ import pytest
 
 from app.config import Settings
 from app.geo import SettlementRow, fold
-from app.models import Booking, BookingStatus, Ride, RideCategory, RideStatus
+from app.models import Booking, BookingStatus, PickupPoint, Ride, RideCategory, RideStatus
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
 from app.rideshare_detour_route import (
     AddressArea,
@@ -18,6 +18,7 @@ from app.rideshare_detour_route import (
     AddressSlot,
     RoadAnchor,
     SharedAddressBranch,
+    current_shared_branch_passage,
     prepare_address_detour_snapshot,
     recheck_address_detour_snapshot,
     resolve_address_slot,
@@ -357,6 +358,50 @@ def test_passage_fingerprint_keeps_directions_and_configured_revisions_separate(
     reverse = proof(current)
     assert reverse["branch_id"] == "east" and reverse["passage"] == 2
     assert reverse["route_fingerprint"] != baseline["route_fingerprint"]
+
+
+@pytest.mark.parametrize("kind", ["pickup", "dropoff"])
+def test_current_shared_passage_requires_exact_curated_point_and_same_slot(snapshot_inputs, kind):
+    booking, ride, axis = (snapshot_inputs[name] for name in ("booking", "ride", "axis"))
+    slots = tuple(replace(slot, shared_branches=(SharedAddressBranch("east", (11, 12)),)) for slot in axis.slots)
+    verified_axis = replace(axis, slots=slots)
+    booking.meet_proposal = _saved_proposal(
+        kind=kind, point={"lat": PIN[0], "lng": PIN[1], "clear": False, "landmark_id": 11},
+    )
+    if kind == "pickup":
+        booking.meet_landmark_id = 11
+        booking.meet_lat, booking.meet_lng = PIN
+    else:
+        booking.pickup_stop, booking.dropoff_stop = "", "Битә"
+        booking.alight_landmark_id = 11
+        booking.alight_lat, booking.alight_lng = PIN
+
+    original = prepare_address_detour_snapshot(**{**snapshot_inputs, "axis": verified_axis}).shared_branch_passage()
+    assert original is not None
+    landmark = PickupPoint(id=11, city="Битә", lat=PIN[0], lng=PIN[1], is_seed=True)
+
+    def current(point=landmark, selected_axis=verified_axis):
+        return current_shared_branch_passage(
+            ride, booking, kind, catalog=snapshot_inputs["catalog"], axis=selected_axis, landmark=point,
+        )
+
+    assert current() == original
+    assert current(None) is None
+    assert current(landmark.model_copy(update={"id": 12})) is None
+    assert current(landmark.model_copy(update={"is_seed": False})) is None
+    assert current(landmark.model_copy(update={"lat": PIN[0] + 0.001})) is None
+    assert current(selected_axis=axis) is None
+
+    removed_membership = replace(verified_axis, slots=tuple(
+        replace(slot, shared_branches=(SharedAddressBranch("east", (11, 13)),)) for slot in slots
+    ))
+    assert current(selected_axis=removed_membership)["route_fingerprint"] != original["route_fingerprint"]
+    shifted_area = AddressArea((PIN[0] + 0.001, PIN[0] + 0.002), SLOT_AREA.longitude)
+    changed_slot = replace(verified_axis, slots=tuple(replace(slot, area=shifted_area) for slot in slots))
+    assert current(selected_axis=changed_slot) is None
+
+    ride.from_city, ride.to_city, ride.waypoints = "Дельта", "Альфа", "Гамма | Битә"
+    assert current()["route_fingerprint"] != original["route_fingerprint"]
 
 
 def test_snapshot_allows_dropoff_before_boarding_with_a_booked_internal_stop(snapshot_inputs):

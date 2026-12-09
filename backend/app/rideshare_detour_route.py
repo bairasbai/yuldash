@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .geo import fold, normalize_place
-from .models import Booking, BookingStatus, Ride, RideCategory, RideStatus
+from .models import Booking, BookingStatus, PickupPoint, Ride, RideCategory, RideStatus
 from .ride_stops import _lookup_place, split_raw
 from .rideshare_detour import DetourKind
 from .rideshare_detour_osrm import DetourMeasurementUnavailable, Point
@@ -61,6 +61,9 @@ class AddressAxis:
     slots: tuple[AddressSlot, ...]
 
 
+_PlaceKey = tuple[str, str]
+
+
 @dataclass(frozen=True)
 class AddressRouteContext:
     before: tuple[Point, ...] = field(repr=False)
@@ -68,7 +71,20 @@ class AddressRouteContext:
     area: AddressArea | None = field(default=None, repr=False)
     shared_branch: SharedAddressBranch | None = field(default=None, repr=False)
 
-_PlaceKey = tuple[str, str]
+    def shared_branch_passage(self, route: tuple[_PlaceKey, ...]) -> dict[str, int | str] | None:
+        branch = self.shared_branch
+        if branch is None:
+            return None
+        # Keep proofs from different verified geometry or membership revisions separate.
+        encoded = json.dumps(
+            (route, self.before + self.after, branch.landmark_ids),
+            separators=(",", ":"),
+        ).encode("ascii")
+        return {
+            "branch_id": branch.branch_id,
+            "route_fingerprint": hashlib.sha256(encoded).hexdigest(),
+            "passage": len(self.before),
+        }
 
 
 def _unavailable() -> DetourMeasurementUnavailable:
@@ -203,6 +219,28 @@ def resolve_address_slot(
     return AddressRouteContext(points[:split], points[split:], slot.area, shared_branch)
 
 
+def current_shared_branch_passage(
+    ride: Ride, booking: Booking, kind: DetourKind, *,
+    catalog: dict, axis: AddressAxis, landmark: PickupPoint | None,
+) -> dict[str, int | str] | None:
+    """Recheck an accepted point using the current curated landmark and configured route."""
+    if kind == "pickup":
+        landmark_id, point = booking.meet_landmark_id, (booking.meet_lat, booking.meet_lng)
+    else:
+        landmark_id, point = booking.alight_landmark_id, (booking.alight_lat, booking.alight_lng)
+    if (type(landmark_id) is not int or landmark_id <= 0 or landmark is None
+            or landmark.id != landmark_id or landmark.is_seed is not True
+            or not _point_is_valid(point) or point != (landmark.lat, landmark.lng)):
+        return None
+    try:
+        context = resolve_address_slot(ride, booking, kind, catalog, axis, landmark_id=landmark_id)
+        if context.area is not None and context.area.contains(point):
+            return context.shared_branch_passage(_route_keys(ride, catalog))
+    except DetourMeasurementUnavailable:
+        return None
+    return None
+
+
 @dataclass(frozen=True)
 class AddressDetourAnswer:
     driver_id: int
@@ -241,19 +279,7 @@ class AddressDetourSnapshot:
     landmark_id: int | None = None
 
     def shared_branch_passage(self) -> dict[str, int | str] | None:
-        branch = self.context.shared_branch
-        if branch is None:
-            return None
-        # Keep proofs from different verified geometry or membership revisions separate.
-        route = json.dumps(
-            (self.route, self.context.before + self.context.after, branch.landmark_ids),
-            separators=(",", ":"),
-        ).encode("ascii")
-        return {
-            "branch_id": branch.branch_id,
-            "route_fingerprint": hashlib.sha256(route).hexdigest(),
-            "passage": len(self.context.before),
-        }
+        return self.context.shared_branch_passage(self.route)
 
 
 def _saved_proposal(raw: str, passenger_id: int, proposal_id: str) -> dict:
