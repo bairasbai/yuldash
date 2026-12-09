@@ -28,12 +28,16 @@ class JointDetourCapIntent:
 
 
 @dataclass(frozen=True, repr=False)
-class MeasuredJointDetourCap:
+class JointDetourCapCapture:
     intent: JointDetourCapIntent
     actor_id: int
     role: JointDetourRole
     evidence: JointDetourCapEvidence
     policy: DetourCapApiPolicy
+
+
+@dataclass(frozen=True, repr=False)
+class MeasuredJointDetourCap(JointDetourCapCapture):
     road: SharedAddressRoadMeasurement
 
 
@@ -74,25 +78,35 @@ def measure_joint_detour_cap(
         current = lock_joint_detour_cap_intent(session, intent, actor, role=role, config=config)
         if current is None:
             return None
-        evidence, policy = current.evidence, current.policy
+        captured = JointDetourCapCapture(intent, actor_id, role, current.evidence, current.policy)
 
+    return measure_captured_joint_detour_cap(captured, config=config, transport=transport)
+
+
+def measure_captured_joint_detour_cap(
+    captured: JointDetourCapCapture,
+    *,
+    config: Settings,
+    transport: httpx.BaseTransport | None = None,
+) -> MeasuredJointDetourCap | None:
+    """Measure immutable authority after the transaction that captured it has closed."""
     effective = config.model_copy()
     try:
-        if read_detour_cap_api_policy(effective) != policy:
+        if read_detour_cap_api_policy(effective) != captured.policy:
             return None
     except DetourMeasurementUnavailable:
         return None
     router = configured_osrm_router(effective, transport=transport)
     if router is None:
         return None
-    route = evidence.request
+    route = captured.evidence.request
     try:
         road = router.measure_shared_address(
-            route.before, route.pins, route.after, max_extra_seconds=policy.address.max_extra_seconds,
+            route.before, route.pins, route.after, max_extra_seconds=captured.policy.address.max_extra_seconds,
         )
     except DetourMeasurementUnavailable:
         return None
-    return MeasuredJointDetourCap(intent, actor_id, role, evidence, policy, road)
+    return MeasuredJointDetourCap(captured.intent, captured.actor_id, captured.role, captured.evidence, captured.policy, road)
 
 
 def recheck_joint_detour_cap_under_locks(

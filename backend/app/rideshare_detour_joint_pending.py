@@ -11,7 +11,7 @@ from .models import User
 from .rideshare_detour_cap_api import read_detour_cap_api_policy
 from .rideshare_detour_fingerprint import detour_fingerprint
 from .rideshare_detour_joint_authority import LockedJointDetourCapRequest
-from .rideshare_detour_joint_cap_models import PendingJointDetourCap
+from .rideshare_detour_joint_cap_models import JointDetourCapReceipt, PendingJointDetourCap
 from .rideshare_detour_joint_measurement import (
     JointDetourCapIntent,
     JointDetourRole,
@@ -20,7 +20,7 @@ from .rideshare_detour_joint_measurement import (
     recheck_joint_detour_cap_under_locks,
 )
 from .rideshare_detour_observation import detour_observation_time
-from .rideshare_detour_osrm import DetourMeasurementUnavailable
+from .rideshare_detour_osrm import DetourMeasurementUnavailable, SharedAddressRoadMeasurement
 
 
 @dataclass(frozen=True, repr=False)
@@ -68,6 +68,10 @@ def _snapshot_fingerprint(current: LockedJointDetourCapRequest) -> str:
     })
 
 
+def joint_detour_road_fingerprint(road: SharedAddressRoadMeasurement) -> str:
+    return detour_fingerprint("joint-detour-road-v1", asdict(road))
+
+
 def _matches(
     row: PendingJointDetourCap, current: LockedJointDetourCapRequest, now: datetime, snapshot_fingerprint: str,
 ) -> bool:
@@ -98,12 +102,21 @@ def offer_joint_detour_cap_under_locks(
     if locked is None:
         return None
     current, quote = locked.current, locked.quote
+    evidence = current.evidence
+    accepted = session.exec(select(JointDetourCapReceipt.offer_id).where(
+        JointDetourCapReceipt.booking_id == intent.booking_id,
+        JointDetourCapReceipt.pickup_proposal_version == evidence.pickup.proposal_version,
+        JointDetourCapReceipt.dropoff_proposal_version == evidence.dropoff.proposal_version,
+    )).one_or_none()
+    if accepted is not None:
+        return None
+
     row = _pending(session, intent.booking_id)
     now = _current_time(session, current, config)
     if now is None:
         return None
     snapshot = _snapshot_fingerprint(current)
-    road = detour_fingerprint("joint-detour-road-v1", asdict(quote.road))
+    road = joint_detour_road_fingerprint(quote.road)
     if row is not None:
         if (_matches(row, current, now, snapshot) and row.road_fingerprint == road
                 and row.maximum_rubles == quote.maximum_rubles):
@@ -111,7 +124,6 @@ def offer_joint_detour_cap_under_locks(
         session.delete(row)
         session.flush()
 
-    evidence = current.evidence
     row = PendingJointDetourCap(
         id=token_urlsafe(18), booking_id=intent.booking_id,
         pickup_receipt_offer_id=evidence.pickup.offer_id, dropoff_receipt_offer_id=evidence.dropoff.offer_id,
@@ -125,6 +137,16 @@ def offer_joint_detour_cap_under_locks(
     return _status(row)
 
 
+def current_pending_joint_offer_under_locks(
+    session: Session, current: LockedJointDetourCapRequest, config: Settings,
+) -> tuple[PendingJointDetourCap, datetime] | None:
+    row = _pending(session, current.booking.id)
+    now = _current_time(session, current, config)
+    if row is None or now is None or not _matches(row, current, now, _snapshot_fingerprint(current)):
+        return None
+    return row, now
+
+
 def _open_offer(
     session: Session, intent: JointDetourCapIntent, user: User, config: Settings, *, role: JointDetourRole,
 ) -> tuple[PendingJointDetourCap, datetime] | None:
@@ -133,10 +155,10 @@ def _open_offer(
     current = lock_joint_detour_cap_intent(session, intent, user, role=role, config=config)
     if current is None:
         return None
-    row = _pending(session, intent.booking_id)
-    now = _current_time(session, current, config)
-    if row is None or now is None or not _matches(row, current, now, _snapshot_fingerprint(current)):
+    opened = current_pending_joint_offer_under_locks(session, current, config)
+    if opened is None:
         return None
+    row, now = opened
     if user.id == current.evidence.driver_id and row.passenger_confirmed_at is None:
         return None
     return row, now
