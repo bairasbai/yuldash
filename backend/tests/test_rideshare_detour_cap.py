@@ -182,3 +182,14 @@ def test_pickup_consent_cannot_pay_for_a_separate_dropoff_offer(offer_inputs):
     inputs = _confirmation_inputs(dropoff, booking)
     assert confirm_detour_cap(**{**inputs, "passenger": passenger}) is None
     assert confirm_detour_cap(**inputs).kind == "dropoff"
+
+
+def test_same_via_order_with_a_different_baseline_cannot_make_an_offer(offer_inputs):
+    router, _ = _router(
+        _reply((A, C, D), (300, 300), (45, 30)),
+        _reply((A, B, PIN, C, D), (200, 100, 1099, 300), (20, 25, 50, 30)),
+    )
+    road = router.measure_shared_address((A,), (B, PIN), (C, D), max_extra_seconds=60)
+    assert road.measurement == _road().measurement
+    assert road.waypoints_fingerprint != _road().waypoints_fingerprint
+    assert _offered(offer_inputs, road=road) is None
