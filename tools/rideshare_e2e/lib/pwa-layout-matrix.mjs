@@ -243,13 +243,37 @@ export function verifyPwaLayoutPhase(sc, { page, phase, bookingId, requestId, dr
   });
 }
 
-export function verifyPwaRecoveryLayout(sc, page, { lang, theme }, run) {
+export async function verifyShortRideDestination(sc, page, { from, to }) {
+  const route = page.locator(".ride-card .ride-card__route")
+    .filter({ has: page.getByText(from, { exact: true }) })
+    .filter({ has: page.getByText(to, { exact: true }) });
+  const destination = route.getByText(to, { exact: true });
+  await destination.waitFor({ state: "visible" });
+  const { lines, viewportWidth } = await destination.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = Array.from(range.getClientRects(), rect => ({
+      left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+    }));
+    return { lines, viewportWidth: window.innerWidth };
+  });
+  const arrow = await route.locator(".ride-card__arrow").boundingBox();
+  const line = lines[0];
+  sc.check(lines.length === 1 && arrow &&
+    arrow.x >= -1 && arrow.x + arrow.width <= line.left + 1 && line.right <= viewportWidth + 1 &&
+    arrow.y < line.bottom && arrow.y + arrow.height > line.top,
+    "PWA displays the short destination on one line next to the route arrow",
+    { from, to, lines, arrow, viewportWidth });
+}
+
+export function verifyPwaRecoveryLayout(sc, page, { lang, theme, shortRoute }, run) {
   return runPwaLayouts(page, [{ lang, theme }], profile =>
     run({
       lang,
       inspectRecovery: async label => {
         const screen = { name: "offer-recovery", action: true };
         await inspectControl(sc, button(page, label), profile, screen);
+        if (shortRoute) await verifyShortRideDestination(sc, page, shortRoute);
         await shot(page, `pwa-layout-${screen.name}-${lang}-${theme}.png`);
       },
     }));

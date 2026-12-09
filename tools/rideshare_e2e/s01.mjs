@@ -234,9 +234,12 @@ await runScenario(sc, async () => {
   if (viaRequest) {
     let runRecovery;
     if (layoutRecovery) {
+      const shortRoute = mode === "client-layout-recovery-after" && ride.to_city === "Сибай"
+        ? { from: ride.from_city, to: ride.to_city }
+        : undefined;
       runRecovery = pair === "A"
         ? run => verifyAndroidRecoveryLayout(sc, layoutProfile, run)
-        : run => verifyPwaRecoveryLayout(sc, page, layoutProfile, run);
+        : run => verifyPwaRecoveryLayout(sc, page, { ...layoutProfile, shortRoute }, run);
     }
     const inspectOffer = mode === "client-layout-request"
       ? ({ request }) => layoutPhase("offered", { requestId: request.id })
