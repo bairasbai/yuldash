@@ -99,6 +99,7 @@ def _assert_schema(connection):
     assert {check["name"] for check in inspector.get_check_constraints(RECEIPT.name)} == constraints
 
 
+@pytest.mark.usefixtures("client")
 def test_runtime_schema_and_retention_match_the_accepted_receipt_model():
     with engine.connect() as connection:
         _assert_schema(connection)
