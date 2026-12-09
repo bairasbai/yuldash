@@ -1,9 +1,11 @@
 """Storage checks for the private joint offer on SQLite and PostgreSQL."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from secrets import token_urlsafe
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
@@ -208,6 +210,43 @@ def test_cleanup_starts_at_expiry_and_preserves_both_original_receipts(parties):
                 DetourCapReceipt.offer_id.in_(receipt_ids),
             )).scalars()
             assert set(remaining) == receipt_ids
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+def test_waiting_cleanup_keeps_offer_whose_expiry_changed(parties):
+    target = parties[0]
+    with engine.begin() as connection:
+        connection.execute(PENDING.insert().values(target))
+    _, table, where, params = next(rule for rule in cleanup._rules(EXPIRES_AT) if rule[1] == PENDING.name)
+    renewed_until = EXPIRES_AT + timedelta(minutes=1)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, engine.connect() as holder:
+        txn = holder.begin()
+        holder_pid = holder.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+        holder.execute(PENDING.update().where(PENDING.c.id == target["id"]).values(expires_at=renewed_until))
+        future = pool.submit(cleanup._delete_batched, table, where + " AND id = :target", {
+            **params, "target": target["id"],
+        })
+        try:
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                holder.execute(sa.text("SELECT pg_stat_clear_snapshot()"))
+                waiting = holder.execute(sa.text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                    "WHERE :holder = ANY(pg_blocking_pids(pid)) AND query LIKE 'DELETE FROM pendingjointdetourcap%')",
+                ), {"holder": holder_pid}).scalar_one()
+                if waiting:
+                    break
+                assert not future.done()
+                sleep(0.02)
+            else:
+                pytest.fail("Cleanup did not wait for that pending offer")
+        finally:
+            txn.commit()
+        assert future.result(timeout=5) == 0
+
+    with Session(engine) as session:
+        assert session.get(PendingJointDetourCap, target["id"]).expires_at == renewed_until
 
 
 @contextmanager
