@@ -44,7 +44,9 @@ def _pending(session: Session, booking_id: int) -> PendingJointDetourCap | None:
     ).with_for_update().execution_options(populate_existing=True)).one_or_none()
 
 
-def _current_time(session: Session, current: LockedJointDetourCapRequest, config: Settings) -> datetime | None:
+def current_joint_offer_time_under_locks(
+    session: Session, current: LockedJointDetourCapRequest, config: Settings,
+) -> datetime | None:
     try:
         if not joint_detour_cap_enabled(config) or read_detour_cap_api_policy(config) != current.policy:
             return None
@@ -112,7 +114,7 @@ def offer_joint_detour_cap_under_locks(
         return None
 
     row = _pending(session, intent.booking_id)
-    now = _current_time(session, current, config)
+    now = current_joint_offer_time_under_locks(session, current, config)
     if now is None:
         return None
     snapshot = _snapshot_fingerprint(current)
@@ -141,7 +143,7 @@ def current_pending_joint_offer_under_locks(
     session: Session, current: LockedJointDetourCapRequest, config: Settings,
 ) -> tuple[PendingJointDetourCap, datetime] | None:
     row = _pending(session, current.booking.id)
-    now = _current_time(session, current, config)
+    now = current_joint_offer_time_under_locks(session, current, config)
     if row is None or now is None or not _matches(row, current, now, _snapshot_fingerprint(current)):
         return None
     return row, now

@@ -12,6 +12,7 @@ from .config import Settings
 from .errors import herr
 from .models import Booking, Ride, User
 from .rideshare_detour_cap import _MAX_CAP_RUBLES
+from .rideshare_detour_joint_authority import LockedJointDetourCapRequest
 from .rideshare_detour_joint_cap_models import JointDetourCapReceipt
 from .rideshare_detour_joint_measurement import (
     JointDetourCapCapture,
@@ -116,6 +117,29 @@ def read_joint_detour_receipt(
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     receipt = _receipt(session, booking, ride, offer_id)
     return None if receipt is None else _status(receipt)
+
+
+def current_joint_detour_receipt_under_locks(
+    session: Session, current: LockedJointDetourCapRequest,
+) -> JointDetourReceiptStatus | None:
+    """Project only a receipt for the currently verified pair and its participants."""
+    evidence = current.evidence
+    receipt = session.exec(select(JointDetourCapReceipt).where(
+        JointDetourCapReceipt.booking_id == current.booking.id,
+        JointDetourCapReceipt.pickup_proposal_version == evidence.pickup.proposal_version,
+        JointDetourCapReceipt.dropoff_proposal_version == evidence.dropoff.proposal_version,
+    ).execution_options(populate_existing=True)).one_or_none()
+    if receipt is None or (
+        receipt.ride_id, receipt.passenger_id, receipt.driver_id,
+        receipt.pickup_proposal_id, receipt.dropoff_proposal_id,
+        receipt.pickup_receipt_offer_id, receipt.dropoff_receipt_offer_id,
+    ) != (
+        current.ride.id, evidence.passenger_id, evidence.driver_id,
+        evidence.pickup.proposal_id, evidence.dropoff.proposal_id,
+        evidence.pickup.offer_id, evidence.dropoff.offer_id,
+    ):
+        return None
+    return _status(receipt)
 
 
 def prepare_joint_detour_driver_answer(
