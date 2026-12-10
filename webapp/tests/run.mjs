@@ -99,6 +99,7 @@ const ALL_SUITES = [
   { test: "driver-stage-retry-test", src: null, out: null, bundle: false },
   { test: "detour-fallback-offer-test", src: null, out: null, bundle: false },
   { test: "joint-detour-cap-api-test", src: null, out: null, bundle: false },
+  { test: "joint-detour-cap-recovery-test", src: null, out: null, bundle: false },
   { test: "passenger-trip-status-test", src: null, out: null, bundle: false },
   { test: "ride-publication-retry-test", src: null, out: null, bundle: false },
   { test: "ride-series-retry-test", src: null, out: null, bundle: false },

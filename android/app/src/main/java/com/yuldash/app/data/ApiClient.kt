@@ -130,7 +130,7 @@ object ApiClient {
         if (bookingChatReceiptOwner(owner.generation) != owner) return@synchronized null
         secureAuthPrefs?.let(action)
     }
-    internal fun <T> encryptedRideDraft(generation: Long, action: (android.content.SharedPreferences) -> T): T? =
+    internal fun <T> encryptedAccountPreferences(generation: Long, action: (android.content.SharedPreferences) -> T): T? =
         synchronized(sessionLock) {
             secureAuthPrefs?.takeIf { it === prefs && isCurrentSession(generation) }?.let(action)
         }
