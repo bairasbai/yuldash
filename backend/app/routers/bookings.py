@@ -1581,9 +1581,9 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     если он забывал нажать «Завершить», бронь висела активной, а места поездки не освобождались)."""
     get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
     booking, ride = get_booking(session, booking_id, user)
-    if body.status == "arriving" and not keyed and ride.driver_id == user.id:
-        # The fallback acceptance clears arrival evidence for the former pickup.
-        # Both paths must read the pickup and record their changes under Ride → Booking.
+    if body.status in ("arriving", "departed") and not keyed and ride.driver_id == user.id:
+        # Fallback and shortfall cancellation may change the pickup or close the booking.
+        # Read the current booking under the same locks before advancing the phase.
         ride_reschedule.lock_sqlite_ride(session, ride.id)
         booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:

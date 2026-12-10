@@ -421,6 +421,7 @@ def _sealed_for_reader(case, monkeypatch, minimum):
         assert seal_observed_detour_group_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
     monkeypatch.setattr(settings, "rideshare_detour_contribution_observation_enabled", True)
     monkeypatch.setattr(settings, "rideshare_detour_contribution_read_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_detour_address_axes", case.config.rideshare_detour_address_axes)
     return identifier
 
 
@@ -468,7 +469,7 @@ def test_contribution_is_private_and_display_amount_requires_a_met_minimum(
 
 
 @postgres
-@pytest.mark.parametrize("change", ["pickup_id", "dropoff_version", "snapshot", "departed", "legacy", "terms"])
+@pytest.mark.parametrize("change", ["pickup_id", "dropoff_version", "snapshot", "departed", "legacy", "route"])
 def test_contribution_hides_unavailable_evidence(client, contribution_case, monkeypatch, change):
     case = contribution_case
     identifier = _sealed_for_reader(case, monkeypatch, 2)
@@ -491,8 +492,10 @@ def test_contribution_hides_unavailable_evidence(client, contribution_case, monk
             proof = session.get(DetourContributionObservation, identifier)
             proof.minimum_travelers = None
             proof.confirmed_travelers = None
-        elif change == "terms":
-            session.get(Ride, case.ride_id).terms_version += 1
+        elif change == "route":
+            ride = session.get(Ride, case.ride_id)
+            ride.waypoints = "Битә"
+            ride.terms_version += 1
         else:
             session.get(Ride, case.ride_id).actual_departed_at = case.clock[0]
     response = _query_contribution(client, case)
@@ -546,8 +549,11 @@ def test_cancelling_a_neighbour_does_not_recalculate_the_frozen_contribution(cli
     before = _query_contribution(client, case).json()["contributions"]
     assert len(before) == 1 and before[0]["confirmed_travelers"] == 3
 
-    with Session(engine) as session, session.begin():
-        session.get(Booking, case.neighbor_id).status = BookingStatus.cancelled
+    reply = client.post(f"/bookings/{case.neighbor_id}/cancel", headers=case.actors["other"]["auth"],
+                        json={"reason": "plans_changed"})
+    assert reply.status_code == 200 and reply.json()["status"] == "cancelled"
+    with Session(engine) as session:
+        assert session.get(Ride, case.ride_id).terms_version > session.get(DetourContributionObservation, identifier).ride_terms_version
 
     assert _query_contribution(client, case).json()["contributions"] == before
 

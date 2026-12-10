@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -29,9 +30,9 @@ def _prepare(case, monkeypatch, minimum=3):
     monkeypatch.setattr(settings, "rideshare_enabled", True)
     monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
     monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", True)
-    identifier = _sealed_for_reader(case, monkeypatch, minimum)
     with Session(engine) as session, session.begin():
         ride_seats.recompute(session, session.get(Ride, case.ride_id))
+    identifier = _sealed_for_reader(case, monkeypatch, minimum)
     monkeypatch.setattr(settings, "rideshare_detour_shortfall_cancel_enabled", True)
     monkeypatch.setattr(bookings, "utcnow", lambda: case.clock[0])
     # The proof has frozen but the ordinary cancellation window is already late.
@@ -144,7 +145,7 @@ def test_incomplete_evidence_or_a_met_minimum_cannot_grant_free_cancel(client, c
 
 
 @postgres
-@pytest.mark.parametrize("reason", ["departure", "boarded", "no_show", "paid", "legacy_payment", "bank_dispatch"])
+@pytest.mark.parametrize("reason", ["departure", "legacy_departed", "legacy_arriving", "boarded", "no_show", "paid", "legacy_payment", "bank_dispatch"])
 def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_case, monkeypatch, reason):  # noqa: F811
     case = contribution_case
     _prepare(case, monkeypatch)
@@ -171,6 +172,8 @@ def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_
             _wait_on_holder(holder, pid, waiting, request)
             if reason == "departure":
                 ride.actual_departed_at = case.clock[0]
+            elif reason in {"legacy_departed", "legacy_arriving"}:
+                booking.driver_phase = reason.removeprefix("legacy_")
             elif reason == "boarded":
                 booking.status = BookingStatus.onboard
                 booking.onboard_at = case.clock[0]
@@ -196,3 +199,51 @@ def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_
     with Session(engine) as session:
         assert session.get(Booking, case.booking_id).cancel_reason != DETOUR_SHORTFALL_CANCEL_REASON
         assert idempotency.read_intent(session, case.actors["passenger"]["id"], command.key)["state"] == "unseen"
+
+
+@postgres
+def test_shortfall_cancel_rejects_a_preview_bound_to_the_old_meeting(client, contribution_case, monkeypatch):  # noqa: F811
+    case = contribution_case
+    _prepare(case, monkeypatch)
+    preview = _preview(client, case)
+    assert preview.status_code == 200
+    terms_key = preview.json()["terms_key"]
+
+    with Session(engine) as session, session.begin():
+        session.get(Booking, case.booking_id, with_for_update=True).meet_version += 1
+
+    assert _post(client, case, terms_key, _key()).status_code == 409
+    assert _state(case)[0] == BookingStatus.confirmed
+
+
+@postgres
+def test_two_explicit_cancellations_apply_once_and_wallet_cannot_charge_later(client, contribution_case, monkeypatch):  # noqa: F811
+    case = contribution_case
+    _prepare(case, monkeypatch)
+    preview = _preview(client, case)
+    assert preview.status_code == 200
+    terms_key = preview.json()["terms_key"]
+    keys = [_key(), _key()]
+    simultaneous = Barrier(2)
+
+    def cancel(key):
+        simultaneous.wait(timeout=5)
+        return _post(client, case, terms_key, key)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(reply.status_code for reply in pool.map(cancel, keys)) == [200, 409]
+
+    wallet = client.post(f"/bookings/{case.booking_id}/pay", headers=case.actors["passenger"]["auth"],
+                         json={"method": "cash"})
+    assert wallet.status_code == 409
+    with Session(engine) as session:
+        applied = session.exec(select(CommandReceipt).where(
+            CommandReceipt.request_key.in_(keys), CommandReceipt.state == "applied",
+        )).all()
+        assert len(applied) == 1
+        assert len(session.exec(select(Notification).where(
+            Notification.ref_kind == "booking", Notification.ref_id == case.booking_id,
+            Notification.user_id == case.actors["driver"]["id"],
+        )).all()) == 1
+        assert session.exec(select(Payment).where(Payment.booking_id == case.booking_id)).first() is None
+    assert _state(case)[0] == BookingStatus.cancelled and not _state(case)[3]

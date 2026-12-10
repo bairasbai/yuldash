@@ -7,9 +7,11 @@ from sqlalchemy import and_
 from sqlmodel import Session, select
 
 from . import rideshare_detour
+from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
 from .rideshare_detour_group import PassageKey, _passage_key
+from .rideshare_detour_snapshot import lock_detour_group_inputs
 from .rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourGroupSnapshotMember
 
 
@@ -53,7 +55,7 @@ def _current_sides(
 
 
 def read_fixed_detour_contributions_under_locks(
-    session: Session, ride: Ride, booking: Booking,
+    session: Session, ride: Ride, booking: Booking, *, config: Settings,
 ) -> list[FixedDetourContribution]:
     """Use the exact previous proof only while the authorized booking can still act."""
     if (not rideshare_detour.before_departure(ride) or not booking.route_detour
@@ -78,7 +80,7 @@ def read_fixed_detour_contributions_under_locks(
             member.booking_id == pledge.booking_id,
         ))
         .where(
-            price.ride_id == ride.id, price.ride_terms_version == ride.terms_version,
+            price.ride_id == ride.id, price.ride_terms_version <= ride.terms_version,
             price.planned_depart_at == ride.depart_at, price.confirmed_travelers.is_not(None),
             pledge.booking_id == booking.id, pledge.booking_meet_version == booking.meet_version,
             snapshot.ride_terms_version == price.ride_terms_version,
@@ -89,11 +91,19 @@ def read_fixed_detour_contributions_under_locks(
         .order_by(price.passage, price.branch_id)
         .execution_options(populate_existing=True)
     ).all()
+    # Seat reservation and release bump terms_version even when the route is identical.
+    needs_geometry_check = any(evidence.ride_terms_version != ride.terms_version for evidence, _, _ in rows)
+    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=(booking,)) if needs_geometry_check else None
     results = []
     for evidence, entry, sealed in rows:
-        sides = _current_sides(terms, (evidence.branch_id, evidence.route_fingerprint, evidence.passage), entry)
+        passage = (evidence.branch_id, evidence.route_fingerprint, evidence.passage)
+        sides = _current_sides(terms, passage, entry)
         sealed_version = entry.pickup_proposal_version if sealed.kind == "pickup" else entry.dropoff_proposal_version
         if sealed.kind not in sides or sealed.proposal_version != sealed_version:
+            continue
+        if evidence.ride_terms_version != ride.terms_version and (
+            inputs is None or any(_passage_key(inputs.verify(booking, side, terms[side])) != passage for side in sides)
+        ):
             continue
         minimum = evidence.minimum_travelers
         confirmed = evidence.confirmed_travelers

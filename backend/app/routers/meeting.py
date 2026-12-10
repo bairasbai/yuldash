@@ -135,7 +135,7 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     }
     if read_contributions:
         state["contributions"] = [
-            result.public_state() for result in read_fixed_detour_contributions_under_locks(session, ride, booking)
+            result.public_state() for result in read_fixed_detour_contributions_under_locks(session, ride, booking, config=config)
         ]
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
