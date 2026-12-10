@@ -57,6 +57,7 @@ def _road(request):
 
 def _prepare(case, monkeypatch, side, minimum=3):
     fallback, point = JUNCTIONS[side]
+    case.config.rideshare_detour_contribution_read_enabled = True
     with Session(engine) as session, session.begin():
         source = geo.fresh_catalog(session)
         ride = session.get(Ride, case.ride_id)
