@@ -137,8 +137,8 @@ def test_full_preview_refuses_unproved_or_changed_terms(client, contribution_cas
 
 
 @postgres
-@pytest.mark.parametrize("landmark", [False, True])
-def test_cover_preview_respects_off_while_waiting_for_a_lock(contribution_case, monkeypatch, landmark):  # noqa: F811
+@pytest.mark.parametrize(("change", "expected"), [("off_at_ride", 404), ("off_at_landmark", 404), ("departure", 409)])
+def test_cover_preview_rechecks_state_after_waiting_for_a_lock(contribution_case, monkeypatch, change, expected):  # noqa: F811
     case = contribution_case
     _sealed_for_reader(case, monkeypatch, 3)
     _enable(monkeypatch)
@@ -152,15 +152,18 @@ def test_cover_preview_respects_off_while_waiting_for_a_lock(contribution_case, 
 
     with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
         pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        if landmark:
+        if change == "off_at_landmark":
             holder.get(PickupPoint, case.pickup_id, with_for_update=True)
         else:
-            holder.get(Ride, case.ride_id, with_for_update=True)
+            ride = holder.get(Ride, case.ride_id, with_for_update=True)
         pending = pool.submit(_contend, waiting, preview)
         try:
             _wait_on_holder(holder, pid, waiting, pending)
-            monkeypatch.setattr(settings, "rideshare_detour_shortfall_cover_preview_enabled", False)
+            if change == "departure":
+                ride.actual_departed_at = case.clock[0]
+            else:
+                monkeypatch.setattr(settings, "rideshare_detour_shortfall_cover_preview_enabled", False)
             holder.commit()
         finally:
             holder.rollback()
-        assert pending.result(timeout=5) == 404
+        assert pending.result(timeout=5) == expected
