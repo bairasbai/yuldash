@@ -1,6 +1,5 @@
 """Persist one timely pricing observation per ride and passage."""
 
-import json
 from dataclasses import asdict
 from hashlib import sha256
 
@@ -75,7 +74,7 @@ def store_detour_contribution_observation(
     junction = request.junction_candidate
     # Keep existing fingerprints for observations without a junction.
     if junction is not None:
-        fields["junction_proof_json"] = json.dumps(asdict(junction), separators=(",", ":"), allow_nan=False)
+        fields["junction_proof_json"] = junction.proof_json()
     proof = detour_fingerprint("shared-detour-contribution-v2", {
         **fields, "pledges": [asdict(pledge) for pledge in capture.pledges], "amounts": quote.shares_rubles,
     })

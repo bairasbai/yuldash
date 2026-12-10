@@ -56,9 +56,17 @@ def _current_sides(
     return tuple(sides)
 
 
-def _lock_current_geometry(
+@dataclass(frozen=True, repr=False)
+class LockedContributionGeometry:
+    inputs: LockedDetourGroupInputs
+    catalog: dict
+    reference_revision: int
+    policy_generation: int
+
+
+def lock_current_contribution_geometry(
     session: Session, ride: Ride, booking: Booking, config: Settings,
-) -> LockedDetourGroupInputs | None:
+) -> LockedContributionGeometry | None:
     if session.connection().get_isolation_level() != "READ COMMITTED":
         return None
     revision = detour_reference_revision(session)
@@ -71,11 +79,12 @@ def _lock_current_geometry(
     if (inputs is None or detour_reference_revision(session, shared_lock=True) != revision
             or active_scheduled_policy(session, shared_lock=True) != policy):
         return None
-    return inputs
+    return LockedContributionGeometry(inputs, catalog, revision, policy[0])
 
 
 def read_fixed_detour_contributions_under_locks(
     session: Session, ride: Ride, booking: Booking, *, config: Settings,
+    geometry: LockedContributionGeometry | None = None,
 ) -> list[FixedDetourContribution]:
     """Use the exact previous proof only while the authorized booking can still act."""
     if (not rideshare_detour.before_departure(ride) or not booking.route_detour
@@ -113,7 +122,8 @@ def read_fixed_detour_contributions_under_locks(
     ).all()
     # Seat reservation and release bump terms_version even when the route is identical.
     needs_geometry_check = any(evidence.ride_terms_version != ride.terms_version for evidence, _, _ in rows)
-    inputs = _lock_current_geometry(session, ride, booking, config) if needs_geometry_check else None
+    if needs_geometry_check and geometry is None:
+        geometry = lock_current_contribution_geometry(session, ride, booking, config)
     results = []
     for evidence, entry, sealed in rows:
         passage = (evidence.branch_id, evidence.route_fingerprint, evidence.passage)
@@ -122,7 +132,8 @@ def read_fixed_detour_contributions_under_locks(
         if sealed.kind not in sides or sealed.proposal_version != sealed_version:
             continue
         if evidence.ride_terms_version != ride.terms_version and (
-            inputs is None or any(_passage_key(inputs.verify(booking, side, terms[side])) != passage for side in sides)
+            geometry is None
+            or any(_passage_key(geometry.inputs.verify(booking, side, terms[side])) != passage for side in sides)
         ):
             continue
         minimum = evidence.minimum_travelers

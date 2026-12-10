@@ -4,7 +4,7 @@ from sqlalchemy import and_, or_, update
 from sqlmodel import Session, select
 
 from .errors import herr
-from .models import Booking
+from .models import Booking, Payment
 from .rideshare_bank_models import BANK_ACTIVE_STATES, RideshareBankCheckout, RideshareBankOperation
 
 
@@ -35,6 +35,16 @@ def booking_has_bank_obligation(session: Session, booking_id: int) -> bool:
         .limit(1),
     ).first()
     return obligation is not None
+
+
+def booking_has_payment_obligation(session: Session, booking: Booking) -> bool:
+    """Read pending or recorded payment while the booking is locked."""
+    if booking.paid or booking_has_bank_obligation(session, booking.id):
+        return True
+    return session.exec(select(Payment.id).where(
+        Payment.booking_id == booking.id, Payment.purpose == "booking",
+        Payment.status.in_(("pending", "succeeded", "refund_due")),
+    ).limit(1)).first() is not None
 
 
 def check_direct_payment_allowed(session: Session, booking_id: int) -> None:
