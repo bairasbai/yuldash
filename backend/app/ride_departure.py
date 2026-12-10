@@ -7,6 +7,7 @@ from sqlalchemy import and_, or_
 from sqlmodel import Session, select
 
 from . import ride_control_call, rideshare_detour_snapshot
+from .rideshare_detour_contribution_freeze import freeze_group_contribution_under_ride_lock
 from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .ride_stops import pickup_of
@@ -44,7 +45,9 @@ def prepare_departure_under_ride_lock(
         observed_at = clock()
         return observed_at
 
-    rideshare_detour_snapshot.seal_detour_snapshot_under_ride_lock(
+    snapshot = rideshare_detour_snapshot.seal_detour_snapshot_under_ride_lock(
         session, ride, clock=observe_departure, reason="early_departure", config=config, locked_detours=detours,
     )
+    if snapshot is not None:
+        freeze_group_contribution_under_ride_lock(session, snapshot, config=config)
     return observed_at if observed_at is not None else clock(), pending

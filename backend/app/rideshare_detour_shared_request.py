@@ -1,13 +1,17 @@
 """Bind the current verified agreements on one passage to an ordered private road request."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from . import rideshare_detour
 from .models import Booking, BookingStatus, PickupPoint, Ride
 from .rideshare_detour_group import OpenDetourMember, PassageKey, iter_verified_detour_agreements
-from .rideshare_detour_osrm import DetourMeasurementUnavailable, Point
+from .rideshare_detour_osrm import (
+    _ROUTING_PROFILE, DetourMeasurementUnavailable, Point, SharedAddressRoadMeasurement, address_waypoints_fingerprint,
+)
 from .rideshare_detour_route import (
     AddressAxis, current_shared_branch_passage, resolve_address_slot, resolve_shared_visit_order,
 )
@@ -129,3 +133,26 @@ def prepare_shared_detour_request(
         ride.id, ride.terms_version, ride.depart_at, cutoff_at, passage, context.before, pins, context.after,
         ordered_landmarks, tuple(members.values()), tuple(agreements),
     )
+
+
+def shared_road_matches_request(road: SharedAddressRoadMeasurement, request: SharedDetourRouteRequest) -> bool:
+    """Check the measured route, including distances, before using it for a new commitment."""
+    if (
+        road.routing_profile != _ROUTING_PROFILE
+        or not isinstance(road.data_version, str) or not road.data_version.strip()
+        or not isinstance(road.route_fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", road.route_fingerprint) is None
+    ):
+        return False
+    try:
+        if road.waypoints_fingerprint != address_waypoints_fingerprint(request.before, request.pins, request.after):
+            return False
+    except DetourMeasurementUnavailable:
+        return False
+    for baseline, via, extra in (
+        (road.baseline_meters, road.shared_meters, road.measurement.extra_meters),
+        (road.baseline_seconds, road.shared_seconds, road.measurement.extra_seconds),
+    ):
+        if (any(type(value) is not Decimal or not value.is_finite() for value in (baseline, via, extra))
+                or not 0 <= baseline <= via or via - baseline != extra):
+            return False
+    return True
