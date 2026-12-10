@@ -329,7 +329,7 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         scroll(w, hasTestTag("rideshareThanksRetry"))
         awaitUi { compose.onAllNodes(retryThanks).fetchSemanticsNodes().isNotEmpty() }
         val initialReads = thanksStatusReads()
-        compose.onNode(retryThanks).performClick()
+        compose.onNode(retryThanks).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick) { retry -> assertTrue(retry()) }
         awaitUi { thanksStatusReads() > initialReads }
         scroll(w, hasText("Сказать «Рәхмәт»"))
         awaitUi { compose.onAllNodes(availableThanks).fetchSemanticsNodes().isNotEmpty() }
@@ -349,6 +349,10 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
     }
     private fun prepareTarget() = if (chain == Chain.BOOKING) prepareBooking(a) else prepareCompleted(a)
     private fun rememberOtherWindow() {
+        if (chain == Chain.COMPLETED && releaseRoles.count > 0) {
+            // Both navigation and the active screen start a role read. The receipt can render first.
+            awaitUi { reads(b).count { it == "/bookings/${b.id}/role" } == 2 }
+        }
         otherDetails = OfflineTripSnapshots.projection(22)?.details
         otherHistory = actualHistory(22)
         otherReads = reads(b)
