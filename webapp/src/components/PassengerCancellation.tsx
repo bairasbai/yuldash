@@ -216,8 +216,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const current = !!owner && screen.current?.owner === owner && screen.current.bookingId === bookingId;
   const showDialog = current && dialog && !!status && (!terms || terms.status === status);
   const readingCommands = !!owner && (readScope?.owner !== owner || readScope?.bookingId !== bookingId);
-  const junctionProtected = !!owner && (readingCommands || junctionSending ||
-    pending.some(row => row.action === "passenger_shortfall_junction"));
+  const junctionProtected = !!owner && (junctionSending || pending.some(row => row.action === "passenger_shortfall_junction"));
   const notice = message();
   const previewText = terms?.consequence === "no_penalty"
     ? appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ.")
@@ -286,7 +285,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     </AlertDialog>}
   </>;
   return { open: () => open(), openShortfall: () => open(true), openJunction, readJunctionPreview, junctionProtected,
-    checkingCommands: readingCommands && !loadError, disabled: !current || busy || pending.length > 0, sending: current && sending, content };
+    junctionReadUnverified: readingCommands, checkingCommands: readingCommands && !loadError, disabled: !current || busy || pending.length > 0, sending: current && sending, content };
 }
 
 export default function PassengerCancellationRecovery(props: Props) {

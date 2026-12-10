@@ -803,7 +803,8 @@ export default function ActiveTripScreen() {
   });
 
   if (sessionGeneration !== getSessionGeneration()) return null;
-  if (passengerCancellation.junctionProtected) {
+  if (passengerCancellation.junctionProtected ||
+      (passengerCancellation.junctionReadUnverified && (details?.route_detour === true || savedTrip?.status === "held"))) {
     return (
       <>
         <SubHeader title={appText("Поездка", "Сәфәр")} onBack={() => navigate(-1)} />

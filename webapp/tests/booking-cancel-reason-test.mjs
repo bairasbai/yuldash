@@ -233,9 +233,12 @@ await t.test("недобор использует тот же диалог бе�
         "/utils/bookingCommandStore": `
           export const bookingCommandOwner=(user,generation)=>({userId:user.id,generation,namespace:"7"});
           export const isCurrentBookingOwner=()=>true;
-          export const readDriverDecisions=async()=>globalThis.__shortUI.pending;`,
+          export const readDriverDecisions=async()=>globalThis.__shortUI.pending;
+          export const isPassengerBookingDecision=action => ["passenger_cancel", "passenger_cancel_shortfall", "passenger_shortfall_junction"].includes(action);`,
         "/api/bookingDecisions": `
           export class BookingDecisionProblem extends Error{};
+          export const chooseShortfallJunction=async()=>{throw new Error("Unexpected junction choice");};
+    export const previewShortfallJunction=async()=>null;
           export const preparePassengerCancellation=async(owner,bookingId,status,signal,shortfall)=>{
             globalThis.__shortUI.previews.push(shortfall);
             return {owner,bookingId,status,consequence:shortfall?"no_penalty":"late",termsKey:"a".repeat(64)};
