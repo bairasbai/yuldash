@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import insert, inspect
+from sqlalchemy import MetaData, Table, insert, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import create_engine
 
-from app.rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
+from app.rideshare_detour_contribution_models import DetourContributionObservationMember
 
 
 _PATH = Path(__file__).resolve().parents[1] / "alembic/versions/ef_detour_contribution_evidence.py"
@@ -66,7 +66,7 @@ def test_recorded_prices_cannot_be_removed_with_a_downgrade_and_follow_booking_c
     conn.exec_driver_sql("INSERT INTO ride VALUES (10)")
     conn.exec_driver_sql("INSERT INTO booking VALUES (12)")
     observed = datetime(2026, 12, 10, 8)
-    price = DetourContributionObservation.__table__
+    price = Table("detourcontributionobservation", MetaData(), autoload_with=conn)
     member = DetourContributionObservationMember.__table__
     conn.execute(insert(price).values(
         id=1, ride_id=10, branch_id="test", route_fingerprint="a" * 64, passage=1, ride_terms_version=2,
@@ -107,7 +107,7 @@ def test_minimum_upgrade_preserves_preexisting_observations_and_members(schema):
     conn.exec_driver_sql("INSERT INTO booking VALUES (12)")
     observed = datetime(2026, 12, 10, 8)
     cutoff = observed + timedelta(hours=1)
-    price = DetourContributionObservation.__table__
+    price = Table("detourcontributionobservation", MetaData(), autoload_with=conn)
     values = {
         "ride_id": 10, "branch_id": "test", "route_fingerprint": "a" * 64, "ride_terms_version": 2,
         "composition_generation": 1, "planned_depart_at": observed + timedelta(hours=3),
