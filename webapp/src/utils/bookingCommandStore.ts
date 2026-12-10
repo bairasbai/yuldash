@@ -266,7 +266,8 @@ export function releaseRideSeries(owner: BookingCommandOwner, series: RideSeries
 }
 
 
-export type BookingDecisionAction = "confirm" | "confirm_assisted" | "decline" | "passenger_cancel";
+export type BookingDecisionAction = "confirm" | "confirm_assisted" | "decline" | "passenger_cancel" | "passenger_cancel_shortfall";
+export type DriverBookingDecisionAction = Exclude<BookingDecisionAction, "passenger_cancel" | "passenger_cancel_shortfall">;
 export interface BookingDecision extends CommandSlot {
   bookingId: number;
   action: BookingDecisionAction;
