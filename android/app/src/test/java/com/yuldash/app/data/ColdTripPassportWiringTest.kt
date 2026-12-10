@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.After
@@ -83,6 +84,97 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         assertNull(OfflineTripSnapshots.load(owner(), 11))
         assertEquals("Cold restore must not issue GET, CODE, status or POST requests", calls, requests.size)
         assertTrue(requests.all { it.method == "GET" })
+    }
+
+    @Test fun lostShortfallCancellationHidesOldPassportAcrossRestartWithoutNetwork() = runBlocking {
+        BookingDecisionApi.init(MemoryDiskPreferences())
+        handler = { request ->
+            when (request.path) {
+                "/bookings/11/details" -> MockResponse().setBody(detailsJson(status = "confirmed").put("onboard_at", JSONObject.NULL).toString())
+                "/bookings/11/role" -> MockResponse().setBody(roleJson(status = "confirmed").put("driver_phase", "").put("onboard_at", JSONObject.NULL).toString())
+                "/bookings/11/detour/shortfall/cancel-preview" ->
+                    MockResponse().setBody(JSONObject().put("consequence", "no_penalty").put("terms_key", "b".repeat(64)).toString())
+                "/bookings/11/commands/v1/cancel-detour-shortfall" ->
+                    MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                else -> defaultResponse(request)
+            }
+        }
+        saveCold()
+        val previouslyOpened = requireNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        val generation = ApiClient.queueSessionGeneration()
+        val preview = BookingDecisionApi.preparePassengerCancellation(generation, 11, "confirmed", shortfall = true).getOrThrow()
+
+        assertTrue(BookingDecisionApi.cancelPassenger(generation, preview, "").isFailure)
+        val pending = BookingDecisionApi.pending(generation, passenger = true).getOrThrow().single()
+        val sends = requests.filter { it.path == "/bookings/11/commands/v1/cancel-detour-shortfall" }
+        assertEquals(1, sends.size)
+        assertEquals(pending.key, sends.single().getHeader("Idempotency-Key"))
+        assertFalse(OfflineTripSnapshots.canDrawCold(previouslyOpened))
+        assertNull(OfflineTripSnapshots.privatePass(11))
+
+        reopenCold()
+        val requestsBefore = requests.size
+        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        assertNull(OfflineTripSnapshots.privatePass(11))
+        val differentKey = "cmd1_3e8c588a-a943-4977-b011-5a6b63160219"
+        assertFalse(OfflineTripSnapshots.setShortfallCancellationHold(requireNotNull(OfflineTripSnapshots.ticket()), 11,
+            differentKey, held = false))
+        assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        assertEquals(requestsBefore, requests.size)
+
+        handler = { request ->
+            if (request.path == "/command-intents/" + pending.key) MockResponse().setBody(
+                """{"state":"applied","scope":"booking.detour_shortfall_cancel","ref_kind":"booking","ref_id":11,"current":{"id":11,"ride_id":33,"passenger_id":7,"status":"cancelled","cancel_reason":"detour_shortfall"}}""",
+            ) else defaultResponse(request)
+        }
+        val recovered = BookingDecisionApi.check(generation, pending, close = false).getOrThrow()
+        assertEquals("cancelled", recovered.bookingStatus)
+        assertFalse(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        assertTrue(BookingDecisionApi.pending(generation, passenger = true).getOrThrow().isEmpty())
+    }
+
+    @Test fun shortfallCancellingNeverPostsWhenThePassportHoldCannotReachDisk() = runBlocking {
+        BookingDecisionApi.init(MemoryDiskPreferences())
+        handler = { request ->
+            when (request.path) {
+                "/bookings/11/role" -> MockResponse().setBody(roleJson(status = "confirmed").toString())
+                "/bookings/11/detour/shortfall/cancel-preview" ->
+                    MockResponse().setBody(JSONObject().put("consequence", "no_penalty").put("terms_key", "b".repeat(64)).toString())
+                else -> defaultResponse(request)
+            }
+        }
+        saveCold()
+        val saved = requireNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        val key = owner().barrier("shortfall-cancel", 11)
+        metaFault.reject = { changes -> changes[SNAPSHOT_BARRIERS_KEY]?.let { JSONObject(it).has(key) } == true }
+        val generation = ApiClient.queueSessionGeneration()
+        val preview = BookingDecisionApi.preparePassengerCancellation(generation, 11, "confirmed", shortfall = true).getOrThrow()
+
+        val failure = BookingDecisionApi.cancelPassenger(generation, preview, "").exceptionOrNull() as BookingDecisionFailure
+        assertEquals(CommandIntent.Problem.Storage, failure.problem)
+        assertFalse(requests.any { it.method == "POST" })
+        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertFalse(OfflineTripSnapshots.canDrawCold(saved))
+        metaFault.reject = { false }
+        reopenCold()
+        assertFalse(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertTrue(BookingDecisionApi.pending(generation, passenger = true).getOrThrow().isNotEmpty())
+    }
+
+    @Test fun releaseAfterNoEffectRequiresFreshPassport() = runBlocking {
+        saveCold()
+        val ticket = requireNotNull(OfflineTripSnapshots.ticket())
+        val command = "cmd1_5ded0c03-f554-4585-a7f9-6ea3a387327d"
+        assertTrue(OfflineTripSnapshots.setShortfallCancellationHold(ticket, 11, command, held = true))
+        assertTrue(OfflineTripSnapshots.setShortfallCancellationHold(ticket, 11, command, held = false))
+        reopenCold()
+
+        assertFalse(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        saveCold()
+        assertNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
     }
 
     @Test fun unchangedRoleKeepsColdGrantAfterReopen() = runBlocking {

@@ -195,6 +195,16 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
 
     fun canDrawCold(value: ColdTripPassport): Boolean = coldPassport.canDrawCold(value)
 
+    fun shortfallCancellationHeld(owner: SnapshotOwner, bookingId: Int): Boolean =
+        repository?.shortfallCancellationHeld(owner, bookingId) == true
+
+    suspend fun setShortfallCancellationHold(
+        ticket: SnapshotTicket, bookingId: Int, commandKey: String, held: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val store = repo(ticket.owner) ?: return@withContext false
+        store.setShortfallCancellationHold(ticket, bookingId, commandKey, held)
+    }
+
     private fun timeCurrent(owner: SnapshotOwner, bookingId: Int, stamp: SnapshotClock, candidate: String): Boolean {
         if (!current(owner)) return false
         if (stamp.remaining(processClock()) != null) return true
@@ -220,7 +230,8 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     @Synchronized fun privateDetails(value: BookingDetailsDto?): Boolean {
         value ?: return false
         val projection = details[value.bookingId] ?: return false
-        return freshDetails(value) && gate.allowsPrivate(projection.owner, value.bookingId, projection.fingerprint)
+        return freshDetails(value) && !shortfallCancellationHeld(projection.owner, value.bookingId) &&
+            gate.allowsPrivate(projection.owner, value.bookingId, projection.fingerprint)
     }
     @Synchronized fun privatePass(bookingId: Int): TripPass? {
         val value = details[bookingId] ?: return null

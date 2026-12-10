@@ -309,7 +309,7 @@ const [releaseDecision] = await api.readDriverDecisions(owner);
 globalThis.fetch = async (url, init) => {
   assert.equal(new URL(url).pathname, "/command-intents/" + shortfallKey);
   assert.equal(init.method, "GET");
-  return reply({ ...terminal("booking.detour_shortfall_cancel", "rejected"), result_code: "shortfall_cancel_changed" });
+  return reply({ ...terminal("booking.detour_shortfall_cancel", "rejected"), result_code: "detour_shortfall_cancel_changed" });
 };
 assert.equal((await api.checkDriverDecision(owner, releaseDecision, false, signal())).state, "rejected");
 assert.notEqual((await api.readOfflineTrip(21)).status, "held");
@@ -324,7 +324,7 @@ globalThis.fetch = async (url, init) => {
   if (path.endsWith("/cancel-preview")) return reply({ consequence: "no_penalty", terms_key: terms });
   if (path.startsWith("/command-intents/")) {
     wrongReceiptReads++;
-    return reply({ ...terminal("booking.cancel", "rejected"), result_code: "shortfall_cancel_changed" });
+    return reply({ ...terminal("booking.cancel", "rejected"), result_code: "detour_shortfall_cancel_changed" });
   }
   return reply({ ...shortfallRow, cancel_reason: "found_other" });
 };

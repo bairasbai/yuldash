@@ -379,6 +379,11 @@ class DriverBookingDecisionApiTest {
     }
 
     @Test fun shortfallCancellationReplaysTheExactCommandAfterRestart() = runBlocking {
+        val meta = MemoryDiskPreferences()
+        val secure = MemoryDiskPreferences()
+        val stableScope = "fb735358-4190-4db1-baae-bdf9654829ca"
+        OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(meta, secure)) { null }
+        OfflineTripSnapshots.activate(7, stableScope, generation())
         server.enqueue(json("""{"role":"passenger","status":"confirmed"}"""))
         server.enqueue(json("""{"consequence":"no_penalty","terms_key":"$terms"}"""))
         val shown = BookingDecisionApi.preparePassengerCancellation(generation(), 21, "confirmed", shortfall = true).getOrThrow()
@@ -393,11 +398,14 @@ class DriverBookingDecisionApiTest {
         val body = first.body.readUtf8()
         assertEquals("""{"terms_key":"$terms"}""", body)
         val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
-        assertEquals(null, saved.reason)
+        assertNull(saved.reason)
         assertTrue(pending().isEmpty())
+        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
 
         startBookingCommandSession(server)
-        OfflineTripSnapshots.activate(7, null, generation())
+        OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(meta.restarted(), secure.restarted())) { null }
+        OfflineTripSnapshots.activate(7, stableScope, generation())
+        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
         assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
         assertEquals("/me", request().path)
         server.enqueue(json("""{"state":"unseen","scope":null,"ref_id":null,"current":null}"""))
@@ -414,6 +422,19 @@ class DriverBookingDecisionApiTest {
         assertFalse(result.contactThenCancel)
         assertEquals("passenger", OfflineTripSnapshots.terminal(21)?.role)
         assertTrue(BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().isEmpty())
+    }
+
+    @Test fun shortfallCancellationDoesNotPostInProcessOnlyMode() = runBlocking {
+        OfflineTripSnapshots.activate(7, null, generation())
+        server.enqueue(json("""{"role":"passenger","status":"confirmed"}"""))
+        server.enqueue(json("""{"consequence":"no_penalty","terms_key":"$terms"}"""))
+        val shown = BookingDecisionApi.preparePassengerCancellation(generation(), 21, "confirmed", shortfall = true).getOrThrow()
+        val refusal = BookingDecisionApi.cancelPassenger(generation(), shown, "").exceptionOrNull() as BookingDecisionFailure
+        assertEquals(CommandIntent.Problem.Storage, refusal.problem)
+        repeat(3) { assertEquals("GET", request().method) }
+        assertEquals(3, server.requestCount)
+        assertEquals(BookingDecisionAction.PassengerCancelShortfall,
+            BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single().action)
     }
 
     @Test fun shortfallOptionNeedsAnExplicitBoolean() {

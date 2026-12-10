@@ -275,9 +275,22 @@ internal object BookingDecisionApi {
             send(owner, decision)
         }
 
+    private suspend fun updateShortfallPassportHold(
+        owner: BookingCommandApi.CommandOwner, decision: BookingDecision, held: Boolean,
+    ): Boolean {
+        val ticket = OfflineTripSnapshots.ticket()?.takeIf {
+            it.owner.generation == owner.generation && it.owner.userId == owner.userId &&
+                snapshotOrigin(owner.base) == it.owner.origin
+        } ?: return false
+        return OfflineTripSnapshots.setShortfallCancellationHold(ticket, decision.bookingId, decision.key, held)
+    }
+
     private suspend fun send(owner: BookingCommandApi.CommandOwner, decision: BookingDecision): Result<BookingDecisionOutcome> {
         val snap = CommandFingerprint.create(decision.action.scope, decision.bookingId.toLong(), body(decision.action, decision.termsKey, decision.reason))
         require(snap.payloadHash == decision.hash)
+        if (decision.action == BookingDecisionAction.PassengerCancelShortfall && !updateShortfallPassportHold(owner, decision, held = true)) {
+            return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
+        }
         val path = "/bookings/" + decision.bookingId + "/commands/v1/" + decision.action.endpoint
         val response = request(owner, "POST", path, snap.wireBody, decision.key).mapCatching {
             booking(it, decision, owner.userId)
@@ -331,6 +344,10 @@ internal object BookingDecisionApi {
             if (closed == SnapshotPersistence.NOT_DURABLE || closed == SnapshotPersistence.STALE) {
                 return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
             }
+        }
+        if (decision.action == BookingDecisionAction.PassengerCancelShortfall && verified.state != CommandIntent.State.Unknown &&
+            !updateShortfallPassportHold(owner, decision, held = false)) {
+            return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
         }
         return use(owner) {
             if (!store.settle(owner.account, decision, verified.state)) throw BookingDecisionFailure(CommandIntent.Problem.Superseded)

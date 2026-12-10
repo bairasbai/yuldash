@@ -259,7 +259,8 @@ await t.test("недобор использует тот же диалог бе�
     assert.ok(dialog);
     assert.deepEqual(fake.previews, [true]); assert.equal(fake.posts.length, 0);
     assert.equal(text(dialog.props.children).includes(lang === "ru" ? "Причина" : "Сәбәбе"), false);
-    assert.equal(dialog.props.text, L(lang, "Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ"));
+    assert.equal(dialog.props.title, L(lang, "Отменить бронь?", "Бронде кире алырғамы?"));
+    assert.equal(dialog.props.text, L(lang, "Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ."));
     dialog.props.confirm.onClick(); await h.settle();
     assert.equal(fake.posts.length, 1); assert.equal(fake.posts[0].terms.consequence, "no_penalty");
     assert.equal(fake.posts[0].reason, "");

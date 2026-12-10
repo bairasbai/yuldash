@@ -51,7 +51,8 @@ internal class ColdTripPassportCoordinator(
         val codeTicket = codeProof.request.ticket
         val route = SnapshotRoute(projection.details.fromCity, projection.details.toCity, projection.details.departAt,
             projection.details.pickupStop, projection.details.dropoffStop, projection.details.rideHasStops)
-        if (!OfflineTripSnapshots.cacheEnabled(owner) || projection.details.role != "passenger" ||
+        if (!OfflineTripSnapshots.cacheEnabled(owner) || OfflineTripSnapshots.shortfallCancellationHeld(owner, pass.bookingId) ||
+            projection.details.role != "passenger" ||
             projection.details.status !in setOf("confirmed", "onboard") || pass.boardingCode.isBlank() ||
             privateTripFingerprint(projection.details, pass) != projection.fingerprint ||
             !OfflineTripSnapshots.privateDetails(projection.details) || !proofCurrent(projection.proof) || !proofCurrent(codeProof) ||
@@ -125,7 +126,8 @@ internal class ColdTripPassportCoordinator(
     fun canDrawCold(value: ColdTripPassport): Boolean {
         val owner = value.snapshot.owner
         val grant = value.grant
-        if (!OfflineTripSnapshots.cacheEnabled(owner) || !grant.valid || grant.ownerId != owner.userId ||
+        if (!OfflineTripSnapshots.cacheEnabled(owner) || OfflineTripSnapshots.shortfallCancellationHeld(owner, value.snapshot.bookingId) ||
+            !grant.valid || grant.ownerId != owner.userId ||
             grant.origin != owner.origin || grant.scope != owner.scope ||
             grant.bookingId != value.snapshot.bookingId || grant.rideId != value.snapshot.rideId ||
             value.snapshot.state.role != "passenger" || value.pass.bookingId != value.snapshot.bookingId ||

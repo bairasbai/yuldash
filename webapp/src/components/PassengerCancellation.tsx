@@ -156,7 +156,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     const result = issue.result;
     if (result.state === "unseen") return appText("Сервер ещё не видит запрос. Его можно повторить или закрыть.", "Сервер һорауҙы әлегә күрмәй. Уны ҡабатларға йәки ябырға мөмкин.");
     if (result.state === "closed_no_effect") return appText("Запрос закрыт. Можно начать отмену заново.", "Һорау ябылды. Кире алыуҙы яңынан башларға мөмкин.");
-    if (result.state === "rejected") return ["cancel_terms_changed", "shortfall_cancel_changed", "shortfall_cancel_unavailable"].includes(result.rejectionCode ?? "")
+    if (result.state === "rejected") return ["cancel_terms_changed", "detour_shortfall_cancel_changed"].includes(result.rejectionCode ?? "")
       ? appText("Условия отмены изменились. Открой отмену заново.", "Кире алыу шарттары үҙгәрҙе. Кире алыуҙы яңынан ас.")
       : appText("Отмена отклонена. Проверь текущий статус брони.", "Кире алыу кире ҡағылды. Бронь торошон тикшер.");
     if (result.state !== "applied") return "";
@@ -171,7 +171,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const showDialog = current && dialog && !!status && (!terms || terms.status === status);
   // BA shortfall copy awaits Alexander's confirmation; keep these three strings together with the action card.
   const previewText = terms?.consequence === "no_penalty"
-    ? appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ")
+    ? appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ.")
     : terms?.consequence === "driver_departed"
     ? appText("Водитель уже в пути. При отмене он получит уведомление, а место освободится.", "Йөрөтөүсе инде юлда. Кире алһаң, уға хәбәр барасаҡ һәм урын бушаясаҡ.")
     : terms?.consequence === "late"
@@ -207,8 +207,8 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     </div>)}
     {current && !showDialog && issue && <div className="notice" role="status">{message()}</div>}
     {showDialog && <AlertDialog
-      title={shortfallDialog ? appText("Отменить бронь без штрафа?", "Бронде штрафһыҙ кире алырға")
-        : status === "pending" ? appText("Отменить бронь?", "Бронде кире алырғамы?") : appText("Отменить поездку?", "Сәфәрҙе кире аларғамы?")}
+      title={shortfallDialog || status === "pending" ? appText("Отменить бронь?", "Бронде кире алырғамы?")
+        : appText("Отменить поездку?", "Сәфәрҙе кире аларғамы?")}
       text={terms ? previewText : issue ? message() : appText("Проверяем условия отмены…", "Кире алыу шарттарын тикшерәбеҙ…")}
       onClose={close}
       confirm={terms
