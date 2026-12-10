@@ -36,6 +36,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [dialog, setDialog] = useState(false);
+  const [shortfallDialog, setShortfallDialog] = useState(false);
   const [terms, setTerms] = useState<PassengerCancellationTerms | null>(null);
   const [reason, setReason] = useState<CancelReason>("");
   const [issue, setIssue] = useState<{ error: unknown } | { result: BookingDecisionOutcome } | null>(null);
@@ -49,7 +50,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     try {
       const rows = await readDriverDecisions(owner);
       if (signal.aborted || !isCurrentBookingOwner(owner)) return;
-      setPending(rows.filter(row => row.action === "passenger_cancel" && row.state === "unknown" &&
+      setPending(rows.filter(row => (row.action === "passenger_cancel" || row.action === "passenger_cancel_shortfall") && row.state === "unknown" &&
         (bookingId === undefined || row.bookingId === bookingId)));
       setLoadError(false);
     } catch {
@@ -106,12 +107,14 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     }
   }
 
-  function open() {
+  function open(shortfall = false) {
     if (!bookingId || !status || !owner || operation.current || pending.length) return;
+    if (shortfall && status !== "confirmed") return;
     setDialog(true);
+    setShortfallDialog(shortfall);
     setTerms(null);
     setReason("");
-    void run((current, signal) => preparePassengerCancellation(current, bookingId, status, signal), shown => {
+    void run((current, signal) => preparePassengerCancellation(current, bookingId, status, signal, shortfall), shown => {
       if (liveStatus.current === shown.status) setTerms(shown);
       else { setDialog(false); onChanged(); }
     }, error => {
@@ -153,7 +156,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     const result = issue.result;
     if (result.state === "unseen") return appText("Сервер ещё не видит запрос. Его можно повторить или закрыть.", "Сервер һорауҙы әлегә күрмәй. Уны ҡабатларға йәки ябырға мөмкин.");
     if (result.state === "closed_no_effect") return appText("Запрос закрыт. Можно начать отмену заново.", "Һорау ябылды. Кире алыуҙы яңынан башларға мөмкин.");
-    if (result.state === "rejected") return result.rejectionCode === "cancel_terms_changed"
+    if (result.state === "rejected") return ["cancel_terms_changed", "shortfall_cancel_changed", "shortfall_cancel_unavailable"].includes(result.rejectionCode ?? "")
       ? appText("Условия отмены изменились. Открой отмену заново.", "Кире алыу шарттары үҙгәрҙе. Кире алыуҙы яңынан ас.")
       : appText("Отмена отклонена. Проверь текущий статус брони.", "Кире алыу кире ҡағылды. Бронь торошон тикшер.");
     if (result.state !== "applied") return "";
@@ -166,7 +169,10 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
 
   const current = !!owner && screen.current?.owner === owner && screen.current.bookingId === bookingId;
   const showDialog = current && dialog && !!status && (!terms || terms.status === status);
-  const previewText = terms?.consequence === "driver_departed"
+  // BA shortfall copy awaits Alexander's confirmation; keep these three strings together with the action card.
+  const previewText = terms?.consequence === "no_penalty"
+    ? appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ")
+    : terms?.consequence === "driver_departed"
     ? appText("Водитель уже в пути. При отмене он получит уведомление, а место освободится.", "Йөрөтөүсе инде юлда. Кире алһаң, уға хәбәр барасаҡ һәм урын бушаясаҡ.")
     : terms?.consequence === "late"
       ? appText("До выезда осталось мало времени. При отмене водитель получит уведомление, а место освободится.", "Юлға сығырға аҙ ваҡыт ҡалды. Кире алһаң, йөрөтөүсе хәбәр аласаҡ һәм урын бушаясаҡ.")
@@ -201,15 +207,16 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     </div>)}
     {current && !showDialog && issue && <div className="notice" role="status">{message()}</div>}
     {showDialog && <AlertDialog
-      title={status === "pending" ? appText("Отменить бронь?", "Бронде кире алырғамы?") : appText("Отменить поездку?", "Сәфәрҙе кире аларғамы?")}
+      title={shortfallDialog ? appText("Отменить бронь без штрафа?", "Бронде штрафһыҙ кире алырға")
+        : status === "pending" ? appText("Отменить бронь?", "Бронде кире алырғамы?") : appText("Отменить поездку?", "Сәфәрҙе кире аларғамы?")}
       text={terms ? previewText : issue ? message() : appText("Проверяем условия отмены…", "Кире алыу шарттарын тикшерәбеҙ…")}
       onClose={close}
       confirm={terms
         ? { label: appText("Да, отменить", "Эйе, кире алырға"), tone: "danger", onClick: submit, disabled: busy }
-        : issue ? { label: appText("Повторить проверку", "Тикшереүҙе ҡабатлау"), onClick: open, disabled: busy } : undefined}
+        : issue ? { label: appText("Повторить проверку", "Тикшереүҙе ҡабатлау"), onClick: () => open(shortfallDialog), disabled: busy } : undefined}
       dismiss={{ label: appText("Оставить бронь", "Бронде ҡалдырырға"), onClick: close }}
     >
-      {terms?.status === "confirmed" && <div className="adlg__reasons" role="group" aria-label={appText("Причина (по желанию)", "Сәбәбе (теләгәнсә)")}>
+      {terms?.status === "confirmed" && terms.consequence !== "no_penalty" && <div className="adlg__reasons" role="group" aria-label={appText("Причина (по желанию)", "Сәбәбе (теләгәнсә)")}>
         <p className="adlg__reasons-label">{appText("Причина (по желанию)", "Сәбәбе (теләгәнсә)")}</p>
         {CANCEL_REASONS.map(option => <button key={option.code} type="button"
           className={"adlg__reason" + (reason === option.code ? " is-on" : "")}
@@ -221,7 +228,8 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
       </div>}
     </AlertDialog>}
   </>;
-  return { open, disabled: !current || busy || pending.length > 0, sending: current && sending, content };
+  return { open: () => open(), openShortfall: () => open(true),
+    disabled: !current || busy || pending.length > 0, sending: current && sending, content };
 }
 
 export default function PassengerCancellationRecovery(props: Props) {

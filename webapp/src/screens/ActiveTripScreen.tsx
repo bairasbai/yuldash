@@ -1067,7 +1067,8 @@ export default function ActiveTripScreen() {
           onChanged={syncBookingDetails} />
         {details.route_detour && (st === "confirmed" || st === "onboard") &&
           <PassengerDetourActions key={`detour:${sessionGeneration}:${bookingId}`} details={details} status={st}
-            phase={trip?.driver_phase} onChanged={syncBookingDetails} />}
+            phase={trip?.driver_phase} onChanged={syncBookingDetails}
+            onCancelShortfall={passengerCancellation.openShortfall} cancellationDisabled={passengerCancellation.disabled} />}
       </>}
       {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
         <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}

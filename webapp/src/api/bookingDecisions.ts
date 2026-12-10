@@ -4,21 +4,23 @@ import { commandFingerprint } from "../utils/commandFingerprint";
 import { finishTripPass, holdTripPassCancellation, releaseTripPassCancellation } from "../utils/offlineTripPass";
 import {
   isCurrentBookingOwner, readDriverDecisions, reserveDriverDecision, resolveDriverDecision,
-  type BookingCommandOwner, type BookingDecision, type BookingDecisionAction,
+  type BookingCommandOwner, type BookingDecision, type BookingDecisionAction, type DriverBookingDecisionAction,
 } from "../utils/bookingCommandStore";
 
 const RETRY_WINDOW = 24 * 60 * 60 * 1000;
 const statuses = ["pending", "confirmed", "onboard", "done", "cancelled"];
-const scopeOf = (action: BookingDecisionAction) => action === "confirm" || action === "confirm_assisted" ? "booking.confirm" : "booking.cancel";
+const passengerCancellation = (action: BookingDecisionAction) => action === "passenger_cancel" || action === "passenger_cancel_shortfall";
+const scopeOf = (action: BookingDecisionAction) => action === "confirm" || action === "confirm_assisted" ? "booking.confirm"
+  : action === "passenger_cancel_shortfall" ? "booking.detour_shortfall_cancel" : "booking.cancel";
 const termsPattern = /^[a-f0-9]{64}$/;
-type DecisionBookingRow = BookingRow & { declined?: boolean };
+type DecisionBookingRow = BookingRow & { declined?: boolean; cancel_reason?: string };
 type BookingState = Pick<DecisionBookingRow, "id" | "status" | "declined" | "contact_then_cancel">;
 export type PassengerCancellationStatus = "pending" | "confirmed";
 export interface PassengerCancellationTerms {
   owner: BookingCommandOwner;
   bookingId: number;
   status: PassengerCancellationStatus;
-  consequence: "early" | "late" | "driver_departed";
+  consequence: "early" | "late" | "driver_departed" | "no_penalty";
   termsKey: string;
 }
 
@@ -32,18 +34,22 @@ export class BookingDecisionProblem extends Error {
 }
 
 function bookingState(row: DecisionBookingRow, decision: BookingDecision, owner: BookingCommandOwner): BookingState {
-  const passenger = decision.action === "passenger_cancel";
+  const passenger = passengerCancellation(decision.action);
   if (row.id !== decision.bookingId || !Number.isSafeInteger(row.passenger_id) || row.passenger_id <= 0 ||
       (row.passenger_id === owner.userId) !== passenger || !Number.isSafeInteger(row.ride_id) || row.ride_id <= 0 ||
       !statuses.includes(row.status)) throw new Error("Unexpected booking decision result");
+  if (decision.action === "passenger_cancel_shortfall" && (row.status !== "cancelled" || row.cancel_reason !== "detour_shortfall")) {
+    throw new Error("Unexpected shortfall cancellation result");
+  }
   return { id: row.id, status: row.status, declined: row.declined,
-    ...(passenger ? { contact_then_cancel: row.contact_then_cancel === true } : {}) };
+    ...(passenger ? { contact_then_cancel: decision.action === "passenger_cancel_shortfall" ? false : row.contact_then_cancel === true } : {}) };
 }
 
 function requestBody(decision: Pick<BookingDecision, "action" | "termsKey" | "reason">) {
   if (decision.action === "confirm") return undefined;
   if (decision.action === "confirm_assisted") return { boarding_assistance_seen: true };
   if (!decision.termsKey || !termsPattern.test(decision.termsKey)) throw new BookingDecisionProblem("storage");
+  if (decision.action === "passenger_cancel_shortfall") return { terms_key: decision.termsKey };
   const reason = decision.action === "passenger_cancel" ? decision.reason : "";
   if (reason !== "" && !CANCEL_REASONS.some(option => option.code === reason)) throw new BookingDecisionProblem("storage");
   return { reason, expected_terms_key: decision.termsKey };
@@ -53,9 +59,9 @@ async function settleDecision(owner: BookingCommandOwner, decision: BookingDecis
   if (!isCurrentBookingOwner(owner)) throw new BookingDecisionProblem("stale");
   try {
     if (result.state === "applied" && (result.booking?.status === "done" || result.booking?.status === "cancelled" ||
-        (decision.action === "passenger_cancel" && result.booking === null))) {
+        (passengerCancellation(decision.action) && result.booking === null))) {
       if (!await finishTripPass(owner, decision.bookingId)) throw new BookingDecisionProblem("storage");
-    } else if (decision.action === "passenger_cancel" && (result.state === "rejected" || result.state === "closed_no_effect")) {
+    } else if (passengerCancellation(decision.action) && (result.state === "rejected" || result.state === "closed_no_effect")) {
       if (!await releaseTripPassCancellation(owner, decision.bookingId, decision.key)) throw new BookingDecisionProblem("storage");
     }
   } catch (error) {
@@ -106,7 +112,7 @@ async function sendDecision(
 ): Promise<BookingDecisionOutcome> {
   const snap = await commandFingerprint(scopeOf(decision.action), decision.bookingId, requestBody(decision));
   if (snap.payloadHash !== decision.hash) throw new BookingDecisionProblem("storage");
-  if (decision.action === "passenger_cancel") {
+  if (passengerCancellation(decision.action)) {
     signal.throwIfAborted();
     const hold = await holdTripPassCancellation(owner, decision.bookingId, decision.key).catch(() => "blocked");
     if (hold === "closed" || !isCurrentBookingOwner(owner)) throw new BookingDecisionProblem("stale");
@@ -114,12 +120,13 @@ async function sendDecision(
     signal.throwIfAborted();
   }
   const endpoint = decision.action === "confirm_assisted" ? "confirm-boarding-assistance"
-    : decision.action === "confirm" ? "confirm" : "cancel";
+    : decision.action === "confirm" ? "confirm" : decision.action === "passenger_cancel_shortfall" ? "cancel-detour-shortfall" : "cancel";
   const path = "/bookings/" + decision.bookingId + "/commands/v1/" + endpoint;
   let booking: BookingState;
   try {
     booking = bookingState(await apiCommand<DecisionBookingRow>(path, owner, {
       method: "POST", signal, body: snap.wireBody, key: decision.key,
+      ...(decision.action === "passenger_cancel_shortfall" ? { oneShot: true } : {}),
     }), decision, owner);
   } catch (error) {
     if (signal.aborted) throw error;
@@ -145,11 +152,11 @@ export async function repeatDriverDecision(
 }
 
 export async function decideDriverBooking(
-  owner: BookingCommandOwner, bookingId: number, action: Exclude<BookingDecisionAction, "passenger_cancel">, signal: AbortSignal,
+  owner: BookingCommandOwner, bookingId: number, action: DriverBookingDecisionAction, signal: AbortSignal,
 ): Promise<BookingDecisionOutcome> {
   if (!Number.isSafeInteger(bookingId) || bookingId <= 0) throw new BookingDecisionProblem("storage");
   const saved = (await readDriverDecisions(owner)).find(row => row.bookingId === bookingId);
-  if (saved?.action === "passenger_cancel") throw new BookingDecisionProblem("changed");
+  if (saved && passengerCancellation(saved.action)) throw new BookingDecisionProblem("changed");
   if (saved?.state === "unknown" || saved?.state === "applied") return checkDriverDecision(owner, saved, false, signal);
 
   let termsKey: string | undefined;
@@ -172,6 +179,7 @@ export async function decideDriverBooking(
 
 export async function preparePassengerCancellation(
   owner: BookingCommandOwner, bookingId: number, status: PassengerCancellationStatus, signal: AbortSignal,
+  shortfall = false,
 ): Promise<PassengerCancellationTerms> {
   if (!Number.isSafeInteger(bookingId) || bookingId <= 0) throw new BookingDecisionProblem("storage");
   const saved = (await readDriverDecisions(owner)).find(row => row.bookingId === bookingId);
@@ -179,6 +187,15 @@ export async function preparePassengerCancellation(
   const path = "/bookings/" + bookingId;
   const actor = await apiCommand<{ role: string }>(path + "/role", owner, { method: "GET", signal });
   if (actor.role !== "passenger") throw new BookingDecisionProblem("changed");
+  if (shortfall) {
+    if (status !== "confirmed") throw new BookingDecisionProblem("changed");
+    const preview = await apiCommand<{ consequence: string; terms_key: string }>(
+      path + "/detour/shortfall/cancel-preview", owner, { method: "GET", signal },
+    );
+    if (preview.consequence !== "no_penalty") throw new BookingDecisionProblem("changed");
+    if (typeof preview.terms_key !== "string" || !termsPattern.test(preview.terms_key)) throw new BookingDecisionProblem("storage");
+    return { owner, bookingId, status, consequence: "no_penalty", termsKey: preview.terms_key };
+  }
   const preview = await apiCommand<{ booking_status: string; consequence: string; terms_key: string }>(
     path + "/cancel-preview", owner, { method: "GET", signal },
   );
@@ -193,16 +210,17 @@ export async function preparePassengerCancellation(
 export async function cancelPassengerBooking(
   owner: BookingCommandOwner, terms: PassengerCancellationTerms, reason: CancelReason, signal: AbortSignal,
 ): Promise<BookingDecisionOutcome> {
-  if (terms.owner.namespace !== owner.namespace || terms.owner.generation !== owner.generation) {
+  if (terms.owner.namespace !== owner.namespace || terms.owner.generation !== owner.generation || terms.owner.userId !== owner.userId) {
     throw new BookingDecisionProblem("stale");
   }
   const { bookingId, termsKey } = terms;
+  if (terms.consequence === "no_penalty" && terms.status !== "confirmed") throw new BookingDecisionProblem("changed");
   const saved = (await readDriverDecisions(owner)).find(row => row.bookingId === bookingId);
-  if (saved?.action === "passenger_cancel" && (saved.state === "unknown" || saved.state === "applied")) {
+  if (saved && passengerCancellation(saved.action) && (saved.state === "unknown" || saved.state === "applied")) {
     return checkDriverDecision(owner, saved, false, signal);
   }
   if (saved?.state === "unknown") throw new BookingDecisionProblem("changed");
-  const action = "passenger_cancel";
+  const action = terms.consequence === "no_penalty" ? "passenger_cancel_shortfall" : "passenger_cancel";
   const snapshot = await commandFingerprint(scopeOf(action), bookingId, requestBody({ action, termsKey, reason }));
   const decision = await reserveDriverDecision(owner, bookingId, action, snapshot.payloadHash, saved?.key, termsKey, reason);
   if (!decision) throw new BookingDecisionProblem("stale");

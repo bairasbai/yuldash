@@ -359,6 +359,28 @@ await test('clear и обычное предложение показывают 
 
 const PassengerDetour = await component('src/components/PassengerDetourActions.tsx', 'PassengerDetourActions');
 
+await test('отмена при недоборе видна только по строгому true и вызывает штатный диалог: RU/BA', async () => {
+  for (const lang of ['ru', 'ba']) for (const available of [undefined, false, 1, 'true', true]) {
+    h.reset(); h.lang = lang; let opened = 0;
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cancel_available: available });
+    const props = { details, status: 'confirmed', onChanged() {}, onCancelShortfall() { opened++; } };
+    render(PassengerDetour, props); const cleanup = await effects();
+    const tree = render(PassengerDetour, props);
+    const label = lang === 'ru' ? 'Отменить бронь без штрафа' : 'Бронде штрафһыҙ кире алырға';
+    const buttons = all(tree).filter(node => node.type === 'button' && textOf(node) === label);
+    assert.equal(buttons.length, available === true ? 1 : 0);
+    if (available === true) { click(tree, label); assert.equal(opened, 1); }
+    assert.equal(h.calls.length, 0, 'открытие не отправляет команду заезда');
+    cleanup();
+  }
+  h.reset();
+  h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cancel_available: true });
+  const props = { details, status: 'onboard', onChanged() {}, onCancelShortfall() {} };
+  render(PassengerDetour, props); const cleanup = await effects();
+  assert.ok(!textOf(render(PassengerDetour, props)).includes('Отменить бронь без штрафа'));
+  cleanup();
+});
+
 await test('пустой заезд показывает недоступность, обновление и загрузку на двух языках', async () => {
   for (const lang of ['ru','ba']) {
     h.reset(); h.lang=lang;

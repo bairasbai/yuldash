@@ -246,3 +246,109 @@ assert.deepEqual(await api.checkDriverDecision(owner, lost, false, signal()), { 
 assert.equal((await api.readOfflineTrip(21)).status, "terminal");
 assert.equal((await api.readDriverDecisions(owner))[0].state, "applied");
 console.log("PASS disappeared passenger booking closes the offline passport without inventing a booking status");
+
+await reset();
+const shortfallPosts = [];
+const shortfallRow = { ...passengerRow, status: "cancelled", cancel_reason: "detour_shortfall", contact_then_cancel: true };
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url).pathname;
+  if (path.endsWith("/role")) return reply({ role: "passenger" });
+  if (path === "/bookings/21/detour/shortfall/cancel-preview") {
+    assert.equal(init.method, "GET"); assert.equal(init.cache, "no-store");
+    return reply({ consequence: "no_penalty", terms_key: terms });
+  }
+  assert.equal(path, "/bookings/21/commands/v1/cancel-detour-shortfall");
+  assert.equal(init.method, "POST"); assert.equal(init.redirect, "error");
+  assert.deepEqual(JSON.parse(init.body), { terms_key: terms });
+  shortfallPosts.push([init.headers["Idempotency-Key"], init.body]);
+  const [saved] = await api.readDriverDecisions(owner);
+  assert.equal(saved.action, "passenger_cancel_shortfall");
+  throw new TypeError("shortfall response lost");
+};
+const shortfallTerms = await api.preparePassengerCancellation(owner, 21, "confirmed", signal(), true);
+assert.equal(shortfallTerms.consequence, "no_penalty");
+assert.equal(shortfallPosts.length, 0);
+await assert.rejects(api.cancelPassengerBooking(owner, shortfallTerms, "", signal()), { kind: "pending" });
+assert.equal(shortfallPosts.length, 1);
+assert.equal((await api.readOfflineTrip(21)).status, "held");
+const shortfallRestarted = await fresh(); await shortfallRestarted.initializeSessionStorage();
+const [savedShortfall] = await shortfallRestarted.readDriverDecisions(owner);
+assert.equal(savedShortfall.action, "passenger_cancel_shortfall");
+globalThis.fetch = async (url, init) => {
+  assert.equal(new URL(url).pathname, "/command-intents/" + savedShortfall.key);
+  assert.equal(init.method, "GET");
+  return reply(unseen);
+};
+assert.equal((await shortfallRestarted.checkDriverDecision(owner, savedShortfall, false, signal())).state, "unseen");
+assert.equal((await shortfallRestarted.readOfflineTrip(21)).status, "held");
+await assert.rejects(shortfallRestarted.decideDriverBooking(owner, 21, "confirm", signal()), { kind: "changed" });
+globalThis.fetch = async (url, init) => {
+  assert.equal(new URL(url).pathname, "/bookings/21/commands/v1/cancel-detour-shortfall");
+  shortfallPosts.push([init.headers["Idempotency-Key"], init.body]);
+  return reply(shortfallRow);
+};
+const shortfallOutcome = await shortfallRestarted.repeatDriverDecision(owner, savedShortfall, signal());
+assert.deepEqual(shortfallPosts[0], shortfallPosts[1]);
+assert.equal(shortfallOutcome.state, "applied");
+assert.equal(shortfallOutcome.booking.contact_then_cancel, false);
+assert.equal((await shortfallRestarted.readOfflineTrip(21)).status, "terminal");
+console.log("PASS shortfall preview, saved scope/action, one lost POST, hold and exact repeat after cold import");
+
+await reset();
+let shortfallKey;
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url).pathname;
+  if (path.endsWith("/role")) return reply({ role: "passenger" });
+  if (path.endsWith("/cancel-preview")) return reply({ consequence: "no_penalty", terms_key: terms });
+  shortfallKey = init.headers["Idempotency-Key"];
+  throw new TypeError("lost");
+};
+const releaseTerms = await api.preparePassengerCancellation(owner, 21, "confirmed", signal(), true);
+await assert.rejects(api.cancelPassengerBooking(owner, releaseTerms, "", signal()), { kind: "pending" });
+const [releaseDecision] = await api.readDriverDecisions(owner);
+globalThis.fetch = async (url, init) => {
+  assert.equal(new URL(url).pathname, "/command-intents/" + shortfallKey);
+  assert.equal(init.method, "GET");
+  return reply({ ...terminal("booking.detour_shortfall_cancel", "rejected"), result_code: "shortfall_cancel_changed" });
+};
+assert.equal((await api.checkDriverDecision(owner, releaseDecision, false, signal())).state, "rejected");
+assert.notEqual((await api.readOfflineTrip(21)).status, "held");
+assert.equal((await api.readDriverDecisions(owner))[0].state, "rejected");
+console.log("PASS shortfall rejected receipt uses its own scope and releases the offline hold");
+
+await reset();
+let wrongReceiptReads = 0;
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url).pathname;
+  if (path.endsWith("/role")) return reply({ role: "passenger" });
+  if (path.endsWith("/cancel-preview")) return reply({ consequence: "no_penalty", terms_key: terms });
+  if (path.startsWith("/command-intents/")) {
+    wrongReceiptReads++;
+    return reply({ ...terminal("booking.cancel", "rejected"), result_code: "shortfall_cancel_changed" });
+  }
+  return reply({ ...shortfallRow, cancel_reason: "found_other" });
+};
+const mismatchTerms = await api.preparePassengerCancellation(owner, 21, "confirmed", signal(), true);
+await assert.rejects(api.cancelPassengerBooking(owner, mismatchTerms, "", signal()), { kind: "pending" });
+const [mismatch] = await api.readDriverDecisions(owner);
+await assert.rejects(api.checkDriverDecision(owner, mismatch, false, signal()), /Unexpected driver decision scope/);
+assert.equal(wrongReceiptReads, 1);
+assert.equal((await api.readOfflineTrip(21)).status, "held");
+console.log("PASS ordinary cancellation result or receipt cannot settle a saved shortfall command");
+
+await reset();
+let unauthorizedShortfallPosts = 0;
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url).pathname;
+  if (path.endsWith("/role")) return reply({ role: "passenger" });
+  if (path.endsWith("/cancel-preview")) return reply({ consequence: "no_penalty", terms_key: terms });
+  assert.equal(path, "/bookings/21/commands/v1/cancel-detour-shortfall");
+  unauthorizedShortfallPosts++;
+  return reply({}, 401);
+};
+const unauthorizedTerms = await api.preparePassengerCancellation(owner, 21, "confirmed", signal(), true);
+await assert.rejects(api.cancelPassengerBooking(owner, unauthorizedTerms, "", signal()), { kind: "pending" });
+assert.equal(unauthorizedShortfallPosts, 1);
+assert.equal((await api.readDriverDecisions(owner))[0].state, "unknown");
+assert.equal((await api.readOfflineTrip(21)).status, "held");
+console.log("PASS shortfall 401 does not refresh or replay the write and keeps the unknown command fenced");
