@@ -4,21 +4,17 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal
 
 from . import rideshare_detour
 from .models import Booking, PickupPoint, Ride
 from .rideshare_detour_cap import _MAX_CAP_RUBLES, ConfirmedDetourCap, DetourRate
 from .rideshare_detour_group import OpenDetourMember, _passage_key
-from .rideshare_detour_osrm import (
-    _ROUTING_PROFILE,
-    DetourMeasurementUnavailable,
-    SharedAddressRoadMeasurement,
-    address_waypoints_fingerprint,
-)
+from .rideshare_detour_osrm import SharedAddressRoadMeasurement
 from .rideshare_detour_quote import detour_contribution_rubles
 from .rideshare_detour_route import AddressAxis
-from .rideshare_detour_shared_request import SharedDetourRouteRequest, prepare_shared_detour_request
+from .rideshare_detour_shared_request import (
+    SharedDetourRouteRequest, prepare_shared_detour_request, shared_road_matches_request,
+)
 from .rideshare_detour_snapshot_models import DetourGroupObservation
 
 
@@ -51,7 +47,7 @@ class JointDetourCapQuote:
     maximum_rubles: int
 
 
-def _accepted_side(
+def accepted_detour_cap_side(
     receipt: ConfirmedDetourCap | None,
     member: OpenDetourMember,
     term: dict,
@@ -125,8 +121,8 @@ def prepare_joint_detour_cap_evidence(
         or pickup_member.proposal_version == dropoff_member.proposal_version
     ):
         return None
-    pickup = _accepted_side(pickup_receipt, pickup_member, pickup_term, booking, ride)
-    dropoff = _accepted_side(dropoff_receipt, dropoff_member, dropoff_term, booking, ride)
+    pickup = accepted_detour_cap_side(pickup_receipt, pickup_member, pickup_term, booking, ride)
+    dropoff = accepted_detour_cap_side(dropoff_receipt, dropoff_member, dropoff_term, booking, ride)
     if pickup is None or dropoff is None or pickup.offer_id == dropoff.offer_id:
         return None
 
@@ -161,24 +157,12 @@ def quote_joint_detour_cap(
         or not initial.observed_at <= current.observed_at < current.cutoff_at
         or any(type(value) is not int or not 1 <= value <= _MAX_CAP_RUBLES
                for value in (rate.generation, rate.rubles_per_km))
-        or road.routing_profile != _ROUTING_PROFILE
-        or not isinstance(road.data_version, str) or not road.data_version.strip()
-        or not isinstance(road.route_fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", road.route_fingerprint) is None
+        or not shared_road_matches_request(road, current.request)
     ):
         return None
-    request = current.request
     try:
-        if road.waypoints_fingerprint != address_waypoints_fingerprint(request.before, request.pins, request.after):
-            return None
-        for baseline, via, extra in (
-            (road.baseline_meters, road.shared_meters, road.measurement.extra_meters),
-            (road.baseline_seconds, road.shared_seconds, road.measurement.extra_seconds),
-        ):
-            if (any(type(value) is not Decimal or not value.is_finite() for value in (baseline, via, extra))
-                    or not 0 <= baseline <= via or via - baseline != extra):
-                return None
         maximum = detour_contribution_rubles(road.measurement, rubles_per_km=rate.rubles_per_km)
-    except (ValueError, DetourMeasurementUnavailable):
+    except ValueError:
         return None
     if maximum > _MAX_CAP_RUBLES:
         return None

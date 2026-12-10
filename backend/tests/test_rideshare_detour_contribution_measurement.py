@@ -1,0 +1,351 @@
+"""Check group contribution evidence on an isolated PostgreSQL database."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from queue import Queue
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlmodel import Session, select
+
+from app import rideshare_detour, rideshare_detour_contribution_measurement, rideshare_detour_shared_measurement
+from app import rideshare_detour_contribution_observation, rideshare_detour_contribution_scheduler
+from app.db import engine
+from app.models import Booking
+from app.ride_departure import prepare_departure_under_ride_lock
+from app.rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
+from app.rideshare_detour_contribution_observation import store_detour_contribution_observation
+from app.rideshare_detour_contribution_measurement import (
+    measure_detour_contribution, recheck_detour_contribution_under_locks,
+)
+from app.rideshare_detour_group import _passage_key
+from app.rideshare_detour_observation import record_detour_observation_under_ride_lock
+from app.rideshare_detour_scheduled_seal import seal_observed_detour_group_under_ride_lock
+from app.rideshare_detour_snapshot import lock_detour_snapshot_ride
+from test_rideshare_detour_joint_authority import current_joint, postgres  # noqa: F401
+from test_rideshare_detour_joint_cap import joint_case  # noqa: F401
+from test_rideshare_detour_joint_driver import _consent, _prepared, _show_offer, _store, joint_offer  # noqa: F401
+from test_rideshare_detour_joint_measurement import _transport
+from test_rideshare_detour_joint_passenger import _contend, _original_terms, _wait_on_holder
+from test_rideshare_detour_route import axis, catalog  # noqa: F401
+from test_rideshare_detour_shared_request import approved_request  # noqa: F401
+
+
+@pytest.fixture
+def contribution_case(joint_offer, monkeypatch):  # noqa: F811
+    case = joint_offer
+    case.config.rideshare_detour_contribution_observation_enabled = True
+    case.config.rideshare_detour_scheduled_observation_enabled = True
+    case.config.rideshare_detour_scheduled_seal_enabled = True
+    case.config.rideshare_detour_early_departure_snapshot_enabled = True
+
+    def clock(_session):
+        return case.clock[0]
+
+    monkeypatch.setattr(rideshare_detour_contribution_observation, "detour_observation_time", clock)
+    monkeypatch.setattr(rideshare_detour_contribution_scheduler, "detour_observation_time", clock)
+    monkeypatch.setattr(rideshare_detour_shared_measurement, "detour_observation_time", clock)
+    monkeypatch.setattr(rideshare_detour_contribution_measurement, "detour_observation_time", clock)
+    with Session(engine) as session:
+        terms = rideshare_detour.agreements(session.get(Booking, case.booking_id))
+        case.passage = _passage_key(terms["pickup"]["shared_branch"])
+        assert case.passage is not None
+    return case
+
+
+def _confirm(case):
+    answer, _ = _show_offer(case)
+    _consent(case, answer)
+    prepared = _prepared(case, answer)
+    with Session(engine) as session:
+        receipt = _store(session, case, prepared)
+        assert receipt is not None
+        session.commit()
+    case.clock[0] += timedelta(seconds=1)
+    return receipt
+
+
+def _measure(case, transport):
+    return measure_detour_contribution(engine, case.ride_id, case.passage, config=case.config, transport=transport)
+
+
+@postgres
+def test_joint_receipt_is_the_only_whole_booking_maximum_for_two_agreed_sides(contribution_case):
+    case = contribution_case
+    original = _original_terms(case)
+    transport, calls = _transport()
+    assert _measure(case, transport) is None
+    assert not calls
+    receipt = _confirm(case)
+
+    def assert_network_takes_no_locks(_count):
+        with Session(engine) as other:
+            other.connection().exec_driver_sql("SET LOCAL lock_timeout = '250ms'")
+            other.execute(text("SELECT id FROM ride WHERE id = :id FOR UPDATE"), {"id": case.ride_id})
+            other.execute(text("SELECT id FROM booking WHERE id = :id FOR UPDATE"), {"id": case.booking_id})
+
+    transport, calls = _transport(visit=assert_network_takes_no_locks)
+    measured = _measure(case, transport)
+    assert measured is not None and len(calls) == 2
+    with Session(engine) as session:
+        valid, quote = recheck_detour_contribution_under_locks(session, measured, config=case.config)
+        pledge, = valid.pledges
+        assert pledge.booking_id == case.booking_id
+        assert pledge.travelers == 2
+        assert pledge.pickup.proposal_version == 1 and pledge.dropoff.proposal_version == 2
+        assert pledge.cap_offer_id == receipt.offer_id
+        assert pledge.maximum_rubles == receipt.maximum_rubles == 10
+        assert quote.total_rubles == 10 and quote.shares_rubles == {case.booking_id: 10}
+    assert _original_terms(case) == original
+
+
+@postgres
+@pytest.mark.parametrize("change", ["pickup", "dropoff", "rate", "cutoff", "off"])
+def test_group_evidence_is_rechecked_after_measurement(contribution_case, change):
+    case = contribution_case
+    _confirm(case)
+    transport, calls = _transport()
+    observed = _measure(case, transport)
+    assert observed is not None and len(calls) == 2
+
+    if change in {"pickup", "dropoff"}:
+        with Session(engine) as writer:
+            booking = writer.get(Booking, case.booking_id)
+            terms = rideshare_detour.agreements(booking)
+            terms[change]["proposal_id"] = "fresh-agreement-" + change
+            booking.detour_agreements_json = json.dumps(terms)
+            writer.add(booking)
+            writer.commit()
+    elif change == "rate":
+        case.config.rideshare_detour_cap_rate_generation += 1
+    elif change == "cutoff":
+        case.clock[0] = observed.capture.cutoff_at
+    else:
+        case.config.rideshare_detour_contribution_observation_enabled = False
+
+    with Session(engine) as session:
+        assert recheck_detour_contribution_under_locks(session, observed, config=case.config) is None
+
+
+@postgres
+def test_disabled_observation_does_not_measure(contribution_case):
+    case = contribution_case
+    _confirm(case)
+    case.config.rideshare_detour_contribution_observation_enabled = False
+    transport, calls = _transport()
+    assert _measure(case, transport) is None
+    assert not calls
+
+
+def _record_composition(case):
+    with Session(engine) as session, session.begin():
+        ride = lock_detour_snapshot_ride(session, case.ride_id)
+        assert ride is not None
+        observed = record_detour_observation_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
+        assert observed is not None and observed.changes_tracked
+        return observed
+
+
+@postgres
+@pytest.mark.parametrize("reason", ["scheduled", "early_departure"])
+def test_detour_contribution_is_fixed_with_snapshot_and_never_repriced(contribution_case, reason):
+    case = contribution_case
+    original = _original_terms(case)
+    _confirm(case)
+    _record_composition(case)
+    transport, _ = _transport()
+    measured = _measure(case, transport)
+    assert measured is not None
+    with Session(engine) as session, session.begin():
+        stored = store_detour_contribution_observation(session, measured, config=case.config)
+        assert stored is not None and stored.fixed_at is None
+        assert stored.member_count == 1 and stored.total_rubles == 10 and stored.split_available
+        identifier = stored.id
+        first_seen = stored.observed_at
+        fingerprint = stored.proof_fingerprint
+        saved = session.get(DetourContributionObservationMember, (identifier, case.booking_id))
+        assert saved is not None and saved.amount_rubles == 10
+        assert saved.traveler_count == 2 and saved.pickup_proposal_version == 1 and saved.dropoff_proposal_version == 2
+
+    case.clock[0] += timedelta(seconds=1)
+    with Session(engine) as session, session.begin():
+        repeated = store_detour_contribution_observation(session, measured, config=case.config)
+        assert repeated is not None and repeated.proof_fingerprint == fingerprint and repeated.observed_at == first_seen
+
+    if reason == "scheduled":
+        case.clock[0] = measured.capture.cutoff_at + timedelta(seconds=1)
+    with Session(engine) as session, session.begin():
+        ride = lock_detour_snapshot_ride(session, case.ride_id)
+        assert ride is not None
+        if reason == "scheduled":
+            assert seal_observed_detour_group_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
+        else:
+            departed_at, _ = prepare_departure_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
+            ride.actual_departed_at = departed_at
+
+    with Session(engine) as session:
+        result = session.get(DetourContributionObservation, identifier)
+        assert result.fixed_at == case.clock[0] and result.fixed_reason == reason
+        assert result.proof_fingerprint == fingerprint and result.total_rubles == 10
+        assert store_detour_contribution_observation(session, measured, config=case.config) is None
+    assert _original_terms(case) == original
+
+
+@postgres
+def test_scheduler_reads_and_persists_the_group_without_repeating_a_verified_observation(contribution_case, monkeypatch):
+    case = contribution_case
+    _confirm(case)
+    _record_composition(case)
+    transport, calls = _transport()
+
+    def local_measure(db, ride_id, passage, *, config):
+        return measure_detour_contribution(db, ride_id, passage, config=config, transport=transport)
+
+    monkeypatch.setattr(rideshare_detour_contribution_scheduler, "measure_detour_contribution", local_measure)
+    rideshare_detour_contribution_scheduler.observe_group_contributions_due(engine, config=case.config)
+    assert len(calls) == 2
+    with Session(engine) as session:
+        price = session.exec(select(DetourContributionObservation).where(
+            DetourContributionObservation.ride_id == case.ride_id,
+        )).one()
+        assert price.total_rubles == 10 and price.split_available and price.fixed_at is None
+    rideshare_detour_contribution_scheduler.observe_group_contributions_due(engine, config=case.config)
+    assert len(calls) == 2
+
+
+@postgres
+def test_price_above_agreed_limits_keeps_every_amount_pending(contribution_case):
+    case = contribution_case
+    original = _original_terms(case)
+    _confirm(case)
+    _record_composition(case)
+    transport, _ = _transport()
+
+    def more_expensive_road(request):
+        response = transport.handle_request(request)
+        payload = response.json()
+        route = payload["routes"][0]
+        if len(route["legs"]) == 5:
+            route["distance"] += 1000
+            route["legs"][3]["distance"] += 1000
+            route["legs"][3]["steps"][0]["distance"] += 1000
+        return httpx.Response(200, json=payload)
+
+    measured = _measure(case, httpx.MockTransport(more_expensive_road))
+    assert measured is not None
+    with Session(engine) as session, session.begin():
+        price = store_detour_contribution_observation(session, measured, config=case.config)
+        assert price is not None and price.total_rubles == 20 and not price.split_available
+        member = session.get(DetourContributionObservationMember, (price.id, case.booking_id))
+        assert member.maximum_rubles == 10 and member.amount_rubles is None
+    assert _original_terms(case) == original
+
+
+@postgres
+def test_concurrent_price_observers_preserve_one_exact_row(contribution_case):
+    case = contribution_case
+    _confirm(case)
+    _record_composition(case)
+    transport, _ = _transport()
+    measured = _measure(case, transport)
+    assert measured is not None
+
+    def store(session):
+        result = store_detour_contribution_observation(session, measured, config=case.config)
+        return None if result is None else (result.id, result.observed_at, result.proof_fingerprint)
+
+    waiting = Queue()
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
+        pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        first = store(holder)
+        assert first is not None
+        late = pool.submit(_contend, waiting, store)
+        try:
+            _wait_on_holder(holder, pid, waiting, late)
+            case.clock[0] += timedelta(seconds=1)
+            holder.commit()
+        finally:
+            holder.rollback()
+        assert late.result(timeout=5) == first
+
+    with Session(engine) as session:
+        stored = session.exec(select(DetourContributionObservation).where(
+            DetourContributionObservation.ride_id == case.ride_id,
+        )).all()
+        assert len(stored) == 1 and stored[0].id == first[0]
+
+
+@postgres
+def test_contribution_waiting_for_the_ride_lock_crosses_the_cutoff(contribution_case):
+    case = contribution_case
+    _confirm(case)
+    _record_composition(case)
+    transport, _ = _transport()
+    measured = _measure(case, transport)
+    assert measured is not None
+
+    waiting = Queue()
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
+        pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        assert lock_detour_snapshot_ride(holder, case.ride_id) is not None
+        late = pool.submit(_contend, waiting, lambda session: store_detour_contribution_observation(
+            session, measured, config=case.config,
+        ) is not None)
+        try:
+            _wait_on_holder(holder, pid, waiting, late)
+            case.clock[0] = measured.capture.cutoff_at
+            holder.commit()
+        finally:
+            holder.rollback()
+        assert late.result(timeout=5) is False
+
+    with Session(engine) as session:
+        assert not session.exec(select(DetourContributionObservation).where(
+            DetourContributionObservation.ride_id == case.ride_id,
+        )).all()
+
+
+@postgres
+@pytest.mark.parametrize("first_reason", ["scheduled", "early_departure"])
+def test_scheduled_seal_and_departure_keep_the_first_fixed_amount(contribution_case, first_reason):
+    case = contribution_case
+    _confirm(case)
+    _record_composition(case)
+    transport, _ = _transport()
+    measured = _measure(case, transport)
+    assert measured is not None
+    with Session(engine) as session, session.begin():
+        price = store_detour_contribution_observation(session, measured, config=case.config)
+        assert price is not None
+        identifier = price.id
+
+    cutoff = measured.capture.cutoff_at
+    case.clock[0] = cutoff - timedelta(seconds=1) if first_reason == "early_departure" else cutoff + timedelta(seconds=1)
+    first_time = case.clock[0]
+
+    def seal(session, reason):
+        ride = lock_detour_snapshot_ride(session, case.ride_id)
+        assert ride is not None
+        if reason == "scheduled":
+            seal_observed_detour_group_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
+        else:
+            departed_at, _ = prepare_departure_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
+            ride.actual_departed_at = departed_at
+        row = session.get(DetourContributionObservation, identifier, populate_existing=True)
+        return row.fixed_at, row.fixed_reason, row.total_rubles
+
+    later = "early_departure" if first_reason == "scheduled" else "scheduled"
+    waiting = Queue()
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
+        pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        assert seal(holder, first_reason) == (first_time, first_reason, 10)
+        retry = pool.submit(_contend, waiting, lambda session: seal(session, later))
+        try:
+            _wait_on_holder(holder, pid, waiting, retry)
+            case.clock[0] = cutoff + timedelta(seconds=2)
+            holder.commit()
+        finally:
+            holder.rollback()
+        assert retry.result(timeout=5) == (first_time, first_reason, 10)

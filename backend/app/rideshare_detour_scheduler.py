@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 from .config import Settings, settings
 from .logs import log
 from .models import Ride, RideStatus
+from .rideshare_detour_contribution_scheduler import observe_group_contributions_due
 from .rideshare_detour_measurement import read_address_measurement_policy
 from .rideshare_detour_observation import (
     detour_observation_time, detour_reference_revision, record_detour_observation_under_ride_lock,
@@ -167,4 +168,6 @@ def run_due(session: Session, dry_run: bool = False) -> tuple[int, int]:
     fingerprint = scheduled_policy_fingerprint(config)
     sealed = _run_stage(engine, "seal", config, fingerprint, dry_run) if config.rideshare_detour_scheduled_seal_enabled else 0
     observed = _run_stage(engine, "observe", config, fingerprint, dry_run)
+    if not dry_run:
+        observe_group_contributions_due(engine, config=config)
     return sealed, observed

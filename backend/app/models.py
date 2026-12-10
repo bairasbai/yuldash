@@ -8,6 +8,7 @@ from sqlmodel import SQLModel, Field
 from . import chat_receipt_models  # noqa: F401 — registers per-message chat receipts
 from . import rideshare_bank_models  # noqa: F401 — registers the separate banking tables in SQLModel metadata
 from . import rideshare_detour_cap_models  # noqa: F401 — registers accepted detour caps
+from . import rideshare_detour_contribution_models  # noqa: F401 — registers the private contribution evidence
 from . import rideshare_detour_joint_cap_models  # noqa: F401 — registers pending and accepted joint detour caps
 from . import rideshare_detour_snapshot_models  # noqa: F401 — registers the private detour snapshots
 from . import route_watch_models  # noqa: F401 — registers the route-watch queue and notice tables
