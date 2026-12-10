@@ -192,6 +192,45 @@ await checks.test("Повторный расчёт не сбрасывает в�
     assert.equal(orders[0].return_wait_min, 120);
   }));
 
+for (const lang of ["ru", "ba"]) {
+  await checks.test(`${lang}: обратная поездка показывает только полную цену с опциями и зимней дорогой`, () =>
+    run(lang, async ({ view, cta, option, update, blocked, requests, orders }) => {
+      requests[0].resolve(quote(1800, { round_trip_available: true, round_trip_price: 2770 }));
+      await view.settle();
+
+      option("TaxiRoundTrip").onChecked(true);
+      update();
+      option("TaxiOptions").onToggle("seat_1_4");
+      update();
+      await blocked();
+      const request = requests.at(-1);
+      assert.deepEqual(request.input.options, ["seat_1_4"]);
+      assert.equal(request.input.round_trip, true);
+      request.resolve(quote(3010, {
+        round_trip_available: true, round_trip_price: 2770, round_trip: true,
+        options_fee: 150, weather_fee: 90,
+      }));
+      await view.settle();
+      assert.match(text(cta()).replace(/\s/g, ""), /3010/);
+      const roundTrip = await bundleComponent("src/components/TaxiOrderExtras.tsx", {
+        exportName: "TaxiRoundTrip",
+        mocks: { "/i18n/lang": langMock(lang) },
+      });
+      const card = mount(roundTrip, option("TaxiRoundTrip"));
+      try {
+        await card.settle();
+        assert.equal(ofType(card.tree, "input")[0].props.checked, true);
+        assert.doesNotMatch(text(card.tree).replace(/\s/g, ""), /2770/);
+      } finally {
+        card.unmount();
+      }
+      await cta().props.onClick();
+      assert.equal(orders.length, 1);
+      assert.deepEqual(orders[0].options, request.input.options);
+      assert.equal(orders[0].round_trip, true);
+    }));
+}
+
 await checks.test("Битый успешный ответ без цены не разрешает отправку", () =>
   run("ru", async ({ view, blocked, requests, buttons }) => {
     requests[0].resolve({ base_price: 340, distance_km: 5, eta_min: 12 });

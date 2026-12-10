@@ -882,7 +882,6 @@ export function ComposeView({
       {to && (
         <TaxiRoundTrip
           available={estimate ? estimate.round_trip_available === true : undefined}
-          price={estimate?.round_trip_price}
           discountPercent={estimate?.round_trip_discount_percent}
           maxWaitHours={estimate?.round_trip_max_wait_hours}
           checked={roundTrip}

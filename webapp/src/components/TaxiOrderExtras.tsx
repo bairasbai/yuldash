@@ -231,7 +231,6 @@ const WAIT_HOURS = [1, 2, 3, 4];
  */
 export function TaxiRoundTrip({
   available,
-  price,
   discountPercent,
   maxWaitHours,
   checked,
@@ -240,7 +239,6 @@ export function TaxiRoundTrip({
   onWaitMin,
 }: {
   available: boolean | undefined; // undefined: новый расчёт ещё не подтвердил доступность
-  price?: number | null;
   discountPercent?: number;
   maxWaitHours?: number;
   checked: boolean;
@@ -304,11 +302,6 @@ export function TaxiRoundTrip({
               </button>
             ))}
           </div>
-          {price != null && price > 0 && (
-            <p className="act-card__text" style={{ marginTop: 8, marginBottom: 0 }}>
-              {appText(`Туда и обратно: ${price} ₽`, `Барыу-ҡайтыу: ${price} һум`)}
-            </p>
-          )}
           <p className="trip-hint">
             {appText(
               "Ждать дольше водитель не сможет — у него смена. Задержишься — поездку придётся заказать заново.",
