@@ -27,7 +27,8 @@ from ..driver_pay_settings import methods_for_driver, passenger_ride, require_dr
 from ..errors import herr
 from ..features import guard_delivery_ride, guard_rideshare
 from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
-from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, cancel_reason_text
+from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON, cancel_reason_text
+from ..rideshare_detour_shortfall_cancel import read_terms_under_locks, shortfall_cancel_refusal
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
@@ -1580,9 +1581,9 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     если он забывал нажать «Завершить», бронь висела активной, а места поездки не освобождались)."""
     get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
     booking, ride = get_booking(session, booking_id, user)
-    if body.status == "arriving" and not keyed and ride.driver_id == user.id:
-        # The fallback acceptance clears arrival evidence for the former pickup.
-        # Both paths must read the pickup and record their changes under Ride → Booking.
+    if body.status in ("arriving", "departed") and not keyed and ride.driver_id == user.id:
+        # Fallback and shortfall cancellation may change the pickup or close the booking.
+        # Read the current booking under the same locks before advancing the phase.
         ride_reschedule.lock_sqlite_ride(session, ride.id)
         booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
@@ -2301,6 +2302,39 @@ def preview_booking_cancel(booking_id: int, user: User = Depends(current_user), 
     return _cancel_preview(booking, ride, user.id, utcnow())
 
 
+class DetourShortfallCancelIn(BaseModel):
+    terms_key: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
+@router.get("/bookings/{booking_id}/detour/shortfall/cancel-preview")
+def preview_detour_shortfall_cancel(
+    booking_id: int, response: Response, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+    terms_key = read_terms_under_locks(session, ride, booking, user.id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"terms_key": terms_key, "consequence": "no_penalty"}
+
+
+@router.post("/bookings/{booking_id}/commands/v1/cancel-detour-shortfall",
+             response_model=meeting_points.BookingPublicOut, dependencies=[Depends(idempotency.require_wire_command)])
+def cancel_detour_shortfall(
+    booking_id: int, body: DetourShortfallCancelIn, background: BackgroundTasks, response: Response,
+    user: User = Depends(current_user), session: Session = Depends(get_session),
+    keyed_body: idempotency.KeyedBody = None,
+):
+    command = keyed_body.command(idempotency.Scope.BOOKING_DETOUR_SHORTFALL_CANCEL, booking_id, body)
+    response.headers["Cache-Control"] = "no-store"
+    return idempotency.execute(
+        session, user.id, command,
+        lambda: _cancel_booking(
+            booking_id, None, user, session, attempts=3, background=background, keyed=True,
+            detour_shortfall_key=body.terms_key,
+        ),
+    )
+
+
 @router.post("/bookings/{booking_id}/commands/v1/cancel", response_model=meeting_points.BookingPublicOut,
              dependencies=[Depends(idempotency.require_wire_command)])
 @router.post("/bookings/{booking_id}/cancel", response_model=meeting_points.BookingPublicOut)
@@ -2325,13 +2359,16 @@ def cancel_booking(booking_id: int, background: BackgroundTasks, body: Optional[
 
 
 def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, session: Session, *, attempts: int,
-                    background: Optional[BackgroundTasks] = None, keyed: bool = False):
+                    background: Optional[BackgroundTasks] = None, keyed: bool = False,
+                    detour_shortfall_key: str | None = None):
     """Отмена поездки пассажиром или водителем. Места возвращаются в поездку.
     B8-8 («увод мимо приложения»): отмена ПОСЛЕ открытия контакта (бронь подтверждена —
     телефон виден — или в чате уже переписывались) помечается contact_then_cancel —
     только сигнал в админ-пульс, честных не наказываем."""
     get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
     booking, ride = get_booking(session, booking_id, user)
+    if detour_shortfall_key is not None and detour_shortfall_key != read_terms_under_locks(session, ride, booking, user.id):
+        raise shortfall_cancel_refusal(409, "detour_shortfall_cancel_changed")
     emergency = body.detour_emergency if body is not None else None
     if emergency is not None:
         rideshare_detour.require_emergency_driver(user.id == ride.driver_id)
@@ -2407,6 +2444,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         причина_код = emergency_reason or (_reason if _reason != "driver_declined" else ("other" if not declined else None))
         if ride_reschedule.pending(booking) and user.id == booking.passenger_id:
             причина_код = ride_reschedule.EXPIRED if schedule_state == "expired" else ride_reschedule.DECLINED
+        if detour_shortfall_key is not None:
+            причина_код = DETOUR_SHORTFALL_CANCEL_REASON
         replacement = (rideshare_replacement.capture(booking, ride, when)
                        if user.id == ride.driver_id and _raw_reason != "no_show" else None)
         changed = session.execute(update(Booking).where(
@@ -2435,7 +2474,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             if attempts <= 1:
                 raise herr(409, "Бронь уже изменилась — обнови экран", "Бронь үҙгәргән инде — экранды яңырт")
             return _cancel_booking(booking_id, body, user, session, attempts=attempts - 1,
-                                   background=background, keyed=keyed)
+                                   background=background, keyed=keyed, detour_shortfall_key=detour_shortfall_key)
         disruption_notice = (rideshare_disruption.record(session, booking, ride, when)
                              if driver and emergency_reason is None else None)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;

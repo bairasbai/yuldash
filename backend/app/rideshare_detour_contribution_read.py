@@ -1,20 +1,25 @@
 """Project a sealed contribution for the current participant of a detour booking."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal
 
 from sqlalchemy import and_
 from sqlmodel import Session, select
 
-from . import rideshare_detour
+from . import geo, rideshare_detour
+from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
 from .rideshare_detour_group import PassageKey, _passage_key
+from .rideshare_detour_observation import detour_reference_revision
+from .rideshare_detour_scheduled_policy import active_scheduled_policy, scheduled_policy_fingerprint
+from .rideshare_detour_snapshot import LockedDetourGroupInputs, lock_detour_group_inputs
 from .rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourGroupSnapshotMember
 
 
 @dataclass(frozen=True)
 class FixedDetourContribution:
+    observation_id: int
     sides: tuple[rideshare_detour.DetourKind, ...]
     confirmed_travelers: int
     minimum_travelers: int | None
@@ -23,6 +28,11 @@ class FixedDetourContribution:
     maximum_rubles: int
     split_available: bool
     share_rubles: int | None
+
+    def public_state(self) -> dict:
+        values = asdict(self)
+        values.pop("observation_id")
+        return values
 
 
 def _current_sides(
@@ -46,8 +56,26 @@ def _current_sides(
     return tuple(sides)
 
 
+def _lock_current_geometry(
+    session: Session, ride: Ride, booking: Booking, config: Settings,
+) -> LockedDetourGroupInputs | None:
+    if session.connection().get_isolation_level() != "READ COMMITTED":
+        return None
+    revision = detour_reference_revision(session)
+    policy = active_scheduled_policy(session)
+    if revision is None or policy is None or policy[1] != scheduled_policy_fingerprint(config):
+        return None
+    catalog = geo.fresh_catalog(session)
+    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=(booking,), catalog=catalog)
+    # Follow the existing lock order: Ride, Booking, landmarks, reference revision, policy.
+    if (inputs is None or detour_reference_revision(session, shared_lock=True) != revision
+            or active_scheduled_policy(session, shared_lock=True) != policy):
+        return None
+    return inputs
+
+
 def read_fixed_detour_contributions_under_locks(
-    session: Session, ride: Ride, booking: Booking,
+    session: Session, ride: Ride, booking: Booking, *, config: Settings,
 ) -> list[FixedDetourContribution]:
     """Use the exact previous proof only while the authorized booking can still act."""
     if (not rideshare_detour.before_departure(ride) or not booking.route_detour
@@ -72,7 +100,7 @@ def read_fixed_detour_contributions_under_locks(
             member.booking_id == pledge.booking_id,
         ))
         .where(
-            price.ride_id == ride.id, price.ride_terms_version == ride.terms_version,
+            price.ride_id == ride.id, price.ride_terms_version <= ride.terms_version,
             price.planned_depart_at == ride.depart_at, price.confirmed_travelers.is_not(None),
             pledge.booking_id == booking.id, pledge.booking_meet_version == booking.meet_version,
             snapshot.ride_terms_version == price.ride_terms_version,
@@ -83,17 +111,25 @@ def read_fixed_detour_contributions_under_locks(
         .order_by(price.passage, price.branch_id)
         .execution_options(populate_existing=True)
     ).all()
+    # Seat reservation and release bump terms_version even when the route is identical.
+    needs_geometry_check = any(evidence.ride_terms_version != ride.terms_version for evidence, _, _ in rows)
+    inputs = _lock_current_geometry(session, ride, booking, config) if needs_geometry_check else None
     results = []
     for evidence, entry, sealed in rows:
-        sides = _current_sides(terms, (evidence.branch_id, evidence.route_fingerprint, evidence.passage), entry)
+        passage = (evidence.branch_id, evidence.route_fingerprint, evidence.passage)
+        sides = _current_sides(terms, passage, entry)
         sealed_version = entry.pickup_proposal_version if sealed.kind == "pickup" else entry.dropoff_proposal_version
         if sealed.kind not in sides or sealed.proposal_version != sealed_version:
+            continue
+        if evidence.ride_terms_version != ride.terms_version and (
+            inputs is None or any(_passage_key(inputs.verify(booking, side, terms[side])) != passage for side in sides)
+        ):
             continue
         minimum = evidence.minimum_travelers
         confirmed = evidence.confirmed_travelers
         status = "unknown" if minimum is None else "shortfall" if confirmed < minimum else "met"
         results.append(FixedDetourContribution(
-            sides, confirmed, minimum, status, evidence.total_rubles, entry.maximum_rubles,
+            evidence.id, sides, confirmed, minimum, status, evidence.total_rubles, entry.maximum_rubles,
             evidence.split_available, entry.amount_rubles if status == "met" and evidence.split_available else None,
         ))
     return results
