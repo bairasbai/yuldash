@@ -1,5 +1,6 @@
 """Restore a committed taxi search without recreating the scheduled order."""
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from datetime import timedelta
 from threading import Barrier
 
@@ -76,10 +77,42 @@ def test_first_search_worker_recovery(request, user_factory, monkeypatch, scenar
         resp = client.post(f"/instant/orders/{oid}/cancel", headers=passenger["auth"], json={})
         assert resp.status_code == 200 and resp.json()["status"] == "cancelled", resp.text
 
-    def must_not_reprice(*_args, **_kwargs):
-        pytest.fail("a committed taxi search must not run scheduled repricing again")
+    # Реальный проход воркера одновременно обслуживает чужие предзаказы.
+    control_id = None
+    if scenario == "interrupted":
+        other = user_factory("Passenger with a separate due preorder")
+        response = _schedule(client, other, utcnow() + timedelta(hours=1),
+                             frm=(54.735, 55.958), to=(53.630, 55.950))
+        assert response.status_code == 200, response.text
+        control_id = response.json()["id"]
+        with Session(engine) as session:
+            control = session.get(InstantOrder, control_id)
+            control.scheduled_at = started - timedelta(seconds=1)
+            session.commit()
 
-    monkeypatch.setattr(isv, "estimate", must_not_reprice)
+    checked_order = ContextVar("checked_order", default=None)
+    estimate, activate, finish_first = isv.estimate, isv.activate_scheduled, isv.finish_scheduled_first_search
+
+    def estimate_other_orders(*args, **kwargs):
+        if checked_order.get() == oid:
+            pytest.fail("a committed search must not be repriced")
+        return estimate(*args, **kwargs)
+
+    def activate_other_orders(session, order):
+        if order.id == oid:
+            pytest.fail("a committed search must not return to scheduled activation")
+        return activate(session, order)
+
+    def finish_first_in_order_context(session, target_id, stamp, **kwargs):
+        token = checked_order.set(target_id)
+        try:
+            return finish_first(session, target_id, stamp, **kwargs)
+        finally:
+            checked_order.reset(token)
+
+    monkeypatch.setattr(isv, "estimate", estimate_other_orders)
+    monkeypatch.setattr(isv, "activate_scheduled", activate_other_orders)
+    monkeypatch.setattr(isv, "finish_scheduled_first_search", finish_first_in_order_context)
     monkeypatch.setattr(worker, "utcnow", lambda: started + timedelta(minutes=3))
     if scenario in ("two_workers", "cancel_after_selection"):
         ready = Barrier(2, timeout=6)
@@ -107,14 +140,18 @@ def test_first_search_worker_recovery(request, user_factory, monkeypatch, scenar
             else:
                 assert oid not in activate_once()
 
+    activated = []
     for _ in range(2):
         with Session(engine) as session:
-            worker.activate_due_scheduled(session)
+            activated.extend(worker.activate_due_scheduled(session))
             worker.retry_waiting_orders(session)
             worker.advance_stale_offers(session)
             worker.close_stuck_orders(session)
 
     with Session(engine) as session:
+        if control_id is not None:
+            assert activated.count(control_id) == 1
+            assert session.get(InstantOrder, control_id).status == S.expired
         (same,) = session.exec(select(InstantOrder).where(InstantOrder.passenger_id == passenger["id"])).all()
         print(f"witness: {scenario}: {same.status.value}, offer notification calls={len(sent)}")
         assert same.id == oid and same.price_estimate == committed_price
