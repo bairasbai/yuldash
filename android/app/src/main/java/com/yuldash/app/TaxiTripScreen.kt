@@ -639,10 +639,6 @@ private fun TripCompactPaymentSafety(order: InstantOrderDto, onSafety: () -> Uni
     }
 }
 
-@Composable
-internal fun taxiPickupTimePending(): String =
-    appText("Время подачи уточняется", "Килеп етеү ваҡыты асыҡлана")
-
 /** Плавающий статус C: не перекрывает маршрут и освобождает шторку от повторного заголовка. */
 @Composable
 private fun TripMapStatusPill(order: InstantOrderDto, modifier: Modifier = Modifier) {
