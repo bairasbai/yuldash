@@ -14,9 +14,11 @@ import kotlinx.coroutines.delay
 internal fun DetourCapOffer.isExpired(): Boolean = !expiresAt.isAfter(Instant.now())
 
 @Composable
-internal fun rememberDetourCapExpired(offer: DetourCapOffer?): Boolean {
-    val deadline = offer?.expiresAt
-    var expired by remember(deadline) { mutableStateOf(offer?.isExpired() == true) }
+internal fun rememberDetourCapExpired(offer: DetourCapOffer?): Boolean = rememberDetourCapExpiredAt(offer?.expiresAt)
+
+@Composable
+internal fun rememberDetourCapExpiredAt(deadline: Instant?): Boolean {
+    var expired by remember(deadline) { mutableStateOf(deadline?.isAfter(Instant.now()) == false) }
     LaunchedEffect(deadline) {
         if (deadline != null) {
             while (deadline.isAfter(Instant.now())) {
@@ -25,5 +27,5 @@ internal fun rememberDetourCapExpired(offer: DetourCapOffer?): Boolean {
             expired = true
         }
     }
-    return expired || offer?.isExpired() == true
+    return expired || deadline?.isAfter(Instant.now()) == false
 }

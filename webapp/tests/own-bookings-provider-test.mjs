@@ -26,6 +26,7 @@ const mocks = {
   auth: `export const useAuth=()=>globalThis.__ownBookingsHarness.auth;`,
   lang: `export const useLang=()=>({lang:globalThis.__ownBookingsHarness.lang,appText:(ru,ba)=>globalThis.__ownBookingsHarness.lang==="ba"?ba:ru});`,
   client: `export const getSessionGeneration=()=>globalThis.__ownBookingsHarness.generation;export class ApiError extends Error{}
+    export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
     export const getAccountSession=()=>null, apiCommand=async()=>{throw new Error("unexpected detour request")};
     export const isAccountSession=owner=>owner.generation===getSessionGeneration() && owner.userId===globalThis.__ownBookingsHarness.auth.user?.id;`,
   replacement: `export const fetchReplacementRides=async()=>({state:"unavailable",seats:0,items:[]});`,

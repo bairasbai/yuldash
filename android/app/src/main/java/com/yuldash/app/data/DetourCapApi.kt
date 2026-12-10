@@ -22,7 +22,7 @@ internal data class DetourCapScope(val proposalId: String, val baseVersion: Int)
 
 internal data class DetourCapConsent(val offerId: String, val maximumRubles: Int) {
     init {
-        require(offerIdPattern.matches(offerId) && maximumRubles >= 0)
+        require(isDetourCapOfferId(offerId) && maximumRubles >= 0)
     }
 
     fun passengerBody(scope: DetourCapScope): JSONObject = scope.body()
@@ -123,18 +123,21 @@ internal fun parseDetourCapReceipt(
     return DetourCapReceipt(id, rubles, version, kind)
 }
 
-private fun JSONObject.capOfferId(): String =
-    (get("offer_id") as String).also { require(offerIdPattern.matches(it)) }
+internal fun isDetourCapOfferId(value: String): Boolean = offerIdPattern.matches(value)
 
-private fun JSONObject.capRubles(): Int =
+internal fun JSONObject.capOfferId(): String =
+    (get("offer_id") as String).also { require(isDetourCapOfferId(it)) }
+
+internal fun JSONObject.capRubles(): Int =
     (get("maximum_rubles") as Int).also { require(it >= 0) }
 
 private fun JSONObject.capVersion(scope: DetourCapScope): Int =
     (get("proposal_version") as Int).also { require(it == scope.baseVersion) }
 
-private fun JSONObject.capDeadline(): Instant {
+internal fun JSONObject.capDeadline(requireExplicitUtc: Boolean = false): Instant {
     val wire = get("expires_at") as String
-    require(serverUtcPattern.matches(wire))
-    val utc = if (wire.endsWith('Z') || wire.endsWith("+00:00")) wire else "${wire}Z"
+    val explicitUtc = wire.endsWith('Z') || wire.endsWith("+00:00")
+    require(serverUtcPattern.matches(wire) && (!requireExplicitUtc || explicitUtc))
+    val utc = if (explicitUtc) wire else "${wire}Z"
     return OffsetDateTime.parse(utc).toInstant()
 }
