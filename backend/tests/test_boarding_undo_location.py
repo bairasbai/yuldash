@@ -253,14 +253,25 @@ def test_confirmation_and_finish_preserve_terminal_state_and_channel_on_pg(clien
     from concurrent.futures import ThreadPoolExecutor
     from sqlalchemy import event
 
-    drv, pax, _ride, bid, token = _asked(client, user_factory, "finish-race")
+    drv, pax, ride, bid, token = _asked(client, user_factory, "finish-race")
     old = location._Пора(bid, drv["id"], initial_onboard_at=_booking(bid).onboard_at)
     assert old.наступила() is True
     barrier = threading.Barrier(2, timeout=10)
+    contenders = set()
+    contenders_lock = threading.Lock()
 
     def together(conn, cursor, statement, params, context, many):
-        if statement.startswith("UPDATE booking SET"):
-            barrier.wait()
+        if not (statement.startswith("SELECT ride.") and "FOR UPDATE" in statement):
+            return
+        if ride["id"] not in context.compiled_parameters[0].values():
+            return
+        pid = cursor.connection.get_backend_pid()
+        with contenders_lock:
+            if pid in contenders:
+                return
+            contenders.add(pid)
+        # Оба запроса встречаются до захвата рейса, пока ни один не ждёт замок другого.
+        barrier.wait()
 
     event.listen(engine, "before_cursor_execute", together)
     try:
@@ -270,6 +281,7 @@ def test_confirmation_and_finish_preserve_terminal_state_and_channel_on_pg(clien
             answer, finish = yes.result(timeout=20), done.result(timeout=20)
     finally:
         event.remove(engine, "before_cursor_execute", together)
+    assert len(contenders) == 2
     assert answer.status_code in (200, 409) and finish.status_code == 200
     assert _booking(bid).status == "done", "согласие не должно воскресить завершённую поездку"
     assert old.наступила() is False and old.кончилась is True
