@@ -23,12 +23,14 @@ def _unavailable(status: int, code: str):
 def preview_shortfall_junction(
     booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
 ):
-    config = settings.model_copy()
-    if not shortfall_junction_enabled(session, config):
+    if not shortfall_junction_enabled(session, settings):
         raise _unavailable(404, "detour_shortfall_junction_off")
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if booking.passenger_id != user.id:
         raise _unavailable(403, "detour_shortfall_junction_passenger")
+    config = settings.model_copy()
+    if not shortfall_junction_enabled(session, config):
+        raise _unavailable(404, "detour_shortfall_junction_off")
     preview = read_shortfall_junction_under_locks(session, ride, booking, config=config)
     if preview is None:
         raise _unavailable(409, "detour_shortfall_junction_unavailable")

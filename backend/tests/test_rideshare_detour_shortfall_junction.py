@@ -177,7 +177,8 @@ def test_junction_refuses_stale_or_conflicting_evidence(client, contribution_cas
 
 
 @postgres
-def test_junction_uses_the_ride_state_after_waiting_for_departure(contribution_case, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize(("change", "expected"), [("departure", 409), ("off", 404)])
+def test_junction_uses_authority_after_waiting_for_the_ride(contribution_case, monkeypatch, change, expected):  # noqa: F811
     case = contribution_case
     _prepare(case, monkeypatch, "pickup")
     waiting = Queue()
@@ -194,8 +195,11 @@ def test_junction_uses_the_ride_state_after_waiting_for_departure(contribution_c
         pending_preview = pool.submit(_contend, waiting, preview)
         try:
             _wait_on_holder(holder, pid, waiting, pending_preview)
-            ride.actual_departed_at = case.clock[0]
+            if change == "departure":
+                ride.actual_departed_at = case.clock[0]
+            else:
+                monkeypatch.setattr(settings, "rideshare_detour_shortfall_junction_enabled", False)
             holder.commit()
         finally:
             holder.rollback()
-        assert pending_preview.result(timeout=5) == 409
+        assert pending_preview.result(timeout=5) == expected
