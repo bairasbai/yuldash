@@ -168,7 +168,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
 
     internal val coldPassport = ColdTripPassportCoordinator(
         diskAccess, { app }, { storageEpoch }, ::repo, { details[it] }, ::proofCurrent, ::changed, jobs,
-        { writes.value = it; changed() }, { owner, booking -> repository?.shortfallCancellationHeld(owner, booking) == true },
+        { writes.value = it; changed() }, { owner, booking -> repository?.privateCommandHeld(owner, booking) == true },
     ) { revocation, store -> publish(durableAck = true) { store.revokeCold(revocation) } }
 
     suspend fun saveColdPassport(context: Context, pass: TripPass, retryMigration: Boolean = false,
@@ -220,7 +220,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     @Synchronized fun privateDetails(value: BookingDetailsDto?): Boolean {
         value ?: return false
         val projection = details[value.bookingId] ?: return false
-        return freshDetails(value) && !coldPassport.shortfallCancellationHeld(projection.owner, value.bookingId) &&
+        return freshDetails(value) && !coldPassport.privateCommandHeld(projection.owner, value.bookingId) &&
             gate.allowsPrivate(projection.owner, value.bookingId, projection.fingerprint)
     }
     @Synchronized fun privatePass(bookingId: Int): TripPass? {

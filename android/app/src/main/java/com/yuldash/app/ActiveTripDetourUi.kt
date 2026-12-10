@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.JointCapActor
 import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.ShortfallJunctionTerms
 
 internal class ActiveTripDetourUi(
     val passengerCard: (@Composable () -> Unit)?,
@@ -20,10 +21,11 @@ internal fun rememberActiveTripDetourUi(
     currentDetails: () -> BookingDetailsDto?,
     isCurrentParent: () -> Boolean,
     onShortfallCancel: (() -> Unit)?,
+    onShortfallJunction: ((ShortfallJunctionTerms) -> Unit)?,
     onChanged: () -> Unit,
 ): ActiveTripDetourUi? {
     if (bookingId == null) return null
-    val passenger = rememberPassengerDetourUi(bookingId, owner, currentDetails, isCurrentParent, onShortfallCancel, onChanged)
+    val passenger = rememberPassengerDetourUi(bookingId, owner, currentDetails, isCurrentParent, onShortfallCancel, onShortfallJunction, onChanged)
     val revision by OfflineTripSnapshots.version.collectAsState()
     fun currentDriverDetails() = currentDetails()?.takeIf {
         isCurrentParent() && it.role == "driver" && it.status in CONTACT_STATUSES

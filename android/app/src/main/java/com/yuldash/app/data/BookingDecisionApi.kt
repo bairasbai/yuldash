@@ -10,12 +10,19 @@ internal enum class BookingDecisionAction(val scope: String, val endpoint: Strin
     Decline("booking.cancel", "cancel"),
     PassengerCancel("booking.cancel", "cancel"),
     PassengerCancelShortfall("booking.detour_shortfall_cancel", "cancel-detour-shortfall"),
+    PassengerShortfallJunction("booking.detour_shortfall_junction", "choose-detour-shortfall-junction"),
     NoShow("booking.no_show", "no-show"),
     Boarded("booking.driver_status", "driver-status", "boarded"),
     DriverDone("booking.driver_status", "driver-status", "done");
 
     val isPassengerCancellation: Boolean get() = this == PassengerCancel || this == PassengerCancelShortfall
-    val needsTerms: Boolean get() = this == Decline || isPassengerCancellation
+    val forPassenger: Boolean get() = isPassengerCancellation || this == PassengerShortfallJunction
+    val needsTerms: Boolean get() = this == Decline || forPassenger
+    val privateHold: TripPrivateCommandKind? get() = when (this) {
+        PassengerCancelShortfall -> TripPrivateCommandKind.ShortfallCancellation
+        PassengerShortfallJunction -> TripPrivateCommandKind.ShortfallJunction
+        else -> null
+    }
 }
 
 internal data class PassengerCancellationTerms(
@@ -25,6 +32,15 @@ internal data class PassengerCancellationTerms(
     val consequence: String,
     val termsKey: String,
     val action: BookingDecisionAction = BookingDecisionAction.PassengerCancel,
+)
+
+internal data class ShortfallJunctionTerms(
+    val owner: BookingCommandApi.CommandOwner,
+    val bookingId: Int,
+    val meetingVersion: Int,
+    val stop: String,
+    val side: String,
+    val termsKey: String,
 )
 
 private val passengerReasons = setOf("", "plans_changed", "found_other", "driver_no_response")
@@ -46,6 +62,7 @@ internal data class BookingDecisionOutcome(
     val appliedDriverStatus: String? = null,
     val boarding: BoardingResult? = null,
     val driverStatusRefusal: ApiException? = null,
+    val meetingVersion: Int? = null,
 )
 
 internal class BookingDecisionFailure(val problem: CommandIntent.Problem, val original: ApiException? = null) :
@@ -161,16 +178,16 @@ internal object BookingDecisionApi {
 
     suspend fun pending(generation: Long, passenger: Boolean = false): Result<List<BookingDecision>> = authorized(generation) { owner ->
         use(owner) { store.list(owner.account).filter {
-            it.state == CommandIntent.State.Unknown && it.action.isPassengerCancellation == passenger
+            it.state == CommandIntent.State.Unknown && it.action.forPassenger == passenger
         } }
     }
 
     suspend fun decide(generation: Long, id: Int, action: BookingDecisionAction): Result<BookingDecisionOutcome> =
         authorized(generation) { owner ->
-            require(id > 0 && !action.isPassengerCancellation)
+            require(id > 0 && !action.forPassenger)
             val prior = use(owner) { store.list(owner.account).find { it.bookingId == id } }
                 .getOrElse { return@authorized Result.failure(it) }
-            if (prior?.action?.isPassengerCancellation == true) {
+            if (prior?.action?.forPassenger == true) {
                 return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
             }
             if (prior?.state == CommandIntent.State.Unknown) return@authorized check(owner, prior, false)
@@ -279,14 +296,49 @@ internal object BookingDecisionApi {
             send(owner, decision, canSend)
         }
 
-    private suspend fun updateShortfallPassportHold(
+    suspend fun previewShortfallJunction(generation: Long, id: Int): Result<ShortfallJunctionTerms?> =
+        authorized(generation) { owner ->
+            require(id > 0)
+            val response = request(owner, "GET", "/bookings/$id/detour/shortfall/junction-preview")
+            val refusal = response.exceptionOrNull() as? ApiException
+            if (refusal?.status == 404 || refusal?.detailCode == "detour_shortfall_junction_unavailable") {
+                return@authorized Result.success(null)
+            }
+            response.mapCatching { preview ->
+                if (!preview.has("terms_key")) return@mapCatching null
+                val version = preview.get("meeting_version") as Int
+                val stop = preview.get("stop") as String
+                val side = preview.get("side") as String
+                val termsKey = preview.get("terms_key") as String
+                require(version >= 0 && stop.isNotBlank() && stop.length <= 160 && side in detourKinds &&
+                    termsKey.matches(BookingDecisionStore.hashPattern))
+                ShortfallJunctionTerms(owner, id, version, stop, side, termsKey)
+            }
+        }
+
+    suspend fun chooseShortfallJunction(
+        generation: Long, terms: ShortfallJunctionTerms, canSend: () -> Boolean,
+    ): Result<BookingDecisionOutcome> = authorized(generation) { owner ->
+        if (owner != terms.owner) return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Superseded))
+        val id = terms.bookingId
+        val action = BookingDecisionAction.PassengerShortfallJunction
+        val decision = use(owner) {
+            val prior = store.list(owner.account).find { it.bookingId == id }
+            val fingerprint = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms.termsKey))
+            store.reserve(owner.account, id, action, fingerprint.payloadHash, prior?.key, terms.termsKey)
+        }.getOrElse { return@authorized Result.failure(it) }
+        send(owner, decision, canSend)
+    }
+
+    private suspend fun updatePassportHold(
         owner: BookingCommandApi.CommandOwner, decision: BookingDecision, held: Boolean,
     ): Boolean {
         val ticket = OfflineTripSnapshots.ticket()?.takeIf {
             it.owner.generation == owner.generation && it.owner.userId == owner.userId &&
                 snapshotOrigin(owner.base) == it.owner.origin
         } ?: return false
-        return OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(ticket, decision.bookingId, decision.key, held)
+        val kind = decision.action.privateHold ?: return false
+        return OfflineTripSnapshots.coldPassport.setPrivateCommandHold(ticket, decision.bookingId, decision.key, held, kind)
     }
 
     private suspend fun send(
@@ -294,8 +346,8 @@ internal object BookingDecisionApi {
     ): Result<BookingDecisionOutcome> {
         val snap = CommandFingerprint.create(decision.action.scope, decision.bookingId.toLong(), body(decision.action, decision.termsKey, decision.reason))
         require(snap.payloadHash == decision.hash)
-        if (decision.action == BookingDecisionAction.PassengerCancelShortfall) {
-            if (!updateShortfallPassportHold(owner, decision, held = true)) {
+        if (decision.action.privateHold != null) {
+            if (!updatePassportHold(owner, decision, held = true)) {
                 return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
             }
             if (!canSend()) return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Superseded))
@@ -305,7 +357,10 @@ internal object BookingDecisionApi {
             booking(it, decision, owner.userId)
         }
         val result = response.getOrNull()
-        if (result != null) return settle(owner, decision, result)
+        if (result != null) {
+            return if (decision.action == BookingDecisionAction.PassengerShortfallJunction) check(owner, decision, false)
+            else settle(owner, decision, result)
+        }
         val refusal = response.exceptionOrNull() as? ApiException
         if (refusal != null && refusal.status in 400..499 && refusal.status !in setOf(401, 404, 405, 408, 429)) {
             val checked = check(owner, decision, false).getOrNull()
@@ -354,13 +409,34 @@ internal object BookingDecisionApi {
                 return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
             }
         }
-        if (decision.action == BookingDecisionAction.PassengerCancelShortfall && verified.state != CommandIntent.State.Unknown &&
-            !updateShortfallPassportHold(owner, decision, held = false)) {
+        if (decision.action == BookingDecisionAction.PassengerShortfallJunction && verified.state != CommandIntent.State.Unknown) {
+            verifyJunctionAccess(owner, decision, verified).getOrElse { return Result.failure(it) }
+        }
+        if (decision.action.privateHold != null && verified.state != CommandIntent.State.Unknown &&
+            !updatePassportHold(owner, decision, held = false)) {
             return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
         }
         return use(owner) {
             if (!store.settle(owner.account, decision, verified.state)) throw BookingDecisionFailure(CommandIntent.Problem.Superseded)
             verified
+        }
+    }
+
+    private suspend fun verifyJunctionAccess(
+        owner: BookingCommandApi.CommandOwner, decision: BookingDecision, outcome: BookingDecisionOutcome,
+    ): Result<Unit> {
+        val id = decision.bookingId
+        return request(owner, "GET", "/bookings/$id/details").mapCatching { fresh ->
+            require(fresh.getInt("booking_id") == id && fresh.getString("role") == "passenger")
+            require(fresh.getString("status") in setOf("pending", "confirmed", "onboard", "done", "cancelled"))
+            if (outcome.state == CommandIntent.State.Applied && outcome.bookingStatus in setOf("confirmed", "onboard")) {
+                require(fresh.getInt("meeting_version") >= requireNotNull(outcome.meetingVersion))
+            }
+            Unit
+        }.let { result ->
+            // An erased or no longer authorized booking cannot restore the previous passport.
+            val refusal = result.exceptionOrNull() as? ApiException
+            if (refusal?.status in setOf(403, 404)) Result.success(Unit) else result
         }
     }
 
@@ -409,7 +485,7 @@ internal object BookingDecisionApi {
         if (action == BookingDecisionAction.ConfirmAssisted) return JSONObject().put("boarding_assistance_seen", true)
         if (!action.needsTerms) return null
         require(terms != null && terms.matches(BookingDecisionStore.hashPattern))
-        if (action == BookingDecisionAction.PassengerCancelShortfall) return JSONObject().put("terms_key", terms)
+        if (action.privateHold != null) return JSONObject().put("terms_key", terms)
         val reasonCode = if (action == BookingDecisionAction.PassengerCancel) reason else ""
         require(reasonCode in passengerReasons)
         return JSONObject().put("reason", reasonCode).put("expected_terms_key", terms)
@@ -419,15 +495,17 @@ internal object BookingDecisionApi {
         val passenger = row.getInt("passenger_id")
         val status = row.getString("status")
         require(row.getInt("id") == decision.bookingId && row.getInt("ride_id") > 0 && passenger > 0 &&
-            (passenger == userId) == decision.action.isPassengerCancellation)
+            (passenger == userId) == decision.action.forPassenger)
         require(status in setOf("pending", "confirmed", "onboard", "done", "cancelled"))
         val noShow = decision.action == BookingDecisionAction.NoShow
         if (noShow) require(status == "cancelled" && row.opt("no_show") == true)
         if (decision.action == BookingDecisionAction.DriverDone) require(status == "done")
         val shortfall = decision.action == BookingDecisionAction.PassengerCancelShortfall
         if (shortfall) require(status == "cancelled" && row.optString("cancel_reason") == "detour_shortfall")
+        val junctionVersion = if (decision.action == BookingDecisionAction.PassengerShortfallJunction &&
+            status in setOf("confirmed", "onboard")) row.getInt("meeting_version").also { require(it >= 1) } else null
         return BookingDecisionOutcome(CommandIntent.State.Applied, status, row.optBoolean("declined"),
-            contactThenCancel = !shortfall && row.optBoolean("contact_then_cancel"), noShow = noShow)
+            contactThenCancel = !shortfall && row.optBoolean("contact_then_cancel"), noShow = noShow, meetingVersion = junctionVersion)
     }
 
     private fun receipt(view: JSONObject, decision: BookingDecision, userId: Int, closing: Boolean): BookingDecisionOutcome {
@@ -437,6 +515,9 @@ internal object BookingDecisionApi {
             return BookingDecisionOutcome(CommandIntent.State.Unknown)
         }
         require(view.optString("scope") == decision.action.scope)
+        if (decision.action == BookingDecisionAction.PassengerShortfallJunction) {
+            require(view.getInt("target_id") == decision.bookingId && view.getString("payload_hash") == decision.hash)
+        }
         return when (state) {
             "applied" -> {
                 require(view.optString("ref_kind") == "booking" && view.getInt("ref_id") == decision.bookingId)

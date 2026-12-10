@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { CANCEL_REASONS, type CancelReason } from "../api/bookings";
 import {
-  BookingDecisionProblem, cancelPassengerBooking, checkDriverDecision, preparePassengerCancellation,
-  repeatDriverDecision, type BookingDecisionOutcome, type PassengerCancellationStatus, type PassengerCancellationTerms,
+  BookingDecisionProblem, cancelPassengerBooking, checkDriverDecision, chooseShortfallJunction, preparePassengerCancellation, previewShortfallJunction,
+  repeatDriverDecision, type BookingDecisionOutcome, type PassengerCancellationStatus, type PassengerCancellationTerms, type ShortfallJunctionTerms,
 } from "../api/bookingDecisions";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
 import { track } from "../analytics";
 import {
-  bookingCommandOwner, isCurrentBookingOwner, readDriverDecisions, type BookingCommandOwner, type BookingDecision,
+  bookingCommandOwner, isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions, type BookingCommandOwner, type BookingDecision,
 } from "../utils/bookingCommandStore";
 import AlertDialog from "./AlertDialog";
 import { IconCheck } from "./Icons";
@@ -37,6 +37,10 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const [sending, setSending] = useState(false);
   const [dialog, setDialog] = useState(false);
   const [shortfallDialog, setShortfallDialog] = useState(false);
+  const [junctionDialog, setJunctionDialog] = useState<ShortfallJunctionTerms | null>(null);
+  const [junctionSending, setJunctionSending] = useState(false);
+  const [junctionIssue, setJunctionIssue] = useState(false);
+  const [readScope, setReadScope] = useState<{ owner: BookingCommandOwner; bookingId?: number }>();
   const [terms, setTerms] = useState<PassengerCancellationTerms | null>(null);
   const [reason, setReason] = useState<CancelReason>("");
   const [issue, setIssue] = useState<{ error: unknown } | { result: BookingDecisionOutcome } | null>(null);
@@ -45,13 +49,19 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const liveStatus = useRef(status);
   liveStatus.current = status;
 
+  const readJunctionPreview = useCallback((id: number, signal: AbortSignal) => {
+    if (!owner || id !== bookingId || !isCurrentBookingOwner(owner)) return Promise.resolve(null);
+    return previewShortfallJunction(owner, id, signal);
+  }, [owner, bookingId]);
+
   const reload = useCallback(async (signal: AbortSignal) => {
     if (!owner) return;
     try {
       const rows = await readDriverDecisions(owner);
       if (signal.aborted || !isCurrentBookingOwner(owner)) return;
-      setPending(rows.filter(row => (row.action === "passenger_cancel" || row.action === "passenger_cancel_shortfall") && row.state === "unknown" &&
+      setPending(rows.filter(row => isPassengerBookingDecision(row.action) && row.state === "unknown" &&
         (bookingId === undefined || row.bookingId === bookingId)));
+      setReadScope({ owner, bookingId });
       setLoadError(false);
     } catch {
       if (!signal.aborted && isCurrentBookingOwner(owner)) setLoadError(true);
@@ -65,6 +75,9 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     setLoadError(false);
     setBusy(false);
     setSending(false);
+    setJunctionDialog(null);
+    setJunctionSending(false);
+    setJunctionIssue(false);
     setDialog(false);
     setTerms(null);
     setIssue(null);
@@ -74,12 +87,14 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
 
   useEffect(() => {
     if (!status || (terms && terms.status !== status)) setDialog(false);
+    if (status !== "confirmed") setJunctionDialog(null);
   }, [status, terms]);
 
   async function run<T>(
     request: (owner: BookingCommandOwner, signal: AbortSignal) => Promise<T>,
     onSuccess: (result: T) => void,
     onError?: (error: unknown) => void,
+    junctionAction = false,
   ) {
     const mounted = screen.current;
     if (operation.current || !owner || mounted?.owner !== owner || mounted.bookingId !== bookingId ||
@@ -88,6 +103,8 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     operation.current = controller;
     const active = () => operation.current === controller && !mounted.lifetime.signal.aborted && isCurrentBookingOwner(owner);
     setBusy(true);
+    setJunctionSending(junctionAction);
+    setJunctionIssue(junctionAction);
     setIssue(null);
     try {
       const result = await request(owner, controller.signal);
@@ -101,7 +118,10 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     } finally {
       if (active()) {
         await reload(mounted.lifetime.signal);
-        if (active()) setBusy(false);
+        if (active()) {
+          setBusy(false);
+          setJunctionSending(false);
+        }
       }
       if (operation.current === controller) operation.current = null;
     }
@@ -141,8 +161,34 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     }, result => accept(result, true));
   }
 
+  function openJunction(preview: ShortfallJunctionTerms) {
+    if (!owner || !bookingId || bookingId !== preview.bookingId || status !== "confirmed" || operation.current || pending.length) return;
+    setDialog(false);
+    setIssue(null);
+    setJunctionDialog(preview);
+  }
+
+  function submitJunction() {
+    const input = junctionDialog;
+    if (!input || operation.current || liveStatus.current !== "confirmed") return;
+    setJunctionDialog(null);
+    void run((current, signal) => chooseShortfallJunction(current, input, signal), accept, undefined, true);
+  }
+
+  function runPending(row: BookingDecision, action: "check" | "close" | "repeat") {
+    void run((current, signal) => action === "repeat"
+      ? repeatDriverDecision(current, row, signal) : checkDriverDecision(current, row, action === "close", signal),
+    accept, undefined, row.action === "passenger_shortfall_junction");
+  }
+
   function message(): string {
     if (!issue) return "";
+    if (junctionIssue) {
+      if ("error" in issue) return appText("Не получилось проверить, сохранилось ли действие", "Ғәмәлдең һаҡланыуын тикшереп булманы");
+      if (issue.result.state === "closed_no_effect") return appText("Запрос закрыт.", "Һорау ябылды.");
+      if (issue.result.state === "rejected") return appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел");
+      if (issue.result.state === "applied") return "";
+    }
     if ("error" in issue) {
       const error = issue.error;
       if (error instanceof BookingDecisionProblem) {
@@ -169,6 +215,10 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
 
   const current = !!owner && screen.current?.owner === owner && screen.current.bookingId === bookingId;
   const showDialog = current && dialog && !!status && (!terms || terms.status === status);
+  const readingCommands = !!owner && (readScope?.owner !== owner || readScope?.bookingId !== bookingId);
+  const junctionProtected = !!owner && (readingCommands || junctionSending ||
+    pending.some(row => row.action === "passenger_shortfall_junction"));
+  const notice = message();
   const previewText = terms?.consequence === "no_penalty"
     ? appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ.")
     : terms?.consequence === "driver_departed"
@@ -191,20 +241,28 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
       </button>
     </div>}
     {current && pending.map(row => <div className="act-card" key={row.key}>
-      <p>{appText("Запрос отмены брони", "Бронды кире алыу һорауы")} №{row.bookingId}</p>
+      <p>{row.action === "passenger_shortfall_junction" ? appText("Запасная остановка", "Запас туҡталыш")
+        : appText("Запрос отмены брони", "Бронды кире алыу һорауы")} №{row.bookingId}</p>
       <div className="act-card__actions">
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run((o, signal) => checkDriverDecision(o, row, false, signal), accept)}>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => runPending(row, "check")}>
           {appText("Проверить запрос", "Һорауҙы тикшереү")}
         </button>
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run((o, signal) => repeatDriverDecision(o, row, signal), accept)}>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => runPending(row, "repeat")}>
           {appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")}
         </button>
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run((o, signal) => checkDriverDecision(o, row, true, signal), accept)}>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => runPending(row, "close")}>
           {appText("Закрыть запрос", "Һорауҙы ябыу")}
         </button>
       </div>
     </div>)}
-    {current && !showDialog && issue && <div className="notice" role="status">{message()}</div>}
+    {current && !showDialog && notice && <div className="notice" role="status">{notice}</div>}
+    {current && status === "confirmed" && junctionDialog && <AlertDialog
+      title={appText("Запасная остановка", "Запас туҡталыш")}
+      text={`${junctionDialog.side === "pickup" ? appText("Посадка", "Ултырыу") : appText("Высадка", "Төшөү")} · ${junctionDialog.stop}`}
+      onClose={() => setJunctionDialog(null)}
+      confirm={{ label: appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә"), onClick: submitJunction, disabled: busy }}
+      dismiss={{ label: appText("Оставить прежнюю точку", "Элекке урынды ҡалдырырға"), onClick: () => setJunctionDialog(null) }}
+    />}
     {showDialog && <AlertDialog
       title={shortfallDialog || status === "pending" ? appText("Отменить бронь?", "Бронде кире алырғамы?")
         : appText("Отменить поездку?", "Сәфәрҙе кире аларғамы?")}
@@ -227,8 +285,8 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
       </div>}
     </AlertDialog>}
   </>;
-  return { open: () => open(), openShortfall: () => open(true),
-    disabled: !current || busy || pending.length > 0, sending: current && sending, content };
+  return { open: () => open(), openShortfall: () => open(true), openJunction, readJunctionPreview, junctionProtected,
+    checkingCommands: readingCommands && !loadError, disabled: !current || busy || pending.length > 0, sending: current && sending, content };
 }
 
 export default function PassengerCancellationRecovery(props: Props) {

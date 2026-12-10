@@ -114,11 +114,11 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
 
         reopenCold()
         val requestsBefore = requests.size
-        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner(), 11))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         assertNull(OfflineTripSnapshots.privatePass(11))
         val differentKey = "cmd1_3e8c588a-a943-4977-b011-5a6b63160219"
-        assertFalse(OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(requireNotNull(OfflineTripSnapshots.ticket()), 11,
+        assertFalse(OfflineTripSnapshots.coldPassport.setPrivateCommandHold(requireNotNull(OfflineTripSnapshots.ticket()), 11,
             differentKey, held = false))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         assertEquals(requestsBefore, requests.size)
@@ -130,7 +130,7 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         }
         val recovered = BookingDecisionApi.check(generation, pending, close = false).getOrThrow()
         assertEquals("cancelled", recovered.bookingStatus)
-        assertFalse(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
+        assertFalse(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner(), 11))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         assertTrue(BookingDecisionApi.pending(generation, passenger = true).getOrThrow().isEmpty())
     }
@@ -154,7 +154,7 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         val failure = BookingDecisionApi.cancelPassenger(generation, preview, "").exceptionOrNull() as BookingDecisionFailure
         assertEquals(CommandIntent.Problem.Storage, failure.problem)
         assertFalse(requests.any { it.method == "POST" })
-        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner(), 11))
         assertFalse(OfflineTripSnapshots.canDrawCold(saved))
         meta.failWriteOf = null
         reopenCold()
@@ -166,11 +166,11 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         saveCold()
         val ticket = requireNotNull(OfflineTripSnapshots.ticket())
         val command = "cmd1_5ded0c03-f554-4585-a7f9-6ea3a387327d"
-        assertTrue(OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(ticket, 11, command, held = true))
-        assertTrue(OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(ticket, 11, command, held = false))
+        assertTrue(OfflineTripSnapshots.coldPassport.setPrivateCommandHold(ticket, 11, command, held = true))
+        assertTrue(OfflineTripSnapshots.coldPassport.setPrivateCommandHold(ticket, 11, command, held = false))
         reopenCold()
 
-        assertFalse(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
+        assertFalse(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner(), 11))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         saveCold()
         assertNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))

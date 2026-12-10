@@ -83,7 +83,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
     val currentCancellationRoute by rememberUpdatedState({ currentLive() && recoveryRole != "driver" })
     // Hiding the passport may unmount its content during an explicitly confirmed command.
     val cancellationWork = remember(owner, booking, session, revision, scope) {
-        TripCancellationWork(scope) { currentCancellationRoute() }
+        TripCancellationWork(scope, onJunctionResolved = { loading = true; retry++ }) { currentCancellationRoute() }
     }
     AgreedDetourReportDialog(detourReport, ::currentLive, onOpenDetourIncident)
     fun currentReceipt(id: Int) = id > 0 && id == booking && currentIdentity() &&

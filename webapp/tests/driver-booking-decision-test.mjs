@@ -352,3 +352,62 @@ assert.equal(unauthorizedShortfallPosts, 1);
 assert.equal((await api.readDriverDecisions(owner))[0].state, "unknown");
 assert.equal((await api.readOfflineTrip(21)).status, "held");
 console.log("PASS shortfall 401 does not refresh or replay the write and keeps the unknown command fenced");
+
+await reset();
+const junctionWrites = [];
+const junctionRow = { id: 21, ride_id: 4, passenger_id: 7, status: "confirmed", meeting_version: 3 };
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url).pathname;
+  if (path === "/bookings/21/detour/shortfall/junction-preview") {
+    assert.equal(init.method, "GET");
+    return reply({ stop: "Alpha", side: "pickup", meeting_version: 2, terms_key: terms });
+  }
+  assert.equal(path, "/bookings/21/commands/v1/choose-detour-shortfall-junction");
+  assert.equal(init.method, "POST");
+  junctionWrites.push([init.headers["Idempotency-Key"], init.body]);
+  assert.equal((await api.readOfflineTrip(21)).status, "held");
+  throw new TypeError("junction response lost");
+};
+const junction = await api.previewShortfallJunction(owner, 21, signal());
+assert.equal(junction.meetingVersion, 2);
+assert.equal(junctionWrites.length, 0);
+await assert.rejects(api.chooseShortfallJunction(owner, junction, signal()), { kind: "pending" });
+assert.equal(junctionWrites.length, 1);
+assert.deepEqual(JSON.parse(junctionWrites[0][1]), { terms_key: terms });
+const junctionRestarted = await fresh();
+await junctionRestarted.initializeSessionStorage();
+const [junctionSaved] = await junctionRestarted.readDriverDecisions(owner);
+assert.equal(junctionSaved.action, "passenger_shortfall_junction");
+assert.equal(junctionSaved.key, junctionWrites[0][0]);
+assert.equal((await junctionRestarted.readOfflineTrip(21)).status, "held");
+await assert.rejects(junctionRestarted.preparePassengerCancellation(owner, 21, "confirmed", signal()), { kind: "pending" });
+
+const junctionResult = {
+  state: "applied", scope: "booking.detour_shortfall_junction", target_id: 21, ref_kind: "booking", ref_id: 21,
+  payload_hash: junctionSaved.hash, result_code: null, current: junctionRow,
+};
+let meetingVersion = 2;
+let wrongJunctionFingerprint = true;
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url).pathname;
+  assert.equal(init.method, "GET");
+  if (path === "/command-intents/" + junctionSaved.key) {
+    return reply(wrongJunctionFingerprint ? { ...junctionResult, payload_hash: "0".repeat(64) } : junctionResult);
+  }
+  assert.equal(path, "/bookings/21/details");
+  return reply({ booking_id: 21, status: "confirmed", role: "passenger", meeting_version: meetingVersion });
+};
+await assert.rejects(junctionRestarted.checkDriverDecision(owner, junctionSaved, false, signal()), { kind: "stale" });
+assert.equal((await junctionRestarted.readOfflineTrip(21)).status, "held");
+wrongJunctionFingerprint = false;
+await assert.rejects(junctionRestarted.checkDriverDecision(owner, junctionSaved, false, signal()), { kind: "pending" });
+assert.equal((await junctionRestarted.readOfflineTrip(21)).status, "held");
+meetingVersion = 3;
+const recoveredJunction = await junctionRestarted.checkDriverDecision(owner, junctionSaved, false, signal());
+assert.equal(recoveredJunction.state, "applied");
+assert.equal(recoveredJunction.junctionDetails.meeting_version, 3);
+assert.equal((await junctionRestarted.readDriverDecisions(owner))[0].state, "applied");
+assert.notEqual((await junctionRestarted.readOfflineTrip(21)).status, "held");
+assert.notEqual((await junctionRestarted.readOfflineTrip(21)).status, "terminal");
+assert.equal(junctionWrites.length, 1);
+console.log("PASS junction receipt and fresh meeting details release the held passport without another POST");

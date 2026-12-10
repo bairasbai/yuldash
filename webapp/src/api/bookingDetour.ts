@@ -22,6 +22,7 @@ export interface BookingDetourState {
   cap_mode?: unknown;
   joint_cap_enabled?: unknown;
   shortfall_cancel_available?: unknown;
+  shortfall_junction_preview_enabled?: unknown;
 }
 
 export interface DetourProposalInput {

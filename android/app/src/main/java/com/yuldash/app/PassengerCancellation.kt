@@ -27,18 +27,25 @@ import com.yuldash.app.data.BookingDecisionFailure
 import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.PassengerCancellationTerms
+import com.yuldash.app.data.ShortfallJunctionTerms
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Stable
-internal class TripCancellationWork(private val scope: CoroutineScope, private val routeCurrent: () -> Boolean) {
+internal class TripCancellationWork(
+    private val scope: CoroutineScope,
+    private val onJunctionResolved: () -> Unit,
+    private val routeCurrent: () -> Boolean,
+) {
     var busy by mutableStateOf(false)
         private set
     var completion by mutableIntStateOf(0)
         private set
 
     fun current() = scope.isActive && routeCurrent()
+
+    fun refreshJunction() { if (current()) onJunctionResolved() }
 
     fun launch(action: suspend () -> Unit): Boolean {
         if (busy || !current()) return false
@@ -58,6 +65,7 @@ internal class TripCancellationWork(private val scope: CoroutineScope, private v
 internal data class PassengerCancellationUi(
     val open: () -> Unit,
     val openShortfall: () -> Unit,
+    val openJunction: (ShortfallJunctionTerms) -> Unit,
     val blocked: Boolean,
     val hasPending: Boolean,
     val content: (@Composable () -> Unit)?,
@@ -136,6 +144,8 @@ internal fun rememberPassengerCancellation(
     var loadError by remember(generation, bookingId) { mutableStateOf(false) }
     var reload by remember(generation, bookingId) { mutableIntStateOf(0) }
     var open by remember(generation, bookingId) { mutableStateOf(false) }
+    var junction by remember(generation, bookingId) { mutableStateOf<ShortfallJunctionTerms?>(null) }
+    var junctionOutcome by remember(generation, bookingId) { mutableStateOf(false) }
     var terms by remember(generation, bookingId) { mutableStateOf<PassengerCancellationTerms?>(null) }
     var checkShortfall by remember(generation, bookingId) { mutableStateOf(false) }
     var reason by remember(generation, bookingId) { mutableStateOf("") }
@@ -159,12 +169,14 @@ internal fun rememberPassengerCancellation(
     LaunchedEffect(generation, bookingId, reload, work?.completion) { refresh() }
     LaunchedEffect(status) {
         if (status == null || terms?.status?.let { it != status } == true) open = false
+        if (status != "confirmed") junction = null
     }
 
-    fun <T> run(request: suspend () -> Result<T>, surviveHold: Boolean = false, accept: (T) -> Unit) {
+    fun <T> run(request: suspend () -> Result<T>, surviveHold: Boolean = false, forJunction: Boolean = false, accept: (T) -> Unit) {
         if (busyNow() || !active()) return
         localBusy = true
         outcome = null
+        junctionOutcome = forJunction
         error = null
         val perform: suspend () -> Unit = perform@{
             try {
@@ -207,6 +219,43 @@ internal fun rememberPassengerCancellation(
         if (value.state == CommandIntent.State.Unknown) return
         if (submitted && value.bookingStatus == "cancelled") Analytics.log("booking_cancel")
         changed(value)
+    }
+
+    fun runJunction(request: suspend () -> Result<BookingDecisionOutcome>) {
+        run({
+            request().onSuccess { if (it.state != CommandIntent.State.Unknown) work?.refreshJunction() }
+        }, surviveHold = true, forJunction = true) { outcome = it }
+    }
+
+    fun openJunction(preview: ShortfallJunctionTerms) {
+        if (work == null || !active() || busyNow() || pending.isNotEmpty() || liveStatus != "confirmed" ||
+            preview.bookingId != bookingId) return
+        open = false
+        junction = preview
+    }
+
+    junction?.takeIf { status == "confirmed" }?.let { preview ->
+        AlertDialog(
+            onDismissRequest = { junction = null },
+            containerColor = CanonSurface,
+            shape = CanonCardShape,
+            title = { Text(appText("Запасная остановка", "Запас туҡталыш")) },
+            text = {
+                val side = if (preview.side == "pickup") appText("Посадка", "Ултырыу")
+                    else appText("Высадка", "Төшөү")
+                Text("$side · ${preview.stop}")
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    if (!active() || busyNow() || pending.isNotEmpty() || liveStatus != "confirmed") return@TextButton
+                    junction = null
+                    runJunction { BookingDecisionApi.chooseShortfallJunction(generation, preview, ::canSend) }
+                }) { Text(appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { junction = null }) { Text(appText("Оставить прежнюю точку", "Элекке урынды ҡалдырырға")) }
+            },
+        )
     }
 
     if (open && status != null) {
@@ -268,29 +317,45 @@ internal fun rememberPassengerCancellation(
                     }
                 }
                 pending.forEach { row ->
-                    val label = appText("Запрос отмены брони", "Бронды кире алыу һорауы")
+                    val isJunction = row.action == BookingDecisionAction.PassengerShortfallJunction
+                    val label = if (isJunction) appText("Запасная остановка", "Запас туҡталыш")
+                        else appText("Запрос отмены брони", "Бронды кире алыу һорауы")
                     val id = row.bookingId
                     Text("$label №$id", style = CanonBodyStrong)
-                    TextButton(enabled = !busy, onClick = { run({ BookingDecisionApi.check(generation, row, false) }) { apply(it) } }) {
+                    TextButton(enabled = !busy, onClick = {
+                        if (isJunction) runJunction { BookingDecisionApi.check(generation, row, false) }
+                        else run({ BookingDecisionApi.check(generation, row, false) }) { apply(it) }
+                    }) {
                         Text(appText("Проверить запрос", "Һорауҙы тикшереү"))
                     }
                     TextButton(enabled = !busy, onClick = {
-                        run({ BookingDecisionApi.repeat(generation, row, ::canSend) },
-                            surviveHold = row.action == BookingDecisionAction.PassengerCancelShortfall) { apply(it) }
+                        if (isJunction) runJunction { BookingDecisionApi.repeat(generation, row, ::canSend) }
+                        else run({ BookingDecisionApi.repeat(generation, row, ::canSend) },
+                            surviveHold = row.action.privateHold != null) { apply(it) }
                     }) {
                         Text(appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау"))
                     }
-                    TextButton(enabled = !busy, onClick = { run({ BookingDecisionApi.check(generation, row, true) }) { apply(it) } }) {
+                    TextButton(enabled = !busy, onClick = {
+                        if (isJunction) runJunction { BookingDecisionApi.check(generation, row, true) }
+                        else run({ BookingDecisionApi.check(generation, row, true) }) { apply(it) }
+                    }) {
                         Text(appText("Закрыть запрос", "Һорауҙы ябыу"))
                     }
                 }
-                if (!open) error?.let { Text(passengerCancellationError(it), style = CanonCaption) }
-                outcome?.let { Text(passengerCancellationMessage(it), style = CanonCaption) }
+                if (!open) error?.let {
+                    val message = if (junctionOutcome) appText("Не получилось проверить, сохранилось ли действие", "Ғәмәлдең һаҡланыуын тикшереп булманы")
+                        else passengerCancellationError(it)
+                    Text(message, style = CanonCaption)
+                }
+                outcome?.let {
+                    if (!junctionOutcome) Text(passengerCancellationMessage(it), style = CanonCaption)
+                    else if (it.state == CommandIntent.State.Rejected) Text(appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел"), style = CanonCaption)
+                }
             }
         }
     } else null
     return PassengerCancellationUi(
-        { prepare(false) }, { prepare(true) }, busy || pending.isNotEmpty(), pending.isNotEmpty(), content,
+        { prepare(false) }, { prepare(true) }, ::openJunction, busy || pending.isNotEmpty(), pending.isNotEmpty(), content,
     )
 }
 

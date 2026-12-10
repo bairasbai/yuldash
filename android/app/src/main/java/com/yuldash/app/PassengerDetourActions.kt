@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.BookingDecisionApi
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.DetourCapMode
 import com.yuldash.app.data.DetourCapScope
@@ -28,6 +29,7 @@ import com.yuldash.app.data.DetourState
 import com.yuldash.app.data.FallbackActor
 import com.yuldash.app.data.MeetingPointApi
 import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.ShortfallJunctionTerms
 import com.yuldash.app.data.detourKinds
 import java.util.UUID
 import kotlinx.coroutines.CoroutineStart
@@ -61,6 +63,7 @@ internal fun rememberPassengerDetourUi(
     currentDetails: () -> BookingDetailsDto?,
     isCurrentParent: () -> Boolean,
     onShortfallCancel: (() -> Unit)? = null,
+    onShortfallJunction: ((ShortfallJunctionTerms) -> Unit)? = null,
     onChanged: () -> Unit,
 ): PassengerDetourUi? {
     if (bookingId == null) return null
@@ -124,7 +127,7 @@ internal fun rememberPassengerDetourUi(
         passengerDetourContent(bookingId, target, owner, fresh != null, isCurrent = {
             screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } == target
         }, onChanged = { if (screenCurrent()) latestChanged() }, onCapRecorded = ::reloadChangedPoint,
-            onShortfallCancel = onShortfallCancel)
+            onShortfallCancel = onShortfallCancel, onShortfallJunction = onShortfallJunction)
     }
     val jointCap = rememberJointDetourCapCard(
         bookingId, owner, JointCapActor.Passenger, authorized = fresh != null, revision = fresh?.version,
@@ -159,12 +162,15 @@ private fun passengerDetourContent(
     onChanged: () -> Unit,
     onCapRecorded: () -> Unit,
     onShortfallCancel: (() -> Unit)?,
+    onShortfallJunction: ((ShortfallJunctionTerms) -> Unit)?,
 ): PassengerDetourUi? {
     val scope = rememberCoroutineScope()
     val latestCurrent by rememberUpdatedState(isCurrent)
     val latestChanged by rememberUpdatedState(onChanged)
     fun current() = scope.isActive && ApiClient.isCurrentSession(owner) && latestCurrent()
     var state by remember(bookingId, owner) { mutableStateOf<DetourState?>(null) }
+    var junction by remember(bookingId, owner) { mutableStateOf<ShortfallJunctionTerms?>(null) }
+    val latestJunctionAction by rememberUpdatedState(onShortfallJunction)
     var available by remember(bookingId, owner) { mutableStateOf(true) }
     var draft by remember(bookingId, owner) { mutableStateOf<DetourDraft?>(null) }
     var busy by remember(bookingId, owner) { mutableStateOf(false) }
@@ -182,6 +188,13 @@ private fun passengerDetourContent(
         try {
             val result = MeetingPointApi.detour(bookingId, owner)
             if (!current()) return null
+            junction = null
+            if (result.getOrNull()?.shortfallJunctionPreviewEnabled == true && latestJunctionAction != null) {
+                val preview = BookingDecisionApi.previewShortfallJunction(owner, bookingId)
+                if (!current()) return null
+                junction = preview.getOrNull()?.takeIf { it.meetingVersion == target.version }
+                loadFailed = preview.isFailure
+            }
             result.onSuccess {
                 state = it
                 available = true
@@ -340,14 +353,25 @@ private fun passengerDetourContent(
                         Text("$fallback · $stop", style = CanonCaption, color = CanonMuted)
                     }
                     cap?.content?.invoke()
-                    if (authorized && target.status == "confirmed" && summary?.shortfallCancelAvailable == true &&
-                        onShortfallCancel != null) {
+                    val cancelShortfall = summary?.shortfallCancelAvailable == true && onShortfallCancel != null
+                    val showJunction = summary?.shortfallJunctionPreviewEnabled == true &&
+                        junction?.meetingVersion == target.version && onShortfallJunction != null
+                    if (authorized && target.status == "confirmed" && (cancelShortfall || showJunction)) {
                         Text(appText("Для заезда не набралось нужное число пассажиров",
                             "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы"), style = CanonCaption, color = CanonText)
-                        AppButton(
+                        if (showJunction) AppButton(
+                            text = appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә"),
+                            style = AppButtonStyle.Secondary, enabled = !locked,
+                            onClick = {
+                                if (current() && state?.shortfallJunctionPreviewEnabled == true) {
+                                    junction?.let { latestJunctionAction?.invoke(it) }
+                                }
+                            },
+                        )
+                        if (cancelShortfall) AppButton(
                             text = appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға"),
                             style = AppButtonStyle.Secondary, enabled = !locked,
-                            onClick = { if (current() && state?.shortfallCancelAvailable == true) onShortfallCancel() },
+                            onClick = { if (current() && state?.shortfallCancelAvailable == true) onShortfallCancel?.invoke() },
                         )
                     }
                     if (summary != null) {

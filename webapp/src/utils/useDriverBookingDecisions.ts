@@ -6,7 +6,7 @@ import {
 } from "../api/bookingDecisions";
 import { useLang } from "../i18n/lang";
 import {
-  isCurrentBookingOwner, readDriverDecisions,
+  isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions,
   type BookingCommandOwner, type BookingDecision, type DriverBookingDecisionAction,
 } from "../utils/bookingCommandStore";
 
@@ -29,7 +29,7 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     try {
       const rows = await readDriverDecisions(owner);
       if (!signal.aborted && isCurrentBookingOwner(owner)) {
-        setPending(rows.filter(row => row.state === "unknown" && row.action !== "passenger_cancel" && row.action !== "passenger_cancel_shortfall"));
+        setPending(rows.filter(row => row.state === "unknown" && !isPassengerBookingDecision(row.action)));
         setLoadError(false);
       }
     } catch {

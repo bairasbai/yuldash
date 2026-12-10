@@ -400,12 +400,12 @@ class DriverBookingDecisionApiTest {
         val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
         assertNull(saved.reason)
         assertTrue(pending().isEmpty())
-        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
 
         startBookingCommandSession(server)
         OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(meta.restarted(), secure.restarted())) { null }
         OfflineTripSnapshots.activate(7, stableScope, generation())
-        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
         assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
         assertEquals("/me", request().path)
         server.enqueue(json("""{"state":"unseen","scope":null,"ref_id":null,"current":null}"""))
@@ -433,7 +433,7 @@ class DriverBookingDecisionApiTest {
         val shown = BookingDecisionApi.preparePassengerCancellation(generation(), 21, "confirmed", shortfall = true).getOrThrow()
         val owner = requireNotNull(OfflineTripSnapshots.currentOwner())
         val refusal = BookingDecisionApi.cancelPassenger(generation(), shown, "") {
-            assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner, 21))
+            assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, 21))
             false
         }.exceptionOrNull() as BookingDecisionFailure
 
@@ -443,9 +443,65 @@ class DriverBookingDecisionApiTest {
         val repeatRefusal = BookingDecisionApi.repeat(generation(), saved) { false }.exceptionOrNull() as BookingDecisionFailure
         assertEquals(CommandIntent.Problem.Superseded, repeatRefusal.problem)
         assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
-        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner, 21))
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, 21))
         repeat(3) { assertEquals("GET", request().method) }
         assertEquals(3, server.requestCount)
+    }
+
+@Test fun junctionRecoveryRequiresTheExactReceiptAndFreshMeetingVersion() = runBlocking {
+        val meta = MemoryDiskPreferences()
+        val secure = MemoryDiskPreferences()
+        val stableScope = "fb735358-4190-4db1-baae-bdf9654829ca"
+        OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(meta, secure)) { null }
+        OfflineTripSnapshots.activate(7, stableScope, generation())
+        server.enqueue(json("""{"stop":"Alpha","side":"pickup","meeting_version":2,"terms_key":"$terms"}"""))
+        val shown = requireNotNull(BookingDecisionApi.previewShortfallJunction(generation(), 21).getOrThrow())
+        assertEquals(2, shown.meetingVersion)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/21/detour/shortfall/junction-preview", request().path)
+
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.chooseShortfallJunction(generation(), shown) { true }.isFailure)
+        val posted = request()
+        assertEquals("/bookings/21/commands/v1/choose-detour-shortfall-junction", posted.path)
+        assertEquals("""{"terms_key":"$terms"}""", posted.body.readUtf8())
+        val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
+        assertEquals(saved.key, posted.getHeader("Idempotency-Key"))
+        assertEquals(BookingDecisionAction.PassengerShortfallJunction, saved.action)
+        assertTrue(pending().isEmpty())
+
+        startBookingCommandSession(server)
+        OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(meta.restarted(), secure.restarted())) { null }
+        OfflineTripSnapshots.activate(7, stableScope, generation())
+        val owner = requireNotNull(OfflineTripSnapshots.currentOwner())
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, 21))
+        assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
+        assertEquals("/me", request().path)
+        val applied = """{"state":"applied","scope":"booking.detour_shortfall_junction","target_id":21,
+            "ref_kind":"booking","ref_id":21,"payload_hash":"{fingerprint}","current":
+            {"id":21,"ride_id":4,"passenger_id":7,"status":"confirmed","meeting_version":3}}"""
+        fun receipt(hash: String) = json(applied.replace("{fingerprint}", hash))
+        server.enqueue(receipt("0".repeat(64)))
+        assertTrue(BookingDecisionApi.check(generation(), saved, false).isFailure)
+        assertEquals("/command-intents/" + saved.key, request().path)
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, 21))
+
+        server.enqueue(receipt(saved.hash))
+        server.enqueue(json("""{"booking_id":21,"role":"passenger","status":"confirmed","meeting_version":2}"""))
+        assertTrue(BookingDecisionApi.check(generation(), saved, false).isFailure)
+        assertEquals("GET", request().method)
+        assertEquals("/bookings/21/details", request().path)
+        assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, 21))
+
+        server.enqueue(receipt(saved.hash))
+        server.enqueue(json("""{"booking_id":21,"role":"passenger","status":"confirmed","meeting_version":3}"""))
+        val verified = BookingDecisionApi.check(generation(), saved, false).getOrThrow()
+        assertEquals(CommandIntent.State.Applied, verified.state)
+        assertEquals("confirmed", verified.bookingStatus)
+        assertEquals("GET", request().method)
+        assertEquals("/bookings/21/details", request().path)
+        assertFalse(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, 21))
+        assertTrue(BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().isEmpty())
     }
 
     @Test fun shortfallCancellationDoesNotPostInProcessOnlyMode() = runBlocking {

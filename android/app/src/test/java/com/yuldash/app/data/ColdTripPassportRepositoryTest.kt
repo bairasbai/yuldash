@@ -96,9 +96,9 @@ class ColdTripPassportRepositoryTest {
         val hold = try {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             val request = async(start = CoroutineStart.UNDISPATCHED) {
-                f.repo.setShortfallCancellationHold(ticket, 11, "cmd1-older-writer", held = true)
+                f.repo.setPrivateCommandHold(ticket, 11, "cmd1-older-writer", held = true)
             }
-            assertTrue(f.repo.shortfallCancellationHeld(f.owner, 11))
+            assertTrue(f.repo.privateCommandHeld(f.owner, 11))
             assertFalse(f.gate.allowsPrivate(f.owner, 11, requireNotNull(candidate.permit.fingerprint)))
             assertFalse(request.isCompleted)
             request
@@ -126,7 +126,7 @@ class ColdTripPassportRepositoryTest {
         }
 
         val hold = async(Dispatchers.IO) {
-            f.repo.setShortfallCancellationHold(ticket, 11, "cmd1-old-owner", held = true)
+            f.repo.setPrivateCommandHold(ticket, 11, "cmd1-old-owner", held = true)
         }
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
@@ -136,7 +136,7 @@ class ColdTripPassportRepositoryTest {
         }
         assertFalse(hold.await())
         assertNull(f.disk.barrier(next.barrier("shortfall-cancel", 11)))
-        assertFalse(f.repo.shortfallCancellationHeld(next, 11))
+        assertFalse(f.repo.privateCommandHeld(next, 11))
     }
 
     @Test fun firstRoleAfterRestartDoesNotTransferThePreviousPayloadTicket() = runBlocking {
