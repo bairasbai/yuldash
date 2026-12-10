@@ -7,6 +7,10 @@ import android.os.Bundle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.OfflineTripSnapshots
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -79,6 +83,11 @@ class RemainingPrivateRestorationTest {
     @Test fun loggedOutRequestRejectedAcrossSaveAndNewAfterLoginAccepted() {
         ApiClient.logout();val c=create(intent("request"));vm(c).screen.value=Screen.Login;vm(c).persistNav()
         assertNull(vm(c).pendingScreenNavigation.value);val state=save(c);clear();val next=create(state=state);assertFalse(bridge("request"))
+        runBlocking {
+            withTimeout(5_000) {
+                while (!OfflineTripSnapshots.ensureResetCommitted()) delay(10)
+            }
+        }
         ApiClient.saveToken(tokenA);deliver(next,intent("request"));assertTrue(bridge("request"))
     }
     @Test fun sameOwnerTokenReplacementKeepsAd() { val c=receipt();deliver(c,intent("ad"));val state=save(c);ApiClient.saveToken(tokenA+"new");clear();create(state=state);assertTrue(bridge("ad")) }
