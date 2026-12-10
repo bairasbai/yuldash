@@ -49,7 +49,7 @@ class RideshareModeGateDeviceTest : RequestFeedHttpDeviceTest() {
                         ride, bookingId = 47.takeIf { page.intValue == 1 },
                         ads = emptyList(), adStats = emptyMap(), onBack = {}, onMessage = {},
                         onAdImpression = {}, onAdClick = {}, bookingStatus = if (page.intValue == 1) "confirmed" else "",
-                        onConfirmRide = { _, _, _, _, _, _ -> },
+                        onConfirmRide = { _, _, _, _, _, _, _ -> },
                     )
                 }
             }

@@ -240,7 +240,7 @@ class ActiveTripPassengerStatusFailureTest {
             if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 BookingScreen(ride = bookingLinkStubRide(42).copy(id = "17"), bookingId = 42, bookingStatus = "cancelled",
                     ads = emptyList(), adStats = emptyMap(), onBack = {}, onMessage = {},
-                    onAdImpression = {}, onAdClick = {}, onConfirmRide = { _, _, _, _, _, _ -> })
+                    onAdImpression = {}, onAdClick = {}, onConfirmRide = { _, _, _, _, _, _, _ -> })
             }
         }
         if (inTransit) waitFor("SOS — нужна помощь")

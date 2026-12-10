@@ -36,6 +36,7 @@ internal suspend fun submitDisplayedBooking(
     seats: Int, payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
     frontSeat: Boolean, pickupStop: String?, dropoffStop: String?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String?, largeBaggage: Boolean, routeDetour: Boolean, boardingAssistance: Boolean, baggageSeats: Int,
+    expectedBookingMode: String?,
     onPrepared: (String, String) -> Unit,
 ): Result<BookingCreatedDto> {
     if (original != null) return BookingCommandApi.repeatPrepared(rideId, original.wireBody, generation, original.key)
@@ -44,6 +45,7 @@ internal suspend fun submitDisplayedBooking(
         // RS-02 А/Б: цена участка и версия условий, которые человек видел на экране.
         expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price,
         expectedTermsVersion = ride.termsVersion,
+        expectedBookingMode = expectedBookingMode,
         meeting = meeting, alighting = alighting, expectedGeneration = generation,
         previousKey = recovery.slot?.key, retry = recovery.retry, onPrepared = onPrepared, travelerName = travelerName,
         largeBaggage = ride.directBookingPolicyV52 && largeBaggage,

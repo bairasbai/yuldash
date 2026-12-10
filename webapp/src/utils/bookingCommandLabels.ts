@@ -10,6 +10,7 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
     "Был заявка өсөн буш урындар юҡ инде.");
   switch (code) {
     case "price_changed": return appText("Цена поездки изменилась.", "Сәфәр хаҡы үҙгәрҙе.");
+    case "booking_mode_changed":
     case "ride_terms_changed": return appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.");
     case "ride_boarding_closed": return appText("Водитель закрыл посадку на этот рейс.", "Йөрөтөүсе был рейсҡа ултыртыуҙы япты.");
     case "seats_not_enough": return appText("На этом участке не хватило мест.", "Был участкала урындар етмәне.");

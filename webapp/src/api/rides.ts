@@ -98,6 +98,11 @@ export interface Ride {
   boarding_closed?: boolean;
   seat_review?: RideSeatReview | null;
   direct_booking_policy_v52?: boolean;
+  requires_manual_confirmation?: boolean | null;
+  instant_booking_ends_at?: string | null;
+  booking_server_at?: string | null;
+  /** Monotonic timestamp captured before the fresh detail request. */
+  bookingClockStartMs?: number;
   boarding_assistance_available?: boolean;
   traveler_count_available?: boolean;
   segment_price?: number | null;
@@ -144,7 +149,9 @@ export function fetchRides(signal?: AbortSignal, q?: RidesQuery): Promise<Ride[]
  * по нему сервер решает, показывать ли «только для своих» и заблокированного водителя.
  */
 export function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
-  return apiGet<Ride>(`/rides/${id}`, { signal, cache: "no-store" });
+  const bookingClockStartMs = performance.now();
+  return apiGet<Ride>(`/rides/${id}`, { signal, cache: "no-store" }).then(ride =>
+    typeof ride.requires_manual_confirmation === "boolean" ? { ...ride, bookingClockStartMs } : ride);
 }
 
 // ================================================================

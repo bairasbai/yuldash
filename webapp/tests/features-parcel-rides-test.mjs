@@ -35,6 +35,7 @@ mocks["./ComingSoon"]=mocks["../components/ComingSoon"];
 // Уход шторки — настоящий (useSheetExit): ему хватает useState/useRef/useEffect подменённого React,
 // а портал в <body> отдаёт разметку как есть.
 delete mocks["./useSheetExit"];
+delete mocks["./useRideBookingMode"];
 delete mocks["../utils/pickupStops"];
 delete mocks["../utils/seatOptions"];
 delete mocks["../components/StopSuggestField"];
