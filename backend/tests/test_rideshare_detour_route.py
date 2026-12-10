@@ -666,10 +666,16 @@ def test_shared_visit_order_uses_explicit_direction_and_merged_edge_roster(catal
 
     assert passage == _current_passage(ride, booking, kind, catalog, legacy, landmark_id)
     assert resolve_shared_visit_order(ride, catalog, configured, passage) == expected
-    assert resolve_shared_visit_plan(ride, catalog, configured, passage).minimum_travelers is None
+    initial = resolve_shared_visit_plan(ride, catalog, configured, passage)
+    assert initial.minimum_travelers is None and initial.junction_candidate is None
     with_minimum = _ordered_axis(axis, replace(VISIT_ORDER, minimum_travelers=2))
     verified = resolve_shared_visit_plan(ride, catalog, with_minimum, passage)
     assert verified.landmark_ids == expected and verified.minimum_travelers == 2
+    for stop, name in (("Битә (Первый)", "Бета"), ("Ғамма", "Гамма")):
+        with_junction = _ordered_axis(axis, replace(VISIT_ORDER, minimum_travelers=2, junction_stop=stop))
+        verified_junction = resolve_shared_visit_plan(ride, catalog, with_junction, passage)
+        assert verified_junction.landmark_ids == expected and verified_junction.minimum_travelers == 2
+        assert verified_junction.junction_candidate == (fold(name), fold("Первый"))
     with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$"):
         resolve_shared_visit_order(ride, catalog, legacy, passage)
 
@@ -677,6 +683,7 @@ def test_shared_visit_order_uses_explicit_direction_and_merged_edge_roster(catal
 @pytest.mark.parametrize("damage", [
     "other_branch", "other_edge", "edge_backwards", "omitted_landmark", "duplicate_landmark",
     "unknown_landmark", "ambiguous_edge_name", "matching_slot_ambiguous",
+    "junction_elsewhere", "junction_other_district", "junction_ambiguous",
 ])
 def test_shared_visit_order_rejects_untrusted_authority(catalog, axis, damage):
     ride = _ride()
@@ -696,6 +703,12 @@ def test_shared_visit_order_rejects_untrusted_authority(catalog, axis, damage):
         order = replace(order, reverse=(11, 12, 12, 13))
     elif damage == "unknown_landmark":
         order = replace(order, reverse=(11, 12, 17))
+    elif damage == "junction_elsewhere":
+        order = replace(order, junction_stop="Альфа")
+    elif damage == "junction_other_district":
+        order = replace(order, junction_stop="Бета (Второй)")
+    elif damage == "junction_ambiguous":
+        order = replace(order, junction_stop="Бета")
     elif damage == "ambiguous_edge_name":
         extra = replace(order, edge=("Битә", "Ғамма"))
         good = replace(good, shared_visit_orders=(order, extra))
@@ -796,3 +809,20 @@ def test_shared_visit_order_accepts_serialized_minimum(axis, minimum):
     }]
     order, = _order_policy(raw).axes[0].shared_visit_orders
     assert order == replace(VISIT_ORDER, minimum_travelers=minimum)
+
+
+@pytest.mark.parametrize("junction", [False, 12, [], {}, "", "  ", None, "Ғамма"])
+def test_junction_setting_is_optional_and_must_be_a_name(axis, junction):
+    raw = _axis_config(_ordered_axis(axis))
+    raw["shared_visit_orders"] = [{
+        "edge": list(VISIT_ORDER.edge), "branch_id": VISIT_ORDER.branch_id,
+        "forward_landmark_ids": list(VISIT_ORDER.forward),
+        "reverse_landmark_ids": list(VISIT_ORDER.reverse),
+        "junction_stop": junction,
+    }]
+    if junction is not None and junction != "Ғамма":
+        with pytest.raises(DetourMeasurementUnavailable):
+            _order_policy(raw)
+    else:
+        order, = _order_policy(raw).axes[0].shared_visit_orders
+        assert order == replace(VISIT_ORDER, junction_stop=junction)
