@@ -13,6 +13,7 @@ from typing import Optional
 
 # Код → (русская фраза, башкирская). Пустая пара = причину в текст не добавляем:
 # «other» и «не указана» ничего человеку не объясняют, а строку удлиняют.
+DETOUR_SHORTFALL_CANCEL_REASON = "detour_shortfall"
 DETOUR_EMERGENCY_TEXT = {
     "detour_emergency_accident": ("Водитель сообщил о ДТП.", "Йөрөтөүсе юл-транспорт ваҡиғаһы тураһында хәбәр итте."),
     "detour_emergency_breakdown": ("Водитель сообщил о поломке.", "Йөрөтөүсе машинаның боҙолоуы тураһында хәбәр итте."),

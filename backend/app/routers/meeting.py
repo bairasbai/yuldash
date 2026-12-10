@@ -134,7 +134,9 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
         "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
     }
     if read_contributions:
-        state["contributions"] = read_fixed_detour_contributions_under_locks(session, ride, booking)
+        state["contributions"] = [
+            result.public_state() for result in read_fixed_detour_contributions_under_locks(session, ride, booking)
+        ]
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
     if (cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed

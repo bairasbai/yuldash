@@ -14,7 +14,7 @@ from sqlmodel import Session, select
 
 from . import ride_seats          # RS-02 А: возврат мест на участке снятой брони
 from . import ride_reschedule, rideshare_overbooking, trip_wake
-from .cancel_reason_text import DETOUR_EMERGENCY_TEXT
+from .cancel_reason_text import DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON
 from .config import settings
 from .errors import herr
 from .models import (Booking, BookingStatus, DriverProfile, Incident, Rating, Ride, RideStatus,
@@ -393,7 +393,9 @@ def _participant_terminal_bookings(session: Session, user_id: int, limit: int) -
 def is_late_cancel(booking: Booking, ride: Optional[Ride], when=None) -> bool:
     """Поздняя отмена: в окне до выезда (или после), либо водитель уже выехал/подъезжает.
     Ранняя отмена — без последствий (§1)."""
-    if booking.cancel_reason in ride_reschedule.FREE_CANCEL_REASONS or booking.cancel_reason in DETOUR_EMERGENCY_TEXT:
+    if (booking.cancel_reason == DETOUR_SHORTFALL_CANCEL_REASON
+            or booking.cancel_reason in ride_reschedule.FREE_CANCEL_REASONS
+            or booking.cancel_reason in DETOUR_EMERGENCY_TEXT):
         return False
     if booking.driver_phase in ("departed", "arriving"):
         return True

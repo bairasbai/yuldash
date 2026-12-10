@@ -1,6 +1,6 @@
 """Project a sealed contribution for the current participant of a detour booking."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal
 
 from sqlalchemy import and_
@@ -15,6 +15,7 @@ from .rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourGroupSn
 
 @dataclass(frozen=True)
 class FixedDetourContribution:
+    observation_id: int
     sides: tuple[rideshare_detour.DetourKind, ...]
     confirmed_travelers: int
     minimum_travelers: int | None
@@ -23,6 +24,11 @@ class FixedDetourContribution:
     maximum_rubles: int
     split_available: bool
     share_rubles: int | None
+
+    def public_state(self) -> dict:
+        values = asdict(self)
+        values.pop("observation_id")
+        return values
 
 
 def _current_sides(
@@ -93,7 +99,7 @@ def read_fixed_detour_contributions_under_locks(
         confirmed = evidence.confirmed_travelers
         status = "unknown" if minimum is None else "shortfall" if confirmed < minimum else "met"
         results.append(FixedDetourContribution(
-            sides, confirmed, minimum, status, evidence.total_rubles, entry.maximum_rubles,
+            evidence.id, sides, confirmed, minimum, status, evidence.total_rubles, entry.maximum_rubles,
             evidence.split_available, entry.amount_rubles if status == "met" and evidence.split_available else None,
         ))
     return results

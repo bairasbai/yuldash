@@ -41,6 +41,7 @@ class Scope(str, Enum):
     BOOKING_CREATE = "booking.create"
     BOOKING_CONFIRM = "booking.confirm"
     BOOKING_CANCEL = "booking.cancel"
+    BOOKING_DETOUR_SHORTFALL_CANCEL = "booking.detour_shortfall_cancel"
     BOOKING_NO_SHOW = "booking.no_show"
     BOOKING_DRIVER_STATUS = "booking.driver_status"
     BOOKING_TRIP_STATUS = "booking.trip_status"
