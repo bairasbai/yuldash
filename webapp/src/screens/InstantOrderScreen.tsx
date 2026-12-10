@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
 import {
   fetchTaxiAvailability,
@@ -248,13 +248,27 @@ export default function InstantOrderScreen() {
     boot();
   }, [boot]);
 
+  // Запоздавший опрос не должен открыть другой заказ или вернуть уже закрытый к поиску.
+  const applyOrderUpdate = useCallback((id: number, next: InstantOrder) => {
+    if (next?.id !== id || next.role !== "passenger") return;
+    setOrder((current) => {
+      if (current?.id !== id) return current;
+      // Отмена водителем может быть промежуточной: сервер ещё переназначает тот же заказ.
+      const final = current.status === "done" || (current.status === "cancelled" && current.cancel_by === "passenger");
+      if (final && (next.status !== current.status || (current.status === "cancelled" && next.cancel_by !== current.cancel_by))) {
+        return current;
+      }
+      return next;
+    });
+  }, []);
+
   // ---------------- Поллинг активного заказа ----------------
   useEffect(() => {
     if (view !== "tracking" || !order) return;
     let alive = true;
     const tick = () => {
       fetchInstantOrder(order.id)
-        .then((o) => alive && setOrder(o))
+        .then((o) => alive && applyOrderUpdate(order.id, o))
         .catch(() => {});
     };
     const iv = window.setInterval(tick, POLL_MS);
@@ -281,9 +295,9 @@ export default function InstantOrderScreen() {
   const refreshOrder = useCallback(() => {
     if (!order) return;
     fetchInstantOrder(order.id)
-      .then(setOrder)
+      .then((fresh) => applyOrderUpdate(order.id, fresh))
       .catch(() => {});
-  }, [order]);
+  }, [order, applyOrderUpdate]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
   if (view === "compose" && !features.taxi) {
@@ -322,9 +336,11 @@ export default function InstantOrderScreen() {
   if (view === "tracking" && order) {
     return (
       <TrackingView
+        key={order.id}
         order={order}
         from={from}
         onCancelled={backToCompose}
+        onCancelConfirmed={(fresh) => applyOrderUpdate(order.id, fresh)}
         onNewOrder={backToCompose}
         onRefresh={refreshOrder}
         onOpenChat={() => navigate(`/taxi-chat/${order.id}`)}
@@ -1233,6 +1249,7 @@ function TrackingView({
   order,
   from,
   onCancelled,
+  onCancelConfirmed,
   onNewOrder,
   onRefresh,
   onOpenChat,
@@ -1240,6 +1257,7 @@ function TrackingView({
   order: InstantOrder;
   from: Point | null;
   onCancelled: () => void;
+  onCancelConfirmed: (order: InstantOrder) => void;
   onNewOrder: () => void;
   /** Перечитать заказ сразу после действия в поездке (смена адреса, остановки, оплата). */
   onRefresh: () => void;
@@ -1313,33 +1331,49 @@ function TrackingView({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState<string | null>(null);
 
-  /** Отмена не прошла из-за связи — уходить с экрана нельзя, заказ живёт. */
-  const [cancelNote, setCancelNote] = useState("");
+  const [cancelUnconfirmed, setCancelUnconfirmed] = useState(false);
+  const cancelInFlight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const cancelNotice = cancelUnconfirmed && (searching || enRoute) && (
+    <div className="notice" role="status">
+      {appText(
+        "Отмена пока не подтверждена. Проверяем статус заказа.",
+        "Кире алыу әлегә раҫланманы. Заказдың торошон тикшерәбеҙ.",
+      )}
+    </div>
+  );
 
   async function cancel(reason: string) {
-    if (busy) return;
+    if (cancelInFlight.current || (!searching && !enRoute)) return;
+    const generation = getSessionGeneration();
+    const stillCurrent = () => mounted.current && getSessionGeneration() === generation;
+    cancelInFlight.current = true;
     setBusy(true);
-    setCancelNote("");
+    setCancelUnconfirmed(false);
     try {
-      await cancelInstantOrder(order.id, reason);
-    } catch (e) {
-      // Сервер ответил (заказ уже завершён/отменён) — выходим, это нормально.
-      // А вот при обрыве связи выходить НЕЛЬЗЯ: раньше экран закрывался, будто
-      // отмена прошла, — водитель ехал, а пассажир был уверен, что отменил.
-      if (e instanceof ApiError && e.status === 0) {
-        setBusy(false);
-        setCancelNote(
-          appText(
-            "Не получилось отменить — нет связи. Заказ ещё активен, попробуй ещё раз.",
-            "Кире алып булманы — бәйләнеш юҡ. Заказ әле әүҙем, тағы ҡабатла."
-          )
-        );
+      const fresh = await cancelInstantOrder(order.id, reason);
+      if (!stillCurrent()) return;
+      if (fresh?.id === order.id && fresh.role === "passenger" && fresh.status === "cancelled") {
+        onCancelConfirmed(fresh);
         return;
       }
+    } catch {
+      // Ответ 503, сбой связи или неполный ответ не доказывают ни отмену, ни отказ.
+    } finally {
+      cancelInFlight.current = false;
+      if (stillCurrent()) {
+        setBusy(false);
+        setCancelOpen(false);
+      }
     }
-    setBusy(false);
-    setCancelOpen(false);
-    onCancelled();
+    if (stillCurrent()) {
+      setCancelUnconfirmed(true);
+      onRefresh(); // Только чтение того же заказа, без автоматического повтора отмены.
+    }
   }
 
   // --- Поиск машины ---
@@ -1387,11 +1421,7 @@ function TrackingView({
                 <span>{appText("Примерная цена", "Яҡынса хаҡ")}</span>
                 <b>{priceLabel(order.price_estimate, ru)}</b>
               </div>
-              {cancelNote && (
-                <div className="notice" role="status">
-                  {cancelNote}
-                </div>
-              )}
+              {cancelNotice}
             </div>
           }
           extra={
@@ -1585,6 +1615,7 @@ function TrackingView({
             </p>
             {/* Рельса прогресса — как TaxiTripProgress в шапке поездки Android. */}
             <TaxiTripProgress status={order.status} />
+            {cancelNotice}
           </div>
         }
         body={
@@ -1699,7 +1730,7 @@ function TrackingView({
         }
       />
 
-      {cancelOpen && (
+      {enRoute && cancelOpen && (
         <CancelSheet
           feeRub={Math.round(order.cancel_fee_now_kop / 100)}
           busy={busy}
