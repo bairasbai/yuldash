@@ -60,6 +60,7 @@ internal fun rememberPassengerDetourUi(
     owner: Long,
     currentDetails: () -> BookingDetailsDto?,
     isCurrentParent: () -> Boolean,
+    onShortfallCancel: (() -> Unit)? = null,
     onChanged: () -> Unit,
 ): PassengerDetourUi? {
     if (bookingId == null) return null
@@ -122,7 +123,8 @@ internal fun rememberPassengerDetourUi(
     val detour = if (target == null) null else key(bookingId, owner, snapshotOwner, target) {
         passengerDetourContent(bookingId, target, owner, fresh != null, isCurrent = {
             screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } == target
-        }, onChanged = { if (screenCurrent()) latestChanged() }, onCapRecorded = ::reloadChangedPoint)
+        }, onChanged = { if (screenCurrent()) latestChanged() }, onCapRecorded = ::reloadChangedPoint,
+            onShortfallCancel = onShortfallCancel)
     }
     val jointCap = rememberJointDetourCapCard(
         bookingId, owner, JointCapActor.Passenger, authorized = fresh != null, revision = fresh?.version,
@@ -156,6 +158,7 @@ private fun passengerDetourContent(
     isCurrent: () -> Boolean,
     onChanged: () -> Unit,
     onCapRecorded: () -> Unit,
+    onShortfallCancel: (() -> Unit)?,
 ): PassengerDetourUi? {
     val scope = rememberCoroutineScope()
     val latestCurrent by rememberUpdatedState(isCurrent)
@@ -337,6 +340,16 @@ private fun passengerDetourContent(
                         Text("$fallback · $stop", style = CanonCaption, color = CanonMuted)
                     }
                     cap?.content?.invoke()
+                    if (authorized && target.status == "confirmed" && summary?.shortfallCancelAvailable == true &&
+                        onShortfallCancel != null) {
+                        Text(appText("Для заезда не набралось нужное число пассажиров",
+                            "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы"), style = CanonCaption, color = CanonText)
+                        AppButton(
+                            text = appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға"),
+                            style = AppButtonStyle.Secondary, enabled = !locked,
+                            onClick = { if (current() && state?.shortfallCancelAvailable == true) onShortfallCancel() },
+                        )
+                    }
                     if (summary != null) {
                         if (retry == null && (cap == null || summary.capMode == DetourCapMode.Off)) AppButton(
                             text = appText("Обновить заезд", "Өҫтәмә инеүҙе яңыртыу"),

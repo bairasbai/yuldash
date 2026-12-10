@@ -19,10 +19,11 @@ internal fun rememberActiveTripDetourUi(
     owner: Long,
     currentDetails: () -> BookingDetailsDto?,
     isCurrentParent: () -> Boolean,
+    onShortfallCancel: (() -> Unit)?,
     onChanged: () -> Unit,
 ): ActiveTripDetourUi? {
     if (bookingId == null) return null
-    val passenger = rememberPassengerDetourUi(bookingId, owner, currentDetails, isCurrentParent, onChanged)
+    val passenger = rememberPassengerDetourUi(bookingId, owner, currentDetails, isCurrentParent, onShortfallCancel, onChanged)
     val revision by OfflineTripSnapshots.version.collectAsState()
     fun currentDriverDetails() = currentDetails()?.takeIf {
         isCurrentParent() && it.role == "driver" && it.status in CONTACT_STATUSES

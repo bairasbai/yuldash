@@ -220,4 +220,60 @@ for (const [role, status, why] of [
   });
 }
 
+await t.test("недобор использует тот же диалог без причин; восстановленная команда остаётся доступна после OFF", async () => {
+  for (const lang of ["ru", "ba"]) {
+    const Hook = await bundleComponent("src/components/PassengerCancellation.tsx", {
+      exportName: "usePassengerCancellation",
+      mocks: {
+        "/lang": langMock(lang),
+        "/client": `export class ApiError extends Error{};export const getSessionGeneration=()=>"A";`,
+        "/bookings": `export const CANCEL_REASONS=[{code:"found_other",ru:"Другая поездка",ba:"Башҡа сәфәр"}];`,
+        "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
+        "/AlertDialog": `export default "AlertDialog";`,
+        "/utils/bookingCommandStore": `
+          export const bookingCommandOwner=(user,generation)=>({userId:user.id,generation,namespace:"7"});
+          export const isCurrentBookingOwner=()=>true;
+          export const readDriverDecisions=async()=>globalThis.__shortUI.pending;`,
+        "/api/bookingDecisions": `
+          export class BookingDecisionProblem extends Error{};
+          export const preparePassengerCancellation=async(owner,bookingId,status,signal,shortfall)=>{
+            globalThis.__shortUI.previews.push(shortfall);
+            return {owner,bookingId,status,consequence:shortfall?"no_penalty":"late",termsKey:"a".repeat(64)};
+          };
+          export const cancelPassengerBooking=async(owner,terms,reason)=>{
+            globalThis.__shortUI.posts.push({terms,reason});
+            return {state:"applied",booking:{id:21,status:"cancelled",contact_then_cancel:false}};
+          };
+          export const checkDriverDecision=async()=>({state:"unseen"});
+          export const repeatDriverDecision=async(owner,row)=>{
+            globalThis.__shortUI.repeats.push(row.action);return {state:"unseen"};
+          };`,
+        "/analytics": `export const track=()=>{};`,
+      },
+    });
+    const fake = globalThis.__shortUI = { pending: [], previews: [], posts: [], repeats: [] };
+    const props = { bookingId: 21, status: "confirmed", onChanged() {} };
+    const h = mount(Hook, props); await h.settle();
+    h.tree.openShortfall(); await h.settle();
+    const dialog = ofType(h.tree.content, "AlertDialog")[0];
+    assert.ok(dialog);
+    assert.deepEqual(fake.previews, [true]); assert.equal(fake.posts.length, 0);
+    assert.equal(text(dialog.props.children).includes(lang === "ru" ? "Причина" : "Сәбәбе"), false);
+    assert.equal(dialog.props.title, L(lang, "Отменить бронь?", "Бронде кире алырғамы?"));
+    assert.equal(dialog.props.text, L(lang, "Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ."));
+    dialog.props.confirm.onClick(); await h.settle();
+    assert.equal(fake.posts.length, 1); assert.equal(fake.posts[0].terms.consequence, "no_penalty");
+    assert.equal(fake.posts[0].reason, "");
+    h.unmount();
+    fake.pending = [{ bookingId: 21, action: "passenger_cancel_shortfall", state: "unknown", key: "saved" }];
+    const restored = mount(Hook, props); await restored.settle();
+    const retryLabel = L(lang, "Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау");
+    const retry = button(restored.tree.content, retryLabel);
+    assert.ok(retry, "сохранённая отмена восстанавливается без флага доступности нового действия");
+    retry.props.onClick(); await restored.settle();
+    assert.deepEqual(fake.repeats, ["passenger_cancel_shortfall"]);
+    restored.unmount();
+  }
+});
+
 t.done();

@@ -28,7 +28,9 @@ from ..errors import herr
 from ..features import guard_delivery_ride, guard_rideshare
 from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON, cancel_reason_text
-from ..rideshare_detour_shortfall_cancel import read_terms_under_locks, shortfall_cancel_refusal
+from ..rideshare_detour_shortfall_cancel import (
+    SHORTFALL_FINAL_REFUSALS, read_terms_under_locks, replay_shortfall_refusal, shortfall_cancel_refusal,
+)
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
@@ -2332,6 +2334,7 @@ def cancel_detour_shortfall(
             booking_id, None, user, session, attempts=3, background=background, keyed=True,
             detour_shortfall_key=body.terms_key,
         ),
+        final_refusals=SHORTFALL_FINAL_REFUSALS, rejected_response=replay_shortfall_refusal,
     )
 
 

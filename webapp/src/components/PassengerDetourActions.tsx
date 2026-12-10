@@ -19,8 +19,9 @@ function hasDetourPoint(point: MeetingPointInput | null): point is MeetingPointI
   return Boolean(point && !point.clear && (point.landmark_id || (point.lat != null && point.lng != null)));
 }
 
-export function PassengerDetourActions({ details, status, phase, onChanged }: {
+export function PassengerDetourActions({ details, status, phase, onChanged, onCancelShortfall, cancellationDisabled }: {
   details: BookingDetails; status: BookingStatus; phase?: string; onChanged: () => void;
+  onCancelShortfall?: () => void; cancellationDisabled?: boolean;
 }) {
   const { appText } = useLang();
   const [owner] = useState(getAccountSession);
@@ -186,6 +187,12 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
     <>
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
+      {status === "confirmed" && data?.shortfall_cancel_available === true && onCancelShortfall && readError === undefined && <>
+        <p>{appText("Для заезда не набралось нужное число пассажиров", "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы")}</p>
+        <button type="button" className="btn-ghost" disabled={locked || cancellationDisabled} onClick={onCancelShortfall}>
+          {appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға")}
+        </button>
+      </>}
       {(locked || (data === undefined && readError === undefined)) && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
       {readError !== undefined && <div role="alert">
         <p className="form-error">{appText("Не получилось загрузить заезд", "Өҫтәмә инеүҙе тейәп булманы")}</p>
