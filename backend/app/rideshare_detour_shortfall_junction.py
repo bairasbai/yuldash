@@ -1,8 +1,10 @@
 """Validate a passenger's agreed fallback against the junction saved at the cutoff."""
 
+from dataclasses import dataclass
+
 from sqlmodel import Session
 
-from . import ride_reschedule, rideshare_detour, rideshare_detour_fallback
+from . import idempotency, ride_reschedule, rideshare_detour, rideshare_detour_fallback
 from .booking_payment import booking_has_payment_obligation
 from .config import Settings
 from .models import Booking, BookingStatus, Ride
@@ -15,16 +17,27 @@ from .rideshare_detour_osrm import DetourMeasurementUnavailable
 from .rideshare_detour_route import resolve_shared_visit_plan
 
 
+@dataclass(frozen=True)
+class ShortfallJunction:
+    stop: str
+    side: rideshare_detour.DetourKind
+    terms_key: str
+
+
 def shortfall_junction_enabled(session: Session, config: Settings) -> bool:
     return (config.rideshare_enabled and config.rideshare_detour_contribution_observation_enabled
             and config.rideshare_detour_contribution_read_enabled and config.rideshare_detour_shortfall_junction_enabled
             and session.get_bind().dialect.name == "postgresql")
 
 
+def shortfall_junction_choice_enabled(session: Session, config: Settings) -> bool:
+    return config.rideshare_detour_shortfall_junction_choice_enabled and shortfall_junction_enabled(session, config)
+
+
 def read_shortfall_junction_under_locks(
     session: Session, ride: Ride, booking: Booking, *, config: Settings,
-) -> dict[str, str] | None:
-    """Return just the prior stop and side with the Ride and Booking already locked."""
+) -> ShortfallJunction | None:
+    """Verify the prior stop and side with the Ride and Booking already locked."""
     if (not shortfall_junction_enabled(session, config) or not rideshare_detour.enabled(booking, ride)
             or not rideshare_detour.before_departure(ride) or booking.status != BookingStatus.confirmed
             or booking.onboard_at is not None or booking.no_show or booking.driver_phase in ("departed", "arriving")
@@ -71,4 +84,9 @@ def read_shortfall_junction_under_locks(
             return None
     except DetourMeasurementUnavailable:
         return None
-    return {"stop": fallback, "side": kind}
+    terms_key = idempotency.fingerprint(idempotency.Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION, booking.id, {
+        "booking_created_at": booking.created_at, "meeting_version": booking.meet_version, "departure": ride.depart_at,
+        "side": kind, "fallback": fallback, "agreement_id": agreement["proposal_id"],
+        "agreement_version": agreement["proposal_version"], "proof": evidence.proof_fingerprint,
+    })
+    return ShortfallJunction(fallback, kind, terms_key)

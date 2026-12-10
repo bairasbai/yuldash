@@ -180,15 +180,7 @@ def answer_fallback_offer(body: rideshare_detour_fallback.AnswerOffer, booking_i
     booking, ride = _lock_fallback_booking(session, booking_id, user)
     receipt, accepted = rideshare_detour_fallback.answer(booking, ride, user.id, body)
     if accepted:
-        for field, value in _apply_values(body.kind, None).items():
-            setattr(booking, field, value)
-        booking.meet_version += 1
-        if body.kind == "pickup":
-            booking.driver_phase = ""
-            booking.arriving_at = None
-            booking.arrival_verified = False
-            booking.control_call_at = None
-            booking.control_call_epoch += 1
+        rideshare_detour_fallback.restore_original_stop(booking, body.kind)
     session.commit()
     response.headers["Cache-Control"] = "no-store"
     return receipt
@@ -280,7 +272,7 @@ def propose(body: ProposeIn, booking_id: int,
                    "Урын күп тапҡыр үҙгәртелде инде — чатта килеш", code="meeting_point_changes_limit")
     if status == BookingStatus.pending:
         # Ждёт подтверждения — применяем сразу (водитель ещё ничего не обещал).
-        values = _apply_values(body.kind, point)
+        values = meeting_points.meeting_point_values(body.kind, point)
         values["meet_version"] = booking.meet_version + 1
         values["meet_changes"] = booking.meet_changes + 1
         values["meet_proposal"] = ""
@@ -596,17 +588,8 @@ def _proposal_body(kind: str, raw: Optional[MeetingIn], validated: Optional[tupl
     return {"point": {"lat": lat, "lng": lng, "note": note, "landmark_id": landmark_id, "clear": False}}
 
 
-def _apply_values(kind: str, validated: Optional[tuple]) -> dict:
-    """Колонки точки для прямого применения (pending или «да» водителя)."""
-    prefix = "meet_" if kind == "pickup" else "alight_"
-    if validated is None:
-        return {prefix + "lat": None, prefix + "lng": None, prefix + "note": "", prefix + "landmark_id": None}
-    lat, lng, note, landmark_id = validated
-    return {prefix + "lat": lat, prefix + "lng": lng, prefix + "note": note, prefix + "landmark_id": landmark_id}
-
-
 def _apply_values_from_proposal(kind: str, proposal: dict) -> dict:
     p = proposal.get("point") or {}
     if p.get("clear"):
-        return _apply_values(kind, None)
-    return _apply_values(kind, (p.get("lat"), p.get("lng"), p.get("note") or "", p.get("landmark_id")))
+        return meeting_points.meeting_point_values(kind, None)
+    return meeting_points.meeting_point_values(kind, (p.get("lat"), p.get("lng"), p.get("note") or "", p.get("landmark_id")))
