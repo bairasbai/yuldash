@@ -68,8 +68,10 @@ def store_detour_contribution_observation(
         "road_fingerprint": measured.road.route_fingerprint, "graph_fingerprint": graph,
         "total_rubles": quote.total_rubles, "member_count": len(capture.pledges),
         "split_available": quote.shares_rubles is not None,
+        "confirmed_travelers": sum(pledge.travelers for pledge in capture.pledges),
+        "minimum_travelers": request.minimum_travelers,
     }
-    proof = detour_fingerprint("shared-detour-contribution-v1", {
+    proof = detour_fingerprint("shared-detour-contribution-v2", {
         **fields, "pledges": [asdict(pledge) for pledge in capture.pledges], "amounts": quote.shares_rubles,
     })
     row = session.exec(select(DetourContributionObservation).where(

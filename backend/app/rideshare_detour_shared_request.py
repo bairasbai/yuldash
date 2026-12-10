@@ -13,7 +13,7 @@ from .rideshare_detour_osrm import (
     _ROUTING_PROFILE, DetourMeasurementUnavailable, Point, SharedAddressRoadMeasurement, address_waypoints_fingerprint,
 )
 from .rideshare_detour_route import (
-    AddressAxis, current_shared_branch_passage, resolve_address_slot, resolve_shared_visit_order,
+    AddressAxis, current_shared_branch_passage, resolve_address_slot, resolve_shared_visit_plan,
 )
 from .rideshare_detour_snapshot import DETOUR_FREEZE_LEAD, DETOUR_PASSENGER_CATEGORIES
 
@@ -31,6 +31,7 @@ class SharedDetourRouteRequest:
     landmark_ids: tuple[int, ...]
     members: tuple[OpenDetourMember, ...]
     agreements: tuple[tuple[OpenDetourMember, int], ...]
+    minimum_travelers: int | None = None
 
 
 def _landmark_id(booking: Booking, kind: rideshare_detour.DetourKind) -> int | None:
@@ -59,10 +60,11 @@ def prepare_shared_detour_request(
         return None
 
     try:
-        visit_order = resolve_shared_visit_order(ride, catalog, axis, passage)
+        visit_plan = resolve_shared_visit_plan(ride, catalog, axis, passage)
     except DetourMeasurementUnavailable:
         return None
 
+    visit_order = visit_plan.landmark_ids
     confirmed = [booking for booking in bookings if booking.ride_id == ride.id
                  and booking.status == BookingStatus.confirmed and booking.route_detour is True]
     by_id = {booking.id: booking for booking in confirmed}
@@ -131,7 +133,7 @@ def prepare_shared_detour_request(
         return None
     return SharedDetourRouteRequest(
         ride.id, ride.terms_version, ride.depart_at, cutoff_at, passage, context.before, pins, context.after,
-        ordered_landmarks, tuple(members.values()), tuple(agreements),
+        ordered_landmarks, tuple(members.values()), tuple(agreements), visit_plan.minimum_travelers,
     )
 
 

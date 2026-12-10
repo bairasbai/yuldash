@@ -93,3 +93,56 @@ def test_recorded_prices_cannot_be_removed_with_a_downgrade_and_follow_booking_c
     conn.exec_driver_sql("DELETE FROM ride WHERE id = 10")
     revision.downgrade()
     assert not inspect(conn).has_table("detourcontributionobservationmember")
+
+
+def test_minimum_upgrade_preserves_preexisting_observations_and_members(schema):
+    conn, _ = schema
+    minimum_path = _PATH.with_name("eg_detour_contribution_minimum.py")
+    spec = importlib.util.spec_from_file_location("test_detour_contribution_minimum_migration", minimum_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    conn.exec_driver_sql("INSERT INTO ride VALUES (10)")
+    conn.exec_driver_sql("INSERT INTO booking VALUES (12)")
+    observed = datetime(2026, 12, 10, 8)
+    cutoff = observed + timedelta(hours=1)
+    price = DetourContributionObservation.__table__
+    values = {
+        "ride_id": 10, "branch_id": "test", "route_fingerprint": "a" * 64, "ride_terms_version": 2,
+        "composition_generation": 1, "planned_depart_at": observed + timedelta(hours=3),
+        "cutoff_at": cutoff, "observed_at": observed, "policy_generation": 1,
+        "reference_revision": 0, "rate_generation": 1, "rubles_per_km": 10,
+        "road_fingerprint": "b" * 64, "graph_fingerprint": "c" * 64, "proof_fingerprint": "d" * 64,
+        "total_rubles": 10, "member_count": 1, "split_available": True,
+    }
+    conn.execute(insert(price).values(values | {"id": 1, "passage": 1}))
+    conn.execute(insert(price).values(values | {"id": 2, "passage": 2, "fixed_at": cutoff, "fixed_reason": "scheduled"}))
+    conn.execute(insert(DetourContributionObservationMember.__table__).values(
+        observation_id=2, booking_id=12, booking_meet_version=3, traveler_count=2, maximum_rubles=10,
+        amount_rubles=10, pickup_proposal_id="one", pickup_proposal_version=1,
+        pickup_receipt_offer_id="p" * 24, cap_offer_id="p" * 24,
+    ))
+
+    migration.upgrade()
+    migration.upgrade()
+    query = "SELECT id, confirmed_travelers, minimum_travelers FROM detourcontributionobservation ORDER BY id"
+    assert conn.exec_driver_sql(query).all() == [(1, None, None), (2, None, None)]
+    assert conn.exec_driver_sql("SELECT observation_id FROM detourcontributionobservationmember").scalar_one() == 2
+    migration.downgrade()
+    assert conn.exec_driver_sql("SELECT observation_id FROM detourcontributionobservationmember").scalar_one() == 2
+
+    migration.upgrade()
+    for invalid in (
+        "minimum_travelers = 2",
+        "confirmed_travelers = 0",
+        "confirmed_travelers = 1.5",
+        "confirmed_travelers = 2, minimum_travelers = 0",
+        "confirmed_travelers = 2, minimum_travelers = 2.5",
+    ):
+        with pytest.raises(IntegrityError), conn.begin_nested():
+            conn.exec_driver_sql(f"UPDATE detourcontributionobservation SET {invalid} WHERE id = 1")
+    conn.exec_driver_sql(
+        "UPDATE detourcontributionobservation SET confirmed_travelers = 2, minimum_travelers = 3 WHERE id = 1"
+    )
+    assert conn.exec_driver_sql(query).all() == [(1, 2, 3), (2, None, None)]
+    with pytest.raises(RuntimeError, match="recorded contribution minimum evidence"):
+        migration.downgrade()

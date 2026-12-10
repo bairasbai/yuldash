@@ -22,6 +22,7 @@ from app.rideshare_detour_contribution_measurement import (
 )
 from app.rideshare_detour_group import _passage_key
 from app.rideshare_detour_observation import record_detour_observation_under_ride_lock
+from app.rideshare_detour_scheduled_policy import active_scheduled_policy, activate_scheduled_detour_policy
 from app.rideshare_detour_scheduled_seal import seal_observed_detour_group_under_ride_lock
 from app.rideshare_detour_snapshot import lock_detour_snapshot_ride, read_detour_snapshot
 from test_rideshare_detour_joint_authority import current_joint, postgres  # noqa: F401
@@ -55,6 +56,18 @@ def contribution_case(joint_offer, monkeypatch):  # noqa: F811
         case.passage = _passage_key(terms["pickup"]["shared_branch"])
         assert case.passage is not None
     return case
+
+
+def _set_minimum(case, minimum):
+    axes = json.loads(case.config.rideshare_detour_address_axes)
+    axis_config, = axes
+    order, = axis_config["shared_visit_orders"]
+    assert order["branch_id"] == case.passage[0]
+    order["minimum_travelers"] = minimum
+    case.config.rideshare_detour_address_axes = json.dumps(axes)
+    with Session(engine) as session, session.begin():
+        generation, _ = active_scheduled_policy(session)
+        assert activate_scheduled_detour_policy(session, case.config, expected_generation=generation)
 
 
 def _confirm(case):
@@ -104,7 +117,7 @@ def test_joint_receipt_is_the_only_whole_booking_maximum_for_two_agreed_sides(co
 
 
 @postgres
-@pytest.mark.parametrize("change", ["pickup", "dropoff", "rate", "cutoff", "off"])
+@pytest.mark.parametrize("change", ["pickup", "dropoff", "rate", "cutoff", "off", "minimum"])
 def test_group_evidence_is_rechecked_after_measurement(contribution_case, change):
     case = contribution_case
     _confirm(case)
@@ -122,6 +135,8 @@ def test_group_evidence_is_rechecked_after_measurement(contribution_case, change
             writer.commit()
     elif change == "rate":
         case.config.rideshare_detour_cap_rate_generation += 1
+    elif change == "minimum":
+        _set_minimum(case, 2)
     elif change == "cutoff":
         case.clock[0] = observed.capture.cutoff_at
     else:
@@ -155,6 +170,7 @@ def _record_composition(case):
 def test_detour_contribution_is_fixed_with_snapshot_and_never_repriced(contribution_case, reason):
     case = contribution_case
     original = _original_terms(case)
+    _set_minimum(case, 3)
     _confirm(case)
     _record_composition(case)
     transport, _ = _transport()
@@ -194,6 +210,7 @@ def test_detour_contribution_is_fixed_with_snapshot_and_never_repriced(contribut
         result = session.get(DetourContributionObservation, identifier)
         assert result.fixed_at == case.clock[0] and result.fixed_reason == reason
         assert result.proof_fingerprint == fingerprint and result.total_rubles == 10
+        assert result.confirmed_travelers == 2 and result.minimum_travelers == 3
         assert store_detour_contribution_observation(session, measured, config=case.config) is None
     assert _original_terms(case) == original
 
@@ -216,8 +233,34 @@ def test_scheduler_reads_and_persists_the_group_without_repeating_a_verified_obs
             DetourContributionObservation.ride_id == case.ride_id,
         )).one()
         assert price.total_rubles == 10 and price.split_available and price.fixed_at is None
+        assert price.confirmed_travelers == 2 and price.minimum_travelers is None
+        identifier = price.id
+        price.confirmed_travelers = None
+        price.proof_fingerprint = "e" * 64
+        session.commit()
     rideshare_detour_contribution_scheduler.observe_group_contributions_due(engine, config=case.config)
-    assert len(calls) == 2
+    assert len(calls) == 4
+    with Session(engine) as session:
+        refreshed = session.get(DetourContributionObservation, identifier)
+        assert refreshed.confirmed_travelers == 2 and refreshed.minimum_travelers is None
+    rideshare_detour_contribution_scheduler.observe_group_contributions_due(engine, config=case.config)
+    assert len(calls) == 4
+
+
+@postgres
+@pytest.mark.parametrize("minimum", [1, 2, 3])
+def test_group_minimum_and_confirmed_people_are_stored_separately(contribution_case, minimum):
+    case = contribution_case
+    _set_minimum(case, minimum)
+    _confirm(case)
+    _record_composition(case)
+    transport, _ = _transport()
+    measured = _measure(case, transport)
+    assert measured is not None and measured.capture.request.minimum_travelers == minimum
+    with Session(engine) as session, session.begin():
+        price = store_detour_contribution_observation(session, measured, config=case.config)
+        assert price is not None and price.fixed_at is None and price.split_available
+        assert price.member_count == 1 and price.confirmed_travelers == 2 and price.minimum_travelers == minimum
 
 
 @postgres

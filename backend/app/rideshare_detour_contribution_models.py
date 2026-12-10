@@ -25,6 +25,17 @@ class DetourContributionObservation(SQLModel, table=True):
             name="ck_detour_contribution_amount",
         ),
         CheckConstraint(
+            "confirmed_travelers IS NULL OR (confirmed_travelers BETWEEN member_count AND 2147483647 "
+            "AND confirmed_travelers = CAST(confirmed_travelers AS BIGINT))",
+            name="ck_detour_contribution_people",
+        ),
+        CheckConstraint(
+            "minimum_travelers IS NULL OR (confirmed_travelers IS NOT NULL "
+            "AND minimum_travelers BETWEEN 1 AND 2147483647 "
+            "AND minimum_travelers = CAST(minimum_travelers AS BIGINT))",
+            name="ck_detour_contribution_minimum",
+        ),
+        CheckConstraint(
             "(fixed_at IS NULL AND fixed_reason IS NULL) OR "
             "(fixed_at IS NOT NULL AND fixed_reason IS NOT NULL AND fixed_at >= observed_at AND "
             "((fixed_reason = 'scheduled' AND fixed_at >= cutoff_at) OR "
@@ -53,6 +64,8 @@ class DetourContributionObservation(SQLModel, table=True):
     total_rubles: int
     member_count: int
     split_available: bool
+    confirmed_travelers: int | None = None
+    minimum_travelers: int | None = None
     fixed_at: datetime | None = None
     fixed_reason: str | None = Field(default=None, max_length=16)
 
