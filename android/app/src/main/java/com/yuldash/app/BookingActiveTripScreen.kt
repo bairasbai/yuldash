@@ -271,7 +271,6 @@ import com.yandex.mapkit.map.MapObjectTapListener
 import com.yandex.mapkit.mapview.MapView
 import com.yandex.runtime.image.ImageProvider
 import com.yuldash.app.data.ApiClient
-import com.yuldash.app.data.JointCapActor
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.MessageDto
 import com.yuldash.app.data.MeetingPointInput
@@ -1857,16 +1856,8 @@ internal fun ActiveTripContent(
     val tripContacts = (currentTripPrivateDetails(bookingId)?.let(::passengerContacts) ?: tripPass?.takeIf(OfflineTripSnapshots::matchesPass)?.contacts()).takeIf {
         terminalBooking == null && role != "driver" && (bookingStatus.isBlank() || bookingStatus in CONTACT_STATUSES)
     }
-    val detourUi = rememberPassengerDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
+    val detourUi = rememberActiveTripDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
         { !showChat && isTripChatActive() }) { voiceScope.launch { loadTripDetails() } }
-    fun driverDetourDetails() = currentTripPrivateDetails(bookingId)?.takeIf {
-        !showChat && isTripChatActive() && it.role == "driver" && it.status in CONTACT_STATUSES
-    }
-    val driverDetourDetails = authorityRevision.let { driverDetourDetails() }
-    val driverJointCap = if (bookingId == null) null else rememberJointDetourCapCard(
-        bookingId, tripSession, JointCapActor.Driver, authorized = driverDetourDetails != null,
-        revision = driverDetourDetails?.meetingVersion, isCurrent = { driverDetourDetails() != null },
-    )
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->
@@ -2000,8 +1991,8 @@ internal fun ActiveTripContent(
             }
             item(key = "trip-meeting-points") {
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
-                    completionScope = voiceScope, detourActions = detourUi?.card) { voiceScope.launch { loadTripDetails() } }
-                driverJointCap?.invoke()
+                    completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
+                detourUi?.driverCard?.invoke()
             }
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {

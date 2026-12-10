@@ -1,0 +1,36 @@
+package com.yuldash.app
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.yuldash.app.data.BookingDetailsDto
+import com.yuldash.app.data.JointCapActor
+import com.yuldash.app.data.OfflineTripSnapshots
+
+internal class ActiveTripDetourUi(
+    val passengerCard: (@Composable () -> Unit)?,
+    val driverCard: @Composable () -> Unit,
+)
+
+/** Keep both role-bound actions attached to the trip screen instead of the lazy row. */
+@Composable
+internal fun rememberActiveTripDetourUi(
+    bookingId: Int?,
+    owner: Long,
+    currentDetails: () -> BookingDetailsDto?,
+    isCurrentParent: () -> Boolean,
+    onChanged: () -> Unit,
+): ActiveTripDetourUi? {
+    if (bookingId == null) return null
+    val passenger = rememberPassengerDetourUi(bookingId, owner, currentDetails, isCurrentParent, onChanged)
+    val revision by OfflineTripSnapshots.version.collectAsState()
+    fun currentDriverDetails() = currentDetails()?.takeIf {
+        isCurrentParent() && it.role == "driver" && it.status in CONTACT_STATUSES
+    }
+    val driver = revision.let { currentDriverDetails() }
+    val driverCard = rememberJointDetourCapCard(
+        bookingId, owner, JointCapActor.Driver, authorized = driver != null,
+        revision = driver?.meetingVersion, isCurrent = { currentDriverDetails() != null },
+    )
+    return ActiveTripDetourUi(passenger?.card, driverCard)
+}
