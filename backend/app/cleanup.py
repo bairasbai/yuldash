@@ -20,6 +20,7 @@ from sqlalchemy import bindparam, text
 from .config import settings
 from .db import engine
 from .otp_budget import DAY_SECONDS, HOUR_SECONDS
+from .ride_closeout import close_overdue_batch
 from .rideshare_bank_recipient import BANK_RECIPIENT_RECEIPT_WINDOW
 from .storage import StorageError, get_storage
 from .timeutil import RIDE_PAST_GRACE_HOURS, utcnow
@@ -644,62 +645,18 @@ RIDE_CLOSE_GRACE_HOURS = 6   # запас к RIDE_PAST_GRACE_HOURS=2: выеха
 def close_past_rides(now=None) -> tuple:
     """Закрыть поездки, время которых прошло. Возвращает (сколько done, сколько expired)."""
     now = now or utcnow()
-    cut = now - timedelta(hours=RIDE_CLOSE_GRACE_HOURS)
-    done = expired = 0
-    with engine.begin() as conn:
-        # done: прошедшие активные, у которых была хотя бы одна подтверждённая бронь.
-        # «В пути» (onboard — водитель отметил «Сел»; до 17.10.2026 — «Я сел» пассажира) — тем более поездка состоялась
-        # (13.10.2026: onboard стал реально ставиться, без этого такие рейсы уходили в expired).
-        done = conn.execute(text(
-            "UPDATE ride SET status = 'done' "
-            "WHERE status = 'active' AND depart_at < :cut AND EXISTS ("
-            "  SELECT 1 FROM booking b WHERE b.ride_id = ride.id AND b.status IN ('confirmed', 'onboard'))"
-        ), {"cut": cut}).rowcount or 0
-        # expired: всё остальное прошедшее и активное — никто не поехал
-        ride_victims = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, driver_id FROM ride WHERE status = 'active' AND depart_at < :cut"
-        ), {"cut": cut}).all()]
-        expired = conn.execute(text(
-            "UPDATE ride SET status = 'expired' "
-            "WHERE status = 'active' AND depart_at < :cut"
-        ), {"cut": cut}).rowcount or 0
-        # Брони закрытых поездок. Без этого закрывался только «родитель»: поездка становилась
-        # done/expired, а бронь навсегда оставалась pending — и у пассажира в приложении вечно
-        # висело «ждём подтверждения» по поездке, которая уехала неделю назад (аудит 2026-08-06).
-        # Подтверждённые на состоявшейся поездке → done (как в ручном /rides/{id}/complete),
-        # всё остальное живое → cancelled: человек не поехал, «выполненной» её звать нечестно.
-        conn.execute(text(
-            "UPDATE booking SET status = 'done' "
-            "WHERE status IN ('confirmed', 'onboard') AND EXISTS ("
-            "  SELECT 1 FROM ride r WHERE r.id = booking.ride_id "
-            "  AND r.status = 'done' AND r.depart_at < :cut)"
-        ), {"cut": cut})
-        #
-        # Кого гасим — собираем ДО обновления (после него признак пропадёт). Гасим МОЛЧА —
-        # так было до аудита 2026-08-08 (волна 19): человек забронировал, ждал подтверждения,
-        # рейс уехал, бронь стала cancelled — и ни уведомления, ни причины, ни времени.
-        # Проверено запросом: у пассажира ноль уведомлений, у водителя — «Поездка закрыта».
-        #
-        # `cancelled_by` НЕ ставим намеренно. Это не чья-то отмена, а протухание по времени;
-        # поле читает «Надёжность» (`reliability_for` считает по нему поздние отмены), и записать
-        # туда кого-то — значит наказать человека за то, что сделал автомат.
-        booking_victims = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, passenger_id FROM booking "
-            "WHERE status IN ('pending', 'confirmed') AND EXISTS ("
-            "  SELECT 1 FROM ride r WHERE r.id = booking.ride_id "
-            "  AND r.status IN ('done', 'expired') AND r.depart_at < :cut)"
-        ), {"cut": cut}).all()]
-        conn.execute(text(
-            "UPDATE booking SET status = 'cancelled', "
-            "  cancelled_at = COALESCE(cancelled_at, :now), "
-            "  cancel_reason = COALESCE(cancel_reason, 'ride_closed') "
-            "WHERE status IN ('pending', 'confirmed') AND EXISTS ("
-            "  SELECT 1 FROM ride r WHERE r.id = booking.ride_id "
-            "  AND r.status IN ('done', 'expired') AND r.depart_at < :cut)"
-        ), {"cut": cut, "now": now})
-    _notify_closed("ride", ride_victims)
-    _notify_closed("booking_closed", booking_victims)
-    return done, expired
+    cutoff = now - timedelta(hours=RIDE_CLOSE_GRACE_HOURS)
+    done = expired = last_ride_id = 0
+    while True:
+        with engine.begin() as conn:
+            batch = close_overdue_batch(conn, cutoff=cutoff, now=now, after_id=last_ride_id)
+        if batch is None:
+            return done, expired
+        last_ride_id = batch.last_ride_id
+        done += batch.done
+        expired += len(batch.expired)
+        _notify_closed("ride", batch.expired)
+        _notify_closed("booking_closed", batch.cancelled_bookings)
 
 
 # ------------------------------ закрытие прошедших заявок ------------------------------
