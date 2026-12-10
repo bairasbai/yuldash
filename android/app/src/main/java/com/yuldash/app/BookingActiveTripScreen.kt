@@ -1609,23 +1609,10 @@ internal fun ActiveTripContent(
         chat.loadInitialHistory(id, requestedHistoryTick)
     }
     ActiveTripDetailsRefresh(tripDetails, ::isTripDetailsCurrent, ::loadTripDetails)
-    val contactCancelMsg = appText(
-        "Договорились ехать? Заверши поездку в приложении — так работает защита и SOS 💚",
-        "Барырға һөйләштегеҙме? Сәфәрҙе ҡушымтала тамамла — шулай яҡлау һәм SOS эшләй 💚",
+    val passengerTripCancellation = rememberActiveTripPassengerCancellation(
+        tripSession, bookingId, role, bookingStatus, ::isTripSessionCurrent,
+        onStatus = { acceptBookingStatus(it) }, onRetry = tripDetails::retry,
     )
-    val cancelOkMsg = appText("Поездка отменена", "Сәфәр кире алынды")
-    val passengerTripCancellation = if (bookingId != null && role == "passenger") {
-        rememberPassengerCancellation(tripSession, bookingId,
-            "confirmed".takeIf { activeTripShowsCancel(role, hasBooking = true, bookingStatus = bookingStatus) },
-            isCurrent = ::isTripSessionCurrent) { result ->
-            val status = result?.bookingStatus
-            if (status != null) acceptBookingStatus(status)
-            if (status == "cancelled") {
-                val message = if (result?.contactThenCancel == true) contactCancelMsg else cancelOkMsg
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            } else if (status != "done") tripDetails.retry()
-        }
-    } else null
 
     // Начальный код и его повтор — один независимый запрос, без истории/деталей/изменений поездки.
     val privateDetailsReady = authorityRevision.let { currentTripPrivateDetails(bookingId)?.role in setOf("driver", "passenger") }

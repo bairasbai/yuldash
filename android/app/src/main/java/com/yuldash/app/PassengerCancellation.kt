@@ -1,5 +1,6 @@
 package com.yuldash.app
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
@@ -15,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.Analytics
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingDecision
@@ -32,6 +34,39 @@ internal data class PassengerCancellationUi(
     val hasPending: Boolean,
     val content: (@Composable () -> Unit)?,
 )
+
+@Composable
+internal fun rememberActiveTripPassengerCancellation(
+    generation: Long,
+    bookingId: Int?,
+    role: String,
+    bookingStatus: String,
+    isCurrent: () -> Boolean,
+    onStatus: (String) -> Unit,
+    onRetry: () -> Unit,
+): PassengerCancellationUi? {
+    if (bookingId == null || role != "passenger") return null
+    val context = LocalContext.current
+    val contactCancelMsg = appText(
+        "Договорились ехать? Заверши поездку в приложении — так работает защита и SOS 💚",
+        "Барырға һөйләштегеҙме? Сәфәрҙе ҡушымтала тамамла — шулай яҡлау һәм SOS эшләй 💚",
+    )
+    val cancelOkMsg = appText("Поездка отменена", "Сәфәр кире алынды")
+    return rememberPassengerCancellation(generation, bookingId,
+        "confirmed".takeIf { activeTripShowsCancel(role, hasBooking = true, bookingStatus = bookingStatus) },
+        isCurrent = isCurrent) { result ->
+        val status = result?.bookingStatus
+        status?.let(onStatus)
+        when (status) {
+            "cancelled" -> {
+                val message = if (result?.contactThenCancel == true) contactCancelMsg else cancelOkMsg
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+            "done" -> Unit
+            else -> onRetry()
+        }
+    }
+}
 
 @Composable
 internal fun ActiveTripCancellationRecovery(
