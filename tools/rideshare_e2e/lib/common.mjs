@@ -48,7 +48,8 @@ export async function api(path, { method = "GET", body, token, headers = {} } = 
 export function db() { return new DatabaseSync(DB_PATH, { readOnly: true }); }
 export function q(sql, ...params) {
   if (process.env.RSACC_PG_URL) {
-    const result = spawnSync(process.env.RSACC_QA_PYTHON, ["-B", join(here, "..", "qa_pg_read.py")], {
+    const reader = process.env.RSACC_QA_PG_READER || join(here, "..", "qa_pg_read.py");
+    const result = spawnSync(process.env.RSACC_QA_PYTHON, ["-B", reader], {
       input: JSON.stringify({ sql, params }), encoding: "utf8", timeout: 6000, windowsHide: true,
     });
     if (result.error || result.status !== 0) throw new Error("Reading the synthetic PostgreSQL database failed", { cause: result.error });

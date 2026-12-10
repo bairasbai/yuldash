@@ -15,6 +15,10 @@ from .rideshare_detour_route import AddressDetourSnapshot
 from .rideshare_detour_snapshot import DETOUR_FREEZE_LEAD
 
 
+# The same whole-ruble range is exact in Android and PWA.
+_MAX_CAP_RUBLES = 2_147_483_647
+
+
 @dataclass(frozen=True)
 class DetourRate:
     generation: int
@@ -112,6 +116,8 @@ def make_detour_cap_offer(
         maximum = detour_contribution_rubles(road.measurement, rubles_per_km=rate.rubles_per_km)
     except (ValueError, DetourMeasurementUnavailable):
         return None
+    if maximum > _MAX_CAP_RUBLES:
+        return None
     return DetourCapOffer(token_urlsafe(18), snapshot, road, kind, booking.seats, travelers, rate, maximum, shown_at, expires_at)
 
 
@@ -122,6 +128,7 @@ def confirm_detour_cap(
     """Require explicit agreement to the same whole-request maximum and fresh inputs."""
     if (offer is None or passenger is None or driver is None or offer.snapshot != snapshot or offer.road != road
             or offer.rate != rate or type(rate.generation) is not int or type(rate.rubles_per_km) is not int
+            or type(offer.maximum_rubles) is not int or not 0 <= offer.maximum_rubles <= _MAX_CAP_RUBLES
             or snapshot.answer.accept is not True or snapshot.answer.confirm_detour is not True
             or booking.seats != offer.seats or _travelers_for_offer(booking, snapshot) != offer.travelers):
         return None

@@ -84,6 +84,15 @@ def test_zero_requires_an_explicit_two_party_confirmation(offer_inputs):
     assert confirm_detour_cap(**{**inputs, "passenger": None}) is None
 
 
+def test_cap_outside_the_common_client_integer_range_is_not_offered(offer_inputs):
+    limit, distance = 2_147_483_647, 1001
+    boundary_rate = (limit * 1000 + distance - 1) // distance
+    road = _road(distance=distance)
+    at_limit = _offered(offer_inputs, road=road, rate=DetourRate(4, boundary_rate))
+    assert at_limit.maximum_rubles == limit
+    assert _offered(offer_inputs, road=road, rate=DetourRate(4, boundary_rate + 1)) is None
+
+
 @pytest.mark.parametrize("bad", [
     "wrong_pin_road", "closed", "negative_rate", "float_rate", "bool_generation",
     "expired_range", "crosses_cutoff", "aware", "too_many_travelers", "missing_proposal",

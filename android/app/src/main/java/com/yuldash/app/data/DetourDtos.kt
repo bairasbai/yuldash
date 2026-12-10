@@ -4,6 +4,8 @@ import org.json.JSONObject
 
 internal val detourKinds = listOf("pickup", "dropoff")
 
+internal enum class DetourCapMode { Off, Required, Unavailable }
+
 internal data class DetourProposalReadback(val meetingVersion: Int, val proposalId: String?, val status: String)
 
 internal data class DetourAgreement(
@@ -20,6 +22,7 @@ internal data class DetourState(
     val requestFallbacks: Map<String, String>,
     val fulfillable: Set<String>,
     val boardingAt: String?,
+    val capMode: DetourCapMode,
 )
 
 internal fun parseDetourState(body: JSONObject): DetourState {
@@ -44,6 +47,11 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         requestFallbacks = names("request_fallbacks"),
         fulfillable = detourKinds.filter { it in kinds }.toSet(),
         boardingAt = body.nonBlank("boarding_at"),
+        capMode = when {
+            !body.has("cap_mode") -> DetourCapMode.Off
+            body.opt("cap_mode") == "required" -> DetourCapMode.Required
+            else -> DetourCapMode.Unavailable
+        },
     )
 }
 
