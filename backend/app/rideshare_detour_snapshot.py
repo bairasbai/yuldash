@@ -1,6 +1,6 @@
 """Seal an internal detour membership snapshot in the caller's ride transaction."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -84,13 +84,14 @@ def seal_detour_snapshot_under_ride_lock(
     clock: Callable[[], datetime],
     reason: SnapshotReason,
     config: Settings,
+    locked_detours: Sequence[Booking] | None = None,
 ) -> SealedDetourGroup | None:
     """Read or seal the snapshot before mutating a freshly locked ride.
 
-    The caller owns the transaction and must enter before taking any Booking or
-    PickupPoint locks or making changes. A scheduled first seal requires the
-    exact cutoff. After that point the current rows cannot prove what was true
-    at the cutoff. Early departure seals evidence before recording departure.
+    Before any PickupPoint locks or writes, supply the full set of confirmed
+    detour bookings locked in ID order, or let this function acquire them.
+    A scheduled first seal requires the exact cutoff. Later rows cannot prove
+    the history at the cutoff. Early departure seals before recording departure.
     """
     if reason not in ("scheduled", "early_departure"):
         raise ValueError("Invalid detour snapshot reason")
@@ -111,10 +112,11 @@ def seal_detour_snapshot_under_ride_lock(
         axis = select_shared_address_axis(ride, catalog, policy.axes)
     except DetourMeasurementUnavailable:
         return None
-    bookings = session.exec(select(Booking).where(
-        Booking.ride_id == ride.id, Booking.status == BookingStatus.confirmed, Booking.route_detour.is_(True),
-    ).order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
-    landmarks = _lock_current_landmarks(session, bookings)
+    if locked_detours is None:
+        locked_detours = session.exec(select(Booking).where(
+            Booking.ride_id == ride.id, Booking.status == BookingStatus.confirmed, Booking.route_detour.is_(True),
+        ).order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
+    landmarks = _lock_current_landmarks(session, locked_detours)
     cutoff_at = ride.depart_at - _FREEZE_LEAD
     captured_at = clock()
     if (not isinstance(captured_at, datetime) or captured_at.tzinfo is not None
@@ -128,7 +130,7 @@ def seal_detour_snapshot_under_ride_lock(
                                              landmark=landmarks.get(landmark_id))
 
     members = tuple(iter_open_detour_members(
-        ride, bookings, freeze_at=captured_at, current_passage=verify,
+        ride, locked_detours, freeze_at=captured_at, current_passage=verify,
     ))
     snapshot = DetourGroupSnapshot(ride_id=ride.id, ride_terms_version=ride.terms_version,
                                    planned_depart_at=ride.depart_at, cutoff_at=cutoff_at,

@@ -1,0 +1,50 @@
+"""Lock the booking rows needed to record a rideshare departure."""
+
+from collections.abc import Callable
+from datetime import datetime
+
+from sqlalchemy import and_, or_
+from sqlmodel import Session, select
+
+from . import ride_control_call, rideshare_detour_snapshot
+from .config import Settings
+from .models import Booking, BookingStatus, Ride
+from .ride_stops import pickup_of
+
+
+def prepare_departure_under_ride_lock(
+    session: Session, ride: Ride, *, clock: Callable[[], datetime], config: Settings,
+) -> tuple[datetime, list[Booking]]:
+    capture = config.rideshare_enabled and config.rideshare_detour_early_departure_snapshot_enabled
+    control_call = Booking.control_call_at.is_not(None)
+    confirmed = or_(control_call, Booking.route_detour.is_(True)) if capture else control_call
+    bookings = session.exec(select(Booking).where(
+        Booking.ride_id == ride.id,
+        or_(Booking.status == BookingStatus.pending, and_(Booking.status == BookingStatus.confirmed, confirmed)),
+    ).order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
+
+    pending = []
+    detours = []
+    for booking in bookings:
+        if booking.status == BookingStatus.pending:
+            pending.append(booking)
+            continue
+        if booking.control_call_at is not None and pickup_of(ride, booking).kind == "start":
+            ride_control_call.require_resolved(booking)
+        if capture and booking.route_detour:
+            detours.append(booking)
+
+    if not capture:
+        return clock(), pending
+
+    observed_at = None
+
+    def observe_departure() -> datetime:
+        nonlocal observed_at
+        observed_at = clock()
+        return observed_at
+
+    rideshare_detour_snapshot.seal_detour_snapshot_under_ride_lock(
+        session, ride, clock=observe_departure, reason="early_departure", config=config, locked_detours=detours,
+    )
+    return observed_at if observed_at is not None else clock(), pending

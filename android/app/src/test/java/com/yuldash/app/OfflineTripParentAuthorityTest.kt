@@ -329,7 +329,7 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         scroll(w, hasTestTag("rideshareThanksRetry"))
         awaitUi { compose.onAllNodes(retryThanks).fetchSemanticsNodes().isNotEmpty() }
         val initialReads = thanksStatusReads()
-        compose.onNode(retryThanks).performClick()
+        compose.onNode(retryThanks).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick) { retry -> assertTrue(retry()) }
         awaitUi { thanksStatusReads() > initialReads }
         scroll(w, hasText("Сказать «Рәхмәт»"))
         awaitUi { compose.onAllNodes(availableThanks).fetchSemanticsNodes().isNotEmpty() }
