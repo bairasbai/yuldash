@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
   canRestoreDriverOrder,
   clearStoredDriverOrder,
+  driverOrderRestoreState,
   isCurrentDriverOrderPoll,
   isReleasedDriverOrderStatus,
 } from "../src/utils/driverActiveOrder.js";
@@ -64,6 +65,27 @@ check(!isCurrentDriverOrderPoll(null, 17), "ответ старого заказ
 check(canRestoreDriverOrder(null, 17), "сохранённый заказ восстанавливается на пустом экране");
 check(canRestoreDriverOrder(17, 17), "повторный ответ того же заказа допустим");
 check(!canRestoreDriverOrder(18, 17), "поздний restore заказа 17 не заменяет новый заказ 18");
+
+const savedResponse = {
+  id: 17, role: "driver", status: "accepted", passenger_name: "", from_text: "", to_text: "",
+};
+for (const status of ["accepted", "arriving", "onboard"]) {
+  check(driverOrderRestoreState({ ...savedResponse, status }, 17) === "active", `восстановление: ${status}`);
+}
+for (const status of ["scheduled", "created", "searching", "offered", "cancelled", "expired", "done"]) {
+  check(driverOrderRestoreState({ ...savedResponse, status }, 17) === "released", `не активен: ${status}`);
+}
+check(driverOrderRestoreState({ ...savedResponse, role: "passenger" }, 17) === "released",
+  "заказ, в котором пользователь пассажир, не открывается водителю");
+check(driverOrderRestoreState({ ...savedResponse, id: 18 }, 17) === "unknown",
+  "не тот заказ не закрывает сохранённый и не становится активным");
+check(driverOrderRestoreState({ ...savedResponse, status: "unknown" }, 17) === "unknown",
+  "новый статус не означает, что поездка закончилась");
+check(driverOrderRestoreState({ ...savedResponse, from_text: null }, 17) === "unknown",
+  "активный ответ без данных карточки можно перечитать");
+check(driverOrderRestoreState({ id: 17, status: "done" }, 17) === "unknown",
+  "неполный ответ не стирает сохранённый заказ");
+check(driverOrderRestoreState(undefined, 17) === "unknown", "пустой ответ не стирает сохранённый заказ");
 
 const values = new Map([["active", "18"]]);
 const storage = {
