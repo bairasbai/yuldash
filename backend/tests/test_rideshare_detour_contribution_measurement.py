@@ -15,7 +15,7 @@ from app import geo, rideshare_detour, rideshare_detour_contribution_measurement
 from app import rideshare_detour_contribution_observation, rideshare_detour_contribution_scheduler
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, Ride, User
+from app.models import Booking, BookingStatus, Ride, RideStatus, User
 from app.ride_departure import prepare_departure_under_ride_lock
 from app.routers.meeting import detour_state
 from app.rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
@@ -497,6 +497,30 @@ def test_contribution_hides_unavailable_evidence(client, contribution_case, monk
             session.get(Ride, case.ride_id).actual_departed_at = case.clock[0]
     response = _query_contribution(client, case)
     assert response.status_code == 200 and response.json()["contributions"] == []
+
+
+@postgres
+@pytest.mark.parametrize("terminal", ["cancelled_booking", "done_ride", "boarded"])
+def test_contribution_does_not_offer_actions_after_its_active_phase(client, contribution_case, monkeypatch, terminal):
+    case = contribution_case
+    _sealed_for_reader(case, monkeypatch, 2)
+    assert _query_contribution(client, case).json()["contributions"]
+    with Session(engine) as session, session.begin():
+        if terminal == "done_ride":
+            session.get(Ride, case.ride_id).status = RideStatus.done
+        else:
+            booking = session.get(Booking, case.booking_id)
+            if terminal == "cancelled_booking":
+                booking.status = BookingStatus.cancelled
+            else:
+                booking.status = BookingStatus.onboard
+                booking.onboard_at = case.clock[0]
+
+    response = _query_contribution(client, case)
+    if terminal == "cancelled_booking":
+        assert response.status_code == 404 and "contributions" not in response.json()
+    else:
+        assert response.status_code == 200 and response.json()["contributions"] == []
 
 
 @postgres
