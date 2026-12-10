@@ -413,3 +413,34 @@ def test_junction_choice_rechecks_after_waiting_for_mutations(client, contributi
     assert booking_after == before and proof == original_proof
     assert len(_notices(case)) == notices
     assert _intent(client, case, key)["state"] == ("unseen" if change == "off" else "rejected")
+
+
+@postgres
+def test_junction_choice_rolls_back_when_the_notice_cannot_be_saved(client, contribution_case, monkeypatch):  # noqa: F811
+    case = contribution_case
+    identifier = _prepare(case, monkeypatch, "pickup")
+    monkeypatch.setattr(settings, "rideshare_detour_shortfall_junction_choice_enabled", True)
+    sent = []
+    monkeypatch.setattr(meeting_shortfall_junction, "send_recorded_notification",
+                        lambda session, note, **_: sent.append(note.id))
+    terms = _preview(client, case).json()["terms_key"]
+    key = f"cmd1_{uuid4()}"
+    before = _state(case, identifier)
+    count = len(_notices(case))
+    stage_notice = meeting_shortfall_junction.stage_notification
+
+    def fail_notice(session, *args, **kwargs):
+        stage_notice(session, *args, **kwargs)
+        session.flush()
+        raise RuntimeError("synthetic notification write failure")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(meeting_shortfall_junction, "stage_notification", fail_notice)
+        with pytest.raises(RuntimeError, match="synthetic notification write failure"):
+            _choice(client, case, terms, key)
+    assert _intent(client, case, key)["state"] == "unseen"
+    assert _state(case, identifier) == before and len(_notices(case)) == count and not sent
+
+    assert _choice(client, case, terms, key).status_code == 200
+    assert _intent(client, case, key)["state"] == "applied"
+    assert len(_notices(case)) == count + 1 and sent == [_notices(case)[-1].id]
