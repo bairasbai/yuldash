@@ -60,7 +60,7 @@ class AnswerIn(BaseModel):
     base_version: int
     accept: bool
     confirm_detour: bool = Field(False, strict=True)
-    cap_offer_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{24}$")
+    cap_offer_id: Optional[str] = Field(None, max_length=24, pattern=r"^[A-Za-z0-9_-]{24}$")
     cap_maximum_rubles: Optional[int] = Field(None, ge=0, strict=True)
 
     @model_validator(mode="before")

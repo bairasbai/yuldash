@@ -77,6 +77,8 @@ FAMILY_SMS_DAYS = 30
 CLEANED_BY_CASCADE = {
     "detourcapreceipt": {"booking_id": "booking.id"},
     "jointdetourcapreceipt": {"booking_id": "booking.id"},
+    "pendingjointdetourcap": {"booking_id": "booking.id"},
+    "pendingdetourcap": {"booking_id": "booking.id"},
     "detourgroupsnapshot": {"ride_id": "ride.id"},
     "detourgroupsnapshotmember": {"ride_id": "detourgroupsnapshot.ride_id", "booking_id": "booking.id"},
     "detourgroupobservation": {"ride_id": "ride.id"},
