@@ -14,7 +14,7 @@ from .ride_reschedule import lock_sqlite_ride
 from .rideshare_detour_group import OpenDetourMember, PassageVerifier, iter_open_detour_members
 from .rideshare_detour_measurement import read_address_measurement_policy
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
-from .rideshare_detour_route import current_shared_branch_passage, select_shared_address_axis
+from .rideshare_detour_route import AddressAxis, current_shared_branch_passage, select_shared_address_axis
 from .rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourGroupSnapshotMember
 
 
@@ -82,6 +82,8 @@ class LockedDetourGroupInputs:
     cutoff_at: datetime
     bookings: Sequence[Booking]
     verify: PassageVerifier
+    axis: AddressAxis
+    landmarks: dict[int, PickupPoint]
 
     def members_before(self, ride: Ride, observed_at: datetime) -> tuple[OpenDetourMember, ...]:
         return tuple(iter_open_detour_members(ride, self.bookings, freeze_at=observed_at, current_passage=self.verify))
@@ -116,7 +118,7 @@ def lock_detour_group_inputs(
         return current_shared_branch_passage(ride, booking, kind, catalog=catalog, axis=axis,
                                              landmark=landmarks.get(landmark_id))
 
-    return LockedDetourGroupInputs(ride.depart_at - DETOUR_FREEZE_LEAD, locked_detours, verify)
+    return LockedDetourGroupInputs(ride.depart_at - DETOUR_FREEZE_LEAD, locked_detours, verify, axis, landmarks)
 
 
 def seal_detour_snapshot_under_ride_lock(

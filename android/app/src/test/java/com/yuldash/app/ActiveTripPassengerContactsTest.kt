@@ -62,8 +62,10 @@ class ActiveTripPassengerContactsTest {
     private val releaseOrderedDetails = CountDownLatch(1)
     private val onboardDetailsHeld = CountDownLatch(1)
     private val releaseOnboardDetails = CountDownLatch(1)
+    private val boardingRoleHeld = CountDownLatch(1)
+    private val releaseBoardingRole = CountDownLatch(1)
     private val releaseLaterOnboardRole = CountDownLatch(1)
-    private val onboardRoleReads = AtomicInteger()
+    private val boardingRoleStatuses = CopyOnWriteArrayList<String>()
     private val firstDetailsHeld = CountDownLatch(1)
     private val releaseFirstDetails = CountDownLatch(1)
     private val firstDetailsReturned = CountDownLatch(1)
@@ -93,7 +95,7 @@ class ActiveTripPassengerContactsTest {
     @Volatile private var oldRetryCode = "5678"
     @Volatile private var holdFreshCode = false
     @Volatile private var holdOnboardDetails = false
-    @Volatile private var isolateOnboardRole = false
+    @Volatile private var isolateBoardingRole = false
     @Volatile private var preparingRole = false
     @Volatile private var orderInitialDetails = false
     @Volatile private var detailsUnavailable = false
@@ -151,14 +153,24 @@ class ActiveTripPassengerContactsTest {
                         return MockResponse().setHeader("Content-Type", "application/json").setBody("""{"items":$rows}""")
                     }
                     if (request.path == "/bookings/42/role") {
-                        if (roleCalls.incrementAndGet() == 1 && holdFirstRole) {
+                        val attempt = roleCalls.incrementAndGet()
+                        if (attempt == 1 && holdFirstRole) {
                             firstRoleHeld.countDown()
                             if (!releaseFirstRole.await(30, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
                         }
-                        // The boarding race test observes one successful onboard poll. Later polls
-                        // can legitimately refresh details and must stay outside this race window.
-                        if (isolateOnboardRole && status == "onboard" && onboardRoleReads.incrementAndGet() > 1 &&
-                            !releaseLaterOnboardRole.await(30, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
+                        if (isolateBoardingRole) {
+                            // Только начальный ROLE и управляемый переход к посадке. Поздний
+                            // обычный опрос может обновить DETAILS и проверяется отдельно.
+                            if (attempt == 2) {
+                                boardingRoleHeld.countDown()
+                                if (!releaseBoardingRole.await(30, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
+                            } else if (attempt > 2 && !releaseLaterOnboardRole.await(30, TimeUnit.SECONDS)) {
+                                return MockResponse().setResponseCode(503)
+                            }
+                            val responseStatus = status
+                            boardingRoleStatuses += responseStatus
+                            return MockResponse().setHeader("Content-Type", "application/json").setBody(roleJson(responseStatus))
+                        }
                     }
                     if (request.path == "/bookings/42/boarding-code") {
                         val attempt = codeCalls.incrementAndGet()
@@ -234,6 +246,7 @@ class ActiveTripPassengerContactsTest {
         releaseSecondCity.countDown()
         releaseFirstCity.countDown()
         compose.runOnIdle { mounted.value = false }
+        releaseBoardingRole.countDown()
         releaseLaterOnboardRole.countDown()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         ApiClient.logout()
@@ -243,9 +256,9 @@ class ActiveTripPassengerContactsTest {
         server.shutdown()
     }
 
-    private fun roleJson(): String = JSONObject().put("role", role).put("status", status).put("driver_phase", phase)
+    private fun roleJson(responseStatus: String = status): String = JSONObject().put("role", role).put("status", responseStatus).put("driver_phase", phase)
         .put("cancelled_in_transit", cancelledInTransit).put("problem_report_sec", 3600)
-        .put("onboard_at", if (status == "onboard") onboardEpoch else JSONObject.NULL).toString()
+        .put("onboard_at", if (responseStatus == "onboard") onboardEpoch else JSONObject.NULL).toString()
 
     /** Сервер открывает связь только участнику подтверждённой брони — так и в bookings.py. */
     private fun details(): String = detailsOverride?.toString() ?: JSONObject()
@@ -536,21 +549,24 @@ class ActiveTripPassengerContactsTest {
     }
 
     @Test fun delayedCodeRetryAcrossBoardingReloadsMatchingDetailsAndCreatesPassport() {
+        isolateBoardingRole = true
         startWithoutCodeOrPassport()
         codeUnavailable = false
         holdRetry = true
         oldRetryCode = "1111"
         holdFreshCode = true
         holdOnboardDetails = true
-        isolateOnboardRole = true
         scrollTo("Повторить загрузку кода")
         compose.onNodeWithText("Повторить загрузку кода").performClick()
         compose.waitUntil(15000) { settle(); retryHeld.count == 0L }
         awaitConfirmedRole()
+        pumpPollPeriod()
+        compose.waitUntil(15000) { settle(); boardingRoleHeld.count == 0L }
+        assertEquals(listOf("confirmed"), detailsStatuses.toList())
         alightingNote = "У новых синих ворот"
         meetingVersion = 3
         status = "onboard"
-        pumpPollPeriod()
+        releaseBoardingRole.countDown()
         compose.waitUntil(15000) {
             settle()
             onboardDetailsHeld.count == 0L && runCatching { scrollTo("Доехал") }.isSuccess
@@ -578,6 +594,7 @@ class ActiveTripPassengerContactsTest {
         releaseFreshCode.countDown()
         awaitCompletePassport()
         assertSame(latest, currentTripPrivateDetails(42))
+        assertEquals(listOf("confirmed", "onboard"), boardingRoleStatuses.toList())
         assertEquals(listOf("confirmed", "onboard"), detailsStatuses.toList())
         assertEquals("Первая попытка, старый повтор и новый GET для новой DETAILS", 3,
             requests.count { it == "GET /bookings/42/boarding-code" })
