@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -20,12 +21,39 @@ import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.Analytics
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingDecision
+import com.yuldash.app.data.BookingDecisionAction
 import com.yuldash.app.data.BookingDecisionApi
 import com.yuldash.app.data.BookingDecisionFailure
 import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.PassengerCancellationTerms
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+@Stable
+internal class TripCancellationWork(private val scope: CoroutineScope, private val routeCurrent: () -> Boolean) {
+    var busy by mutableStateOf(false)
+        private set
+    var completion by mutableIntStateOf(0)
+        private set
+
+    fun current() = scope.isActive && routeCurrent()
+
+    fun launch(action: suspend () -> Unit): Boolean {
+        if (busy || !current()) return false
+        busy = true
+        scope.launch {
+            try {
+                if (current()) action()
+            } finally {
+                busy = false
+                completion++
+            }
+        }
+        return true
+    }
+}
 
 internal data class PassengerCancellationUi(
     val open: () -> Unit,
@@ -44,6 +72,7 @@ internal fun rememberActiveTripPassengerCancellation(
     isCurrent: () -> Boolean,
     onStatus: (String) -> Unit,
     onRetry: () -> Unit,
+    work: TripCancellationWork?,
 ): PassengerCancellationUi? {
     if (bookingId == null || role != "passenger") return null
     val context = LocalContext.current
@@ -54,7 +83,7 @@ internal fun rememberActiveTripPassengerCancellation(
     val cancelOkMsg = appText("Поездка отменена", "Сәфәр кире алынды")
     return rememberPassengerCancellation(generation, bookingId,
         "confirmed".takeIf { activeTripShowsCancel(role, hasBooking = true, bookingStatus = bookingStatus) },
-        isCurrent = isCurrent) { result ->
+        isCurrent = isCurrent, work = work) { result ->
         val status = result?.bookingStatus
         status?.let(onStatus)
         when (status) {
@@ -74,6 +103,7 @@ internal fun ActiveTripCancellationRecovery(
     bookingId: Int,
     role: () -> String,
     isCurrent: () -> Boolean,
+    work: TripCancellationWork?,
     onChanged: () -> Unit,
 ) {
     fun current(): Boolean {
@@ -81,7 +111,7 @@ internal fun ActiveTripCancellationRecovery(
         return isCurrent() && (currentRole.isBlank() || currentRole == "passenger")
     }
     TripAuthorityContent(::current) {
-        val cancellation = rememberPassengerCancellation(generation, bookingId, isCurrent = ::current) {
+        val cancellation = rememberPassengerCancellation(generation, bookingId, isCurrent = ::current, work = work) {
             if (current()) onChanged()
         }
         if (cancellation.hasPending) cancellation.content?.invoke()
@@ -94,6 +124,7 @@ internal fun rememberPassengerCancellation(
     bookingId: Int? = null,
     status: String? = null,
     isCurrent: () -> Boolean = { true },
+    work: TripCancellationWork? = null,
     onChanged: (BookingDecisionOutcome?) -> Unit,
 ): PassengerCancellationUi {
     val scope = rememberCoroutineScope()
@@ -101,7 +132,7 @@ internal fun rememberPassengerCancellation(
     val changed by rememberUpdatedState(onChanged)
     val liveStatus by rememberUpdatedState(status)
     var pending by remember(generation, bookingId) { mutableStateOf<List<BookingDecision>>(emptyList()) }
-    var busy by remember(generation, bookingId) { mutableStateOf(false) }
+    var localBusy by remember(generation, bookingId) { mutableStateOf(false) }
     var loadError by remember(generation, bookingId) { mutableStateOf(false) }
     var reload by remember(generation, bookingId) { mutableIntStateOf(0) }
     var open by remember(generation, bookingId) { mutableStateOf(false) }
@@ -111,7 +142,10 @@ internal fun rememberPassengerCancellation(
     var outcome by remember(generation, bookingId) { mutableStateOf<BookingDecisionOutcome?>(null) }
     var error by remember(generation, bookingId) { mutableStateOf<Throwable?>(null) }
 
-    fun active() = ApiClient.isCurrentSession(generation) && current()
+    fun active() = scope.isActive && ApiClient.isCurrentSession(generation) && current()
+    fun canSend() = work?.current() ?: active()
+    fun busyNow() = localBusy || work?.busy == true
+    val busy = busyNow()
 
     suspend fun refresh() {
         if (!active()) return
@@ -122,21 +156,21 @@ internal fun rememberPassengerCancellation(
             loadError = false
         }.onFailure { loadError = true }
     }
-    LaunchedEffect(generation, bookingId, reload) { refresh() }
+    LaunchedEffect(generation, bookingId, reload, work?.completion) { refresh() }
     LaunchedEffect(status) {
         if (status == null || terms?.status?.let { it != status } == true) open = false
     }
 
-    fun <T> run(request: suspend () -> Result<T>, accept: (T) -> Unit) {
-        if (busy || !active()) return
-        busy = true
+    fun <T> run(request: suspend () -> Result<T>, surviveHold: Boolean = false, accept: (T) -> Unit) {
+        if (busyNow() || !active()) return
+        localBusy = true
         outcome = null
         error = null
-        scope.launch {
+        val perform: suspend () -> Unit = perform@{
             try {
-                if (!active()) return@launch
+                if (!active()) return@perform
                 val result = request()
-                if (!active()) return@launch
+                if (!active()) return@perform
                 result.onSuccess(accept).onFailure {
                     error = it
                     when ((it as? BookingDecisionFailure)?.problem) {
@@ -146,12 +180,15 @@ internal fun rememberPassengerCancellation(
                     }
                 }
                 refresh()
-            } finally { busy = false }
+            } finally { if (scope.isActive) localBusy = false }
         }
+        if (surviveHold && work != null) {
+            if (!work.launch(perform)) localBusy = false
+        } else scope.launch { perform() }
     }
 
     fun prepare(shortfall: Boolean) {
-        if (busy || pending.isNotEmpty() || !active()) return
+        if (busyNow() || pending.isNotEmpty() || !active()) return
         val id = bookingId ?: return
         val stage = liveStatus ?: return
         if (shortfall && stage != "confirmed") return
@@ -207,10 +244,11 @@ internal fun rememberPassengerCancellation(
             },
             confirmButton = {
                 if (preview != null) TextButton(enabled = !busy, onClick = {
-                    if (liveStatus != preview.status || !active() || busy) return@TextButton
+                    if (liveStatus != preview.status || !active() || busyNow()) return@TextButton
                     val chosen = reason
                     open = false
-                    run({ BookingDecisionApi.cancelPassenger(generation, preview, chosen) }) { apply(it, submitted = true) }
+                    run({ BookingDecisionApi.cancelPassenger(generation, preview, chosen, ::canSend) },
+                        surviveHold = preview.action == BookingDecisionAction.PassengerCancelShortfall) { apply(it, submitted = true) }
                 }) { Text(appText("Да, отменить", "Эйе, кире алырға"), color = CanonRed) }
                 else if (error != null) TextButton(enabled = !busy, onClick = { prepare(checkShortfall) }) {
                     Text(appText("Повторить проверку", "Тикшереүҙе ҡабатлау"))
@@ -236,7 +274,10 @@ internal fun rememberPassengerCancellation(
                     TextButton(enabled = !busy, onClick = { run({ BookingDecisionApi.check(generation, row, false) }) { apply(it) } }) {
                         Text(appText("Проверить запрос", "Һорауҙы тикшереү"))
                     }
-                    TextButton(enabled = !busy, onClick = { run({ BookingDecisionApi.repeat(generation, row) }) { apply(it) } }) {
+                    TextButton(enabled = !busy, onClick = {
+                        run({ BookingDecisionApi.repeat(generation, row, ::canSend) },
+                            surviveHold = row.action == BookingDecisionAction.PassengerCancelShortfall) { apply(it) }
+                    }) {
                         Text(appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау"))
                     }
                     TextButton(enabled = !busy, onClick = { run({ BookingDecisionApi.check(generation, row, true) }) { apply(it) } }) {

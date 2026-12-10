@@ -80,6 +80,11 @@ internal suspend fun restoreBookingSnapshotNavigation(
         vm.activeBookingId.value == booking && vm.selectedRide.value == ride && vm.privateNavigationRevision == revision &&
         ApiClient.isCurrentSession(session) && OfflineTripSnapshots.currentOwner() == owner
     fun currentLive() = currentIdentity() && vm.screen.value.contentScreen() == Screen.ActiveTrip
+    val currentCancellationRoute by rememberUpdatedState({ currentLive() && recoveryRole != "driver" })
+    // Hiding the passport may unmount its content during an explicitly confirmed command.
+    val cancellationWork = remember(owner, booking, session, revision, scope) {
+        TripCancellationWork(scope) { currentCancellationRoute() }
+    }
     AgreedDetourReportDialog(detourReport, ::currentLive, onOpenDetourIncident)
     fun currentReceipt(id: Int) = id > 0 && id == booking && currentIdentity() &&
         (vm.screen.value.contentScreen() == Screen.ActiveTrip ||
@@ -153,7 +158,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
             }, onBack = { if (currentLive()) onBack() },
             cancellationRecovery = {
                 booking?.let { id ->
-                    ActiveTripCancellationRecovery(session, id, { recoveryRole }, ::currentLive) {
+                    ActiveTripCancellationRecovery(session, id, { recoveryRole }, ::currentLive, cancellationWork) {
                         if (navigation.isOpen && currentLive()) {
                             loading = true
                             retry++
@@ -180,7 +185,8 @@ internal suspend fun restoreBookingSnapshotNavigation(
                     onDriverFinished = { id -> if (currentLive()) vm.driverFinishedBooking(id) else false },
                     onSos = { if (currentLive()) onSos() }, onSupport = { if (currentLive()) onSupport() },
                     onTrustedContacts = { if (currentLive()) onTrustedContacts() }, onTripStopped = { if (currentLive()) onTripStopped() },
-                    onOpenReceipt = { if (currentReceipt(it)) onOpenReceipt(it) }, detourReport = detourReport)
+                    onOpenReceipt = { if (currentReceipt(it)) onOpenReceipt(it) }, detourReport = detourReport,
+                    cancellationWork = cancellationWork)
             }
         }
     }

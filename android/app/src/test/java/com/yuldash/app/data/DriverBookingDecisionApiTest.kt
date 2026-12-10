@@ -424,6 +424,30 @@ class DriverBookingDecisionApiTest {
         assertTrue(BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().isEmpty())
     }
 
+    @Test fun shortfallCancellationPreservesTheHeldIntentWhenNavigationChangesBeforeTransport() = runBlocking {
+        val stableScope = "fb735358-4190-4db1-baae-bdf9654829ca"
+        OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(MemoryDiskPreferences(), MemoryDiskPreferences())) { null }
+        OfflineTripSnapshots.activate(7, stableScope, generation())
+        server.enqueue(json("""{"role":"passenger","status":"confirmed"}"""))
+        server.enqueue(json("""{"consequence":"no_penalty","terms_key":"$terms"}"""))
+        val shown = BookingDecisionApi.preparePassengerCancellation(generation(), 21, "confirmed", shortfall = true).getOrThrow()
+        val owner = requireNotNull(OfflineTripSnapshots.currentOwner())
+        val refusal = BookingDecisionApi.cancelPassenger(generation(), shown, "") {
+            assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner, 21))
+            false
+        }.exceptionOrNull() as BookingDecisionFailure
+
+        assertEquals(CommandIntent.Problem.Superseded, refusal.problem)
+        val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
+        assertEquals(BookingDecisionAction.PassengerCancelShortfall, saved.action)
+        val repeatRefusal = BookingDecisionApi.repeat(generation(), saved) { false }.exceptionOrNull() as BookingDecisionFailure
+        assertEquals(CommandIntent.Problem.Superseded, repeatRefusal.problem)
+        assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
+        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner, 21))
+        repeat(3) { assertEquals("GET", request().method) }
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun shortfallCancellationDoesNotPostInProcessOnlyMode() = runBlocking {
         OfflineTripSnapshots.activate(7, null, generation())
         server.enqueue(json("""{"role":"passenger","status":"confirmed"}"""))

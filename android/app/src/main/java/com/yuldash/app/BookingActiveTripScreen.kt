@@ -1389,6 +1389,7 @@ internal fun ActiveTripContent(
     isCurrentParent: (() -> Boolean)?,
     isCurrentReceiptParent: (() -> Boolean)?,
     detourReport: AgreedDetourReportState? = null,
+    cancellationWork: TripCancellationWork? = null,
 ) {
     ResizeWindowForKeyboard()
     val context = LocalContext.current
@@ -1611,7 +1612,7 @@ internal fun ActiveTripContent(
     ActiveTripDetailsRefresh(tripDetails, ::isTripDetailsCurrent, ::loadTripDetails)
     val passengerTripCancellation = rememberActiveTripPassengerCancellation(
         tripSession, bookingId, role, bookingStatus, ::isTripSessionCurrent,
-        onStatus = { acceptBookingStatus(it) }, onRetry = tripDetails::retry,
+        onStatus = { acceptBookingStatus(it) }, onRetry = tripDetails::retry, work = cancellationWork,
     )
 
     // Начальный код и его повтор — один независимый запрос, без истории/деталей/изменений поездки.
@@ -1815,7 +1816,7 @@ internal fun ActiveTripContent(
                 AgreedDetourReportButton(detourReport)
             } } else null,
             cancellationRecovery = {
-                ActiveTripCancellationRecovery(tripSession, bookingId, { role }, ::isTripSessionCurrent) {
+                ActiveTripCancellationRecovery(tripSession, bookingId, { role }, ::isTripSessionCurrent, cancellationWork) {
                     if (isTripDetailsCurrent()) tripDetails.retryUnverified()
                 }
             })

@@ -212,10 +212,12 @@ internal object BookingDecisionApi {
         else -> false
     }
 
-    suspend fun repeat(generation: Long, decision: BookingDecision): Result<BookingDecisionOutcome> =
+    suspend fun repeat(
+        generation: Long, decision: BookingDecision, canSend: () -> Boolean = { true },
+    ): Result<BookingDecisionOutcome> =
         authorized(generation) { owner ->
             val current = use(owner) { store.repeat(owner.account, decision) }.getOrElse { return@authorized Result.failure(it) }
-            send(owner, current)
+            send(owner, current, canSend)
         }
 
     suspend fun check(generation: Long, decision: BookingDecision, close: Boolean): Result<BookingDecisionOutcome> =
@@ -253,7 +255,9 @@ internal object BookingDecisionApi {
             }
         }
 
-    suspend fun cancelPassenger(generation: Long, terms: PassengerCancellationTerms, reason: String): Result<BookingDecisionOutcome> =
+    suspend fun cancelPassenger(
+        generation: Long, terms: PassengerCancellationTerms, reason: String, canSend: () -> Boolean = { true },
+    ): Result<BookingDecisionOutcome> =
         authorized(generation) { owner ->
             if (owner != terms.owner) return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Superseded))
             val action = terms.action
@@ -272,7 +276,7 @@ internal object BookingDecisionApi {
             val snapshot = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms.termsKey, storedReason))
             val decision = use(owner) { store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms.termsKey, storedReason) }
                 .getOrElse { return@authorized Result.failure(it) }
-            send(owner, decision)
+            send(owner, decision, canSend)
         }
 
     private suspend fun updateShortfallPassportHold(
@@ -285,11 +289,16 @@ internal object BookingDecisionApi {
         return OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(ticket, decision.bookingId, decision.key, held)
     }
 
-    private suspend fun send(owner: BookingCommandApi.CommandOwner, decision: BookingDecision): Result<BookingDecisionOutcome> {
+    private suspend fun send(
+        owner: BookingCommandApi.CommandOwner, decision: BookingDecision, canSend: () -> Boolean = { true },
+    ): Result<BookingDecisionOutcome> {
         val snap = CommandFingerprint.create(decision.action.scope, decision.bookingId.toLong(), body(decision.action, decision.termsKey, decision.reason))
         require(snap.payloadHash == decision.hash)
-        if (decision.action == BookingDecisionAction.PassengerCancelShortfall && !updateShortfallPassportHold(owner, decision, held = true)) {
-            return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
+        if (decision.action == BookingDecisionAction.PassengerCancelShortfall) {
+            if (!updateShortfallPassportHold(owner, decision, held = true)) {
+                return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Storage))
+            }
+            if (!canSend()) return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Superseded))
         }
         val path = "/bookings/" + decision.bookingId + "/commands/v1/" + decision.action.endpoint
         val response = request(owner, "POST", path, snap.wireBody, decision.key).mapCatching {
