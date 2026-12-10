@@ -774,7 +774,7 @@ def test_shared_visit_order_configuration_is_optional_and_strict(axis, damage):
             _order_policy(raw)
 
 
-@pytest.mark.parametrize("minimum", [True, "2", 2.5, None, 0, -2, 2_147_483_648])
+@pytest.mark.parametrize("minimum", [True, "2", 2.5, 0, -2, 2_147_483_648])
 def test_shared_visit_order_rejects_invalid_minimum(axis, minimum):
     raw = _axis_config(_ordered_axis(axis))
     raw["shared_visit_orders"] = [{
@@ -784,3 +784,15 @@ def test_shared_visit_order_rejects_invalid_minimum(axis, minimum):
     }]
     with pytest.raises(DetourMeasurementUnavailable):
         _order_policy(raw)
+
+
+@pytest.mark.parametrize("minimum", [None, 2])
+def test_shared_visit_order_accepts_serialized_minimum(axis, minimum):
+    raw = _axis_config(_ordered_axis(axis))
+    raw["shared_visit_orders"] = [{
+        "edge": list(VISIT_ORDER.edge), "branch_id": VISIT_ORDER.branch_id,
+        "forward_landmark_ids": list(VISIT_ORDER.forward), "reverse_landmark_ids": list(VISIT_ORDER.reverse),
+        "minimum_travelers": minimum,
+    }]
+    order, = _order_policy(raw).axes[0].shared_visit_orders
+    assert order == replace(VISIT_ORDER, minimum_travelers=minimum)

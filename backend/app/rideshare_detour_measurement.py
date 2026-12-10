@@ -121,7 +121,7 @@ def _shared_visit_orders(raw: object) -> tuple[SharedAddressVisitOrder, ...]:
         minimum = value.get("minimum_travelers")
         if set(forward) != set(reverse):
             raise _unavailable()
-        if "minimum_travelers" in value and (type(minimum) is not int or not 0 < minimum <= 2_147_483_647):
+        if minimum is not None and (type(minimum) is not int or not 0 < minimum <= 2_147_483_647):
             raise _unavailable()
         orders.append(SharedAddressVisitOrder(
             (_name(start), _name(end)), _shared_branch_id(value["branch_id"]), forward, reverse, minimum,
