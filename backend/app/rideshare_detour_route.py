@@ -54,11 +54,20 @@ class AddressSlot:
 
 
 @dataclass(frozen=True)
+class SharedAddressVisitOrder:
+    edge: tuple[str, str]
+    branch_id: str
+    forward: tuple[int, ...]
+    reverse: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class AddressAxis:
     """Server-owned ordered anchors and supported insertion edges."""
 
     anchors: tuple[RoadAnchor, ...]
     slots: tuple[AddressSlot, ...]
+    shared_visit_orders: tuple[SharedAddressVisitOrder, ...] = ()
 
 
 _PlaceKey = tuple[str, str]
@@ -198,19 +207,69 @@ def _validated_axis(
     return route, points, reverse, _slot_splits(axis.slots, axis_places, catalog)
 
 
+def _shared_members_by_edge(
+    slots: dict[tuple[_PlaceKey, DetourKind], tuple[int, AddressSlot]],
+) -> dict[tuple[int, str], set[int]]:
+    owners: dict[tuple[int, int], str] = {}
+    members: dict[tuple[int, str], set[int]] = {}
+    for split, slot in slots.values():
+        for branch in slot.shared_branches:
+            members.setdefault((split, branch.branch_id), set()).update(branch.landmark_ids)
+            for landmark_id in branch.landmark_ids:
+                if owners.setdefault((split, landmark_id), branch.branch_id) != branch.branch_id:
+                    raise _unavailable()
+    return members
+
+
 def select_shared_address_axis(ride: Ride, catalog: dict, axes: tuple[AddressAxis, ...]) -> AddressAxis:
     """Require a valid route and shared slots even for a snapshot with no members."""
     axis = select_address_axis(ride, catalog, axes)
     _, _, _, slots = _validated_axis(ride, catalog, axis)
-    if not any(slot.shared_branches for _, slot in slots.values()):
+    if not _shared_members_by_edge(slots):
         raise _unavailable()
-    branches_by_edge: dict[tuple[int, int], str] = {}
-    for split, slot in slots.values():
-        for branch in slot.shared_branches:
-            for landmark_id in branch.landmark_ids:
-                if branches_by_edge.setdefault((split, landmark_id), branch.branch_id) != branch.branch_id:
-                    raise _unavailable()
     return axis
+
+
+def resolve_shared_visit_order(
+    ride: Ride, catalog: dict, axis: AddressAxis, passage: tuple[str, str, int],
+) -> tuple[int, ...]:
+    """Read a configured order only for the matching, current directed passage."""
+    route, points, reverse, slots = _validated_axis(ride, catalog, axis)
+    branch_id, fingerprint, directed_split = passage
+    if type(directed_split) is not int or not 0 < directed_split < len(points):
+        raise _unavailable()
+    forward_route = route[::-1] if reverse else route
+    edge_splits = {edge: split for split, edge in enumerate(zip(forward_route[:-1], forward_route[1:], strict=True), 1)}
+    members_by_edge = _shared_members_by_edge(slots)
+    orders: dict[tuple[int, str], SharedAddressVisitOrder] = {}
+    for order in axis.shared_visit_orders:
+        edge = tuple(_place_key(place, catalog) for place in order.edge)
+        split = edge_splits.get(edge)
+        if split is None:
+            raise _unavailable()
+        key = (split, order.branch_id)
+        expected = members_by_edge.get(key)
+        if (not expected or key in orders or any(
+            len(ids) != len(expected) or any(type(landmark_id) is not int for landmark_id in ids) or set(ids) != expected
+            for ids in (order.forward, order.reverse)
+        )):
+            raise _unavailable()
+        orders[key] = order
+
+    forward_split = len(points) - directed_split if reverse else directed_split
+    key = (forward_split, branch_id)
+    order = orders.get(key)
+    if order is None:
+        raise _unavailable()
+    directed_points = points[::-1] if reverse else points
+    context = AddressRouteContext(
+        directed_points[:directed_split], directed_points[directed_split:],
+        shared_branch=SharedAddressBranch(branch_id, tuple(sorted(members_by_edge[key]))),
+    )
+    expected_passage = context.shared_branch_passage(route)
+    if expected_passage is None or expected_passage["route_fingerprint"] != fingerprint:
+        raise _unavailable()
+    return order.reverse if reverse else order.forward
 
 
 def resolve_address_slot(
@@ -378,6 +437,7 @@ def prepare_address_detour_snapshot(
         axis=AddressAxis(
             tuple(RoadAnchor(anchor.place, anchor.point) for anchor in axis.anchors),
             tuple(AddressSlot(slot.stop, slot.kind, slot.edge, slot.area, slot.shared_branches) for slot in axis.slots),
+            axis.shared_visit_orders,
         ),
         raw_proposal=raw_proposal,
         pin=pin,
