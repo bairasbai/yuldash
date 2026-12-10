@@ -40,9 +40,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
@@ -229,11 +232,11 @@ private fun ConfirmedPassengerControls(
     val onRefused: (ApiException) -> Unit = { e -> terms.afterRefusal(e.detailCode, e.detail)?.let { terms = it } }
     val slot = noShowSlot(terms.needsArriving, open)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+        BoardingActionLayout {
             AppButton(
                 text = appText("Сел", "Ултырҙы"),
                 onClick = onMark,
-                modifier = Modifier.weight(1f).testTag("driverBoardedButton"),
+                modifier = Modifier.testTag("driverBoardedButton"),
                 style = AppButtonStyle.Secondary,
                 icon = Icons.Default.Check,
                 loading = marking,
@@ -243,7 +246,6 @@ private fun ConfirmedPassengerControls(
             )
             AnimatedContent(
                 targetState = slot == NoShowSlot.Arriving,
-                modifier = Modifier.weight(1f),
                 transitionSpec = { fadeIn(tween(CanonMotion.NORMAL)) togetherWith fadeOut(tween(CanonMotion.QUICK)) },
                 label = "noShowSlot",
             ) { arriving ->
@@ -284,6 +286,32 @@ private fun ConfirmedPassengerControls(
                     NoShowWaitNote(terms.noShowAt)
                 }
             }
+        }
+    }
+}
+
+/** Сохраняет состояние обеих кнопок при изменении ширины карточки. */
+@Composable
+private fun BoardingActionLayout(content: @Composable () -> Unit) {
+    Layout(content = content, modifier = Modifier.fillMaxWidth()) { (boarded, other), constraints ->
+        val gap = CanonSpace.sm.roundToPx()
+        val minimumButtonWidth = maxOf(
+            boarded.maxIntrinsicWidth(Constraints.Infinity),
+            other.maxIntrinsicWidth(Constraints.Infinity),
+        )
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else minimumButtonWidth * 2 + gap
+        val halfWidth = (width - gap).coerceAtLeast(0) / 2
+        val stacked = halfWidth < minimumButtonWidth
+        val buttonWidth = if (stacked) width else halfWidth
+        val buttonBounds = Constraints.fixedWidth(buttonWidth).copy(maxHeight = constraints.maxHeight)
+        val first = boarded.measure(buttonBounds)
+        val second = other.measure(buttonBounds)
+        val secondTop = if (stacked && second.height > 0) first.height + gap else 0
+        val height = maxOf(first.height, secondTop + second.height)
+
+        layout(width, constraints.constrainHeight(height)) {
+            first.placeRelative(0, 0)
+            second.placeRelative(if (stacked) 0 else halfWidth + gap, secondTop)
         }
     }
 }
