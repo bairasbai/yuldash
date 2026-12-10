@@ -160,6 +160,7 @@ Android `ApiException.detailCode` различают выключенный сп
 | `TripChatWiring.kt` | связка `TripChatConnection` и состояния чата, тексты, `tripChatMutationFailure` | `TripChatState.kt` (598 строк из 600) |
 | `DriverPassengerRow.kt` | `PassengerStarsRating`, `passengerRatingText` («4,8» и в «Пассажирах», и в «Ждут подтверждения») | `ProfileScreen.kt` |
 | `RideshareBoarding.kt` | карточка кода посадки | `BookingActiveTripScreen.kt` |
+| `ConfirmedPassengerControls.kt` | действия с посадкой и неявкой в карточке водителя | `RideshareBoarding.kt` |
 | `ActiveTripDetourUi.kt` | привязка действий заезда к роли и состоянию экрана поездки | `BookingActiveTripScreen.kt` |
 
 ## Попутка: безопасная отложенная отправка и выбор даты на языке приложения — 19.10.2026

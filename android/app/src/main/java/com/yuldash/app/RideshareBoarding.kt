@@ -3,12 +3,6 @@ package com.yuldash.app
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Info
@@ -58,7 +51,6 @@ import com.yuldash.app.data.BoardingResult
 import com.yuldash.app.data.BookingDecisionAction
 import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.NoShowTerms
-import com.yuldash.app.data.afterRefusal
 import com.yuldash.app.data.TripReceiptDto
 import com.yuldash.app.data.boardingUndoSecondsUntil
 import kotlinx.coroutines.CoroutineScope
@@ -183,107 +175,6 @@ internal fun DriverBoardingControls(
             )
             "no_show" -> NoShowSentNote()
             else -> Box(Modifier)   // ждёт ответа / закрыта — ни посадке, ни неявке не место
-        }
-    }
-}
-
-/** Что стоит справа от «Сел» у подтверждённого пассажира. */
-internal enum class NoShowSlot { Arriving, Waiting, Ready }
-
-/**
- * Решение без часов и сети: поездка с остановками ждёт «Подъезжаю» — «Подъезжаю»; срок не наступил —
- * неактивная «Не пришёл» и подпись «можно отметить с …»; наступил или его нет — «Не пришёл».
- */
-internal fun noShowSlot(needsArriving: Boolean, open: Boolean): NoShowSlot = when {
-    needsArriving -> NoShowSlot.Arriving
-    open -> NoShowSlot.Ready
-    else -> NoShowSlot.Waiting
-}
-
-/** «Сел» сохраняет ширину при смене действий справа. Сроки берём из ответов сервера. */
-@Composable
-private fun ConfirmedPassengerControls(
-    bookingId: Int,
-    noShowAt: String?,
-    noShowNeedsArriving: Boolean,
-    arrivingOpensAt: String?,
-    initialNoShowTerms: NoShowTerms?,
-    marking: Boolean,
-    blocked: Boolean,
-    onMark: () -> Unit,
-    onNoShow: suspend () -> Result<BookingDecisionOutcome>,
-    onNoShowSent: () -> Unit,
-    onBoarded: (undoSec: Int) -> Unit,
-) {
-    val initialCall = initialNoShowTerms?.controlCall
-    var terms by remember(bookingId, noShowAt, noShowNeedsArriving, arrivingOpensAt, initialCall?.epoch, initialCall?.started) {
-        mutableStateOf(initialNoShowTerms ?: NoShowTerms(noShowAt = noShowAt, needsArriving = noShowNeedsArriving, arrivingOpensAt = arrivingOpensAt))
-    }
-    val opensAt = remember(terms) { terms.opensAtMs() }
-    val legacyOpen by rememberNoShowOpen(opensAt)
-    val call = terms.controlCall
-    val open = if (call == null) legacyOpen else call.started && rememberControlCallOpen(call.eligibleAtElapsedMs)
-    // «Подъезжаю» — не раньше чем за 30 минут до выезда (приёмка PR184); часы тикают, только пока ждём её.
-    val arrivingAt = remember(terms) { if (terms.needsArriving) terms.arrivingOpensAtMs() else null }
-    val arrivingOpen by rememberNoShowOpen(arrivingAt)
-    val onRefused: (ApiException) -> Unit = { e -> terms.afterRefusal(e.detailCode, e.detail)?.let { terms = it } }
-    val slot = noShowSlot(terms.needsArriving, open)
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-            AppButton(
-                text = appText("Сел", "Ултырҙы"),
-                onClick = onMark,
-                modifier = Modifier.weight(1f).testTag("driverBoardedButton"),
-                style = AppButtonStyle.Secondary,
-                icon = Icons.Default.Check,
-                loading = marking,
-                enabled = !blocked,
-                fillWidth = false,
-                height = 48.dp,
-            )
-            AnimatedContent(
-                targetState = slot == NoShowSlot.Arriving,
-                modifier = Modifier.weight(1f),
-                transitionSpec = { fadeIn(tween(CanonMotion.NORMAL)) togetherWith fadeOut(tween(CanonMotion.QUICK)) },
-                label = "noShowSlot",
-            ) { arriving ->
-                if (arriving) {
-                    ArrivingButton(
-                        bookingId,
-                        onArrived = { terms = it },
-                        modifier = Modifier.fillMaxWidth().testTag("driverArrivingButton"),
-                        locked = !arrivingOpen || blocked || marking,
-                        onRefused = onRefused,
-                    )
-                } else {
-                    if (call?.started == false) return@AnimatedContent
-                    NoShowButton(
-                        bookingId = bookingId,
-                        send = onNoShow,
-                        onSent = onNoShowSent,
-                        onBoarded = onBoarded,
-                        modifier = Modifier.fillMaxWidth(),
-                        locked = slot == NoShowSlot.Waiting || blocked || marking,
-                        onRefused = onRefused,
-                    )
-                }
-            }
-        }
-        if (!terms.needsArriving && call?.started == false) {
-            ControlCallAction(bookingId, terms, blocked || marking, { terms = it })
-        }
-        AnimatedVisibility(
-            visible = slot != NoShowSlot.Ready && (terms.needsArriving || call?.started != false),
-            enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(tween(CanonMotion.NORMAL)),
-            exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(tween(CanonMotion.NORMAL)),
-        ) {
-            AnimatedContent(targetState = terms.needsArriving, label = "noShowNote") { needs ->
-                if (needs) {
-                    NoShowNeedsArrivingNote(arrivingFrom = terms.arrivingOpensAt.takeIf { !arrivingOpen })
-                } else {
-                    NoShowWaitNote(terms.noShowAt)
-                }
-            }
         }
     }
 }
