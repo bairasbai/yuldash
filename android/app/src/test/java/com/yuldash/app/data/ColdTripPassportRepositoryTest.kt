@@ -99,7 +99,7 @@ class ColdTripPassportRepositoryTest {
                 f.repo.setShortfallCancellationHold(ticket, 11, "cmd1-older-writer", held = true)
             }
             assertTrue(f.repo.shortfallCancellationHeld(f.owner, 11))
-            assertFalse(f.gate.allowsPrivate(f.owner, 11, candidate.permit.fingerprint))
+            assertFalse(f.gate.allowsPrivate(f.owner, 11, requireNotNull(candidate.permit.fingerprint)))
             assertFalse(request.isCompleted)
             request
         } finally {
