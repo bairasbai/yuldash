@@ -7,14 +7,17 @@ from queue import Queue
 
 import httpx
 import pytest
+from fastapi import Response
 from sqlalchemy import text
 from sqlmodel import Session, select
 
 from app import geo, rideshare_detour, rideshare_detour_contribution_measurement, rideshare_detour_shared_measurement
 from app import rideshare_detour_contribution_observation, rideshare_detour_contribution_scheduler
+from app.config import settings
 from app.db import engine
-from app.models import Booking
+from app.models import Booking, BookingStatus, Ride, RideStatus, User
 from app.ride_departure import prepare_departure_under_ride_lock
+from app.routers.meeting import detour_state
 from app.rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
 from app.rideshare_detour_contribution_observation import store_detour_contribution_observation
 from app.rideshare_detour_contribution_measurement import (
@@ -25,6 +28,7 @@ from app.rideshare_detour_observation import record_detour_observation_under_rid
 from app.rideshare_detour_scheduled_policy import active_scheduled_policy, activate_scheduled_detour_policy
 from app.rideshare_detour_scheduled_seal import seal_observed_detour_group_under_ride_lock
 from app.rideshare_detour_snapshot import lock_detour_snapshot_ride, read_detour_snapshot
+from app.rideshare_detour_snapshot_models import DetourGroupSnapshotMember
 from test_rideshare_detour_joint_authority import current_joint, postgres  # noqa: F401
 from test_rideshare_detour_joint_cap import joint_case  # noqa: F401
 from test_rideshare_detour_joint_driver import _consent, _prepared, _show_offer, _store, joint_offer  # noqa: F401
@@ -397,3 +401,176 @@ def test_scheduled_seal_and_departure_keep_the_first_fixed_amount(contribution_c
         finally:
             holder.rollback()
         assert retry.result(timeout=5) == (first_time, first_reason, 10)
+
+
+def _sealed_for_reader(case, monkeypatch, minimum):
+    if minimum is not None:
+        _set_minimum(case, minimum)
+    _confirm(case)
+    _record_composition(case)
+    transport, _ = _transport()
+    measured = _measure(case, transport)
+    assert measured is not None
+    with Session(engine) as session, session.begin():
+        price = store_detour_contribution_observation(session, measured, config=case.config)
+        assert price is not None
+        identifier = price.id
+    case.clock[0] = measured.capture.cutoff_at + timedelta(seconds=1)
+    with Session(engine) as session, session.begin():
+        ride = lock_detour_snapshot_ride(session, case.ride_id)
+        assert seal_observed_detour_group_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
+    monkeypatch.setattr(settings, "rideshare_detour_contribution_observation_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_detour_contribution_read_enabled", True)
+    return identifier
+
+
+def _query_contribution(client, case, role="passenger"):
+    auth = case.actors[role]["auth"] if role else {}
+    return client.get(f"/bookings/{case.booking_id}/detour", headers=auth)
+
+
+@postgres
+@pytest.mark.parametrize(("minimum", "status", "split", "share"), [
+    (None, "unknown", True, None),
+    (3, "shortfall", True, None),
+    (2, "met", True, 10),
+    (1, "met", False, None),
+])
+def test_contribution_is_private_and_display_amount_requires_a_met_minimum(
+    client, contribution_case, monkeypatch, minimum, status, split, share,
+):
+    case = contribution_case
+    original = _original_terms(case)
+    identifier = _sealed_for_reader(case, monkeypatch, minimum)
+    if not split:
+        with Session(engine) as session, session.begin():
+            price = session.get(DetourContributionObservation, identifier)
+            price.split_available = False
+            entry = session.get(DetourContributionObservationMember, (identifier, case.booking_id))
+            entry.amount_rubles = None
+
+    expected = [{
+        "sides": ["pickup", "dropoff"], "confirmed_travelers": 2, "minimum_travelers": minimum,
+        "minimum_status": status, "total_rubles": 10, "maximum_rubles": 10,
+        "split_available": split, "share_rubles": share,
+    }]
+    for role in ("passenger", "driver"):
+        response = _query_contribution(client, case, role)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert response.json()["contributions"] == expected
+    assert _query_contribution(client, case, "other").status_code == 403
+    assert _query_contribution(client, case, None).status_code == 401
+
+    monkeypatch.setattr(settings, "rideshare_detour_contribution_read_enabled", False)
+    legacy = _query_contribution(client, case)
+    assert legacy.status_code == 200 and "contributions" not in legacy.json()
+    assert _original_terms(case) == original
+
+
+@postgres
+@pytest.mark.parametrize("change", ["pickup_id", "dropoff_version", "snapshot", "departed", "legacy", "terms"])
+def test_contribution_hides_unavailable_evidence(client, contribution_case, monkeypatch, change):
+    case = contribution_case
+    identifier = _sealed_for_reader(case, monkeypatch, 2)
+    assert _query_contribution(client, case).json()["contributions"]
+    with Session(engine) as session, session.begin():
+        if change in ("pickup_id", "dropoff_version"):
+            booking = session.get(Booking, case.booking_id)
+            terms = rideshare_detour.agreements(booking)
+            if change == "pickup_id":
+                terms["pickup"]["proposal_id"] = "changed"
+            else:
+                terms["dropoff"]["proposal_version"] += 1
+            booking.detour_agreements_json = json.dumps(terms)
+        elif change == "snapshot":
+            member = session.exec(select(DetourGroupSnapshotMember).where(
+                DetourGroupSnapshotMember.booking_id == case.booking_id,
+            )).one()
+            session.delete(member)
+        elif change == "legacy":
+            proof = session.get(DetourContributionObservation, identifier)
+            proof.minimum_travelers = None
+            proof.confirmed_travelers = None
+        elif change == "terms":
+            session.get(Ride, case.ride_id).terms_version += 1
+        else:
+            session.get(Ride, case.ride_id).actual_departed_at = case.clock[0]
+    response = _query_contribution(client, case)
+    assert response.status_code == 200 and response.json()["contributions"] == []
+
+
+@postgres
+@pytest.mark.parametrize("terminal", ["cancelled_booking", "done_ride", "boarded"])
+def test_contribution_does_not_offer_actions_after_its_active_phase(client, contribution_case, monkeypatch, terminal):
+    case = contribution_case
+    _sealed_for_reader(case, monkeypatch, 2)
+    assert _query_contribution(client, case).json()["contributions"]
+    with Session(engine) as session, session.begin():
+        if terminal == "done_ride":
+            session.get(Ride, case.ride_id).status = RideStatus.done
+        else:
+            booking = session.get(Booking, case.booking_id)
+            if terminal == "cancelled_booking":
+                booking.status = BookingStatus.cancelled
+            else:
+                booking.status = BookingStatus.onboard
+                booking.onboard_at = case.clock[0]
+
+    response = _query_contribution(client, case)
+    if terminal == "cancelled_booking":
+        assert response.status_code == 404 and "contributions" not in response.json()
+    else:
+        assert response.status_code == 200 and response.json()["contributions"] == []
+
+
+@postgres
+def test_cancelling_a_neighbour_does_not_recalculate_the_frozen_contribution(client, contribution_case, monkeypatch):
+    case = contribution_case
+    identifier = _sealed_for_reader(case, monkeypatch, 3)
+    with Session(engine) as session, session.begin():
+        price = session.get(DetourContributionObservation, identifier)
+        price.member_count = 2
+        price.confirmed_travelers = 3
+
+        original = session.get(DetourContributionObservationMember, (identifier, case.booking_id))
+        values = original.model_dump()
+        values.update(booking_id=case.neighbor_id, traveler_count=1, amount_rubles=0)
+        session.add(DetourContributionObservationMember(**values))
+
+        sealed = session.exec(select(DetourGroupSnapshotMember).where(
+            DetourGroupSnapshotMember.booking_id == case.booking_id,
+        )).one()
+        values = sealed.model_dump()
+        values.update(booking_id=case.neighbor_id, traveler_count=1)
+        session.add(DetourGroupSnapshotMember(**values))
+    before = _query_contribution(client, case).json()["contributions"]
+    assert len(before) == 1 and before[0]["confirmed_travelers"] == 3
+
+    with Session(engine) as session, session.begin():
+        session.get(Booking, case.neighbor_id).status = BookingStatus.cancelled
+
+    assert _query_contribution(client, case).json()["contributions"] == before
+
+
+@postgres
+def test_contribution_http_read_waits_for_the_actual_departure(contribution_case, monkeypatch):
+    case = contribution_case
+    _sealed_for_reader(case, monkeypatch, 2)
+    waiting = Queue()
+
+    def read(session):
+        user = session.get(User, case.actors["passenger"]["id"])
+        return detour_state(case.booking_id, Response(), user, session)["contributions"]
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
+        pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        ride = lock_detour_snapshot_ride(holder, case.ride_id)
+        assert ride is not None
+        request = pool.submit(_contend, waiting, read)
+        try:
+            _wait_on_holder(holder, pid, waiting, request)
+            ride.actual_departed_at = case.clock[0]
+            holder.commit()
+        finally:
+            holder.rollback()
+        assert request.result(timeout=5) == []

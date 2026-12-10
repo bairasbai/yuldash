@@ -124,6 +124,7 @@ class Settings(BaseSettings):
     rideshare_detour_cap_http_enabled: bool = False
     rideshare_detour_joint_cap_enabled: bool = False
     rideshare_detour_contribution_observation_enabled: bool = False
+    rideshare_detour_contribution_read_enabled: bool = False
     rideshare_detour_cap_rate_generation: StrictInt | str | None = None
     rideshare_detour_cap_rubles_per_km: StrictInt | str | None = None
     rideshare_detour_cap_quote_seconds: StrictInt | str | None = None
