@@ -148,10 +148,10 @@ export function fetchRides(signal?: AbortSignal, q?: RidesQuery): Promise<Ride[]
  * Карточка поездки (GET /rides/{id}) — публичная. Токен (если есть) уходит с запросом:
  * по нему сервер решает, показывать ли «только для своих» и заблокированного водителя.
  */
-export async function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
+export function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
   const bookingClockStartMs = performance.now();
-  const ride = await apiGet<Ride>(`/rides/${id}`, { signal, cache: "no-store" });
-  return typeof ride.requires_manual_confirmation === "boolean" ? { ...ride, bookingClockStartMs } : ride;
+  return apiGet<Ride>(`/rides/${id}`, { signal, cache: "no-store" }).then(ride =>
+    typeof ride.requires_manual_confirmation === "boolean" ? { ...ride, bookingClockStartMs } : ride);
 }
 
 // ================================================================

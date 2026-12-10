@@ -29,7 +29,7 @@ import { IconArrow, IconCheck } from "./Icons";
 import { YuStar, YuWomenOnly, YuLuggage, YuChildSeat } from "./BrandIcons";
 import { FrontSeatChoice, SeatBadges } from "./SeatOptions";
 import { useSheetExit } from "./useSheetExit";
-import { useRideBookingMode } from "./useRideBookingMode";
+import { isBookingTimingValid, useRideBookingMode } from "./useRideBookingMode";
 import { frontSeatState } from "../utils/seatOptions";
 import { initialSegment, keepDropoffAfterPickup, routePlaces, segmentReady, withoutRideMatch, seatsOnSpan, segmentPriceRub } from "../utils/pickupStops";
 import { DropoffStopChoice, PickupStopChoice, BookingSegmentNote } from "./PickupStopChoice";
@@ -122,7 +122,9 @@ export default function RideSheet({
   );
   const [payAmount, setPayAmount] = useState("");
   const [payMethodsStatus, setPayMethodsStatus] = useState<"ready" | "loading" | "error">("ready");
-  const [bookingModeStatus, setBookingModeStatus] = useState<"ready" | "loading" | "error">("ready");
+  const hasBookingTiming = typeof ride.requires_manual_confirmation === "boolean";
+  const [bookingModeStatus, setBookingModeStatus] = useState<"ready" | "loading" | "error">(hasBookingTiming ? "loading" : "ready");
+  const modeRead = useRef(0);
   const [largeBaggage, setLargeBaggage] = useState(acceptedSelection?.largeBaggage ?? initialGuestOptions?.largeBaggage ?? false);
   const [baggageSeats, setBaggageSeats] = useState(acceptedSelection?.baggageSeats ?? initialGuestOptions?.baggageSeats ?? 0);
   const [compositionDenied, setCompositionDenied] = useState(false);
@@ -213,14 +215,23 @@ export default function RideSheet({
   }
 
   useEffect(() => {
-    if (!newBookingOpen || ownBooking || bookingModeStatus !== "ready" || typeof ride.requires_manual_confirmation !== "boolean") return;
+    if (!newBookingOpen || ownBooking || unresolved || !hasBookingTiming) return;
     const controller = new AbortController();
     const refreshMode = () => {
       if (document.visibilityState !== "visible" || !mounted.current || bookingInFlight.current) return;
+      const attempt = ++modeRead.current;
+      const current = () => modeRead.current === attempt && mounted.current && !controller.signal.aborted &&
+        ownerGeneration === getSessionGeneration() && selectionOwner.current === ownerGeneration + ":" + ride.id;
+      setBookingModeStatus("loading");
       void fetchRide(ride.id, controller.signal).then(fresh => {
-        if (mounted.current && !controller.signal.aborted && ownerGeneration === getSessionGeneration() &&
-            selectionOwner.current === ownerGeneration + ":" + ride.id && !bookingInFlight.current) setFreshRide(fresh);
-      }).catch(() => {});
+        if (!current()) return;
+        if (!isBookingTimingValid(fresh)) {
+          setBookingModeStatus("error");
+          return;
+        }
+        setFreshRide(fresh);
+        setBookingModeStatus("ready");
+      }).catch(() => { if (current()) setBookingModeStatus("error"); });
     };
     refreshMode();
     document.addEventListener("visibilitychange", refreshMode);
@@ -228,7 +239,7 @@ export default function RideSheet({
       controller.abort();
       document.removeEventListener("visibilitychange", refreshMode);
     };
-  }, [newBookingOpen, ownBooking, ownerGeneration, ride.id, ride.requires_manual_confirmation, bookingModeStatus]);
+  }, [newBookingOpen, ownBooking, ownerGeneration, ride.id, hasBookingTiming, unresolved]);
 
   function updateRideTerms(code?: string | null, signal?: AbortSignal) {
     if (code === BOOKING_TRAVELER_COUNT_UNAVAILABLE) {
@@ -237,6 +248,7 @@ export default function RideSheet({
     }
     const paymentChanged = code === "pay_method_not_accepted";
     const modeChanged = code === "booking_mode_changed";
+    const modeAttempt = modeChanged ? ++modeRead.current : undefined;
     if (!["pay_method_not_accepted", "price_changed", "ride_terms_changed", "seats_not_enough", "front_seat_taken", "booking_traveler_women_only",
       "booking_traveler_no_minors", "ride_boarding_closed", "booking_mode_changed"].includes(code ?? "")) return;
     const active = () => mounted.current && !signal?.aborted && ownerGeneration === getSessionGeneration() &&
@@ -244,7 +256,11 @@ export default function RideSheet({
     if (paymentChanged) setPayMethodsStatus("loading");
     if (modeChanged) setBookingModeStatus("loading");
     void fetchRide(ride.id, signal).then(fresh => {
-      if (!active()) return;
+      if (!active() || (modeChanged && modeRead.current !== modeAttempt)) return;
+      if (modeChanged && !isBookingTimingValid(fresh)) {
+        setBookingModeStatus("error");
+        return;
+      }
       setFreshRide(fresh);
       if (modeChanged) setBookingModeStatus("ready");
       if (paymentChanged) {
@@ -252,7 +268,7 @@ export default function RideSheet({
         setPayMethodsStatus("ready");
       }
     }).catch(() => {
-      if (modeChanged && active()) setBookingModeStatus("error");
+      if (modeChanged && active() && modeRead.current === modeAttempt) setBookingModeStatus("error");
       if (paymentChanged && active()) setPayMethodsStatus("error");
     });
   }

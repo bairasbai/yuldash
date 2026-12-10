@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -13,28 +14,47 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.RideBookingTiming
 
+internal enum class BookingTimingStatus { Loading, Ready, Error }
+
+internal data class BookingTimingForm(
+    val timing: RideBookingTiming?,
+    val status: BookingTimingStatus,
+    val refresh: () -> Unit,
+)
+
 @Composable
-internal fun rememberBookingTiming(ride: Ride?): RideBookingTiming? {
+internal fun rememberBookingTiming(ride: Ride?, exactRetry: Boolean): BookingTimingForm {
     val rideId = ride?.id?.toIntOrNull()
     val initial = ride?.bookingTiming
     val session = ApiClient.queueSessionGeneration()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val expected = rideId != null && initial != null && !exactRetry
     var timing by remember(rideId, initial, session) { mutableStateOf(initial) }
-    LaunchedEffect(rideId, initial, session, lifecycle) {
-        if (rideId != null && initial != null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    var status by remember(rideId, expected, session) {
+        mutableStateOf(if (expected) BookingTimingStatus.Loading else BookingTimingStatus.Ready)
+    }
+    var request by remember(rideId, session) { mutableIntStateOf(0) }
+    LaunchedEffect(rideId, initial, session, lifecycle, expected, request) {
+        if (!expected || rideId == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            status = BookingTimingStatus.Loading
             val started = SystemClock.elapsedRealtime()
-            ApiClient.getRide(rideId, expectedGeneration = session).onSuccess { fresh ->
-                val roundTripMs = SystemClock.elapsedRealtime() - started
-                ApiClient.runIfUnchangedSession(session) {
+            val fresh = ApiClient.getRide(rideId, expectedGeneration = session).getOrNull()
+            val roundTripMs = SystemClock.elapsedRealtime() - started
+            ApiClient.runIfUnchangedSession(session) {
+                val next = fresh?.bookingTiming
+                if (fresh == null || (fresh.directBookingPolicyV52 && next?.valid != true)) {
+                    status = BookingTimingStatus.Error
+                } else {
                     val previous = timing
-                    val next = fresh.bookingTiming
                     timing = next?.copy(instantEndsAtMs = next.instantEndsAtMs?.let { end ->
                         val earlier = previous?.takeIf { it.cutoffUtc == next.cutoffUtc }?.instantEndsAtMs
                         minOf(end - roundTripMs, earlier ?: Long.MAX_VALUE)
                     })
+                    status = BookingTimingStatus.Ready
                 }
             }
         }
     }
-    return timing
+    return BookingTimingForm(timing, status, refresh = { request++ })
 }

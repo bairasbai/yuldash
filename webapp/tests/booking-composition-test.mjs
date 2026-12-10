@@ -197,7 +197,7 @@ for (const [body, expectedPath] of [
 {
   const form = globalThis.__bookingPartyForm = { sent: [], deny: true };
   const Sheet = await bundleComponent("src/components/RideSheet.tsx", {
-    real: ["/utils/pickupStops", "/featureRules", "/utils/bookingComposition", "/utils/bookingCommandLabels"],
+    real: ["/utils/pickupStops", "/featureRules", "/utils/bookingComposition", "/utils/bookingCommandLabels", "/useRideBookingMode"],
     mocks: {
       "/i18n/lang": langMock("ru"),
       "/api/client": 'export class ApiError extends Error {}; export const getSessionGeneration = () => "booking-party";',

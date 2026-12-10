@@ -524,7 +524,8 @@ internal fun BookingScreen(
         (guardianName.isNotBlank() && guardianPhone.isNotBlank())
     val travelerReady = !forAnother || (!ride.womenOnly &&
         (onGuestBooking != null || normalizedBookingTravelerName(travelerName) != null))
-    val timing = rememberBookingTiming(if (bookingId == null) ride else null)
+    val timingForm = rememberBookingTiming(if (bookingId == null) ride else null, recovery?.retry == true)
+    val timing = timingForm.timing?.takeIf { it.valid }
     val personalReview = ride.directBookingPolicyV52 && (largeBaggage || routeDetour || boardingAssistance || minorPassenger || forAnother)
     var bookingMode by remember(timing, personalReview) { mutableStateOf(timing?.mode(personalReview)) }
     LaunchedEffect(timing, personalReview) {
@@ -550,7 +551,8 @@ internal fun BookingScreen(
         else -> appText("Ждём водителя", "Йөрөтөүсене көтәбеҙ")
     }
     val primaryEnabled = if (bookingId == null) !bookingBusy && recovery?.canSubmit != false &&
-        (canRepeatOriginal || (canCreateBooking && requiredContactsReady && travelerReady &&
+        (canRepeatOriginal || (canCreateBooking && timingForm.status == BookingTimingStatus.Ready &&
+            requiredContactsReady && travelerReady &&
             (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
             (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
             canBookSeats(segmentSeats, selectedSeats, bookingBusy) && segmentReady(ride, pickupStop, dropoffStop)))
@@ -853,6 +855,18 @@ internal fun BookingScreen(
             }
             if (!canRepeatOriginal) bookingSeatAndTermsItems(ride, bookingId, details, frontSeat, onFrontSeatChange, canCreateBooking, onGuestBooking != null)
             if (bookingId == null && !canRepeatOriginal) {
+                when (timingForm.status) {
+                    BookingTimingStatus.Loading -> item {
+                        Text(appText("Проверяем условия поездки…", "Сәфәр шарттарын тикшерәбеҙ…"),
+                            style = CanonCaption, color = CanonMuted)
+                    }
+                    BookingTimingStatus.Error -> item {
+                        TextButton(onClick = timingForm.refresh) {
+                            Text(appText("Проверить ещё раз", "Тағы бер тикшерергә"))
+                        }
+                    }
+                    BookingTimingStatus.Ready -> Unit
+                }
                 if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
                     ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy,
                         showManualNotice = !boardingAssistance && (bookingMode == "manual" || personalReview))

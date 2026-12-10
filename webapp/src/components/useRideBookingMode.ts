@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import type { BookingMode } from "../api/bookings";
 import type { Ride } from "../api/rides";
 
+export function isBookingTimingValid(ride: Ride): boolean {
+  if (ride.direct_booking_policy_v52 === false || ride.requires_manual_confirmation === true) return true;
+  return ride.requires_manual_confirmation === false && Number.isFinite(Date.parse(ride.booking_server_at ?? "")) &&
+    (ride.instant_booking_ends_at == null || Number.isFinite(Date.parse(ride.instant_booking_ends_at)));
+}
+
 export function useRideBookingMode(ride: Ride, personalReview: boolean) {
   const manual = ride.requires_manual_confirmation;
   const cutoff = ride.instant_booking_ends_at;
