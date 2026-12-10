@@ -239,7 +239,7 @@ export function TaxiRoundTrip({
   onChecked,
   onWaitMin,
 }: {
-  available: boolean;
+  available: boolean | undefined; // undefined: новый расчёт ещё не подтвердил доступность
   price?: number | null;
   discountPercent?: number;
   maxWaitHours?: number;
@@ -255,10 +255,10 @@ export function TaxiRoundTrip({
   // Человек передвинул точку Б в черту города — предложение исчезло. Гасим и флаг:
   // иначе он молча уедет в заказ, и цена не сойдётся с той, что была на экране.
   useEffect(() => {
-    if (!available && checked) onChecked(false);
+    if (available === false && checked) onChecked(false);
   }, [available, checked, onChecked]);
 
-  if (!available) return null;
+  if (available === false || (available === undefined && !checked)) return null;
 
   return (
     <div className="act-card">
