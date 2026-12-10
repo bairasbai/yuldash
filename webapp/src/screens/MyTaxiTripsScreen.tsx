@@ -141,6 +141,12 @@ export default function MyTaxiTripsScreen() {
                     )}
                   </div>
                   <div className="money-row__date">{statusLabel(o.status)}</div>
+                  {/* После отмены показываем зафиксированную сумму, а не тариф «если отменить». */}
+                  {o.status === "cancelled" && Number.isSafeInteger(o.cancel_fee_kop) && o.cancel_fee_kop > 0 && (
+                    <div className="money-row__op">
+                      {appText("Плата за отмену", "Кире алыу өсөн түләү")}: {kopExactLabel(o.cancel_fee_kop)}
+                    </div>
+                  )}
 
                   <div className="info-list" style={{ marginTop: 10 }}>
                     {o.from_text && (

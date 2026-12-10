@@ -51,3 +51,54 @@ assert.ok(screen.includes('list.find(passengerOrderIsActive)'));
 assert.ok(screen.includes('onCancelled={onCancelled} onNewOrder={onNewOrder}'));
 console.log('✓ wait → отмена; отмена до нового заказа; двойной тап; ошибка сохраняет очередь; восстановление активной очереди и истечение срока');
 delete globalThis.__waitCard;
+
+// Cold history uses the recorded cancellation fee, never the old quote or the preview.
+const { all: historyNodes, bundleComponent, checker, langMock, mount, text: historyText } =
+  await import("./shallow-harness.mjs");
+const historyCheck = checker();
+const historyBase = { role: "passenger", status: "cancelled", created_at: null,
+  from_text: "Точка А", to_text: "Точка Б", passenger_price_kop: 91200,
+  cancel_fee_now_kop: 12300, paid: false };
+globalThis.__cancelHistoryFixture = { rows: [] };
+for (const [lang, caption, status] of [
+  ["ru", "Плата за отмену", "Отменена"],
+  ["ba", "Кире алыу өсөн түләү", "Кире алынған"],
+]) {
+  const MyTaxiTrips = await bundleComponent("src/screens/MyTaxiTripsScreen.tsx", { real: ["/utils/format"], mocks: {
+    "/i18n/lang": langMock(lang),
+    "react-router-dom": "export const useNavigate = () => () => {};",
+    "/api/instant": "export const fetchMyOrders = async () => globalThis.__cancelHistoryFixture.rows;",
+    "/api/client": "export class ApiError extends Error {}",
+  } });
+  const openHistory = async (order) => {
+    globalThis.__cancelHistoryFixture.rows = [{...historyBase, id: 71, ...order}];
+    const rendered = mount(MyTaxiTrips);
+    rendered.render();
+    await rendered.settle();
+    const cards = historyNodes(rendered.tree).filter(node => node.props?.className === "money-row");
+    assert.equal(cards.length, 1, "one history card from the server");
+    rendered.unmount();
+    return cards[0];
+  };
+  await historyCheck.test(`${lang}: re-open cancelled taxi with exact recorded fee`, async () => {
+    const card = await openHistory({ cancel_fee_kop: 7550 });
+    assert.match(historyText(card), new RegExp(status));
+    assert.ok(historyText(card).includes(`${caption}: 75,50 ₽`));
+    assert.doesNotMatch(historyText(card), /912|123|Списано|Оплачено/);
+    assert.equal(card.type, "div", "no completed trip receipt for a cancellation");
+  });
+  await historyCheck.test(`${lang}: no speculative cancellation fee in history`, async () => {
+    for (const order of [{}, {cancel_fee_kop: 0}, {cancel_fee_kop: -350},
+      {status: "expired", cancel_fee_kop: 7550}, {status: "done", cancel_fee_kop: 7550}]) {
+      const card = await openHistory(order);
+      assert.ok(!historyText(card).includes(caption));
+      assert.doesNotMatch(historyText(card), /123|75,50/);
+      if (order.status === "done") {
+        assert.match(historyText(card), /912 ₽/);
+        assert.equal(card.type, "button", "completed trip still opens its receipt");
+      }
+    }
+  });
+}
+delete globalThis.__cancelHistoryFixture;
+historyCheck.done();
