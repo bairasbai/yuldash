@@ -237,6 +237,8 @@ def _view(session: Session, owner_id: int, receipt: CommandReceipt | None) -> di
         result_code = "idempotency_result_gone"
     view = dict(state=receipt.state, scope=receipt.scope, ref_kind=receipt.ref_kind,
                 ref_id=receipt.ref_id, result_code=result_code, current=current)
+    if receipt.scope == Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION.value:
+        view.update(target_id=receipt.target_id, payload_hash=receipt.payload_hash)
     if receipt.state == "rejected" and receipt.result_code == "booking_traveler_conflict":
         booking_id = _visible_conflict_booking_id(session, owner_id, receipt)
         if booking_id is not None:
