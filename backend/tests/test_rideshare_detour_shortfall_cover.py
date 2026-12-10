@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from queue import Queue
 
 import pytest
@@ -70,11 +71,14 @@ def test_full_preview_uses_one_confirmed_joint_maximum(client, contribution_case
 
 @postgres
 @pytest.mark.parametrize("side", ["pickup", "dropoff"])
-def test_full_preview_works_for_either_agreed_side(client, contribution_case, monkeypatch, side):  # noqa: F811
-    case = contribution_case
+def test_full_preview_works_for_either_agreed_side(client, request, joint_case, monkeypatch, side):  # noqa: F811
+    receipt_name = f"{side}_receipt"
+    joint_case[receipt_name] = replace(joint_case[receipt_name], maximum_rubles=20)
+    case = request.getfixturevalue("contribution_case")
     identifier = prepare_one_side(case, monkeypatch, side)
     _enable(monkeypatch)
     before = _saved_state(case, identifier)
+    assert 0 < before[2]["total_rubles"] <= before[3]["maximum_rubles"] == 20
     response = _preview(client, case)
     assert response.status_code == 200, response.text
     assert response.json() == {
