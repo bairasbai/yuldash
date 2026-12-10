@@ -30,6 +30,7 @@ from ..rideshare_detour_cap_driver import (
     DriverCapAnswer, ReplayedDetourCapAnswer, finalize_driver_cap_after_agreement, prepare_driver_cap_answer,
 )
 from ..rideshare_detour_cap_receipt import read_detour_cap_receipt
+from ..rideshare_detour_contribution_read import read_fixed_detour_contributions_under_locks
 from ..rideshare_detour_joint_pending import joint_detour_cap_enabled
 from ..rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
 from ..rideshare_detour_osrm import DetourMeasurement, DetourMeasurementUnavailable, configured_osrm_router
@@ -113,7 +114,12 @@ def _push(session, user_id: int, title_ru: str, title_ba: str, body_ru: str, bod
 @router.get("/bookings/{booking_id}/detour")
 def detour_state(booking_id: int, response: Response, user: User = Depends(current_user),
                  session: Session = Depends(get_session)):
-    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    config = settings.model_copy()
+    read_contributions = (config.rideshare_enabled and config.rideshare_detour_contribution_observation_enabled
+                          and config.rideshare_detour_contribution_read_enabled
+                          and session.get_bind().dialect.name == "postgresql")
+    load_booking = lock_booking_and_ride_for_user if read_contributions else booking_and_ride_for_user
+    booking, ride = load_booking(session, booking_id, user)
     terms = rideshare_detour.visible_agreements(booking)
     if booking.status not in LIVE or not (terms or rideshare_detour.enabled(booking, ride)):
         raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
@@ -127,7 +133,8 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
         "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, utcnow()) if passenger else {},
         "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
     }
-    config = settings.model_copy()
+    if read_contributions:
+        state["contributions"] = read_fixed_detour_contributions_under_locks(session, ride, booking)
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
     if (cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed
