@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, Text, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, Text, UniqueConstraint, false
 from sqlmodel import Field, SQLModel
 
 
@@ -66,6 +66,8 @@ class DetourContributionObservation(SQLModel, table=True):
     split_available: bool
     confirmed_travelers: int | None = None
     minimum_travelers: int | None = None
+    junction_checked: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    junction_proof_json: str | None = Field(default=None, repr=False, sa_type=Text)
     fixed_at: datetime | None = None
     fixed_reason: str | None = Field(default=None, max_length=16)
 

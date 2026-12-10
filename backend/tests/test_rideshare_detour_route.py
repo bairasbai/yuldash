@@ -671,11 +671,13 @@ def test_shared_visit_order_uses_explicit_direction_and_merged_edge_roster(catal
     with_minimum = _ordered_axis(axis, replace(VISIT_ORDER, minimum_travelers=2))
     verified = resolve_shared_visit_plan(ride, catalog, with_minimum, passage)
     assert verified.landmark_ids == expected and verified.minimum_travelers == 2
-    for stop, name in (("Битә (Первый)", "Бета"), ("Ғамма", "Гамма")):
+    for stop, name, point in (("Битә (Первый)", "Бета", B), ("Ғамма", "Гамма", C)):
         with_junction = _ordered_axis(axis, replace(VISIT_ORDER, minimum_travelers=2, junction_stop=stop))
         verified_junction = resolve_shared_visit_plan(ride, catalog, with_junction, passage)
         assert verified_junction.landmark_ids == expected and verified_junction.minimum_travelers == 2
-        assert verified_junction.junction_candidate == (fold(name), fold("Первый"))
+        candidate = verified_junction.junction_candidate
+        assert (candidate.place, candidate.district, candidate.point) == (fold(name), fold("Первый"), point)
+        assert str(point[0]) not in repr(verified_junction)
     with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$"):
         resolve_shared_visit_order(ride, catalog, legacy, passage)
 

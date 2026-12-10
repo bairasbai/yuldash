@@ -7,21 +7,26 @@ from pathlib import Path
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import insert, inspect
+from sqlalchemy import MetaData, Table, insert, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import create_engine
 
-from app.rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
+from app.rideshare_detour_contribution_models import DetourContributionObservationMember
 
 
 _PATH = Path(__file__).resolve().parents[1] / "alembic/versions/ef_detour_contribution_evidence.py"
 
 
-@pytest.fixture
-def schema():
-    spec = importlib.util.spec_from_file_location("test_detour_contribution_migration", _PATH)
+def _revision(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     revision = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(revision)
+    return revision
+
+
+@pytest.fixture
+def schema():
+    revision = _revision(_PATH)
     engine = create_engine("sqlite://")
     try:
         with engine.connect() as conn:
@@ -61,7 +66,7 @@ def test_recorded_prices_cannot_be_removed_with_a_downgrade_and_follow_booking_c
     conn.exec_driver_sql("INSERT INTO ride VALUES (10)")
     conn.exec_driver_sql("INSERT INTO booking VALUES (12)")
     observed = datetime(2026, 12, 10, 8)
-    price = DetourContributionObservation.__table__
+    price = Table("detourcontributionobservation", MetaData(), autoload_with=conn)
     member = DetourContributionObservationMember.__table__
     conn.execute(insert(price).values(
         id=1, ride_id=10, branch_id="test", route_fingerprint="a" * 64, passage=1, ride_terms_version=2,
@@ -97,15 +102,12 @@ def test_recorded_prices_cannot_be_removed_with_a_downgrade_and_follow_booking_c
 
 def test_minimum_upgrade_preserves_preexisting_observations_and_members(schema):
     conn, _ = schema
-    minimum_path = _PATH.with_name("eg_detour_contribution_minimum.py")
-    spec = importlib.util.spec_from_file_location("test_detour_contribution_minimum_migration", minimum_path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    migration = _revision(_PATH.with_name("eg_detour_contribution_minimum.py"))
     conn.exec_driver_sql("INSERT INTO ride VALUES (10)")
     conn.exec_driver_sql("INSERT INTO booking VALUES (12)")
     observed = datetime(2026, 12, 10, 8)
     cutoff = observed + timedelta(hours=1)
-    price = DetourContributionObservation.__table__
+    price = Table("detourcontributionobservation", MetaData(), autoload_with=conn)
     values = {
         "ride_id": 10, "branch_id": "test", "route_fingerprint": "a" * 64, "ride_terms_version": 2,
         "composition_generation": 1, "planned_depart_at": observed + timedelta(hours=3),
@@ -146,3 +148,19 @@ def test_minimum_upgrade_preserves_preexisting_observations_and_members(schema):
     assert conn.exec_driver_sql(query).all() == [(1, 2, 3), (2, None, None)]
     with pytest.raises(RuntimeError, match="recorded contribution minimum evidence"):
         migration.downgrade()
+
+    junction = _revision(_PATH.with_name("eh_detour_junction_proof.py"))
+    junction.upgrade()
+    junction.upgrade()
+    junction_query = "SELECT id, junction_checked, junction_proof_json FROM detourcontributionobservation ORDER BY id"
+    assert conn.exec_driver_sql(junction_query).all() == [(1, False, None), (2, False, None)]
+    junction.downgrade()
+    assert conn.exec_driver_sql(query).all() == [(1, 2, 3), (2, None, None)]
+    assert conn.exec_driver_sql("SELECT observation_id FROM detourcontributionobservationmember").scalar_one() == 2
+    junction.upgrade()
+    conn.exec_driver_sql(
+        "UPDATE detourcontributionobservation SET junction_proof_json = ? WHERE id = 1",
+        ('{"place":"beta","district":"test","point":[54.2,56.2]}',),
+    )
+    with pytest.raises(RuntimeError, match="recorded junction evidence"):
+        junction.downgrade()

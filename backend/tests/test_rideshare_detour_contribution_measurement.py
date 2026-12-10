@@ -34,7 +34,7 @@ from test_rideshare_detour_joint_cap import joint_case  # noqa: F401
 from test_rideshare_detour_joint_driver import _consent, _prepared, _show_offer, _store, joint_offer  # noqa: F401
 from test_rideshare_detour_joint_measurement import _transport
 from test_rideshare_detour_joint_passenger import _contend, _original_terms, _wait_on_holder
-from test_rideshare_detour_route import axis, catalog  # noqa: F401
+from test_rideshare_detour_route import B, B_IN_DISTRICT, axis, catalog  # noqa: F401
 from test_rideshare_detour_shared_request import approved_request  # noqa: F401
 
 
@@ -62,12 +62,16 @@ def contribution_case(joint_offer, monkeypatch):  # noqa: F811
     return case
 
 
-def _set_minimum(case, minimum):
+def _set_minimum(case, minimum, *, junction_stop=None, junction_point=None):
     axes = json.loads(case.config.rideshare_detour_address_axes)
     axis_config, = axes
     order, = axis_config["shared_visit_orders"]
     assert order["branch_id"] == case.passage[0]
     order["minimum_travelers"] = minimum
+    order["junction_stop"] = junction_stop
+    if junction_point is not None:
+        anchor, = (item for item in axis_config["anchors"] if item["place"] == junction_stop)
+        anchor["point"] = list(junction_point)
     case.config.rideshare_detour_address_axes = json.dumps(axes)
     with Session(engine) as session, session.begin():
         generation, _ = active_scheduled_policy(session)
@@ -121,9 +125,11 @@ def test_joint_receipt_is_the_only_whole_booking_maximum_for_two_agreed_sides(co
 
 
 @postgres
-@pytest.mark.parametrize("change", ["pickup", "dropoff", "rate", "cutoff", "off", "minimum"])
+@pytest.mark.parametrize("change", ["pickup", "dropoff", "rate", "cutoff", "off", "minimum", "junction", "junction_point"])
 def test_group_evidence_is_rechecked_after_measurement(contribution_case, change):
     case = contribution_case
+    if change in {"junction", "junction_point"}:
+        _set_minimum(case, 2, junction_stop=B_IN_DISTRICT)
     _confirm(case)
     transport, calls = _transport()
     observed = _measure(case, transport)
@@ -141,6 +147,10 @@ def test_group_evidence_is_rechecked_after_measurement(contribution_case, change
         case.config.rideshare_detour_cap_rate_generation += 1
     elif change == "minimum":
         _set_minimum(case, 2)
+    elif change == "junction":
+        _set_minimum(case, 2, junction_stop="Гамма")
+    elif change == "junction_point":
+        _set_minimum(case, 2, junction_stop=B_IN_DISTRICT, junction_point=(B[0] + 0.001, B[1]))
     elif change == "cutoff":
         case.clock[0] = observed.capture.cutoff_at
     else:
@@ -174,7 +184,7 @@ def _record_composition(case):
 def test_detour_contribution_is_fixed_with_snapshot_and_never_repriced(contribution_case, reason):
     case = contribution_case
     original = _original_terms(case)
-    _set_minimum(case, 3)
+    _set_minimum(case, 3, junction_stop=B_IN_DISTRICT)
     _confirm(case)
     _record_composition(case)
     transport, _ = _transport()
@@ -184,6 +194,9 @@ def test_detour_contribution_is_fixed_with_snapshot_and_never_repriced(contribut
         stored = store_detour_contribution_observation(session, measured, config=case.config)
         assert stored is not None and stored.fixed_at is None
         assert stored.member_count == 1 and stored.total_rubles == 10 and stored.split_available
+        junction = stored.junction_proof_json
+        assert json.loads(junction) == {"place": geo.fold("Бета"), "district": geo.fold("Первый"), "point": list(B)}
+        assert str(B[0]) not in repr(stored)
         identifier = stored.id
         first_seen = stored.observed_at
         fingerprint = stored.proof_fingerprint
@@ -215,13 +228,19 @@ def test_detour_contribution_is_fixed_with_snapshot_and_never_repriced(contribut
         assert result.fixed_at == case.clock[0] and result.fixed_reason == reason
         assert result.proof_fingerprint == fingerprint and result.total_rubles == 10
         assert result.confirmed_travelers == 2 and result.minimum_travelers == 3
+        assert result.junction_proof_json == junction
         assert store_detour_contribution_observation(session, measured, config=case.config) is None
     assert _original_terms(case) == original
 
 
 @postgres
-def test_scheduler_reads_and_persists_the_group_without_repeating_a_verified_observation(contribution_case, monkeypatch):
+@pytest.mark.parametrize("has_junction", [False, True])
+def test_scheduler_reads_and_persists_the_group_without_repeating_a_verified_observation(
+    contribution_case, monkeypatch, has_junction,
+):
     case = contribution_case
+    if has_junction:
+        _set_minimum(case, None, junction_stop=B_IN_DISTRICT)
     _confirm(case)
     _record_composition(case)
     transport, calls = _transport()
@@ -247,8 +266,20 @@ def test_scheduler_reads_and_persists_the_group_without_repeating_a_verified_obs
     with Session(engine) as session:
         refreshed = session.get(DetourContributionObservation, identifier)
         assert refreshed.confirmed_travelers == 2 and refreshed.minimum_travelers is None
+        assert refreshed.junction_checked and bool(refreshed.junction_proof_json) == has_junction
+        refreshed.junction_checked = False
+        refreshed.junction_proof_json = None
+        refreshed.proof_fingerprint = "e" * 64
+        session.commit()
+
     rideshare_detour_contribution_scheduler.observe_group_contributions_due(engine, config=case.config)
-    assert len(calls) == 4
+    expected_calls = 6 if has_junction else 4
+    assert len(calls) == expected_calls
+    with Session(engine) as session:
+        refreshed = session.get(DetourContributionObservation, identifier)
+        assert refreshed.junction_checked == has_junction and bool(refreshed.junction_proof_json) == has_junction
+    rideshare_detour_contribution_scheduler.observe_group_contributions_due(engine, config=case.config)
+    assert len(calls) == expected_calls
 
 
 @postgres
@@ -265,6 +296,7 @@ def test_group_minimum_and_confirmed_people_are_stored_separately(contribution_c
         price = store_detour_contribution_observation(session, measured, config=case.config)
         assert price is not None and price.fixed_at is None and price.split_available
         assert price.member_count == 1 and price.confirmed_travelers == 2 and price.minimum_travelers == minimum
+        assert price.junction_proof_json is None
 
 
 @postgres
@@ -403,9 +435,9 @@ def test_scheduled_seal_and_departure_keep_the_first_fixed_amount(contribution_c
         assert retry.result(timeout=5) == (first_time, first_reason, 10)
 
 
-def _sealed_for_reader(case, monkeypatch, minimum):
+def _sealed_for_reader(case, monkeypatch, minimum, *, junction_stop=None):
     if minimum is not None:
-        _set_minimum(case, minimum)
+        _set_minimum(case, minimum, junction_stop=junction_stop)
     _confirm(case)
     _record_composition(case)
     transport, _ = _transport()
@@ -447,7 +479,7 @@ def test_contribution_is_private_and_display_amount_requires_a_met_minimum(
 ):
     case = contribution_case
     original = _original_terms(case)
-    identifier = _sealed_for_reader(case, monkeypatch, minimum)
+    identifier = _sealed_for_reader(case, monkeypatch, minimum, junction_stop=B_IN_DISTRICT)
     if not split:
         with Session(engine) as session, session.begin():
             price = session.get(DetourContributionObservation, identifier)
@@ -464,6 +496,7 @@ def test_contribution_is_private_and_display_amount_requires_a_met_minimum(
         response = _query_contribution(client, case, role)
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         assert response.json()["contributions"] == expected
+        assert "junction" not in response.text and json.dumps(B, separators=(",", ":")) not in response.text
     assert _query_contribution(client, case, "other").status_code == 403
     assert _query_contribution(client, case, None).status_code == 401
 
