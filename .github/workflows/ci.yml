@@ -107,9 +107,13 @@ jobs:
           alembic upgrade head
           alembic downgrade base
           alembic upgrade head
-      - name: Отдельная чистая база под тестовый прогон
-        # conftest поднимает схему через create_all; даём ему свежую базу, не тронутую alembic-шагом.
-        run: PGPASSWORD=yuldash psql -h localhost -U yuldash -d yuldash_test -c "CREATE DATABASE yuldash_run;"
+      - name: Отдельная мигрированная база под тестовый прогон
+        # create_all не устанавливает PostgreSQL-триггеры и начальные записи из миграций.
+        env:
+          DATABASE_URL: postgresql+psycopg2://yuldash:yuldash@localhost:5432/yuldash_run
+        run: |
+          PGPASSWORD=yuldash psql -h localhost -U yuldash -d yuldash_test -c "CREATE DATABASE yuldash_run;"
+          alembic upgrade head
       - name: Run tests on Postgres (FK + реальная гонка брони под FOR UPDATE)
         env:
           # В этом тестовом сервисе отдельные базы для миграций и гонок обязательны.
