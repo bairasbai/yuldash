@@ -8,16 +8,22 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -141,6 +147,39 @@ class FeatureFlagsRefreshTest {
         withTimeout(3_000) { pending.await() }
         assertTrue(FeatureFlags.current.on.isEmpty())
     }
+
+    @Test fun ridesFlagReaderRetriesAfterPreviousReaderWasCancelled() = runBlocking {
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        val now = FeatureFlags.MAX_AGE_MS + 2
+        FeatureFlags.setForTest(FeatureSet(setOf(Feature.Rides), known = true, fetchedAtMs = 1), automatic = true)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (requests.incrementAndGet() == 1) return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                check(release.await(5, TimeUnit.SECONDS))
+                return json("""{"rides":true}""")
+            }
+        }
+
+        try {
+            val previous = async { FeatureFlags.refreshIfStale(context) { now } }
+            assertNotNull(withContext(Dispatchers.IO) { server.takeRequest(2, TimeUnit.SECONDS) })
+            val successor = async(start = CoroutineStart.UNDISPATCHED) {
+                FeatureFlags.refreshIfStale(context) { now }
+            }
+            previous.cancelAndJoin()
+            assertFalse(FeatureFlags.current.isOn(Feature.Rides))
+            val retry = withContext(Dispatchers.IO) { server.takeRequest(2, TimeUnit.SECONDS) }
+            assertEquals("/config/features", retry?.path)
+            release.countDown()
+            withTimeout(3_000) { successor.await() }
+            assertTrue(FeatureFlags.current.isOn(Feature.Rides))
+            assertEquals(2, server.requestCount)
+        } finally {
+            release.countDown()
+        }
+    }
+
 
     @Test fun `отмена читателя отменяет HTTP и закрывает ранее включённое`() = runBlocking {
         server.enqueue(json("""{"taxi":true}"""))

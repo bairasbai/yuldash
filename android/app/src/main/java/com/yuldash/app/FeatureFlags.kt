@@ -9,10 +9,10 @@ package com.yuldash.app
 //
 // Правило безопасности одно: НЕИЗВЕСТНО → ВЫКЛЮЧЕНО. Первый запуск без сети, битый ответ,
 // незнакомое поле — человек увидит «скоро», а не экран, который упрётся в отказ сервера.
-// Попутки флага не имеют и не выключаются никогда.
+// Попутка также управляется сервером. Выключение закрывает новые действия.
 //
 // Кеш — только последнее подтверждение: новый процесс не открывает направления без сети.
-// Ошибка и таймаут закрывают всё, кроме попуток, даже после прежнего enabled-ответа.
+// Ошибка и таймаут закрывают новые действия, даже после прежнего enabled-ответа.
 // Флаги одинаковы для всех; обновление не содержит токена и личных данных.
 
 import android.content.Context
@@ -161,6 +161,7 @@ internal object FeatureFlags {
                     (lastAttemptAt > 0 && now >= lastAttemptAt && now - lastAttemptAt < RETRY_GAP_MS))) return
             lastAttemptAt = now
             val capturedNetwork = networkRevision
+            var completedNetwork = capturedNetwork
             try {
                 val reply = ApiClient.features()
                 reply.onSuccess { json ->
@@ -176,11 +177,14 @@ internal object FeatureFlags {
                 }
             } catch (cancelled: CancellationException) {
                 synchronized(this) { if (capturedNetwork == networkRevision) closeAfterFailure(context) }
+                // Уход экрана прервал запрос. Следующий читатель должен получить собственный ответ.
+                completedNetwork = -1L
+                lastAttemptAt = 0L
                 throw cancelled
             } catch (_: Exception) {
                 synchronized(this) { if (capturedNetwork == networkRevision) closeAfterFailure(context) }
             } finally {
-                lastCompletedNetwork = capturedNetwork
+                lastCompletedNetwork = completedNetwork
                 completedAttempt++
                 mutableSettled.value = true
             }
