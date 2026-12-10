@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import ride_stops, rideshare_detour
+from . import meeting_points, ride_stops, rideshare_detour
 from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, Ride
@@ -114,6 +114,18 @@ def _pending(booking: Booking, ride: Ride, history: list[Offer], *, catalog: dic
 
 def has_pending_offer(booking: Booking, ride: Ride, *, catalog: dict) -> bool:
     return _pending(booking, ride, _history(booking), catalog=catalog) is not None
+
+
+def restore_original_stop(booking: Booking, kind: rideshare_detour.DetourKind) -> None:
+    for field, value in meeting_points.meeting_point_values(kind, None).items():
+        setattr(booking, field, value)
+    booking.meet_version += 1
+    if kind == "pickup":
+        booking.driver_phase = ""
+        booking.arriving_at = None
+        booking.arrival_verified = False
+        booking.control_call_at = None
+        booking.control_call_epoch += 1
 
 
 def state(booking: Booking, ride: Ride, *, driver: bool) -> dict:

@@ -26,6 +26,14 @@ from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, PayMethod, PickupPoint, Ride
 
+
+def meeting_point_values(kind: str, validated: tuple | None) -> dict:
+    """Return the columns for applying or clearing a booking's meeting point."""
+    prefix = "meet_" if kind == "pickup" else "alight_"
+    lat, lng, note, landmark_id = (None, None, "", None) if validated is None else validated
+    return {prefix + "lat": lat, prefix + "lng": lng, prefix + "note": note, prefix + "landmark_id": landmark_id}
+
+
 # Что возвращают эндпоинты брони (раньше — response_model=Booking, который теперь утёк бы
 # новыми полями). Явный список: только эти поля плюс политика точек встречи ниже. Никаких
 # model_dump()/__dict__ — новое поле Booking сюда само не попадёт (сторож в тестах).
