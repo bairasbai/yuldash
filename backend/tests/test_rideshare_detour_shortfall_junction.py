@@ -15,7 +15,7 @@ from sqlmodel import Session
 from app import geo, ride_stops, rideshare_detour
 from app.config import settings
 from app.db import engine
-from app.models import Booking, Ride, User
+from app.models import Booking, PickupPoint, Ride, User
 from app.rideshare_detour_contribution_models import DetourContributionObservation
 from app.rideshare_detour_contribution_observation import store_detour_contribution_observation
 from app.rideshare_detour_scheduled_seal import seal_observed_detour_group_under_ride_lock
@@ -177,8 +177,8 @@ def test_junction_refuses_stale_or_conflicting_evidence(client, contribution_cas
 
 
 @postgres
-@pytest.mark.parametrize(("change", "expected"), [("departure", 409), ("off", 404)])
-def test_junction_uses_authority_after_waiting_for_the_ride(contribution_case, monkeypatch, change, expected):  # noqa: F811
+@pytest.mark.parametrize(("change", "expected"), [("departure", 409), ("off_at_ride", 404), ("off_at_landmark", 404)])
+def test_junction_uses_authority_after_waiting_for_locks(contribution_case, monkeypatch, change, expected):  # noqa: F811
     case = contribution_case
     _prepare(case, monkeypatch, "pickup")
     waiting = Queue()
@@ -191,7 +191,10 @@ def test_junction_uses_authority_after_waiting_for_the_ride(contribution_case, m
 
     with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
         pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        ride = holder.get(Ride, case.ride_id, with_for_update=True)
+        if change == "off_at_landmark":
+            holder.get(PickupPoint, case.pickup_id, with_for_update=True)
+        else:
+            ride = holder.get(Ride, case.ride_id, with_for_update=True)
         pending_preview = pool.submit(_contend, waiting, preview)
         try:
             _wait_on_holder(holder, pid, waiting, pending_preview)

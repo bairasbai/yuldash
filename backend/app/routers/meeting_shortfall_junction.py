@@ -29,9 +29,9 @@ def preview_shortfall_junction(
     if booking.passenger_id != user.id:
         raise _unavailable(403, "detour_shortfall_junction_passenger")
     config = settings.model_copy()
-    if not shortfall_junction_enabled(session, config):
-        raise _unavailable(404, "detour_shortfall_junction_off")
     preview = read_shortfall_junction_under_locks(session, ride, booking, config=config)
+    if not shortfall_junction_enabled(session, settings):
+        raise _unavailable(404, "detour_shortfall_junction_off")
     if preview is None:
         raise _unavailable(409, "detour_shortfall_junction_unavailable")
     return preview
