@@ -46,6 +46,7 @@ def _next_pricing_passages(engine: Engine, config: Settings) -> tuple[int, tuple
                        & (price.composition_generation == obs.generation)
                        & (price.reference_revision == obs.reference_revision)
                        & (price.policy_generation == obs.policy_generation)
+                       & (price.confirmed_travelers.is_not(None))
                        & (price.rate_generation == policy.rate.generation) & (price.rubles_per_km == policy.rate.rubles_per_km))
             .where(
                 obs.cutoff_at > detour_observation_time(session), obs.changes_tracked.is_(True),

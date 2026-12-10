@@ -23,6 +23,9 @@ def _matches_members(
     ).execution_options(populate_existing=True)).all()
     if len(expected) != len(measured) or len(measured) != row.member_count:
         return False
+    confirmed_travelers = sum(member.traveler_count for member in expected.values())
+    if row.confirmed_travelers is not None and row.confirmed_travelers != confirmed_travelers:
+        return False
     amounts = []
     for pledge in measured:
         member = expected.get(pledge.booking_id)

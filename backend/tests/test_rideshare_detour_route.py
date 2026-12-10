@@ -24,7 +24,7 @@ from app.rideshare_detour_route import (
     prepare_address_detour_snapshot,
     recheck_address_detour_snapshot,
     resolve_address_slot,
-    resolve_shared_visit_order,
+    resolve_shared_visit_order, resolve_shared_visit_plan,
 )
 
 
@@ -666,6 +666,10 @@ def test_shared_visit_order_uses_explicit_direction_and_merged_edge_roster(catal
 
     assert passage == _current_passage(ride, booking, kind, catalog, legacy, landmark_id)
     assert resolve_shared_visit_order(ride, catalog, configured, passage) == expected
+    assert resolve_shared_visit_plan(ride, catalog, configured, passage).minimum_travelers is None
+    with_minimum = _ordered_axis(axis, replace(VISIT_ORDER, minimum_travelers=2))
+    verified = resolve_shared_visit_plan(ride, catalog, with_minimum, passage)
+    assert verified.landmark_ids == expected and verified.minimum_travelers == 2
     with pytest.raises(DetourMeasurementUnavailable, match="^detour_route_unavailable$"):
         resolve_shared_visit_order(ride, catalog, legacy, passage)
 
@@ -768,3 +772,15 @@ def test_shared_visit_order_configuration_is_optional_and_strict(axis, damage):
     else:
         with pytest.raises(DetourMeasurementUnavailable):
             _order_policy(raw)
+
+
+@pytest.mark.parametrize("minimum", [True, "2", 2.5, None, 0, -2, 2_147_483_648])
+def test_shared_visit_order_rejects_invalid_minimum(axis, minimum):
+    raw = _axis_config(_ordered_axis(axis))
+    raw["shared_visit_orders"] = [{
+        "edge": list(VISIT_ORDER.edge), "branch_id": VISIT_ORDER.branch_id,
+        "forward_landmark_ids": list(VISIT_ORDER.forward), "reverse_landmark_ids": list(VISIT_ORDER.reverse),
+        "minimum_travelers": minimum,
+    }]
+    with pytest.raises(DetourMeasurementUnavailable):
+        _order_policy(raw)
