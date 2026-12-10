@@ -1856,7 +1856,7 @@ internal fun ActiveTripContent(
     val tripContacts = (currentTripPrivateDetails(bookingId)?.let(::passengerContacts) ?: tripPass?.takeIf(OfflineTripSnapshots::matchesPass)?.contacts()).takeIf {
         terminalBooking == null && role != "driver" && (bookingStatus.isBlank() || bookingStatus in CONTACT_STATUSES)
     }
-    val detourUi = rememberPassengerDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
+    val detourUi = rememberActiveTripDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
         { !showChat && isTripChatActive() }) { voiceScope.launch { loadTripDetails() } }
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
@@ -1991,7 +1991,8 @@ internal fun ActiveTripContent(
             }
             item(key = "trip-meeting-points") {
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
-                    completionScope = voiceScope, detourActions = detourUi?.card) { voiceScope.launch { loadTripDetails() } }
+                    completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
+                detourUi?.driverCard?.invoke()
             }
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {

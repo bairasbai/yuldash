@@ -23,6 +23,8 @@ internal data class DetourState(
     val fulfillable: Set<String>,
     val boardingAt: String?,
     val capMode: DetourCapMode,
+    val jointCapEnabled: Boolean = false,
+    val jointCapScope: JointDetourCapScope? = null,
 )
 
 internal fun parseDetourState(body: JSONObject): DetourState {
@@ -31,6 +33,7 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         return detourKinds.mapNotNull { kind -> values?.nonBlank(kind)?.let { kind to it } }.toMap()
     }
     val agreements = body.optJSONObject("agreements")
+    val jointCapEnabled = body.opt("joint_cap_enabled") == true
     val fulfillable = body.optJSONArray("fulfillable")
     val kinds = List(fulfillable?.length() ?: 0) { fulfillable?.optString(it) }
     return DetourState(
@@ -52,6 +55,8 @@ internal fun parseDetourState(body: JSONObject): DetourState {
             body.opt("cap_mode") == "required" -> DetourCapMode.Required
             else -> DetourCapMode.Unavailable
         },
+        jointCapEnabled = jointCapEnabled,
+        jointCapScope = if (jointCapEnabled) parseJointDetourCapScope(agreements) else null,
     )
 }
 

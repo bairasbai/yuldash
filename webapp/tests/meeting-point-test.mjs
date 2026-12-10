@@ -29,6 +29,7 @@ const modules = {
     export const fetchDriverBookings=async()=>[]; export const markArriving=async()=>({}); export const markNoShow=async()=>({}); export const rateBooking=async()=>({});`,
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async(id)=>null;`,
   client: `export const ApiError=globalThis.__meetPoint.ApiError??=class extends Error { constructor(status,message,code=""){super(message);this.status=status;this.code=code;} }; export const getSessionGeneration=()=>"same-session";
+    export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
     export const getAccountSession=()=>({generation:getSessionGeneration(),userId:1});
     export const isAccountSession=()=>globalThis.__meetPoint.accountCurrent,apiGet=async()=>({});
     export const apiCommand=(...args)=>globalThis.__meetPoint.detour(...args);`,
@@ -412,7 +413,11 @@ await test('404 старого сервера скрывает заезд, ош�
     const props={details,status:'confirmed',onChanged(){}};
     render(PassengerDetour,props); const cleanup=await effects();
     let tree=render(PassengerDetour,props);
-    if (status===404) assert.equal(tree,null);
+    if (status===404) {
+      assert.equal(textOf(tree),"");
+      assert.equal(all(tree).filter(node=>node.type==="button").length,0);
+      assert.equal(tree.props.expectedScope,null);
+    }
     else {
       assert.ok(textOf(tree).includes('Не получилось загрузить заезд'));
       assert.ok(!textOf(tree).includes('server read detail'));

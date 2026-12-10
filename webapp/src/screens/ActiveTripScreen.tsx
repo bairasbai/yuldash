@@ -31,6 +31,7 @@ import { useLang } from "../i18n/lang";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { MeetingActions } from "../components/MeetingActions";
 import { PassengerDetourActions } from "../components/PassengerDetourActions";
+import { JointDetourCapActions } from "../components/JointDetourCapActions";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
 import type { DetourKind } from "../api/bookingDetour";
@@ -1071,6 +1072,10 @@ export default function ActiveTripScreen() {
       {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
         <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}
           b={{ ...details, status: st ?? details.status }} onDone={syncBookingDetails} />}
+      {details.role === "driver" && trip?.role !== "passenger" && active &&
+        <JointDetourCapActions key={`driver-joint-cap:${sessionGeneration}:${bookingId}`} bookingId={bookingId}
+          role="driver" revision={JSON.stringify([st, details.meeting_version, trip?.driver_phase])}
+          canCheckCurrent={details.route_detour === true} />}
 
       {details.role === "passenger" && trip?.status === "onboard" && <PassengerBoardingUndo key={bookingId} bookingId={bookingId} terms={trip} onChanged={applyBoarding} />}
 

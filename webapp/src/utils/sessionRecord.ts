@@ -11,10 +11,14 @@ export interface SessionRecord extends SessionCredentials {
   revision: number;
 }
 
-const CURRENT = "current";
+export const SESSION_CURRENT_KEY = "current";
 const REVISION = "revision";
 const WEB_PUSH = "web-push";
 export const SESSION_LOGOUT_TOKEN = /^[0-9a-f]{64}\.[0-9a-f]{64}$/;
+
+export function jointDetourPendingKey(generation: string): [string, string] {
+  return ["joint-detour-cap", generation];
+}
 
 function savedRevision(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
@@ -52,11 +56,12 @@ async function transaction<T>(
       const auth = tx.objectStore(AUTH_STORE);
       const put = (row: SessionRecord) => {
         parse(row);
-        auth.put(row, CURRENT);
+        auth.put(row, SESSION_CURRENT_KEY);
         auth.put(row.revision, REVISION);
       };
       const revoke = (generation: string, ticket?: string) => {
         tx.objectStore(TRIP_STORE).put({ revoked: true }, generation);
+        auth.delete(jointDetourPendingKey(generation));
         if (ticket) auth.put({ generation, ticket }, ["logout", generation]);
       };
       let result: T;
@@ -65,7 +70,7 @@ async function transaction<T>(
       function check(run: () => void) {
         try { run(); } catch (error) { tx.abort(); reject(error); }
       }
-      const request = auth.get(CURRENT);
+      const request = auth.get(SESSION_CURRENT_KEY);
       request.onsuccess = () => check(() => {
         let current: SessionRecord | undefined;
         try { current = parse(request.result); }
@@ -195,7 +200,7 @@ export async function writeWebPushBinding(
       let applied = false;
       tx.oncomplete = () => resolve(applied);
       tx.onabort = () => reject(tx.error ?? new Error("Push binding storage unavailable"));
-      const current = store.get(CURRENT);
+      const current = store.get(SESSION_CURRENT_KEY);
       current.onsuccess = () => {
         if (current.result?.generation !== generation || !current.result.access) return;
         if (next) {

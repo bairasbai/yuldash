@@ -22,6 +22,8 @@ import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.DetourCapMode
 import com.yuldash.app.data.DetourCapScope
+import com.yuldash.app.data.JointCapActor
+import com.yuldash.app.data.JointDetourCapScope
 import com.yuldash.app.data.DetourState
 import com.yuldash.app.data.FallbackActor
 import com.yuldash.app.data.MeetingPointApi
@@ -32,7 +34,10 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-internal class PassengerDetourUi(val card: @Composable () -> Unit)
+internal class PassengerDetourUi(
+    val jointScope: JointDetourCapScope? = null,
+    val card: @Composable () -> Unit,
+)
 
 internal data class DetourEditorScope(
     val rideId: Int, val status: String, val version: Int, val proposalId: String?, val proposalFallback: String?,
@@ -119,10 +124,16 @@ internal fun rememberPassengerDetourUi(
             screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } == target
         }, onChanged = { if (screenCurrent()) latestChanged() }, onCapRecorded = ::reloadChangedPoint)
     }
-    if (detour == null && fallback == null) return null
+    val jointCap = rememberJointDetourCapCard(
+        bookingId, owner, JointCapActor.Passenger, authorized = fresh != null, revision = fresh?.version,
+        sourceScope = detour?.jointScope,
+        isCurrent = { screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } != null },
+    )
+    if (target == null && fallback == null) return null
     return PassengerDetourUi {
         fallback?.invoke()
         detour?.card?.invoke()
+        jointCap()
     }
 }
 
@@ -298,7 +309,7 @@ private fun passengerDetourContent(
             isCurrent = ::editorCurrent,
         )
     }
-    return PassengerDetourUi {
+    return PassengerDetourUi(summary?.jointCapScope) {
         TripAuthorityContent(::current) {
             AppCard {
                 Column(

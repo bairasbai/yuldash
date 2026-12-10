@@ -5,8 +5,10 @@ import {
   type BookingDetourState, type DetourFulfillmentInput, type DetourKind, type DetourProposalInput,
 } from "../api/bookingDetour";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
+import { jointDetourCapScope } from "../api/jointDetourCap";
 import { useLang } from "../i18n/lang";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
+import { JointDetourCapActions } from "./JointDetourCapActions";
 import { MeetingPointPicker } from "./MeetingPointPicker";
 
 type DetourAction =
@@ -176,8 +178,12 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
   const choices = !activeEdit && !proposalId && sentProposal !== version ? data?.request_fallbacks : undefined;
   const hasActions = detourKinds.some(kind => data?.request_fallbacks?.[kind] || data?.agreements[kind]);
   const locked = busy || loading;
-  if (data === null && !activeEdit && !retry && !busy && !writeError && readError === undefined) return null;
+  const capScope = data ? jointDetourCapScope(data) : data;
+  const jointCap = <JointDetourCapActions bookingId={id} role="passenger" revision={scope} expectedScope={capScope}
+    canCheckCurrent={details.route_detour === true && readError === undefined} />;
+  if (data === null && !activeEdit && !retry && !busy && !writeError && readError === undefined) return jointCap;
   return (
+    <>
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
       {(locked || (data === undefined && readError === undefined)) && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
@@ -242,5 +248,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
         }}>{appText("Закрыть", "Ябыу")}</button>
       </>}
     </section>
+    {jointCap}
+    </>
   );
 }

@@ -1,0 +1,67 @@
+import type { JointDetourCapScope } from "../api/jointDetourCap";
+import { useLang } from "../i18n/lang";
+import { requestFareLabel } from "../utils/format";
+import { jointDetourAction, sameJointScope, type JointDetourRole } from "../utils/jointDetourCapCommand";
+import { useDetourCapExpired } from "../utils/useDetourCapExpired";
+import { useJointDetourCap } from "../utils/useJointDetourCap";
+
+export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revision, expectedScope }: {
+  bookingId: number;
+  role: JointDetourRole;
+  canCheckCurrent: boolean;
+  revision: string;
+  expectedScope?: JointDetourCapScope | null;
+}) {
+  const { appText } = useLang();
+  const sourceRevision = JSON.stringify({ revision, expectedScope });
+  const { view, busy, refresh, send } = useJointDetourCap(bookingId, role, canCheckCurrent, sourceRevision);
+  const snapshot = view?.snapshot && (expectedScope === undefined ||
+    (expectedScope !== null && sameJointScope(expectedScope, view.snapshot.scope))) ? view.snapshot : undefined;
+  const state = snapshot?.state;
+  const offer = state?.state === "offered" ? state.offer : undefined;
+  const visibleOffer = offer && (role === "passenger" || offer.passenger_confirmed) ? offer : undefined;
+  const expired = useDetourCapExpired(visibleOffer?.expiresAt);
+  const failed = view?.failed && ((canCheckCurrent && expectedScope !== null) || Boolean(view.pending));
+  if (!view || (!snapshot && !view.pending && !view.saved && !failed)) return null;
+
+  const confirmed = state?.state === "confirmed";
+  const amount = confirmed ? state.receipt.maximum_rubles : visibleOffer?.maximum_rubles;
+  const command = snapshot && !view.failed && !expired && canCheckCurrent
+    ? jointDetourAction(role, snapshot.scope, snapshot.state, Date.now())
+    : undefined;
+  const retry = snapshot && canCheckCurrent && view.canRepeat && !expired ? view.pending : undefined;
+  const action = view.pending ? retry?.command : command;
+  let actionLabel: string | undefined;
+  if (retry) actionLabel = appText("Повторить", "Ҡабатлау");
+  else if (action?.kind === "quote") actionLabel = appText("Узнать максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумманы белеү");
+  else if (action?.kind === "accept") actionLabel = appText("Согласиться с максимумом", "Иң ҙур суммаға ризалашыу");
+  else if (action?.kind === "confirm") actionLabel = appText("Подтвердить заезд", "Өҫтәмә инеүҙе раҫлау");
+
+  let message: string | undefined;
+  if (busy) message = appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…");
+  else if (failed) message = appText("Не получилось проверить сумму заезда", "Өҫтәмә инеү суммаһын тикшереп булманы");
+  else if (confirmed || view.saved) message = appText("Заезд согласован", "Өҫтәмә инеү килешелде");
+  else if (expired) message = appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел");
+  else if (state?.state === "waiting_passenger" || (offer && !visibleOffer)) {
+    message = appText("Ждём согласия пассажира", "Юлсының ризалығын көтәбеҙ");
+  } else if (visibleOffer?.passenger_confirmed) {
+    message = appText("Пассажир согласился с максимумом", "Юлсы иң ҙур суммаға ризалашты");
+  } else if (view.pending && !retry) {
+    message = appText("Проверяем, сохранилось ли действие", "Ғәмәл һаҡланғанмы, тикшерәбеҙ");
+  }
+
+  return (
+    <section className="act-card">
+      <div className="act-card__title">{appText("Посадка", "Ултырыу")} · {appText("Высадка", "Төшөү")}</div>
+      {!view.failed && amount !== undefined && <p className="act-card__text">
+        {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {requestFareLabel(amount)}
+      </p>}
+      {message && <p className={failed && !busy ? "form-error" : "muted"}
+        role={failed && !busy ? "alert" : "status"}>{message}</p>}
+      {action && <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={busy}
+        onClick={() => send(action, retry)}>{actionLabel}</button>}
+      <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy}
+        onClick={() => void refresh()}>{appText("Проверить ещё раз", "Тағы бер тикшерергә")}</button>
+    </section>
+  );
+}
