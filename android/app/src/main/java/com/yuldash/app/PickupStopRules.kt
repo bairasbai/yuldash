@@ -83,6 +83,10 @@ internal fun bookableSeats(ride: Ride, pickup: String?, dropoff: String?): Int =
  *  форматтера копеек (такси/курьер не трогаем, их суммы уже в копейках). */
 internal fun rideshareRubToKop(rub: Int): Int = rub * 100
 
+/** Цена из выдачи выбранного участка, с полной ценой для прежних ответов сервера. */
+internal fun nearbyRidePriceLabel(routePrice: Int, segmentPrice: Int?): String =
+    kopToRub(rideshareRubToKop(segmentPrice ?: routePrice))
+
 /** RS-02 Б: цена на карточке ленты — участка («200 ₽ за место»), а при ценах остановок
  *  без однозначного участка — честное «Цена зависит от участка» вместо полной суммы. */
 @androidx.compose.runtime.Composable
