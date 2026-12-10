@@ -3,21 +3,22 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from hashlib import sha256
 from typing import Literal
 
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlmodel import Session, select
 
 from . import geo
 from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .rideshare_detour_group import OpenDetourMember
+from .rideshare_detour_scheduled_policy import active_scheduled_policy, scheduled_policy_fingerprint
 from .rideshare_detour_snapshot import lock_detour_group_inputs
 from .rideshare_detour_snapshot_models import (
     DetourGroupObservation, DetourGroupObservationChange, DetourGroupObservationMember, DetourGroupSnapshot,
     DetourReferenceRevision,
 )
+from .timeutil import utcnow
 
 
 @dataclass(frozen=True, repr=False)
@@ -31,6 +32,7 @@ class ObservedDetourGroup:
     generation: int
     changes_tracked: bool
     reference_revision: int | None
+    policy_generation: int | None
     members: tuple[OpenDetourMember, ...]
 
     @property
@@ -58,7 +60,8 @@ def read_detour_observation(session: Session, ride_id: int) -> ObservedDetourGro
     return ObservedDetourGroup(
         observation.ride_id, observation.ride_terms_version, observation.planned_depart_at,
         observation.cutoff_at, observation.observed_at, observation.axes_fingerprint,
-        observation.generation, observation.changes_tracked, observation.reference_revision, members,
+        observation.generation, observation.changes_tracked, observation.reference_revision,
+        observation.policy_generation, members,
     )
 
 
@@ -72,12 +75,28 @@ def first_detour_observation_change(session: Session, ride_id: int) -> datetime 
     )).one_or_none()
 
 
-def _reference_revision(session: Session) -> int | None:
-    return session.exec(select(DetourReferenceRevision.revision).where(DetourReferenceRevision.id == 1)).one_or_none()
+def detour_observation_time(session: Session) -> datetime:
+    """Use the database clock that timestamps PostgreSQL mutation markers."""
+    if session.get_bind().dialect.name == "postgresql":
+        return session.execute(text("SELECT clock_timestamp() AT TIME ZONE 'UTC'")).scalar_one()
+    return utcnow()
+
+
+def detour_reference_revision(session: Session, *, shared_lock: bool = False) -> int | None:
+    query = select(DetourReferenceRevision.revision).where(DetourReferenceRevision.id == 1)
+    if shared_lock:
+        query = query.with_for_update(read=True)
+    return session.exec(query).one_or_none()
+
+
+def lock_observed_ride_bookings(session: Session, ride_id: int):
+    # A mutation can make a previously ineligible booking eligible.
+    return session.exec(select(Booking).where(Booking.ride_id == ride_id).order_by(Booking.id)
+                        .with_for_update().execution_options(populate_existing=True)).all()
 
 
 def record_detour_observation_under_ride_lock(
-    session: Session, ride: Ride, *, clock: Callable[[], datetime], config: Settings,
+    session: Session, ride: Ride, *, config: Settings, clock: Callable[[], datetime] | None = None,
 ) -> ObservedDetourGroup | None:
     """Record a candidate in the caller's transaction, before taking other row locks or making changes."""
     if (type(ride.id) is not int or ride.id <= 0 or not config.rideshare_enabled
@@ -86,27 +105,30 @@ def record_detour_observation_under_ride_lock(
     if session.exec(select(DetourGroupSnapshot.ride_id).where(DetourGroupSnapshot.ride_id == ride.id)).first() is not None:
         return None
     previous = session.get(DetourGroupObservation, ride.id, populate_existing=True)
-    # A mutation can make a previously ineligible booking eligible. Lock the whole set before starting a generation.
-    bookings = session.exec(select(Booking).where(Booking.ride_id == ride.id)
-                            .order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
+    config = config.model_copy()
+    bookings = lock_observed_ride_bookings(session, ride.id)
     detours = [booking for booking in bookings if booking.route_detour and booking.status == BookingStatus.confirmed]
     # Each revision read needs its own READ COMMITTED visibility. Never hold the revision row while locking landmarks.
     connection = session.connection()
     track_references = (connection.dialect.name == "postgresql"
                         and connection.get_isolation_level() == "READ COMMITTED")
-    revision = _reference_revision(session) if track_references else None
+    revision = detour_reference_revision(session) if track_references else None
+    policy = active_scheduled_policy(session) if revision is not None else None
+    fingerprint = scheduled_policy_fingerprint(config)
     catalog = geo.fresh_catalog(session) if revision is not None else None
     inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=detours, catalog=catalog)
-    if inputs is None or (revision is not None and _reference_revision(session) != revision):
+    if inputs is None or (revision is not None and detour_reference_revision(session) != revision):
         return None
-    observed_at = clock()
+    generation = None
+    if policy is not None and policy[1] == fingerprint and active_scheduled_policy(session) == policy:
+        generation = policy[0]
+    observed_at = detour_observation_time(session) if clock is None else clock()
     if (not isinstance(observed_at, datetime) or observed_at.tzinfo is not None
             or observed_at >= inputs.cutoff_at
             or (previous is not None and not previous.observed_at <= observed_at < previous.cutoff_at)):
         return None
 
     members = inputs.members_before(ride, observed_at)
-    fingerprint = sha256(config.rideshare_detour_address_axes.encode("utf-8")).hexdigest()
     if previous is None:
         previous = DetourGroupObservation(ride_id=ride.id)
     else:
@@ -119,6 +141,7 @@ def record_detour_observation_under_ride_lock(
     previous.observed_at = observed_at
     previous.axes_fingerprint = fingerprint
     previous.reference_revision = revision
+    previous.policy_generation = generation
     previous.member_count = len(members)
     session.add(previous)
     session.flush()

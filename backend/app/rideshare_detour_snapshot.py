@@ -156,12 +156,18 @@ def seal_detour_snapshot_under_ride_lock(
     snapshot = DetourGroupSnapshot(ride_id=ride.id, ride_terms_version=ride.terms_version,
                                    planned_depart_at=ride.depart_at, cutoff_at=cutoff_at,
                                    captured_at=captured_at, reason=reason)
+    return store_detour_group_snapshot(session, snapshot, members)
+
+
+def store_detour_group_snapshot(
+    session: Session, snapshot: DetourGroupSnapshot, members: Sequence[OpenDetourMember],
+) -> SealedDetourGroup:
     session.add(snapshot)
     session.flush()
     for member in members:
         branch_id, route_fingerprint, passage = member.passage
         session.add(DetourGroupSnapshotMember(
-            ride_id=ride.id, branch_id=branch_id, route_fingerprint=route_fingerprint, passage=passage,
+            ride_id=snapshot.ride_id, branch_id=branch_id, route_fingerprint=route_fingerprint, passage=passage,
             booking_id=member.booking_id, traveler_count=member.traveler_count,
             booking_meet_version=member.booking_meet_version, kind=member.kind,
             proposal_version=member.proposal_version,

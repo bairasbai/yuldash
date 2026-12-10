@@ -48,6 +48,7 @@ class DetourGroupObservation(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint("generation > 0", name="ck_detour_observation_generation"),
         CheckConstraint("reference_revision IS NULL OR reference_revision >= 0", name="ck_detour_observation_reference"),
+        CheckConstraint("policy_generation IS NULL OR policy_generation > 0", name="ck_detour_observation_policy"),
         CheckConstraint(
             "ride_terms_version >= 0 AND observed_at < cutoff_at AND cutoff_at < planned_depart_at "
             "AND member_count >= 0 AND length(axes_fingerprint) = 64",
@@ -65,6 +66,7 @@ class DetourGroupObservation(SQLModel, table=True):
     generation: int = Field(default=1, sa_column=Column(BigInteger, nullable=False, server_default="1"))
     changes_tracked: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     reference_revision: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    policy_generation: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
 
 
 class DetourGroupObservationMember(SQLModel, table=True):
@@ -103,3 +105,17 @@ class DetourReferenceRevision(SQLModel, table=True):
 
     id: int = Field(default=1, primary_key=True)
     revision: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
+
+
+class DetourScheduledPolicy(SQLModel, table=True):
+    __table_args__ = (
+        CheckConstraint(
+            "id = 1 AND ((generation = 0 AND fingerprint IS NULL) OR "
+            "(generation > 0 AND fingerprint IS NOT NULL AND length(fingerprint) = 64))",
+            name="ck_detour_scheduled_policy_binding",
+        ),
+    )
+
+    id: int = Field(default=1, primary_key=True)
+    generation: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
+    fingerprint: str | None = Field(default=None, max_length=64)

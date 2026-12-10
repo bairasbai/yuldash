@@ -117,6 +117,7 @@ class Settings(BaseSettings):
     rideshare_detour_route_lock_enabled: bool = False
     rideshare_detour_early_departure_snapshot_enabled: bool = False
     rideshare_detour_scheduled_observation_enabled: bool = False
+    rideshare_detour_scheduled_seal_enabled: bool = False
     rideshare_detour_address_measurement_enabled: bool = False
     rideshare_detour_address_axes: str = Field(default="", repr=False)
     # Keep env text for the address policy to validate without failing application startup.
