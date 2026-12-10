@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 
 internal data class PassengerCancellationUi(
     val open: () -> Unit,
+    val openShortfall: () -> Unit,
     val blocked: Boolean,
     val content: (@Composable () -> Unit)?,
 )
@@ -49,6 +50,7 @@ internal fun rememberPassengerCancellation(
     var reload by remember(generation, bookingId) { mutableIntStateOf(0) }
     var open by remember(generation, bookingId) { mutableStateOf(false) }
     var terms by remember(generation, bookingId) { mutableStateOf<PassengerCancellationTerms?>(null) }
+    var checkShortfall by remember(generation, bookingId) { mutableStateOf(false) }
     var reason by remember(generation, bookingId) { mutableStateOf("") }
     var outcome by remember(generation, bookingId) { mutableStateOf<BookingDecisionOutcome?>(null) }
     var error by remember(generation, bookingId) { mutableStateOf<Throwable?>(null) }
@@ -92,14 +94,16 @@ internal fun rememberPassengerCancellation(
         }
     }
 
-    fun prepare() {
+    fun prepare(shortfall: Boolean) {
         if (busy || pending.isNotEmpty() || !active()) return
         val id = bookingId ?: return
         val stage = liveStatus ?: return
+        if (shortfall && stage != "confirmed") return
+        checkShortfall = shortfall
         open = true
         terms = null
         reason = ""
-        run({ BookingDecisionApi.preparePassengerCancellation(generation, id, stage) }) {
+        run({ BookingDecisionApi.preparePassengerCancellation(generation, id, stage, shortfall) }) {
             if (open && liveStatus == it.status) terms = it
             else if (liveStatus != it.status) { open = false; changed(null) }
         }
@@ -119,7 +123,7 @@ internal fun rememberPassengerCancellation(
             containerColor = CanonSurface,
             shape = CanonCardShape,
             title = {
-                Text(if (status == "pending") appText("Отменить бронь?", "Бронде кире алырғамы?")
+                Text(if (checkShortfall || status == "pending") appText("Отменить бронь?", "Бронде кире алырғамы?")
                     else appText("Отменить поездку?", "Сәфәрҙе кире аларғамы?"))
             },
             text = {
@@ -128,10 +132,11 @@ internal fun rememberPassengerCancellation(
                         "driver_departed" -> appText("Водитель уже в пути. При отмене он получит уведомление, а место освободится.", "Йөрөтөүсе инде юлда. Кире алһаң, уға хәбәр барасаҡ һәм урын бушаясаҡ.")
                         "late" -> appText("До выезда осталось мало времени. При отмене водитель получит уведомление, а место освободится.", "Юлға сығырға аҙ ваҡыт ҡалды. Кире алһаң, йөрөтөүсе хәбәр аласаҡ һәм урын бушаясаҡ.")
                         "early" -> appText("Место освободится, а водитель получит уведомление.", "Урын бушаясаҡ, ә йөрөтөүсе хәбәр аласаҡ.")
+                        "no_penalty" -> appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ.")
                         else -> error?.let { passengerCancellationError(it) }
                             ?: appText("Проверяем условия отмены…", "Кире алыу шарттарын тикшерәбеҙ…")
                     })
-                    if (preview?.status == "confirmed") {
+                    if (!checkShortfall && preview?.status == "confirmed") {
                         Text(appText("Причина (по желанию)", "Сәбәбе (теләгәнсә)"), color = CanonMuted, style = CanonCaption)
                         listOf(
                             "plans_changed" to appText("Планы поменялись", "Пландар үҙгәрҙе"),
@@ -151,7 +156,7 @@ internal fun rememberPassengerCancellation(
                     open = false
                     run({ BookingDecisionApi.cancelPassenger(generation, preview, chosen) }) { apply(it, submitted = true) }
                 }) { Text(appText("Да, отменить", "Эйе, кире алырға"), color = CanonRed) }
-                else if (error != null) TextButton(enabled = !busy, onClick = ::prepare) {
+                else if (error != null) TextButton(enabled = !busy, onClick = { prepare(checkShortfall) }) {
                     Text(appText("Повторить проверку", "Тикшереүҙе ҡабатлау"))
                 }
             },
@@ -187,7 +192,7 @@ internal fun rememberPassengerCancellation(
             }
         }
     } else null
-    return PassengerCancellationUi(::prepare, busy || pending.isNotEmpty(), content)
+    return PassengerCancellationUi({ prepare(false) }, { prepare(true) }, busy || pending.isNotEmpty(), content)
 }
 
 @Composable
@@ -202,7 +207,7 @@ private fun passengerCancellationError(error: Throwable): String = when ((error 
 private fun passengerCancellationMessage(outcome: BookingDecisionOutcome): String = when (outcome.state) {
     CommandIntent.State.Unknown -> appText("Сервер ещё не видит запрос. Его можно повторить или закрыть.", "Сервер һорауҙы әлегә күрмәй. Уны ҡабатларға йәки ябырға мөмкин.")
     CommandIntent.State.Closed -> appText("Запрос закрыт. Можно начать отмену заново.", "Һорау ябылды. Кире алыуҙы яңынан башларға мөмкин.")
-    CommandIntent.State.Rejected -> if (outcome.rejectionCode == "cancel_terms_changed")
+    CommandIntent.State.Rejected -> if (outcome.rejectionCode in setOf("cancel_terms_changed", "detour_shortfall_cancel_changed"))
         appText("Условия отмены изменились. Открой отмену заново.", "Кире алыу шарттары үҙгәрҙе. Кире алыуҙы яңынан ас.")
     else appText("Отмена отклонена. Проверь текущий статус брони.", "Кире алыу кире ҡағылды. Бронь торошон тикшер.")
     CommandIntent.State.Applied -> when (outcome.bookingStatus) {

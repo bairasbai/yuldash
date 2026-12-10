@@ -25,6 +25,7 @@ internal data class DetourState(
     val capMode: DetourCapMode,
     val jointCapEnabled: Boolean = false,
     val jointCapScope: JointDetourCapScope? = null,
+    val shortfallCancelAvailable: Boolean = false,
 )
 
 internal fun parseDetourState(body: JSONObject): DetourState {
@@ -57,6 +58,7 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         },
         jointCapEnabled = jointCapEnabled,
         jointCapScope = if (jointCapEnabled) parseJointDetourCapScope(agreements) else null,
+        shortfallCancelAvailable = body.opt("shortfall_cancel_available") == true,
     )
 }
 

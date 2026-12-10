@@ -1857,7 +1857,8 @@ internal fun ActiveTripContent(
         terminalBooking == null && role != "driver" && (bookingStatus.isBlank() || bookingStatus in CONTACT_STATUSES)
     }
     val detourUi = rememberActiveTripDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
-        { !showChat && isTripChatActive() }) { voiceScope.launch { loadTripDetails() } }
+        { !showChat && isTripChatActive() }, passengerTripCancellation?.takeUnless { it.blocked }?.openShortfall
+    ) { voiceScope.launch { loadTripDetails() } }
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->

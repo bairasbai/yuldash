@@ -378,6 +378,50 @@ class DriverBookingDecisionApiTest {
         assertTrue(BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().isEmpty())
     }
 
+    @Test fun shortfallCancellationReplaysTheExactCommandAfterRestart() = runBlocking {
+        server.enqueue(json("""{"role":"passenger","status":"confirmed"}"""))
+        server.enqueue(json("""{"consequence":"no_penalty","terms_key":"$terms"}"""))
+        val shown = BookingDecisionApi.preparePassengerCancellation(generation(), 21, "confirmed", shortfall = true).getOrThrow()
+        assertEquals(BookingDecisionAction.PassengerCancelShortfall, shown.action)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/21/role", request().path)
+        assertEquals("/bookings/21/detour/shortfall/cancel-preview", request().path)
+
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.cancelPassenger(generation(), shown, "").isFailure)
+        val first = request()
+        val body = first.body.readUtf8()
+        assertEquals("""{"terms_key":"$terms"}""", body)
+        val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
+        assertEquals(null, saved.reason)
+        assertTrue(pending().isEmpty())
+
+        startBookingCommandSession(server)
+        OfflineTripSnapshots.activate(7, null, generation())
+        assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
+        assertEquals("/me", request().path)
+        server.enqueue(json("""{"state":"unseen","scope":null,"ref_id":null,"current":null}"""))
+        assertEquals(CommandIntent.State.Unknown, BookingDecisionApi.check(generation(), saved, false).getOrThrow().state)
+        assertEquals("/command-intents/" + saved.key, request().path)
+        server.enqueue(json("""{"id":21,"ride_id":4,"passenger_id":7,"status":"cancelled","cancel_reason":"detour_shortfall","contact_then_cancel":true}"""))
+        val result = BookingDecisionApi.repeat(generation(), saved).getOrThrow()
+        val repeat = request()
+        assertEquals("/bookings/21/commands/v1/cancel-detour-shortfall", repeat.path)
+        assertEquals(first.path, repeat.path)
+        assertEquals(first.getHeader("Idempotency-Key"), repeat.getHeader("Idempotency-Key"))
+        assertEquals(body, repeat.body.readUtf8())
+        assertEquals("cancelled", result.bookingStatus)
+        assertFalse(result.contactThenCancel)
+        assertEquals("passenger", OfflineTripSnapshots.terminal(21)?.role)
+        assertTrue(BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().isEmpty())
+    }
+
+    @Test fun shortfallOptionNeedsAnExplicitBoolean() {
+        assertFalse(parseDetourState(JSONObject()).shortfallCancelAvailable)
+        assertFalse(parseDetourState(JSONObject().put("shortfall_cancel_available", "true")).shortfallCancelAvailable)
+        assertTrue(parseDetourState(JSONObject().put("shortfall_cancel_available", true)).shortfallCancelAvailable)
+    }
+
     @Test fun changedPassengerStageNeverSendsCancellation() = runBlocking {
         server.enqueue(role("passenger"))
         server.enqueue(json("""{"booking_status":"onboard","consequence":"onboard_no_cancel","terms_key":"$terms"}"""))

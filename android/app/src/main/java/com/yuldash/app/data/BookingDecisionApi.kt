@@ -8,11 +8,14 @@ import org.json.JSONObject
 internal enum class BookingDecisionAction(val scope: String, val endpoint: String, val driverStatus: String? = null) {
     Confirm("booking.confirm", "confirm"), ConfirmAssisted("booking.confirm", "confirm-boarding-assistance"),
     Decline("booking.cancel", "cancel"),
-    PassengerCancel("booking.cancel", "cancel"), NoShow("booking.no_show", "no-show"),
+    PassengerCancel("booking.cancel", "cancel"),
+    PassengerCancelShortfall("booking.detour_shortfall_cancel", "cancel-detour-shortfall"),
+    NoShow("booking.no_show", "no-show"),
     Boarded("booking.driver_status", "driver-status", "boarded"),
     DriverDone("booking.driver_status", "driver-status", "done");
 
-    val needsTerms: Boolean get() = this == Decline || this == PassengerCancel
+    val isPassengerCancellation: Boolean get() = this == PassengerCancel || this == PassengerCancelShortfall
+    val needsTerms: Boolean get() = this == Decline || isPassengerCancellation
 }
 
 internal data class PassengerCancellationTerms(
@@ -21,6 +24,7 @@ internal data class PassengerCancellationTerms(
     val status: String,
     val consequence: String,
     val termsKey: String,
+    val action: BookingDecisionAction = BookingDecisionAction.PassengerCancel,
 )
 
 private val passengerReasons = setOf("", "plans_changed", "found_other", "driver_no_response")
@@ -157,16 +161,16 @@ internal object BookingDecisionApi {
 
     suspend fun pending(generation: Long, passenger: Boolean = false): Result<List<BookingDecision>> = authorized(generation) { owner ->
         use(owner) { store.list(owner.account).filter {
-            it.state == CommandIntent.State.Unknown && (it.action == BookingDecisionAction.PassengerCancel) == passenger
+            it.state == CommandIntent.State.Unknown && it.action.isPassengerCancellation == passenger
         } }
     }
 
     suspend fun decide(generation: Long, id: Int, action: BookingDecisionAction): Result<BookingDecisionOutcome> =
         authorized(generation) { owner ->
-            require(id > 0 && action != BookingDecisionAction.PassengerCancel)
+            require(id > 0 && !action.isPassengerCancellation)
             val prior = use(owner) { store.list(owner.account).find { it.bookingId == id } }
                 .getOrElse { return@authorized Result.failure(it) }
-            if (prior?.action == BookingDecisionAction.PassengerCancel) {
+            if (prior?.action?.isPassengerCancellation == true) {
                 return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
             }
             if (prior?.state == CommandIntent.State.Unknown) return@authorized check(owner, prior, false)
@@ -217,45 +221,56 @@ internal object BookingDecisionApi {
     suspend fun check(generation: Long, decision: BookingDecision, close: Boolean): Result<BookingDecisionOutcome> =
         authorized(generation) { owner -> check(owner, decision, close) }
 
-    suspend fun preparePassengerCancellation(generation: Long, id: Int, status: String): Result<PassengerCancellationTerms> =
+    suspend fun preparePassengerCancellation(
+        generation: Long, id: Int, status: String, shortfall: Boolean = false,
+    ): Result<PassengerCancellationTerms> =
         authorized(generation) { owner ->
-            require(id > 0 && status in setOf("pending", "confirmed"))
+            require(id > 0 && status in setOf("pending", "confirmed") && (!shortfall || status == "confirmed"))
             val saved = use(owner) { store.list(owner.account).find { it.bookingId == id } }
                 .getOrElse { return@authorized Result.failure(it) }
             if (saved?.state == CommandIntent.State.Unknown) {
                 return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Unknown))
             }
             val actor = request(owner, "GET", "/bookings/$id/role").getOrElse { return@authorized Result.failure(it) }
-            if (actor.optString("role") != "passenger") {
+            if (actor.optString("role") != "passenger" || (shortfall && actor.optString("status") != status)) {
                 return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
             }
-            request(owner, "GET", "/bookings/$id/cancel-preview").mapCatching { preview ->
+            val previewPath = if (shortfall) "detour/shortfall/cancel-preview" else "cancel-preview"
+            request(owner, "GET", "/bookings/$id/$previewPath").mapCatching { preview ->
                 val consequence = preview.optString("consequence")
-                if (preview.optString("booking_status") != status || consequence !in setOf("early", "late", "driver_departed")) {
-                    throw BookingDecisionFailure(CommandIntent.Problem.Changed)
+                val action = if (shortfall) {
+                    if (consequence != "no_penalty") throw BookingDecisionFailure(CommandIntent.Problem.Changed)
+                    BookingDecisionAction.PassengerCancelShortfall
+                } else {
+                    if (preview.optString("booking_status") != status || consequence !in setOf("early", "late", "driver_departed")) {
+                        throw BookingDecisionFailure(CommandIntent.Problem.Changed)
+                    }
+                    BookingDecisionAction.PassengerCancel
                 }
                 val terms = preview.getString("terms_key")
                 require(terms.matches(BookingDecisionStore.hashPattern))
-                PassengerCancellationTerms(owner, id, status, consequence, terms)
+                PassengerCancellationTerms(owner, id, status, consequence, terms, action)
             }
         }
 
     suspend fun cancelPassenger(generation: Long, terms: PassengerCancellationTerms, reason: String): Result<BookingDecisionOutcome> =
         authorized(generation) { owner ->
             if (owner != terms.owner) return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Superseded))
-            require(reason in passengerReasons)
+            val action = terms.action
+            require(action.isPassengerCancellation && reason in passengerReasons)
+            val storedReason = reason.takeIf { action == BookingDecisionAction.PassengerCancel }
             val id = terms.bookingId
             val prior = use(owner) { store.list(owner.account).find { it.bookingId == id } }
                 .getOrElse { return@authorized Result.failure(it) }
-            val action = BookingDecisionAction.PassengerCancel
-            if (prior?.action == action && prior.state in setOf(CommandIntent.State.Unknown, CommandIntent.State.Applied)) {
+            if (prior != null && prior.action.isPassengerCancellation &&
+                prior.state in setOf(CommandIntent.State.Unknown, CommandIntent.State.Applied)) {
                 return@authorized check(owner, prior, false)
             }
             if (prior?.state == CommandIntent.State.Unknown) {
                 return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
             }
-            val snapshot = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms.termsKey, reason))
-            val decision = use(owner) { store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms.termsKey, reason) }
+            val snapshot = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms.termsKey, storedReason))
+            val decision = use(owner) { store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms.termsKey, storedReason) }
                 .getOrElse { return@authorized Result.failure(it) }
             send(owner, decision)
         }
@@ -300,7 +315,7 @@ internal object BookingDecisionApi {
 
     private suspend fun settle(owner: BookingCommandApi.CommandOwner, decision: BookingDecision, outcome: BookingDecisionOutcome): Result<BookingDecisionOutcome> {
         val closureRole = when (decision.action) {
-            BookingDecisionAction.PassengerCancel -> "passenger"
+            BookingDecisionAction.PassengerCancel, BookingDecisionAction.PassengerCancelShortfall -> "passenger"
             BookingDecisionAction.NoShow, BookingDecisionAction.Boarded, BookingDecisionAction.DriverDone -> "driver"
             else -> null
         }
@@ -368,6 +383,7 @@ internal object BookingDecisionApi {
         if (action == BookingDecisionAction.ConfirmAssisted) return JSONObject().put("boarding_assistance_seen", true)
         if (!action.needsTerms) return null
         require(terms != null && terms.matches(BookingDecisionStore.hashPattern))
+        if (action == BookingDecisionAction.PassengerCancelShortfall) return JSONObject().put("terms_key", terms)
         val reasonCode = if (action == BookingDecisionAction.PassengerCancel) reason else ""
         require(reasonCode in passengerReasons)
         return JSONObject().put("reason", reasonCode).put("expected_terms_key", terms)
@@ -377,13 +393,15 @@ internal object BookingDecisionApi {
         val passenger = row.getInt("passenger_id")
         val status = row.getString("status")
         require(row.getInt("id") == decision.bookingId && row.getInt("ride_id") > 0 && passenger > 0 &&
-            (passenger == userId) == (decision.action == BookingDecisionAction.PassengerCancel))
+            (passenger == userId) == decision.action.isPassengerCancellation)
         require(status in setOf("pending", "confirmed", "onboard", "done", "cancelled"))
         val noShow = decision.action == BookingDecisionAction.NoShow
         if (noShow) require(status == "cancelled" && row.opt("no_show") == true)
         if (decision.action == BookingDecisionAction.DriverDone) require(status == "done")
+        val shortfall = decision.action == BookingDecisionAction.PassengerCancelShortfall
+        if (shortfall) require(status == "cancelled" && row.optString("cancel_reason") == "detour_shortfall")
         return BookingDecisionOutcome(CommandIntent.State.Applied, status, row.optBoolean("declined"),
-            contactThenCancel = row.optBoolean("contact_then_cancel"), noShow = noShow)
+            contactThenCancel = !shortfall && row.optBoolean("contact_then_cancel"), noShow = noShow)
     }
 
     private fun receipt(view: JSONObject, decision: BookingDecision, userId: Int, closing: Boolean): BookingDecisionOutcome {

@@ -74,6 +74,12 @@ def test_shortfall_cancellation_releases_only_its_seats_and_replays_after_off(cl
     terms_key = preview.json()["terms_key"]
     assert preview.json()["consequence"] == "no_penalty"
     before = _state(case)
+    detour = f"/bookings/{case.booking_id}/detour"
+    assert client.get(detour, headers=case.actors["passenger"]["auth"]).json()["shortfall_cancel_available"] is True
+    assert "shortfall_cancel_available" not in client.get(detour, headers=case.actors["driver"]["auth"]).json()
+    monkeypatch.setattr(settings, "rideshare_detour_shortfall_cancel_enabled", False)
+    assert "shortfall_cancel_available" not in client.get(detour, headers=case.actors["passenger"]["auth"]).json()
+    monkeypatch.setattr(settings, "rideshare_detour_shortfall_cancel_enabled", True)
 
     with Session(engine) as session:
         booking = session.get(Booking, case.booking_id)
@@ -209,7 +215,8 @@ def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_
 
     with Session(engine) as session:
         assert session.get(Booking, case.booking_id).cancel_reason != DETOUR_SHORTFALL_CANCEL_REASON
-        assert idempotency.read_intent(session, case.actors["passenger"]["id"], command.key)["state"] == "unseen"
+        intent = idempotency.read_intent(session, case.actors["passenger"]["id"], command.key)
+        assert intent["state"] == "rejected" and intent["result_code"] == "detour_shortfall_cancel_unavailable"
 
 
 @postgres
