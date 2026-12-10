@@ -169,7 +169,6 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
 
   const current = !!owner && screen.current?.owner === owner && screen.current.bookingId === bookingId;
   const showDialog = current && dialog && !!status && (!terms || terms.status === status);
-  // BA shortfall copy awaits Alexander's confirmation; keep these three strings together with the action card.
   const previewText = terms?.consequence === "no_penalty"
     ? appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ.")
     : terms?.consequence === "driver_departed"

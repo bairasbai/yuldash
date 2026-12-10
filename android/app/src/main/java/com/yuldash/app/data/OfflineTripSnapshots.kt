@@ -166,9 +166,9 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     fun canDrawSnapshot(value: OfflineTripSnapshot): Boolean = cacheEnabled(value.owner) &&
         gate.allowsSnapshot(value.owner, value.bookingId, value.state, value.rideId, value.route)
 
-    private val coldPassport = ColdTripPassportCoordinator(
+    internal val coldPassport = ColdTripPassportCoordinator(
         diskAccess, { app }, { storageEpoch }, ::repo, { details[it] }, ::proofCurrent, ::changed, jobs,
-        { writes.value = it; changed() },
+        { writes.value = it; changed() }, { owner, booking -> repository?.shortfallCancellationHeld(owner, booking) == true },
     ) { revocation, store -> publish(durableAck = true) { store.revokeCold(revocation) } }
 
     suspend fun saveColdPassport(context: Context, pass: TripPass, retryMigration: Boolean = false,
@@ -195,16 +195,6 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
 
     fun canDrawCold(value: ColdTripPassport): Boolean = coldPassport.canDrawCold(value)
 
-    fun shortfallCancellationHeld(owner: SnapshotOwner, bookingId: Int): Boolean =
-        repository?.shortfallCancellationHeld(owner, bookingId) == true
-
-    suspend fun setShortfallCancellationHold(
-        ticket: SnapshotTicket, bookingId: Int, commandKey: String, held: Boolean,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val store = repo(ticket.owner) ?: return@withContext false
-        store.setShortfallCancellationHold(ticket, bookingId, commandKey, held)
-    }
-
     private fun timeCurrent(owner: SnapshotOwner, bookingId: Int, stamp: SnapshotClock, candidate: String): Boolean {
         if (!current(owner)) return false
         if (stamp.remaining(processClock()) != null) return true
@@ -230,7 +220,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     @Synchronized fun privateDetails(value: BookingDetailsDto?): Boolean {
         value ?: return false
         val projection = details[value.bookingId] ?: return false
-        return freshDetails(value) && !shortfallCancellationHeld(projection.owner, value.bookingId) &&
+        return freshDetails(value) && !coldPassport.shortfallCancellationHeld(projection.owner, value.bookingId) &&
             gate.allowsPrivate(projection.owner, value.bookingId, projection.fingerprint)
     }
     @Synchronized fun privatePass(bookingId: Int): TripPass? {

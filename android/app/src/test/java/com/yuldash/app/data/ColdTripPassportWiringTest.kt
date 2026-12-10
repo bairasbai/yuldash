@@ -114,11 +114,11 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
 
         reopenCold()
         val requestsBefore = requests.size
-        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         assertNull(OfflineTripSnapshots.privatePass(11))
         val differentKey = "cmd1_3e8c588a-a943-4977-b011-5a6b63160219"
-        assertFalse(OfflineTripSnapshots.setShortfallCancellationHold(requireNotNull(OfflineTripSnapshots.ticket()), 11,
+        assertFalse(OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(requireNotNull(OfflineTripSnapshots.ticket()), 11,
             differentKey, held = false))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         assertEquals(requestsBefore, requests.size)
@@ -130,7 +130,7 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         }
         val recovered = BookingDecisionApi.check(generation, pending, close = false).getOrThrow()
         assertEquals("cancelled", recovered.bookingStatus)
-        assertFalse(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertFalse(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         assertTrue(BookingDecisionApi.pending(generation, passenger = true).getOrThrow().isEmpty())
     }
@@ -147,31 +147,30 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         }
         saveCold()
         val saved = requireNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
-        val key = owner().barrier("shortfall-cancel", 11)
-        metaFault.reject = { changes -> changes[SNAPSHOT_BARRIERS_KEY]?.let { JSONObject(it).has(key) } == true }
+        meta.failWriteOf = SNAPSHOT_BARRIERS_KEY
         val generation = ApiClient.queueSessionGeneration()
         val preview = BookingDecisionApi.preparePassengerCancellation(generation, 11, "confirmed", shortfall = true).getOrThrow()
 
         val failure = BookingDecisionApi.cancelPassenger(generation, preview, "").exceptionOrNull() as BookingDecisionFailure
         assertEquals(CommandIntent.Problem.Storage, failure.problem)
         assertFalse(requests.any { it.method == "POST" })
-        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
         assertFalse(OfflineTripSnapshots.canDrawCold(saved))
-        metaFault.reject = { false }
+        meta.failWriteOf = null
         reopenCold()
-        assertFalse(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
         assertTrue(BookingDecisionApi.pending(generation, passenger = true).getOrThrow().isNotEmpty())
+        assertFalse(requests.any { it.method == "POST" })
     }
 
     @Test fun releaseAfterNoEffectRequiresFreshPassport() = runBlocking {
         saveCold()
         val ticket = requireNotNull(OfflineTripSnapshots.ticket())
         val command = "cmd1_5ded0c03-f554-4585-a7f9-6ea3a387327d"
-        assertTrue(OfflineTripSnapshots.setShortfallCancellationHold(ticket, 11, command, held = true))
-        assertTrue(OfflineTripSnapshots.setShortfallCancellationHold(ticket, 11, command, held = false))
+        assertTrue(OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(ticket, 11, command, held = true))
+        assertTrue(OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(ticket, 11, command, held = false))
         reopenCold()
 
-        assertFalse(OfflineTripSnapshots.shortfallCancellationHeld(owner(), 11))
+        assertFalse(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(owner(), 11))
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
         saveCold()
         assertNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))

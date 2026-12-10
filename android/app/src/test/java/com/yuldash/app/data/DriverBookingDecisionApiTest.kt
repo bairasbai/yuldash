@@ -400,12 +400,12 @@ class DriverBookingDecisionApiTest {
         val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
         assertNull(saved.reason)
         assertTrue(pending().isEmpty())
-        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
+        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
 
         startBookingCommandSession(server)
         OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(meta.restarted(), secure.restarted())) { null }
         OfflineTripSnapshots.activate(7, stableScope, generation())
-        assertTrue(OfflineTripSnapshots.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
+        assertTrue(OfflineTripSnapshots.coldPassport.shortfallCancellationHeld(requireNotNull(OfflineTripSnapshots.currentOwner()), 21))
         assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
         assertEquals("/me", request().path)
         server.enqueue(json("""{"state":"unseen","scope":null,"ref_id":null,"current":null}"""))

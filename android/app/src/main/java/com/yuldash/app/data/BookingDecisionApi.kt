@@ -282,7 +282,7 @@ internal object BookingDecisionApi {
             it.owner.generation == owner.generation && it.owner.userId == owner.userId &&
                 snapshotOrigin(owner.base) == it.owner.origin
         } ?: return false
-        return OfflineTripSnapshots.setShortfallCancellationHold(ticket, decision.bookingId, decision.key, held)
+        return OfflineTripSnapshots.coldPassport.setShortfallCancellationHold(ticket, decision.bookingId, decision.key, held)
     }
 
     private suspend fun send(owner: BookingCommandApi.CommandOwner, decision: BookingDecision): Result<BookingDecisionOutcome> {

@@ -188,7 +188,6 @@ export function PassengerDetourActions({ details, status, phase, onChanged, onCa
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
       {status === "confirmed" && data?.shortfall_cancel_available === true && onCancelShortfall && readError === undefined && <>
-        {/* BA shortfall copy awaits Alexander's confirmation. */}
         <p>{appText("Для заезда не набралось нужное число пассажиров", "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы")}</p>
         <button type="button" className="btn-ghost" disabled={locked || cancellationDisabled} onClick={onCancelShortfall}>
           {appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға")}
