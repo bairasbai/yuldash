@@ -74,6 +74,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
     var loading by remember(owner, booking, revision) { mutableStateOf(true) }
     var failure by remember(owner, booking, revision) { mutableStateOf<Throwable?>(null) }
     var unavailable by remember(owner, booking, revision) { mutableStateOf(false) }
+    var recoveryRole by remember(owner, booking, session, revision) { mutableStateOf(terminalHint?.role.orEmpty()) }
     fun currentIdentity(): Boolean = scope.isActive && !pending && vm.pendingBookingNavigation.value == null &&
         vm.pendingScreenNavigation.value == null && vm.pendingPublicRideNavigation.value == null &&
         vm.activeBookingId.value == booking && vm.selectedRide.value == ride && vm.privateNavigationRevision == revision &&
@@ -90,6 +91,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
         val read = readBookingNavigation(id, navigation)
         if (!currentLive() || !navigation.isOpen) return@LaunchedEffect
         val state = read.live.getOrNull()
+        state?.role?.takeIf { it.isNotBlank() }?.let { recoveryRole = it }
         val error = read.live.exceptionOrNull()
         if (state?.status in setOf("done", "cancelled")) confirmedTerminalContext = true
         if (state != null && state.status == "pending") {
@@ -100,6 +102,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
         } else if (error == null || error is java.io.IOException || (error is ApiException && error.status in 500..599)) {
             val details = OfflineTripSnapshotHooks.details(id, session, navigation)
             if (!currentLive() || !navigation.isOpen) return@LaunchedEffect
+            details.getOrNull()?.role?.takeIf { it.isNotBlank() }?.let { recoveryRole = it }
             failure = details.exceptionOrNull() ?: error
             if (details.getOrNull()?.status in setOf("done", "cancelled")) confirmedTerminalContext = true
         } else failure = error
@@ -147,7 +150,17 @@ internal suspend fun restoreBookingSnapshotNavigation(
                     loading = true
                     retry++
                 }
-            }, onBack = { if (currentLive()) onBack() })
+            }, onBack = { if (currentLive()) onBack() },
+            cancellationRecovery = {
+                booking?.let { id ->
+                    ActiveTripCancellationRecovery(session, id, { recoveryRole }, ::currentLive) {
+                        if (navigation.isOpen && currentLive()) {
+                            loading = true
+                            retry++
+                        }
+                    }
+                }
+            })
         return
     }
     val capturedTerminal = terminal

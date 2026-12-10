@@ -1826,7 +1826,12 @@ internal fun ActiveTripContent(
             passengerStatus = if (bookingStatus == "cancelled" && role == "passenger") { {
                 passengerStatusContent?.invoke()
                 AgreedDetourReportButton(detourReport)
-            } } else null)
+            } } else null,
+            cancellationRecovery = {
+                ActiveTripCancellationRecovery(tripSession, bookingId, { role }, ::isTripSessionCurrent) {
+                    if (isTripDetailsCurrent()) tripDetails.retryUnverified()
+                }
+            })
         return
     }
 

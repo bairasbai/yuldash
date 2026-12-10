@@ -29,8 +29,29 @@ internal data class PassengerCancellationUi(
     val open: () -> Unit,
     val openShortfall: () -> Unit,
     val blocked: Boolean,
+    val hasPending: Boolean,
     val content: (@Composable () -> Unit)?,
 )
+
+@Composable
+internal fun ActiveTripCancellationRecovery(
+    generation: Long,
+    bookingId: Int,
+    role: () -> String,
+    isCurrent: () -> Boolean,
+    onChanged: () -> Unit,
+) {
+    fun current(): Boolean {
+        val currentRole = role()
+        return isCurrent() && (currentRole.isBlank() || currentRole == "passenger")
+    }
+    TripAuthorityContent(::current) {
+        val cancellation = rememberPassengerCancellation(generation, bookingId, isCurrent = ::current) {
+            if (current()) onChanged()
+        }
+        if (cancellation.hasPending) cancellation.content?.invoke()
+    }
+}
 
 @Composable
 internal fun rememberPassengerCancellation(
@@ -192,7 +213,9 @@ internal fun rememberPassengerCancellation(
             }
         }
     } else null
-    return PassengerCancellationUi({ prepare(false) }, { prepare(true) }, busy || pending.isNotEmpty(), content)
+    return PassengerCancellationUi(
+        { prepare(false) }, { prepare(true) }, busy || pending.isNotEmpty(), pending.isNotEmpty(), content,
+    )
 }
 
 @Composable
