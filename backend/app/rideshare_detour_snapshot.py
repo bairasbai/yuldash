@@ -11,7 +11,7 @@ from . import geo, rideshare_detour
 from .config import Settings
 from .models import Booking, BookingStatus, PickupPoint, Ride, RideCategory
 from .ride_reschedule import lock_sqlite_ride
-from .rideshare_detour_group import OpenDetourMember, iter_open_detour_members
+from .rideshare_detour_group import OpenDetourMember, PassageVerifier, iter_open_detour_members
 from .rideshare_detour_measurement import read_address_measurement_policy
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
 from .rideshare_detour_route import current_shared_branch_passage, select_shared_address_axis
@@ -77,6 +77,47 @@ def _lock_current_landmarks(session: Session, bookings: Iterable[Booking]) -> di
     )}
 
 
+@dataclass(frozen=True, repr=False)
+class LockedDetourGroupInputs:
+    cutoff_at: datetime
+    bookings: Sequence[Booking]
+    verify: PassageVerifier
+
+    def members_before(self, ride: Ride, observed_at: datetime) -> tuple[OpenDetourMember, ...]:
+        return tuple(iter_open_detour_members(ride, self.bookings, freeze_at=observed_at, current_passage=self.verify))
+
+
+def lock_detour_group_inputs(
+    session: Session, ride: Ride, *, config: Settings, locked_detours: Sequence[Booking] | None = None,
+) -> LockedDetourGroupInputs | None:
+    """Read group inputs after locking the ride and before any writes or landmark locks."""
+    if (type(ride.id) is not int or ride.id <= 0
+            or ride.category not in _PASSENGER_CATEGORIES or not rideshare_detour.before_departure(ride)
+            or type(ride.seats_total) is not int or ride.seats_total < 1
+            or type(ride.terms_version) is not int or ride.terms_version < 0
+            or not isinstance(ride.depart_at, datetime) or ride.depart_at.tzinfo is not None
+            or ride.depart_at < datetime.min + _FREEZE_LEAD):
+        return None
+    try:
+        policy = read_address_measurement_policy(config)
+        catalog = geo._entry(session)
+        axis = select_shared_address_axis(ride, catalog, policy.axes)
+    except DetourMeasurementUnavailable:
+        return None
+    if locked_detours is None:
+        locked_detours = session.exec(select(Booking).where(
+            Booking.ride_id == ride.id, Booking.status == BookingStatus.confirmed, Booking.route_detour.is_(True),
+        ).order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
+    landmarks = _lock_current_landmarks(session, locked_detours)
+
+    def verify(booking, kind, _term):
+        landmark_id = booking.meet_landmark_id if kind == "pickup" else booking.alight_landmark_id
+        return current_shared_branch_passage(ride, booking, kind, catalog=catalog, axis=axis,
+                                             landmark=landmarks.get(landmark_id))
+
+    return LockedDetourGroupInputs(ride.depart_at - _FREEZE_LEAD, locked_detours, verify)
+
+
 def seal_detour_snapshot_under_ride_lock(
     session: Session,
     ride: Ride,
@@ -100,38 +141,17 @@ def seal_detour_snapshot_under_ride_lock(
     existing = read_detour_snapshot(session, ride.id)
     if existing is not None:
         return existing
-    if (ride.category not in _PASSENGER_CATEGORIES or not rideshare_detour.before_departure(ride)
-            or type(ride.seats_total) is not int or ride.seats_total < 1
-            or type(ride.terms_version) is not int or ride.terms_version < 0
-            or not isinstance(ride.depart_at, datetime) or ride.depart_at.tzinfo is not None
-            or ride.depart_at < datetime.min + _FREEZE_LEAD):
+    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=locked_detours)
+    if inputs is None:
         return None
-    try:
-        policy = read_address_measurement_policy(config)
-        catalog = geo._entry(session)
-        axis = select_shared_address_axis(ride, catalog, policy.axes)
-    except DetourMeasurementUnavailable:
-        return None
-    if locked_detours is None:
-        locked_detours = session.exec(select(Booking).where(
-            Booking.ride_id == ride.id, Booking.status == BookingStatus.confirmed, Booking.route_detour.is_(True),
-        ).order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
-    landmarks = _lock_current_landmarks(session, locked_detours)
-    cutoff_at = ride.depart_at - _FREEZE_LEAD
+    cutoff_at = inputs.cutoff_at
     captured_at = clock()
     if (not isinstance(captured_at, datetime) or captured_at.tzinfo is not None
             or (reason == "scheduled" and captured_at != cutoff_at)
             or (reason == "early_departure" and captured_at >= cutoff_at)):
         return None
 
-    def verify(booking, kind, _term):
-        landmark_id = booking.meet_landmark_id if kind == "pickup" else booking.alight_landmark_id
-        return current_shared_branch_passage(ride, booking, kind, catalog=catalog, axis=axis,
-                                             landmark=landmarks.get(landmark_id))
-
-    members = tuple(iter_open_detour_members(
-        ride, locked_detours, freeze_at=captured_at, current_passage=verify,
-    ))
+    members = inputs.members_before(ride, captured_at)
     snapshot = DetourGroupSnapshot(ride_id=ride.id, ride_terms_version=ride.terms_version,
                                    planned_depart_at=ride.depart_at, cutoff_at=cutoff_at,
                                    captured_at=captured_at, reason=reason)
