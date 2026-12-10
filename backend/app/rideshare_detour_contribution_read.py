@@ -63,6 +63,7 @@ def read_fixed_detour_contributions_under_locks(
     member = DetourGroupSnapshotMember
     rows = session.exec(
         select(price, pledge, member)
+        .select_from(price)
         .join(pledge, pledge.observation_id == price.id)
         .join(snapshot, snapshot.ride_id == price.ride_id)
         .join(member, and_(
