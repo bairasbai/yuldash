@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {fileURLToPath} from 'node:url';
+import {all, bundleComponent, langMock, mount, text as shallowText} from './shallow-harness.mjs';
 const entry=fileURLToPath(new URL('../src/screens/InstantOrderScreen.tsx',import.meta.url));
 const source=await readFile(entry,'utf8'), mocks={};
 for(const [,clause,path] of source.matchAll(/import\s+([\s\S]*?)\s+from\s+"([^"]+)";/g)){
@@ -16,7 +17,7 @@ const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
 export const useCallback=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps))s.slots[i]={fn,deps};return s.slots[i].fn;};
 export const useEffect=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps)){s.effects.push(()=>{old?.cleanup?.();s.slots[i]={deps,cleanup:fn()};});}};`;
 mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
-mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:globalThis.__taxiBoot.appText});`;
+mocks['../i18n/lang']=`export const useLang=()=>({lang:globalThis.__taxiBoot.lang??'ru',appText:globalThis.__taxiBoot.appText});`;
 mocks['../features']=`export const useFeatures=()=>({taxi:globalThis.__taxiBoot.taxi!==false,ready:true});`;
 mocks['react-router-dom']=`export const useNavigate=()=>()=>{};`;
 mocks['../api/client']=`export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
@@ -48,4 +49,48 @@ await check('geocoder updates the unchanged GPS pickup',async h=>{await start(h,
 await check('late geocoder cannot replace manually chosen pickup',async h=>{await start(h,true);const chosen={lat:56,lng:57,text:'Другой адрес'};screen(h,'ComposeView').props.setFrom(chosen);await settle(h);h.address.resolve({title:'Старый GPS-адрес'});await settle(h);assert.deepEqual(screen(h,'ComposeView').props.from,chosen);});
 await check('global off closes a previously enabled city form',async h=>{await start(h);assert.ok(screen(h,'ComposeView'));h.taxi=false;h.dirty=true;await settle(h);assert.equal(screen(h,'ComposeView'),undefined);assert.match(text(h.tree),/Такси скоро/);});
 await check('global off keeps the active trip visible',async h=>{h.taxi=false;h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);});
+// The server supplies duration A→B (37 min), not the assigned driver's pickup ETA.
+for (const lang of ['ru', 'ba']) {
+ const expected = lang==='ru'
+   ? {accepted:['Водитель едет к тебе','Время подачи уточняется'],arriving:['Машина на месте','Можно выходить'],onboard:['В пути','Хорошей дороги 🌿']}
+   : {accepted:['Йөрөтөүсе һиңә килә','Килеп етеү ваҡыты асыҡлана'],arriving:['Машина урынында','Сығырға була'],onboard:['Юлда','Юлың уң булһын 🌿']};
+ for (const [status, [title,subtitle]] of Object.entries(expected)) {
+  await check(`${lang} ${status}: the restored taxi order has the correct passenger status`,async h=>{
+   h.lang=lang; h.appText=(ru,ba)=>lang==='ba'?ba:ru;
+   h.orders=async()=>[{id:42,role:'passenger',status,eta_min:37,offer_pickup_eta_min:3}];
+   await start(h);
+   const tracking=screen(h,'TrackingView');
+   assert.ok(tracking);
+   // Render the actual child with its own state, under the same synthetic order and locale.
+   h.slots=[]; h.cursor=0; h.effects=[];
+   const tree=tracking.type(tracking.props);
+   const sheet=nodes(tree).find(n=>n.props?.header);
+   assert.ok(sheet);
+   const header=nodes(sheet.props.header);
+   assert.equal(text(header.find(n=>n.type==='h1')),title);
+   assert.equal(text(header.find(n=>n.type==='p')),subtitle);
+  });
+ }
+}
+for (const lang of ['ru', 'ba']) {
+ const Bar=await bundleComponent('src/components/ActiveTaxiBar.tsx',{mocks:{
+  '/i18n/lang':langMock(lang),
+  '/auth/AuthProvider':`export const useAuth=()=>({status:'authed',user:{role:'passenger'}});`,
+  '/navSignals':`export const useActiveTaxiOrder=()=>globalThis.__taxiBarOrder;export const setActiveTaxiOrder=()=>{};`,
+  '/api/instant':`export const fetchInstantOrder=async()=>globalThis.__taxiBarOrder;export const fetchMyOrders=async()=>[];`,
+ }});
+ const statuses=lang==='ru' ? {accepted:'едет',arriving:'на месте',onboard:'в пути'}
+   : {accepted:'килә',arriving:'урынында',onboard:'юлда'};
+ for (const [status,phase] of Object.entries(statuses)) {
+  await check(`${lang} ${status}: the minimized trip shows phase, not route minutes`,async ()=>{
+   globalThis.__taxiBarOrder={id:42,status,eta_min:37,driver_name:'Ильдар'};
+   const bar=mount(Bar,{visible:true});
+   const tree=bar.render();
+   assert.equal(shallowText(all(tree).find(n=>n.type==='small')),phase);
+   assert.equal(tree.type,'button');
+   bar.unmount();
+  });
+ }
+}
+delete globalThis.__taxiBarOrder;
 console.log(`Taxi bootstrap: ${total-failed}/${total} passed`);if(failed)process.exitCode=1;

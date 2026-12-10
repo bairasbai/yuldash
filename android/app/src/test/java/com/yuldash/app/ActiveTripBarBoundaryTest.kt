@@ -84,7 +84,7 @@ class ActiveTripBarBoundaryTest {
                         "Bearer $refreshed" -> "Обновлённый водитель А"
                         else -> "Водитель А"
                     }
-                    return json("""{"id":$id,"status":"${if (terminal) "done" else "accepted"}","driver_name":"$name","role":"passenger"}""")
+                    return json("""{"id":$id,"status":"${if (terminal) "done" else "accepted"}","driver_name":"$name","role":"passenger","eta_min":37}""")
                 }
             }; start()
         }

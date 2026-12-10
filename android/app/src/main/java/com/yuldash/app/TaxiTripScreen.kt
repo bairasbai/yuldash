@@ -546,6 +546,13 @@ private fun TripCompactHeader(
                 )
             }
         }
+        if (order.status == "accepted") {
+            Text(
+                taxiPickupTimePending(),
+                style = CanonCaption,
+                color = CanonMuted,
+            )
+        }
         TripCompactPaymentSafety(order = order, onSafety = onSafety)
     }
 }
@@ -662,11 +669,6 @@ private fun TripMapStatusPill(order: InstantOrderDto, modifier: Modifier = Modif
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (order.etaMin > 0 && order.status == "accepted") {
-                AnimatedContent(targetState = order.etaMin.toInt(), label = "tripMapEta") { minutes ->
-                    Text(appText("$minutes мин", "$minutes мин"), style = CanonBodyStrong, color = CanonGreen2)
-                }
-            }
         }
     }
 }
@@ -679,26 +681,23 @@ private fun TripMapStatusPill(order: InstantOrderDto, modifier: Modifier = Modif
 private fun TripStatusHeader(order: InstantOrderDto) {
     val fallback = appText("Водитель", "Йөрөтөүсе")
     val who = order.driverName.ifBlank { fallback }
-    val eta = order.etaMin.toInt().coerceAtLeast(0)
-    val arrivalClock = remember(order.id, eta) {
-        if (eta > 0) {
-            java.time.LocalTime.now().plusMinutes(eta.toLong())
+    // etaMin описывает участок А→Б. Для подачи это число не используется.
+    val tripMinutes = if (order.status == "onboard") order.etaMin.toInt().coerceAtLeast(0) else 0
+    val arrivalClock = remember(order.id, tripMinutes) {
+        if (tripMinutes > 0) {
+            java.time.LocalTime.now().plusMinutes(tripMinutes.toLong())
                 .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
         } else null
     }
     val title = when (order.status) {
-        "accepted" -> if (eta > 0) {
-            appText("$who будет через $eta мин", "$who $eta минуттан була")
-        } else {
-            appText("$who едет к тебе", "$who һиңә килә")
-        }
+        "accepted" -> appText("$who едет к тебе", "$who һиңә килә")
         "arriving" -> appText("Машина на месте", "Машина урынында")
-        "onboard" -> if (eta > 0) appText("В пути · $eta мин", "Юлда · $eta мин")
+        "onboard" -> if (tripMinutes > 0) appText("В пути · $tripMinutes мин", "Юлда · $tripMinutes мин")
                      else appText("В пути", "Юлда")
         else -> appText("Водитель едет", "Йөрөтөүсе килә")
     }
     val subtitle = when (order.status) {
-        "accepted" -> appText("Едет к тебе", "Һиңә килә")
+        "accepted" -> taxiPickupTimePending()
         "arriving" -> appText("Можно выходить", "Сығырға була")
         "onboard" -> arrivalClock?.let {
             appText("Приедем около $it", "Яҡынса $it-тә барып етәбеҙ")
@@ -1498,7 +1497,6 @@ internal fun ActiveTripBar(onOpen: () -> Unit) {
             else -> appText("едет", "килә")
         }
         val who = o.driverName.ifBlank { whoDefault }
-        val eta = if (o.etaMin > 0 && o.status != "onboard") "  ·  ${o.etaMin.toInt()} " + appText("мин", "мин") else ""
         Surface(
             onClick = {
                 if (publication != null) TaxiNavigationState.runIfCurrentTrip(publication) {
@@ -1515,7 +1513,7 @@ internal fun ActiveTripBar(onOpen: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
             ) {
-                Text("$who $phase$eta", style = CanonBodyStrong, color = CanonOnAccent,
+                Text("$who $phase", style = CanonBodyStrong, color = CanonOnAccent,
                      maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(appText("Открыть", "Асырға"), style = CanonCaption, color = CanonOnAccent)
             }

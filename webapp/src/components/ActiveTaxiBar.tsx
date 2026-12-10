@@ -49,7 +49,6 @@ export default function ActiveTaxiBar({ visible }: { visible: boolean }) {
       : order.status === "onboard"
         ? appText("в пути", "юлда")
         : appText("едет", "килә");
-  const eta = order.eta_min > 0 ? appText(`${order.eta_min} мин`, `${order.eta_min} мин`) : "";
 
   return (
     <button
@@ -61,7 +60,7 @@ export default function ActiveTaxiBar({ visible }: { visible: boolean }) {
       <span className="active-taxi-bar__icon" aria-hidden><IconCar size={22} /></span>
       <span className="active-taxi-bar__main">
         <strong>{order.driver_name || appText("Водитель", "Йөрөтөүсе")}</strong>
-        <small>{phase}{eta ? ` · ${eta}` : ""}</small>
+        <small>{phase}</small>
       </span>
       <span className="active-taxi-bar__open">
         {appText("Открыть", "Асырға")} <IconChevron size={18} />
