@@ -128,6 +128,7 @@ class Settings(BaseSettings):
     rideshare_detour_shortfall_cancel_enabled: bool = False
     rideshare_detour_shortfall_junction_enabled: bool = False
     rideshare_detour_shortfall_junction_choice_enabled: bool = False
+    rideshare_detour_shortfall_cover_preview_enabled: bool = False
     rideshare_detour_cap_rate_generation: StrictInt | str | None = None
     rideshare_detour_cap_rubles_per_km: StrictInt | str | None = None
     rideshare_detour_cap_quote_seconds: StrictInt | str | None = None
