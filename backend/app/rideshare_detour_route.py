@@ -2,12 +2,12 @@
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
 from .geo import fold, normalize_place
 from .models import Booking, BookingStatus, PickupPoint, Ride, RideCategory, RideStatus
-from .ride_stops import _lookup_place, split_raw
+from .ride_stops import _lookup_place, split_raw, stop_point
 from .rideshare_detour import DetourKind
 from .rideshare_detour_osrm import DetourMeasurementUnavailable, Point
 
@@ -68,6 +68,15 @@ class SharedAddressJunctionCandidate:
     place: str
     district: str
     point: Point = field(repr=False)
+
+    def proof_json(self) -> str:
+        return json.dumps(asdict(self), separators=(",", ":"), allow_nan=False)
+
+    def matches_fallback(self, ride: Ride, fallback: str, catalog: dict) -> bool:
+        if _place_key(fallback, catalog) != (self.place, self.district):
+            return False
+        point = stop_point(ride, fallback, entry=catalog)
+        return point is not None and (point.lat, point.lng) == self.point
 
 
 @dataclass(frozen=True)

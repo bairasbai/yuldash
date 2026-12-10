@@ -2,12 +2,9 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
-from starlette.exceptions import HTTPException
 
 from ..config import Settings, settings
 from ..db import engine, get_session
@@ -33,29 +30,11 @@ from ..rideshare_detour_joint_pending import (
     offer_joint_detour_cap_under_locks,
 )
 from ..security import current_user
-from .meeting_detour_cap import _OFFER_ID, OfferId, _no_store, _unavailable
+from .meeting_detour_cap import _OFFER_ID, OfferId, _unavailable
+from .private_booking import PrivateBookingRoute
 
 
-class PrivateJointCapRoute(APIRoute):
-    def get_route_handler(self):
-        handle_request = super().get_route_handler()
-
-        async def private_response(request: Request):
-            try:
-                response = await handle_request(request)
-            except RequestValidationError as error:
-                # Keep the application's validation response, including its removal of input values.
-                response = await request.app.exception_handlers[RequestValidationError](request, error)
-            except HTTPException as error:
-                _no_store(error)
-                raise
-            response.headers["Cache-Control"] = "no-store"
-            return response
-
-        return private_response
-
-
-router = APIRouter(tags=["meeting"], route_class=PrivateJointCapRoute)
+router = APIRouter(tags=["meeting"], route_class=PrivateBookingRoute)
 _PATH = "/bookings/{booking_id}/detour/joint-cap"
 _MAX_VERSION = 2**63 - 1
 ProposalId = Annotated[str, Field(min_length=1, max_length=40)]
