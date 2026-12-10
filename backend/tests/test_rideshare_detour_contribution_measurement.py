@@ -28,7 +28,7 @@ from app.rideshare_detour_observation import record_detour_observation_under_rid
 from app.rideshare_detour_scheduled_policy import active_scheduled_policy, activate_scheduled_detour_policy
 from app.rideshare_detour_scheduled_seal import seal_observed_detour_group_under_ride_lock
 from app.rideshare_detour_snapshot import lock_detour_snapshot_ride, read_detour_snapshot
-from app.rideshare_detour_snapshot_models import DetourGroupSnapshotMember
+from app.rideshare_detour_snapshot_models import DetourGroupSnapshotMember, DetourReferenceRevision
 from test_rideshare_detour_joint_authority import current_joint, postgres  # noqa: F401
 from test_rideshare_detour_joint_cap import joint_case  # noqa: F401
 from test_rideshare_detour_joint_driver import _consent, _prepared, _show_offer, _store, joint_offer  # noqa: F401
@@ -421,7 +421,12 @@ def _sealed_for_reader(case, monkeypatch, minimum):
         assert seal_observed_detour_group_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
     monkeypatch.setattr(settings, "rideshare_detour_contribution_observation_enabled", True)
     monkeypatch.setattr(settings, "rideshare_detour_contribution_read_enabled", True)
-    monkeypatch.setattr(settings, "rideshare_detour_address_axes", case.config.rideshare_detour_address_axes)
+    for key in (
+        "rideshare_booking_policy_v52", "rideshare_detour_agreement_enabled", "rideshare_detour_address_measurement_enabled",
+        "rideshare_detour_address_axes", "rideshare_detour_address_limit_seconds", "rideshare_detour_osrm_enabled",
+        "rideshare_detour_osrm_url", "rideshare_detour_osrm_max_snap_meters",
+    ):
+        monkeypatch.setattr(settings, key, getattr(case.config, key))
     return identifier
 
 
@@ -556,6 +561,32 @@ def test_cancelling_a_neighbour_does_not_recalculate_the_frozen_contribution(cli
         assert session.get(Ride, case.ride_id).terms_version > session.get(DetourContributionObservation, identifier).ride_terms_version
 
     assert _query_contribution(client, case).json()["contributions"] == before
+
+
+@postgres
+@pytest.mark.parametrize("change", ["fresh_catalog", "revision"])
+def test_fixed_amount_does_not_trust_an_outdated_geometry_after_seats_change(
+    client, contribution_case, monkeypatch, change,
+):
+    case = contribution_case
+    _sealed_for_reader(case, monkeypatch, 2)
+    original = geo.fresh_catalog
+
+    def replace_catalog(session):
+        if change == "fresh_catalog":
+            return {}
+        value = original(session)
+        with Session(engine) as writer, writer.begin():
+            writer.get(DetourReferenceRevision, 1, with_for_update=True).revision += 1
+        return value
+
+    assert _query_contribution(client, case).json()["contributions"]
+    with Session(engine) as session, session.begin():
+        session.get(Ride, case.ride_id).terms_version += 1
+
+    monkeypatch.setattr(geo, "_entry", original)
+    monkeypatch.setattr(geo, "fresh_catalog", replace_catalog)
+    assert _query_contribution(client, case).json()["contributions"] == []
 
 
 @postgres

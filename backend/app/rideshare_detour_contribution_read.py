@@ -6,12 +6,14 @@ from typing import Literal
 from sqlalchemy import and_
 from sqlmodel import Session, select
 
-from . import rideshare_detour
+from . import geo, rideshare_detour
 from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
 from .rideshare_detour_group import PassageKey, _passage_key
-from .rideshare_detour_snapshot import lock_detour_group_inputs
+from .rideshare_detour_observation import detour_reference_revision
+from .rideshare_detour_scheduled_policy import active_scheduled_policy, scheduled_policy_fingerprint
+from .rideshare_detour_snapshot import LockedDetourGroupInputs, lock_detour_group_inputs
 from .rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourGroupSnapshotMember
 
 
@@ -54,6 +56,24 @@ def _current_sides(
     return tuple(sides)
 
 
+def _lock_current_geometry(
+    session: Session, ride: Ride, booking: Booking, config: Settings,
+) -> LockedDetourGroupInputs | None:
+    if session.connection().get_isolation_level() != "READ COMMITTED":
+        return None
+    revision = detour_reference_revision(session)
+    policy = active_scheduled_policy(session)
+    if revision is None or policy is None or policy[1] != scheduled_policy_fingerprint(config):
+        return None
+    catalog = geo.fresh_catalog(session)
+    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=(booking,), catalog=catalog)
+    # Follow the existing lock order: Ride, Booking, landmarks, reference revision, policy.
+    if (inputs is None or detour_reference_revision(session, shared_lock=True) != revision
+            or active_scheduled_policy(session, shared_lock=True) != policy):
+        return None
+    return inputs
+
+
 def read_fixed_detour_contributions_under_locks(
     session: Session, ride: Ride, booking: Booking, *, config: Settings,
 ) -> list[FixedDetourContribution]:
@@ -93,7 +113,7 @@ def read_fixed_detour_contributions_under_locks(
     ).all()
     # Seat reservation and release bump terms_version even when the route is identical.
     needs_geometry_check = any(evidence.ride_terms_version != ride.terms_version for evidence, _, _ in rows)
-    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=(booking,)) if needs_geometry_check else None
+    inputs = _lock_current_geometry(session, ride, booking, config) if needs_geometry_check else None
     results = []
     for evidence, entry, sealed in rows:
         passage = (evidence.branch_id, evidence.route_fingerprint, evidence.passage)

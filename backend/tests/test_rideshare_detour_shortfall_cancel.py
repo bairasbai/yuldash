@@ -146,7 +146,7 @@ def test_incomplete_evidence_or_a_met_minimum_cannot_grant_free_cancel(client, c
 
 @postgres
 @pytest.mark.parametrize("reason", ["departure", "legacy_departed", "legacy_arriving", "boarded", "no_show", "paid", "legacy_payment", "bank_dispatch"])
-def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_case, monkeypatch, reason):  # noqa: F811
+def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_case, monkeypatch, reason, request):  # noqa: F811
     case = contribution_case
     _prepare(case, monkeypatch)
     terms_key = _preview(client, case).json()["terms_key"]
@@ -167,9 +167,9 @@ def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_
         # The bank sender locks the booking independently; trip commands use Ride then Booking.
         ride = holder.get(Ride, case.ride_id, with_for_update=True) if reason in {"departure", "boarded", "no_show"} else None
         booking = holder.get(Booking, case.booking_id, with_for_update=True)
-        request = pool.submit(_contend, waiting, cancel)
+        pending_cancel = pool.submit(_contend, waiting, cancel)
         try:
-            _wait_on_holder(holder, pid, waiting, request)
+            _wait_on_holder(holder, pid, waiting, pending_cancel)
             if reason == "departure":
                 ride.actual_departed_at = case.clock[0]
             elif reason in {"legacy_departed", "legacy_arriving"}:
@@ -183,8 +183,19 @@ def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_
             elif reason == "paid":
                 booking.paid = True
             elif reason == "legacy_payment":
-                holder.add(Payment(user_id=booking.passenger_id, booking_id=booking.id,
-                                   purpose="booking", status="pending", amount_kop=22000))
+                legacy = Payment(user_id=booking.passenger_id, booking_id=booking.id,
+                                 purpose="booking", status="pending", amount_kop=22000)
+                holder.add(legacy)
+                holder.flush()
+                payment_id = legacy.id
+
+                def remove_payment_fixture():
+                    with Session(engine) as session, session.begin():
+                        item = session.get(Payment, payment_id)
+                        if item is not None:
+                            session.delete(item)
+
+                request.addfinalizer(remove_payment_fixture)
             else:
                 checkout = RideshareBankCheckout(booking_id=booking.id, amount_kop=22000, payout_kop=22000, test_mode=True)
                 holder.add(checkout)
@@ -194,7 +205,7 @@ def test_cancel_waits_for_the_fresh_ride_and_booking_state(client, contribution_
             holder.commit()
         finally:
             holder.rollback()
-        assert request.result(timeout=5) == (409, "detour_shortfall_cancel_unavailable")
+        assert pending_cancel.result(timeout=5) == (409, "detour_shortfall_cancel_unavailable")
 
     with Session(engine) as session:
         assert session.get(Booking, case.booking_id).cancel_reason != DETOUR_SHORTFALL_CANCEL_REASON
