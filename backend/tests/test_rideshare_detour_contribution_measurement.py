@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import text
 from sqlmodel import Session, select
 
-from app import rideshare_detour, rideshare_detour_contribution_measurement, rideshare_detour_shared_measurement
+from app import geo, rideshare_detour, rideshare_detour_contribution_measurement, rideshare_detour_shared_measurement
 from app import rideshare_detour_contribution_observation, rideshare_detour_contribution_scheduler
 from app.db import engine
 from app.models import Booking
@@ -23,7 +23,7 @@ from app.rideshare_detour_contribution_measurement import (
 from app.rideshare_detour_group import _passage_key
 from app.rideshare_detour_observation import record_detour_observation_under_ride_lock
 from app.rideshare_detour_scheduled_seal import seal_observed_detour_group_under_ride_lock
-from app.rideshare_detour_snapshot import lock_detour_snapshot_ride
+from app.rideshare_detour_snapshot import lock_detour_snapshot_ride, read_detour_snapshot
 from test_rideshare_detour_joint_authority import current_joint, postgres  # noqa: F401
 from test_rideshare_detour_joint_cap import joint_case  # noqa: F401
 from test_rideshare_detour_joint_driver import _consent, _prepared, _show_offer, _store, joint_offer  # noqa: F401
@@ -44,6 +44,8 @@ def contribution_case(joint_offer, monkeypatch):  # noqa: F811
     def clock(_session):
         return case.clock[0]
 
+    # Early departure reads the cached catalog. Use the same synthetic destinations as measurement.
+    monkeypatch.setattr(geo, "_entry", lambda session: geo.fresh_catalog(session))
     monkeypatch.setattr(rideshare_detour_contribution_observation, "detour_observation_time", clock)
     monkeypatch.setattr(rideshare_detour_contribution_scheduler, "detour_observation_time", clock)
     monkeypatch.setattr(rideshare_detour_shared_measurement, "detour_observation_time", clock)
@@ -183,6 +185,9 @@ def test_detour_contribution_is_fixed_with_snapshot_and_never_repriced(contribut
             assert seal_observed_detour_group_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
         else:
             departed_at, _ = prepare_departure_under_ride_lock(session, ride, config=case.config, clock=lambda: case.clock[0])
+            snapshot = read_detour_snapshot(session, case.ride_id)
+            assert snapshot is not None and snapshot.reason == "early_departure"
+            assert [(member.booking_id, member.traveler_count) for member in snapshot.members] == [(case.booking_id, 2)]
             ride.actual_departed_at = departed_at
 
     with Session(engine) as session:
