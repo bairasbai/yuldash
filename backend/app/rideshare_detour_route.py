@@ -64,10 +64,17 @@ class SharedAddressVisitOrder:
 
 
 @dataclass(frozen=True)
+class SharedAddressJunctionCandidate:
+    place: str
+    district: str
+    point: Point = field(repr=False)
+
+
+@dataclass(frozen=True)
 class SharedAddressVisitPlan:
     landmark_ids: tuple[int, ...]
     minimum_travelers: int | None
-    junction_candidate: tuple[str, str] | None = None
+    junction_candidate: SharedAddressJunctionCandidate | None = None
 
 
 @dataclass(frozen=True)
@@ -288,7 +295,11 @@ def resolve_shared_visit_plan(
     expected_passage = context.shared_branch_passage(route)
     if expected_passage is None or expected_passage["route_fingerprint"] != fingerprint:
         raise _unavailable()
-    return SharedAddressVisitPlan(order.reverse if reverse else order.forward, order.minimum_travelers, junction)
+    candidate = None
+    if junction is not None:
+        anchor_index = forward_split - 1 if junction == forward_route[forward_split - 1] else forward_split
+        candidate = SharedAddressJunctionCandidate(*junction, point=points[anchor_index])
+    return SharedAddressVisitPlan(order.reverse if reverse else order.forward, order.minimum_travelers, candidate)
 
 
 def resolve_address_slot(

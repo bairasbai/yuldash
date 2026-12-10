@@ -13,7 +13,8 @@ from .rideshare_detour_osrm import (
     _ROUTING_PROFILE, DetourMeasurementUnavailable, Point, SharedAddressRoadMeasurement, address_waypoints_fingerprint,
 )
 from .rideshare_detour_route import (
-    AddressAxis, current_shared_branch_passage, resolve_address_slot, resolve_shared_visit_plan,
+    AddressAxis, SharedAddressJunctionCandidate, current_shared_branch_passage, resolve_address_slot,
+    resolve_shared_visit_plan,
 )
 from .rideshare_detour_snapshot import DETOUR_FREEZE_LEAD, DETOUR_PASSENGER_CATEGORIES
 
@@ -32,6 +33,7 @@ class SharedDetourRouteRequest:
     members: tuple[OpenDetourMember, ...]
     agreements: tuple[tuple[OpenDetourMember, int], ...]
     minimum_travelers: int | None = None
+    junction_candidate: SharedAddressJunctionCandidate | None = None
 
 
 def _landmark_id(booking: Booking, kind: rideshare_detour.DetourKind) -> int | None:
@@ -134,6 +136,7 @@ def prepare_shared_detour_request(
     return SharedDetourRouteRequest(
         ride.id, ride.terms_version, ride.depart_at, cutoff_at, passage, context.before, pins, context.after,
         ordered_landmarks, tuple(members.values()), tuple(agreements), visit_plan.minimum_travelers,
+        visit_plan.junction_candidate,
     )
 
 

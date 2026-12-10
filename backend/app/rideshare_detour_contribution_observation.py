@@ -1,5 +1,6 @@
 """Persist one timely pricing observation per ride and passage."""
 
+import json
 from dataclasses import asdict
 from hashlib import sha256
 
@@ -71,9 +72,14 @@ def store_detour_contribution_observation(
         "confirmed_travelers": sum(pledge.travelers for pledge in capture.pledges),
         "minimum_travelers": request.minimum_travelers,
     }
+    junction = request.junction_candidate
+    # Keep existing fingerprints for observations without a junction.
+    if junction is not None:
+        fields["junction_proof_json"] = json.dumps(asdict(junction), separators=(",", ":"), allow_nan=False)
     proof = detour_fingerprint("shared-detour-contribution-v2", {
         **fields, "pledges": [asdict(pledge) for pledge in capture.pledges], "amounts": quote.shares_rubles,
     })
+    fields.update(junction_checked=True, junction_proof_json=fields.get("junction_proof_json"))
     row = session.exec(select(DetourContributionObservation).where(
         DetourContributionObservation.ride_id == request.ride_id,
         DetourContributionObservation.branch_id == branch,
@@ -84,6 +90,8 @@ def store_detour_contribution_observation(
     if not capture.checked_at <= observed_at < capture.cutoff_at:
         return None
     if row is not None and row.proof_fingerprint == proof:
+        if row.fixed_at is None:
+            row.junction_checked = True
         return row
     if row is not None and (row.fixed_at is not None or row.observed_at > observed_at):
         return None

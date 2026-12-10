@@ -23,6 +23,9 @@ from .rideshare_detour_snapshot_models import (
 
 def _next_pricing_passages(engine: Engine, config: Settings) -> tuple[int, tuple[PassageKey, ...]] | None:
     policy = read_detour_cap_api_policy(config)
+    # A branch name can recur on other edges. Inspect each legacy row at most once.
+    junction_branches = {order.branch_id for axis in policy.address.axes for order in axis.shared_visit_orders
+                         if order.junction_stop is not None}
     obs = DetourGroupObservation
     member = DetourGroupObservationMember
     price = DetourContributionObservation
@@ -47,6 +50,8 @@ def _next_pricing_passages(engine: Engine, config: Settings) -> tuple[int, tuple
                        & (price.reference_revision == obs.reference_revision)
                        & (price.policy_generation == obs.policy_generation)
                        & (price.confirmed_travelers.is_not(None))
+                       & (price.junction_checked.is_(True) | price.fixed_at.is_not(None)
+                          | member.branch_id.notin_(sorted(junction_branches)))
                        & (price.rate_generation == policy.rate.generation) & (price.rubles_per_km == policy.rate.rubles_per_km))
             .where(
                 obs.cutoff_at > detour_observation_time(session), obs.changes_tracked.is_(True),
