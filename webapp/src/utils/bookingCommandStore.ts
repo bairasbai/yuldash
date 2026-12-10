@@ -1,6 +1,7 @@
 import { API_BASE, isAccountSession } from "../api/client";
 import { COMMAND_KEY_PREFIX } from "./commandFingerprint";
 import type { TripStatus } from "../api/family";
+import type { BookingMode } from "../api/bookings";
 import { purgePassengerTripStatusActions } from "./outboxStore";
 import type { RideSeriesIntent, RideSeriesResult } from "./rideSeriesIntent";
 
@@ -28,6 +29,7 @@ export interface PublicBookingSelection {
 }
 export interface BookingCommand extends CommandSlot {
   rideId: number;
+  expectedMode?: BookingMode;
   /** Missing on old rows. Null means the original request omitted the version. */
   expectedTermsVersion?: number | null;
   forAnother?: true;
@@ -115,6 +117,7 @@ type Reservation = { status: "reserved" | "existing"; command: BookingCommand } 
 export function reserveBookingCommand(
   owner: BookingCommandOwner, rideId: number, hash: string, replaceKey?: string, expectedTermsVersion?: number | null,
   forAnother = false, publicSelection?: PublicBookingSelection, boardingAssistance = false, withTravelerCount = false,
+  expectedMode?: BookingMode,
 ): Promise<Reservation> {
   return transaction<Reservation>(owner, rows => {
     const prior = rows.find(row => row.rideId === rideId);
@@ -130,6 +133,7 @@ export function reserveBookingCommand(
     const command: BookingCommand = {
       rideId, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), hash, createdAt: Date.now(), state: "unknown",
       ...(expectedTermsVersion !== undefined ? { expectedTermsVersion } : {}),
+      ...(expectedMode !== undefined ? { expectedMode } : {}),
       ...(forAnother ? { forAnother: true as const } : {}),
       ...(boardingAssistance ? { boardingAssistance: true as const } : {}),
       ...(withTravelerCount ? { withTravelerCount: true as const } : {}),

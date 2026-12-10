@@ -335,7 +335,7 @@ internal fun BookingScreen(
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
     onOpenDetourIncident: (Int) -> Unit = {},
     onConfirmRide: (payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
-        travelerName: String?) -> Unit
+        travelerName: String?, expectedBookingMode: String?) -> Unit
 ) {
     // Бронировать нечего: экран открылся без поездки. Демо-поездку вместо настоящей
     // не подставляем — молча возвращаемся назад.
@@ -524,6 +524,14 @@ internal fun BookingScreen(
         (guardianName.isNotBlank() && guardianPhone.isNotBlank())
     val travelerReady = !forAnother || (!ride.womenOnly &&
         (onGuestBooking != null || normalizedBookingTravelerName(travelerName) != null))
+    val timing = rememberBookingTiming(if (bookingId == null) ride else null)
+    val personalReview = ride.directBookingPolicyV52 && (largeBaggage || routeDetour || boardingAssistance || minorPassenger || forAnother)
+    var bookingMode by remember(timing, personalReview) { mutableStateOf(timing?.mode(personalReview)) }
+    LaunchedEffect(timing, personalReview) {
+        val endsAt = timing?.instantEndsAtMs ?: return@LaunchedEffect
+        delay((endsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        bookingMode = timing.mode(personalReview)
+    }
     val primaryLabel = when {
         bookingId == null && recovery?.knownBooking?.status?.let { it != "cancelled" } == true -> appText("Бронь найдена", "Бронь табылды")
         canRepeatOriginal -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
@@ -532,6 +540,8 @@ internal fun BookingScreen(
         bookingId == null && recovery?.needsOriginalBody == true ->
             appText("Сначала проверь запрос", "Тәүҙә һорауҙы тикшер")
         bookingId == null && recovery?.retry == true -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
+        bookingId == null && bookingMode == "manual" -> if (onGuestBooking != null) appText("Войти", "Инеү")
+            else appText("Отправить заявку", "Заявка ебәреү")
         bookingId == null && recovery?.outcome?.booking?.status == "cancelled" -> appText("Забронировать снова", "Яңынан бронларға")
         bookingId == null -> bookSeatsLabel(selectedSeats)
         bookingPending -> appText("Отменить бронь", "Бронде кире алыу")
@@ -616,6 +626,13 @@ internal fun BookingScreen(
                     onMessage = onMessage,
                     onPrimary = {
                         if (bookingBusy || (bookingId == null && (!primaryEnabled || (!canRepeatOriginal && rideCategoryClosed(ride.category))))) return@BookingDecisionBar
+                        if (bookingId == null && recovery?.retry != true) {
+                            val currentMode = timing?.mode(personalReview)
+                            if (currentMode != bookingMode) {
+                                bookingMode = currentMode
+                                return@BookingDecisionBar
+                            }
+                        }
                         when {
                             bookingPending -> if (passengerCancellation != null) passengerCancellation.open()
                                 else showCancelConfirmation = true
@@ -628,6 +645,7 @@ internal fun BookingScreen(
                                 guardianName.trim(),
                                 guardianPhone.trim(),
                                 normalizedBookingTravelerName(travelerName).takeIf { forAnother },
+                                bookingMode,
                             )
                         }
                     },
@@ -836,7 +854,8 @@ internal fun BookingScreen(
             if (!canRepeatOriginal) bookingSeatAndTermsItems(ride, bookingId, details, frontSeat, onFrontSeatChange, canCreateBooking, onGuestBooking != null)
             if (bookingId == null && !canRepeatOriginal) {
                 if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
-                    ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy)
+                    ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy,
+                        showManualNotice = !boardingAssistance && (bookingMode == "manual" || personalReview))
                 }
                 if (!forAnother && (displayRide.travelerCountAvailable || baggageSeats > 0) && recovery?.retry != true) item {
                     BookingCompositionPicker(selectedSeats, baggageSeats, largeBaggage,

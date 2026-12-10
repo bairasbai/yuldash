@@ -42,6 +42,22 @@ class BookingCompositionCommandTest {
     private fun generation() = ApiClient.queueSessionGeneration()
     private suspend fun slots() = BookingCommandApi.savedBookingCommands(generation()).getOrThrow()
 
+    @Test fun retryPreservesTheModeSeenBeforeTheBoundary() {
+        val timing = RideBookingTiming(requiresManual = false, instantEndsAtMs = 1_000L, cutoffUtc = "2030-04-10T17:00:00Z")
+        assertEquals("instant", timing.mode(personalReview = false, nowMs = 999L))
+        assertEquals("manual", timing.mode(personalReview = false, nowMs = 1_000L))
+
+        for (originalMode in listOf("instant", null)) {
+            val original = JSONObject().put("ride_id", 73).put("expected_booking_mode", originalMode)
+            val refreshed = JSONObject().put("ride_id", 73).put("expected_booking_mode", "manual")
+            val first = bookingCommandSnapshot(73, original, null)
+            val replay = bookingCommandSnapshot(73, refreshed, CommandIntent.BookingTerms(null, expectedMode = originalMode))
+            assertEquals(first.payloadHash, replay.payloadHash)
+            assertEquals(first.wireBody, replay.wireBody)
+        }
+    }
+
+
     @Test fun unsupportedCompositionNeverSendsAnOrdinaryBooking() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"traveler_name":true}"""))
         val error = ApiClient.bookWithStatus(73, 2, largeBaggage = true, baggageSeats = 1)

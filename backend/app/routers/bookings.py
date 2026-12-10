@@ -355,6 +355,7 @@ class BookIn(BaseModel):
     # RS-02 Б: цена ЗА МЕСТО на своём участке, которую клиент видел. Не сошлась с текущей —
     # 409 price_changed. Старый клиент без неё — бронь по актуальной цене участка под замком.
     expected_price: Optional[int] = None
+    expected_booking_mode: Optional[Literal["instant", "manual"]] = None
     # RS-03 А: точное место встречи/высадки по желанию (точка на карте, ориентир, пояснение).
     # Не прислали — как раньше (место = остановка/начало/конец). Проверка — до списания мест.
     meeting: Optional[meeting_points.MeetingIn] = None
@@ -697,6 +698,11 @@ def book(body: BookIn, user: User = Depends(current_user), session: Session = De
     return idempotency.execute(session, user.id, command, lambda: _book(body, user, session, keyed=True))
 
 
+def _needs_review(body: BookIn) -> bool:
+    return bool(body.large_baggage or body.route_detour or body.minor_passenger or
+                body.traveler_name is not None or isinstance(body, AssistedBookIn))
+
+
 def _booking_result(session, booking, ride, user_id, keyed):
     if keyed:
         return idempotency.booking_applied(session, booking, ride, user_id)
@@ -854,8 +860,11 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         raise herr(409, "Просьба о помощи при посадке пока недоступна.",
                    "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.", code="booking_boarding_assistance_unavailable")
     booking_time = utcnow()
-    passenger_needs_review = (body.large_baggage or body.route_detour or body.minor_passenger or
-                              body.traveler_name is not None or boarding_assistance)
+    passenger_needs_review = _needs_review(body)
+    if (body.expected_booking_mode is not None and
+            body.expected_booking_mode != ride_booking_policy.booking_mode(
+                ride, booking_time, passenger_needs_review=passenger_needs_review)):
+        raise ride_booking_policy.mode_changed(ride, booking_time, passenger_needs_review=passenger_needs_review)
     requires_manual = policy_enabled and ride_booking_policy.needs_manual_confirmation(
         ride, booking_time, passenger_needs_review=passenger_needs_review,
     )
@@ -970,6 +979,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if body.minor_passenger:
             booking_constraints.append(Ride.no_minors.is_(False))
     while True:
+        if (body.expected_booking_mode is not None and
+                body.expected_booking_mode != ride_booking_policy.booking_mode(
+                    ride, utcnow(), passenger_needs_review=passenger_needs_review)):
+            raise ride_booking_policy.mode_changed(ride, utcnow(), passenger_needs_review=passenger_needs_review)
         require_driver_method(session, ride, pay_method)
         no_other_booking = ~select(Booking.id).where(
             Booking.ride_id == body.ride_id, Booking.passenger_id == user.id,

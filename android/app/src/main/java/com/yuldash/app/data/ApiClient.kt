@@ -1047,10 +1047,11 @@ object ApiClient {
         onPrepared: ((String, String) -> Unit)? = null,
         travelerName: String? = null,
         largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
-        baggageSeats: Int? = null, publishedRoute: List<String>? = null,
+        baggageSeats: Int? = null, publishedRoute: List<String>? = null, expectedBookingMode: String? = null,
     ): Result<BookingCreatedDto> = BookingCommandApi.book(rideId,
         bookingPayload(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone,
-            frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName, largeBaggage, routeDetour, boardingAssistance, baggageSeats),
+            frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName,
+            largeBaggage, routeDetour, boardingAssistance, baggageSeats, expectedBookingMode),
         expectedGeneration, previousKey, retry, onPrepared, publishedRoute)
 
     internal suspend fun bookingCommandRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null,

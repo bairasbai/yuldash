@@ -49,7 +49,7 @@ class RideshareBookingInstrumentedTest {
         var called = false
         var method = ""
         var amount: Int? = null
-        render(onConfirm = { pickedMethod, pickedAmount, _, _, _, _ ->
+        render(onConfirm = { pickedMethod, pickedAmount, _, _, _, _, _ ->
             called = true
             method = pickedMethod
             amount = pickedAmount
@@ -103,7 +103,7 @@ class RideshareBookingInstrumentedTest {
 
     private fun render(
         language: AppLanguage = AppLanguage.Ru,
-        onConfirm: (String, Int?, Boolean, String, String, String?) -> Unit = { _, _, _, _, _, _ -> },
+        onConfirm: (String, Int?, Boolean, String, String, String?, String?) -> Unit = { _, _, _, _, _, _, _ -> },
     ) {
         composeRule.setContent {
             YuldashTheme {
