@@ -82,6 +82,8 @@ CLEANED_BY_CASCADE = {
     "detourgroupsnapshot": {"ride_id": "ride.id"},
     "detourgroupsnapshotmember": {"ride_id": "detourgroupsnapshot.ride_id", "booking_id": "booking.id"},
     "detourgroupobservation": {"ride_id": "ride.id"},
+    "detourcontributionobservation": {"ride_id": "ride.id"},
+    "detourcontributionobservationmember": {"observation_id": "detourcontributionobservation.id", "booking_id": "booking.id"},
     "detourgroupobservationmember": {"ride_id": "detourgroupobservation.ride_id", "booking_id": "booking.id"},
     "detourgroupobservationchange": {"ride_id": "detourgroupobservation.ride_id"},
 }

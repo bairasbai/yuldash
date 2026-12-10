@@ -59,6 +59,13 @@ class SharedAddressVisitOrder:
     branch_id: str
     forward: tuple[int, ...]
     reverse: tuple[int, ...]
+    minimum_travelers: int | None = None
+
+
+@dataclass(frozen=True)
+class SharedAddressVisitPlan:
+    landmark_ids: tuple[int, ...]
+    minimum_travelers: int | None
 
 
 @dataclass(frozen=True)
@@ -233,7 +240,13 @@ def select_shared_address_axis(ride: Ride, catalog: dict, axes: tuple[AddressAxi
 def resolve_shared_visit_order(
     ride: Ride, catalog: dict, axis: AddressAxis, passage: tuple[str, str, int],
 ) -> tuple[int, ...]:
-    """Read a configured order only for the matching, current directed passage."""
+    return resolve_shared_visit_plan(ride, catalog, axis, passage).landmark_ids
+
+
+def resolve_shared_visit_plan(
+    ride: Ride, catalog: dict, axis: AddressAxis, passage: tuple[str, str, int],
+) -> SharedAddressVisitPlan:
+    """Read the order and minimum for a verified directed passage."""
     route, points, reverse, slots = _validated_axis(ride, catalog, axis)
     branch_id, fingerprint, directed_split = passage
     if type(directed_split) is not int or not 0 < directed_split < len(points):
@@ -269,7 +282,7 @@ def resolve_shared_visit_order(
     expected_passage = context.shared_branch_passage(route)
     if expected_passage is None or expected_passage["route_fingerprint"] != fingerprint:
         raise _unavailable()
-    return order.reverse if reverse else order.forward
+    return SharedAddressVisitPlan(order.reverse if reverse else order.forward, order.minimum_travelers)
 
 
 def resolve_address_slot(
