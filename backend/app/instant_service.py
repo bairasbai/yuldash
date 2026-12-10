@@ -3143,7 +3143,8 @@ def cancel_for_suspended_passenger(session: Session, order: InstantOrder) -> Ins
     return cancelled
 
 
-def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def try_offer_next(session: Session, order: InstantOrder, notify: bool = True, *,
+                   first_scheduled_search: bool = False) -> InstantOrder:
     """Найти следующего кандидата и отправить ему оффер. Никого/лимит → expired."""
     stopped = cancel_for_suspended_passenger(session, order)
     if stopped is not None:
@@ -3153,7 +3154,13 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -
         return _expire_no_drivers(session, order, notify)
     if order.search_round >= settings.instant_max_offers:
         return _expire_no_drivers(session, order, notify)
-    cands = candidates(r, session, order, exclude=_tried_set(r, order.id))
+    if first_scheduled_search:
+        # Redis-запись без сохранённого SQL-оффера не является попыткой.
+        _cleanup_tried(order.id)
+        excluded = set()
+    else:
+        excluded = _tried_set(r, order.id)
+    cands = candidates(r, session, order, exclude=excluded)
     if not cands:
         return _expire_no_drivers(session, order, notify)
     did = cands[0]
@@ -3280,6 +3287,33 @@ def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
     return start_matching(session, order, scheduled_only=True)
 
 
+def pending_scheduled_first_search():
+    """Предзаказ уже запущен, но подбор ещё не сохранил первую попытку."""
+    return (
+        InstantOrder.scheduled_at.is_not(None),
+        InstantOrder.status == S.searching,
+        InstantOrder.searching_at.is_not(None),
+        InstantOrder.search_round == 0,
+        InstantOrder.offered_at.is_(None),
+        InstantOrder.offer_expires_at.is_(None),
+        InstantOrder.current_offer_driver_id.is_(None),
+        InstantOrder.driver_id.is_(None),
+        InstantOrder.wait_until.is_(None),
+    )
+
+
+def finish_scheduled_first_search(session: Session, order_id: int, started_at: datetime, *,
+                                  notify: bool = True, skip_locked: bool = False) -> InstantOrder | None:
+    # Первый подбор и воркер делят один замок заказа. Оффер отправляется после commit.
+    order = session.exec(
+        select(InstantOrder).where(
+            InstantOrder.id == order_id, InstantOrder.searching_at == started_at,
+            *pending_scheduled_first_search(),
+        ).with_for_update(skip_locked=skip_locked).execution_options(populate_existing=True)
+    ).first()
+    return try_offer_next(session, order, notify, first_scheduled_search=True) if order is not None else None
+
+
 # Из каких статусов поиск можно (пере)запустить: свежесозданный заказ, предзаказ в момент
 # активации, очередь «рядом никого» (expired + wait_until) и уже идущий круг подбора.
 _MATCHABLE = (S.created, S.scheduled, S.searching, S.expired)
@@ -3301,16 +3335,19 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True, *
     после 8 суммарных офферов замолкала навсегда — полоска «ищем машину» живая, а сервер уже
     никому не предлагает, даже если свободный водитель стоит в ста метрах."""
     allowed = (S.scheduled,) if scheduled_only else _MATCHABLE
+    order_id, started_at = order.id, utcnow()
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status.in_(allowed))
-        .values(status=S.searching, searching_at=utcnow(), search_round=0)
+        .where(InstantOrder.id == order_id, InstantOrder.status.in_(allowed))
+        .values(status=S.searching, searching_at=started_at, search_round=0)
     )
     session.commit()
-    order = session.get(InstantOrder, order.id)
     if result.rowcount == 0:
-        return order        # заказ успели закрыть/принять — поиск не начинаем
-    return try_offer_next(session, order, notify)
+        return session.get(InstantOrder, order_id)  # поиск уже запущен или заказ закрыт
+    if scheduled_only:
+        found = finish_scheduled_first_search(session, order_id, started_at, notify=notify)
+        return found if found is not None else session.get(InstantOrder, order_id, populate_existing=True)
+    return try_offer_next(session, session.get(InstantOrder, order_id), notify)
 
 
 def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
