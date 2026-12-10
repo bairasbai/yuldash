@@ -13,17 +13,21 @@ _TABLE = "detourcontributionobservation"
 
 
 def upgrade() -> None:
-    op.execute(
-        f"ALTER TABLE {_TABLE} ADD COLUMN confirmed_travelers INTEGER CONSTRAINT ck_detour_contribution_people "
-        "CHECK (confirmed_travelers IS NULL OR (confirmed_travelers BETWEEN member_count AND 2147483647 "
-        "AND confirmed_travelers = CAST(confirmed_travelers AS BIGINT)))"
-    )
-    op.execute(
-        f"ALTER TABLE {_TABLE} ADD COLUMN minimum_travelers INTEGER CONSTRAINT ck_detour_contribution_minimum "
-        "CHECK (minimum_travelers IS NULL OR (confirmed_travelers IS NOT NULL "
-        "AND minimum_travelers BETWEEN 1 AND 2147483647 "
-        "AND minimum_travelers = CAST(minimum_travelers AS BIGINT)))"
-    )
+    context = op.get_context()
+    existing = set() if context.as_sql else {column["name"] for column in sa.inspect(op.get_bind()).get_columns(_TABLE)}
+    if "confirmed_travelers" not in existing:
+        op.execute(
+            f"ALTER TABLE {_TABLE} ADD COLUMN confirmed_travelers INTEGER CONSTRAINT ck_detour_contribution_people "
+            "CHECK (confirmed_travelers IS NULL OR (confirmed_travelers BETWEEN member_count AND 2147483647 "
+            "AND confirmed_travelers = CAST(confirmed_travelers AS BIGINT)))"
+        )
+    if "minimum_travelers" not in existing:
+        op.execute(
+            f"ALTER TABLE {_TABLE} ADD COLUMN minimum_travelers INTEGER CONSTRAINT ck_detour_contribution_minimum "
+            "CHECK (minimum_travelers IS NULL OR (confirmed_travelers IS NOT NULL "
+            "AND minimum_travelers BETWEEN 1 AND 2147483647 "
+            "AND minimum_travelers = CAST(minimum_travelers AS BIGINT)))"
+        )
 
 
 def downgrade() -> None:

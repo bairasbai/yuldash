@@ -123,6 +123,7 @@ def test_minimum_upgrade_preserves_preexisting_observations_and_members(schema):
     ))
 
     migration.upgrade()
+    migration.upgrade()
     query = "SELECT id, confirmed_travelers, minimum_travelers FROM detourcontributionobservation ORDER BY id"
     assert conn.exec_driver_sql(query).all() == [(1, None, None), (2, None, None)]
     assert conn.exec_driver_sql("SELECT observation_id FROM detourcontributionobservationmember").scalar_one() == 2
