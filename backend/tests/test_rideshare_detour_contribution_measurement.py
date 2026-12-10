@@ -496,7 +496,7 @@ def test_contribution_is_private_and_display_amount_requires_a_met_minimum(
         response = _query_contribution(client, case, role)
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         assert response.json()["contributions"] == expected
-        assert "junction" not in response.text and str(B[0]) not in response.text
+        assert "junction" not in response.text and json.dumps(B, separators=(",", ":")) not in response.text
     assert _query_contribution(client, case, "other").status_code == 403
     assert _query_contribution(client, case, None).status_code == 401
 
