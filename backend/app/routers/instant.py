@@ -1290,6 +1290,10 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
     # «куда делись деньги» ответить было нечем. Теперь видно каждую часть.
     ride_price = isv.order_ride_price(order)
     ride_base = int(getattr(order, "ride_base_price", 0) or 0)
+    if (order.surge_k or 1.0) <= 1.0 and ride_base != ride_price:
+        # Разница может быть обратной дорогой, ночью или другим условием, но не спросом.
+        # Нулевая база в DTO просит оба клиента показать полную сумму строки «Поездка».
+        ride_base = 0
     surge_rub = max(ride_price - ride_base, 0) if ride_base > 0 else 0
 
     body = {
