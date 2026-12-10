@@ -161,11 +161,13 @@ class ActiveTripBoardingCodeLoadTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             compose.mainClock.advanceTimeByFrame()
             runCatching {
-                compose.onNode(hasScrollAction()).performScrollToNode(hasText("Не удалось загрузить код"))
-                error.isDisplayed()
-            }.getOrDefault(false)
+                if (!error.isDisplayed()) {
+                    compose.onNode(hasScrollAction()).performScrollToNode(hasText("Не удалось загрузить код"))
+                }
+                compose.waitForIdle()
+                error.assertIsDisplayed()
+            }.isSuccess
         }
-        error.assertIsDisplayed()
         compose.onAllNodesWithText("Код загружается").assertCountEquals(0)
         codeStatus = 200
         codeBody = """{"code":"5678"}"""
