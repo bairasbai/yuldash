@@ -112,19 +112,21 @@ def _shared_visit_orders(raw: object) -> tuple[SharedAddressVisitOrder, ...]:
     orders = []
     for item in raw:
         fields = {"edge", "branch_id", "forward_landmark_ids", "reverse_landmark_ids"}
-        if isinstance(item, dict) and "minimum_travelers" in item:
-            fields.add("minimum_travelers")
+        if isinstance(item, dict):
+            fields.update({"minimum_travelers", "junction_stop"} & item.keys())
         value = _object(item, fields)
         start, end = _pair(value["edge"])
         forward = _landmark_ids(value["forward_landmark_ids"])
         reverse = _landmark_ids(value["reverse_landmark_ids"])
         minimum = value.get("minimum_travelers")
+        junction = value.get("junction_stop")
         if set(forward) != set(reverse):
             raise _unavailable()
         if minimum is not None and (type(minimum) is not int or not 0 < minimum <= 2_147_483_647):
             raise _unavailable()
         orders.append(SharedAddressVisitOrder(
-            (_name(start), _name(end)), _shared_branch_id(value["branch_id"]), forward, reverse, minimum,
+            (_name(start), _name(end)), _shared_branch_id(value["branch_id"]), forward, reverse,
+            minimum, _name(junction) if junction is not None else None,
         ))
     if len({(order.edge, order.branch_id) for order in orders}) != len(orders):
         raise _unavailable()
