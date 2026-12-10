@@ -402,7 +402,14 @@ def _entry(session: Session) -> dict:
     hit = _cache.get(key)
     if hit and hit["sig"] == sig and (time.monotonic() - hit["stamp"]) < _CACHE_TTL_S:
         return hit
-    # Тянем колонки, а не ORM-объекты: на 6600 строках это втрое дешевле, а больше и не нужно.
+    entry = fresh_catalog(session)
+    entry.update(stamp=time.monotonic(), sig=sig)
+    _cache[key] = entry
+    return entry
+
+
+def fresh_catalog(session: Session) -> dict:
+    """Build a catalog from the database without reading or replacing the process cache."""
     rows = [_to_row(*r) for r in session.exec(
         select(Settlement.id, Settlement.name_ru, Settlement.name_ba, Settlement.region,
                Settlement.kind, Settlement.district, Settlement.lat, Settlement.lng)
@@ -423,10 +430,7 @@ def _entry(session: Session) -> dict:
             with_district.setdefault((r.key_ru, dk), r)
             if r.key_ba:
                 with_district.setdefault((r.key_ba, dk), r)
-    entry = {"stamp": time.monotonic(), "sig": sig, "rows": rows,
-             "exact": exact, "with_district": with_district, "namesakes": namesakes}
-    _cache[key] = entry
-    return entry
+    return {"rows": rows, "exact": exact, "with_district": with_district, "namesakes": namesakes}
 
 
 def _snapshot(session: Session) -> list[SettlementRow]:

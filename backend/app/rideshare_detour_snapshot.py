@@ -89,6 +89,7 @@ class LockedDetourGroupInputs:
 
 def lock_detour_group_inputs(
     session: Session, ride: Ride, *, config: Settings, locked_detours: Sequence[Booking] | None = None,
+    catalog: dict | None = None,
 ) -> LockedDetourGroupInputs | None:
     """Read group inputs after locking the ride and before any writes or landmark locks."""
     if (type(ride.id) is not int or ride.id <= 0
@@ -100,7 +101,7 @@ def lock_detour_group_inputs(
         return None
     try:
         policy = read_address_measurement_policy(config)
-        catalog = geo._entry(session)
+        catalog = geo._entry(session) if catalog is None else catalog
         axis = select_shared_address_axis(ride, catalog, policy.axes)
     except DetourMeasurementUnavailable:
         return None

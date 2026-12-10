@@ -9,12 +9,14 @@ from typing import Literal
 from sqlalchemy import delete
 from sqlmodel import Session, select
 
+from . import geo
 from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .rideshare_detour_group import OpenDetourMember
 from .rideshare_detour_snapshot import lock_detour_group_inputs
 from .rideshare_detour_snapshot_models import (
     DetourGroupObservation, DetourGroupObservationChange, DetourGroupObservationMember, DetourGroupSnapshot,
+    DetourReferenceRevision,
 )
 
 
@@ -28,6 +30,7 @@ class ObservedDetourGroup:
     axes_fingerprint: str
     generation: int
     changes_tracked: bool
+    reference_revision: int | None
     members: tuple[OpenDetourMember, ...]
 
     @property
@@ -55,7 +58,7 @@ def read_detour_observation(session: Session, ride_id: int) -> ObservedDetourGro
     return ObservedDetourGroup(
         observation.ride_id, observation.ride_terms_version, observation.planned_depart_at,
         observation.cutoff_at, observation.observed_at, observation.axes_fingerprint,
-        observation.generation, observation.changes_tracked, members,
+        observation.generation, observation.changes_tracked, observation.reference_revision, members,
     )
 
 
@@ -67,6 +70,10 @@ def first_detour_observation_change(session: Session, ride_id: int) -> datetime 
         DetourGroupObservation.ride_id == ride_id,
         DetourGroupObservationChange.generation == DetourGroupObservation.generation,
     )).one_or_none()
+
+
+def _reference_revision(session: Session) -> int | None:
+    return session.exec(select(DetourReferenceRevision.revision).where(DetourReferenceRevision.id == 1)).one_or_none()
 
 
 def record_detour_observation_under_ride_lock(
@@ -83,8 +90,14 @@ def record_detour_observation_under_ride_lock(
     bookings = session.exec(select(Booking).where(Booking.ride_id == ride.id)
                             .order_by(Booking.id).with_for_update().execution_options(populate_existing=True)).all()
     detours = [booking for booking in bookings if booking.route_detour and booking.status == BookingStatus.confirmed]
-    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=detours)
-    if inputs is None:
+    # Each revision read needs its own READ COMMITTED visibility. Never hold the revision row while locking landmarks.
+    connection = session.connection()
+    track_references = (connection.dialect.name == "postgresql"
+                        and connection.get_isolation_level() == "READ COMMITTED")
+    revision = _reference_revision(session) if track_references else None
+    catalog = geo.fresh_catalog(session) if revision is not None else None
+    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=detours, catalog=catalog)
+    if inputs is None or (revision is not None and _reference_revision(session) != revision):
         return None
     observed_at = clock()
     if (not isinstance(observed_at, datetime) or observed_at.tzinfo is not None
@@ -105,6 +118,7 @@ def record_detour_observation_under_ride_lock(
     previous.cutoff_at = inputs.cutoff_at
     previous.observed_at = observed_at
     previous.axes_fingerprint = fingerprint
+    previous.reference_revision = revision
     previous.member_count = len(members)
     session.add(previous)
     session.flush()
