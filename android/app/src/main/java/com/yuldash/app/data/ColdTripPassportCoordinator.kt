@@ -18,6 +18,11 @@ internal suspend fun savedPassportRemaining(summary: HistoricalTripSummary): Lon
 }
 
 /** Coordinates the secure passport and its separate authority in the snapshot repository. */
+internal enum class TripPrivateCommandKind(val barrier: String) {
+    ShortfallCancellation("shortfall-cancel"),
+    ShortfallJunction("shortfall-junction"),
+}
+
 internal class ColdTripPassportCoordinator(
     private val diskAccess: Mutex,
     private val app: () -> Context?,
@@ -28,6 +33,7 @@ internal class ColdTripPassportCoordinator(
     private val changed: () -> Unit,
     private val jobs: CoroutineScope,
     private val reportSave: (SnapshotPersistence) -> Unit,
+    val privateCommandHeld: (SnapshotOwner, Int) -> Boolean = { _, _ -> false },
     private val persistRevocation: suspend (SnapshotColdRevocation, OfflineTripSnapshotRepository) -> SnapshotPersistence,
 ) {
     private data class ColdSavePreparation(
@@ -51,7 +57,8 @@ internal class ColdTripPassportCoordinator(
         val codeTicket = codeProof.request.ticket
         val route = SnapshotRoute(projection.details.fromCity, projection.details.toCity, projection.details.departAt,
             projection.details.pickupStop, projection.details.dropoffStop, projection.details.rideHasStops)
-        if (!OfflineTripSnapshots.cacheEnabled(owner) || projection.details.role != "passenger" ||
+        if (!OfflineTripSnapshots.cacheEnabled(owner) || OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, pass.bookingId) ||
+            projection.details.role != "passenger" ||
             projection.details.status !in setOf("confirmed", "onboard") || pass.boardingCode.isBlank() ||
             privateTripFingerprint(projection.details, pass) != projection.fingerprint ||
             !OfflineTripSnapshots.privateDetails(projection.details) || !proofCurrent(projection.proof) || !proofCurrent(codeProof) ||
@@ -125,7 +132,8 @@ internal class ColdTripPassportCoordinator(
     fun canDrawCold(value: ColdTripPassport): Boolean {
         val owner = value.snapshot.owner
         val grant = value.grant
-        if (!OfflineTripSnapshots.cacheEnabled(owner) || !grant.valid || grant.ownerId != owner.userId ||
+        if (!OfflineTripSnapshots.cacheEnabled(owner) || OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, value.snapshot.bookingId) ||
+            !grant.valid || grant.ownerId != owner.userId ||
             grant.origin != owner.origin || grant.scope != owner.scope ||
             grant.bookingId != value.snapshot.bookingId || grant.rideId != value.snapshot.rideId ||
             value.snapshot.state.role != "passenger" || value.pass.bookingId != value.snapshot.bookingId ||
@@ -145,6 +153,14 @@ internal class ColdTripPassportCoordinator(
             return false
         }
         return OfflineTripSnapshots.gate.allowsCold(value)
+    }
+
+    suspend fun setPrivateCommandHold(
+        ticket: SnapshotTicket, bookingId: Int, commandKey: String, held: Boolean,
+        kind: TripPrivateCommandKind = TripPrivateCommandKind.ShortfallCancellation,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val store = repo(ticket.owner) ?: return@withContext false
+        store.setPrivateCommandHold(ticket, bookingId, commandKey, held, kind)
     }
 
     private val revocations = Mutex()

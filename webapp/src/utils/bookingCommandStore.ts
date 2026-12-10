@@ -266,7 +266,13 @@ export function releaseRideSeries(owner: BookingCommandOwner, series: RideSeries
 }
 
 
-export type BookingDecisionAction = "confirm" | "confirm_assisted" | "decline" | "passenger_cancel";
+export type PassengerBookingDecisionAction = "passenger_cancel" | "passenger_cancel_shortfall" | "passenger_shortfall_junction";
+export type DriverBookingDecisionAction = "confirm" | "confirm_assisted" | "decline";
+export type BookingDecisionAction = DriverBookingDecisionAction | PassengerBookingDecisionAction;
+
+export function isPassengerBookingDecision(action: BookingDecisionAction): action is PassengerBookingDecisionAction {
+  return action === "passenger_cancel" || action === "passenger_cancel_shortfall" || action === "passenger_shortfall_junction";
+}
 export interface BookingDecision extends CommandSlot {
   bookingId: number;
   action: BookingDecisionAction;

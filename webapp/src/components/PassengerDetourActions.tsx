@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BookingDetails, BookingStatus, MeetingPointInput } from "../api/bookings";
+import type { ShortfallJunctionTerms } from "../api/bookingDecisions";
 import {
   detourKinds, fetchBookingDetour, isDetourOutcomeUncertain, readMeetingSnapshot, sendDetourWrite,
   type BookingDetourState, type DetourFulfillmentInput, type DetourKind, type DetourProposalInput,
@@ -19,8 +20,13 @@ function hasDetourPoint(point: MeetingPointInput | null): point is MeetingPointI
   return Boolean(point && !point.clear && (point.landmark_id || (point.lat != null && point.lng != null)));
 }
 
-export function PassengerDetourActions({ details, status, phase, onChanged }: {
+export function PassengerDetourActions({
+  details, status, phase, onChanged, onCancelShortfall, cancellationDisabled, onShortfallJunction, readJunctionPreview,
+}: {
   details: BookingDetails; status: BookingStatus; phase?: string; onChanged: () => void;
+  onCancelShortfall?: () => void; cancellationDisabled?: boolean;
+  onShortfallJunction?: (preview: ShortfallJunctionTerms) => void;
+  readJunctionPreview?: (bookingId: number, signal: AbortSignal) => Promise<ShortfallJunctionTerms | null>;
 }) {
   const { appText } = useLang();
   const [owner] = useState(getAccountSession);
@@ -34,7 +40,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
   const writing = useRef(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [view, setView] = useState<{ scope: string; data: BookingDetourState | null }>();
+  const [view, setView] = useState<{ scope: string; data: BookingDetourState | null; junction?: ShortfallJunctionTerms | null }>();
   const [readError, setReadError] = useState<string>();
   const [writeError, setWriteError] = useState<string>();
   const [edit, setEdit] = useState<{ kind: DetourKind; fallback: string; point: MeetingPointInput | null; version: number }>();
@@ -63,6 +69,10 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
       if (!current()) return;
       setView({ scope, data });
       setReadError(undefined);
+      if (data?.shortfall_junction_preview_enabled === true && readJunctionPreview) {
+        const junction = await readJunctionPreview(id, controller.signal).catch(() => null);
+        if (current()) setView({ scope, data, junction });
+      }
       setRetryAction(previous => previous?.path === "detour/fulfilled" &&
         (data?.boarding_at !== previous.body.boarding_at || data?.agreements[previous.body.kind]?.proposal_id !== previous.body.proposal_id ||
           Boolean(data?.agreements[previous.body.kind]?.fulfilled_at)) ? undefined : previous);
@@ -74,7 +84,7 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
         if (!controller.signal.aborted && isAccountSession(owner)) setLoading(false);
       }
     }
-  }, [owner, id, scope]);
+  }, [owner, id, scope, readJunctionPreview]);
 
   const refreshLatest = useRef(refresh);
   refreshLatest.current = refresh;
@@ -178,6 +188,9 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
   const choices = !activeEdit && !proposalId && sentProposal !== version ? data?.request_fallbacks : undefined;
   const hasActions = detourKinds.some(kind => data?.request_fallbacks?.[kind] || data?.agreements[kind]);
   const locked = busy || loading;
+  const junction = view?.scope === scope && view.junction?.meetingVersion === version ? view.junction : undefined;
+  const offerJunction = data?.shortfall_junction_preview_enabled === true && junction && onShortfallJunction;
+  const cancelShortfall = data?.shortfall_cancel_available === true && onCancelShortfall;
   const capScope = data ? jointDetourCapScope(data) : data;
   const jointCap = <JointDetourCapActions bookingId={id} role="passenger" revision={scope} expectedScope={capScope}
     canCheckCurrent={details.route_detour === true && readError === undefined} />;
@@ -186,6 +199,16 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
     <>
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
+      {status === "confirmed" && (cancelShortfall || offerJunction) && readError === undefined && <>
+        <p>{appText("Для заезда не набралось нужное число пассажиров", "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы")}</p>
+        {offerJunction && <button type="button" className="btn-ghost" disabled={locked || cancellationDisabled}
+          onClick={() => { if (junction && currentScope.current === scope && isAccountSession(owner)) offerJunction(junction); }}>
+          {appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә")}
+        </button>}
+        {cancelShortfall && <button type="button" className="btn-ghost" disabled={locked || cancellationDisabled} onClick={onCancelShortfall}>
+          {appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға")}
+        </button>}
+      </>}
       {(locked || (data === undefined && readError === undefined)) && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
       {readError !== undefined && <div role="alert">
         <p className="form-error">{appText("Не получилось загрузить заезд", "Өҫтәмә инеүҙе тейәп булманы")}</p>

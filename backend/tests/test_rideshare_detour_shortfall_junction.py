@@ -253,11 +253,21 @@ def test_explicit_choice_restores_only_the_original_stop_then_replays_after_off(
     old_notices = _notices(case)
     preview = _preview(client, case).json()
     assert preview["stop"] == JUNCTIONS[side][0] and preview["side"] == side
+    assert preview["meeting_version"] == before["meet_version"]
+    for role in ("passenger", "driver"):
+        response = client.get(f"/bookings/{case.booking_id}/detour", headers=case.actors[role]["auth"])
+        assert response.status_code == 200
+        assert response.json().get("shortfall_junction_preview_enabled") is (True if role == "passenger" else None)
+        assert "terms_key" not in response.json()
     terms = preview["terms_key"]
     assert _choice(client, case, terms, f"cmd1_{uuid4()}", "driver").status_code == 403
     invalid = f"cmd1_{uuid4()}"
     assert _choice(client, case, "0" * 64, invalid).status_code == 409
-    assert _intent(client, case, invalid)["state"] == "rejected"
+    rejected = _intent(client, case, invalid)
+    assert rejected["state"] == "rejected" and rejected["target_id"] == case.booking_id
+    assert rejected["payload_hash"] == idempotency.fingerprint(
+        idempotency.Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION, case.booking_id, {"terms_key": "0" * 64},
+    )
     assert _state(case, identifier) == (before, original_ride, original_proof)
 
     key = f"cmd1_{uuid4()}"
@@ -290,6 +300,13 @@ def test_explicit_choice_restores_only_the_original_stop_then_replays_after_off(
     assert (receipt["state"], receipt["scope"], receipt["ref_id"]) == (
         "applied", "booking.detour_shortfall_junction", case.booking_id,
     )
+    assert receipt["target_id"] == case.booking_id
+    assert receipt["payload_hash"] == idempotency.fingerprint(
+        idempotency.Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION, case.booking_id, {"terms_key": terms},
+    )
+    driver_view = client.get(f"/command-intents/{key}", headers=case.actors["driver"]["auth"]).json()
+    assert driver_view["state"] == "unseen"
+    assert "payload_hash" not in driver_view and "target_id" not in driver_view
     notices = _notices(case)
     assert len(notices) == len(old_notices) + 1 and staged == [notices[-1].id]
     assert _state(case, identifier) == (current, original_ride, original_proof)

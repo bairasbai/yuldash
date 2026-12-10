@@ -778,9 +778,23 @@ export default function ActiveTripScreen() {
     <OfflineCancellationHelp bookingId={bookingId} />
   );
   const passengerCancellation = usePassengerCancellation({
-    bookingId, enabled: details?.role === "passenger",
-    status: st === "confirmed" ? "confirmed" : undefined,
+    bookingId, enabled: details?.role !== "driver",
+    status: details?.role === "passenger" && st === "confirmed" ? "confirmed" : undefined,
     onChanged: result => {
+      if (result?.junctionDetails !== undefined && currentBookingIdRef.current === bookingId &&
+          getSessionGeneration() === sessionGeneration) {
+        detailsRequest.current += 1;
+        fallbackChangeSeq.current += 1;
+        setDriverLoc(null);
+        if (result.junctionDetails) {
+          applyBookingDetails(result.junctionDetails);
+          setStatus("ready");
+        } else {
+          rawDetailsRef.current = null;
+          setDetails(null);
+          setStatus("error");
+        }
+      }
       if (result?.state === "applied" && result.booking?.status === "cancelled") applyCancelledState();
       refreshOwnBookings();
       void tickTrip();
@@ -789,6 +803,16 @@ export default function ActiveTripScreen() {
   });
 
   if (sessionGeneration !== getSessionGeneration()) return null;
+  if (passengerCancellation.junctionProtected ||
+      (passengerCancellation.junctionReadUnverified && (details?.route_detour === true || savedTrip?.status === "held"))) {
+    return (
+      <>
+        <SubHeader title={appText("Поездка", "Сәфәр")} onBack={() => navigate(-1)} />
+        {passengerCancellation.checkingCommands && <LoadingList count={2} />}
+        {passengerCancellation.content}
+      </>
+    );
+  }
   if (status === "loading" || (details && details.booking_id !== bookingId)) {
     return (
       <>
@@ -1067,7 +1091,9 @@ export default function ActiveTripScreen() {
           onChanged={syncBookingDetails} />
         {details.route_detour && (st === "confirmed" || st === "onboard") &&
           <PassengerDetourActions key={`detour:${sessionGeneration}:${bookingId}`} details={details} status={st}
-            phase={trip?.driver_phase} onChanged={syncBookingDetails} />}
+            phase={trip?.driver_phase} onChanged={syncBookingDetails}
+            onCancelShortfall={passengerCancellation.openShortfall} onShortfallJunction={passengerCancellation.openJunction}
+            readJunctionPreview={passengerCancellation.readJunctionPreview} cancellationDisabled={passengerCancellation.disabled} />}
       </>}
       {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
         <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}

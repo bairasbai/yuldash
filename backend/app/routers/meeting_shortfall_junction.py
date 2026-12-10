@@ -43,7 +43,7 @@ def preview_shortfall_junction(
         raise _unavailable(409, "detour_shortfall_junction_unavailable")
     result = {"stop": preview.stop, "side": preview.side}
     if shortfall_junction_choice_enabled(session, config) and shortfall_junction_choice_enabled(session, settings):
-        result["terms_key"] = preview.terms_key
+        result.update(terms_key=preview.terms_key, meeting_version=booking.meet_version)
     return result
 
 

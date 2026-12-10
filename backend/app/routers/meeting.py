@@ -31,6 +31,8 @@ from ..rideshare_detour_cap_driver import (
 )
 from ..rideshare_detour_cap_receipt import read_detour_cap_receipt
 from ..rideshare_detour_contribution_read import read_fixed_detour_contributions_under_locks
+from ..rideshare_detour_shortfall_cancel import is_available_under_locks as detour_shortfall_cancel_available
+from ..rideshare_detour_shortfall_junction import shortfall_junction_choice_enabled
 from ..rideshare_detour_joint_pending import joint_detour_cap_enabled
 from ..rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
 from ..rideshare_detour_osrm import DetourMeasurement, DetourMeasurementUnavailable, configured_osrm_router
@@ -134,9 +136,16 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
         "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
     }
     if read_contributions:
-        state["contributions"] = [
-            result.public_state() for result in read_fixed_detour_contributions_under_locks(session, ride, booking, config=config)
-        ]
+        contributions = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config)
+        state["contributions"] = [result.public_state() for result in contributions]
+        if detour_shortfall_cancel_available(session, ride, booking, user.id, config=config, results=contributions):
+            state["shortfall_cancel_available"] = True
+        if (passenger and len(terms) == 1 and len(contributions) == 1
+                and contributions[0].minimum_status == "shortfall"
+                and shortfall_junction_choice_enabled(session, config)
+                and shortfall_junction_choice_enabled(session, settings)):
+            # Only a hint to fetch the private preview. It is not consent or an authority to write.
+            state["shortfall_junction_preview_enabled"] = True
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
     if (cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed

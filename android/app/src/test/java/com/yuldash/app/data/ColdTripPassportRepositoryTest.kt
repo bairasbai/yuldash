@@ -1,5 +1,8 @@
 package com.yuldash.app.data
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -7,6 +10,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class ColdTripPassportRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -73,6 +78,65 @@ class ColdTripPassportRepositoryTest {
         }
         val nextGeneration = SnapshotCoreFixture(f.disk, f.owner.copy(generation = 2))
         assertNotNull(load(nextGeneration, prepared.pass))
+    }
+
+    @Test fun shortfallHoldHidesThePassportBeforeAnOlderWriterFinishes() = runBlocking {
+        val f = fixture()
+        val saved = save(f)
+        val candidate = prepare(f, "new")
+        val ticket = candidate.permit.ticket
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        f.disk.entered = entered
+        f.disk.continueWrite = resume
+
+        val writer = async(Dispatchers.IO) {
+            f.repo.observe(ticket, 11, SnapshotCoreFixture.ONBOARD, 22, SnapshotCoreFixture.ROUTE, permit = candidate.permit)
+        }
+        val hold = try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val request = async(start = CoroutineStart.UNDISPATCHED) {
+                f.repo.setPrivateCommandHold(ticket, 11, "cmd1-older-writer", held = true)
+            }
+            assertTrue(f.repo.privateCommandHeld(f.owner, 11))
+            assertFalse(f.gate.allowsPrivate(f.owner, 11, requireNotNull(candidate.permit.fingerprint)))
+            assertFalse(request.isCompleted)
+            request
+        } finally {
+            resume.countDown()
+        }
+        assertNotEquals(SnapshotPersistence.COMMITTED, writer.await())
+        assertTrue(hold.await())
+        assertNull(load(SnapshotCoreFixture(f.disk, f.owner), saved.pass))
+    }
+
+    @Test fun lateShortfallDiskCommitCannotAuthorizeTheNewOwner() = runBlocking {
+        val f = fixture()
+        val ticket = requireNotNull(f.gate.ticket())
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val oldKey = f.owner.barrier("shortfall-cancel", 11)
+        val next = SnapshotOwner(8, UUID.randomUUID().toString(), 2, f.owner.origin)
+        f.disk.barrierFault = { key, _ ->
+            if (key == oldKey) {
+                entered.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+            }
+            false
+        }
+
+        val hold = async(Dispatchers.IO) {
+            f.repo.setPrivateCommandHold(ticket, 11, "cmd1-old-owner", held = true)
+        }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            f.active.set(next)
+        } finally {
+            resume.countDown()
+        }
+        assertFalse(hold.await())
+        assertNull(f.disk.barrier(next.barrier("shortfall-cancel", 11)))
+        assertFalse(f.repo.privateCommandHeld(next, 11))
     }
 
     @Test fun firstRoleAfterRestartDoesNotTransferThePreviousPayloadTicket() = runBlocking {
