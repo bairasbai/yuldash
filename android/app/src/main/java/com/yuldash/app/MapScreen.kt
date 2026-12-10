@@ -1446,7 +1446,7 @@ private fun YandexMapCard(
             runCatching {
                 added += map.mapObjects.addPlacemark().apply {
                     geometry = pt
-                    setIcon(ImageProvider.fromBitmap(ridePinBitmap("${ride.price} ₽", ride.boosted)))
+                    setIcon(ImageProvider.fromBitmap(ridePinBitmap(nearbyRidePriceLabel(ride.price, ride.segmentPrice), ride.boosted)))
                     setIconStyle(IconStyle().setAnchor(PointF(0.5f, 0f)))
                     userData = ride.id
                     addTapListener(tapListener)

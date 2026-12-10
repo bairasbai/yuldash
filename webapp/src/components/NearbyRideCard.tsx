@@ -134,7 +134,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
             {km < 1 ? appText("рядом", "янда") : appText(`${km.toFixed(1).replace(".", ",")} км`, `${km.toFixed(1).replace(".", ",")} км`)}
           </span>
         )}
-        <b className="nrc__price">{ride.price} ₽</b>
+        <b className="nrc__price">{ride.segment_price ?? ride.price} ₽</b>
         <button
           type="button"
           className="nrc__go"

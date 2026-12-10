@@ -89,6 +89,13 @@ def test_publish_get_contract(client, user_factory):
     assert hits and hits[0]["stop_prices"] == [{"stop": "Ургаза", "price": 300}]
     assert hits[0]["segment_price"] == 200       # участок запроса Ургаза→Акъяр
 
+    nearby = client.get("/rides/near", params={
+        "from_cities": "Ургаза", "to_cities": "Акъяр", "date": "2030-01-01",
+    })
+    assert nearby.status_code == 200, nearby.text
+    found, = (item for item in nearby.json()["items"] if item["id"] == rid)
+    assert (found["price"], found["segment_price"]) == (500, 200)
+
 
 def test_publish_twin_and_series(client, user_factory):
     driver = _pax(user_factory, "Price driver", role=UserRole.driver)
