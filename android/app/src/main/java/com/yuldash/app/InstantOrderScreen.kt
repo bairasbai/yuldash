@@ -4942,10 +4942,11 @@ private fun InstantNoDriversCard(
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember(order.id) { mutableStateOf(false) }
-    // Сервер уже мог поставить заказ в очередь (вернулись на экран) — тогда сразу «ждём».
-    var waitMinutes by remember(order.id) { mutableIntStateOf(if (order.waitUntil.isNullOrBlank()) 0 else -1) }
+    var waitAck by remember(order.id) { mutableStateOf<Pair<String, Int>?>(null) }
     var err by remember(order.id) { mutableStateOf<String?>(null) }
-    val waiting = waitMinutes != 0
+    // The queue belongs to the current server order, not to the first rendered card.
+    val waiting = order.isWaitingQueue
+    val waitMinutes = waitAck?.takeIf { it.first == order.waitUntil }?.second ?: 0
     // A wait deadline can carry the same fields as an earlier system close.
     val ambiguousExpiry = order.cancelBy == "system" && order.cancelReason == "stuck_timeout"
     val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
@@ -4962,7 +4963,7 @@ private fun InstantNoDriversCard(
             else -> appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ")
         },
         subtitle = when {
-            // waitMinutes = -1 → пришли на экран с уже поставленной очередью, точный срок не знаем.
+            // Показываем срок из подтверждения только для того же окна ожидания.
             waiting && waitMinutes > 0 -> appText(
                 "Будем искать ещё $waitMinutes минут. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
                 "Тағы $waitMinutes минут эҙләйбеҙ. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
@@ -5005,8 +5006,13 @@ private fun InstantNoDriversCard(
                             scope.launch {
                                 ApiClient.waitForDriver(order.id)
                                     .onSuccess { w ->
-                                        waitMinutes = if (w.waitMinutes > 0) w.waitMinutes else -1
-                                        w.order?.let(onOrderUpdated)
+                                        // Старый ответ подтверждал срок без вложенного заказа.
+                                        val confirmed = w.order ?: w.waitUntil.takeIf { parseIsoUtcMillis(it) != null }
+                                            ?.let { order.copy(waitUntil = it) }
+                                        if (confirmed != null && confirmed.id == order.id) {
+                                            waitAck = confirmed.waitUntil?.let { it to w.waitMinutes }
+                                            onOrderUpdated(confirmed)
+                                        }
                                     }
                                     .onFailure { err = (it as? ApiException)?.message ?: errFallback }
                                 busy = false

@@ -733,16 +733,24 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
   const { appText } = useLang();
   const [busy, setBusy] = useBusy();
   const [note, setNote] = useState("");
+  const [waitAck, setWaitAck] = useState<{ orderId: number; until: string; minutes: number } | null>(null);
   const [waitUntil, setWaitUntil] = useState(order.wait_until);
   const inFlight = useRef(false);
   useEffect(() => { setWaitUntil(order.wait_until); }, [order.wait_until]);
   const waiting = serverMs(waitUntil) > Date.now();
+  // The wait acknowledgement is only about this exact queue window.
+  const confirmation = waiting && waitAck?.orderId === order.id
+    && serverMs(waitAck.until) === serverMs(waitUntil)
+    ? appText(`Ждём машину ещё ${waitAck.minutes} минут.`, `Машинаны тағы ${waitAck.minutes} минут көтәбеҙ.`)
+    : "";
+  const status = note || confirmation;
 
   async function stopWaiting(after: () => void) {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setNote("");
+    setWaitAck(null);
     try {
       await cancelInstantOrder(order.id, "changed_mind");
       setWaitUntil(null);
@@ -761,10 +769,11 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
     inFlight.current = true;
     setBusy(true);
     setNote("");
+    setWaitAck(null);
     try {
       const result = await waitForDriver(order.id);
       setWaitUntil(result.wait_until);
-      setNote(appText(`Ждём машину ещё ${result.wait_minutes} минут.`, `Машинаны тағы ${result.wait_minutes} минут көтәбеҙ.`));
+      setWaitAck({ orderId: order.id, until: result.wait_until, minutes: result.wait_minutes });
       onWaiting();
     } catch {
       setNote(appText("Не получилось встать в очередь. Попробуй ещё раз.", "Сиратҡа баҫып булманы. Тағы ҡабатла."));
@@ -798,9 +807,9 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
         if (waiting) return stopWaiting(onNewOrder);
         onNewOrder();
       }}>{appText("Попробовать снова", "Ҡабат ҡарау")}</button>
-      {note && (
+      {status && (
         <div className="notice" role="status">
-          {note}
+          {status}
         </div>
       )}
     </div>
