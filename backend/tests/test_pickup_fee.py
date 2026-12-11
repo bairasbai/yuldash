@@ -403,6 +403,98 @@ def test_wait_hint_does_not_offer_nearby_car_with_unusable_eta(
     assert body["pickup_wait_hint"] is None
 
 
+@pytest.mark.parametrize("category", ["comfort", "business"])
+@pytest.mark.parametrize(
+    ("case", "minutes"),
+    [("wrong_class", None), ("disabled", None), ("unknown_driver", None),
+     ("no_profile", None), ("mixed", 7), ("legacy", 7)],
+)
+def test_wait_hint_uses_inbound_drivers_enabled_classes(
+    client, user_factory, fake_redis, monkeypatch, request, case, minutes, category,
+):
+    # Keep the data local to this pickup, even though other tests share the DB.
+    offsets = ["wrong_class", "disabled", "unknown_driver", "no_profile", "mixed", "legacy"]
+    origin = _north_of(ORIG, 2.5 + offsets.index(case) * 0.28)
+    monkeypatch.setattr(settings, "pickup_wait_radius_km", 0.1)
+    _driver_at(client, user_factory, _north_of(origin, 9), "FarClassPickup")
+    passenger = user_factory("EstimateClassPassenger")
+    rider = user_factory("InboundClassRider")
+
+    now = utcnow()
+    monkeypatch.setattr(isv, "utcnow", lambda: now)
+
+    def add_inbound(destination, eta, available="", enabled="", legacy=None, driver_exists=True):
+        driver_id = (
+            user_factory("InboundClassDriver", role=UserRole.driver)["id"]
+            if driver_exists else None
+        )
+        with Session(engine) as session:
+            if driver_id is not None:
+                session.add(DriverProfile(
+                    user_id=driver_id, online=True, car_classes_available=available,
+                    car_classes_enabled=enabled, car_class=legacy,
+                ))
+            row = InstantOrder(
+                passenger_id=rider["id"], driver_id=driver_id,
+                from_lat=DEST[0], from_lng=DEST[1],
+                to_lat=destination[0], to_lng=destination[1],
+                category="standard", status=InstantOrderStatus.onboard,
+                onboard_at=now, eta_min=eta,
+            )
+            session.add(row)
+            session.commit()
+            order_id = row.id
+
+        def retire():
+            with Session(engine) as session:
+                session.get(InstantOrder, order_id).status = InstantOrderStatus.cancelled
+                session.commit()
+        request.addfinalizer(retire)
+        return order_id
+
+    without_inbound = _estimate(client, passenger, frm=origin, category=category)
+    assert without_inbound["pickup_fee"] > 0
+    assert without_inbound["pickup_wait_hint"] is None
+
+    primary = add_inbound(
+        origin, 7 if case == "legacy" else 2,
+        available=f"economy,{category}" if case == "disabled" else "",
+        enabled="economy" if case == "disabled" else "",
+        legacy=category if case == "legacy" else None,
+        driver_exists=case not in {"unknown_driver", "no_profile"},
+    )
+    if case == "no_profile":
+        # A user ID alone proves nothing about vehicle capabilities.
+        with Session(engine) as session:
+            assert session.exec(
+                select(DriverProfile).where(DriverProfile.user_id == rider["id"])
+            ).first() is None
+            session.get(InstantOrder, primary).driver_id = rider["id"]
+            session.commit()
+    if case == "wrong_class":
+        # Previous passengers' fares are not evidence of the current profile.
+        with Session(engine) as session:
+            session.get(InstantOrder, primary).category = category
+            session.commit()
+    if case == "mixed":
+        # A nearby Economy and a suitable but too distant car can be faster;
+        # only the slower qualifying car near this pickup should count.
+        add_inbound(_north_of(origin, 0.3), 1, category, category)
+        add_inbound(origin, 7, f"economy,{category}", category)
+
+    body = _estimate(client, passenger, frm=origin, category=category)
+    for key in ("price", "pickup_fee", "ride_price", "options_fee", "weather_fee", "tariff_id"):
+        assert body[key] == without_inbound[key], key
+    hint = body["pickup_wait_hint"]
+    if minutes is None:
+        assert hint is None, hint
+    else:
+        assert hint["minutes"] == minutes
+        assert hint["save_rub"] == body["pickup_fee"]
+        assert set(hint) == {"minutes", "save_rub", "ru", "ba"}
+        assert str(minutes) in hint["ru"] and str(minutes) in hint["ba"]
+
+
 def test_wait_hint_ignores_cars_that_are_leaving(client, user_factory, fake_redis):
     """Машина, которая УВОЗИТ пассажира отсюда, соседу ничем не поможет — она уедет вместе
     с ним. Такую подсказку показывать нельзя: это обещание, которое не сбудется."""

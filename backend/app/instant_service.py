@@ -894,8 +894,8 @@ def winter_road_note(kind: str, fee_rub: int) -> Optional[dict]:
     }
 
 
-def car_freeing_up_near(session: Session, lat: float, lng: float,
-                        now=None) -> Optional[dict]:
+def car_freeing_up_near(session: Session, lat: float, lng: float, *,
+                        category: str, now=None) -> Optional[dict]:
     """Скоро ли рядом освободится машина, которая сейчас везёт кого-то в эту сторону?
 
     Идея Александра «поделить подачу между соседями» — в том виде, в каком она работает.
@@ -911,18 +911,26 @@ def car_freeing_up_near(session: Session, lat: float, lng: float,
     """
     now = now or utcnow()
     radius = max(float(settings.pickup_wait_radius_km), 0.1)
+    # Смотрим на классы машины, а не на тариф её текущей поездки. Без профиля
+    # класс неизвестен, поэтому такая машина не участвует в прогнозе.
     rows = session.exec(
-        select(InstantOrder).where(
-            InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]),
-        ).limit(200)
+        select(InstantOrder.to_lat, InstantOrder.to_lng, InstantOrder.eta_min,
+               InstantOrder.status, InstantOrder.onboard_at, DriverProfile.car_classes_available,
+               DriverProfile.car_class, DriverProfile.car_classes_enabled)
+        .select_from(InstantOrder)
+        .join(DriverProfile, DriverProfile.user_id == InstantOrder.driver_id)
+        .where(InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]))
+        .limit(200)
     ).all()
     best: Optional[int] = None
-    for o in rows:
-        if haversine_km(lat, lng, float(o.to_lat or 0.0), float(o.to_lng or 0.0)) > radius:
+    for to_lat, to_lng, eta_min, status, onboard_at, available_raw, car_class, enabled in rows:
+        if haversine_km(lat, lng, float(to_lat or 0.0), float(to_lng or 0.0)) > radius:
             continue
-        ride_min = max(float(o.eta_min or 0.0), 1.0)
-        if o.status == S.onboard and o.onboard_at is not None:
-            left = ride_min - (now - o.onboard_at).total_seconds() / 60.0
+        if not cc.driver_takes(category, cc.available_or_legacy(available_raw, car_class), enabled):
+            continue
+        ride_min = max(float(eta_min or 0.0), 1.0)
+        if status == S.onboard and onboard_at is not None:
+            left = ride_min - (now - onboard_at).total_seconds() / 60.0
             # Просроченный прогноз не означает, что машина освободится через минуту.
             if left <= 0:
                 continue
@@ -935,8 +943,8 @@ def car_freeing_up_near(session: Session, lat: float, lng: float,
     return {"minutes": best} if best is not None else None
 
 
-def pickup_wait_hint(session: Session, lat: float, lng: float, fee_rub: int,
-                     now=None) -> Optional[dict]:
+def pickup_wait_hint(session: Session, lat: float, lng: float, fee_rub: int, *,
+                     category: str, now=None) -> Optional[dict]:
     """Подсказка «подожди — подача будет дешевле». Нечего сказать → None.
 
     Показываем, только когда экономия ощутима: ради двадцати рублей просить человека ждать
@@ -944,7 +952,7 @@ def pickup_wait_hint(session: Session, lat: float, lng: float, fee_rub: int,
     """
     if fee_rub < int(settings.pickup_wait_min_save_rub):
         return None
-    soon = car_freeing_up_near(session, lat, lng, now)
+    soon = car_freeing_up_near(session, lat, lng, category=category, now=now)
     if soon is None:
         return None
     minutes = soon["minutes"]
@@ -1451,8 +1459,10 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
             {"code": code, "price": cc.option_price_rub(code)} for code in cc.OPTIONS
         ],
         # Текущая поездка другой машины ничего не говорит о подаче при предзаказе.
-        "pickup_wait_hint": (pickup_wait_hint(session, frm[0], frm[1], pickup_fee, now)
-                             if when is None and pickup_fee > 0 else None),
+        "pickup_wait_hint": (
+            pickup_wait_hint(session, frm[0], frm[1], pickup_fee, category=category, now=now)
+            if when is None and pickup_fee > 0 else None
+        ),
         "pickup_note": pickup_note(pickup_fee, pickup_road, pickup_pending,
                                    int(getattr(t, "pickup_max_rub", 0) or 0),
                                    enroute=enroute, full_fee=pickup_full),
