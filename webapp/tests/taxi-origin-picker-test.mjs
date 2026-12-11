@@ -9,7 +9,7 @@ const source = readFileSync(new URL("../src/screens/InstantOrderScreen.tsx", imp
 const views = source.slice(source.indexOf("function ComposeView("), source.indexOf("function TrackingView("));
 assert.ok(views.includes("function PlacePicker("));
 const h = globalThis.__taxiOriginTest = {
-  bucket: null, estimates: [], orders: [], used: [], recent: [],
+  bucket: null, estimates: [], orders: [], used: [], recent: [], now: 10_000,
   places: [{id:1,label:"Дом",address:"Уфа, дом",kind:"home",lat:54.73,lng:55.95},
     {id:2,label:"Работа",address:"Уфа, работа",kind:"work",lat:54.75,lng:55.99}],
 };
@@ -19,6 +19,11 @@ const __jsx=(type,props,...children)=>({type,props:{...props,children}}), __frag
 const useState=initial=>{const b=h.bucket,i=b.si++;if(!(i in b.states))b.states[i]=typeof initial==='function'?initial():initial;return [b.states[i],v=>b.states[i]=typeof v==='function'?v(b.states[i]):v]};
 const useRef=initial=>{const b=h.bucket,i=b.ri++;return b.refs[i]??={current:initial}};
 const useEffect=fn=>h.bucket.effects.push(fn);
+const useMemo=(factory,deps)=>{const b=h.bucket,i=b.ri++,old=b.refs[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))b.refs[i]={value:factory(),deps};return b.refs[i].value};
+const Date=class extends globalThis.Date{static now(){return h.now;}};
+const performance={now:()=>h.now};
+const window={clearTimeout(){},setTimeout(){return 1},addEventListener(){},removeEventListener(){}};
+const document={addEventListener(){},removeEventListener(){}};
 const useLang=()=>({lang:'ru',appText:(ru,ba)=>ru}), useNavigate=()=>()=>{};
 const rememberedPayMethod=()=>'cash',useRouteWeather=()=>null,track=()=>{};
 const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Наличный'}];
@@ -120,7 +125,18 @@ try {
   assert.deepEqual(h.estimates.at(-1).options,['seat_1_4']);
   cabinOptions(tree).props.onToggle('seat_1_4');
   tree=render(ComposeView,props(),compose);
+  assert.deepEqual(etaChips(tree),[],'До нового ответа нельзя показать минуты предыдущего запроса');
+  for(const fn of compose.effects)fn();
+  await new Promise(setImmediate);
+  tree=render(ComposeView,props(),compose);
   assert.deepEqual(etaChips(tree),['≈ 2 мин','≈ 7 мин']);
+  const quoteCount=h.estimates.length;
+  const wasDisabled=submit(tree).props.disabled;
+  h.now+=7*60*1000;
+  tree=render(ComposeView,props(),compose);
+  assert.deepEqual(etaChips(tree),[],'Устаревшие минуты исчезают, даже если форма не менялась');
+  assert.equal(h.estimates.length,quoteCount,'Истечение минут не обновляет цену');
+  assert.equal(submit(tree).props.disabled,wasDisabled,'Истечение минут не меняет доступность заказа');
   assert.equal(h.orders.length,1,'Переключатели не отправляют заказ');
   console.log('✓ Фильтр водительницы и опции не обещают минуты неподходящей машины');
   all(tree).find(n=>n.type==='button'&&n.props.className==='taxi-when__tab'&&n.props.children.includes('На время')).props.onClick();
