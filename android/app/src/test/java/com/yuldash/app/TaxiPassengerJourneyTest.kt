@@ -13,6 +13,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import okhttp3.mockwebserver.*
@@ -25,6 +29,8 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** Real passenger UI/API; the HTTP fixture advances the other participant's statuses. */
@@ -135,7 +141,10 @@ class TaxiPassengerJourneyTest {
         verifyPickupTiming(AppLanguage.Ba, "Ваҡытҡа", "Хәҙер", "Заказ деталдәре", "мин юлда")
 
     private fun verifyPickupTiming(language: AppLanguage, later: String, now: String, details: String, trip: String) {
+        nearbyPickupFixture = true
+        val mapBadge = if (language == AppLanguage.Ru) "Машина за 3 минуты" else "Машина 3 минутта"
         chooseAddress(language)
+        waitForText(mapBadge)
         compose.onNodeWithContentDescription(details).performClick()
         waitForText("12 $trip", substring = true)
         compose.onNodeWithText(later).performScrollTo().performClick()
@@ -147,6 +156,7 @@ class TaxiPassengerJourneyTest {
         }
         compose.waitUntil(15000) { estimates.any { JSONObject(it).has("scheduled_at") } }
         waitForText("12 $trip", substring = true)
+        compose.onAllNodesWithText(mapBadge, useUnmergedTree = true).assertCountEquals(0)
         // The quote still describes a 12-minute trip, but not a car arriving in 2/7/9 minutes.
         for (eta in listOf("2 мин", "7 мин", "≈2 мин", "≈7 мин", "≈9 мин", "≈2 минуттан", "≈7 минуттан", "≈9 минуттан")) {
             compose.onAllNodesWithText(eta, substring = true, useUnmergedTree = true)
@@ -213,9 +223,49 @@ class TaxiPassengerJourneyTest {
         assertTrue("Unfiltered ETA under a restriction: $wrongPromises", wrongPromises.isEmpty())
     }
 
-    private fun chooseAddress(language: AppLanguage = AppLanguage.Ru) {
+    @Test fun stalePickupMinutesDoNotRefreshFareRu() = verifyStalePickupTiming(AppLanguage.Ru,
+        "Машина за 3 минуты", "Детали заказа", "мин в пути", "Заказать")
+
+    @Test fun stalePickupMinutesDoNotRefreshFareBa() = verifyStalePickupTiming(AppLanguage.Ba,
+        "Машина 3 минутта", "Заказ деталдәре", "мин юлда", "Заказ итеү")
+
+    private fun verifyStalePickupTiming(
+        language: AppLanguage, map: String, details: String, trip: String, orderLabel: String,
+    ) {
+        nearbyPickupFixture = true
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this).apply {
+                currentState = Lifecycle.State.RESUMED
+            }
+        }
+        chooseAddress(language, owner)
+        waitForText(map)
+        compose.onNodeWithContentDescription(details).performClick()
+        waitForText("12 $trip", substring = true)
+        waitForText("≈ 2 мин")
+        val expectedEstimateCount = estimates.size
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        compose.waitForIdle()
+        nearbyPickupFixture = false
+        compose.runOnIdle {
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(7))
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+        }
+        compose.onAllNodesWithText("≈ 2 мин", useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText(map, useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText(if (language == AppLanguage.Ru) "Рядом машин нет" else "Яҡында машина юҡ",
+            substring = true, useUnmergedTree = true).assertCountEquals(0)
+        waitForText("12 $trip", substring = true)
+        compose.onNodeWithText(orderLabel).assertIsEnabled()
+        assertEquals(expectedEstimateCount, estimates.size)
+        assertTrue(creates.isEmpty())
+    }
+
+    private fun chooseAddress(language: AppLanguage = AppLanguage.Ru, lifecycle: LifecycleOwner? = null) {
         compose.setContent {
-            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides language) {
+            if (mounted.value) CompositionLocalProvider(
+                LocalAppLanguage provides language, LocalLifecycleOwner provides (lifecycle ?: LocalLifecycleOwner.current),
+            ) {
                 InstantOrderScreen(onBack = {}, onLoginRequired = {}, embedded = true,
                     payMethod = PayMethods.CASH, renderNativeMap = false)
             }

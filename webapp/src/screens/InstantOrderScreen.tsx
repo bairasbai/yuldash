@@ -11,7 +11,7 @@
 //  Мягкая деградация: instant/* появятся на проде после мержа
 //  release-2026-07 → до этого 404/405 → «Такси скоро».
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -59,7 +59,7 @@ import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, Ic
 import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
-import { classPickupMinutes } from "../utils/taxiPickupTiming";
+import { classPickupMinutes, pickupObservationRemaining, startPickupObservation } from "../utils/taxiPickupTiming";
 import { minDateTimeNow, maxDateTimeInDays } from "../utils/dateInput";
 import { setActiveTaxiOrder, setTaxiOrderOnScreen } from "../navSignals";
 import TaxiTripProgress from "../components/TaxiTripProgress";
@@ -422,6 +422,36 @@ function ComposeView({
     };
   }, [from?.lat, from?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Время подачи относится к этому запросу, а не к отдельно хранимой цене.
+  const quoteInput = useMemo(() => ({}),
+    [from?.lat, from?.lng, to?.lat, to?.lng, category, when, schedAt, options, stops, roundTrip, returnWaitMin]);
+  const [pickupObservation, setPickupObservation] = useState<{
+    input: typeof quoteInput;
+    started: ReturnType<typeof startPickupObservation>;
+  } | null>(null);
+  const currentPickup = pickupObservation?.input === quoteInput
+    && pickupObservationRemaining(pickupObservation.started) > 0;
+  useEffect(() => {
+    if (!pickupObservation) return;
+    let timer: number;
+    const recheck = () => {
+      window.clearTimeout(timer);
+      const remaining = pickupObservationRemaining(pickupObservation.started);
+      if (remaining > 0) timer = window.setTimeout(recheck, remaining);
+      else setPickupObservation((current) => current === pickupObservation ? null : current);
+    };
+    recheck();
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("pageshow", recheck);
+    window.addEventListener("focus", recheck);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("pageshow", recheck);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [pickupObservation]);
+
   // Оценка, как только есть обе точки (и при смене класса).
   useEffect(() => {
     if (!from || !to) {
@@ -431,6 +461,7 @@ function ComposeView({
     let alive = true;
     setEstimating(true);
     setError(null);
+    const pickupStarted = startPickupObservation();
     instantEstimate({
       from_lat: from.lat,
       from_lng: from.lng,
@@ -451,7 +482,11 @@ function ComposeView({
         ? { scheduled_at: new Date(schedAt).toISOString() }
         : {}),
     })
-      .then((e) => alive && setEstimate(e))
+      .then((e) => {
+        if (!alive) return;
+        setEstimate(e);
+        setPickupObservation({ input: quoteInput, started: pickupStarted });
+      })
       .catch((e) => {
         if (!alive) return;
         setEstimate(null);
@@ -467,7 +502,7 @@ function ComposeView({
     return () => {
       alive = false;
     };
-  }, [from?.lat, from?.lng, to?.lat, to?.lng, category, when, schedAt, options, stops, roundTrip, returnWaitMin]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [quoteInput]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ❄️ Погода на маршруте заказа — по координатам точек (сервер округляет их до ~5 км).
   const weather = useRouteWeather({
@@ -625,7 +660,7 @@ function ComposeView({
             const option = estimate?.options?.find((o) => o.category === cat);
             // Минуты по классу не учитывают ограничения этого заказа.
             const pickupMinutes = classPickupMinutes(
-              option, when === "now" && !estimating && !womenOnly && options.length === 0,
+              option, currentPickup && when === "now" && !estimating && !womenOnly && options.length === 0,
             );
             return (
               <button
