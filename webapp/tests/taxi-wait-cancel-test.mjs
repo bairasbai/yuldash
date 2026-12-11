@@ -39,6 +39,22 @@ h.states=[];h.refs=[];h.cancels=[];h.waits=[];props.order={id:19,status:'expired
 h.wait=async()=>({wait_until:queued.wait_until,wait_minutes:20});
 await find(render(),'Подождать машину').props.onClick();
 assert.deepEqual(h.waits,[19]);assert.ok(find(render(),'Не ждать машину'),'Отмена доступна сразу после wait, не только после poll');
+const successNotice='Ждём машину ещё 20 минут.';
+assert.ok(all(render()).some(n=>n.props.role==='status'&&text(n)===successNotice),'Успешный ответ показывает новое ожидание');
+props.order={...props.order,wait_until:queued.wait_until};
+render();h.effects.forEach(fn=>fn());
+props.order={...props.order,wait_until:new Date(Date.parse(queued.wait_until)+300000).toISOString()};
+render();h.effects.forEach(fn=>fn());
+tree=render();
+assert.ok(find(tree,'Не ждать машину'),'Продлённый серверный срок оставляет очередь активной');
+assert.ok(!all(tree).some(n=>n.props.role==='status'&&text(n)===successNotice),'Подтверждение старого срока не относится к продлённой очереди');
+props.order={...props.order,wait_until:null};
+render();h.effects.forEach(fn=>fn());
+tree=render();
+assert.ok(find(tree,'Подождать машину'),'Сервер завершил ожидание, пользователь может начать новое');
+assert.ok(!all(tree).some(n=>n.props.role==='status'&&text(n)===successNotice),'Старое подтверждение не оставляем после окончания ожидания');
+assert.deepEqual(h.waits,[19],'Перечитывание не создаёт новое ожидание само');
+
 const helper=screen.match(/function passengerOrderIsActive\([\s\S]*?\n}/)?.[0];
 assert.ok(helper,'Восстановление включает живую очередь');
 const helperCode=await transform(prelude+`const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];`+helper+'\nexport {passengerOrderIsActive};',{loader:'ts',format:'esm'});
