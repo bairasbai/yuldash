@@ -623,7 +623,10 @@ function ComposeView({
             const price = priceFor(cat);
             const active = category === cat;
             const option = estimate?.options?.find((o) => o.category === cat);
-            const pickupMinutes = classPickupMinutes(option, when === "now" && !estimating);
+            // Минуты по классу не учитывают ограничения этого заказа.
+            const pickupMinutes = classPickupMinutes(
+              option, when === "now" && !estimating && !womenOnly && options.length === 0,
+            );
             return (
               <button
                 key={cat}
