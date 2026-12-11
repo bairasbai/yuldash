@@ -306,7 +306,7 @@ private fun formatTaxiMultiplier(value: Double): String =
 
 /** Прозрачная расшифровка серверной цены: клиент только показывает факторы и не считает цену. */
 @Composable
-private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
+private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?, showPickupMinutes: Boolean) {
     if (estimate == null || estimate.pricingVersion != "v2") return
     Card(
         colors = CardDefaults.cardColors(containerColor = CanonSurface),
@@ -415,10 +415,9 @@ private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
                 }
             }
 
-            // «Сюда уже едет машина — подождёшь, и за подачу платить не придётся».
-            // Это не реклама ожидания: подсказка появляется, только когда человеку реально
-            // есть что сэкономить, и всегда с суммой, чтобы решение было его.
-            if (estimate.pickupWaitMinutes > 0 && estimate.pickupWaitRu.isNotBlank()) {
+            // Подсказка о возможной экономии использует тот же свежий прогноз без фильтров,
+            // что и минуты подачи. Она не подтверждает, что машина сможет взять заказ.
+            if (showPickupMinutes && estimate.pickupWaitMinutes > 0 && estimate.pickupWaitRu.isNotBlank()) {
                 Surface(shape = CanonItemShape, color = CanonPoolingBg) {
                     Row(
                         Modifier.fillMaxWidth().padding(CanonSpace.md),
@@ -2830,7 +2829,7 @@ private fun InstantDestinationPicker(
                     TaxiPromoSavingsCard(estimate)
                     // Pricing v2 приходит только с сервера: клиент показывает
                     // базу, факторы и общий потолок, но не пересчитывает сумму сам.
-                    TaxiPricingBreakdown(estimate)
+                    TaxiPricingBreakdown(estimate, showPickupMinutes)
                     estimate?.let { оценка ->
                         // Соскользнувший по карте палец — самая дорогая ошибка пассажира: заказ
                         // Баймак → Владивосток формально корректен, просто человек ткнул не туда.

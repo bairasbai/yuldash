@@ -71,7 +71,12 @@ class TaxiPassengerJourneyTest {
                             else json("""{"drivers":[]}""")
                         path == "/instant/estimate" -> {
                             estimates.add(request.body.readUtf8())
-                            json("""{"price":250,"distance_km":4.0,"eta_min":12.0,"pickup_eta_min":9,"zone":"city","category":"standard","tariff_id":1,"options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]}""")
+                            json("""{
+                                "price":250,"distance_km":4.0,"eta_min":12.0,"pickup_eta_min":9,
+                                "zone":"city","category":"standard","tariff_id":1,"pricing_version":"v2",
+                                "pickup_wait_hint":{"minutes":7,"save_rub":60,"ru":"Машина освободится рядом через 7 мин","ba":"Машина 7 минуттан бушай"},
+                                "options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]
+                            }""")
                         }
                         path == "/instant/orders" && request.method == "POST" -> {
                             creates.add(request.body.readUtf8())
@@ -180,6 +185,9 @@ class TaxiPassengerJourneyTest {
         verifyRestrictedPickupTiming(AppLanguage.Ba, "Заказ деталдәре", "мин юлда",
             "Ултырғыс, арба, хайуан кәрәкме?", "Ултырғыс 1–4", "Заказ итеү")
 
+    private fun waitSavingsHint(language: AppLanguage) = if (language == AppLanguage.Ru)
+        "Машина освободится рядом через 7 мин" else "Машина 7 минуттан бушай"
+
     private fun verifyRestrictedPickupTiming(
         language: AppLanguage, details: String, trip: String, optionsLabel: String,
         seatLabel: String, orderLabel: String,
@@ -191,12 +199,14 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithContentDescription(details).performClick()
         waitForText("12 $trip", substring = true)
         waitForText("≈ 2 мин")
+        val savings = waitSavingsHint(language)
+        waitForText(savings)
         val driverFilter = compose.onNode(SemanticsMatcher.expectValue(
             SemanticsProperties.Role, Role.Switch,
         ))
         val oldEstimates = estimates.size
         val wrongPromises = mutableListOf<String>()
-        val pickupLabels = listOf(mapBadge, "≈ 2 мин", "≈ 7 мин",
+        val pickupLabels = listOf(mapBadge, savings, "≈ 2 мин", "≈ 7 мин",
             if (language == AppLanguage.Ru) "машина через ≈2 мин" else "машина ≈2 минуттан")
         fun checkFilter(filter: String) {
             for (label in pickupLabels) {
@@ -210,7 +220,7 @@ class TaxiPassengerJourneyTest {
         checkFilter("verified driver")
         assertEquals(oldEstimates, estimates.size)
         driverFilter.performScrollTo().performClick().assertIsOff()
-        waitForText("≈ 2 мин")
+        waitForText(savings)
         compose.onNode(hasText(optionsLabel) and hasClickAction()).performScrollTo().performClick()
         val seat = compose.onNode(hasText(seatLabel) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
         seat.performScrollTo().performClick().assertIsSelected()
@@ -218,7 +228,7 @@ class TaxiPassengerJourneyTest {
         waitForText("12 $trip", substring = true)
         compose.onNodeWithText(orderLabel).assertIsEnabled()
         seat.performScrollTo().performClick().assertIsNotSelected()
-        waitForText("≈ 2 мин")
+        waitForText(savings)
         assertTrue(creates.isEmpty())
         assertTrue("Unfiltered ETA under a restriction: $wrongPromises", wrongPromises.isEmpty())
     }
@@ -243,6 +253,8 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithContentDescription(details).performClick()
         waitForText("12 $trip", substring = true)
         waitForText("≈ 2 мин")
+        val savings = waitSavingsHint(language)
+        waitForText(savings)
         val expectedEstimateCount = estimates.size
         compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
         compose.waitForIdle()
@@ -253,6 +265,7 @@ class TaxiPassengerJourneyTest {
         }
         compose.onAllNodesWithText("≈ 2 мин", useUnmergedTree = true).assertCountEquals(0)
         compose.onAllNodesWithText(map, useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText(savings, useUnmergedTree = true).assertCountEquals(0)
         compose.onAllNodesWithText(if (language == AppLanguage.Ru) "Рядом машин нет" else "Яҡында машина юҡ",
             substring = true, useUnmergedTree = true).assertCountEquals(0)
         waitForText("12 $trip", substring = true)

@@ -431,6 +431,8 @@ function ComposeView({
   } | null>(null);
   const currentPickup = pickupObservation?.input === quoteInput
     && pickupObservationRemaining(pickupObservation.started) > 0;
+  // Neither pickup preview knows whether a car meets the selected restrictions.
+  const showPickupMinutes = currentPickup && when === "now" && !estimating && !womenOnly && options.length === 0;
   useEffect(() => {
     if (!pickupObservation) return;
     let timer: number;
@@ -659,9 +661,7 @@ function ComposeView({
             const active = category === cat;
             const option = estimate?.options?.find((o) => o.category === cat);
             // Минуты по классу не учитывают ограничения этого заказа.
-            const pickupMinutes = classPickupMinutes(
-              option, currentPickup && when === "now" && !estimating && !womenOnly && options.length === 0,
-            );
+            const pickupMinutes = classPickupMinutes(option, showPickupMinutes);
             return (
               <button
                 key={cat}
@@ -764,7 +764,7 @@ function ComposeView({
 
       {/* «Сюда уже едет машина — подождёшь, и подача выйдет дешевле».
           Честная замена идее «поделить подачу между соседями»: второй ничего не теряет. */}
-      {to && estimate?.pickup_wait_hint && (
+      {to && showPickupMinutes && estimate?.pickup_wait_hint && (
         <div className="taxi-pickup taxi-pickup--win">
           🚗 {ru ? estimate.pickup_wait_hint.ru : estimate.pickup_wait_hint.ba}
         </div>
