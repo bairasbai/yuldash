@@ -2341,8 +2341,9 @@ private fun InstantDestinationPicker(
     )
     var acceptedEstimateInputs by remember { mutableStateOf<List<Any?>?>(null) }
     val estimateCurrent = estimate != null && acceptedEstimateInputs == estimateInputs
-    // Сервер видит машины рядом сейчас, а не в выбранное время предзаказа.
-    val showPickupMinutes = estimateCurrent && !estimating && scheduledAtMs == null
+    // Эти минуты не учитывают условия заказа и не предсказывают будущую подачу.
+    val canUseUnfilteredPickup = !womenOnly && orderOptions.isEmpty()
+    val showPickupMinutes = estimateCurrent && !estimating && scheduledAtMs == null && canUseUnfilteredPickup
     // Оценка цены, когда есть обе точки (и при смене класса — тариф другой).
     LaunchedEffect(estimateInputs) {
         val f = effFrom; val t = toPoint
@@ -2433,20 +2434,22 @@ private fun InstantDestinationPicker(
                 } else {
                     Box(Modifier.fillMaxSize().background(CanonBg))
                 }
-                InstantNearbyBadge(
-                    count = nearbyDrivers.size,
-                    loaded = nearbyLoaded,
-                    routeSet = toPoint != null,
-                    // Ближайшая из тех, кто на линии. Не среднее и не «примерно»: человек
-                    // планирует по самому раннему сроку, а не по среднему по больнице.
-                    etaMin = nearbyDrivers.minOfOrNull { it.etaMin } ?: 0,
-                    // Справа оставляем кнопку карты + два зазора. На 320dp длинный BA-текст
-                    // раньше уходил под неё и обрывался без многоточия.
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .padding(start = CanonSpace.md, top = CanonSpace.md, end = 80.dp),
-                )
+                if (canUseUnfilteredPickup) {
+                    InstantNearbyBadge(
+                        count = nearbyDrivers.size,
+                        loaded = nearbyLoaded,
+                        routeSet = toPoint != null,
+                        // Ближайшая из тех, кто на линии. Не среднее и не «примерно»: человек
+                        // планирует по самому раннему сроку, а не по среднему по больнице.
+                        etaMin = nearbyDrivers.minOfOrNull { it.etaMin } ?: 0,
+                        // Справа оставляем кнопку карты + два зазора. На 320dp длинный BA-текст
+                        // раньше уходил под неё и обрывался без многоточия.
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(start = CanonSpace.md, top = CanonSpace.md, end = 80.dp),
+                    )
+                }
                 // Вернуть карту. Одна кнопка на два случая: маршрут не задан — ведёт к тебе,
                 // задан — показывает всю поездку целиком. Механизм внутри карты сам разбирает,
                 // какой случай; кнопке остаётся его позвать.

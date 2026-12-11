@@ -8,6 +8,8 @@ import android.content.DialogInterface.BUTTON_POSITIVE
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -39,6 +41,7 @@ class TaxiPassengerJourneyTest {
     private val polls = CopyOnWriteArrayList<String>()
     @Volatile private var status = "searching"
     private var rejectFirst = false
+    @Volatile private var nearbyPickupFixture = false
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -57,7 +60,9 @@ class TaxiPassengerJourneyTest {
                         path == "/instant/orders/mine" -> json("""{"items":[]}""")
                         path == "/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Уфа, Ленина 10","lat":54.751,"lng":56.001}]}""")
                         path == "/places/recent" -> json("""{"items":[]}""")
-                        path == "/instant/nearby-drivers" -> json("""{"drivers":[]}""")
+                        path == "/instant/nearby-drivers" -> if (nearbyPickupFixture)
+                            json("""{"drivers":[{"lat":54.737,"lng":55.957,"eta_min":3,"category":"standard"}]}""")
+                            else json("""{"drivers":[]}""")
                         path == "/instant/estimate" -> {
                             estimates.add(request.body.readUtf8())
                             json("""{"price":250,"distance_km":4.0,"eta_min":12.0,"pickup_eta_min":9,"zone":"city","category":"standard","tariff_id":1,"options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]}""")
@@ -155,6 +160,57 @@ class TaxiPassengerJourneyTest {
         compose.waitUntil(15000) { estimates.size >= 3 && !JSONObject(estimates.last()).has("scheduled_at") }
         waitForText("≈ 2 мин")
         assertTrue(creates.isEmpty())
+    }
+
+    @Test fun unfilteredPickupMinutesAreNotShownForRestrictedOrderRu() =
+        verifyRestrictedPickupTiming(AppLanguage.Ru, "Детали заказа", "мин в пути",
+            "Нужно кресло, коляска, животное?", "Кресло 1–4", "Заказать")
+
+    @Test fun unfilteredPickupMinutesAreNotShownForRestrictedOrderBa() =
+        verifyRestrictedPickupTiming(AppLanguage.Ba, "Заказ деталдәре", "мин юлда",
+            "Ултырғыс, арба, хайуан кәрәкме?", "Ултырғыс 1–4", "Заказ итеү")
+
+    private fun verifyRestrictedPickupTiming(
+        language: AppLanguage, details: String, trip: String, optionsLabel: String,
+        seatLabel: String, orderLabel: String,
+    ) {
+        nearbyPickupFixture = true
+        val mapBadge = if (language == AppLanguage.Ru) "Машина за 3 минуты" else "Машина 3 минутта"
+        chooseAddress(language)
+        waitForText(mapBadge)
+        compose.onNodeWithContentDescription(details).performClick()
+        waitForText("12 $trip", substring = true)
+        waitForText("≈ 2 мин")
+        val driverFilter = compose.onNode(SemanticsMatcher.expectValue(
+            SemanticsProperties.Role, Role.Switch,
+        ))
+        val oldEstimates = estimates.size
+        val wrongPromises = mutableListOf<String>()
+        val pickupLabels = listOf(mapBadge, "≈ 2 мин", "≈ 7 мин",
+            if (language == AppLanguage.Ru) "машина через ≈2 мин" else "машина ≈2 минуттан")
+        fun checkFilter(filter: String) {
+            for (label in pickupLabels) {
+                if (compose.onAllNodesWithText(label, substring = true, useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()) {
+                    wrongPromises.add("$filter: $label")
+                }
+            }
+        }
+        driverFilter.performScrollTo().assertIsOff().performClick().assertIsOn()
+        checkFilter("verified driver")
+        assertEquals(oldEstimates, estimates.size)
+        driverFilter.performScrollTo().performClick().assertIsOff()
+        waitForText("≈ 2 мин")
+        compose.onNode(hasText(optionsLabel) and hasClickAction()).performScrollTo().performClick()
+        val seat = compose.onNode(hasText(seatLabel) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+        seat.performScrollTo().performClick().assertIsSelected()
+        checkFilter("seat")
+        waitForText("12 $trip", substring = true)
+        compose.onNodeWithText(orderLabel).assertIsEnabled()
+        seat.performScrollTo().performClick().assertIsNotSelected()
+        waitForText("≈ 2 мин")
+        assertTrue(creates.isEmpty())
+        assertTrue("Unfiltered ETA under a restriction: $wrongPromises", wrongPromises.isEmpty())
     }
 
     private fun chooseAddress(language: AppLanguage = AppLanguage.Ru) {
