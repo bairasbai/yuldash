@@ -59,6 +59,7 @@ import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, Ic
 import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
+import { classPickupMinutes } from "../utils/taxiPickupTiming";
 import { minDateTimeNow, maxDateTimeInDays } from "../utils/dateInput";
 import { setActiveTaxiOrder, setTaxiOrderOnScreen } from "../navSignals";
 import TaxiTripProgress from "../components/TaxiTripProgress";
@@ -621,6 +622,8 @@ function ComposeView({
           {(["standard", "comfort"] as TaxiCategory[]).map((cat) => {
             const price = priceFor(cat);
             const active = category === cat;
+            const option = estimate?.options?.find((o) => o.category === cat);
+            const pickupMinutes = classPickupMinutes(option, when === "now" && !estimating);
             return (
               <button
                 key={cat}
@@ -629,10 +632,10 @@ function ComposeView({
                 onClick={() => setCategory(cat)}
               >
                 {/* TaxiServiceClassTile: та же картинка тарифа, что в Android (res/drawable), чип «N мин» на ней. */}
-                <span className="taxi-class__car" aria-hidden>
+                <span className="taxi-class__car">
                   <img src={cat === "standard" ? "/tariffs/economy.webp" : "/tariffs/comfort.webp"} alt="" />
-                  {estimate?.pickup_eta_min != null && (
-                    <span className="taxi-class__eta">{appText(`${estimate.pickup_eta_min} мин`, `${estimate.pickup_eta_min} мин`)}</span>
+                  {pickupMinutes != null && (
+                    <span className="taxi-class__eta">{appText(`≈ ${pickupMinutes} мин`, `≈ ${pickupMinutes} мин`)}</span>
                   )}
                 </span>
                 <span className="taxi-class__name">
