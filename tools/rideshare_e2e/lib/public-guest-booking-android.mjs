@@ -89,7 +89,7 @@ export async function publicGuestBookingAndroidFlow(sc, { page, ride, route, pic
   const rows = () => q("SELECT id, passenger_id, status, pickup_stop, dropoff_stop, seats, traveler_name FROM booking WHERE ride_id = ?", ride.id);
   const start = await wireFrom();
   const ridePath = `/rides/${ride.id}`;
-  const otherSwitch = () => matchingField(otherTraveler, node => node.class === "android.widget.Switch");
+  const otherSwitch = () => matchingField(otherTraveler, node => node.checkable === "true" && node.clickable === "true");
   const nameField = () => matchingField(travelerLabel, node => node.class === "android.widget.EditText");
 
   await sc.step("Android opens the published ride from a public link as a guest", async () => {
