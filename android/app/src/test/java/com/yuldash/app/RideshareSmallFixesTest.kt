@@ -46,7 +46,6 @@ class RideshareSmallFixesTest {
 
     @Before fun setup() {
         ApiClient.resetForTest(); ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
-        ApiClient.saveToken(tokenFor(77))
         server = MockWebServer().apply {
             dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse()
@@ -56,6 +55,7 @@ class RideshareSmallFixesTest {
         }
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
         ApiClient.testTimeoutMs = 1000
+        ApiClient.saveToken(tokenFor(77))
     }
 
     @After fun cleanup() { compose.runOnIdle { mounted.value = false }; ApiClient.logout(); ApiClient.resetForTest(); ApiClient.testTimeoutMs = null; server.shutdown() }

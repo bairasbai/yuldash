@@ -57,13 +57,13 @@ class RouteWatchNetworkBoundaryTest {
     @Volatile private var exists = true
     @Volatile private var deletion = "success"
     @Volatile private var createCode = 200
-    @Volatile private var createReply = """{"id":7,"from_city":"Сибай","to_city":"Уфа","direction":"forward","watch_kind":"rides"}"""
+    @Volatile private var createReply = """{"id":7,"from_city":"Сибай","to_city":"Уфа","direction":"forward","watch_kind":"rides","notify_once":true}"""
     @Volatile private var applyCreate = true
     @Volatile private var commitCreateWithoutReply = false
     @Volatile private var brokenList: String? = null
     @Volatile private var getCode = 200
     @Volatile private var heldMethod: String? = null
-    @Volatile private var watchDetails = ""
+    @Volatile private var watchDetails = ""","notify_once":true"""
 
     @Before fun prepare() {
         ApiClient.resetForTest()
@@ -192,7 +192,7 @@ class RouteWatchNetworkBoundaryTest {
         await { shown(row) }
         assertEquals(1, count("POST"))
         assertEquals(2, count("GET"))
-        assertFalse(JSONObject(postedWatches.single()).has("notify_once"))
+        assertEquals(true, JSONObject(postedWatches.single()).get("notify_once"))
     }
 
     @Test fun lostDatedOptInAcknowledgementConfirmsTheMatchingMode() {
@@ -305,7 +305,7 @@ class RouteWatchNetworkBoundaryTest {
     @Test fun successfulCreateDoesNotAcceptADifferentIdForTheSameRoute() {
         exists = false
         mount()
-        brokenList = """[{"id":8,"from_city":"Сибай","to_city":"Уфа","direction":"forward"}]"""
+        brokenList = """[{"id":8,"from_city":"Сибай","to_city":"Уфа","direction":"forward","notify_once":true}]"""
         invoke(action("Следить за маршрутом"))
         await { shown("Подписка не появилась. Попробуй ещё раз.") }
         assertEquals(1, count("POST"))
