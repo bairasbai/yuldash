@@ -79,6 +79,20 @@ else:
     pg_name = None
 
 
+PILOT_ORDER = {
+    "Сибай": 0,
+    "Мукасово 1-е (Баймакский р-н)": 1,
+    "Мукасово 2-е (Баймакский р-н)": 1,
+    "1-е Туркменево (Баймакский р-н)": 2,
+    "Кусеево (Баймакский р-н)": 3,
+}
+pilot_route_order = os.environ.get("RSACC_PILOT_ROUTE_ORDER") == "1"
+if pilot_route_order:
+    # Synthetic positions. The two Mukasovo places share the branch junction.
+    settings.rideshare_pilot_only = True
+    settings.rideshare_pilot_stop_order = PILOT_ORDER
+
+
 def verify_postgres(connection):
     name, address, port_number = connection.execute(text(
         "SELECT current_database(), host(inet_server_addr()), inet_server_port()"
@@ -161,6 +175,7 @@ def qa_stand():
     return {
         "run_id": run_id, "database": str(database), "sms": "mock",
         **({"postgres_database": pg_name} if pg_name else {}),
+        **({"pilot_stop_order": PILOT_ORDER} if pilot_route_order else {}),
         "external": "blocked", "telegram_mock": bool(telegram_secret), "bank_mock": bool(bank_control_key),
     }
 

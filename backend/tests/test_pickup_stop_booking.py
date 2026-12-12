@@ -203,6 +203,41 @@ def test_pilot_order_checks_publication_in_both_directions(client, user_factory,
         assert (booking.json()["pickup_stop"], booking.json()["dropoff_stop"]) == (pickup, dropoff)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_versioned_pilot_publication_rejects_backtracking_then_accepts_corrected_order(
+    client, user_factory, monkeypatch, pilot_order, reverse,
+):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    origin, _, branch, farther_branch, destination = pilot_order
+    start, end = (destination, origin) if reverse else (origin, destination)
+    waypoints = [farther_branch, branch] if reverse else [branch, farther_branch]
+    driver = user_factory("Водитель первого коридора", role=UserRole.driver)
+    path = "/rides/commands/v1"
+    body = {"from_city": start, "to_city": end, "depart_at": _when(), "seats_total": 2, "price": 0}
+    headers = {**driver["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}
+    for _ in range(2):
+        rejected = client.post(path, headers=headers, json={**body, "waypoints": " | ".join(reversed(waypoints))})
+        if rejected.status_code == 200:
+            _MY_RIDES.append(rejected.json()["id"])
+        assert rejected.status_code == 400, rejected.text
+        assert rejected.json()["detail"]["code"] == "pilot_route_backtracking"
+    with Session(engine) as session:
+        assert session.exec(select(Ride.id).where(Ride.driver_id == driver["id"])).first() is None
+
+    headers["Idempotency-Key"] = "cmd1_" + uuid4().hex
+    corrected = {**body, "waypoints": " | ".join(waypoints)}
+    accepted = client.post(path, headers=headers, json=corrected)
+    assert accepted.status_code == 200, accepted.text
+    ride_id = accepted.json()["id"]
+    _MY_RIDES.append(ride_id)
+    replay = client.post(path, headers=headers, json=corrected)
+    assert replay.status_code == 200 and replay.json()["id"] == ride_id, replay.text
+    with Session(engine) as session:
+        assert session.exec(select(Ride.id).where(Ride.driver_id == driver["id"])).all() == [ride_id]
+
+
 @pytest.mark.parametrize(("invalid_stop", "code"), [
     ("Ахмерово (Бакалинский р-н)", "pilot_route_stop_unknown"),
     ("Ахмерово", "pilot_route_stop_unknown"),

@@ -211,7 +211,7 @@ const publicationLabels = {
 };
 
 /** Driver: home → create ride form → publish. Time is HH:MM in the device time zone. */
-export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price, beforePublish, lang = "ru" }) {
+export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price, beforePublish, afterSubmit, lang = "ru" }) {
   const copy = publicationLabels[lang];
   if (!copy) throw new Error("Unsupported publication language: " + lang);
   await goHome();
@@ -317,6 +317,10 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
   await beforePublish?.();
   A.screencap("android-publish-form");
   await A.scrollTap(copy.publish);
+  if (afterSubmit) {
+    await afterSubmit();
+    return;
+  }
   await sleep(2500);
   A.screencap("android-published");
   log("android.published", { from, to, stops, seats, price, hh, mm });
