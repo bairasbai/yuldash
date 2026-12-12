@@ -73,7 +73,7 @@ export async function androidAs(acc) {
     nodes = A.dump();
   }
   if (A.find(nodes, "Войти в Юлдаш")) {
-    await A.tapText("Войти в Юлдаш", { what: "first-run Android sign-in" });
+    await A.scrollTo("Войти через Telegram");
     await AF.login(acc);
     return;
   }
