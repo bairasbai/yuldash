@@ -432,8 +432,11 @@ def test_promo_discount_is_not_calculated_from_the_drivers_fuel():
     assert promo_ride.price_kop(order) == 360 * 100
 
 
-def test_pending_pickup_is_settled_by_the_driver_who_actually_agreed(client, user_factory,
-                                                                    fake_redis):
+@pytest.mark.parametrize(("options_fee", "weather_fee"), [(0, 0), (150, 70)],
+                         ids=["pickup-only", "with-options-and-winter-road"])
+def test_pending_pickup_is_settled_by_the_driver_who_actually_agreed(
+    client, user_factory, fake_redis, options_fee, weather_fee,
+):
     """«Рядом никого» при заказе → сумму фиксируем при accept по НАСТОЯЩЕЙ позиции водителя."""
     d = _driver_at(client, user_factory, _north_of(ORIG, 9.0), "PendingDrv")
     pax = user_factory("PendingPax")
@@ -448,7 +451,10 @@ def test_pending_pickup_is_settled_by_the_driver_who_actually_agreed(client, use
         row.pickup_fee_kop = 0
         row.pickup_km = 0.0
         row.pickup_pending = True
-        row.price_estimate = ride_price
+        row.options_fee_kop = options_fee * 100
+        row.weather_fee_kop = weather_fee * 100
+        row.weather_kind = "winter" if weather_fee else ""
+        row.price_estimate = ride_price + options_fee + weather_fee
         s.add(row)
         s.commit()
 
@@ -458,7 +464,13 @@ def test_pending_pickup_is_settled_by_the_driver_who_actually_agreed(client, use
 
     assert body["pickup_pending"] is False
     assert body["pickup_fee_kop"] > 0
-    assert body["price_estimate"] == ride_price + body["pickup_fee_kop"] // 100
+    total = ride_price + options_fee + weather_fee + body["pickup_fee_kop"] // 100
+    assert body["price_estimate"] == total
+    passenger = client.get(f"/instant/orders/{oid}", headers=pax["auth"])
+    assert passenger.status_code == 200
+    assert passenger.json()["price_estimate"] == total
+    assert passenger.json()["options_fee_kop"] == options_fee * 100
+    assert passenger.json()["weather_fee_kop"] == weather_fee * 100
     assert body["pickup_km"] == pytest.approx(9.0 * settings.instant_road_k, rel=0.05)
 
     # Молча дорожать нельзя: пассажир получает отдельное уведомление с суммой и напоминанием
@@ -470,8 +482,14 @@ def test_pending_pickup_is_settled_by_the_driver_who_actually_agreed(client, use
     added = body["pickup_fee_kop"] // 100
     money_notes = [n for n in notes if str(added) in n.body_ru]
     assert money_notes, [n.body_ru for n in notes]
-    assert money_notes[0].body_ba, "текст обязан быть на двух языках"
+    assert f"Итого {total} ₽" in money_notes[0].body_ru
+    assert f"Барлығы {total} һум" in money_notes[0].body_ba
     assert str(settings.cancel_free_minutes) in money_notes[0].body_ru
+
+    for step in ("arrived", "onboard", "done"):
+        response = client.post(f"/instant/orders/{oid}/{step}", headers=d["auth"])
+        assert response.status_code == 200, response.text
+    assert response.json()["price_final"] == total
 
 
 def test_old_order_without_the_new_fields_still_prices_correctly():

@@ -2597,12 +2597,14 @@ def _settle_pickup_fee(session: Session, order: InstantOrder, driver_id: int) ->
     fee = pickup_fee_after_enroute(full, enroute)
     if fee <= 0:
         return {"pickup_pending": False, "pickup_enroute": enroute}
+    # Меняется только строка подачи; кресло и зимняя дорога уже входят в сохранённый итог.
+    previous_pickup_rub = max(int(order.pickup_fee_kop or 0), 0) // 100
     return {
         "pickup_pending": False,
         "pickup_enroute": enroute,
         "pickup_fee_kop": fee * 100,
         "pickup_km": round(pickup_road_km(straight_km), 2),
-        "price_estimate": order_ride_price(order) + fee,
+        "price_estimate": order.price_estimate - previous_pickup_rub + fee,
     }
 
 
