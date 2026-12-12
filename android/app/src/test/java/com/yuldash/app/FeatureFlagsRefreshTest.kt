@@ -56,6 +56,20 @@ class FeatureFlagsRefreshTest {
     private fun json(body: String, code: Int = 200) =
         MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
 
+    @Test fun `каждая проверка флагов открывает новое соединение`() = runBlocking {
+        val url = server.url("/config/features").toString()
+        server.enqueue(json("""{"rides":true}"""))
+        server.enqueue(json("""{"rides":false}"""))
+
+        val first = FeatureFlagTransport.fetch(url, 2_000).getOrThrow()
+        val second = FeatureFlagTransport.fetch(url, 2_000).getOrThrow()
+
+        assertTrue(first.getBoolean("rides"))
+        assertFalse(second.getBoolean("rides"))
+        assertEquals(0, server.takeRequest(1, TimeUnit.SECONDS)?.sequenceNumber)
+        assertEquals(0, server.takeRequest(1, TimeUnit.SECONDS)?.sequenceNumber)
+    }
+
     @Test
     fun `живой ответ включает своё, но enabled-кеш не открывает холодный процесс`() = runBlocking {
         server.enqueue(json("""{"rides":true,"taxi":false,"courier":false,"parcels":true,"ads":false,"business":true}"""))

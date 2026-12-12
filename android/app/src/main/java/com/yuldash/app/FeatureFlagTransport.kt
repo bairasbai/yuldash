@@ -3,6 +3,7 @@ package com.yuldash.app
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -14,6 +15,8 @@ import kotlin.coroutines.resume
 /** Публичные флаги: одна отменяемая попытка, общий срок на соединение и весь ответ. */
 internal object FeatureFlagTransport {
     private val transport = OkHttpClient.Builder()
+        // Редкая проверка флагов начинает новое соединение и не зависит от старого сокета.
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
 
     fun cancelPending() = transport.dispatcher.cancelAll()
