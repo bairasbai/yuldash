@@ -97,6 +97,7 @@ const R = corridorRoute ?? (pilot
 const [pickup, dropoff] = R.stops;
 // The route filters show the catalog labels, while booking stores the exact stop strings.
 const [fromChoice, toChoice] = R.stops.map((stop) => pilot ? stop.split("(")[0].trim() : stop);
+const searchDistricts = pilotRouteOrder ? R.stops.map(stop => stop.match(/\(([^)]+)\)$/)?.[1]) : [];
 const section = `${pickup} → ${dropoff}`;
 const MSG1 = `Здравствуйте! Встречаемся на остановке ${pickup}, рейс за ${PRICE} ₽`;
 const MSG2 = (pair === "A" ? "Вижу вас, подъезжаю через пять минут" : "Хорошо, жду вас у входа") + `, рейс за ${PRICE} ₽`;
@@ -194,8 +195,9 @@ await runScenario(sc, async () => {
     sc.check(sc.facts.provenance_start.apk_matches_build, "the emulator has the candidate APK installed");
     checkPilotCorridorStand(sc, await api("/__qa/stand"));
     const features = await api("/config/features");
-    sc.check(features.status === 200 && features.json?.taxi === false && features.json?.courier === false,
-      "the test stand leaves Taxi and Courier closed");
+    sc.check(features.status === 200 && features.json?.rides === true &&
+      features.json?.taxi === false && features.json?.courier === false,
+    "the test stand opens Rideshare and leaves Taxi and Courier closed");
     const androidWireOffset = await wireFrom();
     A.forceStop();
     beforeSignIn = () => verifyPilotAndroidApi(sc, androidWireOffset);
@@ -219,7 +221,7 @@ await runScenario(sc, async () => {
   if (!androidGuest) await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver, { beforeSignIn }));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
-  const nextDeparture = ufaClock(20, deviceZone);
+  const nextDeparture = ufaClock(pilotRouteOrder ? 90 : 20, deviceZone);
   const depart = detourConsent && nextDeparture.hh === 23 && nextDeparture.mm >= 40 ? ufaClock(65, deviceZone) : nextDeparture;
   const setTimetable = detourConsent ? () => setDetourTimetable(pair, page, R.stops, depart.date) : undefined;
   const storedPlace = (name) => pilot && !publicationLayout && name === "Кусеево" ? "Кусеево (Баймакский р-н)" : name;
@@ -316,7 +318,9 @@ await runScenario(sc, async () => {
         const note = await A.scrollTo(/^Телефон откроется после подтверждения/).catch(() => null);
         sc.check(!!note, "Android: «phone opens after confirmation» note on ride details");
       } else {
-        const seg = await P.searchRide(page, { from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽` });
+        const seg = await P.searchRide(page, {
+          from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽`, districts: searchDistricts,
+        });
         sc.check(seg.includes(`Твой участок: ${section}`), "PWA card shows the passenger segment", { seg: seg.replace(/\s+/g, " ").slice(0, 120) });
       }
     });
