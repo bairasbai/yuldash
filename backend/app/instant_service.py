@@ -2607,12 +2607,7 @@ def _settle_pickup_fee(session: Session, order: InstantOrder, driver_id: int) ->
 
 
 def _notify_pickup_fee(session: Session, order: InstantOrder, before_kop: int) -> None:
-    """Сказать пассажиру, что к цене добавилась дорога водителя. Молча дорожать нельзя.
-
-    Пуш уходит ТОЛЬКО когда сумма реально появилась после accept. Человек в этот момент ещё
-    внутри бесплатной отмены (`cancel_free_minutes`) — об этом в тексте и говорим, иначе
-    «стало дороже» читается как «обманули», а не как «вот факты, решай».
-    """
+    """Сообщить доплату при назначении. Запись можно прочитать и после бесплатного окна."""
     from .services import push_notification   # локальный импорт: в шапке был бы цикл
     added_kop = int(order.pickup_fee_kop or 0) - int(before_kop or 0)
     if added_kop <= 0 or not order.passenger_id:
@@ -2622,12 +2617,12 @@ def _notify_pickup_fee(session: Session, order: InstantOrder, before_kop: int) -
     push_notification(
         session, order.passenger_id, "ride",
         "Машина едет издалека", "Машина алыҫтан килә",
-        f"До тебя примерно {km} км, поэтому к цене добавилось {added} ₽ — эти деньги "
-        f"водителю за дорогу. Итого {order.price_estimate} ₽. Передумал — первые "
-        f"{settings.cancel_free_minutes} мин отмена бесплатна.",
-        f"Һиңә тиклем яҡынса {km} км, шуға хаҡҡа {added} һум өҫтәлде — был аҡса юл өсөн "
-        f"водителгә. Барлығы {order.price_estimate} һум. Уйың үҙгәрһә — тәүге "
-        f"{settings.cancel_free_minutes} минутта кире алыу бушлай.",
+        f"Подача: +{added} ₽. Условия отмены смотри в заказе. Первые "
+        f"{settings.cancel_free_minutes} мин после назначения водителя отмена бесплатна. "
+        f"До тебя примерно {km} км, доплата водителю за дорогу. Итого {order.price_estimate} ₽.",
+        f"Машина килеүе: +{added} һум. Кире алыу шарттарын заказда ҡара. Водитель тәғәйенләнгәндән "
+        f"һуң тәүге {settings.cancel_free_minutes} минутта заказды бушлай кире алып була. "
+        f"Һиңә тиклем яҡынса {km} км, өҫтәмә хаҡ водителгә юл өсөн. Барлығы {order.price_estimate} һум.",
         ref_kind="instant", ref_id=order.id,
     )
 
