@@ -256,5 +256,56 @@
         }
       }
     }
+  },
+  "pwa_route_probe": {
+    "source_sha": "103a36fcef1496e72ae29247ee332ea7635a8d03",
+    "raw_result_sha256": "df79666853f3726a06e38d26f82903b32504c45d08a864bca0663d5fdb7e1026",
+    "result": "passed",
+    "checks_passed": 5,
+    "steps": [
+      {
+        "name": "publish the first verified ride before opening the passenger feed",
+        "ok": true,
+        "ms": 5938
+      },
+      {
+        "name": "start the next PWA publication from the previous receipt",
+        "ok": true,
+        "ms": 7170
+      },
+      {
+        "name": "find the new stops in the passenger PWA and book the segment",
+        "ok": true,
+        "ms": 8425
+      }
+    ],
+    "checks": [
+      {
+        "what": "stand up: API, wire proxy, PWA preview",
+        "ok": true,
+        "api": 200,
+        "proxy": 200,
+        "pwa": 200
+      },
+      {
+        "what": "the second publication stores the new branch pair under a new ride",
+        "ok": true
+      },
+      {
+        "what": "the passenger used the settlement catalog",
+        "ok": true
+      },
+      {
+        "what": "one pending booking stores the requested branch segment",
+        "ok": true,
+        "ride_id": 2,
+        "booking_id": 1
+      },
+      {
+        "what": "the ride has one booking",
+        "ok": true
+      }
+    ],
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed"
   }
 }
