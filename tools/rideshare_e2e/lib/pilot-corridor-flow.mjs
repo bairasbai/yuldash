@@ -82,7 +82,9 @@ async function androidFormState(stops) {
 
 export async function verifyPilotPublicationRefusals(sc, { pair, page, route, depart, driver, price }) {
   const driverId = userIdOf(driver);
-  sc.check(Boolean(driverId), "the synthetic driver is signed in");
+  const driverState = q1('SELECT role, verified FROM "user" WHERE id = ?', driverId ?? 0);
+  sc.check(driverState?.role === "driver" && [true, 1].includes(driverState.verified),
+    "the signed-in synthetic account has the verified driver role");
   const state = () => ({
     rides: q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ?", driverId).n,
     bookings: q1("SELECT COUNT(*) n FROM booking").n,
