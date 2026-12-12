@@ -307,5 +307,21 @@
       }
     ],
     "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed"
+  },
+  "pwa_layout_probe": {
+    "source_sha": "1d30baa7aa790245bf4a62395cac708c030840a6",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "raw_result_sha256": "9a6c6914a1d4fddafc90c74c3a31b16a9613dfdec9f986d755051149060db71a",
+    "local_run": "test-results/v5201-local-20261212-audit/pwa-layout-2/evidence/runs/v5201-pwa-route-probe/result.json",
+    "result": "passed",
+    "checks_passed": 14,
+    "checks_failed": 0,
+    "profiles": ["ru-light", "ru-dark", "ba-light", "ba-dark"],
+    "font": "xlarge",
+    "viewport_css_px": 320,
+    "content_css_px": 320,
+    "filter_height_css_px": 62.390625,
+    "taxi_and_courier_placeholders": "visible in all four profiles",
+    "corridor_booking_preserved": true
   }
 }
