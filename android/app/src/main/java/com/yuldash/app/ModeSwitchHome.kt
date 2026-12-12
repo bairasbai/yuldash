@@ -135,6 +135,8 @@ internal fun PassengerModeHome(
     onTaxiOnboarding: () -> Unit = {},   // §11: из заглушки «Такси скоро» — в онбординг таксиста
     onClinicRides: () -> Unit = {},       // F22: раздел «Поездки к клинике» (проброс в карту попутки)
     onRouteWatch: (String?, String?, String?) -> Unit = { _, _, _ -> },
+    onOpenReturnBooking: (Int) -> Unit = {},
+    onReturnPlanSupport: () -> Unit = {},
     onOpenScheduled: () -> Unit = {},     // «На время»: предзаказ создан → «Мои предзаказы»
     onSavedPlaces: () -> Unit = {},
     // Способ расчёта живёт выше экрана: он общий для всех заказов и переживает уходы с экрана.
@@ -228,6 +230,8 @@ internal fun PassengerModeHome(
                         onBoost = onBoost,
                         onClinicRides = onClinicRides,
                         onRouteWatch = onRouteWatch,
+                        onOpenReturnBooking = onOpenReturnBooking,
+                        onReturnPlanSupport = onReturnPlanSupport,
                         onSeasonalPublish = onSeasonalPublish,
                     ) }
                     RideMode.Taxi -> InstantOrderScreen(

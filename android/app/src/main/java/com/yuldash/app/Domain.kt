@@ -79,6 +79,8 @@ internal data class Ride(
     val canCloseDetourRequests: Boolean = false,
     val detourRequestsClosedAt: String? = null,
     val travelerCountAvailable: Boolean = false,
+    val seriesManaged: Boolean = false,
+    val hasBookings: Boolean? = null,
 )
 
 internal data class PopularRoute(

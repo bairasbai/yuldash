@@ -102,6 +102,7 @@ const ALL_SUITES = [
   { test: "ride-publication-retry-test", src: null, out: null, bundle: false },
   { test: "ride-series-retry-test", src: null, out: null, bundle: false },
   { test: "ride-series-recovery-content-test", src: null, out: null, bundle: false },
+  { test: "ride-series-review-test", src: null, out: null, bundle: false },
   { test: "ride-template-test", src: null, out: null, bundle: false },
   { test: "booking-pending-refresh-test", src: null, out: null, bundle: false },
   { test: "pickup-stop-test", src: null, out: null, bundle: false },
@@ -204,6 +205,7 @@ const ALL_SUITES = [
   { test: "route-watch-identity-test", src: "src/api/routeWatch.ts", out: "route-watch-identity.mjs", bundle: true },
   { test: "route-watch-transport-test", src: null, out: null, bundle: false },
   { test: "route-watch-recovery-test", src: null, out: null, bundle: false },
+  { test: "return-trip-plan-test", src: null, out: null, bundle: false },
   // «Откуда»/«Куда»: разбор /rides/cities, перечитывание не чаще раза в 2 минуты, подпись «Откуда · X +N».
   { test: "nearby-cities-test", src: null, out: null, bundle: false },
   { test: "search-history-test", src: null, out: null, bundle: false },

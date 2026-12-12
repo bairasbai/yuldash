@@ -29,6 +29,9 @@ class GroupKey:
     kind: Literal["recurrence", "series"]
     value: str
 
+    def digest(self, driver_id: int) -> str:
+        return _key(driver_id, self.kind, self.value)
+
 
 def _key(*parts: str | int) -> str:
     payload = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
@@ -51,7 +54,7 @@ def enqueue_route_watch(
     rows = (ride, *siblings)
     if any(row.id is None or row.driver_id != ride.driver_id for row in rows):
         raise ValueError("All route-watch events must refer to rides of the same driver")
-    group = _key(ride.driver_id, group_key.kind, group_key.value) if group_key is not None else None
+    group = group_key.digest(ride.driver_id) if group_key is not None else None
     now = utcnow()
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     table = RouteWatchEvent.__table__

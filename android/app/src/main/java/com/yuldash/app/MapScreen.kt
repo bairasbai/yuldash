@@ -271,6 +271,8 @@ internal fun MapScreen(
     onBoost: () -> Unit,
     onClinicRides: () -> Unit,   // F22: раздел «Поездки к клинике»
     onRouteWatch: (String?, String?, String?) -> Unit = { _, _, _ -> },
+    onOpenReturnBooking: (Int) -> Unit = {},
+    onReturnPlanSupport: () -> Unit = {},
     onSeasonalPublish: (String) -> Unit = {}   // F15: баннер «на праздник» → форма создания поездки (аргумент — дата-шаблон)
 ) {
     val nearbyAd = ads.forPlacement(AdPlacement.Nearby).firstOrNull { it.city == "Баймаҡ" }
@@ -519,6 +521,15 @@ internal fun MapScreen(
                     if (seats > 1) NearbySeatsHint(seats)
                     val route = nearbyWatchRoute(cityFilter.from, cityFilter.to, focusFrom, focusTo, dateFilter)
                     val gate = LocalHomeTabActionGate.current
+                    androidx.compose.runtime.key(search) {
+                        ReturnTripPlanCard(
+                            route, searchOwner, seats, verifiedOnly, prefFilter,
+                            accepts = { latestSearch == search && gate.isCurrent() },
+                            onOpenRide = { bookNearbyRide(it) },
+                            onOpenBooking = onOpenReturnBooking,
+                            onSupport = onReturnPlanSupport,
+                        )
+                    }
                     val watchAction: @Composable () -> Unit = {
                         if (!nearbyError) androidx.compose.runtime.key(search) {
                             NearbyWatchButton(route, searchOwner, {

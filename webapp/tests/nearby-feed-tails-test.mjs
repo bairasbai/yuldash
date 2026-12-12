@@ -37,6 +37,7 @@ const Home = (
     ],
     [/\/components\/adminUi$/, `export const NearbyChip = "NearbyChip";`],
     [/\/components\/NearbyFilters$/, `export const NearbyCityChips = "NearbyCityChips", NearbyConditionsChip = "NearbyConditionsChip", NearbySeatsChip = "NearbySeatsChip", NearbyWhenChip = "NearbyWhenChip";`],
+    [/\/components\/ReturnTripPlan$/, `export default "ReturnTripPlan";`],
     [/\/components\/CommunityFeedStrip$/, `export default "CommunityFeedStrip";`],
     [
       /\/api\/discovery$/,

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import and_, func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -17,7 +17,9 @@ from .ride_timetable import INVALID_TIMETABLE
 from .rideshare_disruption import BLOCKED_CODE
 from .rideshare_pilot_route import ROUTE_REFUSALS
 from .logs import log
-from .models import CommandReceipt
+from .models import CommandReceipt, Ride, RideStatus
+from .route_watch_dispatch import GroupKey
+from .route_watch_models import RouteWatchEvent
 from .schemas import RideSeriesIn, RideSeriesItem, RideSeriesOut
 from .timeutil import client_dt_to_utc
 
@@ -120,6 +122,49 @@ def has_published_date(session: Session, owner_id: int, base_key: str) -> bool:
         CommandReceipt.request_key.startswith(base_key + "-", autoescape=True),
         func.length(CommandReceipt.request_key) == len(base_key) + DATE_KEY_SUFFIX_LENGTH,
     ).limit(1)).first() is not None
+
+
+def _published_ride_receipt():
+    return and_(
+        CommandReceipt.user_id == Ride.driver_id, CommandReceipt.scope == Scope.RIDE_CREATE.value,
+        CommandReceipt.state == "applied", CommandReceipt.ref_kind == "ride",
+        CommandReceipt.ref_id == Ride.id, CommandReceipt.ref_created_at == Ride.created_at,
+    )
+
+
+def published_groups(session: Session, owner_id: int, ride_ids: list[int]) -> dict[int, GroupKey]:
+    if not ride_ids:
+        return {}
+    rows = session.exec(
+        select(Ride.id, CommandReceipt.request_key, RouteWatchEvent.group_key)
+        .select_from(Ride)
+        .join(CommandReceipt, _published_ride_receipt())
+        .join(RouteWatchEvent, RouteWatchEvent.ride_id == Ride.id)
+        .where(Ride.driver_id == owner_id, Ride.id.in_(ride_ids), RouteWatchEvent.group_key.is_not(None))
+    )
+    groups = {}
+    for ride_id, request_key, digest in rows:
+        base, separator, suffix = request_key.rpartition("-")
+        if not base or not separator or len(suffix) != DATE_KEY_SUFFIX_LENGTH - 1 or not suffix.isdecimal():
+            continue
+        # A similar command key alone cannot establish membership in the original publication.
+        group = GroupKey("series", base)
+        if group.digest(owner_id) == digest:
+            groups[ride_id] = group
+    return groups
+
+
+def future_rides(session: Session, owner_id: int, group: GroupKey, now: datetime) -> list[Ride]:
+    siblings = select(RouteWatchEvent.ride_id).where(RouteWatchEvent.group_key == group.digest(owner_id))
+    members = select(Ride.id).join(CommandReceipt, _published_ride_receipt()).where(
+        Ride.id.in_(siblings), Ride.driver_id == owner_id,
+        CommandReceipt.request_key.startswith(group.value + "-", autoescape=True),
+        func.length(CommandReceipt.request_key) == len(group.value) + DATE_KEY_SUFFIX_LENGTH,
+    )
+    return list(session.exec(select(Ride).where(
+        Ride.id.in_(members), Ride.status == RideStatus.active, Ride.depart_at > now,
+        Ride.actual_departed_at.is_(None),
+    ).order_by(Ride.depart_at, Ride.id)))
 
 
 def _known_result(date: SeriesDate, intent: dict) -> RideSeriesItem | None:

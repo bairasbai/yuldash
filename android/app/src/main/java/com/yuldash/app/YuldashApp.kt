@@ -2638,6 +2638,8 @@ internal fun HomeScreen(
                     onTaxiOnboarding = gate.guard(onTaxiOnboarding),
                     onClinicRides = gate.guard(onClinicRides),
                     onRouteWatch = gate.guard(onRouteWatch),
+                    onOpenReturnBooking = gate.guard { id -> onOpenRecoveredBooking(id, false) },
+                    onReturnPlanSupport = gate.guard(onSupport),
                     onOpenScheduled = gate.guard(onOpenScheduled),
                     onSavedPlaces = gate.guard(onSavedPlaces),
                     payMethod = payMethod,

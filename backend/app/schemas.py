@@ -214,3 +214,5 @@ class DriverRideOut(RideOut):
 
     can_close_detour_requests: bool
     detour_requests_closed_at: datetime | None
+    series_managed: bool = False
+    has_bookings: bool = False

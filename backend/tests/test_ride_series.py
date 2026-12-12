@@ -64,6 +64,10 @@ def test_series_normalizes_dates_and_saves_each_ride_with_its_event(client, seri
     assert not first["already"] and not second["already"]
     assert [first["ride_id"], second["ride_id"]] == _ride_ids(driver["id"])
     assert len(seen_moderation) == 3 and len(geo_calls) == 1
+    preview = client.get(f"/driver/rides/{first['ride_id']}/series", headers=driver["auth"])
+    assert preview.status_code == 200, preview.text
+    assert {row["id"] for row in preview.json()} == {first["ride_id"], second["ride_id"]}
+    assert all(not row["has_bookings"] for row in preview.json())
     base = headers["Idempotency-Key"]
     with Session(engine) as session:
         events = session.exec(select(RouteWatchEvent).where(
@@ -107,7 +111,8 @@ def test_series_replay_and_single_date_change_preserve_another_dates_booking(
 ):
     monkeypatch.setattr(settings, "rideshare_schedule_change_enabled", True)
     driver, draft, headers, start = series
-    monday = start + timedelta(days=(-local_date(start).weekday()) % 7)
+    night = start.replace(hour=18, minute=40)  # 23:40 in the ride's local calendar
+    monday = night + timedelta(days=(-local_date(night).weekday()) % 7)
     wednesday = monday + timedelta(days=2)
     friday = monday + timedelta(days=4)
     body = {"ride": draft, "departures": [monday.isoformat(), friday.isoformat()]}
@@ -119,21 +124,36 @@ def test_series_replay_and_single_date_change_preserve_another_dates_booking(
     reply = client.post("/bookings", headers=rider["auth"], json={"ride_id": last_id, "seats": 1})
     assert reply.status_code == 200, reply.text
     booking_id = reply.json()["id"]
+    preview_path = f"/driver/rides/{first_id}/series"
+    pending_preview = client.get(preview_path, headers=driver["auth"]).json()
+    assert [(date["id"], date["has_bookings"]) for date in pending_preview] == [(first_id, False), (last_id, True)]
     confirmed = client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
     assert confirmed.status_code == 200, confirmed.text
 
     replay = client.post("/rides/series", json=body, headers=headers)
     assert replay.status_code == 200, replay.text
     assert [(row["ride_id"], row["already"]) for row in replay.json()["items"]] == [(first_id, True), (last_id, True)]
+    preview = client.get(preview_path, headers=driver["auth"])
+    assert preview.status_code == 200, preview.text
+    assert preview.headers["Cache-Control"] == "no-store"
+    assert [(date["id"], date["has_bookings"]) for date in preview.json()] == [(first_id, False), (last_id, True)]
+    assert all(date["series_managed"] for date in preview.json())
+    assert client.get(preview_path, headers=rider["auth"]).status_code == 404
+    assert client.get(preview_path).status_code == 401
+    assert "series_managed" not in client.get(f"/rides/{first_id}").json()
     with Session(engine) as session:
         original_version = session.get(Ride, first_id).terms_version
         booked_ride = session.get(Ride, last_id)
         friday_state = (booked_ride.depart_at, booked_ride.seats_left, booked_ride.terms_version)
     moved = monday + timedelta(minutes=45)
+    assert local_date(moved) == local_date(monday) + timedelta(days=1)
     change = client.post(f"/rides/{first_id}/reschedule", headers=driver["auth"], json={
         "depart_at": moved.isoformat(), "expected_terms_version": original_version,
     })
     assert change.status_code == 200, change.text
+    updated = client.get(preview_path, headers=driver["auth"]).json()
+    assert [(date["id"], date["has_bookings"]) for date in updated] == [(first_id, False), (last_id, True)]
+    assert updated[0]["depart_at"] == change.json()["depart_at"]
     with Session(engine) as session:
         rows = session.exec(select(Ride).where(Ride.driver_id == driver["id"]).order_by(Ride.depart_at)).all()
         assert [row.id for row in rows] == [first_id, last_id]
@@ -143,6 +163,29 @@ def test_series_replay_and_single_date_change_preserve_another_dates_booking(
         booking = session.get(Booking, booking_id)
         assert booking.ride_id == last_id and booking.status == BookingStatus.confirmed
         assert booking.schedule_offer_state is None
+
+
+def test_series_review_keeps_an_individually_published_ride_separate(client, series):
+    driver, draft, headers, start = series
+    later = start + timedelta(days=2)
+    batch = client.post("/rides/series", headers=headers, json={
+        "ride": draft, "departures": [start.isoformat(), later.isoformat()],
+    })
+    assert batch.status_code == 200, batch.text
+    first_id, last_id = [item["ride_id"] for item in batch.json()["items"]]
+    standalone_time = start + timedelta(days=1)
+    standalone_key = f"{headers['Idempotency-Key']}-{standalone_time:%Y%m%d%H%M}"
+    standalone = client.post("/rides/commands/v1", headers={**headers, "Idempotency-Key": standalone_key}, json={
+        **draft, "depart_at": standalone_time.isoformat(),
+    })
+    assert standalone.status_code == 200, standalone.text
+    standalone_id = standalone.json()["id"]
+    overview = {row["id"]: row["series_managed"] for row in client.get("/driver/rides", headers=driver["auth"]).json()}
+    assert overview == {first_id: True, last_id: True, standalone_id: False}
+    assert client.get(f"/driver/rides/{standalone_id}/series", headers=driver["auth"]).json() == []
+    assert [row["id"] for row in client.get(f"/driver/rides/{last_id}/series", headers=driver["auth"]).json()] == [
+        first_id, last_id,
+    ]
 
 
 def test_changed_saved_date_rejects_new_dates_before_any_write(client, series):

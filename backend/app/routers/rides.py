@@ -1610,7 +1610,38 @@ def my_driver_rides(
         q = q.where(Ride.status == RideStatus.cancelled).order_by(Ride.depart_at.desc())
     else:   # "" | "active" — прежнее поведение (не ломаем существующий вызов Boost)
         q = q.where(Ride.status == RideStatus.active).order_by(*boost_then_depart_order())
-    rides = session.exec(q).all()
+    rides = list(session.exec(q))
+    now = utcnow()
+    groups = ride_series.published_groups(session, user.id, [
+        ride.id for ride in rides
+        if ride.status == RideStatus.active and ride.actual_departed_at is None and ride.depart_at > now
+    ])
+    return _driver_rides_out(session, user.id, rides, set(groups), now)
+
+
+@router.get("/driver/rides/{ride_id}/series", response_model=list[DriverRideOut])
+def my_driver_series_dates(
+    ride_id: int,
+    response: Response,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    """Действующие будущие рейсы той же серии, доступные только владельцу."""
+    response.headers["Cache-Control"] = "no-store"
+    ride = session.exec(select(Ride.id).where(Ride.id == ride_id, Ride.driver_id == user.id)).first()
+    if ride is None:
+        raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
+    group = ride_series.published_groups(session, user.id, [ride_id]).get(ride_id)
+    if group is None:
+        return []
+    now = utcnow()
+    rides = ride_series.future_rides(session, user.id, group, now)
+    return _driver_rides_out(session, user.id, rides, {ride.id for ride in rides}, now)
+
+
+def _driver_rides_out(
+    session: Session, user_id: int, rides: list[Ride], series_ids: set[int], now: datetime,
+) -> list[DriverRideOut]:
     if not rides:
         return []
     out = rides_out(rides, session)
@@ -1626,11 +1657,12 @@ def my_driver_rides(
     booked = {ride_id: int(total or 0) for ride_id, total in booked_rows}
     can_close = {ride.id for ride in rides if ride.detour_requests_closed_at is None
                  and rideshare_detour.close_requests_refusal(ride) is None}
-    if can_close and account_paused(session, user.id, refresh=False):
+    if can_close and account_paused(session, user_id, refresh=False):
         can_close.clear()
-    now = utcnow()
     return [
         DriverRideOut.model_validate(r.model_dump() | {
+            "series_managed": r.id in series_ids,
+            "has_bookings": r.id in booked,
             "seats_booked": booked.get(r.id, 0),
             "can_edit_stop_timetable": r.status == RideStatus.active and not r.has_departed and r.id not in booked,
             "can_edit_stops": ride_stop_edit.driver_capability(ride, r.id in booked),
@@ -1836,6 +1868,11 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     ride.status = RideStatus.cancelled
     session.add(ride)
     now = utcnow()
+    replace_on_series_day = (
+        settings.rideshare_replacement_enabled and ride.actual_departed_at is None
+        and any(booking.status == BookingStatus.confirmed for booking in affected)
+        and bool(ride_series.published_groups(session, ride.driver_id, [ride.id]))
+    )
     # Оплаченное поднятие не сгорает вместе с поездкой: остаток переезжает водителю
     # и сам ляжет на его следующую поездку.
     #
@@ -1853,7 +1890,7 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     for b in affected:
         if disruption_notice is None and is_driver and emergency_reason is None:
             disruption_notice = rideshare_disruption.record(session, b, ride, now)
-        b.replacement_snapshot_json = rideshare_replacement.capture(b, ride, now)
+        b.replacement_snapshot_json = rideshare_replacement.capture(b, ride, now, same_day_only=replace_on_series_day)
         for field, value in meeting_points.clear_proposal_on_transition(b).items():
             setattr(b, field, value)
         b.status = BookingStatus.cancelled
