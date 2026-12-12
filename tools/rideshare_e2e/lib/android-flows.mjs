@@ -76,10 +76,10 @@ export async function searchAndOpen({ from, to, cardText }) {
   await sleep(800);
   await A.tapText("Найти попутку", { what: "scroll feed to its filters" });
   await sleep(1200);
-  await A.scrollTap(/^Откуда( · .*)?$/);
+  await A.scrollTap(/^Откуда( · .*)?$/, { inScrollable: true });
   await A.tapText(from, { what: "from option" });
   await A.tapText("Готово");
-  await A.scrollTap(/^Куда( · .*)?$/);
+  await A.scrollTap(/^Куда( · .*)?$/, { inScrollable: true });
   await A.tapText(to, { what: "to option" });
   await A.tapText("Готово");
   await sleep(1500);

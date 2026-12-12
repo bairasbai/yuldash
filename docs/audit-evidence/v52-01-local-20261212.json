@@ -338,11 +338,37 @@
     "screen_reader": "pending"
   },
   "pwa_independent_review": {
-    "reviewed_sha": "1033abeef",
+    "reviewed_sha": "1033abeefac1895d3acd5111b4d29c8d159bdc45",
     "reviewer": "gpt-6.1-sol",
     "scope": ["pwa_layout_probe", "pwa_feed_states"],
     "result": "passed",
     "verified": ["raw result hashes and checks", "PWA distribution hash", "probe logic and reported scope"],
     "blockers_in_scope": []
+  },
+  "android_cold_login": {
+    "source_sha": "a6fb77a4486e9e519fe809106bd102b4933ef2e9",
+    "apk_sha256": "34641b2070ffc93c3f840431691b357d9219b473a0e20758ffc2422676d8da70",
+    "ordinary_proxy": true,
+    "local_run": "test-results/v5201-local-20261212-audit/login-probe-5/evidence/runs/v5201-android-login-flag-probe/result.json",
+    "raw_result_sha256": "ffd7105891dcead02df7201fd0eed2983d1a4c306aeab15779c3f154430eb0eb",
+    "checks_passed": 6,
+    "result": "passed",
+    "stages_open": ["after-sign-in", "after-idle-and-home-tab", "after-background-resume", "after-process-restart"],
+    "taxi_and_courier_placeholders": true,
+    "connection_regression": {"before": "second request sequence was 1", "after": "one test passed; both request sequences were 0"},
+    "independent_code_review": "no blocking findings in FeatureFlagTransport diff"
+  },
+  "mixed_candidate_20261213": {
+    "source_sha": "a6fb77a4486e9e519fe809106bd102b4933ef2e9",
+    "apk_sha256": "34641b2070ffc93c3f840431691b357d9219b473a0e20758ffc2422676d8da70",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "raw_runs_base": "test-results/v5201-local-20261212-audit/mixed-6/evidence/runs",
+    "database": "one synthetic SQLite shared by both clients across all four scenarios",
+    "runs": [
+      {"scenario": "V52-01-A-mixed-6-outbound", "result": "failed", "checks_passed": 20, "failed_step": "Android route filter unreachable with the runner's scroll gesture", "raw_result_sha256": "413a2b08ff37b1121f442cd5193b5ff42633b3ec7d5230a53ef8e84f5d4d8002"},
+      {"scenario": "V52-01-A-mixed-6-inbound", "result": "passed", "checks_passed": 24, "raw_result_sha256": "4f5e4778c89cb3fbcf8b7d23757a53a9fa0e865c6288292e73536c00209f8aba"},
+      {"scenario": "V52-01-B-mixed-6-outbound", "result": "passed", "checks_passed": 23, "raw_result_sha256": "40976d8ac1ba5d96ec3dca1b1797339676178822e65574bc31332fc783124ecc"},
+      {"scenario": "V52-01-B-mixed-6-inbound", "result": "passed", "checks_passed": 23, "raw_result_sha256": "a3ccc3c23321ac9e6c95dd448fb8a5d8aa1d58af3b2be0af9fa144d41fc50436"}
+    ]
   }
 }
