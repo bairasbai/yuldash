@@ -9,6 +9,8 @@
 - комиссию: с компенсации бензина её не берём (решение Александра, 2026-08-23);
 - пересчёты: смена адреса не стирает подачу — водитель к пассажиру уже съездил.
 """
+from datetime import timedelta
+
 import fakeredis
 import pytest
 from sqlmodel import Session, select
@@ -18,8 +20,9 @@ from app import instant_service as isv
 from app import pricing
 from app.config import settings
 from app.db import engine
-from app.models import (CommissionDebt, DriverProfile, InstantOrder, Notification,
+from app.models import (CommissionDebt, DriverProfile, InstantOrder, InstantOrderStatus, Notification,
                         Tariff, UserRole)
+from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)          # Баймак
 DEST = (52.716, 58.664)          # Сибай, ~35 км по дорогам → зона «город»
@@ -47,10 +50,10 @@ def _driver_at(client, user_factory, coord, name="PickupDrv"):
     return d
 
 
-def _estimate(client, pax, frm=ORIG, to=DEST):
+def _estimate(client, pax, frm=ORIG, to=DEST, **extra):
     resp = client.post("/instant/estimate", headers=pax["auth"],
                        json={"from_lat": frm[0], "from_lng": frm[1],
-                             "to_lat": to[0], "to_lng": to[1]})
+                             "to_lat": to[0], "to_lng": to[1], **extra})
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -339,6 +342,65 @@ def test_wait_hint_appears_when_a_car_is_already_heading_here(client, user_facto
     # Никакой личности: сосед не должен по подсказке вычислить, кто именно едет.
     for leak in ("driver", "order_id", "from", "phone", "name"):
         assert leak not in hint
+
+
+@pytest.mark.parametrize("reason", ["expired", "at_eta", "scheduled"])
+def test_wait_hint_does_not_offer_nearby_car_with_unusable_eta(
+    client, user_factory, fake_redis, monkeypatch, request, reason,
+):
+    # The integration DB is shared across tests. Give each case its own pickup
+    # area so a previous synthetic trip cannot supply the hint.
+    offset = {"expired": 1.21, "at_eta": 1.63, "scheduled": 2.05}[reason]
+    origin = _north_of(ORIG, offset)
+    monkeypatch.setattr(settings, "pickup_wait_radius_km", 0.1)
+    driver = _driver_at(client, user_factory, _north_of(origin, 6.0), "InboundDriver")
+    rider = user_factory("InboundRider")
+    resp = client.post("/instant/orders", headers=rider["auth"],
+                       json=_order_body(frm=_north_of(origin, 6.0), to=origin))
+    assert resp.status_code == 200, resp.text
+    oid = resp.json()["id"]
+
+    def retire_fixture():
+        # Leave no active inbound trip for later estimate tests.
+        with Session(engine) as session:
+            order = session.get(InstantOrder, oid)
+            order.status = InstantOrderStatus.cancelled
+            session.commit()
+
+    request.addfinalizer(retire_fixture)
+    for step in ("accept", "arrived", "onboard"):
+        assert client.post(f"/instant/orders/{oid}/{step}", headers=driver["auth"]).status_code == 200
+
+    _driver_at(client, user_factory, _north_of(origin, 9.0), "FarPickupDriver")
+    neighbour = user_factory("InboundNeighbour")
+    now = utcnow()
+    monkeypatch.setattr(isv, "utcnow", lambda: now)
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        order.eta_min = 12.0
+        order.onboard_at = now - timedelta(minutes=5)
+        session.commit()
+
+    fresh = _estimate(client, neighbour, frm=origin)
+    assert fresh["pickup_fee"] > 0
+    assert fresh["pickup_wait_hint"]["minutes"] == 7
+    assert "7" in fresh["pickup_wait_hint"]["ru"] and "7" in fresh["pickup_wait_hint"]["ba"]
+    params = {}
+    if reason == "scheduled":
+        params["scheduled_at"] = (now + timedelta(hours=1)).isoformat()
+    else:
+        with Session(engine) as session:
+            order = session.get(InstantOrder, oid)
+            order.onboard_at = now - timedelta(minutes=20 if reason == "expired" else 12)
+            session.commit()
+    body = _estimate(client, neighbour, frm=origin, **params)
+    assert body["pickup_fee"] == fresh["pickup_fee"]
+    assert body["price"] == sum(body[k] for k in ("ride_price", "pickup_fee", "options_fee", "weather_fee"))
+    if reason == "scheduled":
+        assert body["price_locked_sec"] == 0
+    else:
+        assert body["price"] == fresh["price"]
+    assert body["pickup_wait_hint"] is None
 
 
 def test_wait_hint_ignores_cars_that_are_leaving(client, user_factory, fake_redis):
