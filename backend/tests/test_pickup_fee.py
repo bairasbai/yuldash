@@ -160,11 +160,22 @@ def test_far_car_is_a_money_line_added_to_the_ride(client, user_factory, fake_re
     assert note and note["ru"] and note["ba"]
 
 
-def test_no_cars_nearby_promises_a_ceiling_instead_of_inventing_a_price(client, user_factory,
-                                                                       fake_redis):
-    """Рядом никого: цифры нет и выдумывать её нельзя. Говорим потолок и когда покажем точную."""
-    pax = user_factory("EmptyPickupPax")
-    body = _estimate(client, pax)
+@pytest.mark.parametrize("geo_outage", [False, True])
+def test_unknown_pickup_shows_cost_ceiling_without_claiming_no_cars(
+    client, user_factory, fake_redis, monkeypatch, geo_outage,
+):
+    """Пустой поиск и сбой поиска не дают расстояния, а сбой не доказывает отсутствие машин."""
+    pax = user_factory("UnknownPickupPrice")
+    if geo_outage:
+        _driver_at(client, user_factory, _north_of(ORIG, 8.0), "LivePickupDrv")
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("synthetic GEO query outage")
+
+    with monkeypatch.context() as m:
+        if geo_outage:
+            m.setattr(fake_redis, "geosearch", unavailable)
+        body = _estimate(client, pax)
 
     assert body["pickup_fee"] == 0
     assert body["pickup_pending"] is True
@@ -172,11 +183,22 @@ def test_no_cars_nearby_promises_a_ceiling_instead_of_inventing_a_price(client, 
     assert body["pickup_max_rub"] > 0
 
     factor = _factor(body, "pickup_pending")
-    assert factor is not None
-    assert str(body["pickup_max_rub"]) in factor["description_ru"]
-    # Про бесплатную отмену человек должен прочитать здесь же, а не узнать потом.
-    assert str(settings.cancel_free_minutes) in factor["description_ru"]
-    assert body["pickup_note"]["ba"]
+    for lang, title, currency in (
+        ("ru", "Стоимость подачи уточняется", "₽"),
+        ("ba", "Килеп алыу хаҡы асыҡлана", "һум"),
+    ):
+        assert factor[f"title_{lang}"] == title
+        detail = factor[f"description_{lang}"]
+        assert f'{body["pickup_max_rub"]} {currency}' in detail
+        assert str(settings.cancel_free_minutes) in detail
+        assert body["pickup_note"][lang] == f"{title}. {detail}"
+
+    if geo_outage:
+        recovered = _estimate(client, pax)
+        assert recovered["pickup_pending"] is False
+        assert recovered["pickup_fee"] > 0
+        assert recovered["price"] == recovered["ride_price"] + recovered["pickup_fee"]
+        assert _factor(recovered, "pickup_pending") is None
 
 
 def test_every_class_shows_its_own_pickup(client, user_factory, fake_redis):
