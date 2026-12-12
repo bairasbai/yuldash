@@ -281,10 +281,13 @@ def nearby_pickup_eta_by_category(session: Session, lat: float, lng: float,
             select(DriverProfile).where(DriverProfile.user_id.in_([d for d, _ in pairs]))
         ).all()
     }
+    # Живой heartbeat не означает, что водитель свободен. Берём тот же набор занятости,
+    # что и подбор: активная поездка или уже выданный оффер.
+    busy = busy_driver_ids(session, list(profiles))
     out: dict[str, int] = {}
     for did, dist_km in pairs:
         p = profiles.get(did)
-        if p is None:
+        if p is None or did in busy:
             continue
         avail = cc.available_or_legacy(getattr(p, "car_classes_available", ""), p.car_class)
         for cls in cc.effective_classes(avail, getattr(p, "car_classes_enabled", "")):
@@ -1375,7 +1378,7 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     place = class_rollout.place_at(session, frm[0], frm[1])
     opened = class_rollout.open_categories(session, place)
     # Подача считается по классам: у каждой карточки в витрине своё число минут.
-    # Пусто для класса = машин этого класса рядом нет; клиент тогда молчит, а не выдумывает.
+    # Без свободной машины этого класса в выборке не показываем минуты.
     pickup_eta_by_cat = nearby_pickup_eta_by_category(session, frm[0], frm[1])
     options_out = []          # витрина классов (имя `options` занято параметром — опциями салона)
     # Тарифы забираем ОДНИМ запросом, а не по одному на класс.
@@ -1464,7 +1467,9 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
         "waypoints_count": len(stops),
         "distance_km": round(dist_km, 2),
         "eta_min": round(eta_min, 1),
-        "pickup_eta_min": pickup_eta,
+        # Верхнее поле читают клиенты, которые ещё не берут минуты из карточки класса.
+        # Это подсказка по выбранному классу, не исходное время расчёта цены выше.
+        "pickup_eta_min": pickup_eta_by_cat.get(category),
         "zone": zone,
         "category": category,
         "tariff_id": t.id,
