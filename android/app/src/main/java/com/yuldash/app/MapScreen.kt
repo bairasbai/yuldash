@@ -87,7 +87,6 @@ import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Directions
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventSeat
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HeadsetMic
@@ -118,7 +117,6 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Route
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sos
@@ -801,37 +799,7 @@ private fun MapHero(
                 }
             }
         }
-        // Кнопки — отдельный блок ПОД картой (не плавают на ней). Один размер текста, одна высота,
-        // один радиус: пара читается как одна пилюля-действие, зелёная — главная, золотая — вторая.
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // `heightIn(min = ...)` вместо жёсткой высоты и две строки вместо одной: при системном
-            // шрифте 1.5× подпись «Мин водитель» обрезалась до «Мин во…», и кнопка переставала
-            // называть своё действие. Теперь она подрастает под текст, а обычный шрифт вёрстку
-            // не меняет — там обе подписи и так в одну строку. Высоты у пары остаются равными:
-            // Row тянет обе кнопки по самой высокой.
-            Button(
-                onClick = { onFind(activeRoute) },
-                modifier = Modifier.weight(1.25f).heightIn(min = 56.dp),
-                shape = RoundedCornerShape(22.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(appText("Найти попутку", "Юлдаш табыу"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            Button(
-                onClick = onDriver,
-                modifier = Modifier.weight(0.95f).heightIn(min = 56.dp),
-                shape = RoundedCornerShape(22.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = CanonGold, contentColor = CanonGoldInk),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = CanonGoldInk, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(appText("Я водитель", "Мин йөрөтөүсе"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
+        MapRideActions(onFind = { onFind(activeRoute) }, onDriver = onDriver)
     }
 }
 

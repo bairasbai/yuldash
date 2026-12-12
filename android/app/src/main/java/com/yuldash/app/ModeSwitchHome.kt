@@ -70,10 +70,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -343,6 +347,14 @@ private fun ModeSwitchBar(
             BoxWithConstraints(Modifier.weight(1f)) {
                 // Ширина одного сегмента известна только здесь — от неё считается сдвиг пилюли.
                 val segW = maxWidth / items.size
+                val density = LocalDensity.current
+                val measurer = rememberTextMeasurer()
+                val activeTitleStyle = CanonCaption.copy(fontWeight = FontWeight.SemiBold)
+                val showVehicleIcons = items.all { (itemMode, _, title) ->
+                    val textWidth = measurer.measure(AnnotatedString(title), style = activeTitleStyle, maxLines = 1).size.width
+                    val available = with(density) { (segW - itemMode.vehicleIconWidth - CanonSpace.xs).roundToPx() }
+                    textWidth <= available
+                }
                 val offset by animateDpAsState(segW * index, tween(CanonMotion.NORMAL), label = "mode_pill")
                 // ПОДЛОЖКА выбранного режима. Тонкая рамка цветом режима — не украшение.
                 // Проверка контраста (2026-08-03): подложка и фон контрола — соседние токены,
@@ -376,8 +388,10 @@ private fun ModeSwitchBar(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ModeVehicleIcon(iconRes = iconRes, mode = m, active = on)
-                            Spacer(Modifier.width(4.dp))
+                            if (showVehicleIcons) {
+                                ModeVehicleIcon(iconRes = iconRes, mode = m, active = on)
+                                Spacer(Modifier.width(CanonSpace.xs))
+                            }
                             Text(
                                 title,
                                 color = if (on) CanonText else CanonMuted,
@@ -440,19 +454,21 @@ private fun ModeSwitchBar(
     }
 }
 
-@Composable
-private fun ModeVehicleIcon(iconRes: Int, mode: RideMode, active: Boolean) {
-    val width = when (mode) {
+private val RideMode.vehicleIconWidth: Dp
+    get() = when (this) {
         RideMode.Pooling -> 34.dp
         RideMode.Taxi -> 38.dp
         RideMode.Courier -> 32.dp
     }
+
+@Composable
+private fun ModeVehicleIcon(iconRes: Int, mode: RideMode, active: Boolean) {
     Image(
         painter = painterResource(iconRes),
         contentDescription = null,
         contentScale = ContentScale.Fit,
         modifier = Modifier
-            .width(width)
+            .width(mode.vehicleIconWidth)
             .height(26.dp)
             .alpha(if (active) 1f else 0.78f),
     )

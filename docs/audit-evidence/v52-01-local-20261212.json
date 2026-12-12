@@ -382,16 +382,33 @@
     "database": "fresh synthetic SQLite shared by Android and PWA in this repeat",
     "result": "passed",
     "checks_passed": 24,
-    "booking": {"id": 1, "status": "pending", "pickup": "Мукасово 2-е (Баймакский р-н)", "dropoff": "Ахмерово (Баймакский р-н)", "seats": 1}
+    "booking": {"id": 1, "status": "pending", "pickup": "Мукасово 2-е (Баймакский р-н)", "dropoff": "Ахмерово (Баймакский р-н)", "seats": 1},
+    "independent_review": "passed for this mixed scenario and its SQLite evidence"
   },
   "postgres_corridor_recheck": {
-    "source_sha": "e2360e7ad5ab6ecc3eda0c801aeffa9af0be94bc",
-    "local_run": "test-results/v5201-local-20261212-audit/pg-corridor-20261213/pytest.log",
-    "raw_log_sha256": "dd7c42236007d30ef5316302eaa1b72f2759acebe3449a50cfbdc2123c219ed7",
+    "source_sha": "468567425e09492ba5bdb74fb1d1530360bca294",
+    "local_run": "test-results/v5201-local-20261212-audit/pg-corridor-identity-20261213/pytest.log",
+    "raw_log_sha256": "ee585488be6eaa4682ee9e29fab40aebacf7b0b6bfaf098ba8bf3fd4ad9d61f3",
     "test_files": ["test_pickup_stop_booking.py", "test_rideshare_pilot_corridors.py", "test_rideshare_pilot_detours.py", "test_stop_district_identity.py"],
     "checks_passed": 116,
     "exit_code": 0,
     "dedicated_loopback_database": true,
-    "cluster_removed": true
+    "cluster_removed": true,
+    "pytest_engine": "postgresql qa_v5201_trace at 127.0.0.1:59438",
+    "independent_log_review": "passed"
+  },
+  "android_layout_before_label_fix": {
+    "source_sha": "468567425e09492ba5bdb74fb1d1530360bca294",
+    "local_run": "test-results/v5201-local-20261212-audit/android-layout-1/evidence/runs/v5201-android-login-flag-probe/result.json",
+    "raw_result_sha256": "218450762b02d3b4eaef629ba8941e43f21e767ef9e471f0cf538af353d36880",
+    "checks_passed": 14,
+    "profiles": ["ru-light", "ru-dark", "ba-light", "ba-dark"],
+    "display_px": [840, 1920],
+    "display_dpi": 420,
+    "system_font_scale": 1.35,
+    "search_control_bounds_px": [42, 1359, 453, 1549],
+    "taxi_and_courier_placeholders": true,
+    "visual_findings": ["mode labels are shortened", "the Bashkir driver action is shortened"],
+    "visual_recheck": "pending"
   }
 }
