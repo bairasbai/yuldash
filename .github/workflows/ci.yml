@@ -29,6 +29,54 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  growth-tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify code growth checks without skips
+        shell: python
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONUTF8: '1'
+        run: |
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover('tools/tests', pattern='test_code_growth.py')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped or not result.wasSuccessful():
+              raise SystemExit('Expected a non-empty suite with no failures or skips')
+
+  yuldash-ci-acceptance:
+    if: always()
+    needs: [backend-tests, backend-tests-postgres, android-build, android-unit-tests, webapp-build, web-build, growth-tests]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require successful results for every CI job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json
+          import os
+
+          jobs = json.loads(os.environ['RESULTS'])
+          required = {'backend-tests', 'backend-tests-postgres', 'android-build', 'android-unit-tests', 'webapp-build', 'web-build', 'growth-tests'}
+          failed = sorted(name for name in required if jobs.get(name, {}).get('result') != 'success')
+          if failed:
+              raise SystemExit('Missing or unsuccessful jobs: ' + ', '.join(failed))
+
   backend-tests:
     runs-on: ubuntu-latest
     # Потолок — чтобы зависший тест не съел дефолтные 360 минут Actions. Честный прогон набора
@@ -297,6 +345,7 @@ jobs:
   # Не зависит от backend-tests — гоняется параллельно, своя рабочая папка.
   webapp-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: webapp
