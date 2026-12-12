@@ -409,7 +409,34 @@
     "search_control_bounds_px": [42, 1359, 453, 1549],
     "taxi_and_courier_placeholders": true,
     "visual_findings": ["mode labels are shortened", "the Bashkir driver action is shortened"],
-    "visual_recheck": "pending"
+    "visual_recheck": "passed in android_layout_after_label_fix"
+  },
+  "android_layout_after_label_fix": {
+    "source_sha": "847edb946d0eaeda7771548bfceaf8e836b6ad47",
+    "android_build_source_sha": "15c1cf36b",
+    "apk_sha256": "7e9283cbb45faf3646d29a318fc5d68957e0d7a8e55b309f40631bf01e412fbd",
+    "local_run": "test-results/v5201-local-20261212-audit/android-layout-2/evidence/runs/v5201-android-login-flag-probe/result.json",
+    "raw_result_sha256": "63839bc82e84dbc5adeb76692ec7ec70f6fcde0f81190a9bb0b930700dba2c99",
+    "checks_passed": 14,
+    "profiles": ["ru-light", "ru-dark", "ba-light", "ba-dark"],
+    "display_px": [840, 1920],
+    "display_dpi": 420,
+    "system_font_scale": 1.35,
+    "visual_recheck": "complete labels on the mode switcher and two primary actions; decorative icons retained at normal scale",
+    "taxi_and_courier_placeholders": true,
+    "independent_review": "passed within the scope of the primary controls"
+  },
+  "android_final_guards": {
+    "source_sha": "847edb946d0eaeda7771548bfceaf8e836b6ad47",
+    "local_run": "test-results/v5201-local-20261212-audit/android-final-guards.log",
+    "raw_log_sha256": "60c16d1b5fa5d383aac035b516063a23b376b2c18e1c1662158bc97e4acb89fa",
+    "suite_count": 57,
+    "passed": 260,
+    "failed": 0,
+    "skipped": 0,
+    "selection": ["*GuardTest", "*FeatureFlags*Test", "*FeatureGateTest", "*MapScreenContentTest", "*Nearby*Test", "*LoginMethodsTest"],
+    "apk_sha256_after_unit_tests": "7e9283cbb45faf3646d29a318fc5d68957e0d7a8e55b309f40631bf01e412fbd",
+    "independent_review": "read and recounted the 57 Gradle XML suites"
   },
   "sqlite_full_initial": {
     "source_sha": "e2360e7ad5ab6ecc3eda0c801aeffa9af0be94bc",
@@ -434,5 +461,62 @@
       "skipped": 1,
       "exit_code": 0
     }
+  },
+  "sqlite_full_final": {
+    "source_sha": "847edb946d0eaeda7771548bfceaf8e836b6ad47",
+    "local_run": "test-results/v5201-local-20261212-audit/sqlite-full-final-20261213/pytest.log",
+    "raw_log_sha256": "6d95efd610871ddbc32b9e60f63c19b26941a8bd2ea00a819990683af44c8c79",
+    "pytest_args": ["tests/", "-q", "--maxfail=25", "-p", "no:cacheprovider"],
+    "environment": "backend cwd, test SQLite defaults with DATABASE_URL cleared, repository loopback-only socket guard",
+    "passed": 8365,
+    "skipped": 298,
+    "exit_code": 0,
+    "independent_review": "recounted 8365 successful and 298 skipped test markers, verified final status and raw log hash"
+  },
+  "talkback_initial": {
+    "source_sha": "847edb946d0eaeda7771548bfceaf8e836b6ad47",
+    "apk_sha256": "7e9283cbb45faf3646d29a318fc5d68957e0d7a8e55b309f40631bf01e412fbd",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "reader": "TalkBack with developer speech-output overlay",
+    "avd_scope": "dedicated running instance with verified loopback-only app traffic; initial launcher reused the shared Pixel_API35 writable image despite -datadir",
+    "shots": "test-results/v5201-local-20261212-audit/talkback-1/evidence/runs/v5201-talkback-stand/shots",
+    "observations": [
+      {"file": "native-reader-tab-6.png", "sha256": "52aac18dfeab8aa0e0133fce169cacf7f63e215d3f7b8fa804c64ab79bfcb412", "observed": "TalkBack announces Найти попутку as a button; the empty nearby feed is visible"},
+      {"file": "native-reader-error-tab-11.png", "sha256": "1bd41292c9dc5e2230421088ae3b8c2f7b734220bf5acffcfdff178320e04ff2", "observed": "Android shows the connection error after cutting GET /rides/near"},
+      {"file": "pwa-reader-tab-8.png", "sha256": "82831548128fa6c58f2a1112a8e30634754c07ba44d57a2a68acfaf3be8ab2a4", "observed": "TalkBack announces Поездки on the offline guest PWA"}
+    ],
+    "proxy_result_sha256": "2bff213b881ba7e8a46145d1c8935bd2f4aa43f5deed347f0105e76750d936be",
+    "independent_review": "validated the three images and the isolated proxy observations; no final TalkBack acceptance",
+    "pending": ["screen-reader actions in the signed-in PWA", "screen-reader retry on Android and PWA", "audio pronunciation"],
+    "result": "partial"
+  },
+  "postgres_segment_races": {
+    "source_sha": "847edb946d0eaeda7771548bfceaf8e836b6ad47",
+    "local_run": "test-results/v5201-local-20261212-audit/pg-seats-race-final-20261213/pytest.log",
+    "raw_log_sha256": "8919b64a01c98a4ac9aa085033cd7dee61d06e367a3756a242a4c535bf5339a7",
+    "pytest_engine": "postgresql qa_v5201_race at 127.0.0.1:59439, checked after test configuration loaded",
+    "pytest_driver_sha256": "6fe55b68af0b4256114cf4bd0675a8a984874b62cb94d5fe68b1925be02b3cda",
+    "checks_passed": 2,
+    "scenarios": ["overlapping segments share one last seat", "disjoint segments each retain a booking"],
+    "exit_code": 0,
+    "cluster_removed": true,
+    "independent_review": "verified runtime database identity, both tests, log hash and normal cluster shutdown"
+  },
+  "talkback_private_avd_android": {
+    "source_sha": "847edb946d0eaeda7771548bfceaf8e836b6ad47",
+    "apk_sha256": "7e9283cbb45faf3646d29a318fc5d68957e0d7a8e55b309f40631bf01e412fbd",
+    "reader": "TalkBack 15.0.0.639625893 from the system image, with developer speech-output overlay",
+    "local_run": "test-results/v5201-local-20261212-audit/talkback-5",
+    "avd_user_image_provenance_sha256": "3770a904df2d7dcd39376ef207014a65b6587fed68447eb1d9db0d833a26b2e2",
+    "raw_wire_sha256": "4c821aa8cc889f9ef9f1f8f96b1834ecd140ec8e22764a10b16a6c69d0515f0a",
+    "wire_sequence": {"cut_near": 101, "clear_fault": 102, "android_near_http_200": 103},
+    "observations": [
+      {"file": "native-private-step-7.png", "sha256": "c826808b83227c138cbeb54bbabdd1106053249f8ae6394479c1eb3e0acb34e5", "observed": "TalkBack focuses and announces Найти попутку as a button"},
+      {"file": "native-private-retry-before-activation.png", "sha256": "66ae8748ec06317a69f0a2f39deaa1d728a4aa5fb41fa35f79506b7a0544241b", "observed": "the nearby feed has a visible error and retry action"},
+      {"file": "native-private-retry-end.png", "sha256": "81473934022173550b40ba5fa8e95940a84d20072a71ce30eed513885cbc2589", "observed": "empty feed returns after the fault is cleared with TalkBack enabled"}
+    ],
+    "independent_review": "verified the private AVD, APK, screenshots and wire sequence; the wire alone does not identify the retry initiator",
+    "pwa": "the browser received mock SMS HTTP 200; verification was not sent in this run",
+    "result": "partial"
   }
 }
