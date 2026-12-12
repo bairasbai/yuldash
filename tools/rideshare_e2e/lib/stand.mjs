@@ -72,6 +72,11 @@ export async function androidAs(acc) {
     await sleep(900);
     nodes = A.dump();
   }
+  if (A.find(nodes, "Войти в Юлдаш")) {
+    await A.tapText("Войти в Юлдаш", { what: "first-run Android sign-in" });
+    await AF.login(acc);
+    return;
+  }
   if (A.find(nodes, "Войти через Telegram")) { await AF.login(acc); return; }
   await AF.goHome();
   nodes = A.dump();
