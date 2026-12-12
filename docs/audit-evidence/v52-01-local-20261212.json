@@ -369,6 +369,29 @@
       {"scenario": "V52-01-A-mixed-6-inbound", "result": "passed", "checks_passed": 24, "raw_result_sha256": "4f5e4778c89cb3fbcf8b7d23757a53a9fa0e865c6288292e73536c00209f8aba"},
       {"scenario": "V52-01-B-mixed-6-outbound", "result": "passed", "checks_passed": 23, "raw_result_sha256": "40976d8ac1ba5d96ec3dca1b1797339676178822e65574bc31332fc783124ecc"},
       {"scenario": "V52-01-B-mixed-6-inbound", "result": "passed", "checks_passed": 23, "raw_result_sha256": "a3ccc3c23321ac9e6c95dd448fb8a5d8aa1d58af3b2be0af9fa144d41fc50436"}
-    ]
+    ],
+    "independent_review": {"reviewed_sha": "e2360e7ad5ab6ecc3eda0c801aeffa9af0be94bc", "reviewer": "gpt-6.1-sol", "result": "passed within scope", "verified": ["raw hashes", "installed APK and PWA hashes", "four rides and three bookings in SQLite", "four sets of 400/400/403 driver refusals", "cold login", "recorded A/outbound failure"]}
+  },
+  "mixed_outbound_android_passenger_repeat": {
+    "source_sha": "e2360e7ad5ab6ecc3eda0c801aeffa9af0be94bc",
+    "product_source_sha": "a6fb77a4486e9e519fe809106bd102b4933ef2e9",
+    "local_run": "test-results/v5201-local-20261212-audit/mixed-7/evidence/runs/V52-01-A-mixed-7-outbound/result.json",
+    "raw_result_sha256": "9cb237172599753fa8ce51b2234a8989b9c88ea8c99959c24444aadd9f4c7a3d",
+    "apk_sha256": "34641b2070ffc93c3f840431691b357d9219b473a0e20758ffc2422676d8da70",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "database": "fresh synthetic SQLite shared by Android and PWA in this repeat",
+    "result": "passed",
+    "checks_passed": 24,
+    "booking": {"id": 1, "status": "pending", "pickup": "Мукасово 2-е (Баймакский р-н)", "dropoff": "Ахмерово (Баймакский р-н)", "seats": 1}
+  },
+  "postgres_corridor_recheck": {
+    "source_sha": "e2360e7ad5ab6ecc3eda0c801aeffa9af0be94bc",
+    "local_run": "test-results/v5201-local-20261212-audit/pg-corridor-20261213/pytest.log",
+    "raw_log_sha256": "dd7c42236007d30ef5316302eaa1b72f2759acebe3449a50cfbdc2123c219ed7",
+    "test_files": ["test_pickup_stop_booking.py", "test_rideshare_pilot_corridors.py", "test_rideshare_pilot_detours.py", "test_stop_district_identity.py"],
+    "checks_passed": 116,
+    "exit_code": 0,
+    "dedicated_loopback_database": true,
+    "cluster_removed": true
   }
 }
