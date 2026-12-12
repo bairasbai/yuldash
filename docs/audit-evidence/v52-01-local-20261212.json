@@ -323,5 +323,18 @@
     "filter_height_css_px": 62.390625,
     "taxi_and_courier_placeholders": "visible in all four profiles",
     "corridor_booking_preserved": true
+  },
+  "pwa_feed_states": {
+    "source_sha": "5205dda563cb31e5fc17cb9cdfd0600abb490b09",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "raw_result_sha256": "8dc0ae1d4cb5248b7262bfa2286152cb76fa0f32bde59cbc8ce3a8c1838e8c84",
+    "local_run": "test-results/v5201-local-20261212-audit/pwa-states-2/evidence/runs/v5201-pwa-route-probe/result.json",
+    "result": "passed",
+    "checks_passed": 7,
+    "checks_failed": 0,
+    "profiles": ["ru-light", "ba-dark"],
+    "states": ["empty SQLite", "feed request interrupted", "keyboard retry with HTTP 200"],
+    "accessible_text_and_button": "verified in the Chromium accessibility tree",
+    "screen_reader": "pending"
   }
 }
