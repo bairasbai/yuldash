@@ -410,5 +410,29 @@
     "taxi_and_courier_placeholders": true,
     "visual_findings": ["mode labels are shortened", "the Bashkir driver action is shortened"],
     "visual_recheck": "pending"
+  },
+  "sqlite_full_initial": {
+    "source_sha": "e2360e7ad5ab6ecc3eda0c801aeffa9af0be94bc",
+    "local_run": "test-results/v5201-local-20261212-audit/sqlite-full-backend-cwd-20261213/pytest.log",
+    "raw_log_sha256": "d55a4856a5ec4e43394ffc8403fc4262dc3b5a44adb6b2a9f4fdecec9da74f2d",
+    "passed": 8343,
+    "failed": 22,
+    "skipped": 298,
+    "exit_code": 1,
+    "triage": {
+      "local_run": "test-results/v5201-local-20261212-audit/sqlite-full-triage-corrected-20261213/pytest.log",
+      "raw_log_sha256": "4b0b5f85beb71bd38545017487aa5e73bcf65fd59e7738d04762d8b426965a21",
+      "environment": "short Windows temporary path and repository weather-test defaults behind the loopback guard",
+      "passed": 36,
+      "failed": 3,
+      "remaining": ["two public-feed assertions classify an owner-only series endpoint as public", "retention inventory omits a declared routewatchoneshot foreign key cascade"]
+    },
+    "after_metadata_fix": {
+      "local_run": "test-results/v5201-local-20261212-audit/sqlite-shelf-and-cascade-20261213/pytest.log",
+      "raw_log_sha256": "ab44426e98759311594a8dc3121505b520e6bdd52f9d83278e1dd7590955f7a9",
+      "passed": 46,
+      "skipped": 1,
+      "exit_code": 0
+    }
   }
 }
