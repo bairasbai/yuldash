@@ -337,7 +337,7 @@ export default function TaxiReceiptScreen() {
                       label={appText(`Дорога водителя к тебе, ~${Math.round(r.pickup_km ?? 0)} км`, `Йөрөтөүсенең һиңә тиклем юлы, ~${Math.round(r.pickup_km ?? 0)} км`)}
                       value={"+" + kopExactLabel(r.pickup_fee_kop ?? 0)}
                       tone="green"
-                      hint={r.pickup_enroute ? appText("Ему было по пути — вдвое дешевле", "Уға юл ыңғайы ине — ике тапҡыр арзаныраҡ") : appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара")}
+                      hint={r.pickup_enroute ? appText("Водителю было по пути", "Йөрөтөүсегә юл ыңғайы ине") : appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара")}
                     />
                   )}
                   {(r.weather_fee_kop ?? 0) > 0 && (

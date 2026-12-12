@@ -266,9 +266,10 @@ def test_unknown_place_never_cheapens_the_driver(client, user_factory, fake_redi
         assert isv.pickup_enroute(s, d["id"], ORIG[0], ORIG[1]) is False
 
 
-def test_enroute_halves_the_line_for_the_passenger(client, user_factory, fake_redis):
-    """Сквозной сценарий: водитель едет в нашу сторону → пассажир видит половину суммы
-    и объяснение, почему дешевле."""
+@pytest.mark.parametrize("discount", [30, 50])
+def test_enroute_explains_actual_rounded_fee(client, user_factory, fake_redis, monkeypatch, discount):
+    """Обе локали объясняют фактические суммы, а не обещают фиксированный процент."""
+    monkeypatch.setattr(settings, "pickup_enroute_discount_percent", discount)
     d = _driver_at(client, user_factory, _north_of(ORIG, 12.0), "EnrouteDrv")
     pax = user_factory("EnroutePax")
     full = _estimate(client, pax)["pickup_fee"]
@@ -287,9 +288,15 @@ def test_enroute_halves_the_line_for_the_passenger(client, user_factory, fake_re
     # Выгода должна быть НАЗВАНА: иначе человек видит просто другое число.
     factor = _factor(body, "pickup_fee")
     assert "по пути" in factor["title_ru"].lower()
-    assert str(body["pickup_full_fee"]) in factor["description_ru"]
-    assert factor["description_ba"]
-    assert str(body["pickup_full_fee"]) in body["pickup_note"]["ru"]
+    before, after = body["pickup_full_fee"], body["pickup_fee"]
+    if discount == 30:
+        assert after * 2 > before
+    assert f"{after} ₽ вместо {before} ₽" in factor["description_ru"]
+    assert f"{before} һум урынына {after} һум" in factor["description_ba"]
+    assert "вдвое" not in factor["description_ru"]
+    assert "ике тапҡыр" not in factor["description_ba"]
+    assert f"{after} ₽ вместо {before} ₽" in body["pickup_note"]["ru"]
+    assert f"{before} һум урынына {after} һум" in body["pickup_note"]["ba"]
     # Скидка распространяется на все классы витрины, а не только на выбранный.
     for opt in body["options"]:
         assert opt["price"] == opt["ride_price"] + opt["pickup_fee"]
