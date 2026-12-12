@@ -9,6 +9,8 @@
 - комиссию: с компенсации бензина её не берём (решение Александра, 2026-08-23);
 - пересчёты: смена адреса не стирает подачу — водитель к пассажиру уже съездил.
 """
+from datetime import timedelta
+
 import fakeredis
 import pytest
 from sqlmodel import Session, select
@@ -20,6 +22,7 @@ from app.config import settings
 from app.db import engine
 from app.models import (CommissionDebt, DriverProfile, InstantOrder, Notification,
                         Tariff, UserRole)
+from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)          # Баймак
 DEST = (52.716, 58.664)          # Сибай, ~35 км по дорогам → зона «город»
@@ -308,6 +311,68 @@ def test_enroute_is_written_on_the_order(client, user_factory, fake_redis):
     assert order["pickup_enroute"] is True
     assert order["pickup_fee_kop"] > 0
     assert order["price_estimate"] == order["ride_price"] + order["pickup_fee_kop"] // 100
+
+
+@pytest.mark.parametrize("before_discount", [False, True], ids=["appears", "disappears"])
+def test_scheduled_activation_saves_the_current_pickup_discount(
+    client, user_factory, fake_redis, monkeypatch, before_discount,
+):
+    """Сумма и объяснение скидки в предзаказе должны прийти из одного расчёта."""
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35.0, 30.0))
+    monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    monkeypatch.setattr(isv, "winter_road_kind", lambda *_: "")
+    monkeypatch.setattr(isv, "night_k_for", lambda *_: 1.0)
+    monkeypatch.setattr(isv, "surge_k_for", lambda *_: 1.0)
+    d = _driver_at(client, user_factory, _north_of(ORIG, 12.0), "ScheduledEnroute")
+    pax = user_factory("ScheduledEnroutePax")
+
+    def move(km):
+        _let_time_pass(fake_redis, d["id"])
+        lat, lng = _north_of(ORIG, km)
+        response = client.post("/instant/presence", headers=d["auth"], json={"lat": lat, "lng": lng})
+        assert response.status_code == 200, response.text
+
+    if before_discount:
+        move(8.0)
+    scheduled = client.post("/instant/schedule", headers=pax["auth"], json=_order_body(
+        scheduled_at=(utcnow() + timedelta(hours=1)).isoformat(),
+    ))
+    assert scheduled.status_code == 200, scheduled.text
+    before = scheduled.json()
+    assert before["status"] == "scheduled" and before["pickup_enroute"] is before_discount
+    assert before["pickup_fee_kop"] > 0
+
+    # До подачи машина меняет направление. Проверяем реальный расчёт прямо перед активацией.
+    move(13.0 if before_discount else 8.0)
+    fresh = _estimate(client, pax)
+    assert fresh["pickup_enroute"] is not before_discount
+    assert fresh["pickup_fee"] * 100 != before["pickup_fee_kop"]
+    if fresh["pickup_enroute"]:
+        assert 0 < fresh["pickup_fee"] < fresh["pickup_full_fee"]
+    else:
+        assert fresh["pickup_fee"] == fresh["pickup_full_fee"] > 0
+
+    oid = before["id"]
+    response = client.post(f"/instant/scheduled/{oid}/activate", headers=pax["auth"])
+    assert response.status_code == 200, response.text
+    active = response.json()
+    assert active["status"] == "offered" and not active["pickup_pending"]
+    assert active["pickup_fee_kop"] == fresh["pickup_fee"] * 100
+    assert active["price_estimate"] == fresh["price"]
+    assert active["pickup_enroute"] is fresh["pickup_enroute"]
+
+    path = f"/instant/orders/{oid}"
+    for step in ("accept", "arrived", "onboard", "done"):
+        response = client.post(f"{path}/{step}", headers=d["auth"])
+        assert response.status_code == 200, response.text
+    for user in (pax, d):
+        receipt = client.get(f"{path}/receipt", headers=user["auth"])
+        assert receipt.status_code == 200, receipt.text
+        r = receipt.json()
+        assert r["pickup_fee_kop"] == active["pickup_fee_kop"]
+        assert r["amount_kop"] == active["price_estimate"] * 100
+        assert r["pickup_enroute"] is fresh["pickup_enroute"]
+        assert not r["paid"]
 
 
 # ============================ «Сюда уже едет машина — подожди» ============================
