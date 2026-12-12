@@ -7,7 +7,7 @@ const source = readFileSync(new URL("../src/screens/InstantOrderScreen.tsx", imp
 const views = source.slice(source.indexOf("function ComposeView("), source.indexOf("function TrackingView("));
 assert.ok(views.includes("function PlacePicker("));
 const h = globalThis.__taxiOriginTest = {
-  bucket: null, estimates: [], orders: [], used: [], recent: [],
+  bucket: null, lang: "ru", estimates: [], orders: [], used: [], recent: [],
   places: [{id:1,label:"Дом",address:"Уфа, дом",kind:"home",lat:54.73,lng:55.95},
     {id:2,label:"Работа",address:"Уфа, работа",kind:"work",lat:54.75,lng:55.99}],
 };
@@ -17,13 +17,13 @@ const __jsx=(type,props,...children)=>({type,props:{...props,children}}), __frag
 const useState=initial=>{const b=h.bucket,i=b.si++;if(!(i in b.states))b.states[i]=typeof initial==='function'?initial():initial;return [b.states[i],v=>b.states[i]=typeof v==='function'?v(b.states[i]):v]};
 const useRef=initial=>{const b=h.bucket,i=b.ri++;return b.refs[i]??={current:initial}};
 const useEffect=fn=>h.bucket.effects.push(fn);
-const useLang=()=>({lang:'ru',appText:(ru,ba)=>ru}), useNavigate=()=>()=>{};
+const useLang=()=>({lang:h.lang,appText:(ru,ba)=>h.lang==='ba'?ba:ru}), useNavigate=()=>()=>{};
 const rememberedPayMethod=()=>'cash',useRouteWeather=()=>null,track=()=>{};
 const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Наличный'}];
 class ApiError extends Error{};
 const priceLabel=p=>p+' ₽',categoryLabel=cat=>cat,minDateTimeNow=()=>'',maxDateTimeInDays=()=>'',SCHEDULE_MAX_DAYS=7;
 const fetchNearbyDrivers=async()=>({drivers:[]});
-const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,options:[]}};
+const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,price_locked_sec:120,options:[]}};
 const createInstantOrder=async body=>{h.orders.push(body);return {id:81,status:'searching'}};
 const createScheduledOrder=async()=>({id:82});
 const fetchSavedPlaces=async()=>h.places,fetchRecentPlaces=async()=>[];
@@ -88,6 +88,14 @@ try {
   await new Promise(setImmediate);
   tree=render(ComposeView,props(),compose);
   assert.equal(submit(tree).props.disabled,false,'После ручного выбора GPS больше не нужен');
+  for (const [lang, forbidden] of [["ru", "Цена закреплена"], ["ba", "минутҡа беркетелгән"]]) {
+    h.lang = lang;
+    const view = render(ComposeView, props(), compose);
+    const rendered = all(view).flatMap(n => [n.props.children].flat(Infinity)).filter(v => typeof v === "string").join(" ");
+    assert.ok(!rendered.includes(forbidden), lang + ": срок из оценки не гарантирует цену заказа");
+    assert.match(submit(view).props.children.flat(Infinity).join(" "), /≈\s*300/, lang + ": цена остаётся видна как оценка");
+  }
+  h.lang = "ru";
   await submit(tree).props.onClick();
   assert.equal(h.orders.length,1);
   const expected={from_lat:54.73,from_lng:55.95,to_lat:54.75,to_lng:55.99,from_text:'Дом',to_text:'Работа'};

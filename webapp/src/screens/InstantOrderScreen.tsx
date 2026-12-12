@@ -729,17 +729,6 @@ function ComposeView({
         </div>
       )}
 
-      {/* Пока человек думает, цена не вырастет. Молчаливая заморозка никого не успокаивает —
-          успокаивает только названная. 0 секунд = выключена, тогда молчим и не обещаем. */}
-      {to && when === "now" && (estimate?.price_locked_sec ?? 0) > 0 && (
-        <div className="taxi-pickup taxi-pickup--win">
-          {appText(
-            `Цена закреплена на ${Math.ceil((estimate!.price_locked_sec ?? 0) / 60)} мин — пока думаешь, не вырастет`,
-            `Хаҡ ${Math.ceil((estimate!.price_locked_sec ?? 0) / 60)} минутҡа беркетелгән — уйлағанда артмай`,
-          )}
-        </div>
-      )}
-
       {/* Промокод сработал. Вводить ничего не надо — сервер применил сам.
           Отдельно говорим, кто платит скидку: иначе водитель думает, что
           недоплатили ему, и спорит с пассажиром на ровном месте. */}
@@ -1057,7 +1046,7 @@ function ComposeView({
                   : when === "later"
                     ? appText("Заказать на время", "Ваҡытҡа заказ итеү")
                     : estimate
-                      ? appText(`Заказать за ${priceLabel(estimate.price, ru)}`, `${priceLabel(estimate.price, ru)} — заказ итеү`)
+                      ? appText(`Заказать за ≈ ${priceLabel(estimate.price, ru)}`, `≈ ${priceLabel(estimate.price, ru)} — заказ итеү`)
                       : appText("Заказать", "Заказ итеү")}
               </button>
             </div>
