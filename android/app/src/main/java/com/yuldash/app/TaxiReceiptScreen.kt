@@ -579,7 +579,7 @@ private fun TaxiReceiptBreakdown(r: InstantReceiptDto) {
                 appText("Дорога водителя к тебе, ~$km км", "Йөрөтөүсенең һиңә тиклем юлы, ~$km км"),
                 "+" + kopToRub(r.pickupFeeKop), CanonGreen2,
                 hint = if (r.pickupEnroute)
-                    appText("Ему было по пути — вдвое дешевле", "Уға юл ыңғайы ине — ике тапҡыр арзаныраҡ")
+                    appText("Водителю было по пути", "Йөрөтөүсегә юл ыңғайы ине")
                 else appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара"),
             )
         }
