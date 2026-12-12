@@ -62,7 +62,7 @@ export async function pwaClient(acc, opts = {}) {
 }
 
 /** Make sure the Android app is logged in as `acc`: greeting on home names the user. */
-export async function androidAs(acc) {
+export async function androidAs(acc, { beforeSignIn } = {}) {
   await AF.ensureApp();
   await sleep(1500);
   let nodes = A.dump();
@@ -72,6 +72,7 @@ export async function androidAs(acc) {
     await sleep(900);
     nodes = A.dump();
   }
+  await beforeSignIn?.();
   if (A.find(nodes, "Войти в Юлдаш")) {
     await A.scrollTo("Войти через Telegram");
     await AF.login(acc);

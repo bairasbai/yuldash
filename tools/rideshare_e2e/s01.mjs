@@ -1,6 +1,6 @@
 // W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
-// V52-01: start the synthetic stand with RSACC_PILOT_ROUTE_ORDER=1, then use A|B <tag> pilot pilot-route-order.
+// V52-01: A|B <tag> pilot pilot-route-order outbound|inbound, with RSACC_PILOT_ROUTE_ORDER=1 on the stand.
 // V52-02: same pilot stand with RIDESHARE_PUBLIC_PWA_ORIGIN set to the loopback PWA.
 // node s01.mjs A|B <tag> pilot public-guest-booking
 // node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|client-layout-request|client-layout-recovery-*|passport-confirmed|passport-onboard|passport-online-restart]
@@ -20,6 +20,7 @@ import { verifyAndroidDetourLayout, verifyAndroidLayoutPhase, verifyAndroidPubli
 import { verifyPwaDetourLayout, verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
 import { api } from "./lib/common.mjs";
 import { openProfile } from "./lib/pwa.mjs";
+import { checkPilotCorridorStand, pilotCorridorRoute, verifyPilotAndroidApi, verifyPilotPublicationRefusals } from "./lib/pilot-corridor-flow.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
@@ -48,6 +49,8 @@ const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 const detourConsent = mode === "detour-consent";
 const pilotRouteOrder = mode === "pilot-route-order";
+const pilotDirection = pilotRouteOrder ? process.argv[6] ?? (pair === "A" ? "outbound" : "inbound") : undefined;
+const corridorRoute = pilotRouteOrder ? pilotCorridorRoute(pair, pilotDirection) : undefined;
 const publicGuestBooking = mode === "public-guest-booking";
 const androidGuest = publicGuestBooking && pair === "A";
 const detourFallback = detourConsent && process.env.RSACC_DETOUR_FALLBACK === "1";
@@ -80,17 +83,17 @@ if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(pass
 }
 const requirement = publicGuestBooking ? "V52-02" : pilotRouteOrder ? "V52-01" : detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent || publicGuestBooking) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }), ...(detourFallback && { detourFallback: true }), ...(fallbackProfiles && { fallbackAppearances: fallbackProfiles }) });
-const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(corridorRoute && { direction: pilotDirection, route: corridorRoute }), ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent || publicGuestBooking) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }), ...(detourFallback && { detourFallback: true }), ...(fallbackProfiles && { fallbackAppearances: fallbackProfiles }) });
+const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0) + Number(pilotDirection === "inbound");
 const pilot = process.argv[4] === "pilot";
 const mukasovo = "Мукасово 1-е (Баймакский р-н)";
 const mukasovoBranch = "Мукасово 2-е (Баймакский р-н)";
-const pilotStops = [pilotRouteOrder ? mukasovoBranch : mukasovo, "1-е Туркменево (Баймакский р-н)"];
-const R = pilot
+const pilotStops = [mukasovo, "1-е Туркменево (Баймакский р-н)"];
+const R = corridorRoute ?? (pilot
   ? pair === "A"
     ? { from: "Сибай", to: "Кусеево", stops: pilotStops }
     : { from: "Кусеево", to: "Сибай", stops: [...pilotStops].reverse() }
-  : { from: "Уфа", to: "Мелеуз", stops: ["Стерлитамак", "Салават"], pickupChip: "Автовокзал Южный" };
+  : { from: "Уфа", to: "Мелеуз", stops: ["Стерлитамак", "Салават"], pickupChip: "Автовокзал Южный" });
 const [pickup, dropoff] = R.stops;
 // The route filters show the catalog labels, while booking stores the exact stop strings.
 const [fromChoice, toChoice] = R.stops.map((stop) => pilot ? stop.split("(")[0].trim() : stop);
@@ -186,7 +189,18 @@ async function verifyRecoveredRequestRestart({ b, page, route, passengerName, be
 
 await runScenario(sc, async () => {
   await standHealthy(sc);
-  if (pilotRouteOrder || publicGuestBooking) {
+  let beforeSignIn;
+  if (pilotRouteOrder) {
+    sc.check(sc.facts.provenance_start.apk_matches_build, "the emulator has the candidate APK installed");
+    checkPilotCorridorStand(sc, await api("/__qa/stand"));
+    const features = await api("/config/features");
+    sc.check(features.status === 200 && features.json?.taxi === false && features.json?.courier === false,
+      "the test stand leaves Taxi and Courier closed");
+    const androidWireOffset = await wireFrom();
+    A.forceStop();
+    beforeSignIn = () => verifyPilotAndroidApi(sc, androidWireOffset);
+  }
+  if (publicGuestBooking) {
     const stand = await api("/__qa/stand");
     const ranks = stand.json?.pilot_stop_order;
     sc.check(stand.status === 200 && stand.json?.external === "blocked" && ranks &&
@@ -202,7 +216,7 @@ await runScenario(sc, async () => {
     : await pwaClient(pair === "A" ? ACC.pwaDriver : ACC.pwaPassenger);
   const page = pwa.page;
   sc.pages = [page];
-  if (!androidGuest) await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
+  if (!androidGuest) await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver, { beforeSignIn }));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
   const nextDeparture = ufaClock(20, deviceZone);
@@ -210,47 +224,10 @@ await runScenario(sc, async () => {
   const setTimetable = detourConsent ? () => setDetourTimetable(pair, page, R.stops, depart.date) : undefined;
   const storedPlace = (name) => pilot && !publicationLayout && name === "Кусеево" ? "Кусеево (Баймакский р-н)" : name;
 
+  let previousRideId;
   if (pilotRouteOrder) {
-    await sc.step("refuse backtracking on publication", async () => {
-      const driverId = userIdOf(driverAcc);
-      const rideCount = () => q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ?", driverId).n;
-      const before = rideCount();
-      const offset = await wireFrom();
-      const stops = [...R.stops].reverse();
-      const error = "Расставь остановки по ходу поездки, без повторов и возврата назад.";
-      if (pair === "A") {
-        const readInputs = () => page.locator("input[placeholder='Город или село'], input[type=datetime-local], input[type=number], input[placeholder='Например, Темясово']")
-          .evaluateAll(inputs => inputs.map(input => input.value));
-        let valuesBefore;
-        await P.publishRide(page, { from: R.from, to: R.to, departAt: depart.date, seats: 3, price: PRICE, stops,
-          beforePublish: async () => { valuesBefore = await readInputs(); },
-          afterSubmit: async () => {
-            await page.getByText(error, { exact: true }).waitFor();
-            const after = await readInputs();
-            sc.check(valuesBefore.length >= 6 && JSON.stringify(after) === JSON.stringify(valuesBefore),
-              "PWA retains the endpoints, departure, price and stop inputs");
-            // A rejected command keeps its receipt until the driver explicitly starts a new publication.
-            const startNew = page.getByRole("button", { name: "Начать новую публикацию", exact: true });
-            await startNew.click();
-            await startNew.waitFor({ state: "hidden" });
-          } });
-      } else {
-        await AF.publishRide({ from: R.from, to: R.to, hh: depart.hh, mm: depart.mm, day: depart.day, seats: 3, price: PRICE, stops,
-          afterSubmit: async () => {
-            await A.scrollTo(error, { inScrollable: true });
-            for (const place of [storedPlace(R.from), storedPlace(R.to), ...stops]) {
-              const label = place === storedPlace("Кусеево") ? /^Кусеево(?: \(Баймакский р-н\))?$/ : place;
-              const field = await A.scrollTo(label, { inScrollable: true, accepts: node => node.class === "android.widget.EditText" });
-              sc.check(Boolean(field), "Android retains an editable place after the rejection", { place });
-            }
-          } });
-      }
-      const client = pair === "A" ? "browser" : "android";
-      const writes = (await wireSince(offset)).filter(e => e.client === client && e.method === "POST" &&
-        /^(?:\/api\/v1)?\/rides\/commands\/v1$/.test(e.path));
-      sc.check(writes.length === 1 && writes[0].status === 400, "the driver client received a server rejection");
-      sc.check(rideCount() === before, "the reversed order created no ride");
-    });
+    previousRideId = lastRideOf(driverAcc)?.id ?? 0;
+    await verifyPilotPublicationRefusals(sc, { pair, page, route: R, depart, driver: driverAcc, price: PRICE });
   }
 
   // 1. Publication
@@ -268,6 +245,10 @@ await runScenario(sc, async () => {
     }
   });
   const ride = lastRideOf(driverAcc);
+  if (pilotRouteOrder) {
+    const published = q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ? AND id > ?", userIdOf(driverAcc), previousRideId);
+    sc.check(published.n === 1 && ride?.id > previousRideId, "the corrected publication created exactly one new ride");
+  }
   sc.facts.ride_id = ride.id;
   const route = `${storedPlace(R.from)} → ${storedPlace(R.to)}`;
   sc.check(ride.from_city === storedPlace(R.from) && ride.to_city === storedPlace(R.to),
@@ -352,7 +333,7 @@ await runScenario(sc, async () => {
       "booking pending with chosen pickup and dropoff", { booking_id: b?.id, status: b?.status, pickup: b?.pickup_stop, dropoff: b?.dropoff_stop });
 
     if (pilotRouteOrder) {
-      sc.check(q1("SELECT COUNT(*) n FROM booking WHERE ride_id = ? AND passenger_id = ?", ride.id, pid).n === 1,
+      sc.check(q1("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id).n === 1,
         "the mixed pair created exactly one booking for the corrected route");
       return;
     }
