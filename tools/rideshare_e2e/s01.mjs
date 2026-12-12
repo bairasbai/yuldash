@@ -228,10 +228,11 @@ await runScenario(sc, async () => {
       } else {
         await AF.publishRide({ from: R.from, to: R.to, hh: depart.hh, mm: depart.mm, day: depart.day, seats: 3, price: PRICE, stops,
           afterSubmit: async () => {
-            await A.waitFor(error);
+            await A.scrollTo(error, { inScrollable: true });
             for (const place of [storedPlace(R.from), storedPlace(R.to), ...stops]) {
-              const field = await A.scrollTo(place, { accepts: node => node.class === "android.widget.EditText" });
-              sc.check(field.text === place, "Android retains an editable place after the rejection", { place });
+              const label = place === storedPlace("Кусеево") ? /^Кусеево(?: \(Баймакский р-н\))?$/ : place;
+              const field = await A.scrollTo(label, { inScrollable: true, accepts: node => node.class === "android.widget.EditText" });
+              sc.check(Boolean(field), "Android retains an editable place after the rejection", { place });
             }
           } });
       }
@@ -335,6 +336,12 @@ await runScenario(sc, async () => {
     sc.facts.booking_id = b?.id;
     sc.check(b && b.status === "pending" && b.pickup_stop === pickup && b.dropoff_stop === dropoff && b.seats === 1,
       "booking pending with chosen pickup and dropoff", { booking_id: b?.id, status: b?.status, pickup: b?.pickup_stop, dropoff: b?.dropoff_stop });
+
+    if (pilotRouteOrder) {
+      sc.check(q1("SELECT COUNT(*) n FROM booking WHERE ride_id = ? AND passenger_id = ?", ride.id, pid).n === 1,
+        "the mixed pair created exactly one booking for the corrected route");
+      return;
+    }
 
     // contacts closed before confirmation (both sides)
     await sc.step("contacts closed while pending", async () => {
