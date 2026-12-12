@@ -2,7 +2,7 @@
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
 // V52-01: start the synthetic stand with RSACC_PILOT_ROUTE_ORDER=1, then use A|B <tag> pilot pilot-route-order.
 // V52-02: same pilot stand with RIDESHARE_PUBLIC_PWA_ORIGIN set to the loopback PWA.
-// node s01.mjs B <tag> pilot public-guest-booking
+// node s01.mjs A|B <tag> pilot public-guest-booking
 // node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|client-layout-request|client-layout-recovery-*|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
@@ -11,6 +11,7 @@ import { agreePickupDetour, detourLayoutLabels, fulfillPickupDetour, requestDeto
 import { tryAgreedFallback } from "./lib/detour-fallback-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
+import { publicGuestBookingAndroidFlow } from "./lib/public-guest-booking-android.mjs";
 import { publicGuestBookingFlow } from "./lib/public-guest-booking-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
 import { checkDriverCabinetWindow, checkDriverReceiptWindow } from "./lib/receipt-contact-window.mjs";
@@ -48,6 +49,7 @@ const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 const detourConsent = mode === "detour-consent";
 const pilotRouteOrder = mode === "pilot-route-order";
 const publicGuestBooking = mode === "public-guest-booking";
+const androidGuest = publicGuestBooking && pair === "A";
 const detourFallback = detourConsent && process.env.RSACC_DETOUR_FALLBACK === "1";
 const fallbackProfiles = detourFallback && process.env.RSACC_DETOUR_FALLBACK_LAYOUT === "matrix"
   ? ["ru", "ba"].flatMap(lang => ["light", "dark"].map(theme => ({ lang, theme })))
@@ -55,7 +57,6 @@ const fallbackProfiles = detourFallback && process.env.RSACC_DETOUR_FALLBACK_LAY
 const closeDetourIntake = detourConsent && process.env.RSACC_CLOSE_DETOUR_REQUESTS === "1";
 const detourLayout = closeDetourIntake && ["1", "matrix"].includes(process.env.RSACC_DETOUR_LAYOUT);
 if (publicationLayout && pair !== "B") throw new Error("The publication layout requires the Android driver");
-if (publicGuestBooking && pair !== "B") throw new Error("The public guest booking requires the Android driver");
 const layoutProfile = {
   lang: process.env.RSACC_LAYOUT_LANG ?? (publicationLayout ? "ru" : "ba"),
   theme: process.env.RSACC_LAYOUT_THEME ?? "dark",
@@ -196,12 +197,12 @@ await runScenario(sc, async () => {
   }
   const driverAcc = pair === "A" ? ACC.pwaDriver : ACC.andDriver;
   const passAcc = pair === "A" ? ACC.andPassenger : ACC.pwaPassenger;
-  pwa = publicGuestBooking
+  pwa = publicGuestBooking && !androidGuest
     ? await openProfile("public-guest-booking", { fresh: true })
     : await pwaClient(pair === "A" ? ACC.pwaDriver : ACC.pwaPassenger);
   const page = pwa.page;
   sc.pages = [page];
-  await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
+  if (!androidGuest) await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
   const nextDeparture = ufaClock(20, deviceZone);
@@ -287,7 +288,8 @@ await runScenario(sc, async () => {
   }
 
   if (publicGuestBooking) {
-    return publicGuestBookingFlow(sc, { page, ride, route, pickup, dropoff, booker: passAcc });
+    const bookAsGuest = androidGuest ? publicGuestBookingAndroidFlow : publicGuestBookingFlow;
+    return bookAsGuest(sc, { page, ride, route, pickup, dropoff, booker: passAcc });
   }
 
   const pid = userIdOf(passAcc);
