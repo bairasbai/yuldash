@@ -1400,12 +1400,15 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
             # Считать её один раз по выбранному классу значит показать в витрине цену, которой
             # при переключении класса не будет.
             cat_pickup = pickup_fee_after_enroute(pickup_fee_rub(ct, pickup_straight_km), enroute)
-            cat_winter = winter_road_fee_rub(dist_km, cat_ride, winter_kind)
+            cat_one_way_winter = winter_road_fee_rub(dist_km, cat_ride, winter_kind)
+            cat_full_ride = round_trip_price(cat_ride, zone) if round_trip else cat_ride
+            # Потолок зимней доплаты зависит от полной цены поездки, в том числе обратного плеча.
+            cat_winter = (winter_road_fee_rub(dist_km, cat_full_ride, winter_kind)
+                          if cat_full_ride != cat_ride else cat_one_way_winter)
             options_out.append({
                 "category": cat,
-                "price": ((round_trip_price(cat_ride, zone) if round_trip else cat_ride)
-                          + cat_pickup + options_fee + cat_winter),
-                "one_way_price": cat_ride + cat_pickup + options_fee + cat_winter,
+                "price": cat_full_ride + cat_pickup + options_fee + cat_winter,
+                "one_way_price": cat_ride + cat_pickup + options_fee + cat_one_way_winter,
                 "ride_price": cat_ride,
                 "pickup_fee": cat_pickup,
                 "options_fee": options_fee,
