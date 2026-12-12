@@ -13,7 +13,7 @@ import java.time.ZoneOffset
 // Функции-расширения сохраняют прежние вызовы `ApiClient.createRouteWatch(...)`.
 //
 // Сетевая защита: каждый запрос привязан ко входу владельца экрана (поздний ответ после смены
-// аккаунта не применяется), а создание и удаление — одноразовые. После потерянного ответа
+// аккаунта не применяется), а создание и удаление не повторяются автоматически. После потерянного ответа
 // экран читает список, чтобы сверить результат перед новой попыткой.
 
 /** Подписка на маршрут «карауль поездку» (F13). */
@@ -29,7 +29,14 @@ data class RouteWatchDto(
     val registeredPushWeb: Boolean? = null,
     val quietFrom: Int? = null,
     val quietTo: Int? = null,
-)
+    val notifyOnce: Boolean? = null,
+) {
+    val notifiedOnce: Boolean get() = notifyOnce == true && lastNotifiedAt != null
+}
+
+internal fun RouteWatchDto.matchesRequestedNotifyMode(requested: Boolean?): Boolean =
+    // Быстрая подписка принимает уже сохранённый режим. Форма просит конкретный.
+    requested == null || requested == notifyOnce
 
 private fun JSONObject.optionalString(key: String): String? =
     if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
@@ -73,6 +80,7 @@ suspend fun ApiClient.createRouteWatch(
     direction: String = "forward",     // forward | both (туда-обратно)
     watchDate: String? = null,         // ISO "yyyy-MM-dd'T'HH:mm:ss" — опц. конкретный день
     expectedGeneration: Long? = null,
+    notifyOnce: Boolean? = null,
 ): Result<Int> = authorized(
     "POST", "/route-watch",
     JSONObject()
@@ -80,7 +88,10 @@ suspend fun ApiClient.createRouteWatch(
         .put("to_city", toCity)
         .put("direction", direction)
         .put("watch_kind", "rides")
-        .apply { watchDate?.takeIf { it.isNotBlank() }?.let { put("watch_date", it) } },
+        .apply {
+            watchDate?.takeIf { it.isNotBlank() }?.let { put("watch_date", it) }
+            notifyOnce?.let { put("notify_once", it) }
+        },
     owner = expectedGeneration ?: queueSessionGeneration(),
     oneShot = true,
 ).mapCatching {
@@ -89,11 +100,12 @@ suspend fun ApiClient.createRouteWatch(
     require(routeWatchPlaceKey(confirmed.fromCity) == routeWatchPlaceKey(fromCity) &&
         routeWatchPlaceKey(confirmed.toCity) == routeWatchPlaceKey(toCity) &&
         confirmed.direction == direction && confirmed.watchKind == "rides" &&
-        confirmed.watchDate?.let(::routeWatchLocalDay) == requestedDay)
+        confirmed.watchDate?.let(::routeWatchLocalDay) == requestedDay &&
+        confirmed.matchesRequestedNotifyMode(notifyOnce))
     confirmed.id
 }.onSuccess { Analytics.log("route_watch_create") }
 
-/** Мои активные подписки на маршрут (непротухшие). */
+/** Мои подписки на маршрут. */
 suspend fun ApiClient.getRouteWatches(expectedGeneration: Long? = null): Result<List<RouteWatchDto>> =
     authorized("GET", "/route-watch", null, owner = expectedGeneration ?: queueSessionGeneration(),
         arrayResponse = true).mapCatching { obj ->
@@ -121,6 +133,7 @@ private fun JSONObject.readRouteWatch(): RouteWatchDto {
         registeredPushWeb = channels?.takeUnless { it.isNull("web") }?.optBoolean("web"),
         quietFrom = optionalHour("quiet_from"),
         quietTo = optionalHour("quiet_to"),
+        notifyOnce = if (isNull("notify_once")) null else get("notify_once") as Boolean,
     )
 }
 

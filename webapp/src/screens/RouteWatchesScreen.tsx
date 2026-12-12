@@ -47,8 +47,10 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
   const [to, setTo] = useState(params.get("to") ?? "");
   const [day, setDay] = useState(params.get("date")?.match(/^\d{4}-\d{2}-\d{2}$/)?.[0] ?? "");
   const [direction, setDirection] = useState<WatchDirection>("forward");
-  const draft = useRef({ from, to, day, direction });
-  draft.current = { from, to, day, direction };
+  const [repeat, setRepeat] = useState(false);
+  const notifyOnce = !day || !repeat;
+  const draft = useRef({ from, to, day, direction, notifyOnce });
+  draft.current = { from, to, day, direction, notifyOnce };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const operation = useRef(false);
@@ -84,11 +86,12 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
     track("route_watch_create");
     const editing = draft.current;
     if (editing.from.trim() === submitted.from && editing.to.trim() === submitted.to
-      && editing.day === submitted.day && editing.direction === submitted.direction) {
+      && editing.day === submitted.day && editing.direction === submitted.direction && editing.notifyOnce === submitted.notifyOnce) {
       setFrom("");
       setTo("");
       setDirection("forward");
       setDay("");
+      setRepeat(false);
     }
   }
 
@@ -102,22 +105,28 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
     operation.current = true;
     setBusy(true);
     setError(null);
-    const submitted = { from: from.trim(), to: to.trim(), day, direction };
+    const submitted = { from: from.trim(), to: to.trim(), day, direction, notifyOnce };
     const verify = (confirmedId?: number) => {
       recovery.current = (rows) => {
-        const saved = matchingRouteWatch(rows, { from, to, day }, direction, confirmedId);
+        const saved = matchingRouteWatch(rows, submitted, submitted.direction, confirmedId);
         if (saved) finishAdd(submitted);
-        else setError(appText("Подписка не появилась. Попробуй ещё раз.", "Яҙылыу күренмәне. Тағы бер тапҡыр ҡара."));
+        else if (matchingRouteWatch(rows, { ...submitted, notifyOnce: undefined }, submitted.direction, confirmedId)) {
+          setError(appText("Не удалось подтвердить режим уведомлений. Проверь подписку в списке.",
+            "Хәбәрҙәр режимын раҫлап булманы. Яҙылыуҙы исемлектә тикшер."));
+        } else {
+          setError(appText("Подписка не появилась. Попробуй ещё раз.", "Яҙылыу күренмәне. Тағы бер тапҡыр ҡара."));
+        }
       };
       void load();
     };
     try {
       const watch = await createRouteWatch(owner, {
-        from_city: from.trim(),
-        to_city: to.trim(),
-        direction,
+        from_city: submitted.from,
+        to_city: submitted.to,
+        direction: submitted.direction,
         watch_kind: "rides",
-        watch_date: day ? `${day}T00:00:00` : null,
+        watch_date: submitted.day ? `${submitted.day}T00:00:00` : null,
+        notify_once: submitted.notifyOnce,
       });
       if (!isAccountSession(owner)) return;
       verify(watch.id);
@@ -127,11 +136,14 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
         verify();
         return;
       }
-      setError(
-        e instanceof ApiError && e.message
+      if (e instanceof ApiError && e.code === "watch_mode_conflict") {
+        setError(appText("На этот маршрут уже есть подписка с другим режимом. Чтобы выбрать новый, удали прежнюю.",
+          "Был маршрутҡа башҡа режимда яҙылыу бар. Яңыһын һайлау өсөн элеккеһен юй."));
+      } else {
+        setError(e instanceof ApiError && e.message
           ? e.message
-          : appText("Не получилось подписаться. Попробуй снова.", "Яҙылып булманы. Ҡабат ҡара.")
-      );
+          : appText("Не получилось подписаться. Попробуй снова.", "Яҙылып булманы. Ҡабат ҡара."));
+      }
     } finally {
       operation.current = false;
       if (isAccountSession(owner)) setBusy(false);
@@ -217,6 +229,15 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
                         : appText("В одну сторону", "Бер яҡҡа")}
                       {watchDay && ` · ${watchDay.split("-").reverse().join(".")}`}
                     </div>
+                    {w.watch_kind === "rides" && w.notify_once !== undefined && (
+                      <div className="list-row__sub">
+                        {w.notify_once
+                          ? w.last_notified_at
+                            ? appText("Разовая подписка сработала", "Бер тапҡырлыҡ яҙылыу эшләне")
+                            : appText("Одно уведомление", "Бер хәбәр")
+                          : appText("Повторные уведомления", "Ҡабат хәбәрҙәр")}
+                      </div>
+                    )}
                     <div className="list-row__sub">
                       {appText("Последнее сообщение", "Һуңғы хәбәр")}{" · "}
                       {serverDate(w.last_notified_at)?.toLocaleString(locale) ?? appText("Пока не было", "Әлегә булманы")}
@@ -248,8 +269,20 @@ function RouteWatches({ owner, params }: { owner: WatchOwner; params: URLSearchP
             </div>
             <label className="field">
               <span className="field__label">{appText("Дата поездки (необязательно)", "Сәфәр көнө (мотлаҡ түгел)")}</span>
-              <input type="date" className="field__input" value={day} onChange={(event) => setDay(event.target.value)} />
+              <input type="date" className="field__input" value={day} onChange={(event) => {
+                setDay(event.target.value);
+                setRepeat(false);
+              }} />
             </label>
+            {day && (
+              <label className="list-row list-row--check">
+                <span className="list-row__title">
+                  {appText("Повторные уведомления о рейсах на эту дату", "Был көндәге сәфәрҙәр тураһында ҡабат хәбәр итеү")}
+                </span>
+                <input type="checkbox" className="checkbox" checked={repeat} onChange={(event) => setRepeat(event.target.checked)} />
+              </label>
+            )}
+            {notifyOnce && <p className="field__hint">{appText("Сообщим один раз о подходящей поездке.", "Тап килгән сәфәр тураһында бер тапҡыр хәбәр итәбеҙ.")}</p>}
 
             <div className="seg">
               <button

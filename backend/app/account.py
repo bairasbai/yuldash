@@ -39,7 +39,7 @@ from .chat_receipt_models import ChatMessageReceipt
 from .config import settings
 from .errors import herr
 from .timeutil import utcnow
-from .route_watch_models import RouteWatchEvent, RouteWatchNotice
+from .route_watch_models import RouteWatchEvent, RouteWatchNotice, RouteWatchOneShot
 from .models import (
     Ad, AdEvent, AppReview, AppSetting, AppSettingChange, Block, Booking, BookingStatus,
     ChatMediaUpload, CommandReceipt, CommissionDebt, Consent, Coupon,
@@ -756,9 +756,9 @@ def delete_user_account(session: Session, user: User) -> None:
     if ticket_ids:
         session.execute(delete(SupportMessage).where(SupportMessage.ticket_id.in_(ticket_ids)))
     session.execute(delete(SupportTicket).where(SupportTicket.user_id == uid))
-    session.execute(delete(RouteWatchNotice).where(RouteWatchNotice.watch_id.in_(
-        select(RouteWatch.id).where(RouteWatch.user_id == uid)
-    )))
+    watch_ids = select(RouteWatch.id).where(RouteWatch.user_id == uid)
+    session.execute(delete(RouteWatchNotice).where(RouteWatchNotice.watch_id.in_(watch_ids)))
+    session.execute(delete(RouteWatchOneShot).where(RouteWatchOneShot.watch_id.in_(watch_ids)))
     session.execute(delete(RouteWatch).where(RouteWatch.user_id == uid))
     session.execute(delete(SavedPlace).where(SavedPlace.user_id == uid))
     session.execute(delete(RecentPlace).where(RecentPlace.user_id == uid))

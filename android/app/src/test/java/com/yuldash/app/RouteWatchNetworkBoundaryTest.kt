@@ -19,6 +19,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -43,12 +44,15 @@ class RouteWatchNetworkBoundaryTest {
     private val mounted = mutableStateOf(true)
     private val slot = mutableStateOf(0)
     private val requests = CopyOnWriteArrayList<Pair<String, String?>>()
+    private val postedWatches = CopyOnWriteArrayList<String>()
     private val held = CountDownLatch(1)
     private val release = CountDownLatch(1)
     private val fixtureFailures = CopyOnWriteArrayList<String>()
     private val ownerA = "synthetic-route-owner-a"
     private val ownerB = "synthetic-route-owner-b"
     private val row = "Сибай  →  Уфа"
+    private val datedRoute = NearbyWatchRoute("Сибай", "Уфа", "2030-05-02")
+    private val modeConflictText = "У маршрута уже есть подписка с другим режимом. Удали её, чтобы выбрать новый."
     private lateinit var server: MockWebServer
     @Volatile private var exists = true
     @Volatile private var deletion = "success"
@@ -83,6 +87,7 @@ class RouteWatchNetworkBoundaryTest {
                     return when {
                         method == "GET" && path == "/route-watch" -> reply(getCode, brokenList ?: body)
                         method == "POST" && path == "/route-watch" -> {
+                            postedWatches += request.body.readUtf8()
                             if ((createCode == 200 && applyCreate) || commitCreateWithoutReply) exists = true
                             reply(createCode, createReply)
                         }
@@ -128,11 +133,11 @@ class RouteWatchNetworkBoundaryTest {
         it.first.startsWith("$method /route-watch") && (owner == null || it.second == "Bearer $owner")
     }
     private fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
-    private fun mount(ready: Boolean = true) {
+    private fun mount(ready: Boolean = true, route: NearbyWatchRoute? = null) {
         compose.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 YuldashTheme { if (mounted.value) key(slot.value) {
-                    RouteWatchesScreen({}, prefillFrom = "Сибай", prefillTo = "Уфа")
+                    RouteWatchesScreen({}, prefillFrom = "Сибай", prefillTo = "Уфа", route = route)
                 } }
             }
         }
@@ -187,6 +192,50 @@ class RouteWatchNetworkBoundaryTest {
         await { shown(row) }
         assertEquals(1, count("POST"))
         assertEquals(2, count("GET"))
+        assertFalse(JSONObject(postedWatches.single()).has("notify_once"))
+    }
+
+    @Test fun lostDatedOptInAcknowledgementConfirmsTheMatchingMode() {
+        exists = false
+        createCode = 503
+        commitCreateWithoutReply = true
+        watchDetails = ""","watch_date":"2030-05-01T19:00:00","notify_once":false"""
+        mount(route = datedRoute)
+        compose.onNodeWithContentDescription("Повторные уведомления").performScrollTo().assertIsOff().performClick()
+        invoke(action("Следить за маршрутом"))
+        await { ShadowToast.getTextOfLatestToast() == "Подписка сохранена" }
+        assertEquals(2, count("GET"))
+        val request = JSONObject(postedWatches.single())
+        assertEquals(false, request.get("notify_once"))
+        assertEquals("2030-05-02T00:00:00", request.getString("watch_date"))
+    }
+
+    @Test fun lostDatedOptInAcknowledgementDoesNotConfirmAOneShotSubscription() {
+        exists = false
+        createCode = 503
+        commitCreateWithoutReply = true
+        watchDetails = ""","watch_date":"2030-05-01T19:00:00","last_notified_at":"2030-05-01T20:00:00","notify_once":true"""
+        mount(route = datedRoute)
+        compose.onNodeWithContentDescription("Повторные уведомления").performScrollTo().performClick()
+        invoke(action("Следить за маршрутом"))
+        await { shown(modeConflictText) }
+        assertEquals(2, count("GET"))
+        assertEquals(1, count("POST"))
+        assertEquals(null, ShadowToast.getTextOfLatestToast())
+        assertTrue(shown("Уже сообщили"))
+    }
+
+    @Test fun serverModeConflictDoesNotTriggerConfirmationRead() {
+        createCode = 409
+        createReply = """{"detail":{"code":"watch_mode_conflict"}}"""
+        watchDetails = ""","watch_date":"2030-05-01T19:00:00","notify_once":true"""
+        mount(route = datedRoute)
+        compose.onNodeWithContentDescription("Повторные уведомления").performScrollTo().performClick()
+        invoke(action("Следить за маршрутом"))
+        await { shown(modeConflictText) }
+        assertEquals(1, count("GET"))
+        assertEquals(1, count("POST"))
+        assertEquals(null, ShadowToast.getTextOfLatestToast())
     }
 
     @Test fun formKeepsPendingCreateAfterInvalidReadAndDoesNotRepeatPost() {

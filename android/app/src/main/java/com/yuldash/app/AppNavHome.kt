@@ -188,20 +188,15 @@ internal fun HomeRoute(
                 }
             },
             onShareRide = { ride ->
-                val rideTime = if (language == AppLanguage.Ba) ride.timeBa ?: ride.time else ride.time
-                // Красивая расшариваемая ссылка: откроется в приложении (deep-link) либо покажет
-                // веб-превью с OG-карточкой в WhatsApp/Telegram. Хост — из конфига, не localhost.
-                val link = "${BuildConfig.YULDASH_WEB_BASE_URL.trimEnd('/')}/r/${ride.id}"
-                val shareText = if (language == AppLanguage.Ba) {
-                    "Юлдаш: ${ride.from} → ${ride.to}, $rideTime, йөрөтөүсе ${ride.driver}, ${ride.price} ₽, буш урын: ${ride.seats}.\n$link"
-                } else {
-                    "Юлдаш: ${ride.from} → ${ride.to}, $rideTime, водитель ${ride.driver}, ${ride.price} ₽, свободно ${ride.seats} места.\n$link"
+                ApiClient.runIfUnchangedSession(homeSession) {
+                    if (isCurrentHomeDestination()) {
+                        shareRide(
+                            context,
+                            publicRideShareText(ride.id.toIntOrNull(), language),
+                            appTextFor(language, "Поделиться поездкой", "Сәфәр менән бүлешеү"),
+                        )
+                    }
                 }
-                shareRide(
-                    context = context,
-                    text = shareText,
-                    chooserTitle = if (language == AppLanguage.Ba) "Сәфәр менән бүлешеү" else "Поделиться поездкой"
-                )
             },
             onAdImpression = onAdImpression,
             onAdClick = onAdClick,

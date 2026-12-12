@@ -4,7 +4,7 @@ from sqlmodel import Session, select
 
 from app import services
 from app.db import engine
-from app.models import Notification, Ride, UserRole
+from app.models import Booking, Notification, Ride, UserRole
 from app.route_watch_dispatch import enqueue_route_watch
 from app.timeutil import utcnow
 
@@ -82,3 +82,24 @@ def test_watch_and_two_feeds_agree_on_free_seats_per_segment(client, user_factor
         assert feed.status_code == near.status_code == 200
         assert any(row["id"] == ride_id for row in feed.json()) == expected
         assert any(row["id"] == ride_id for row in near.json()["items"]) == expected
+
+    draft = {
+        "waypoints": "Ургаза", "seats_total": 3, "price": 500,
+        "depart_at": (utcnow() + timedelta(days=2)).isoformat() + "Z",
+    }
+    reverse = client.post("/rides", headers=driver["auth"], json={
+        **draft, "from_city": "Акъяр", "to_city": "Сибай",
+    })
+    assert reverse.status_code == 200, reverse.text
+    watched_users = {first["id"], tail["id"]}
+    assert {note.user_id for note in published_notices(reverse.json()["id"])}.isdisjoint(watched_users)
+
+    forward = client.post("/rides", headers=driver["auth"], json={
+        **draft, "from_city": "Сибай", "to_city": "Акъяр",
+    })
+    assert forward.status_code == 200, forward.text
+    published_id = forward.json()["id"]
+    assert {note.user_id for note in published_notices(published_id)} & watched_users == {first["id"]}
+    with Session(engine) as session:
+        assert session.exec(select(Booking).where(Booking.ride_id == published_id)).first() is None
+        assert session.get(Ride, published_id).seats_left == draft["seats_total"]
