@@ -106,7 +106,7 @@ export async function publicGuestBookingAndroidFlow(sc, { page, ride, route, pic
       event.path === ridePath && event.status === 200), "the ride was read through the isolated Android API");
     await AF.tapOptionAfter("Где садишься?", [pickup]);
     await AF.tapOptionAfter("Где выходишь?", [dropoff]);
-    await A.scrollTo(otherTraveler);
+    await A.scrollTo(otherTraveler, { bottom: 0.68, inScrollable: true });
     const toggle = otherSwitch();
     sc.check(toggle?.checked === "false", "the guest begins with a booking for themselves");
     A.tapXY(...A.center(toggle));
@@ -121,9 +121,9 @@ export async function publicGuestBookingAndroidFlow(sc, { page, ride, route, pic
     await A.waitFor(route);
     await checkRestoredStop(sc, "Где садишься?", pickup);
     await checkRestoredStop(sc, "Где выходишь?", dropoff);
-    await A.scrollTo(otherTraveler);
+    await A.scrollTo(otherTraveler, { bottom: 0.68, inScrollable: true });
     sc.check(otherSwitch()?.checked === "true", "the choice to book for another is retained");
-    await A.scrollTo(travelerLabel);
+    await A.scrollTo(travelerLabel, { bottom: 0.68, inScrollable: true });
     const field = nameField();
     sc.check(field && (!field.text || field.text === travelerLabel), "the restored form requests the name after sign-in");
     const wire = await wireSince(beforeLogin);
@@ -134,7 +134,7 @@ export async function publicGuestBookingAndroidFlow(sc, { page, ride, route, pic
   });
 
   const booking = await sc.step("Android submits one booking for the named traveler", async () => {
-    await A.scrollTo(travelerLabel);
+    await A.scrollTo(travelerLabel, { bottom: 0.68, inScrollable: true });
     const field = nameField();
     sc.check(field?.enabled === "true", "the authenticated name input is available");
     A.tapXY(...A.center(field));
