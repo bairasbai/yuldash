@@ -1164,7 +1164,7 @@ function OfferOverlay({
     );
   if ((order.pickup_fee_kop ?? 0) > 0)
     notes.push(appText(`Подача: ${kopExactLabel(order.pickup_fee_kop ?? 0)} тебе сверху, без комиссии`, `Килеп алыу: ${kopExactLabel(order.pickup_fee_kop ?? 0)} һиңә өҫтәмә, комиссияһыҙ`));
-  if (order.pickup_enroute) notes.push(appText("Тебе по пути — надбавка за подачу половинная", "Юл ыңғайы — килеп алыу өҫтәмәһе яртылаш"));
+  if (order.pickup_enroute) notes.push(appText("Тебе по пути", "Юл ыңғайы"));
   if ((order.weather_fee_kop ?? 0) > 0)
     notes.push(appText(`Тяжёлая дорога: +${kopExactLabel(order.weather_fee_kop ?? 0)}, без комиссии`, `Ауыр юл: +${kopExactLabel(order.weather_fee_kop ?? 0)}, комиссияһыҙ`));
   if ((order.options_fee_kop ?? 0) > 0)

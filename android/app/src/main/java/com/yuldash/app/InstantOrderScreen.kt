@@ -348,14 +348,14 @@ private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
                             parts.joinToString(" + "),
                             color = CanonMuted, fontSize = 12.sp,
                         )
-                        // Водителю по пути — дорога к пассажиру вдвое дешевле. Показываем
+                        // Водителю по пути — называем фактическую скидку. Показываем
                         // зелёным и со старой цифрой: выгоду надо назвать, иначе человек
                         // видит просто другое число и не понимает, что сэкономил.
                         if (estimate.pickupEnroute && estimate.pickupFullFee > estimate.pickupFee) {
                             Text(
                                 appText(
-                                    "Водителю по пути — дорога вдвое дешевле, было бы ${estimate.pickupFullFee} ₽",
-                                    "Йөрөтөүсегә юл ыңғайы — юл ике тапҡыр арзаныраҡ, ${estimate.pickupFullFee} һум булыр ине",
+                                    "Водителю по пути: ${estimate.pickupFee} ₽ вместо ${estimate.pickupFullFee} ₽",
+                                    "Йөрөтөүсегә юл ыңғайы: ${estimate.pickupFullFee} һум урынына ${estimate.pickupFee} һум",
                                 ),
                                 color = CanonGreen2, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             )
@@ -6746,7 +6746,7 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             )
         )
         if (order.pickupEnroute) add(
-            appText("Тебе по пути — надбавка за подачу половинная", "Юл ыңғайы — килеп алыу өҫтәмәһе яртылаш")
+            appText("Тебе по пути", "Юл ыңғайы")
         )
         if (order.weatherFeeKop > 0) add(
             appText(
