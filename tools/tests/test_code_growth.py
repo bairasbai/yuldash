@@ -48,7 +48,7 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr.decode(errors="replace"))
         if expected == 2:
             self.assertFalse(result.stdout)
-            return None
+            return result.stderr.decode()
         return json.loads(result.stdout)
 
     def test_unchanged_and_docs_only(self):
@@ -117,12 +117,24 @@ class GrowthTest(unittest.TestCase):
         self.check(expected=2)
 
     def test_link_is_not_followed(self):
-        link = self.root / "backend/app/link.py"
-        try:
-            link.symlink_to(self.root / SOURCE)
-        except OSError:
-            self.skipTest("Creating a symlink is not permitted here")
-        self.check(expected=2)
+        if os.name == "nt":
+            # The tracked file makes Git report the path even inside a junction.
+            name = SOURCE
+            link = (self.root / name).parent
+            target = link.rename(self.root / "linked-app")
+            command = ("$ErrorActionPreference = 'Stop'; "
+                       "New-Item -ItemType Junction -Path $env:YULDASH_SYNTHETIC_LINK "
+                       "-Target $env:YULDASH_SYNTHETIC_TARGET | Out-Null")
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                           check=True, capture_output=True, timeout=30,
+                           env={**self.env, "YULDASH_SYNTHETIC_LINK": str(link),
+                                "YULDASH_SYNTHETIC_TARGET": str(target)})
+            self.addCleanup(link.rmdir)
+        else:
+            name = "backend/app/link.py"
+            (self.root / name).symlink_to(self.root / SOURCE)
+
+        self.assertIn(f"Ссылка вместо исходника: {name!r}", self.check(expected=2))
 
     def test_git_symlink_is_rejected_without_os_link_privilege(self):
         oid = self.git("rev-parse", "HEAD:" + SOURCE).decode().strip()
