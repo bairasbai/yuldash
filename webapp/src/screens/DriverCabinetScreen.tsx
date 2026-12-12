@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import PriorityCard from "../components/PriorityCard";
 import { useLang } from "../i18n/lang";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { API_BASE, ApiError, getSessionGeneration } from "../api/client";
 import { bookingCommandOwner } from "../utils/bookingCommandStore";
 import { useDriverBookingDecisions } from "../utils/useDriverBookingDecisions";
 import {
@@ -255,17 +255,10 @@ export default function DriverCabinetScreen() {
     }
   }
 
-  /**
-   * Скинуть свою поездку в соседский чат. Половина пассажиров приходит
-   * не из ленты, а из «Ринат в WhatsApp кинул» — поэтому текст сразу
-   * готовый: маршрут, время, цена и ссылка.
-   */
-  async function shareRide(r: Ride) {
-    const when = formatWhen(r.depart_at, ru);
-    const text = appText(
-      `Еду ${r.from_city} → ${r.to_city}, ${when}. ${priceLabel(r.price, true)}, свободно мест: ${r.seats_left}. Юлдаш: https://yulbash.ru`,
-      `${r.from_city} → ${r.to_city} барам, ${when}. ${priceLabel(r.price, false)}, буш урын: ${r.seats_left}. Юлдаш: https://yulbash.ru`
-    );
+  async function shareRide(rideId: number) {
+    const link = `${API_BASE}/r/${rideId}${ru ? "" : "?lang=ba"}`;
+    // The public card checks visibility before showing any trip details.
+    const text = `${appText("Поездка в Юлдаше", "Юлдашта сәфәр")}\n${link}`;
     if (navigator.share) {
       try {
         await navigator.share({ title: "Юлдаш", text });
@@ -583,7 +576,7 @@ export default function DriverCabinetScreen() {
                     }}
                   />
                   <div className="driver-ride__row">
-                    <button type="button" className="driver-ride__ghost" onClick={() => void shareRide(r)}>
+                    <button type="button" className="driver-ride__ghost" onClick={() => void shareRide(r.id)}>
                       <IconShare size={18} /> {appText("Поделиться", "Бүлешеү")}
                     </button>
                   </div>

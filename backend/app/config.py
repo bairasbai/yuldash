@@ -2,7 +2,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Annotated, Self
 
-from pydantic import Field, SecretStr, StrictInt, field_validator, model_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, StrictInt, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_JWT_SECRET = "dev-secret-change-me"
@@ -975,6 +975,7 @@ class Settings(BaseSettings):
     # --- Прод-параметры ---
     media_base_url: str = "https://yulbash.ru"   # база для публичных URL медиа (фото/голос)
     public_base_url: str = "https://yulbash.ru"  # база публичных ссылок (live-ссылка /t/{token} в SMS близкому)
+    rideshare_public_pwa_origin: AnyHttpUrl = AnyHttpUrl("https://app.yulbash.ru")
     cors_origins: str = "*"                       # список origin через запятую; в проде сузить
     seed_demo: bool = True                        # демо-поездки в пустой БД (в проде выкл.)
 
@@ -1085,6 +1086,15 @@ class Settings(BaseSettings):
     @classmethod
     def _explicit_second_pilot_admission(cls, value: object) -> bool:
         return value is True or (isinstance(value, str) and value.casefold().strip() in {"true", "1", "yes", "on"})
+
+    @field_validator("rideshare_public_pwa_origin")
+    @classmethod
+    def _public_pwa_origin(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if (value.username is not None or value.password is not None or value.path not in (None, "/")
+                or value.query is not None or value.fragment is not None
+                or (value.scheme != "https" and value.host not in {"localhost", "127.0.0.1", "[::1]"})):
+            raise ValueError("Use an HTTPS PWA origin or an HTTP loopback origin for local checks")
+        return value
 
     @field_validator("chat_receipts_since", mode="before")
     @classmethod
