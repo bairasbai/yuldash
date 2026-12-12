@@ -106,10 +106,12 @@ export async function verifyPilotPublicationRefusals(sc, { pair, page, route, de
       const before = state();
       const offset = await wireFrom();
       if (pair === "A") {
+        const inputValues = selector => page.locator(selector).evaluateAll(inputs => inputs.map(input => input.value));
         const readInputs = async () => ({
-          fields: await page.locator(
-            "input[placeholder='Город или село'], input[type=datetime-local], input[type=number], input[placeholder='Например, Темясово']",
-          ).evaluateAll(inputs => inputs.map(input => input.value)),
+          endpoints: await inputValues("input[placeholder='Город или село']"),
+          departures: await inputValues("input[type=datetime-local]"),
+          price: await page.locator("input[type=number]").inputValue(),
+          stops: await inputValues("input[placeholder='Например, Темясово']"),
           seats: await page.locator("button[aria-label='Меньше'] + b").innerText(),
         });
         let valuesBefore;
@@ -118,9 +120,11 @@ export async function verifyPilotPublicationRefusals(sc, { pair, page, route, de
           afterSubmit: async () => {
             await page.getByText(message, { exact: true }).waitFor({ state: "visible" });
             const after = await readInputs();
-            sc.check(valuesBefore.fields.length === 4 + stops.length && valuesBefore.seats === "3" &&
+            sc.check(valuesBefore.endpoints.length === 2 && valuesBefore.seats === "3" &&
+              valuesBefore.departures[0] === P.localInput(depart.date) && valuesBefore.price === String(price) &&
+              JSON.stringify(valuesBefore.stops) === JSON.stringify(stops) &&
               JSON.stringify(after) === JSON.stringify(valuesBefore),
-            "PWA retains the endpoints, departure, seats, price and ordered stop inputs");
+            "PWA retains the endpoints, departure, seats, price and ordered stop inputs", { before: valuesBefore, after });
             const startNew = page.getByRole("button", { name: "Начать новую публикацию", exact: true });
             await startNew.click();
             await startNew.waitFor({ state: "hidden" });
