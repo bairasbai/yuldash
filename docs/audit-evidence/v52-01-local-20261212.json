@@ -336,5 +336,13 @@
     "states": ["empty SQLite", "feed request interrupted", "keyboard retry with HTTP 200"],
     "accessible_text_and_button": "verified in the Chromium accessibility tree",
     "screen_reader": "pending"
+  },
+  "pwa_independent_review": {
+    "reviewed_sha": "1033abeef",
+    "reviewer": "gpt-6.1-sol",
+    "scope": ["pwa_layout_probe", "pwa_feed_states"],
+    "result": "passed",
+    "verified": ["raw result hashes and checks", "PWA distribution hash", "probe logic and reported scope"],
+    "blockers_in_scope": []
   }
 }
