@@ -34,7 +34,7 @@ from .livepos import livepos_get
 from . import promo_ride
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
-    InstantOrderStatus as S, OfferDecline, Tariff, TripShare, TrustedContact, User,
+    InstantOrderStatus as S, Notification, OfferDecline, Tariff, TripShare, TrustedContact, User,
 )
 from .services import (member_since, pick_lang, sms_lang_of,
     blocked_user_ids, haversine_km, may_send_family_sms, push_bilingual, send_push,
@@ -2606,25 +2606,31 @@ def _settle_pickup_fee(session: Session, order: InstantOrder, driver_id: int) ->
     }
 
 
-def _notify_pickup_fee(session: Session, order: InstantOrder, before_kop: int) -> None:
-    """Сообщить доплату при назначении. Запись можно прочитать и после бесплатного окна."""
-    from .services import push_notification   # локальный импорт: в шапке был бы цикл
-    added_kop = int(order.pickup_fee_kop or 0) - int(before_kop or 0)
+def _stage_pickup_fee_notice(
+    session: Session, order: InstantOrder, settlement: dict, before_kop: int,
+) -> tuple[Notification, bool] | None:
+    """Записать доплату вместе с назначением; ограничение частоты относится к пушу."""
+    from .services import _notify_storm, stage_notification
+
+    added_kop = int(settlement.get("pickup_fee_kop") or 0) - before_kop
     if added_kop <= 0 or not order.passenger_id:
-        return
+        return None
     added = added_kop // 100
-    km = int(round(float(order.pickup_km or 0.0)))
-    push_notification(
+    km = int(round(float(settlement["pickup_km"])))
+    total = settlement["price_estimate"]
+    push = not _notify_storm(session, order.passenger_id, "instant", order.id)
+    note = stage_notification(
         session, order.passenger_id, "ride",
         "Машина едет издалека", "Машина алыҫтан килә",
         f"Подача: +{added} ₽. Условия отмены смотри в заказе. Первые "
         f"{settings.cancel_free_minutes} мин после назначения водителя отмена бесплатна. "
-        f"До тебя примерно {km} км, доплата водителю за дорогу. Итого {order.price_estimate} ₽.",
+        f"До тебя примерно {km} км, доплата водителю за дорогу. Итого {total} ₽.",
         f"Машина килеүе: +{added} һум. Кире алыу шарттарын заказда ҡара. Водитель тәғәйенләнгәндән "
         f"һуң тәүге {settings.cancel_free_minutes} минутта заказды бушлай кире алып була. "
-        f"Һиңә тиклем яҡынса {km} км, өҫтәмә хаҡ водителгә юл өсөн. Барлығы {order.price_estimate} һум.",
+        f"Һиңә тиклем яҡынса {km} км, өҫтәмә хаҡ водителгә юл өсөн. Барлығы {total} һум.",
         ref_kind="instant", ref_id=order.id,
     )
+    return note, push
 
 
 def transition(session: Session, order_id: int, actor: Actor, target: S,
@@ -2655,9 +2661,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     now = utcnow()
     values = {"status": target, f"{target.value}_at": now}
     pickup_fee_before = int(getattr(order, "pickup_fee_kop", 0) or 0)
+    pickup_settlement = {}
     if target == S.accepted:
         values.update(driver_id=user_id, current_offer_driver_id=None, offer_expires_at=None)
-        values.update(_settle_pickup_fee(session, order, user_id))
+        pickup_settlement = _settle_pickup_fee(session, order, user_id)
+        values.update(pickup_settlement)
     if target == S.arriving:
         # «Я на месте»: подача завершена → пошло ожидание (5 мин бесплатно, дальше платно).
         values["waiting_started_at"] = now
@@ -2683,16 +2691,21 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         .where(InstantOrder.id == order_id, InstantOrder.status == source)
         .values(**values)
     )
-    session.commit()
     if result.rowcount == 0:
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
+    pickup_notice = (_stage_pickup_fee_notice(session, order, pickup_settlement, pickup_fee_before)
+                     if pickup_settlement else None)
+    session.commit()
     if target == S.accepted:
         _cleanup_tried(order_id)
     fresh = session.get(InstantOrder, order_id)
     _notify_transition(session, fresh, target)
-    if target == S.accepted:
-        # После «Водитель найден», а не вместо: сначала главная новость, потом деньги.
-        _notify_pickup_fee(session, fresh, pickup_fee_before)
+    if pickup_notice is not None:
+        from .services import send_recorded_notification
+
+        note, push = pickup_notice
+        if push:
+            send_recorded_notification(session, note)
     return fresh
 
 
