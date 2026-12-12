@@ -1,0 +1,260 @@
+{
+  "requirement": "V52-01",
+  "master_plan": "V5.5",
+  "run": "mixed-5",
+  "source_sha": "6295540a204cf28193abd71ba396b4e2a52ae566",
+  "main_sha": "132e3c262c313ee53195fbab3d44a03ebd657b88",
+  "v5202_accepted_branch_sha": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+  "scope": "Русский, светлая тема, Chromium и Android API 35, один изолированный API и одна синтетическая SQLite",
+  "scenarios": [
+    {
+      "scenario": "V52-01-A-mixed-5-inbound",
+      "pair": "android-passenger+pwa-driver",
+      "direction": "inbound",
+      "route": {
+        "from": "Кусеево",
+        "to": "Сибай",
+        "stops": [
+          "Исянбетово (Баймакский р-н)",
+          "2-е Туркменево (Баймакский р-н)"
+        ]
+      },
+      "result": "failed",
+      "checks_passed": 7,
+      "failure_step": "refuse publication: backtracking",
+      "ride_id": null,
+      "booking_id": null,
+      "refusals": [],
+      "stand_run_id": "9026910786044641a27de901dfdf0664",
+      "provenance": {
+        "head": "6295540a204cf28193abd71ba396b4e2a52ae566",
+        "tracked_dirty": false,
+        "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+        "installed_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "built_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "apk_matches_build": true,
+        "android_serial": "emulator-5570",
+        "android_display": "Physical size: 1080x2340 / Physical density: 440"
+      },
+      "raw_result_sha256": "ab37cb9cc3bf0c32eb62d0788467fb86377765d59a1915a971375fc119463064"
+    },
+    {
+      "scenario": "V52-01-A-mixed-5-outbound",
+      "pair": "android-passenger+pwa-driver",
+      "direction": "outbound",
+      "route": {
+        "from": "Сибай",
+        "to": "Кусеево",
+        "stops": [
+          "Мукасово 2-е (Баймакский р-н)",
+          "Ахмерово (Баймакский р-н)"
+        ]
+      },
+      "result": "failed",
+      "checks_passed": 20,
+      "failure_step": "search by stops and open the card",
+      "ride_id": 1,
+      "booking_id": null,
+      "refusals": [
+        {
+          "kind": "backtracking",
+          "status": 400,
+          "ok": true
+        },
+        {
+          "kind": "wrong namesake",
+          "status": 400,
+          "ok": true
+        },
+        {
+          "kind": "closed second corridor",
+          "status": 403,
+          "ok": true
+        }
+      ],
+      "stand_run_id": "9026910786044641a27de901dfdf0664",
+      "provenance": {
+        "head": "6295540a204cf28193abd71ba396b4e2a52ae566",
+        "tracked_dirty": false,
+        "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+        "installed_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "built_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "apk_matches_build": true,
+        "android_serial": "emulator-5570",
+        "android_display": "Physical size: 1080x2340 / Physical density: 440"
+      },
+      "raw_result_sha256": "ba45492906e9a016a24797c82bad3a1343d8139f452da76acc128e1650d0fbaf"
+    },
+    {
+      "scenario": "V52-01-B-mixed-5-inbound",
+      "pair": "android-driver+pwa-passenger",
+      "direction": "inbound",
+      "route": {
+        "from": "Кусеево",
+        "to": "Сибай",
+        "stops": [
+          "Ахмерово (Баймакский р-н)",
+          "Мукасово 2-е (Баймакский р-н)"
+        ]
+      },
+      "result": "passed",
+      "checks_passed": 23,
+      "failure_step": null,
+      "ride_id": 3,
+      "booking_id": 1,
+      "refusals": [
+        {
+          "kind": "backtracking",
+          "status": 400,
+          "ok": true
+        },
+        {
+          "kind": "wrong namesake",
+          "status": 400,
+          "ok": true
+        },
+        {
+          "kind": "closed second corridor",
+          "status": 403,
+          "ok": true
+        }
+      ],
+      "stand_run_id": "9026910786044641a27de901dfdf0664",
+      "provenance": {
+        "head": "6295540a204cf28193abd71ba396b4e2a52ae566",
+        "tracked_dirty": false,
+        "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+        "installed_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "built_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "apk_matches_build": true,
+        "android_serial": "emulator-5570",
+        "android_display": "Physical size: 1080x2340 / Physical density: 440"
+      },
+      "raw_result_sha256": "2beb5e129c82c03979f56170167b99b0a61bd925330fe0b96a2db5006eab0fa7"
+    },
+    {
+      "scenario": "V52-01-B-mixed-5-outbound",
+      "pair": "android-driver+pwa-passenger",
+      "direction": "outbound",
+      "route": {
+        "from": "Сибай",
+        "to": "Кусеево",
+        "stops": [
+          "2-е Туркменево (Баймакский р-н)",
+          "Исянбетово (Баймакский р-н)"
+        ]
+      },
+      "result": "failed",
+      "checks_passed": 20,
+      "failure_step": "search by stops and open the card",
+      "ride_id": 2,
+      "booking_id": null,
+      "refusals": [
+        {
+          "kind": "backtracking",
+          "status": 400,
+          "ok": true
+        },
+        {
+          "kind": "wrong namesake",
+          "status": 400,
+          "ok": true
+        },
+        {
+          "kind": "closed second corridor",
+          "status": 403,
+          "ok": true
+        }
+      ],
+      "stand_run_id": "9026910786044641a27de901dfdf0664",
+      "provenance": {
+        "head": "6295540a204cf28193abd71ba396b4e2a52ae566",
+        "tracked_dirty": false,
+        "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+        "installed_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "built_apk_sha256": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+        "apk_matches_build": true,
+        "android_serial": "emulator-5570",
+        "android_display": "Physical size: 1080x2340 / Physical density: 440"
+      },
+      "raw_result_sha256": "8f19d316da343ea36ec6fdd4135ab66819527d92dd6ab0aa48e0c23e681d3d03"
+    }
+  ],
+  "database_bookings": [
+    {
+      "ride_id": 3,
+      "status": "pending",
+      "seats": 1,
+      "count": 1
+    }
+  ],
+  "android_flag_probe": {
+    "source_sha": "2734d975281711df13cb2ea6a0fe3d553fb9cede",
+    "raw_result_sha256": "fc75dcf7117319998a1135612245e163883710239255d867af86557a92debedc",
+    "idle_seconds": 45,
+    "observations": {
+      "after-sign-in": {
+        "state": "closed",
+        "rides": true,
+        "network": "Active default network: none",
+        "pid": 3187,
+        "wire": [
+          {
+            "path": "/config/features",
+            "status": 200,
+            "at": "2026-12-12T17:07:00.494Z"
+          }
+        ],
+        "cache": {
+          "at": "0",
+          "rides": false
+        }
+      },
+      "after-idle-and-home-tab": {
+        "state": "closed",
+        "rides": true,
+        "network": "Active default network: none",
+        "pid": 3187,
+        "wire": [],
+        "cache": {
+          "at": "0",
+          "rides": false
+        }
+      },
+      "after-background-resume": {
+        "state": "open",
+        "rides": true,
+        "network": "Active default network: none",
+        "pid": 3187,
+        "wire": [
+          {
+            "path": "/config/features",
+            "status": 200,
+            "at": "2026-12-12T17:08:37.664Z"
+          }
+        ],
+        "cache": {
+          "at": "1797095317464",
+          "rides": true
+        }
+      },
+      "after-process-restart": {
+        "state": "open",
+        "rides": true,
+        "network": "Active default network: none",
+        "pid": 3949,
+        "wire": [
+          {
+            "path": "/config/features",
+            "status": 200,
+            "at": "2026-12-12T17:08:45.947Z"
+          }
+        ],
+        "cache": {
+          "at": "1797095325682",
+          "rides": true
+        }
+      }
+    }
+  }
+}

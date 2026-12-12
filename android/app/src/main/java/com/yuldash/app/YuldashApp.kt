@@ -1326,6 +1326,10 @@ private fun YuldashAppContent() {
                     onContinue = { generation ->
                         if (vm.screen.value != Screen.Login || vm.privateNavigationRevision != loginRevision ||
                             !ApiClient.isCurrentSession(generation)) return@LoginScreen
+                        appScope.launch {
+                            if (ApiClient.isCurrentSession(generation) && FeatureFlags.automaticRefreshEnabled &&
+                                !FeatureFlags.current.known) FeatureFlags.refresh(context)
+                        }
                         sessionVersion++   // вход завершён → перечитать роль/мои заявки/контакты под новым токеном
                         prefs.markOnboardingCompleted()   // вошёл по ссылке, минуя вводные, — после перезапуска их не показываем
                         val destination = destinationAfterLogin

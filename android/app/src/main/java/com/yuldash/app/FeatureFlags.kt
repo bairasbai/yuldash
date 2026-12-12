@@ -9,10 +9,10 @@ package com.yuldash.app
 //
 // Правило безопасности одно: НЕИЗВЕСТНО → ВЫКЛЮЧЕНО. Первый запуск без сети, битый ответ,
 // незнакомое поле — человек увидит «скоро», а не экран, который упрётся в отказ сервера.
-// Попутки флага не имеют и не выключаются никогда.
+// Серверный флаг Попутки управляет новыми действиями. Доступ к оформленным поездкам проверяется отдельно.
 //
 // Кеш — только последнее подтверждение: новый процесс не открывает направления без сети.
-// Ошибка и таймаут закрывают всё, кроме попуток, даже после прежнего enabled-ответа.
+// Ошибка и таймаут закрывают новые действия, даже после прежнего enabled-ответа.
 // Флаги одинаковы для всех; обновление не содержит токена и личных данных.
 
 import android.content.Context
@@ -161,6 +161,7 @@ internal object FeatureFlags {
                     (lastAttemptAt > 0 && now >= lastAttemptAt && now - lastAttemptAt < RETRY_GAP_MS))) return
             lastAttemptAt = now
             val capturedNetwork = networkRevision
+            var readerCancelled = false
             try {
                 val reply = ApiClient.features()
                 reply.onSuccess { json ->
@@ -175,13 +176,17 @@ internal object FeatureFlags {
                     synchronized(this) { if (capturedNetwork == networkRevision) closeAfterFailure(context) }
                 }
             } catch (cancelled: CancellationException) {
+                readerCancelled = true
                 synchronized(this) { if (capturedNetwork == networkRevision) closeAfterFailure(context) }
                 throw cancelled
             } catch (_: Exception) {
                 synchronized(this) { if (capturedNetwork == networkRevision) closeAfterFailure(context) }
             } finally {
-                lastCompletedNetwork = capturedNetwork
-                completedAttempt++
+                // Отмена экрана не даёт результата читателям, которые ещё ждут этот mutex.
+                if (!readerCancelled) {
+                    lastCompletedNetwork = capturedNetwork
+                    completedAttempt++
+                }
                 mutableSettled.value = true
             }
         }

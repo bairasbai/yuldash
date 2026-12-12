@@ -50,6 +50,8 @@
 
 Для клиентской проверки V52-01 подними свежий изолированный стенд `tools/rideshare_e2e/qa_server.py` с `RSACC_PILOT_ROUTE_ORDER=1`. Этот режим задаёт учебные позиции первого коридора. Используй проверенных синтетических водителей. Для имитации входа через Telegram задай стенду синтетический `RSACC_TELEGRAM_SECRET`, а PWA при сборке — непустое синтетическое имя `VITE_TELEGRAM_BOT`. Сеть обоих клиентов разрешает только локальный стенд. Для ввода названий в Android заранее собери и установи на свой эмулятор тестовый `qa-uitext.jar` из [исходников оснастки](../tools/rideshare_e2e/uitext/src). До входа сверь адрес и базу стенда, сборки Android и PWA, ограничения сети и принадлежность эмулятора по [порядку изоляции тестов](agent-reliability.md#2-изоляция-тестов). Учебные позиции не применять в рабочей настройке.
 
+Для APK на эмуляторе закрепи `YULDASH_DEBUG_API_BASE_URL=http://127.0.0.1:8000` и `YULDASH_NATIVE_QA_PINNED_API=true`. Для модульных тестов Android с `MockWebServer` используй отдельный прогон с `YULDASH_NATIVE_QA_PINNED_API=false`. У каждого такого теста свой локальный адрес.
+
 ```powershell
 node tools/rideshare_e2e/s01.mjs A v5201-out-a pilot pilot-route-order outbound
 node tools/rideshare_e2e/s01.mjs B v5201-out-b pilot pilot-route-order outbound
