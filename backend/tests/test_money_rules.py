@@ -16,6 +16,7 @@ from datetime import timedelta
 
 import fakeredis
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from sqlmodel import Session, select
 
 from app.db import engine
@@ -23,7 +24,7 @@ from app import debt as debt_mod
 from app import instant_service as isv
 from app.config import settings
 from app.models import (
-    DriverProfile, InstantOrder, InstantOrderStatus as S, Tariff, User, UserRole,
+    DriverProfile, InstantOrder, InstantOrderStatus as S, Tariff, UserRole,
 )
 from app.timeutil import utcnow
 
@@ -300,6 +301,67 @@ def test_estimate_returns_surge_and_note(client, user_factory, fake_redis, surge
     expected = max(t_city.min_price,
                    isv.round_to_10((t_city.base + t_city.per_km * dist + t_city.per_min * eta) * t_city.k * 1.5))
     assert body["price"] == expected
+
+
+@pytest.mark.parametrize("failed_read", ["geo", "heartbeat"])
+def test_redis_read_failure_is_not_taxi_shortage(
+    client, user_factory, fake_redis, surge_demand, monkeypatch, failed_read,
+):
+    surge_demand(4)
+    _presence(fake_redis, UFA, 2)
+    pax = user_factory("SurgeReadFailure")
+    other = user_factory("SurgeEstimateDuringFailure")
+    route = _order_body(frm=UFA, to=(UFA[0] + 0.09, UFA[1]))
+
+    def estimate(rider):
+        result = client.post("/instant/estimate", headers=rider["auth"], json=route)
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    monkeypatch.setattr(settings, "surge_max_k", 1.5)
+    monkeypatch.setattr(settings, "surge_enabled", False)
+    base = estimate(pax)
+    monkeypatch.setattr(settings, "surge_enabled", True)
+    normal = estimate(pax)
+    assert normal["surge_k"] == 1.3 and normal["price"] > base["price"]
+
+    with monkeypatch.context() as outage:
+        if failed_read == "geo":
+            def broken_geo(*args, **kwargs):
+                raise RedisConnectionError("Synthetic GEO read failure")
+            outage.setattr(fake_redis, "geosearch", broken_geo)
+        else:
+            real_exists = fake_redis.exists
+
+            def broken_heartbeat(*keys):
+                if keys == ("presence:hb:90001",):
+                    raise RedisTimeoutError("Synthetic heartbeat read timeout")
+                return real_exists(*keys)
+            outage.setattr(fake_redis, "exists", broken_heartbeat)
+
+        after_failure = estimate(other)
+        assert after_failure["surge_k"] == 1.0
+        assert after_failure["surge_note"] is None
+        assert after_failure["price"] == base["price"]
+        # The prior expensive estimate must not keep a demand add-on during this failure.
+        reply = client.post("/instant/orders", headers=pax["auth"], json=route)
+        assert reply.status_code == 200, reply.text
+        order = reply.json()
+        try:
+            assert order["surge_k"] == 1.0
+            assert order["price_estimate"] == base["price"]
+            assert _db_order(order["id"]).surge_k == 1.0
+        finally:
+            _shift(order["id"], status=S.expired)
+
+    # Missing heartbeat keys and failed reads are different: successful empty supply
+    # still uses the existing demand scale, and reconnect does not leave the flag off.
+    recovered = estimate(other)
+    assert recovered["surge_k"] == normal["surge_k"]
+    assert recovered["price"] == normal["price"]
+    fake_redis.delete("presence:hb:90000", "presence:hb:90001")
+    confirmed_empty = estimate(other)
+    assert confirmed_empty["surge_k"] == 1.5
 
 
 def test_estimate_calm_no_note(client, user_factory, fake_redis):
