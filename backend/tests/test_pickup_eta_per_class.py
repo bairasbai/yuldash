@@ -18,7 +18,7 @@ import fakeredis
 import pytest
 from sqlmodel import Session, select
 
-from app import instant_service as isv
+from app import instant_service as isv, pricing
 from app.db import engine
 from app.models import DriverProfile, UserRole
 
@@ -57,14 +57,18 @@ def _online_at(client, user_factory, coord, *, available: str, enabled: str, nam
     return d
 
 
-def _estimate(client, pax):
+def _estimate_payload(client, pax, category="standard"):
     r = client.post("/instant/estimate", headers=pax["auth"], json={
         "from_lat": ORIG[0], "from_lng": ORIG[1],
         "to_lat": DEST[0], "to_lng": DEST[1],
-        "from_text": "Баймак", "to_text": "Сибай",
+        "from_text": "Баймак", "to_text": "Сибай", "category": category,
     })
     assert r.status_code == 200, r.text
-    return {o["category"]: o for o in r.json()["options"]}
+    return r.json()
+
+
+def _estimate(client, pax):
+    return {o["category"]: o for o in _estimate_payload(client, pax)["options"]}
 
 
 def test_эконом_рядом_бизнес_далеко_минуты_разные(client, user_factory, fake_redis):
@@ -79,6 +83,7 @@ def test_эконом_рядом_бизнес_далеко_минуты_разн
     далеко = opts["business"]["pickup_eta_min"]
     assert близко is not None and далеко is not None, opts
     assert близко < далеко, f"эконом рядом должен подъехать раньше бизнеса за городом: {opts}"
+    assert _estimate_payload(client, pax, "business")["pickup_eta_min"] == далеко
 
 
 def test_класса_рядом_нет_минут_не_выдумываем(client, user_factory, fake_redis):
@@ -107,6 +112,55 @@ def test_выключенный_класс_минут_не_даёт(client, user
     assert opts["comfort"]["pickup_eta_min"] is None, (
         "класс выключен водителем — подбор его не берёт, витрина обещать не может"
     )
+
+
+@pytest.mark.parametrize("status", ["offered", "accepted", "arriving", "onboard"])
+@pytest.mark.parametrize("spare", [False, True], ids=["alone", "farther-free-car"])
+def test_estimate_does_not_promise_pickup_from_busy_driver(
+    client, user_factory, fake_redis, monkeypatch, status, spare,
+):
+    """Самая близкая машина с активным заказом или оффером не определяет минуты подачи."""
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35.0, 30.0))
+    monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    monkeypatch.setattr(isv, "winter_road_kind", lambda *_: "")
+    monkeypatch.setattr(isv, "surge_k_for", lambda *_: 1.0)
+    monkeypatch.setattr(isv, "night_k_for", lambda *_: 1.0)
+    driver = _online_at(client, user_factory, ORIG, available="economy", enabled="economy", name="Ближе")
+    if spare:
+        _online_at(client, user_factory, FAR10, available="economy", enabled="economy", name="Свободен дальше")
+    pax, other = user_factory("Текущий пассажир"), user_factory("Следующий пассажир")
+    before = _estimate_payload(client, other)
+    assert before["pickup_eta_min"] == 1
+    expected_farther_eta = max(1, round(isv.haversine_km(*ORIG, *FAR10) / isv.settings.instant_avg_speed_kmh * 60))
+    assert expected_farther_eta > 1
+    created = client.post("/instant/orders", headers=pax["auth"], json={
+        "from_lat": ORIG[0], "from_lng": ORIG[1],
+        "to_lat": DEST[0], "to_lng": DEST[1],
+    })
+    assert created.status_code == 200, created.text
+    oid = created.json()["id"]
+    offer = client.get("/instant/driver/offer", headers=driver["auth"])
+    assert offer.status_code == 200 and offer.json()["offer"]["id"] == oid
+    result = created.json()
+    if status != "offered":
+        for action, expected in [("accept", "accepted"), ("arrived", "arriving"), ("onboard", "onboard")]:
+            response = client.post(f"/instant/orders/{oid}/{action}", headers=driver["auth"])
+            assert response.status_code == 200, response.text
+            result = response.json()
+            if expected == status:
+                break
+    assert result["status"] == status
+    assert isv.presence_alive(fake_redis, driver["id"]), "геопозиция должна оставаться свежей"
+
+    after = _estimate_payload(client, other)
+    selected = next(o for o in after["options"] if o["category"] == "standard")
+    expected = expected_farther_eta if spare else None
+    assert (after["pickup_eta_min"], selected["pickup_eta_min"]) == (expected, expected)
+    # Только подсказка: тариф, сумма и длительность самого маршрута не меняются.
+    for key in ("price", "ride_price", "pickup_fee", "eta_min", "distance_km"):
+        assert after[key] == before[key], key
+    before_prices = [(o["category"], o["price"], o["pickup_fee"]) for o in before["options"]]
+    assert [(o["category"], o["price"], o["pickup_fee"]) for o in after["options"]] == before_prices
 
 
 def test_без_редиса_поле_просто_пустое(client, user_factory):
