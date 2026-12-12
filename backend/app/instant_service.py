@@ -3255,14 +3255,7 @@ def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
         est["price"] = est["ride_price"] + компенсации
     session.execute(
         update(InstantOrder).where(InstantOrder.id == order.id, InstantOrder.status == S.scheduled)
-        .values(price_estimate=est["price"], ride_price=est.get("ride_price", est["price"]),
-                ride_base_price=est.get("base_price", 0) or est.get("ride_price", est["price"]),
-                pickup_fee_kop=int(est.get("pickup_fee", 0)) * 100,
-                pickup_km=float(est.get("pickup_km", 0.0)),
-                pickup_pending=bool(est.get("pickup_pending", False)),
-                options_fee_kop=int(est.get("options_fee", 0)) * 100,
-                weather_fee_kop=int(est.get("weather_fee", 0)) * 100,
-                weather_kind=str(est.get("weather_kind", ""))[:16],
+        .values(**price_fields(est),
                 distance_km=est["distance_km"],
                 eta_min=est["eta_min"], tariff_id=est["tariff_id"], surge_k=est["surge_k"],
                 pricing_k=est.get("pricing_k", est["surge_k"]))
