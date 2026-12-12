@@ -1214,7 +1214,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
                   profile: Optional[DriverProfile] = None, trips_count: int = 0,
                   accepted_booking_id: int | None = None, hide_segment: bool = False,
                   traveler_ride: Optional[Ride] = None, publication_restricted: bool = False,
-                  pilot: rideshare_pilot_route.PilotRoute | None = None) -> ResponseOut:
+                  pilot: rideshare_pilot_route.PilotCorridors | None = None) -> ResponseOut:
     """Карточка отклика глазами КОНКРЕТНОГО смотрящего: can_counter/can_accept зависят от того,
     чей сейчас ход. Без этого обе стороны видели бы активные кнопки одновременно и жали их
     вслепую — «принять» свою же цену для торга бессмысленно."""

@@ -129,6 +129,9 @@ class Settings(BaseSettings):
     rideshare_detour_osrm_max_snap_meters: int | None = Field(default=None, gt=0)
     rideshare_pilot_only: bool = False
     rideshare_pilot_stop_order: dict[str, StrictInt] = Field(default_factory=dict)
+    rideshare_pilot_second_enabled: bool = False
+    # Parse separately so a malformed second corridor cannot prevent the first from starting.
+    rideshare_pilot_second_stop_order: str = Field(default="", repr=False)
     rideshare_pilot_detour_seconds: dict[str, Annotated[StrictInt, Field(gt=0)]] = Field(default_factory=dict)
     rideshare_pilot_detour_limit_minutes: int | None = Field(default=None, ge=30, le=40)
     rideshare_edit_stops_enabled: bool = False
@@ -1077,6 +1080,11 @@ class Settings(BaseSettings):
         if any(junctions[ranks[stop]] != 1 for stop in branches):
             raise ValueError("Each pilot detour must share its rank with exactly one non-detour junction")
         return self
+
+    @field_validator("rideshare_pilot_second_enabled", mode="before")
+    @classmethod
+    def _explicit_second_pilot_admission(cls, value: object) -> bool:
+        return value is True or (isinstance(value, str) and value.casefold().strip() in {"true", "1", "yes", "on"})
 
     @field_validator("chat_receipts_since", mode="before")
     @classmethod
