@@ -37,6 +37,8 @@ import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
 import { JointDetourCapActions } from "../components/JointDetourCapActions";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
+import { DriverDetourRefusal } from "../components/DriverDetourRefusal";
+import type { RefusalDecision } from "../api/driverDetourRefusal";
 import { detourKinds, type DetourKind } from "../api/bookingDetour";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
@@ -442,6 +444,13 @@ export default function ActiveTripScreen() {
     void syncBookingDetails(Boolean(acceptedKind));
     void tickTrip();
   }, [bookingId, sessionGeneration, syncBookingDetails, tickTrip]);
+
+  const onDriverRefusalChanged = useCallback((acceptedKind: DetourKind | undefined, decision: RefusalDecision) => {
+    if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+    if (decision === "cancel_without_penalty") applyCancelledState();
+    refreshOwnBookings();
+    onFallbackChanged(acceptedKind);
+  }, [applyCancelledState, bookingId, onFallbackChanged, refreshOwnBookings, sessionGeneration]);
 
   /**
    * Ответ на «Сел» / «Отменить» водителя — сразу на экран. Это ответ самого действия, а не
@@ -1092,6 +1101,10 @@ export default function ActiveTripScreen() {
         trip?.driver_phase !== "departed" && (!trip || details.role === trip.role) &&
         <DetourFallbackOffer bookingId={bookingId} role={details.role} meetingVersion={details.meeting_version}
           onChanged={onFallbackChanged} />}
+      {(!trip || details.role === trip.role) && <DriverDetourRefusal bookingId={bookingId} role={details.role}
+        canCheckCurrent={details.route_detour === true && st === "confirmed" && details.status === "confirmed" &&
+          trip?.driver_phase !== "departed"}
+        scope={JSON.stringify([st, details.meeting_version, trip?.driver_phase])} onChanged={onDriverRefusalChanged} />}
 
       {/* RS-03 А/Б: своё точное место встречи — пассажир меняет/предлагает и отзывает. */}
       {details.role === "passenger" && trip?.role !== "driver" && <>

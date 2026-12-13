@@ -24,6 +24,7 @@ export interface BookingDetourState {
   owner_answers?: Partial<Record<DetourKind, DetourOwnerAnswerTarget>>;
   cap_mode?: unknown;
   joint_cap_enabled?: unknown;
+  driver_refusal_enabled?: unknown;
   shortfall_cancel_available?: unknown;
   shortfall_cover_consent_enabled?: unknown;
   shortfall_junction_preview_enabled?: unknown;

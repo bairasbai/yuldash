@@ -98,6 +98,7 @@ const ALL_SUITES = [
   { test: "owner-bank-test", src: null, out: null, bundle: false },
   { test: "driver-stage-retry-test", src: null, out: null, bundle: false },
   { test: "detour-fallback-offer-test", src: null, out: null, bundle: false },
+  { test: "driver-detour-refusal-test", src: null, out: null, bundle: false },
   { test: "detour-owner-answer-test", src: null, out: null, bundle: false },
   { test: "shortfall-cover-consent-test", src: null, out: null, bundle: false },
   { test: "detour-duty-recovery-test", src: null, out: null, bundle: false },

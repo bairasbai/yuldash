@@ -5,6 +5,7 @@ import type { TripStatus } from "../api/family";
 import type { BookingMode } from "../api/bookings";
 import { purgePassengerTripStatusActions } from "./outboxStore";
 import type { DetourOwnerOutcome } from "../api/detourOwnerAnswers";
+import type { RefusalCommand, RefusalIdentity, RefusalRole } from "../api/driverDetourRefusal";
 import type { RideSeriesIntent, RideSeriesResult } from "./rideSeriesIntent";
 
 type State = "unknown" | "applied" | "rejected" | "closed_no_effect";
@@ -521,6 +522,53 @@ export function releaseShortfallCoverCommand(owner: BookingCommandOwner, command
   }));
 }
 
+export interface SavedDriverRefusal {
+  bookingId: number;
+  role: RefusalRole;
+  identity: RefusalIdentity;
+  attempt?: RefusalCommand;
+}
+
+function driverRefusalTransaction<T>(
+  owner: BookingCommandOwner, edit: (rows: SavedDriverRefusal[]) => Edit<T, SavedDriverRefusal>, requireCurrent = true,
+) {
+  return transaction(owner, edit, requireCurrent, JSON.stringify(["booking.detour_driver_refusal", owner.namespace]));
+}
+
+export function readDriverRefusal(owner: BookingCommandOwner, bookingId: number, role: RefusalRole) {
+  return driverRefusalTransaction(owner, rows => ({ result: rows.find(row => row.bookingId === bookingId && row.role === role) }));
+}
+
+export function rememberDriverRefusal(
+  owner: BookingCommandOwner, bookingId: number, role: RefusalRole, identity: RefusalIdentity, attempt?: RefusalCommand,
+) {
+  return driverRefusalTransaction<SavedDriverRefusal | undefined>(owner, rows => {
+    const existing = rows.find(row => row.bookingId === bookingId && row.role === role);
+    if (existing?.attempt || (existing && existing.identity.revision > identity.revision)) return { result: undefined };
+    if (!attempt && existing?.identity.refusal_id === identity.refusal_id &&
+        existing.identity.revision === identity.revision && existing.identity.kind === identity.kind) return { result: existing };
+    const updated = rows.filter(row => row !== existing);
+    if (updated.length >= MAX_SLOTS) {
+      const oldest = updated.findIndex(row => !row.attempt);
+      if (oldest < 0) return { result: undefined };
+      updated.splice(oldest, 1);
+    }
+    // Store no stop, price or account-wide action. Recovery can only read this booking's exact receipt.
+    const saved = { bookingId, role, identity: { refusal_id: identity.refusal_id, revision: identity.revision, kind: identity.kind }, attempt };
+    return { result: saved, updated: [...updated, saved] };
+  });
+}
+
+export function settleDriverRefusal(owner: BookingCommandOwner, saved: SavedDriverRefusal) {
+  return driverRefusalTransaction(owner, rows => {
+    const current = rows.find(row => row.bookingId === saved.bookingId && row.role === saved.role);
+    if (!current?.attempt || !saved.attempt || JSON.stringify(current.attempt) !== JSON.stringify(saved.attempt)) {
+      return { result: false };
+    }
+    return { result: true, updated: rows.map(row => row === current ? { ...row, attempt: undefined } : row) };
+  });
+}
+
 function legacyPassengerGenerationTransaction<T>(
   owner: BookingCommandOwner, edit: (rows: string[]) => Edit<T, string>, requireCurrent = true,
 ) {
@@ -562,5 +610,6 @@ export async function purgeBookingCommands(owner: BookingCommandOwner): Promise<
     cardConfirmationTransaction(owner, () => ({ result: undefined, updated: null }), false),
     detourOwnerTransaction(owner, () => ({ result: undefined, updated: null }), false),
     shortfallCoverTransaction(owner, () => ({ result: undefined, updated: null }), false),
+    driverRefusalTransaction(owner, () => ({ result: undefined, updated: null }), false),
   ]);
 }

@@ -34,6 +34,7 @@ import {
 } from "../api/bookings";
 import { DriverProposalAnswer } from "./DriverProposalAnswer";
 import { DetourFallbackOffer } from "./DetourFallbackOffer";
+import { DriverDetourRefusal } from "./DriverDetourRefusal";
 import type { DetourKind } from "../api/bookingDetour";
 import { LoadingList } from "./States";
 import { IconProfile, IconStar } from "./Icons";
@@ -343,6 +344,10 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                   {st === CONFIRMED && b.route_detour &&
                     <DetourFallbackOffer bookingId={b.booking_id} role="driver" meetingVersion={b.meeting_version}
                       onChanged={kind => onFallbackChanged(b.booking_id, kind)} />}
+                  <DriverDetourRefusal bookingId={b.booking_id} role="driver"
+                    canCheckCurrent={st === CONFIRMED && b.route_detour === true}
+                    scope={JSON.stringify([st, b.meeting_version])}
+                    onChanged={kind => onFallbackChanged(b.booking_id, kind)} />
                   <JointDetourCapActions key={`${session}:${b.booking_id}:joint-cap`} bookingId={b.booking_id} role="driver"
                     revision={JSON.stringify([st, b.meeting_version])} canCheckCurrent={b.route_detour === true} />
 

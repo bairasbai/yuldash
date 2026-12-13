@@ -79,7 +79,7 @@ internal fun rememberDriverRefusalCard(
     suspend fun preview(): Result<DriverRefusalState?> {
         val fresh = if (enabled()) DriverRefusalApi.state(bookingId, generation) else Result.success(null)
         if (current()) {
-            readFailed = fresh.isFailure && (state != null || readFailed)
+            readFailed = fresh.isFailure && enabled()
             state = fresh.getOrNull().takeIf { enabled() }
             if (picked?.command?.permitted(state) != true) picked = null
         }
@@ -135,7 +135,7 @@ internal fun rememberDriverRefusalCard(
             if (!current()) return
             if (previous.isFailure) {
                 state = null
-                readFailed = saved != null || readFailed
+                readFailed = enabled() || saved != null
                 return
             }
             val command = previous.getOrNull()
@@ -224,7 +224,7 @@ internal fun rememberDriverRefusalCard(
             if (selected != null) DriverRefusalConfirmation(selected, onDismiss = { picked = null }) {
                 submit(selected.command, repeat = false)
             }
-            val visible = pending != null || targets.isNotEmpty() || saved != null || readFailed ||
+            val visible = pending != null || targets.isNotEmpty() || saved != null || readFailed || busy && enabled() ||
                 actionsAllowed && recovery == RefusalRecovery.Changed
             Box(Modifier.tripAuthorityDraw(::current)) {
                 AnimatedVisibility(visible) {
