@@ -28,6 +28,9 @@ from app.rideshare_bank_models import (
 )
 from app.rideshare_bank_recipient import BankRecipientScope, save_bank_recipient
 from app.rideshare_codriver_models import RideCodriverInvitation
+from app.rideshare_detour_cases import INCIDENT_TYPE as DETOUR_REVIEW
+from app.rideshare_detour_duty_models import DetourReviewFollowup
+from app.rideshare_detour_owner_models import DetourOwnerResponse
 from app.timeutil import utcnow
 
 
@@ -196,6 +199,19 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
                                  status="resolved", resolved_by=uid)
         s.add(foreign_inc); s.commit(); s.refresh(foreign_inc)
         foreign_inc_id = foreign_inc.id
+        detour_review = M.Incident(reporter_id=oid, respondent_id=other2.id, type=DETOUR_REVIEW,
+                                   status="under_review")
+        detour_report = M.Incident(reporter_id=uid, respondent_id=oid, type=DETOUR_REVIEW,
+                                   status="under_review")
+        s.add_all([detour_review, detour_report])
+        s.flush()
+        detour_review_id = detour_review.id
+        s.add(DetourReviewFollowup(incident_id=detour_review_id, responsible_id=uid, handoff_to_id=other2.id,
+                                  accepted_at=utcnow(), handoff_offered_at=utcnow()))
+        s.add(DetourOwnerResponse(key_hash=uuid4().hex, incident_id=detour_report.id, owner_id=uid,
+                                  kind="pickup", proposal_version=1, boarding_at=utcnow(), version=1,
+                                  outcome="cannot_verify", effect="under_review", contact_claimed=False,
+                                  responded_at=utcnow()))
         # --- G1: трекинг-ссылка МОЕЙ посылки (contact_id=NULL → ловится только по parcel_id) ---
         s.add(M.TripShare(parcel_id=parcel.id, token="del-parcel-share-token-123456"))
         s.commit()
@@ -323,6 +339,8 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
     with Session(engine) as s:
         assert s.get(User, uid) is None                 # аккаунт удалён
         assert s.get(User, oid) is not None             # чужой пользователь цел
+        retained = s.get(DetourReviewFollowup, detour_review_id)
+        assert retained is not None and retained.responsible_id is None and retained.handoff_to_id is None
         assert s.get(RideCodriverInvitation, owned_invitation_id) is None
         foreign_invitation = s.get(RideCodriverInvitation, received_invitation_id)
         assert foreign_invitation is not None and foreign_invitation.invitee_id is None

@@ -850,7 +850,13 @@ def read_detour_followup(
 
 
 def _resolve_detour_case(session: Session, incident_id: int, body: ResolveIn, moderator: User) -> IncidentOut:
-    inc = rideshare_detour_cases.lock_case(session, incident_id)
+    moderator_id, auth_epoch = moderator.id, moderator.auth_epoch
+    inc, users = rideshare_detour_duty.lock_moderation_scope(
+        session, incident_id, moderator_id, notify_participants=True,
+    )
+    moderator = users.get(moderator_id)
+    if moderator is None or moderator.role != UserRole.admin or moderator.auth_epoch != auth_epoch:
+        raise herr(403, "Нужны права администратора.", "Администратор хоҡуҡтары кәрәк.")
     rideshare_detour_cases.require_revision(inc, body.expected_detour_revision)
     if inc.status not in ("under_review", "appealed"):
         raise herr(409, "Спор уже решён", "Бәхәс хәл ителгән инде")
@@ -916,6 +922,10 @@ def _resolve_disruption(session: Session, incident_id: int, body: ResolveIn, mod
 @router.post("/admin/incidents/{incident_id}/resolve", response_model=IncidentOut)
 def resolve_incident(incident_id: int, body: ResolveIn,
                      user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
+    # Заезд берёт блокировки пользователей до дела, как отзыв роли и удаление аккаунта.
+    incident_type = session.exec(select(Incident.type).where(Incident.id == incident_id)).first()
+    if incident_type == rideshare_detour_cases.INCIDENT_TYPE:
+        return _resolve_detour_case(session, incident_id, body, user)
     # Блокируем строку спора ДО проверки статуса — тот же приём, что у admin_resolve_report
     # в routers/safety.py (N8, независимое ревью leaf-3.1). Без лока два одновременных клика
     # «Подтвердить» (двойной тап админа / авто-ретрай при плохой связи) оба читают ещё не
@@ -931,8 +941,6 @@ def resolve_incident(incident_id: int, body: ResolveIn,
     ).first()
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
-    if inc.type == rideshare_detour_cases.INCIDENT_TYPE:
-        return _resolve_detour_case(session, incident_id, body, user)
     if inc.type == rideshare_disruption.INCIDENT_TYPE:
         return _resolve_disruption(session, incident_id, body, user)
     # Идемпотентность: уже решённый спор повторно не «дорешать» (двойной тап/ретрай иначе добавил бы страйк дважды).

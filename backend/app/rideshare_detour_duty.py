@@ -166,16 +166,19 @@ def available_reserves(session: Session, incident_id: int, admin_id: int) -> lis
     return [Reserve(id=admin.id, name=admin.name) for admin in admins]
 
 
-def _lock_action_scope(session: Session, incident_id: int, actor_id: int, action: Action) -> tuple[Incident, dict]:
+def lock_moderation_scope(
+    session: Session, incident_id: int, actor_id: int, *,
+    notify_participants: bool = False, reserve_id: int | None = None,
+) -> tuple[Incident, dict[int, User]]:
     sqlite = session.get_bind().dialect.name == "sqlite"
     incident = cases.lock_case(session, incident_id) if sqlite else get_case(session, incident_id)
     if incident.type != cases.INCIDENT_TYPE:
         raise herr(404, "Разбор заезда не найден", "Өҫтәмә инеү тикшереүе табылманы")
     ids = {actor_id}
-    if isinstance(action, Schedule):
+    if notify_participants:
         ids.update(uid for uid in (incident.reporter_id, incident.respondent_id) if uid is not None)
-    if isinstance(action, OfferHandoff):
-        ids.add(action.reserve_id)
+    if reserve_id is not None:
+        ids.add(reserve_id)
     query = select(User).where(User.id.in_(ids)).order_by(User.id).execution_options(populate_existing=True)
     # User → Incident, the same order used by account deletion and role revocation.
     if not sqlite:
@@ -246,7 +249,10 @@ def _stage_delay(session: Session, incident: Incident, followup: DetourReviewFol
 
 
 def apply(session: Session, incident_id: int, actor_id: int, auth_epoch: int, action: Action) -> Incident:
-    incident, users = _lock_action_scope(session, incident_id, actor_id, action)
+    incident, users = lock_moderation_scope(
+        session, incident_id, actor_id, notify_participants=isinstance(action, Schedule),
+        reserve_id=action.reserve_id if isinstance(action, OfferHandoff) else None,
+    )
     actor = users.get(actor_id)
     if not _eligible(actor, incident) or actor.auth_epoch != auth_epoch:
         raise herr(403, "Разбор ведёт дежурный вне поездки", "Тикшереүҙе сәфәрҙә ҡатнашмаған дежур кеше алып бара")

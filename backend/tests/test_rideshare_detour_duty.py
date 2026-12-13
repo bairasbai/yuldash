@@ -1,6 +1,7 @@
 """Detour reviews keep their status and evidence during a confirmed duty transfer."""
 
 from datetime import datetime, timedelta, timezone
+from threading import Event
 
 import pytest
 from sqlmodel import Session
@@ -9,6 +10,7 @@ from app import rideshare_detour_duty as duty
 from app.db import engine
 from app.models import Booking, Incident, User, UserRole
 from app.rideshare_detour_duty_models import DetourReviewFollowup
+from app.routers import auth, incidents
 from app.routers.auth import _complete_login
 from test_rideshare_detour_agreement import trip as trip
 from test_rideshare_detour_cases import _change, _decision, _notice_count
@@ -245,3 +247,44 @@ def test_erasure_and_handoff_cannot_leave_the_erased_reserve_assigned(client, au
         followup = session.get(DetourReviewFollowup, case_id)
         assert followup.responsible_id == (None if handoff.status_code == 200 else admin["id"])
         assert followup.handoff_to_id is None
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+def test_role_revocation_and_resolution_lock_the_duty_user_before_the_case(
+    client, automatic_case, user_factory, monkeypatch,
+):
+    _, owner, _, case_id = automatic_case
+    admin = _admin(user_factory)
+    assert _followup(client, admin, case_id, 0, "claim").status_code == 200
+    monkeypatch.setattr(auth.settings, "admin_phones", "")
+    monkeypatch.setattr(auth.settings, "admin_telegram_chat_id", "")
+    resolving = Event()
+    role_locked = Event()
+    original_resolve = incidents._resolve_detour_case
+    original_clear = auth.clear_assignment_for_user
+
+    def pause_resolve(*args, **kwargs):
+        resolving.set()
+        assert role_locked.wait(timeout=10)
+        return original_resolve(*args, **kwargs)
+
+    def mark_role_lock(*args, **kwargs):
+        role_locked.set()
+        return original_clear(*args, **kwargs)
+
+    def revoke():
+        assert resolving.wait(timeout=10)
+        with Session(engine) as session:
+            actor = session.get(User, admin["id"])
+            _complete_login(session, actor, "", auth_method="telegram", telegram_proof=(actor.telegram_id, None))
+            return actor.role
+
+    monkeypatch.setattr(incidents, "_resolve_detour_case", pause_resolve)
+    monkeypatch.setattr(auth, "clear_assignment_for_user", mark_role_lock)
+    resolved, role = _race(lambda: _decision(client, admin, case_id, 1), revoke)
+    assert resolved.status_code == 403, resolved.text
+    assert role == UserRole.passenger
+    case = _case(client, owner, case_id)
+    assert case["status"] == "under_review"
+    assert case["detour_revision"] == 2
+    assert case["detour_followup"]["assigned"] is False
