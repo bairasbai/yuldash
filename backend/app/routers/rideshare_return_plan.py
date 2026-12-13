@@ -233,7 +233,7 @@ def return_plan(
     rows = _public_candidates(session, user, body, end, now)
     pilot = active_policy(entry)
     options = [
-        trip for ride in visible_rides(rows[:SCAN_LIMIT], user, session)
+        trip for ride in visible_rides(rows[:SCAN_LIMIT], user, session, women_only="women" in body.conditions)
         if pilot is None or pilot.allows_route(ride)
         if (fit := stop_search.route_fit(ride, pickups, drops, entry, strict=True)).ok
         for trip in _segments(ride, fit, body.seats, start, end, now, entry)

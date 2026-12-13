@@ -318,3 +318,96 @@ def test_accepted_second_driver_must_stay_eligible_for_a_new_booking(client, mem
     with Session(engine) as session:
         assert not session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all()
         assert session.get(RideCodriverInvitation, key).status == "accepted"
+
+
+def test_accepted_crew_is_public_without_contacts_but_existing_booking_survives_closing(client, members, monkeypatch):
+    owner = members("Имя основного")
+    second = members("Имя второго")
+    passenger = members("Пассажир", role=UserRole.passenger)
+    outsider = members("Посторонний", role=UserRole.passenger)
+    ride_id = _ride(owner)
+    key, response = _invite(client, owner, ride_id, second["phone"])
+    assert response.status_code == 202
+    [offer] = _inbox(client, second)
+    assert client.get(f"/rides/{ride_id}").json()["codriver"] is None
+    assert _answer(client, second, key, offer["terms_version"]).status_code == 200
+
+    route = {"from_city": SIBAY, "to_city": KUSEEVO}
+    direct = client.get(f"/rides/{ride_id}")
+    assert direct.status_code == 200, direct.text
+    expected_driver = {"name": "Имя второго", "verified": True}
+    assert direct.json()["codriver"] == expected_driver
+    assert direct.json()["driver_name"] == "Имя основного"
+    assert second["phone"] not in direct.text and key not in direct.text
+    assert next(row for row in client.get("/rides", params=route).json() if row["id"] == ride_id)["codriver"] == expected_driver
+    near = client.get("/rides/near", params=route).json()
+    assert next(row for row in near["items"] if row["id"] == ride_id)["codriver"] == expected_driver
+
+    passenger_booking = client.post("/bookings", headers=passenger["auth"], json={
+        "ride_id": ride_id, "expected_codriver_version": direct.json()["codriver_crew_version"],
+    })
+    assert passenger_booking.status_code == 200, passenger_booking.text
+    bid = passenger_booking.json()["id"]
+    monkeypatch.setattr(settings, "rideshare_codriver_enabled", False)
+    assert client.get("/config/features").json()["rideshare_codriver"] is False
+    assert client.get(f"/rides/{ride_id}", headers=outsider["auth"]).status_code == 404
+    near = client.get("/rides/near", params=route).json()
+    assert not any(row["id"] == ride_id for row in near["items"])
+    mine = client.get("/driver/rides", headers=owner["auth"]).json()
+    assert next(row for row in mine if row["id"] == ride_id)["codriver"] == expected_driver
+    details = client.get(f"/bookings/{bid}/details", headers=passenger["auth"])
+    assert details.status_code == 200 and details.json()["codriver"] == expected_driver, details.text
+    assert second["phone"] not in details.text and key not in details.text
+
+
+def test_women_at_wheel_filter_checks_every_driver(client, members):
+    owner = members("Основная")
+    second = members("Второй")
+    with Session(engine) as session:
+        session.get(User, second["id"]).gender = "male"
+        session.commit()
+    ride_id = _ride(owner)
+    key, response = _invite(client, owner, ride_id, second["phone"])
+    assert response.status_code == 202
+    [offer] = _inbox(client, second)
+    assert _answer(client, second, key, offer["terms_version"]).status_code == 200
+
+    route = {"from_city": SIBAY, "to_city": KUSEEVO}
+    direct = client.get(f"/rides/{ride_id}").json()
+    assert direct["codriver"] == {"name": "Второй", "verified": True}
+    assert not direct["driver_is_woman"]
+    assert not any(row["id"] == ride_id for row in client.get("/rides", params={**route, "women_only": True}).json())
+    near = client.get("/rides/near", params={**route, "conditions": "women"}).json()
+    assert not any(row["id"] == ride_id for row in near["items"])
+
+
+@pytest.mark.parametrize("lost_access", ("documents", "blocked"))
+def test_market_excludes_ineligible_crew_from_count_and_direct_access(client, members, lost_access):
+    owner = members("Основной")
+    second = members("Второй")
+    passenger = members("Пассажир", role=UserRole.passenger)
+    ride_id = _ride(owner)
+    key, response = _invite(client, owner, ride_id, second["phone"])
+    assert response.status_code == 202
+    [offer] = _inbox(client, second)
+    assert _answer(client, second, key, offer["terms_version"]).status_code == 200
+
+    path = f"/rides/{ride_id}"
+    route = {"from_city": SIBAY, "to_city": KUSEEVO}
+    headers = passenger["auth"]
+    assert client.get(path, headers=headers).status_code == 200
+    before = client.get("/rides/near", params=route, headers=headers).json()
+    assert any(row["id"] == ride_id for row in before["items"])
+    with Session(engine) as session:
+        if lost_access == "documents":
+            profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == second["id"])).one()
+            profile.docs_status = "pending"
+        else:
+            session.add(Block(user_id=second["id"], blocked_user_id=passenger["id"]))
+        session.commit()
+
+    assert client.get(path, headers=headers).status_code == 404
+    assert not any(row["id"] == ride_id for row in client.get("/rides", params=route, headers=headers).json())
+    after = client.get("/rides/near", params=route, headers=headers).json()
+    assert not any(row["id"] == ride_id for row in after["items"])
+    assert after["count"] == before["count"] - 1

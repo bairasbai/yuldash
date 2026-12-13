@@ -125,10 +125,17 @@ class RideSeatReviewOut(BaseModel):
     confirmed: bool
 
 
+class CodriverPublicOut(BaseModel):
+    name: str
+    verified: bool
+
+
 class RideOut(BaseModel):
     """Поездка + витрина водителя (имя/рейтинг/авто) — чтобы приложение рисовало карточку."""
     id: int
     driver_id: int
+    codriver: CodriverPublicOut | None = None
+    codriver_crew_version: int | None = None
     from_city: str
     to_city: str
     depart_at: datetime

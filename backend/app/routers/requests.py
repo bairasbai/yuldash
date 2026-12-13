@@ -1928,7 +1928,7 @@ def match_rides(request_id: int, response: Response, user: User = Depends(curren
             "matched_to_end": sections[r.id][1] == "",
             "segment_price": seg_prices[r.id],   # пассажир видит цену своего участка до брони
         }) for r in rides_out(rides, session)]
-        out.extend(visible_rides(public_rides_payload(page), user, session))
+        out.extend(visible_rides(public_rides_payload(page), user, session, women_only=req.women_only))
         if len(out) >= FEED_MAX:
             scan.apply(response)
             return out[:FEED_MAX]

@@ -15,7 +15,7 @@ from .safety_logic import is_suspended, is_verified_female_driver
 from .services import is_blocked
 
 
-def _has_driver_clearance(user, profile, safety, women_only, now):
+def has_driver_clearance(user, profile, safety, women_only, now):
     return (user is not None and user.verified and profile is not None and profile.docs_status == "verified"
             and (safety is None or not is_suspended(safety, now))
             and (not women_only or is_verified_female_driver(user, profile)))
@@ -25,7 +25,7 @@ def driver_can_invite(session: Session, ride: Ride, now: datetime) -> bool:
     owner = session.get(User, ride.driver_id)
     profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == ride.driver_id)).first()
     safety = session.exec(select(SafetyProfile).where(SafetyProfile.user_id == ride.driver_id)).first()
-    return _has_driver_clearance(owner, profile, safety, ride.women_only, now)
+    return has_driver_clearance(owner, profile, safety, ride.women_only, now)
 
 
 def crew_members_allowed(
@@ -59,7 +59,7 @@ def crew_members_allowed(
                    code="codriver_schedule_retry") from None
 
     return (
-        all(_has_driver_clearance(users.get(uid), profiles.get(uid), safety.get(uid), ride.women_only, now)
+        all(has_driver_clearance(users.get(uid), profiles.get(uid), safety.get(uid), ride.women_only, now)
             for uid in drivers)
         and not is_blocked(session, ride.driver_id, codriver_id)
         and (passenger_id is None or (passenger_id in users and not is_blocked(session, passenger_id, codriver_id)))

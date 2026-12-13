@@ -37,6 +37,7 @@ from .. import (ride_seats, rideshare_detour, rideshare_disruption, rideshare_fe
                 rideshare_pilot_route, rideshare_replacement)
 from ..ride_stops import MAX_STOPS, parse_stops, split_raw
 from ..rideshare_participation import require_available_for_another_ride, require_codriver_schedule_unchanged
+from ..rideshare_codriver_views import apply_crew_cards, market_crew_cards, private_crew_cards
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import account_paused, ensure_active, guard_women_only_publish, has_verified_female_driver_profile
 from ..schemas import (DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,
@@ -911,6 +912,7 @@ def search_rides(
     # фильтр заблокированных — поверх, per-user (кеш не портим).
     no_filter = (
         settings.rideshare_enabled and not settings.rideshare_pilot_only
+        and not settings.rideshare_codriver_enabled
         and not any([from_city, to_city, category, pets_allowed, child_seat, women_only, baggage, date])
         and seats == 1 and limit is None and offset == 0
     )
@@ -940,6 +942,10 @@ def search_rides(
         # RS-02 А: «место есть» = на всём пути ИЛИ хотя бы на одном участке.
         ride_seats.any_free_sql(seats),
     )
+    crew_cards = market_crew_cards(session, user.id if user is not None else None, women_only=women_only)
+    hidden_crew_ids = [ride_id for ride_id, card in crew_cards.items() if card is None]
+    if hidden_crew_ids:
+        q = q.where(Ride.id.not_in(hidden_crew_ids))
     if not settings.rideshare_enabled:
         q = q.where(Ride.category.in_(delivery_categories_when_open()))
     # «Откуда»/«Куда» — и по остановкам (18.10.2026, `stop_search`): широкое условие в SQL, точная
@@ -1053,7 +1059,7 @@ def search_rides(
     public_out = public_rides_payload(out)
     if no_filter:
         cache_set_json(feed_key, [r.model_dump(mode="json") for r in public_out], 20)
-    return visible_rides(public_out, user, session)
+    return visible_rides(public_out, user, session, crew_cards=crew_cards)
 
 
 @lru_cache(maxsize=512)
@@ -1232,12 +1238,16 @@ def _city_list(cities: Optional[str]) -> list[str]:
     return [c.strip()[:stop_search.NAME_MAX] for c in (cities or "").split(",") if c.strip()][:_MAX_QUERY_CITIES]
 
 
+def _condition_keys(conditions: Optional[str]) -> set[str]:
+    return {key.strip() for key in (conditions or "").split(",") if key.strip()}
+
+
 def _with_passenger_conditions(q, session: Session, conditions: Optional[str]):
     """Сузить выборку ленты по условиям пассажира — теми же правилами, что бейджи на карточке.
 
     «Только проверенные» здесь нет: их режет `rides_near` последними, чтобы посчитать, сколько
     подходящих поездок он спрятал (`hidden_unverified`)."""
-    keys = {k.strip() for k in (conditions or "").split(",") if k.strip()}
+    keys = _condition_keys(conditions)
     for key in keys & _RIDE_CONDITIONS.keys():
         q = q.where(_RIDE_CONDITIONS[key]())
     if "women" in keys:
@@ -1507,7 +1517,12 @@ def rides_near(
     # без этого `route_fit` с разбором остановок давал ~6× к времени «Ближайших»).
     shape_memo: dict = {}
     pilot = rideshare_pilot_route.active_policy(entry)
+    crew_cards = market_crew_cards(
+        session, user.id if user is not None else None, women_only="women" in _condition_keys(conditions),
+    )
     for r in light_rows:
+        if r.id in crew_cards and crew_cards[r.id] is None:
+            continue
         if pilot is not None and not pilot.allows_route(r):
             continue
         shape = r[_NEAR_SHAPE_AT:_NEAR_SHAPE_AT + len(_NEAR_SHAPE)]   # срез строки, не 7 обращений по имени
@@ -1572,7 +1587,7 @@ def rides_near(
     page = [by_id[i] for i in page_ids if i in by_id]   # порядок страницы сохраняем
     items = []
     for r, item in zip(page, rides_out(page, session)):
-        out = public_ride_payload(item).model_dump()
+        out = public_ride_payload(item.model_copy(update=crew_cards.get(r.id) or {})).model_dump()
         out["distance_km"] = dist_by_id.get(r.id)
         out["matched_stop"], out["matched_from_start"] = matched_by_id.get(r.id, (None, False))
         out["matched_dropoff_stop"], out["matched_to_end"] = dropoff_by_id.get(r.id, (None, False))
@@ -1650,7 +1665,8 @@ def _driver_rides_out(
 ) -> list[DriverRideOut]:
     if not rides:
         return []
-    out = rides_out(rides, session)
+    crews = private_crew_cards(session, [ride.id for ride in rides])
+    out = apply_crew_cards(rides_out(rides, session), crews)
     # Ручная заявка блокирует правку времени, хотя сама не занимает места.
     booked_rows = session.exec(
         select(Booking.ride_id, func.sum(case((ride_seats.held_seat_condition(), Booking.seats), else_=0)))
@@ -1673,7 +1689,7 @@ def _driver_rides_out(
             "can_edit_stop_timetable": r.status == RideStatus.active and not r.has_departed and r.id not in booked,
             "can_edit_stops": ride_stop_edit.driver_capability(ride, r.id in booked),
             "can_price_new_bookings_only": _can_price_new_bookings_only(ride),
-            "can_reschedule": ride_reschedule.can_propose(ride),
+            "can_reschedule": r.id not in crews and ride_reschedule.can_propose(ride),
             "seat_review": ride_seat_review.for_driver(ride, now),
             "can_close_detour_requests": r.id in can_close,
             "detour_requests_closed_at": (ride.detour_requests_closed_at.replace(tzinfo=timezone.utc)
@@ -2103,6 +2119,7 @@ def ride_cities(user: Optional[User] = Depends(current_user_optional),   # ес�
     )
     rows = rideshare_pilot_route.market_page(session.execute, query, FEED_MAX * 10)
     rows = hide_trusted_only(hide_suspended(hide_blocked(rows, user, session), user, session), user, session)
+    rows = apply_crew_cards(rows, market_crew_cards(session, user.id if user else None, [row.id for row in rows]))
 
     # Остановки (18.10.2026) — тоже места, откуда и куда едут: «из Ургазы» находит поездку «Сибай →
     # Акъяр через Ургазу». В чипы — только остановки, которые узнал справочник сёл (свободный текст
@@ -2205,10 +2222,12 @@ def get_ride(ride_id: int, user: Optional[User] = Depends(current_user_optional)
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
     # Комментарий с ориентиром у дома и телефоном — только своим: водителю и тому, у кого есть
     # живая бронь. Постороннему и гостю он приходит с замазанным личным (волна 138).
-    out = public_ride_payload(ride_out(ride, session), full=is_ride_insider(ride, user, session))
+    insider = is_ride_insider(ride, user, session)
+    out = public_ride_payload(ride_out(ride, session), full=insider)
     # V5: те же фильтры, что в ленте — «только для своих» скрыта от не-L3, поездка в связке
     # блокировки не отдаётся по прямому id (иначе обход only_trusted/blocked + анонимный скрейпинг).
-    visible = visible_rides([out], user, session)
+    crew_cards = private_crew_cards(session, [ride.id]) if insider else None
+    visible = visible_rides([out], user, session, crew_cards=crew_cards)
     if not visible:
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")   # не раскрываем существование закрытой поездки
     public = visible[0]

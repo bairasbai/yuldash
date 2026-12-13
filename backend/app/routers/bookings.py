@@ -34,9 +34,11 @@ from ..rideshare_participation import (
     lock_personal_commitments, require_available_for_another_ride, require_codriver_consent,
     require_existing_codriver_clearance,
 )
+from ..rideshare_codriver_views import private_crew_cards
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
 from ..security import current_user, gen_otp, normalize_guardian_phone
+from ..schemas import CodriverPublicOut
 from ..logs import log
 from ..visibility import (LIVE_GEO_LEAD_HOURS, PROBLEM_REPORT_WINDOW, booking_contacts_open, cancelled_in_transit,
                           completed_booking_contacts_deadline, transit_cancel_car_open)
@@ -470,6 +472,8 @@ def _front_seat_is_taken(session: Session, ride_id: int) -> bool:
 
 class BookingDetailsOut(BaseModel):
     booking_id: int
+    codriver: CodriverPublicOut | None = None
+    codriver_crew_version: int | None = None
     traveler_count: int | None = None
     baggage_seats: int | None = None
     ride_id: int
@@ -1231,8 +1235,12 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # пауза). Живую бронь не считаем вовсе — её детали опрашивают по ходу поездки, лишние запросы ни к чему.
     rateable = booking_rating_open(booking, ride, user.id)
     my_rating = _my_rating_of(session, booking.id, user.id) if rateable else None
+    show_crew = booking.status != BookingStatus.cancelled or transit_cancel_car_open(booking)
+    crew_fields = private_crew_cards(session, [ride.id]).get(ride.id, {}) if show_crew else {}
     return {
         "booking_id": booking.id,
+        "codriver": crew_fields.get("codriver"),
+        "codriver_crew_version": crew_fields.get("codriver_crew_version"),
         "ride_id": ride.id,
         "role": "driver" if ride.driver_id == user.id else "passenger",
         "status": booking.status.value if hasattr(booking.status, "value") else booking.status,

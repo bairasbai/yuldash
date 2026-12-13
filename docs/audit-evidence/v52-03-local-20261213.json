@@ -118,6 +118,30 @@
       "postgres_log_sha256": "0b5e8d8b809dee338fdc7d75f2c51f13a8d6ca66a0e3f2ff8b8259125feb4541",
       "postgres_stopped_and_removed": true
     },
+    "codriver_api": {
+      "source_sha": "b543ec10d",
+      "sqlite_green": 66,
+      "sqlite_skipped": 9,
+      "sqlite_log": "test-results/v5203-local-20261213-qa/codriver-invitations-2-sqlite.log",
+      "sqlite_log_sha256": "07a41eda8ca10e9940cf741f635720f889ff55a8cc6feaecc064a304e9904aae",
+      "postgres_green": 78,
+      "postgres_identity": "qa_v5203_codriver_invites at 127.0.0.1:59448",
+      "postgres_log": "test-results/v5203-local-20261213-qa/codriver-invitations-pg/pytest.log",
+      "postgres_log_sha256": "2931641857756b83fe6d618615e2981feac53baa36542a9c447347407fe43caa",
+      "postgres_stopped_and_removed": true
+    },
+    "codriver_visibility": {
+      "source": "b543ec10d + server visibility diff recorded alongside this evidence",
+      "sqlite_green": 99,
+      "sqlite_skipped": 4,
+      "sqlite_log": "test-results/v5203-local-20261213-qa/codriver-views-final-sqlite.log",
+      "sqlite_log_sha256": "cd613917e3de6f677d663c9ea2638d678eb0a5d17fac73a7e697bdce66f1d894",
+      "postgres_green": 103,
+      "postgres_identity": "qa_v5203_codriver_viewsfinal at 127.0.0.1:59450",
+      "postgres_log": "test-results/v5203-local-20261213-qa/codriver-views-final-pg/pytest.log",
+      "postgres_log_sha256": "e66807d0eb16eb3c5722f556660b2e0d5c3a7c97e5fddb0d95a152ebfba02493",
+      "postgres_stopped_and_removed": true
+    },
     "full_pwa": {
       "source_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
       "suites": 176,
