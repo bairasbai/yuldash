@@ -748,7 +748,7 @@ internal fun NearbyRideCard(dto: com.yuldash.app.data.RideDto, soonest: Boolean,
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Text("${dto.price} ₽", color = CanonGreen2, style = CanonHeading)
+                Text(nearbyRidePriceLabel(dto.price, dto.segmentPrice), color = CanonGreen2, style = CanonHeading)
                 Spacer(Modifier.weight(1f))
                 Button(
                     onClick = onOpen,
@@ -1699,7 +1699,7 @@ private fun FullRideCard(
                         Spacer(Modifier.width(4.dp))
                         Text(seatsText(ride.seats), color = CanonMuted, fontSize = 14.sp)
                         Text(" · ", color = CanonMuted, fontSize = 14.sp)
-                        Text("${ride.price} ₽", color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(nearbyRidePriceLabel(ride.price, ride.segmentPrice), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
             }

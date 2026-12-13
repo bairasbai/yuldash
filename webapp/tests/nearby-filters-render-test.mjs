@@ -20,7 +20,7 @@ const result = await build({
       export { renderToStaticMarkup, h };
       export { localDayIso } from "./src/nearbyFeed";
       export { NearbyCheckRow, NearbyConditionsList, NearbyDayOptions, NearbyWhenChip, NearbyConditionsChip, NearbyCityChips } from "./src/components/NearbyFilters";
-      export { NearbyUnverifiedCard } from "./src/components/NearbyRideCard";
+      export { default as NearbyRideCard, NearbyUnverifiedCard } from "./src/components/NearbyRideCard";
     `,
     resolveDir: root,
     loader: "ts",
@@ -231,6 +231,20 @@ await test("подсказка о непроверенных: почему пу�
   assert.match(ba, />Күрһәтергә<\/button>/);
   assert.ok(ba.includes("Тик ошо эҙләү өсөн — «Хәүефһеҙлек» көйләүе үҙгәрмәй."));
   assert.match(ba, />Фильтрҙы бушат<\/button>/, "при других фильтрах — путь назад");
+});
+
+await test("карточка поиска показывает цену участка, включая ноль, и берёт полную без подсказки сервера", async () => {
+  const ride = {
+    id: 1, from_city: "Кусеево", to_city: "Сибай", depart_at: "2026-12-11T09:00:00Z",
+    driver_name: "Водитель стенда", price: 600, matched_stop: "1-е Туркменево",
+    matched_dropoff_stop: "Мукасово 1-е",
+  };
+  for (const lang of ["ru", "ba"]) {
+    for (const [segment, value] of [[250, 250], [0, 0], [undefined, 600], [null, 600]]) {
+      const card = m.h(m.NearbyRideCard, { ride: { ...ride, segment_price: segment }, onOpen: noop });
+      assert.ok(html(lang, card).includes('<b class="nrc__price">' + value + ' ₽</b>'));
+    }
+  }
 });
 
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);

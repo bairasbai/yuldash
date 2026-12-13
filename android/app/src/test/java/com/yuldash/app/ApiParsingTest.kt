@@ -634,6 +634,26 @@ class ApiParsingTest {
     }
 
     @Test
+    fun manualBookingDeadline_normalizesAbsentValuesForBothRoles() {
+        val key = "manual_request_expires_at"
+        val payloadsWithoutDeadline = listOf(
+            JSONObject(),
+            JSONObject().put(key, JSONObject.NULL),
+            JSONObject().put(key, "null"),
+            JSONObject().put(key, ""),
+        )
+        payloadsWithoutDeadline.forEach { payload ->
+            assertNull(parseBookingDetailsDto(payload).manualRequestExpiresAt)
+            assertNull(parseDriverBookingDto(payload).manualRequestExpiresAt)
+        }
+
+        val deadline = "2026-12-07T12:15:00Z"
+        val payload = JSONObject().put(key, deadline)
+        assertEquals(deadline, parseBookingDetailsDto(payload).manualRequestExpiresAt)
+        assertEquals(deadline, parseDriverBookingDto(payload).manualRequestExpiresAt)
+    }
+
+    @Test
     fun parseBookingDetailsDto_keepsPrivatePickupNullableUntilUnlocked() {
         val dto = parseBookingDetailsDto(
             JSONObject()

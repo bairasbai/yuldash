@@ -13,7 +13,7 @@ import WatchRouteButton from "./WatchRouteButton";
 import type { WatchRoute } from "../api/routeWatch";
 import { IconBolt, IconBox, IconCar, IconClock, IconHospital, IconIdCard, IconShield, IconStar } from "./Icons";
 import { YuRoute, YuWomenOnly } from "./BrandIcons";
-import { pluralRu } from "../utils/format";
+import { pluralRu, rideshareFareLabel } from "../utils/format";
 import { unverifiedRidesLabel } from "../nearbyFeed";
 import { serverDate } from "../utils/serverTime";
 import { MatchedPickupStopNote } from "./PickupStopChoice";
@@ -134,7 +134,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
             {km < 1 ? appText("рядом", "янда") : appText(`${km.toFixed(1).replace(".", ",")} км`, `${km.toFixed(1).replace(".", ",")} км`)}
           </span>
         )}
-        <b className="nrc__price">{ride.price} ₽</b>
+        <b className="nrc__price">{rideshareFareLabel(ride.segment_price ?? ride.price)}</b>
         <button
           type="button"
           className="nrc__go"
