@@ -170,6 +170,30 @@
       }
     ]
   },
+  "scheduled_cover_on": {
+    "head": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "pair_a_checks": 13,
+    "pair_b_checks": 13,
+    "independent_review": "gpt-6.1-sol: A Android владелец, посадка, POST 131 и чтение 163 после перезапуска. B владелец PWA, высадка, POST 312 с потерей ответа и GET 333 после обновления. Одна квитанция в каждом рейсе, повторной команды и денежных движений нет.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-cover-e7-on-live/evidence/runs/V52-04-rule2-cover-consent-on-A/result.json",
+        "sha256": "fac5f3b01b0a2cc50e37ea768c9b49e9b68ff717ae11404c0f1bee053b44f0fd"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-cover-e7-on-live/evidence/runs/V52-04-rule2-cover-consent-on-B/result.json",
+        "sha256": "fc69dd968b480489a6383809fc80a4a1e3a1b064d80bb3f04accbc1aaf23596b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-cover-e7-on-live/wire.jsonl",
+        "sha256": "5f256be1357e049fd0217a97973999ef0277362a4db63800bfd2a81e9c6ed5b5"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-cover-e7-on-live/candidate.json",
+        "sha256": "b9775ac8016eea4b872958d3a84330a7179dd69258b53d3b9a4a67a856832ff1"
+      }
+    ]
+  },
   "review": {
     "model": "gpt-6.1-sol",
     "conclusion": "PostgreSQL и сборка PWA на точном e7aa2659 приняты независимо в пределах протоколов. Серверное дерево совпадает с прежней версией. PWA повторно прошла 183 набора и 3 389 проверок, SHA index и список 825 исходных файлов совпали."
