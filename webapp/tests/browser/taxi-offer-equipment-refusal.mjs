@@ -9,9 +9,15 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const api = "/__taxi_offer_equipment";
 const server = await preview({ root, configFile: false, preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
 const origin = "http://127.0.0.1:" + server.httpServer.address().port;
-const message = {
-  ru: "У машины нет нужных опций. Пропусти заказ.",
-  ba: "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
+const refusals = {
+  taxi_offer_options_changed: {
+    ru: "У машины нет нужных опций. Пропусти заказ.",
+    ba: "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
+  },
+  taxi_offer_class_changed: {
+    ru: "Подходящий класс машины больше недоступен. Пропусти заказ.",
+    ba: "Машинаның тура килгән класы хәҙер мөмкин түгел. Заказды үткәреп ебәр.",
+  },
 };
 const labels = {
   ru: ["Входящий заказ", "Принять", "Пропустить"],
@@ -28,7 +34,7 @@ const reads = {
   "/instant/demand": { zones: [] },
 };
 
-async function run(browser, lang, theme) {
+async function run(browser, lang, theme, code, message) {
   const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 } });
   const writes = [];
   const page = await context.newPage();
@@ -63,7 +69,7 @@ async function run(browser, lang, theme) {
       if (method === "GET") return route.fulfill({ json: [] });
       writes.push(path);
       if (path === "/instant/orders/701/accept") {
-        return route.fulfill({ status: 403, json: { detail: { ...message, code: "taxi_offer_options_changed" } } });
+        return route.fulfill({ status: 403, json: { detail: { ...message, code } } });
       }
       if (path === "/instant/orders/701/decline") {
         offer = null;
@@ -85,7 +91,7 @@ async function run(browser, lang, theme) {
     await dialog.getByRole("button", { name: skip, exact: true }).click();
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(writes, ["/instant/orders/701/accept", "/instant/orders/701/decline"]);
-    console.log(lang, theme, "equipment refusal and intentional skip passed");
+    console.log(lang, theme, code, "refusal and intentional skip passed");
   } finally {
     await context.close();
   }
@@ -97,7 +103,11 @@ try {
     headless: true, executablePath: process.env.CHROMIUM_PATH,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
-  for (const lang of ["ru", "ba"]) for (const theme of ["light", "dark"]) await run(browser, lang, theme);
+  for (const [code, message] of Object.entries(refusals)) {
+    for (const lang of ["ru", "ba"]) {
+      for (const theme of ["light", "dark"]) await run(browser, lang, theme, code, message);
+    }
+  }
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));

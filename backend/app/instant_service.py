@@ -2641,11 +2641,13 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
 
     accept НЕ идемпотентен (idempotent=False): два одновременных accept → второму 409.
     Остальные переходы идемпотентны (двойной тап не ломает)."""
-    # Профиль перед заказом: изменение опций и принятие должны видеть один порядок.
-    driver_options = None
+    # Профиль перед заказом: принятие видит текущие опции и классы под одним замком.
+    profile = None
     if actor == Actor.driver and target == S.accepted:
-        driver_options = session.exec(
-            select(DriverProfile.car_options).where(DriverProfile.user_id == user_id).with_for_update()
+        profile = session.exec(
+            select(DriverProfile.car_options, DriverProfile.car_class,
+                   DriverProfile.car_classes_available, DriverProfile.car_classes_enabled)
+            .where(DriverProfile.user_id == user_id).with_for_update()
         ).first()
 
     order = session.exec(
@@ -2663,10 +2665,15 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if ALLOWED.get((source, actor)) != target:
         raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
     _guard_actor(order, actor, user_id, target)
-    if target == S.accepted and not cc.covers_options(driver_options, order.options):
-        raise herr(403, "У машины нет нужных опций. Пропусти заказ.",
-                   "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
-                   code="taxi_offer_options_changed")
+    if target == S.accepted:
+        if not cc.covers_options(profile.car_options if profile is not None else None, order.options):
+            raise herr(403, "У машины нет нужных опций. Пропусти заказ.",
+                       "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
+                       code="taxi_offer_options_changed")
+        if profile is None or not _takes_order_class(profile, order_categories(order)):
+            raise herr(403, "Подходящий класс машины больше недоступен. Пропусти заказ.",
+                       "Машинаның тура килгән класы хәҙер мөмкин түгел. Заказды үткәреп ебәр.",
+                       code="taxi_offer_class_changed")
 
     now = utcnow()
     values = {"status": target, f"{target.value}_at": now}
@@ -2940,6 +2947,11 @@ def order_categories(order: InstantOrder) -> set:
     return cats
 
 
+def _takes_order_class(profile, categories) -> bool:
+    available = cc.available_or_legacy(profile.car_classes_available, profile.car_class)
+    return any(cc.driver_takes(cat, available, profile.car_classes_enabled) for cat in categories)
+
+
 def _verified_female_driver(u, p) -> bool:
     """Правило «женщина за рулём» одной точкой — импорт локальный: safety_logic тянет services."""
     from .safety_logic import is_verified_female_driver
@@ -3007,9 +3019,7 @@ def eligible(session: Session, ids: list, order: InstantOrder) -> list:
             continue          # допуск к такси (580-ФЗ): тот же гейт, что на выходе на линию
         if not _zone_ok(session, p, area_a, area_b):
             continue
-        avail = cc.available_or_legacy(getattr(p, "car_classes_available", ""), p.car_class)
-        if not any(cc.driver_takes(cat, avail, getattr(p, "car_classes_enabled", ""))
-                   for cat in wanted_cats):
+        if not _takes_order_class(p, wanted_cats):
             continue          # машина не того класса — или водитель этот класс не берёт
         if not cc.covers_options(getattr(p, "car_options", ""), getattr(order, "options", "")):
             continue          # нет детского кресла/места под коляску — заказ не предлагаем

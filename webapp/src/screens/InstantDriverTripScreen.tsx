@@ -479,7 +479,7 @@ export default function InstantDriverTripScreen() {
       localStorage.setItem(ACTIVE_KEY, String(o.id));
       return "accepted";
     } catch (e) {
-      if (e instanceof ApiError && e.code === "taxi_offer_options_changed") {
+      if (e instanceof ApiError && (e.code === "taxi_offer_options_changed" || e.code === "taxi_offer_class_changed")) {
         setAcceptNote(e.message);
         return "retry";
       }
