@@ -7,6 +7,7 @@ from .errors import herr
 from .models import Ride, RideStatus, User
 from .rideshare_codriver_models import RideCodriverInvitation
 from .rideshare_pilot_route import codriver_route_allowed
+from .timeutil import utcnow
 
 
 SCHEDULE_UNCONFIRMED_CODE = "codriver_schedule_unconfirmed"
@@ -40,6 +41,22 @@ def require_codriver_consent(session: Session, ride: Ride, passenger_id: int, ve
         raise herr(*CODRIVER_BOOKING_UNAVAILABLE, code="codriver_booking_unavailable")
     if codriver is None or version != ride.terms_version:
         raise herr(*CODRIVER_CONFIRMATION_REQUIRED, code="codriver_confirmation_required")
+    _require_crew_clearance(session, ride, codriver, passenger_id)
+
+
+def require_existing_codriver_clearance(session: Session, ride: Ride, passenger_id: int) -> None:
+    codriver = accepted_codriver(session, ride.id)
+    if codriver is not None:
+        _require_crew_clearance(session, ride, codriver, passenger_id)
+
+
+def _require_crew_clearance(session: Session, ride: Ride, codriver: RideCodriverInvitation, passenger_id: int) -> None:
+    from .rideshare_codriver_eligibility import crew_members_allowed
+
+    if codriver.invitee_id is None or not crew_members_allowed(
+        session, ride, codriver.invitee_id, utcnow(), lock=True, passenger_id=passenger_id,
+    ):
+        raise herr(*CODRIVER_BOOKING_UNAVAILABLE, code="codriver_booking_unavailable")
 
 
 def require_codriver_schedule_unchanged(session: Session, ride_id: int) -> None:

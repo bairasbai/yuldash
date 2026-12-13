@@ -30,7 +30,10 @@ from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayM
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, cancel_reason_text
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
-from ..rideshare_participation import lock_personal_commitments, require_available_for_another_ride, require_codriver_consent
+from ..rideshare_participation import (
+    lock_personal_commitments, require_available_for_another_ride, require_codriver_consent,
+    require_existing_codriver_clearance,
+)
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
 from ..security import current_user, gen_otp, normalize_guardian_phone
@@ -2195,6 +2198,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         raise herr(403, "Недоступно", "Мөмкин түгел")
     if ride.actual_departed_at is not None:
         raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
+    require_existing_codriver_clearance(session, ride, booking.passenger_id)
     now = utcnow()
     manual_until = booking.manual_request_expires_at
     predicates = [

@@ -13,7 +13,7 @@ from sqlmodel import Session, select
 from app.command_fingerprint import KEY_PREFIX
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, Ride, RideStatus, User, UserRole
+from app.models import Booking, BookingStatus, DriverProfile, Ride, RideStatus, User, UserRole
 from app.rideshare_codriver_models import RideCodriverInvitation
 from app.timeutil import utcnow
 from test_rideshare_pilot_corridors import FIRST, KUSEEVO, SIBAY
@@ -145,6 +145,7 @@ def test_accepted_codriver_requires_explicit_consent_and_an_open_direction(clien
         ride.from_city = SIBAY
         ride.to_city = KUSEEVO
         ride.terms_version = 2
+        session.add_all(DriverProfile(user_id=member["id"], docs_status="verified") for member in (owner, codriver))
         session.commit()
 
     monkeypatch.setattr(settings, "rideshare_booking_policy_v52", False)

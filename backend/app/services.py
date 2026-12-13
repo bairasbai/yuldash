@@ -293,13 +293,14 @@ def blocked_user_ids(session: Session, uid: int) -> set[int]:
 
 
 # ----------------------------- Телефон: один номер — один человек -----------------------------
-def find_user_by_phone(session: Session, raw: str, *, commit: bool = True):
+def find_user_by_phone(session: Session, raw: str, *, commit: bool = True, read_only: bool = False):
     """ЕДИНСТВЕННАЯ дверь «найти человека по номеру». Возвращает `User` или None.
 
     Ищет по приведённому виду (`normalize_phone`), а если не нашёл — по написаниям, которые
     могли попасть в базу раньше: «8XXXXXXXXXX», «7XXXXXXXXXX», без плюса, как ввели. Найдя
     старое написание, ЧИНИТ строку — записывает приведённый вид. Так база выправляется сама,
     по одному человеку за вход, без разовой миграции и без риска потерять чужие номера.
+    Приглашение другого человека ищет номер без исправления его учётной записи.
 
     Почему не «просто сравнивать нормализованные»: `User.phone` — обычная колонка, сравнение
     по функции не использовало бы индекс, а список кандидатов даёт то же самое за 2–3 запроса.
@@ -324,7 +325,7 @@ def find_user_by_phone(session: Session, raw: str, *, commit: bool = True):
         user = session.exec(select(User).where(User.phone == cand)).first()
         if user is None:
             continue
-        if user.phone != norm:
+        if user.phone != norm and not read_only:
             user.phone = norm      # самолечение: дальше этот человек ищется по одному виду
             session.add(user)
             if commit:
