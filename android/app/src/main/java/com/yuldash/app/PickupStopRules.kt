@@ -81,7 +81,9 @@ internal fun bookableSeats(ride: Ride, pickup: String?, dropoff: String?): Int =
 
 /** D7: цены попутки хранятся в целых рублях — один проверяемый адаптер до общего
  *  форматтера копеек (такси/курьер не трогаем, их суммы уже в копейках). */
-internal fun rideshareRubToKop(rub: Int): Int = rub * 100
+internal fun rideshareRubToKop(rub: Int): Int = rideshareRubToKop(rub.toLong()).toInt()
+
+internal fun rideshareRubToKop(rub: Long): Long = rub * 100L
 
 /** Цена из выдачи выбранного участка, с полной ценой для прежних ответов сервера. */
 internal fun nearbyRidePriceLabel(routePrice: Int, segmentPrice: Int?): String =

@@ -13,6 +13,7 @@ import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { JointDetourCapActions } from "./JointDetourCapActions";
 import { MeetingPointPicker } from "./MeetingPointPicker";
 import { DetourOwnerAnswer } from "./DetourOwnerAnswer";
+import { ShortfallCoverConsent } from "./ShortfallCoverConsent";
 
 type DetourAction =
   | { path: "meeting-point"; body: DetourProposalInput }
@@ -210,12 +211,19 @@ export function PassengerDetourActions({
   const capScope = data ? jointDetourCapScope(data) : data;
   const jointCap = <JointDetourCapActions bookingId={id} role="passenger" revision={scope} expectedScope={capScope}
     canCheckCurrent={details.route_detour === true && readError === undefined} />;
-  if (data === null && !activeEdit && !retry && !busy && !writeError && readError === undefined) return jointCap;
+  const coverAdvertised = status === "confirmed" && details.status === "confirmed" &&
+    phase !== "departed" && phase !== "arriving" && readError === undefined &&
+    data?.shortfall_cover_consent_enabled === true;
+  const coverAction = <ShortfallCoverConsent key={scope} bookingId={id} version={version} advertised={coverAdvertised}
+    disabled={locked || Boolean(cancellationDisabled)} />;
+  if (data === null && !activeEdit && !retry && !busy && !writeError && readError === undefined) {
+    return <>{coverAction}{jointCap}</>;
+  }
   return (
     <>
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
-      {status === "confirmed" && (cancelShortfall || junctionOffered) && readError === undefined && <>
+      {status === "confirmed" && (cancelShortfall || junctionOffered || coverAdvertised) && readError === undefined && <>
         <p>{appText("Для заезда не набралось нужное число пассажиров", "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы")}</p>
         <div className="act-card__actions">
           {onShortfallJunction && junctions.map(junction => <button key={junction.side} type="button" className="btn-ghost"
@@ -235,6 +243,7 @@ export function PassengerDetourActions({
           {appText("Запасные остановки сейчас недоступны", "Запас туҡталыштар әле мөмкин түгел")}
         </p>}
       </>}
+      {coverAction}
       {(locked || (data === undefined && readError === undefined)) && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
       {readError !== undefined && <div role="alert">
         <p className="form-error">{appText("Не получилось загрузить заезд", "Өҫтәмә инеүҙе тейәп булманы")}</p>

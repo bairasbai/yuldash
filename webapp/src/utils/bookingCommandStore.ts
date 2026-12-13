@@ -462,6 +462,61 @@ export function releaseDetourOwnerCommand(owner: BookingCommandOwner, command: S
   });
 }
 
+export const SHORTFALL_COVER_CONSENT_SCOPE = "booking.detour_shortfall_cover";
+
+export interface ShortfallCoverTerms {
+  terms_key: string;
+  sides: DetourKind[];
+  total_rubles: number;
+  maximum_rubles: number;
+}
+
+export interface SavedShortfallCoverCommand extends CommandSlot {
+  bookingId: number;
+  version: number;
+  terms: ShortfallCoverTerms;
+}
+
+function shortfallCoverTransaction<T>(owner: BookingCommandOwner,
+    edit: (rows: SavedShortfallCoverCommand[]) => Edit<T, SavedShortfallCoverCommand>, requireCurrent = true) {
+  return transaction(owner, edit, requireCurrent, JSON.stringify([SHORTFALL_COVER_CONSENT_SCOPE, owner.namespace]));
+}
+
+export function readShortfallCoverCommand(owner: BookingCommandOwner, bookingId: number, version: number) {
+  return shortfallCoverTransaction(owner, rows => ({ result: rows.find(row => row.bookingId === bookingId && row.version === version) }));
+}
+
+export function reserveShortfallCoverCommand(owner: BookingCommandOwner,
+    draft: Omit<SavedShortfallCoverCommand, "key" | "createdAt" | "state">) {
+  return shortfallCoverTransaction<SavedShortfallCoverCommand | undefined>(owner, rows => {
+    if (rows.some(row => row.bookingId === draft.bookingId && row.version === draft.version)) return { result: undefined };
+    const updated = [...rows];
+    if (updated.length >= MAX_SLOTS) {
+      const resolved = updated.findIndex(row => row.state === "applied");
+      if (resolved < 0) return { result: undefined };
+      updated.splice(resolved, 1);
+    }
+    const command = { ...draft, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), createdAt: Date.now(), state: "unknown" } as const;
+    return { result: command, updated: [...updated, command] };
+  });
+}
+
+export function resolveShortfallCoverCommand(owner: BookingCommandOwner, command: SavedShortfallCoverCommand) {
+  return shortfallCoverTransaction(owner, rows => {
+    const current = rows.find(row => row.key === command.key);
+    if (!current) return { result: false };
+    if (current.state === "applied") return { result: true };
+    return { result: true, updated: rows.map(row => row === current ? { ...row, state: "applied" } : row) };
+  });
+}
+
+export function releaseShortfallCoverCommand(owner: BookingCommandOwner, command: SavedShortfallCoverCommand) {
+  return shortfallCoverTransaction(owner, rows => ({
+    result: undefined,
+    updated: rows.filter(row => row.key !== command.key || row.state !== "unknown"),
+  }));
+}
+
 function legacyPassengerGenerationTransaction<T>(
   owner: BookingCommandOwner, edit: (rows: string[]) => Edit<T, string>, requireCurrent = true,
 ) {
@@ -502,5 +557,6 @@ export async function purgeBookingCommands(owner: BookingCommandOwner): Promise<
     purgeLegacyPassengerStatuses(owner),
     cardConfirmationTransaction(owner, () => ({ result: undefined, updated: null }), false),
     detourOwnerTransaction(owner, () => ({ result: undefined, updated: null }), false),
+    shortfallCoverTransaction(owner, () => ({ result: undefined, updated: null }), false),
   ]);
 }

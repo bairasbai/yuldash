@@ -28,6 +28,7 @@ internal data class DetourState(
     val jointCapEnabled: Boolean = false,
     val jointCapScope: JointDetourCapScope? = null,
     val shortfallCancelAvailable: Boolean = false,
+    val shortfallCoverConsentEnabled: Boolean = false,
     val shortfallJunctionPreviewEnabled: Boolean = false,
     val shortfallJunctionSides: List<String>? = null,
 )
@@ -71,6 +72,7 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         jointCapEnabled = jointCapEnabled,
         jointCapScope = if (jointCapEnabled) parseJointDetourCapScope(agreements) else null,
         shortfallCancelAvailable = body.opt("shortfall_cancel_available") == true,
+        shortfallCoverConsentEnabled = body.opt("shortfall_cover_consent_enabled") == true,
         shortfallJunctionPreviewEnabled = body.opt("shortfall_junction_preview_enabled") == true,
         shortfallJunctionSides = detourKinds.filter { it in junctionKinds }
             .takeIf { body.has("shortfall_junction_sides") },

@@ -300,6 +300,11 @@ private fun passengerDetourContent(
 
     if (cap == null && !available && retry == null && ambiguous == null && error == null) return null
     val summary = state
+    val cover = rememberShortfallCoverConsent(
+        bookingId, owner, authorized,
+        advertised = target.status == "confirmed" && target.onboardAt == null && summary?.shortfallCoverConsentEnabled == true,
+        enabled = !locked, isCurrent = ::current, onChanged = { scope.launch { refresh() } },
+    )
     val selected = draft?.takeIf {
         target.proposalId == null && it.version == target.version && summary?.requestFallbacks?.get(it.kind) == it.fallback
     }
@@ -382,14 +387,14 @@ private fun passengerDetourContent(
                     cap?.content?.invoke()
                     val cancelShortfall = summary?.shortfallCancelAvailable == true && onShortfallCancel != null
                     val choices = junctions.takeIf { onShortfallJunction != null }.orEmpty()
-                    if (authorized && target.status == "confirmed" && (cancelShortfall || choices.isNotEmpty())) {
+                    if (authorized && target.status == "confirmed" && (cancelShortfall || choices.isNotEmpty() || cover.hasChoice)) {
                         Text(appText("Для заезда не набралось нужное число пассажиров",
                             "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы"), style = CanonCaption, color = CanonText)
                         choices.forEach { preview ->
                             AppButton(
                                 text = if (preview.requestedSide != null) shortfallJunctionLabel(preview.requestedSide)
                                 else appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә"),
-                                style = AppButtonStyle.Secondary, enabled = !locked,
+                                style = AppButtonStyle.Secondary, enabled = !locked && !cover.working,
                                 onClick = {
                                     if (current() && !loading && !busy && ambiguous == null && preview in junctions) {
                                         latestJunctionAction?.invoke(preview)
@@ -399,10 +404,11 @@ private fun passengerDetourContent(
                         }
                         if (cancelShortfall) AppButton(
                             text = appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға"),
-                            style = AppButtonStyle.Secondary, enabled = !locked,
+                            style = AppButtonStyle.Secondary, enabled = !locked && !cover.working,
                             onClick = { if (current() && state?.shortfallCancelAvailable == true) onShortfallCancel?.invoke() },
                         )
                     }
+                    cover.content()
                     if (authorized && target.status == "confirmed" && !locked && !loadFailed &&
                         onShortfallJunction != null && summary?.shortfallJunctionSides?.isNotEmpty() == true &&
                         choices.isEmpty()) {
