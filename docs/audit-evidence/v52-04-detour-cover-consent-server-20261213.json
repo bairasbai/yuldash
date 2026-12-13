@@ -1,0 +1,44 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.3 §3, правило 2",
+  "scope": "Серверное согласие владельца на полный вклад и чтение квитанции",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "backend": "e15ab8e0c6bf6f9eb6e6f3974250e64677f05e03",
+  "backend_tree": "d900bf75781a9ee2c5355d38dc61d1896991d23c",
+  "postgres": {
+    "passed": 138,
+    "skipped": 0,
+    "warnings": 5,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-cover-consent-pg-2/pytest.log",
+        "sha256": "b8967d7dfde9053c675d6408ce813b773902b0bbbb326df6cda31790eb1b0079"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-cover-consent-pg-2/old-migration.log",
+        "sha256": "49f81b0333c4e31b4fd3131f267630ba0d2e95d4269fdfbde9970fbbc3af08cd"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-cover-consent-pg-2/new-migration.log",
+        "sha256": "b75a16bb980ad14cd8180bf9d1c0c8f8352c5706b7762737484e7373a308e453"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-cover-consent-pg-2/processes.log",
+        "sha256": "ec6f3ef447f3a51afa81e39f6a450c04a0331dc60cfa5c564cbcfa3d86d07b76"
+      }
+    ],
+    "migration_from": "ej_detour_rules_and_review",
+    "migration_to": "ek_detour_cover_consent",
+    "closed_port": 59478
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Серверная часть независимо принята",
+    "method": "Исходники, повтор PostgreSQL, прежняя и новая миграции, контрольные суммы"
+  },
+  "limits": [
+    "Отдельные гонки отмены, смены остановки и отзыва согласия сверены по порядку блокировок. Для выезда, OFF и отзыва сеанса выполнены конкурентные тесты.",
+    "Клиентские сборки и смешанные связки проверяются отдельно.",
+    "Исходная цена, места, платежи и продолжение раннего выезда остаются в прежнем состоянии. Полевое включение требует отдельного решения."
+  ]
+}
