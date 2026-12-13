@@ -110,10 +110,10 @@ def test_private_consent_current_terms_and_exact_replays(client, members, monkey
     assert _invite(client, owner, _ride(owner), recipient["phone"])[1].status_code == 404
 
 
-@pytest.mark.parametrize("unavailable", ["unknown", "unverified", "blocked", "own_ride"])
+@pytest.mark.parametrize("unavailable", ["unknown", "unverified", "blocked", "own_ride", "missing_name"])
 def test_unavailable_invitation_has_same_opaque_receipt(client, members, unavailable):
     owner = members("Основной")
-    invitee = members("Приглашаемый", verified=unavailable != "unverified")
+    invitee = members("" if unavailable == "missing_name" else "Приглашаемый", verified=unavailable != "unverified")
     ride_id = _ride(owner)
     phone = "+79970000012" if unavailable == "unknown" else invitee["phone"]
     if unavailable == "blocked":

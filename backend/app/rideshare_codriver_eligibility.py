@@ -16,7 +16,8 @@ from .services import is_blocked
 
 
 def has_driver_clearance(user, profile, safety, women_only, now):
-    return (user is not None and user.verified and profile is not None and profile.docs_status == "verified"
+    return (user is not None and user.verified and bool(user.name.strip())
+            and profile is not None and profile.docs_status == "verified"
             and (safety is None or not is_suspended(safety, now))
             and (not women_only or is_verified_female_driver(user, profile)))
 
