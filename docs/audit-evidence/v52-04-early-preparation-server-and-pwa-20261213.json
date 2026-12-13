@@ -194,6 +194,40 @@
       }
     ]
   },
+  "early_client_partial": {
+    "head": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "off_a_passed": 10,
+    "off_b_passed": 10,
+    "on_a_cover_passed": 13,
+    "on_a_junction": "stopped_during_login_http_429",
+    "review": "gpt-6.1-sol: OFF отдельный POST depart 146 и 260, подготовка отсутствует. ON A/cover Android POST 138 без тела, решение владельца PWA 164, выезд Android 179. Неизменные цена и места, денежных движений нет.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-5/evidence/runs/V52-04-rule2-early-preparation-on-A-cover/result.json",
+        "sha256": "1416a06e5276d3c010448f90a2ffb2e7ba3074e60b2388c4ccf01d30ce0ff751"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-off-live-5/evidence/runs/V52-04-rule2-early-preparation-off-A-cover/result.json",
+        "sha256": "26368ecb28af659b3acd784a08d7422f7690d95be86f3ff1c67639411b8582f1"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-off-live-5/evidence/runs/V52-04-rule2-early-preparation-off-B-cover/result.json",
+        "sha256": "959992d74bdbab8ae146050d767f6246a4bb0fc0d8b33d6a084a4e6e70ac2c7a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-5/evidence/runs/V52-04-rule2-early-preparation-on-A-junction/result.json",
+        "sha256": "b126620b85558410fcc7ea609a55833e99c65cb3d05619236772dc591dd24f5e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-5/wire.jsonl",
+        "sha256": "32df22db5f5d5387efbfaf0f41e57be8c52288f6736c04341ca95be72e8a4bc8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-off-live-5/wire.jsonl",
+        "sha256": "c4a7a02502877e0f4c3595504576caa3f25b88ab32c5353fee3e253cb2779464"
+      }
+    ]
+  },
   "review": {
     "model": "gpt-6.1-sol",
     "conclusion": "PostgreSQL и сборка PWA на точном e7aa2659 приняты независимо в пределах протоколов. Серверное дерево совпадает с прежней версией. PWA повторно прошла 183 набора и 3 389 проверок, SHA index и список 825 исходных файлов совпали."
