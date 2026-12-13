@@ -2924,6 +2924,40 @@ button.list-row:active {
   font-weight: var(--weight-semibold);
   color: var(--text);
 }
+.booking-driver-row {
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+}
+.booking-driver-row__value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.booking-driver-row__name,
+.booking-driver-row__badge {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.booking-driver-row__badge {
+  box-sizing: border-box;
+  max-width: 100%;
+  height: auto;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  text-align: start;
+  white-space: normal;
+}
+.booking-driver-row__badge svg {
+  flex: none;
+}
+.booking-codriver-row .codriver-name {
+  margin: 0;
+}
 .info-row--link {
   color: inherit;
 }

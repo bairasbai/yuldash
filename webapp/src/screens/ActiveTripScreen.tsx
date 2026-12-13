@@ -29,6 +29,7 @@ import RideshareReplacement from "../components/RideshareReplacement";
 import NotificationRating from "../components/NotificationRating";
 import { useLang } from "../i18n/lang";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
+import BookingDriverRows from "../components/BookingDriverRows";
 import CodriverName from "../components/CodriverName";
 import { MeetingActions } from "../components/MeetingActions";
 import { PassengerDetourActions } from "../components/PassengerDetourActions";
@@ -832,6 +833,9 @@ export default function ActiveTripScreen() {
       driverId={detourScope.driverId} generation={sessionGeneration} options={detourScope.options}
       onRefresh={async signal => (await tickTrip(signal)) === true} />
   );
+  const passengerCrew = details.role === "passenger" && details.codriver?.name?.trim()
+    ? <BookingDriverRows driverName={details.driver_name} codriver={details.codriver} />
+    : null;
   if (inTransitCancel) {
     return (
       <>
@@ -847,7 +851,7 @@ export default function ActiveTripScreen() {
           canRate={details.can_rate === true}
           myStars={details.my_stars ?? 0}
         />
-        {details.codriver && <CodriverName codriver={details.codriver} />}
+        {passengerCrew && <div className="info-list">{passengerCrew}</div>}
         {detourReport}
         {passengerStatusCard}
       </>
@@ -957,7 +961,7 @@ export default function ActiveTripScreen() {
 
       {/* Оплата (read-only) + контакт */}
       <div className="info-list">
-        {details.codriver && <CodriverName codriver={details.codriver} />}
+        {passengerCrew ?? <CodriverName codriver={details.codriver} />}
         {st !== "cancelled" && details.role === "passenger" && contactUnlocked && details.driver_car && (
           <div className="info-row">
             <span className="info-row__k">{appText("Машина", "Машина")}</span>

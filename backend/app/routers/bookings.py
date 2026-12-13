@@ -742,7 +742,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if body.seats < 1:
         raise herr(400, "Количество мест должно быть больше 0", "Урын һаны 0-дан күберәк булырға тейеш")
     # FOR UPDATE: блокируем строку поездки на время транзакции → нет овербукинга при гонке.
-    ride_reschedule.lock_sqlite_ride(session, body.ride_id)
+    lock_roster = settings.rideshare_codriver_enabled
+    if lock_roster:
+        ride_reschedule.lock_sqlite_ride(session, body.ride_id)
     ride = session.exec(select(Ride).where(Ride.id == body.ride_id).with_for_update()
                         .execution_options(populate_existing=True)).first()
     if not ride or ride.status != RideStatus.active:
@@ -823,7 +825,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
                                              stop_name=dropoff_stop or "", user_id=user.id, entry=entry,
                                              skip_moderation=keyed)
     if not keyed and (body.meeting is not None or body.alighting is not None):
-        ride_reschedule.lock_sqlite_ride(session, body.ride_id)
+        if lock_roster:
+            ride_reschedule.lock_sqlite_ride(session, body.ride_id)
         ride = session.exec(select(Ride).where(Ride.id == body.ride_id)
                             .with_for_update().execution_options(populate_existing=True)).first()
         if not ride or ride.status != RideStatus.active:
@@ -878,7 +881,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         ride, booking_time, passenger_needs_review=passenger_needs_review,
     )
     manual_until = ride_booking_policy.manual_request_deadline(ride, pickup_stop, booking_time, entry) if requires_manual else None
-    if manual_until is None and body.traveler_name is None:
+    personal_reservation = manual_until is None and body.traveler_name is None
+    if personal_reservation:
         lock_personal_commitments(session, user.id)
         require_available_for_another_ride(session, user.id)
     instant = policy_enabled and not requires_manual
@@ -1011,6 +1015,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
             break
         if not keyed:
             session.rollback()
+            if lock_roster:
+                ride_reschedule.lock_sqlite_ride(session, body.ride_id)
         # SQLite не держит FOR UPDATE: другой запрос того же пассажира мог уже
         # записать бронь между чтением existing и UPDATE. Проверяем после отката,
         # не создавая вторую бронь и уведомление. Условие UPDATE проверяется под
@@ -1037,6 +1043,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if requires_manual and ride.actual_departed_at is not None:
             raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
         _guard_other_traveler(ride, body)
+        require_codriver_consent(session, ride, user.id, body.expected_codriver_version)
+        if personal_reservation:
+            lock_personal_commitments(session, user.id)
+            require_available_for_another_ride(session, user.id)
         if body.expected_terms_version is not None or body.traveler_name is not None:
             # The client approved this contract. The prepared booking belongs to the same version.
             _require_current_booking_terms(ride, checked_version)

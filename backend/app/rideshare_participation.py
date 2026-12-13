@@ -3,6 +3,7 @@
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
+from .config import settings
 from .errors import herr
 from .models import Ride, RideStatus, User
 from .rideshare_codriver_models import RideCodriverInvitation
@@ -70,6 +71,10 @@ def lock_personal_commitments(session: Session, user_id: int) -> None:
     """Serialize commitments with co-driver acceptance under the same User lock."""
     try:
         if session.get_bind().dialect.name == "sqlite":
+            # With invitations closed no new commitment can appear on this SQLite stand.
+            # Callers still read existing obligations, without taking the writer lock before the seat CAS.
+            if not settings.rideshare_codriver_enabled:
+                return
             from .rideshare_disruption import lock_driver
 
             lock_driver(session, user_id)
@@ -96,7 +101,7 @@ def active_codriver_commitments():
 
 
 def require_available_for_another_ride(session: Session, user_id: int) -> None:
-    """The caller holds the user lock until the new commitment is stored."""
+    """Check existing obligations under the user lock when new invitations can be accepted."""
     query = active_codriver_commitments().where(RideCodriverInvitation.invitee_id == user_id)
     if session.exec(query.limit(1)).first() is not None:
         # An active ride has no reliable end time from which to plan a transfer.

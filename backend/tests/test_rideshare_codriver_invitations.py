@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
@@ -14,6 +14,7 @@ from app.models import (
     TaxiWorkDay, User, UserRole,
 )
 from app.rideshare_codriver_models import RideCodriverInvitation
+from app.routers import bookings
 from app.timeutil import local_date, utcnow
 from test_rideshare_pilot_corridors import FIRST, KUSEEVO, SIBAY
 
@@ -296,6 +297,97 @@ def test_postgresql_booking_and_roster_change_cannot_both_succeed(client, member
         ride = session.get(Ride, ride_id)
         bookings = session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all()
         assert (ride.seats_left, len(bookings)) == ((2, 1) if booking.status_code == 200 else (3, 0))
+
+
+@pytest.mark.skipif(engine.dialect.name != "sqlite" or engine.url.database in (None, ":memory:"),
+                    reason="separate connections to a file-backed SQLite database")
+@pytest.mark.parametrize("same_ride", (True, False))
+@pytest.mark.parametrize("first", ("accept", "book"))
+def test_sqlite_codriver_acceptance_and_booking_race(client, members, monkeypatch, same_ride, first):
+    owner = members("Основной водитель")
+    recipient = members("Второй водитель")
+    passenger = members("Пассажир", role=UserRole.passenger) if same_ride else recipient
+    invited_ride = _ride(owner)
+    booked_ride = invited_ride if same_ride else _ride(members("Водитель другого рейса"))
+    key, response = _invite(client, owner, invited_ride, recipient["phone"])
+    assert response.status_code == 202
+    [offer] = _inbox(client, recipient)
+    first_locked, second_started = Event(), Event()
+    connections = {}
+    lock = bookings.ride_reschedule.lock_sqlite_ride
+
+    def ordered_lock(operation):
+        def acquire(session, ride_id):
+            connections[operation] = session.connection().connection.dbapi_connection
+            if operation == first:
+                lock(session, ride_id)
+                first_locked.set()
+                assert second_started.wait(timeout=5)
+            else:
+                assert first_locked.wait(timeout=5)
+                second_started.set()
+                lock(session, ride_id)
+        return acquire
+
+    monkeypatch.setattr(crew, "lock_sqlite_ride", ordered_lock("accept"))
+    monkeypatch.setattr(bookings.ride_reschedule, "lock_sqlite_ride", ordered_lock("book"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answer = pool.submit(_answer, client, recipient, key, offer["terms_version"])
+        book = pool.submit(client.post, "/bookings", headers=passenger["auth"], json={"ride_id": booked_ride})
+        accepted, booked = answer.result(timeout=15), book.result(timeout=15)
+
+    assert connections["accept"] is not connections["book"]
+    expected = (200, 409) if first == "accept" else (409, 200)
+    assert (accepted.status_code, booked.status_code) == expected, (accepted.text, booked.text)
+    conflict = booked if first == "accept" else accepted
+    if not same_ride:
+        assert conflict.json()["detail"]["code"] == "codriver_schedule_unconfirmed"
+    elif first == "accept":
+        assert conflict.json()["detail"]["code"] == "codriver_confirmation_required"
+    else:
+        assert conflict.json()["detail"]["code"] == "codriver_roster_locked"
+    with Session(engine) as session:
+        stored = session.exec(select(Booking).where(Booking.ride_id == booked_ride)).all()
+        assert len(stored) == (first == "book")
+        assert session.get(Ride, booked_ride).seats_left == (2 if first == "book" else 3)
+        assert session.get(RideCodriverInvitation, key).status == ("accepted" if first == "accept" else "pending")
+
+
+@pytest.mark.skipif(engine.dialect.name != "sqlite" or engine.url.database in (None, ":memory:"),
+                    reason="separate connections to a file-backed SQLite database")
+def test_sqlite_booking_rechecks_new_codriver_after_failed_seat_update(client, members, monkeypatch):
+    owner = members("Основной водитель")
+    recipient = members("Второй водитель")
+    passenger = members("Пассажир", role=UserRole.passenger)
+    ride_id = _ride(owner)
+    key, response = _invite(client, owner, ride_id, recipient["phone"])
+    assert response.status_code == 202
+    [offer] = _inbox(client, recipient)
+    lock = bookings.ride_reschedule.lock_sqlite_ride
+    first_update_failed = False
+
+    def lose_first_update(*args, **kwargs):
+        nonlocal first_update_failed
+        assert not first_update_failed
+        first_update_failed = True
+        return False
+
+    def accept_after_rollback(session, target):
+        if first_update_failed:
+            accepted = _answer(client, recipient, key, offer["terms_version"])
+            assert accepted.status_code == 200, accepted.text
+        lock(session, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bookings.ride_seats, "take", lose_first_update)
+        patch.setattr(bookings.ride_reschedule, "lock_sqlite_ride", accept_after_rollback)
+        response = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id})
+    assert first_update_failed and response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "codriver_confirmation_required", response.text
+    with Session(engine) as session:
+        assert session.get(RideCodriverInvitation, key).status == "accepted"
+        assert session.get(Ride, ride_id).seats_left == 3
+        assert not session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all()
 
 
 def test_accepted_second_driver_must_stay_eligible_for_a_new_booking(client, members):
