@@ -1,6 +1,7 @@
 package com.yuldash.app
 
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.FixedDetourContributionRead
 import com.yuldash.app.data.JointCapAction
 import com.yuldash.app.data.JointCapActor
 import com.yuldash.app.data.JointCapCommand
@@ -48,11 +49,16 @@ internal class JointDetourCapActions(
     private val store = JointDetourCapPendingStore(owner, bookingId, actor)
     private val flight = owner to bookingId
 
-    private suspend fun current(): JointCapView {
+    private suspend fun current(onContributions: (FixedDetourContributionRead) -> Unit = {}): JointCapView {
         val summary = MeetingPointApi.detour(bookingId, owner)
         val failure = summary.exceptionOrNull()
-        if (failure is ApiException && failure.status == 404) return JointCapView.Unavailable
-        val scope = summary.getOrThrow().jointCapScope ?: return JointCapView.Unavailable
+        if (failure is ApiException && failure.status in setOf(401, 403, 404)) {
+            onContributions(FixedDetourContributionRead())
+            if (failure.status == 404) return JointCapView.Unavailable
+        }
+        val detour = summary.getOrThrow()
+        onContributions(detour.fixedContributions)
+        val scope = detour.jointCapScope ?: return JointCapView.Unavailable
         val result = JointDetourCapApi.read(bookingId, owner, scope)
         val state = result.getOrElse {
             if (it is CancellationException) throw it
@@ -61,20 +67,20 @@ internal class JointDetourCapActions(
         return if (state == JointDetourCapState.Unavailable) JointCapView.Unavailable else JointCapView.Current(scope, state)
     }
 
-    suspend fun read(): JointCapView {
+    suspend fun read(onContributions: (FixedDetourContributionRead) -> Unit = {}): JointCapView {
         if (!inFlight.add(flight)) return JointCapView.LoadFailed
         try {
-            return readPending()
+            return readPending(onContributions)
         } finally {
             inFlight.remove(flight)
         }
     }
 
-    private suspend fun readPending(): JointCapView {
+    private suspend fun readPending(onContributions: (FixedDetourContributionRead) -> Unit = {}): JointCapView {
         val pending = withContext(Dispatchers.IO) { store.read() }
-        if (pending == null) return current()
+        if (pending == null) return current(onContributions)
         return try {
-            recover(pending)
+            recover(pending, onContributions)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -88,12 +94,15 @@ internal class JointDetourCapActions(
         return JointDetourCapApi.receipt(bookingId, owner, command.scope, consent).getOrThrow() != null
     }
 
-    private suspend fun recover(pending: JointCapPending): JointCapView {
+    private suspend fun recover(
+        pending: JointCapPending,
+        onContributions: (FixedDetourContributionRead) -> Unit = {},
+    ): JointCapView {
         if (exactReceipt(pending)) {
             clear(pending)
             return JointCapView.Saved
         }
-        val latest = current()
+        val latest = current(onContributions)
         if (latest == JointCapView.LoadFailed) return latest
         if (latest is JointCapView.Current && latest.permits(pending.command, Instant.now())) {
             return latest.copy(retry = pending)

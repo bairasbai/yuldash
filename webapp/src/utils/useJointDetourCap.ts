@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getAccountSession } from "../api/client";
+import { isDetourOutcomeUncertain, type FixedDetourShare } from "../api/bookingDetour";
 import { acceptJointDetourCap, confirmJointDetourCap, quoteJointDetourCap } from "../api/jointDetourCap";
 import {
   readJointDetourAction, type JointDetourCommand, type JointDetourRole, type JointDetourReadback, type JointDetourSnapshot,
@@ -13,23 +14,33 @@ import { useVisibleInterval } from "./useVisibleInterval";
 
 type View = {
   snapshot?: JointDetourSnapshot;
+  shares?: FixedDetourShare[];
   saved?: boolean;
   pending?: JointDetourPending;
   canRepeat?: boolean;
   failed?: boolean;
 };
 
+function failedRead(previous: View | undefined, error: unknown): View {
+  return {
+    ...previous,
+    shares: previous?.shares !== undefined && isDetourOutcomeUncertain(error) ? [] : undefined,
+    canRepeat: false,
+    failed: true,
+  };
+}
+
 async function showResult(
   owner: JointPendingOwner, result: JointDetourReadback, pending?: JointDetourPending, ownAttempt = false,
 ): Promise<View> {
-  const { outcome, snapshot } = result;
-  if (!pending) return { snapshot };
+  const { outcome, snapshot, shares } = result;
+  if (!pending) return { snapshot, shares };
   const free = ownAttempt || pending.lockedUntil <= Date.now();
   if (outcome === "saved" || (outcome === "closed" && free)) {
     await clearJointPending(owner, pending);
-    return { snapshot, saved: !snapshot && outcome === "saved" };
+    return { snapshot, shares, saved: !snapshot && outcome === "saved" };
   }
-  return { snapshot, pending, canRepeat: free && outcome === "repeat" };
+  return { snapshot, shares, pending, canRepeat: free && outcome === "repeat" };
 }
 
 async function submit(owner: JointPendingOwner, command: JointDetourCommand, signal: AbortSignal): Promise<JointDetourSnapshot> {
@@ -47,7 +58,9 @@ async function submit(owner: JointPendingOwner, command: JointDetourCommand, sig
   return { scope, state: { state: "confirmed", receipt } };
 }
 
-export function useJointDetourCap(bookingId: number, role: JointDetourRole, canCheckCurrent: boolean, revision: string) {
+export function useJointDetourCap(
+  bookingId: number, role: JointDetourRole, canCheckCurrent: boolean, revision: string, checkFixedShares: boolean,
+) {
   const [owner] = useState(() => {
     const account = getAccountSession();
     return account && jointPendingOwner(account, bookingId, role);
@@ -55,7 +68,7 @@ export function useJointDetourCap(bookingId: number, role: JointDetourRole, canC
   const [loaded, setLoaded] = useState<{ revision: string; view: View }>();
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ controller: AbortController; write: boolean }>();
-  const stamp = JSON.stringify([revision, canCheckCurrent]);
+  const stamp = JSON.stringify([revision, canCheckCurrent, checkFixedShares]);
   const currentStamp = useRef(stamp);
   currentStamp.current = stamp;
 
@@ -74,10 +87,10 @@ export function useJointDetourCap(bookingId: number, role: JointDetourRole, canC
     const timeout = window.setTimeout(() => controller.abort(), JOINT_DETOUR_REQUEST_MS);
     try {
       await work(owner, controller.signal, current);
-    } catch {
-      if (current()) setLoaded(previous => ({ revision: stamp, view: {
-        ...(previous?.revision === stamp ? previous.view : {}), canRepeat: false, failed: true,
-      } }));
+    } catch (error) {
+      if (current()) setLoaded(previous => ({
+        revision: stamp, view: failedRead(previous?.revision === stamp ? previous.view : undefined, error),
+      }));
     } finally {
       window.clearTimeout(timeout);
       if (operation.current === running) {
@@ -95,9 +108,9 @@ export function useJointDetourCap(bookingId: number, role: JointDetourRole, canC
       if (!current()) return;
       const view = await showResult(actor, result, pending);
       if (current()) setLoaded({ revision: stamp, view });
-    } catch {
+    } catch (error) {
       if (current()) setLoaded(previous => ({ revision: stamp, view: {
-        ...(previous?.revision === stamp ? previous.view : {}), pending, canRepeat: false, failed: true,
+        ...failedRead(previous?.revision === stamp ? previous.view : undefined, error), pending,
       } }));
     }
   }), [bookingId, canCheckCurrent, run, stamp]);
@@ -111,8 +124,8 @@ export function useJointDetourCap(bookingId: number, role: JointDetourRole, canC
     };
   }, [refresh]);
 
-  const view = loaded?.revision === stamp ? loaded.view : undefined;
-  useVisibleInterval(10_000, () => void refresh(true), Boolean(view?.snapshot || view?.pending));
+  const view = owner && jointPendingOwnerActive(owner) && loaded?.revision === stamp ? loaded.view : undefined;
+  useVisibleInterval(10_000, () => void refresh(true), Boolean(view?.snapshot || view?.pending || (checkFixedShares && view?.shares !== undefined)));
 
   function send(command: JointDetourCommand, retry?: JointDetourPending) {
     if (!canCheckCurrent) return;
@@ -181,5 +194,5 @@ export function useJointDetourCap(bookingId: number, role: JointDetourRole, canC
     });
   }
 
-  return { view: owner && jointPendingOwnerActive(owner) ? view : undefined, busy, refresh, send };
+  return { view, busy, refresh, send };
 }

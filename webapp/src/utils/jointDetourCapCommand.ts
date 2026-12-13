@@ -1,4 +1,4 @@
-import { fetchBookingDetour } from "../api/bookingDetour";
+import { fetchBookingDetour, fixedDetourShares, type FixedDetourShare } from "../api/bookingDetour";
 import {
   jointDetourCapScope, readJointDetourCap, readJointDetourCapReceipt, sameJointDetourCap,
   type JointDetourCapReceipt, type JointDetourCapScope, type JointDetourCapState,
@@ -12,6 +12,7 @@ export type JointDetourCommand =
 export type JointDetourSnapshot = { scope: JointDetourCapScope; state: JointDetourCapState };
 export type JointDetourReadback = {
   snapshot?: JointDetourSnapshot;
+  shares?: FixedDetourShare[];
   outcome?: "saved" | "repeat" | "closed";
 };
 
@@ -64,10 +65,11 @@ export async function readJointDetourAction(
   const scope = booking && jointDetourCapScope(booking);
   const state = scope && await readJointDetourCap(id, owner, signal, scope);
   const snapshot = scope && state ? { scope, state } : undefined;
+  const shares = fixedDetourShares(booking);
   const outcome = command && (snapshot
     ? jointDetourOutcome(command, snapshot.scope, snapshot.state, Date.now())
     : "closed");
   // A receipt may have been committed as the current scope changed.
   if (outcome === "closed" && await readReceipt()) return { outcome: "saved" };
-  return { snapshot, outcome };
+  return { snapshot, outcome, ...(shares === undefined ? {} : { shares }) };
 }

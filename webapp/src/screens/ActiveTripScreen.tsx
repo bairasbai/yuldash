@@ -1124,6 +1124,7 @@ export default function ActiveTripScreen() {
       {details.role === "driver" && trip?.role !== "passenger" && active &&
         <JointDetourCapActions key={`driver-joint-cap:${sessionGeneration}:${bookingId}`} bookingId={bookingId}
           role="driver" revision={JSON.stringify([st, details.meeting_version, trip?.driver_phase])}
+          showFixedShares={st === "confirmed" && !(trip?.onboard_at || details.onboard_at)}
           canCheckCurrent={details.route_detour === true} />}
 
       {details.role === "passenger" && trip?.status === "onboard" && <PassengerBoardingUndo key={bookingId} bookingId={bookingId} terms={trip} onChanged={applyBoarding} />}
