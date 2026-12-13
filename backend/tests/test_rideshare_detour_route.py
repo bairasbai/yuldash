@@ -49,13 +49,15 @@ def catalog():
             ("Дельта", "Дельта", "Первый"),
         ), start=1)
     ]
+    exact = {}
     namesakes = {}
     with_district = {}
     for row in rows:
         for name in {row.key_ru, row.key_ba}:
+            exact.setdefault(name, row)
             namesakes.setdefault(name, []).append(row)
             with_district[(name, fold(row.district))] = row
-    return {"namesakes": namesakes, "with_district": with_district}
+    return {"rows": rows, "exact": exact, "with_district": with_district, "namesakes": namesakes}
 
 
 @pytest.fixture
