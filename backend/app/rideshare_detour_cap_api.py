@@ -8,7 +8,7 @@ from typing import Literal
 
 from sqlmodel import Session, select
 
-from . import geo
+from . import geo, rideshare_detour
 from .config import Settings
 from .errors import herr
 from .models import Booking, PickupPoint, Ride, User
@@ -124,6 +124,7 @@ def lock_current_detour_cap_request(
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if (role == "passenger" and user.id != booking.passenger_id) or (role == "driver" and user.id != ride.driver_id):
         raise herr(403, "Нет доступа к этой брони", "Был урын һаҡлауға инеү юҡ")
+    rideshare_detour.require_new_passenger_detour(booking.traveler_name)
     if booking.meet_version != base_version or session.get(DetourGroupSnapshot, ride.id) is not None:
         return None
     active = active_scheduled_policy(session)
