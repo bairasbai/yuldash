@@ -152,7 +152,7 @@
       "build_log_sha256": "d563efc0e5aef3c13f1cc0ce30d047155ab415dafac0b388504fa200f214219c"
     },
     "codriver_runtime": {
-      "status": "local verification remains open for target TalkBack focus",
+      "status": "locally accepted on synthetic data",
       "product_sha": "ad16f80007f0a6a0e9abb68801659dfba65839ee",
       "validation_sha": "8c2e1faa56251c75d5277e78820bc468be60d050",
       "android_tree_sha": "0cdcd2d206a721785b42a399e2a13804c48d9177",
@@ -307,11 +307,37 @@
           "log": "test-results/v5203-local-20261213-qa/codriver-rideshare-trace-current.json"
         }
       },
+      "talkback_focus": {
+        "source_sha": "6c187687eab946918a328d96ba80f672d609e20e",
+        "apk_sha256": "be7ef13c0dbf5f8ee46a7eeaa3648e450ac9c618958d6f58f409a5c10dd205bf",
+        "helper_apk_sha256": "57226afa7e41c1469c2bb2c59b7ee94dc65ef511eb5edffbcdd6401cd8359c07",
+        "helper_apk": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/focus-helper-proof/YuldashCrewFocusQa-debug.apk",
+        "reader": "TalkBack 15.0.0.639625893, enabled by Android Settings on an isolated AVD",
+        "result": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/evidence/runs/V52-03-mixed-codriver-extra/result.json",
+        "result_sha256": "b8a9aeaada6663dfdb2e58b8e6961d4a65af4ff0e50a127c0ffa75de2aea3d10",
+        "checks_passed": 17,
+        "exit": 0,
+        "screen": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/evidence/runs/V52-03-mixed-codriver-extra/shots/current-android-talkback-roster-focus.png",
+        "screen_sha256": "303ec59a9253f2d23b2105cd9b641bf86b5abdfc4e111fd1ecfc10fb3d6eb7f3",
+        "instrumentation_log": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/talkback-crew-automation.log",
+        "instrumentation_log_sha256": "2d337c4e91d63ccb48ff9bda4680f208ebe18951ee01565c5d4733ab86dd2442",
+        "talkback_system_state": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/reader-settings-exploration.json",
+        "talkback_system_state_sha256": "6f0e7eb2df8c23e1f046d7e707be8e5ce6c0f98a7e57631eb1a1d41e044ba88e",
+        "avd_provenance_sha256": "9e19cbc211b4bb608d8536ab63cd632fe66f0d3118d96a15d2a484569697bf4a",
+        "synthetic_sqlite_sha256": "b23efab5a626eec8ece197e2a7da2d1e1cbce8b47883e88546e80b14571e8159",
+        "observed": "With touch exploration enabled and TalkBack bound, the platform accepted an accessibility focus action and reported focus on the exact visible second-driver label. The green TalkBack outline matches the label bounds. One crew invitation stayed accepted, all three seats stayed free, and no booking was created.",
+        "method": "Platform accessibility action via a separate self-targeted Android instrumentation APK; Russian light profile, before booking",
+        "limit": "This result verifies accessibility focus. Speech output and TalkBack gesture navigation were not measured."
+      },
       "field_status": "separate from local verification; no release was made",
-      "current_open_checks": [
-        "target accessibility focus on the roster with the actual TalkBack service",
-        "independent closing sign-off"
-      ]
+      "independent_local_acceptance": {
+        "model": "gpt-6.1-sol",
+        "reviewer": "v5203_closing_review",
+        "result": "accepted",
+        "reviewed": "22:00 cutoff and segment fare, both mixed-client crew flows, old APK, closed parcel direction, UI profiles and recovery, SQLite and PostgreSQL, exact TalkBack label with visible green focus",
+        "remaining_outside_this_package": "Candidate CI, live phones, connection/GPS/notifications, physical handoff and operating configuration are release prerequisites. The full Rideshare trace remains open."
+      },
+      "current_open_checks": []
     }
   }
 }
