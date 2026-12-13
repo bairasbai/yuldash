@@ -1201,7 +1201,8 @@ function OfferOverlay({
         <span>{appText("Маршрут A → Б", "Юл А → Б")}</span>
       </div>
 
-      <section className="toffer__sheet" key={order.id}>
+      {/* На коротком экране оставляем место для маршрута, в том числе с крупным шрифтом. */}
+      <section className="toffer__sheet" key={order.id} style={{ minHeight: "min(90%, 300px)" }}>
         <span className="toffer__handle" aria-hidden />
         <div className="toffer__head">
           <div className="toffer__title">
@@ -1285,7 +1286,7 @@ function OfferOverlay({
         </div>
 
         {pickupUnpriced && (
-          <ul className="toffer-notes"><li id={pickupDisclosureId}>{appText(
+          <ul className="toffer-notes" style={{ padding: 0, background: "transparent" }}><li id={pickupDisclosureId}>{appText(
             "Доплата за подачу ещё не рассчитана и не входит в сумму.",
             "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй."
           )}</li></ul>
