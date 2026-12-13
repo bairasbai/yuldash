@@ -47,10 +47,11 @@ const pickupDisclosure = {
   ba: "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
 };
 
-async function run(browser, lang, theme, code, message, priceCase) {
+async function run(browser, lang, theme, code, message, priceCase, offerHeight = 750) {
   const context = await browser.newContext({
     serviceWorkers: "block", colorScheme: theme, reducedMotion: "reduce",
-    viewport: { width: 320, height: priceCase ? 568 : 750 },
+    isMobile: !!priceCase, hasTouch: !!priceCase,
+    viewport: { width: 320, height: offerHeight },
   });
   const writes = [];
   const page = await context.newPage();
@@ -77,6 +78,7 @@ async function run(browser, lang, theme, code, message, priceCase) {
   try {
     await context.addInitScript(({ lang, theme, token }) => {
       localStorage.setItem("yuldash.lang", lang);
+      localStorage.setItem("yuldash.fontScale", "xlarge");
       localStorage.setItem("yuldash.theme", theme);
       localStorage.setItem("yuldash.session", "synthetic-taxi-offer-equipment");
       localStorage.setItem("yuldash.token", token);
@@ -108,7 +110,9 @@ async function run(browser, lang, theme, code, message, priceCase) {
     page.setDefaultTimeout(9000);
     await page.clock.install({ time: now });
     await page.goto(origin + "/taxi-drive");
-    await page.locator("html").evaluate(node => { node.style.fontSize = "130%"; });
+    const font = page.locator('html[data-font-scale="xlarge"]');
+    await font.waitFor({ state: "attached" });
+    assert.equal(await font.evaluate(node => Number(getComputedStyle(node).zoom)), 1.3);
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     const [title, accept, skip] = labels[lang];
     const dialog = page.getByRole("dialog", { name: title, exact: true });
@@ -143,6 +147,19 @@ async function run(browser, lang, theme, code, message, priceCase) {
         assert.equal(body.includes(known), priceCase === "known_fee");
       }
       assert.equal(await acceptButton.isEnabled(), true);
+      assert.equal(await acceptButton.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+        return box.top >= 0 && box.bottom <= innerHeight && (hit === button || button.contains(hit));
+      }), true, "accept must be reachable without scrolling");
+      for (const stop of await dialog.locator(".route-tl__item").all()) {
+        await stop.scrollIntoViewIfNeeded();
+        assert.equal(await stop.evaluate(row => {
+          const bounds = row.getBoundingClientRect();
+          const port = row.closest(".toffer__scroll").getBoundingClientRect();
+          return bounds.height > 0 && bounds.top >= port.top - 0.5 && bounds.bottom <= port.bottom + 0.5;
+        }), true, "route caption and address line must fit together after scrolling");
+      }
       assert.deepEqual(writes, []);
       console.log(lang, theme, priceCase, "pickup disclosure before accept passed");
       return;
@@ -167,8 +184,10 @@ try {
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
   for (const lang of ["ru", "ba"]) for (const theme of ["light", "dark"]) {
-    for (const priceCase of ["known_zero", "known_fee", "pending"]) {
-      await run(browser, lang, theme, null, null, priceCase);
+    for (const offerHeight of [568, 480]) {
+      for (const priceCase of ["known_zero", "known_fee", "pending"]) {
+        await run(browser, lang, theme, null, null, priceCase, offerHeight);
+      }
     }
     if (!process.env.TAXI_PENDING_ONLY) {
       for (const [code, message] of Object.entries(refusals)) await run(browser, lang, theme, code, message);
