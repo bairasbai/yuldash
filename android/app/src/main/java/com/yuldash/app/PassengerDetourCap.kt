@@ -189,6 +189,7 @@ private fun PassengerDetourCapContent(
                         appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма") + " · " + amount,
                         style = CanonBodyStrong, color = CanonText,
                     )
+                    if (offer.mayDecrease && !expired) DetourCapReductionHint()
                     if (expired) {
                         Text(
                             appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел"),

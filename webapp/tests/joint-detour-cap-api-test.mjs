@@ -114,17 +114,31 @@ await t.test("Приватное чтение сохраняет состоян�
 });
 
 await t.test("Оферта, согласие и ответ используют отдельные маршруты и ту же точную сумму", async () => {
-  reply = () => response(offer);
-  assert.equal((await quote()).maximum_rubles, 0);
-  reply = () => response(confirmedOffer);
-  assert.equal((await accept()).passenger_confirmed, true);
-  reply = () => response(receipt);
+  reply = () => response({ ...offer, may_decrease: true });
+  const quoted = await quote();
+  assert.equal(quoted.may_decrease, true);
+  assert.equal(quoted.maximum_rubles, 0);
+  reply = () => response({ ...confirmedOffer, may_decrease: true });
+  const accepted = await accept();
+  assert.equal(accepted.passenger_confirmed, true);
+  assert.equal(accepted.may_decrease, true);
+  reply = () => response({ ...receipt, may_decrease: true });
   assert.deepEqual(await confirm(), receipt);
   assert.deepEqual(requests.map(({ address, init }) => [address.pathname, init.method, init.body]), [
     [path + "/quote", "POST", JSON.stringify(scope)],
     [path + "/accept", "POST", expectedBody],
     [path + "/confirm", "POST", expectedBody],
   ]);
+  requests.length = 0;
+});
+
+await t.test("Признак снижения читается только как true и остаётся признаком оферты", async () => {
+  for (const flag of [undefined, null, false, 1, "true", true]) {
+    reply = () => response({ state: "offered", offer: { ...offer, maximum_rubles: 154, may_decrease: flag } });
+    assert.equal((await read()).offer.may_decrease, flag === true ? true : undefined);
+  }
+  reply = () => response({ state: "confirmed", receipt: { ...receipt, may_decrease: true } });
+  assert.deepEqual(await read(), { state: "confirmed", receipt });
   requests.length = 0;
 });
 

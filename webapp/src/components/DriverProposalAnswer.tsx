@@ -6,6 +6,7 @@ import {
   type DetourCapAnswer, type DetourCapOffer, type DetourKind,
 } from "../api/bookingDetour";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
+import { detourCapReductionCopy } from "../i18n/dict";
 import { useLang } from "../i18n/lang";
 import { rideshareFareLabel } from "../utils/format";
 import { useDetourCapExpired } from "../utils/useDetourCapExpired";
@@ -182,9 +183,14 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
         </a>
       )}
       {fallback && capCheck?.stage === "ready" && (
-        <p className="act-card__text">
-          {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(capCheck.offer.maximum_rubles)}
-        </p>
+        <>
+          <p className="act-card__text">
+            {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(capCheck.offer.maximum_rubles)}
+          </p>
+          {capCheck.offer.may_decrease === true && capCheck.offer.maximum_rubles > 0 && !expired && !busy && (
+            <p className="act-card__text">{appText(...detourCapReductionCopy)}</p>
+          )}
+        </>
       )}
       {fallback && (capCheck?.stage === "loading" || !capCheck) && (
         <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>

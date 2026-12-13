@@ -5,6 +5,7 @@ import {
   readDetourCap, readDetourCapReceipt, sameDetourCap,
   type DetourCapOffer, type DetourCapScope, type DetourKind,
 } from "../api/bookingDetour";
+import { detourCapReductionCopy } from "../i18n/dict";
 import { useLang } from "../i18n/lang";
 import { rideshareFareLabel } from "../utils/format";
 import { useDetourCapExpired } from "../utils/useDetourCapExpired";
@@ -130,6 +131,9 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
           <p className="act-card__text">
             {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(offer.maximum_rubles)}
           </p>
+          {offer.may_decrease === true && offer.maximum_rubles > 0 && !expired && !busy && (
+            <p className="act-card__text">{appText(...detourCapReductionCopy)}</p>
+          )}
           {expired
             ? <p className="muted" role="status">{appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел")}</p>
             : offer.passenger_confirmed

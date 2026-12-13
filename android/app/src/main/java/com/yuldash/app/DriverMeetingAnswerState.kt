@@ -255,6 +255,7 @@ private fun DriverDetourCapStatus(
         else -> return
     }
     Text(message, style = CanonCaption, color = CanonText)
+    if (cap is DriverDetourCapCheck.Ready && cap.offer.mayDecrease && !expired) DetourCapReductionHint()
     if (expired) {
         Text(appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел"), style = CanonCaption, color = CanonMuted)
     }

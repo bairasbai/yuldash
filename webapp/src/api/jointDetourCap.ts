@@ -1,6 +1,6 @@
 import { ApiError, apiCommand } from "./client";
-import { parseDetourCapTiming, parseDetourCapValue } from "./bookingDetour";
-import type { BookingDetourState, DetourCapValue } from "./bookingDetour";
+import { parseDetourCapOfferDetails, parseDetourCapValue } from "./bookingDetour";
+import type { BookingDetourState, DetourCapOfferDetails, DetourCapValue } from "./bookingDetour";
 import type { TripPassOwner } from "../utils/tripPass";
 
 export interface JointDetourCapScope {
@@ -15,10 +15,7 @@ export interface JointDetourCapReceipt extends DetourCapValue {
   dropoff_proposal_version: number;
 }
 
-export interface JointDetourCapOffer extends JointDetourCapReceipt {
-  expiresAt: number;
-  passenger_confirmed: boolean;
-}
+export interface JointDetourCapOffer extends JointDetourCapReceipt, DetourCapOfferDetails {}
 
 export type JointDetourCapState =
   | { state: "available" | "waiting_passenger" }
@@ -67,7 +64,7 @@ function checkedReceipt(value: unknown, scope: JointDetourCapScope): JointDetour
 
 function checkedOffer(value: unknown, scope: JointDetourCapScope): JointDetourCapOffer {
   const receipt = checkedReceipt(value, scope);
-  return { ...receipt, ...parseDetourCapTiming(value, true) };
+  return { ...receipt, ...parseDetourCapOfferDetails(value, true) };
 }
 
 function checkedState(value: unknown, scope: JointDetourCapScope): JointDetourCapState {

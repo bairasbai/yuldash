@@ -57,6 +57,7 @@ internal data class JointDetourCapOffer(
     val scope: JointDetourCapScope,
     val expiresAt: Instant,
     val passengerConfirmed: Boolean,
+    val mayDecrease: Boolean = false,
 )
 
 internal data class JointDetourCapReceipt(
@@ -129,11 +130,13 @@ internal fun parseJointDetourCapState(body: JSONObject, scope: JointDetourCapSco
 
 internal fun parseJointDetourCapOffer(body: JSONObject, scope: JointDetourCapScope): JointDetourCapOffer {
     scope.requireMatchingVersions(body)
+    val maximumRubles = body.capRubles()
     return JointDetourCapOffer(
-        JointDetourCapConsent(body.capOfferId(), body.capRubles()),
-        scope,
-        body.capDeadline(requireExplicitUtc = true),
-        body.get("passenger_confirmed") as Boolean,
+        consent = JointDetourCapConsent(body.capOfferId(), maximumRubles),
+        scope = scope,
+        expiresAt = body.capDeadline(requireExplicitUtc = true),
+        passengerConfirmed = body.get("passenger_confirmed") as Boolean,
+        mayDecrease = maximumRubles > 0 && body.opt("may_decrease") == true,
     )
 }
 

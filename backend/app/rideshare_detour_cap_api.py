@@ -13,11 +13,13 @@ from .config import Settings
 from .errors import herr
 from .models import Booking, PickupPoint, Ride, User
 from .rideshare_detour_cap import ConfirmedDetourCap, DetourRate
+from .rideshare_detour_group import _passage_key
 from .rideshare_detour_measurement import AddressMeasurementPolicy, read_address_measurement_policy
 from .rideshare_detour_observation import detour_observation_time, detour_reference_revision
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
 from .rideshare_detour_route import (
-    AddressDetourAnswer, AddressDetourSnapshot, prepare_address_detour_snapshot, select_address_axis,
+    AddressDetourAnswer, AddressDetourSnapshot, prepare_address_detour_snapshot, resolve_shared_visit_plan,
+    select_address_axis,
 )
 from .rideshare_detour_scheduled_policy import active_scheduled_policy, scheduled_policy_fingerprint
 from .rideshare_detour_snapshot import DETOUR_FREEZE_LEAD
@@ -48,6 +50,7 @@ class LockedDetourCapRequest:
     booking: Booking
     evidence: DetourCapRequestEvidence
     checked_at: datetime
+    shared_route_available: bool = False
 
 
 def _configured_positive(value: int | str | None) -> int:
@@ -93,6 +96,14 @@ def detour_cap_receipt_out(cap: ConfirmedDetourCap) -> dict:
             "proposal_version": cap.proposal_version, "kind": cap.kind}
 
 
+def detour_cap_decrease_enabled(config: Settings) -> bool:
+    """Only advertise possible sharing when the configured process can measure and fix it."""
+    return (config.rideshare_enabled and config.rideshare_detour_shared_measurement_enabled
+            and config.rideshare_detour_contribution_observation_enabled
+            and config.rideshare_detour_scheduled_observation_enabled
+            and config.rideshare_detour_scheduled_seal_enabled)
+
+
 def _authority(
     policy: DetourCapApiPolicy, generation: int, revision: int, cutoff: datetime,
 ) -> str:
@@ -113,9 +124,23 @@ def _lock_curated_landmark(session: Session, snapshot: AddressDetourSnapshot) ->
     return point is not None and point.is_seed is True and (point.lat, point.lng) == snapshot.pin
 
 
+def _has_timely_shared_route(ride: Ride, snapshot: AddressDetourSnapshot, catalog: dict, now: datetime) -> bool:
+    passage = _passage_key(snapshot.shared_branch_passage())
+    if passage is None:
+        return False
+    proof = rideshare_detour._submission_proof(json.loads(snapshot.raw_proposal).get("submission_proof"))
+    if proof is None or datetime.fromisoformat(proof["submitted_at"]) > now:
+        return False
+    try:
+        visit_plan = resolve_shared_visit_plan(ride, catalog, snapshot.axis, passage)
+    except DetourMeasurementUnavailable:
+        return False
+    return snapshot.landmark_id in visit_plan.landmark_ids
+
+
 def lock_current_detour_cap_request(
     session: Session, booking_id: int, user: User, *, proposal_id: str, base_version: int,
-    role: Literal["passenger", "driver", "participant"], policy: DetourCapApiPolicy,
+    role: Literal["passenger", "driver", "participant"], policy: DetourCapApiPolicy, check_shared_route: bool = False,
 ) -> LockedDetourCapRequest | None:
     """Acquire current booking and road inputs in their normal PostgreSQL lock order."""
     connection = session.connection()
@@ -154,4 +179,5 @@ def lock_current_detour_cap_request(
     if now >= cutoff or (prior is not None and now < prior.observed_at):
         return None
     evidence = DetourCapRequestEvidence(snapshot, active[0], revision, cutoff, _authority(policy, active[0], revision, cutoff))
-    return LockedDetourCapRequest(ride, booking, evidence, now)
+    shared_route_available = check_shared_route and _has_timely_shared_route(ride, snapshot, catalog, now)
+    return LockedDetourCapRequest(ride, booking, evidence, now, shared_route_available=shared_route_available)

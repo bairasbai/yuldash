@@ -18,6 +18,7 @@ from app.models import Booking
 from app.rideshare_detour_cap_models import DetourCapReceipt
 from app.rideshare_detour_joint_driver import JointDetourDriverAnswer
 from app.routers import meeting_joint_detour_cap
+from test_rideshare_detour_cap_api import _enable_cap_decrease
 from test_rideshare_detour_joint_authority import current_joint, postgres  # noqa: F401
 from test_rideshare_detour_joint_cap import joint_case  # noqa: F401
 from test_rideshare_detour_joint_driver import _prepared, _receipts, _store
@@ -92,9 +93,14 @@ def _mock_osrm(monkeypatch, *, visit=None, failure=None, zero=False):
 
 
 @postgres
+@pytest.mark.parametrize("sharing_enabled", [False, True])
 @pytest.mark.parametrize(("zero", "maximum"), [(False, 10), (True, 0)])
-def test_joint_cap_http_quote_consent_read_recovery_and_exact_replay(client, joint_api, monkeypatch, zero, maximum):
+def test_joint_cap_http_quote_consent_read_recovery_and_exact_replay(
+    client, joint_api, monkeypatch, zero, maximum, sharing_enabled,
+):
     case = joint_api
+    if sharing_enabled:
+        _enable_cap_decrease(monkeypatch, case.config)
     original_terms = _original_terms(case)
     requests = _mock_osrm(monkeypatch, zero=zero)
     assert _expect(_state(client, case), 200) == {"state": "available"}
@@ -102,7 +108,10 @@ def test_joint_cap_http_quote_consent_read_recovery_and_exact_replay(client, joi
     assert requests == []
 
     offer = _expect(_post(client, case, "quote", SCOPE), 200)
-    assert set(offer) == OFFER_FIELDS
+    expected = OFFER_FIELDS | {"may_decrease"} if sharing_enabled and maximum > 0 else OFFER_FIELDS
+    assert set(offer) == expected
+    if "may_decrease" in expected:
+        assert offer["may_decrease"] is True
     assert type(offer["maximum_rubles"]) is int and offer["maximum_rubles"] == maximum
     assert (offer["pickup_proposal_version"], offer["dropoff_proposal_version"]) == (1, 2)
     assert not offer["passenger_confirmed"] and offer["expires_at"].endswith("Z")
@@ -256,6 +265,7 @@ def test_joint_quote_cannot_save_after_osrm_failure_or_disabled_during_the_reque
 @postgres
 def test_current_pair_and_historical_receipt_have_separate_http_contracts(client, joint_api, monkeypatch):
     case = joint_api
+    _enable_cap_decrease(monkeypatch, case.config)
     requests = _mock_osrm(monkeypatch)
     offer = _expect(_post(client, case, "quote", SCOPE), 200)
     _expect(_post(client, case, "accept", _consent_body(offer)), 200)
