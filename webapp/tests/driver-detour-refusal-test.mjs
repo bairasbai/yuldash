@@ -40,7 +40,10 @@ export async function apiCommand(url, owner, init) {
   }
   const state = fixture();
   state.calls.push({ url, init });
-  if (url === "/bookings/42/detour") return state.advertisement;
+  if (url === "/bookings/42/detour") {
+    if (state.advertisementUnavailable) throw new ApiError(503, "first detour read failed");
+    return state.advertisement;
+  }
   if (init.method === "POST") return state.write(url, init, ApiError);
   if (url === ${JSON.stringify(path)}) return state.offer;
   const requested = new URL(url, API_BASE).searchParams.get("refusal_id");
@@ -108,6 +111,30 @@ await t.test("Без точного сигнала сервера PWA не от�
   assert.deepEqual(state.calls.map(({ url, init }) => [init.method, url]), [["GET", "/bookings/42/detour"]]);
   h.unmount();
 });
+
+for (const failure of ["storage", "network"]) {
+  await t.test("Первая ошибка условий показывает повтор без подтверждения: " + failure, async () => {
+    const state = fixtureFor();
+    const database = globalThis.indexedDB;
+    if (failure === "storage") globalThis.indexedDB = undefined;
+    else state.advertisementUnavailable = true;
+    const driver = open("driver");
+    try {
+      await driver.h.settle();
+      assert.match(text(driver.h.tree), /Не получилось проверить условия заезда/);
+      assert.equal(button(driver.h.tree, driverLabel + " · Посадка"), undefined);
+      globalThis.indexedDB = database;
+      state.advertisementUnavailable = false;
+      driver.click("Проверить ещё раз");
+      await driver.h.settle();
+      assert.ok(button(driver.h.tree, driverLabel + " · Посадка"));
+      assert.equal(driver.posts().length, 0);
+    } finally {
+      globalThis.indexedDB = database;
+      driver.h.unmount();
+    }
+  });
+}
 
 await t.test("Подтверждение выбирает одну сторону; потеря ответа после записи восстанавливается без второго POST и после OFF", async () => {
   const state = fixtureFor();
@@ -236,7 +263,7 @@ await t.test("Развилка без подтверждённого ключа 
   fixtureFor({ ...passengerOffer, pending: { ...pending, junction_terms_key: null } });
   const passenger = open("passenger");
   await passenger.h.settle();
-  assert.match(text(passenger.h.tree), /Не получилось проверить отказ/);
+  assert.match(text(passenger.h.tree), /Не получилось проверить условия заезда/);
   assert.equal(button(passenger.h.tree, junctionLabel), undefined);
   assert.equal(button(passenger.h.tree, freeCancel), undefined);
   assert.equal(passenger.posts().length, 0);

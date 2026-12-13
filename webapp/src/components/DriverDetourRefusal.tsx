@@ -51,7 +51,7 @@ function RefusalCard({ owner: identity, bookingId, role, scope, canCheckCurrent,
   }, [busy, pending, receipt, view.saved?.attempt]);
 
   if (!isAccountSession(owner) || (!recordedPoint && !targets.length && !view.saved?.attempt &&
-      !view.outdated && !selected && !(failed && (advertised || view.saved)) && !(advertised && busy))) return null;
+      !view.outdated && !selected && !(failed && (canCheckCurrent || view.saved)) && !(advertised && busy))) return null;
 
   const refusalLabel = appText("Не смогу выполнить согласованный заезд", "Килешелгән өҫтәмә инеүҙе үтәй алмаясаҡмын");
   const noSurcharge = appText("Без доплаты за заезд", "Өҫтәмә инеү өсөн өҫтәп түләүһеҙ");
@@ -112,7 +112,7 @@ function RefusalCard({ owner: identity, bookingId, role, scope, canCheckCurrent,
       {appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}
     </p>}
     {failed && <p className="form-error" role="alert">
-      {appText("Не получилось проверить отказ. Проверь связь.", "Баш тартыуҙы тикшереп булманы. Бәйләнеште тикшер.")}
+      {appText("Не получилось проверить условия заезда. Проверь связь.", "Өҫтәмә инеү шарттарын тикшереп булманы. Бәйләнеште тикшер.")}
     </p>}
     {view.saved?.attempt && !busy && !failed && <p className="muted" role="status">
       {appText("Результат пока неизвестен", "Һөҙөмтә әлегә билдәһеҙ")}
