@@ -67,9 +67,12 @@ function TaxiDriverCompletedState({
   const name = order.passenger_name.trim() || appText("Пассажир", "Пассажир");
   const initial = name.charAt(0).toUpperCase() || "•";
   const trips = Math.max(0, order.passenger_trips);
-  const trust = ru
-    ? `${ratingLabel(order.passenger_rating, true)} · ${trips} ${pluralRu(trips, "поездка", "поездки", "поездок")}`
-    : `${ratingLabel(order.passenger_rating, false)} · ${trips} сәфәр`;
+  // В заказе для другого человека рейтинг и поездки относятся к заказчику, не к имени в карточке.
+  const trust = order.for_other === true
+    ? appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
+    : ru
+      ? `${ratingLabel(order.passenger_rating, true)} · ${trips} ${pluralRu(trips, "поездка", "поездки", "поездок")}`
+      : `${ratingLabel(order.passenger_rating, false)} · ${trips} сәфәр`;
   const starsText = (n: number) => appText(`${n} ${pluralRu(n, "звезда", "звезды", "звёзд")}`, `${n} йондоҙ`);
   const tagOptions =
     stars >= 4
