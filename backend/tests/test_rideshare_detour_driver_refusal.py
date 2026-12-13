@@ -10,7 +10,7 @@ from app import ride_seats, rideshare_detour
 from app.cancel_reason_text import DETOUR_DRIVER_REFUSAL_CANCEL_REASON
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, Ride
+from app.models import Booking, BookingStatus, Ride, User
 from app.rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
 from app.rideshare_detour_snapshot_models import DetourGroupSnapshotMember
 from app.routers import meeting_driver_refusal, rides
@@ -296,3 +296,58 @@ def test_departure_and_driver_refusal_follow_the_ride_lock(
         booking = session.get(Booking, case.booking_id)
         assert ride.actual_departed_at is not None and not booking.no_show
         assert (booking.status == BookingStatus.cancelled) is (not departure_first and operation == "cancel_without_penalty")
+
+
+@postgres
+def test_failure_between_cancel_and_receipt_rolls_back_both(client, migrated_contribution_case, monkeypatch):
+    case = migrated_contribution_case
+    proof_ids = _prepare(case, monkeypatch)
+    proposed = _target(client, case)
+    opened = _ok(_call(client, case, "POST", "driver", json=proposed))
+    body = _answer_body(client, case, "cancel_without_penalty")
+    before = _state(case, proof_ids)
+
+    def fail_receipt(booking, _history):
+        assert booking.status == BookingStatus.cancelled
+        raise RuntimeError("synthetic receipt storage failure")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(meeting_driver_refusal.fallback, "save_history", fail_receipt)
+        with pytest.raises(RuntimeError, match="synthetic receipt storage failure"):
+            _call(client, case, "POST", "passenger", "/answer", json=body)
+
+    assert _state(case, proof_ids) == before
+    query = {"refusal_id": proposed["refusal_id"]}
+    assert _ok(_call(client, case, "GET", "passenger", "/receipt", params=query)) == opened
+    applied = _ok(_call(client, case, "POST", "passenger", "/answer", json=body))
+    assert applied == {**opened, "decision": "cancel_without_penalty"}
+    after = _state(case, proof_ids)
+    assert after[0]["status"] == BookingStatus.cancelled
+    assert _ok(_call(client, case, "POST", "passenger", "/answer", json=body)) == applied
+    assert _state(case, proof_ids) == after
+
+
+@postgres
+@pytest.mark.parametrize(("change", "status"), [("off", 404), ("payment", 409), ("logout", 401)])
+def test_unanswered_refusal_rechecks_permission_before_first_choice(
+    client, migrated_contribution_case, monkeypatch, change, status,
+):
+    case = migrated_contribution_case
+    proof_ids = _prepare(case, monkeypatch)
+    proposed = _target(client, case)
+    opened = _ok(_call(client, case, "POST", "driver", json=proposed))
+    body = _answer_body(client, case, "cancel_without_penalty")
+    if change == "off":
+        monkeypatch.setattr(settings, "rideshare_detour_driver_refusal_enabled", False)
+    else:
+        with Session(engine) as session, session.begin():
+            booking = session.get(Booking, case.booking_id)
+            if change == "payment":
+                booking.paid = True
+            else:
+                session.get(User, booking.passenger_id).auth_epoch += 1
+    before = _state(case, proof_ids)
+    assert _call(client, case, "POST", "passenger", "/answer", json=body).status_code == status
+    role = "driver" if change == "logout" else "passenger"
+    assert _ok(_call(client, case, "GET", role, "/receipt", params={"refusal_id": proposed["refusal_id"]})) == opened
+    assert _state(case, proof_ids) == before
