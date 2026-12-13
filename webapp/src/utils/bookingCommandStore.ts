@@ -1,5 +1,6 @@
 import { API_BASE, isAccountSession } from "../api/client";
 import { COMMAND_KEY_PREFIX } from "./commandFingerprint";
+import type { DetourKind } from "../api/bookingDetour";
 import type { TripStatus } from "../api/family";
 import { purgePassengerTripStatusActions } from "./outboxStore";
 import type { RideSeriesIntent, RideSeriesResult } from "./rideSeriesIntent";
@@ -278,6 +279,7 @@ export interface BookingDecision extends CommandSlot {
   action: BookingDecisionAction;
   termsKey?: string;
   reason?: string;
+  side?: DetourKind;
 }
 
 function driverDecisionTransaction<T>(
@@ -293,7 +295,7 @@ export function readDriverDecisions(owner: BookingCommandOwner) {
 
 export function reserveDriverDecision(
   owner: BookingCommandOwner, bookingId: number, action: BookingDecisionAction, hash: string,
-  previousKey: string | undefined, termsKey?: string, reason?: string,
+  previousKey: string | undefined, termsKey?: string, reason?: string, side?: DetourKind,
 ): Promise<BookingDecision | undefined> {
   return driverDecisionTransaction(owner, rows => {
     const prior = rows.find(row => row.bookingId === bookingId);
@@ -307,6 +309,7 @@ export function reserveDriverDecision(
     const decision: BookingDecision = {
       key: COMMAND_KEY_PREFIX + crypto.randomUUID(), hash, createdAt: Date.now(), state: "unknown",
       bookingId, action, ...(termsKey === undefined ? {} : { termsKey }), ...(reason === undefined ? {} : { reason }),
+      ...(side === undefined ? {} : { side }),
     };
     return { result: decision, updated: [...updated, decision] };
   });

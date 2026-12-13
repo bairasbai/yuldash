@@ -379,6 +379,7 @@ await junctionRestarted.initializeSessionStorage();
 const [junctionSaved] = await junctionRestarted.readDriverDecisions(owner);
 assert.equal(junctionSaved.action, "passenger_shortfall_junction");
 assert.equal(junctionSaved.key, junctionWrites[0][0]);
+assert.equal(Object.hasOwn(junctionSaved, "side"), false);
 assert.equal((await junctionRestarted.readOfflineTrip(21)).status, "held");
 await assert.rejects(junctionRestarted.preparePassengerCancellation(owner, 21, "confirmed", signal()), { kind: "pending" });
 
@@ -411,3 +412,51 @@ assert.notEqual((await junctionRestarted.readOfflineTrip(21)).status, "held");
 assert.notEqual((await junctionRestarted.readOfflineTrip(21)).status, "terminal");
 assert.equal(junctionWrites.length, 1);
 console.log("PASS junction receipt and fresh meeting details release the held passport without another POST");
+
+await reset();
+const pickupTerms = "b".repeat(64);
+const dropoffTerms = "c".repeat(64);
+const explicitWrites = [];
+globalThis.fetch = async (url, init) => {
+  const { pathname, search } = new URL(url);
+  if (pathname.endsWith("/junction-preview")) {
+    assert.equal(init.method, "GET");
+    assert.ok(["?side=pickup", "?side=dropoff"].includes(search));
+    return search === "?side=pickup"
+      ? reply({ stop: "Alpha", side: "pickup", meeting_version: 2, terms_key: pickupTerms })
+      : reply({ stop: "Beta", side: "dropoff", meeting_version: 2, terms_key: dropoffTerms });
+  }
+  assert.equal(pathname, "/bookings/21/commands/v1/choose-detour-shortfall-junction");
+  assert.equal(init.method, "POST");
+  explicitWrites.push({ key: init.headers["Idempotency-Key"], body: init.body });
+  throw new TypeError("junction response lost");
+};
+const pickup = await api.previewShortfallJunction(owner, 21, signal(), "pickup");
+const dropoff = await api.previewShortfallJunction(owner, 21, signal(), "dropoff");
+await assert.rejects(api.chooseShortfallJunction(owner, dropoff, signal()), { kind: "pending" });
+await assert.rejects(api.chooseShortfallJunction(owner, pickup, signal()), { kind: "pending" });
+assert.equal(explicitWrites.length, 1);
+assert.deepEqual(JSON.parse(explicitWrites[0].body), { terms_key: dropoffTerms, side: "dropoff" });
+const explicitRestarted = await fresh();
+await explicitRestarted.initializeSessionStorage();
+const [explicitSaved] = await explicitRestarted.readDriverDecisions(owner);
+assert.equal(explicitSaved.side, "dropoff");
+await assert.rejects(explicitRestarted.repeatDriverDecision(owner, explicitSaved, signal()), { kind: "pending" });
+assert.deepEqual(explicitWrites, [explicitWrites[0], explicitWrites[0]]);
+globalThis.fetch = async (url, init) => {
+  const { pathname } = new URL(url);
+  if (pathname.endsWith("/close")) {
+    assert.equal(pathname, `/command-intents/${explicitWrites[0].key}/close`);
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(init.body), {
+      scope: "booking.detour_shortfall_junction", target_id: 21, payload_hash: explicitSaved.hash,
+    });
+    return reply({ ...terminal("booking.detour_shortfall_junction", "closed_no_effect"), target_id: 21, payload_hash: explicitSaved.hash });
+  }
+  assert.equal(pathname, "/bookings/21/details");
+  return reply({ booking_id: 21, status: "confirmed", role: "passenger", meeting_version: 2 });
+};
+assert.equal((await explicitRestarted.checkDriverDecision(owner, explicitSaved, true, signal())).state, "closed_no_effect");
+assert.equal((await explicitRestarted.readDriverDecisions(owner))[0].state, "closed_no_effect");
+assert.notEqual((await explicitRestarted.readOfflineTrip(21)).status, "held");
+console.log("PASS explicit junction side survives restart, blocks another side while unknown and closes by exact receipt fingerprint");

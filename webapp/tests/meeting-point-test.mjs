@@ -359,6 +359,45 @@ await test('clear и обычное предложение показывают 
 
 const PassengerDetour = await component('src/components/PassengerDetourActions.tsx', 'PassengerDetourActions');
 
+await test('при недоборе посадка и высадка выбираются отдельно по свежим условиям: RU/BA', async () => {
+  for (const lang of ['ru', 'ba']) {
+    h.reset(); h.lang = lang;
+    const reads = [], opened = [];
+    let meetingVersion = details.meeting_version;
+    let sides = ['dropoff', 'pickup'];
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_junction_sides: sides });
+    const props = {
+      details, status: 'confirmed', onChanged() {},
+      onShortfallJunction: terms => opened.push([terms.side, terms.meetingVersion]),
+      readJunctionPreview: async (id, signal, side) => {
+        assert.equal(id, details.booking_id);
+        reads.push(side);
+        return { bookingId: id, side, sideExplicit: true, meetingVersion, stop: side === 'pickup' ? 'Alpha' : 'Beta' };
+      },
+    };
+    const junctionButtons = tree => all(tree).filter(node => node.props?.['data-shortfall-junction-side']);
+    render(PassengerDetour, props); const cleanup = await effects();
+    let tree = render(PassengerDetour, props);
+    const pickupLabel = lang === 'ru' ? 'Запасная остановка для посадки' : 'Ултырыу өсөн запас туҡталыш';
+    const dropoffLabel = lang === 'ru' ? 'Запасная остановка для высадки' : 'Төшөү өсөн запас туҡталыш';
+    assert.deepEqual(reads, ['pickup', 'dropoff']);
+    assert.deepEqual(junctionButtons(tree).map(textOf), [pickupLabel, dropoffLabel]);
+    click(tree, pickupLabel);
+    cleanup();
+
+    sides = ['dropoff'];
+    const nextProps = { ...props, details: { ...details, meeting_version: ++meetingVersion } };
+    assert.equal(junctionButtons(render(PassengerDetour, nextProps)).length, 0);
+    const cleanupNext = await effects();
+    tree = render(PassengerDetour, nextProps);
+    assert.deepEqual(reads, ['pickup', 'dropoff', 'dropoff']);
+    assert.deepEqual(junctionButtons(tree).map(textOf), [dropoffLabel]);
+    click(tree, dropoffLabel);
+    assert.deepEqual(opened, [['pickup', details.meeting_version], ['dropoff', meetingVersion]]);
+    cleanupNext();
+  }
+});
+
 await test('отмена при недоборе видна только по строгому true и вызывает штатный диалог: RU/BA', async () => {
   for (const lang of ['ru', 'ba']) for (const available of [undefined, false, 1, 'true', true]) {
     h.reset(); h.lang = lang; let opened = 0;

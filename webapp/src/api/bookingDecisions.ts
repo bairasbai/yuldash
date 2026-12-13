@@ -1,5 +1,6 @@
 import { ApiError, apiCommand } from "./client";
 import { CANCEL_REASONS, type BookingDetails, type BookingRow, type CancelReason } from "./bookings";
+import type { DetourKind } from "./bookingDetour";
 import { commandFingerprint } from "../utils/commandFingerprint";
 import { finishTripPass, holdTripPassCancellation, releaseTripPassCancellation } from "../utils/offlineTripPass";
 import {
@@ -29,7 +30,8 @@ export interface ShortfallJunctionTerms {
   owner: BookingCommandOwner;
   bookingId: number;
   stop: string;
-  side: "pickup" | "dropoff";
+  side: DetourKind;
+  sideExplicit?: true;
   meetingVersion: number;
   termsKey: string;
 }
@@ -57,11 +59,16 @@ function bookingState(row: DecisionBookingRow, decision: BookingDecision, owner:
     ...(passenger ? { contact_then_cancel: decision.action === "passenger_cancel_shortfall" ? false : row.contact_then_cancel === true } : {}) };
 }
 
-function requestBody(decision: Pick<BookingDecision, "action" | "termsKey" | "reason">) {
+function requestBody(decision: Pick<BookingDecision, "action" | "termsKey" | "reason" | "side">) {
   if (decision.action === "confirm") return undefined;
   if (decision.action === "confirm_assisted") return { boarding_assistance_seen: true };
   if (!decision.termsKey || !termsPattern.test(decision.termsKey)) throw new BookingDecisionProblem("storage");
-  if (decision.action === "passenger_cancel_shortfall" || decision.action === "passenger_shortfall_junction") {
+  if (decision.action === "passenger_shortfall_junction") {
+    const side = decision.side;
+    if (side !== undefined && side !== "pickup" && side !== "dropoff") throw new BookingDecisionProblem("storage");
+    return { terms_key: decision.termsKey, ...(side === undefined ? {} : { side }) };
+  }
+  if (decision.action === "passenger_cancel_shortfall") {
     return { terms_key: decision.termsKey };
   }
   const reason = decision.action === "passenger_cancel" ? decision.reason : "";
@@ -229,19 +236,21 @@ export async function decideDriverBooking(
 }
 
 export async function previewShortfallJunction(
-  owner: BookingCommandOwner, bookingId: number, signal: AbortSignal,
+  owner: BookingCommandOwner, bookingId: number, signal: AbortSignal, side?: DetourKind,
 ): Promise<ShortfallJunctionTerms | null> {
   if (!Number.isSafeInteger(bookingId) || bookingId <= 0) throw new BookingDecisionProblem("storage");
+  const path = `/bookings/${bookingId}/detour/shortfall/junction-preview` + (side === undefined ? "" : `?side=${side}`);
   try {
     const preview = await apiCommand<{ stop?: unknown; side?: unknown; meeting_version?: unknown; terms_key?: unknown }>(
-      `/bookings/${bookingId}/detour/shortfall/junction-preview`, owner, { method: "GET", signal },
+      path, owner, { method: "GET", signal },
     );
     if (!("terms_key" in preview)) return null;
     if (typeof preview.stop !== "string" || !preview.stop.trim() || preview.stop.length > 160 ||
-        (preview.side !== "pickup" && preview.side !== "dropoff") ||
+        (preview.side !== "pickup" && preview.side !== "dropoff") || (side !== undefined && preview.side !== side) ||
         typeof preview.meeting_version !== "number" || !Number.isSafeInteger(preview.meeting_version) || preview.meeting_version < 0 ||
         typeof preview.terms_key !== "string" || !termsPattern.test(preview.terms_key)) throw new BookingDecisionProblem("storage");
-    return { owner, bookingId, stop: preview.stop, side: preview.side, meetingVersion: preview.meeting_version, termsKey: preview.terms_key };
+    return { owner, bookingId, stop: preview.stop, side: preview.side, meetingVersion: preview.meeting_version, termsKey: preview.terms_key,
+      ...(side === undefined ? {} : { sideExplicit: true }) };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.code === "detour_shortfall_junction_unavailable")) return null;
     throw error;
@@ -255,12 +264,13 @@ export async function chooseShortfallJunction(
     throw new BookingDecisionProblem("stale");
   }
   const { bookingId, termsKey } = terms;
+  const side = terms.sideExplicit ? terms.side : undefined;
   const saved = (await readDriverDecisions(owner)).find(row => row.bookingId === bookingId);
   if (saved?.state === "unknown") throw new BookingDecisionProblem("pending");
   const action = "passenger_shortfall_junction";
-  const fingerprint = await commandFingerprint(scopeOf(action), bookingId, requestBody({ action, termsKey }));
+  const fingerprint = await commandFingerprint(scopeOf(action), bookingId, requestBody({ action, termsKey, side }));
   signal.throwIfAborted();
-  const decision = await reserveDriverDecision(owner, bookingId, action, fingerprint.payloadHash, saved?.key, termsKey);
+  const decision = await reserveDriverDecision(owner, bookingId, action, fingerprint.payloadHash, saved?.key, termsKey, undefined, side);
   if (!decision) throw new BookingDecisionProblem("stale");
   return sendDecision(owner, decision, signal);
 }

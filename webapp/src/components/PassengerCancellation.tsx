@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { CANCEL_REASONS, type CancelReason } from "../api/bookings";
+import type { DetourKind } from "../api/bookingDetour";
 import {
   BookingDecisionProblem, cancelPassengerBooking, checkDriverDecision, chooseShortfallJunction, preparePassengerCancellation, previewShortfallJunction,
   repeatDriverDecision, type BookingDecisionOutcome, type PassengerCancellationStatus, type PassengerCancellationTerms, type ShortfallJunctionTerms,
@@ -8,6 +9,7 @@ import {
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
 import { track } from "../analytics";
+import { shortfallJunctionLabel } from "../utils/bookingCommandLabels";
 import {
   bookingCommandOwner, isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions, type BookingCommandOwner, type BookingDecision,
 } from "../utils/bookingCommandStore";
@@ -49,9 +51,9 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const liveStatus = useRef(status);
   liveStatus.current = status;
 
-  const readJunctionPreview = useCallback((id: number, signal: AbortSignal) => {
+  const readJunctionPreview = useCallback((id: number, signal: AbortSignal, side?: DetourKind) => {
     if (!owner || id !== bookingId || !isCurrentBookingOwner(owner)) return Promise.resolve(null);
-    return previewShortfallJunction(owner, id, signal);
+    return previewShortfallJunction(owner, id, signal, side);
   }, [owner, bookingId]);
 
   const reload = useCallback(async (signal: AbortSignal) => {
@@ -183,6 +185,9 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
 
   function message(): string {
     if (!issue) return "";
+    if ("error" in issue && issue.error instanceof BookingDecisionProblem && issue.error.kind === "expired") {
+      return appText("Срок повтора истёк. Проверь или закрой запрос.", "Ҡабатлау ваҡыты үтте. Һорауҙы тикшер йәки яп.");
+    }
     if (junctionIssue) {
       if ("error" in issue) return appText("Не получилось проверить, сохранилось ли действие", "Ғәмәлдең һаҡланыуын тикшереп булманы");
       if (issue.result.state === "closed_no_effect") return appText("Запрос закрыт.", "Һорау ябылды.");
@@ -194,7 +199,6 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
       if (error instanceof BookingDecisionProblem) {
         if (error.kind === "changed") return appText("Статус брони изменился. Проверь поездку.", "Бронь торошо үҙгәрҙе. Сәфәрҙе тикшер.");
         if (error.kind === "pending") return appText("Результат отмены пока неизвестен. Проверь запрос.", "Кире алыу һөҙөмтәһе әлегә билдәһеҙ. Һорауҙы тикшер.");
-        if (error.kind === "expired") return appText("Срок повтора истёк. Проверь или закрой запрос.", "Ҡабатлау ваҡыты үтте. Һорауҙы тикшер йәки яп.");
       }
       return error instanceof ApiError && error.message ? error.message
         : appText("Не получилось проверить отмену. Попробуй ещё раз.", "Кире алыуҙы тикшереп булманы. Тағы ҡабатла.");
@@ -239,8 +243,8 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
         {appText("Повторить проверку", "Тикшереүҙе ҡабатлау")}
       </button>
     </div>}
-    {current && pending.map(row => <div className="act-card" key={row.key}>
-      <p>{row.action === "passenger_shortfall_junction" ? appText("Запасная остановка", "Запас туҡталыш")
+    {current && pending.map(row => <div className="act-card" key={row.key} data-shortfall-junction-request-side={row.side}>
+      <p>{row.action === "passenger_shortfall_junction" ? shortfallJunctionLabel(appText, row.side)
         : appText("Запрос отмены брони", "Бронды кире алыу һорауы")} №{row.bookingId}</p>
       <div className="act-card__actions">
         <button type="button" className="btn-ghost" disabled={busy} onClick={() => runPending(row, "check")}>
@@ -256,8 +260,11 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     </div>)}
     {current && !showDialog && notice && <div className="notice" role="status">{notice}</div>}
     {current && status === "confirmed" && junctionDialog && <AlertDialog
-      title={appText("Запасная остановка", "Запас туҡталыш")}
+      modal
+      panelClassName="shortfall-junction-dialog"
+      title={shortfallJunctionLabel(appText, junctionDialog.sideExplicit ? junctionDialog.side : undefined)}
       text={`${junctionDialog.side === "pickup" ? appText("Посадка", "Ултырыу") : appText("Высадка", "Төшөү")} · ${junctionDialog.stop}`}
+      descriptionId="shortfall-junction-stop"
       onClose={() => setJunctionDialog(null)}
       confirm={{ label: appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә"), onClick: submitJunction, disabled: busy }}
       dismiss={{ label: appText("Оставить прежнюю точку", "Элекке урынды ҡалдырырға"), onClick: () => setJunctionDialog(null) }}

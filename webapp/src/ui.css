@@ -19564,6 +19564,9 @@ button.settings-row:active {
   font-size: var(--font-caption);
   line-height: var(--line-caption);
 }
+.shortfall-junction-dialog .adlg__text {
+  overflow-wrap: anywhere;
+}
 .adlg__actions {
   display: flex;
   justify-content: flex-end;

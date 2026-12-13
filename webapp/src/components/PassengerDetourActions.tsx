@@ -8,6 +8,7 @@ import {
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { jointDetourCapScope } from "../api/jointDetourCap";
 import { useLang } from "../i18n/lang";
+import { shortfallJunctionLabel } from "../utils/bookingCommandLabels";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { JointDetourCapActions } from "./JointDetourCapActions";
 import { MeetingPointPicker } from "./MeetingPointPicker";
@@ -26,7 +27,7 @@ export function PassengerDetourActions({
   details: BookingDetails; status: BookingStatus; phase?: string; onChanged: () => void;
   onCancelShortfall?: () => void; cancellationDisabled?: boolean;
   onShortfallJunction?: (preview: ShortfallJunctionTerms) => void;
-  readJunctionPreview?: (bookingId: number, signal: AbortSignal) => Promise<ShortfallJunctionTerms | null>;
+  readJunctionPreview?: (bookingId: number, signal: AbortSignal, side?: DetourKind) => Promise<ShortfallJunctionTerms | null>;
 }) {
   const { appText } = useLang();
   const [owner] = useState(getAccountSession);
@@ -40,7 +41,10 @@ export function PassengerDetourActions({
   const writing = useRef(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [view, setView] = useState<{ scope: string; data: BookingDetourState | null; junction?: ShortfallJunctionTerms | null }>();
+  const [view, setView] = useState<{
+    scope: string; data: BookingDetourState | null; junctions?: ShortfallJunctionTerms[];
+    junctionOffered?: boolean; junctionIssue?: boolean;
+  }>();
   const [readError, setReadError] = useState<string>();
   const [writeError, setWriteError] = useState<string>();
   const [edit, setEdit] = useState<{ kind: DetourKind; fallback: string; point: MeetingPointInput | null; version: number }>();
@@ -67,12 +71,21 @@ export function PassengerDetourActions({
     try {
       const data = await fetchBookingDetour(id, owner, controller.signal);
       if (!current()) return;
-      setView({ scope, data });
-      setReadError(undefined);
-      if (data?.shortfall_junction_preview_enabled === true && readJunctionPreview) {
-        const junction = await readJunctionPreview(id, controller.signal).catch(() => null);
-        if (current()) setView({ scope, data, junction });
+      const advertisedSides = data?.shortfall_junction_sides;
+      const sides = Array.isArray(advertisedSides) ? detourKinds.filter(side => advertisedSides.includes(side))
+        : advertisedSides === undefined && data?.shortfall_junction_preview_enabled === true ? [undefined] : [];
+      const junctions: ShortfallJunctionTerms[] = [];
+      let junctionIssue = false;
+      if (readJunctionPreview && sides.length) {
+        const previews = await Promise.allSettled(sides.map(side => readJunctionPreview(id, controller.signal, side)));
+        if (!current()) return;
+        for (const preview of previews) {
+          if (preview.status === "rejected") junctionIssue = true;
+          else if (preview.value) junctions.push(preview.value);
+        }
       }
+      setView({ scope, data, junctions, junctionOffered: !!readJunctionPreview && sides.length > 0, junctionIssue });
+      setReadError(undefined);
       setRetryAction(previous => previous?.path === "detour/fulfilled" &&
         (data?.boarding_at !== previous.body.boarding_at || data?.agreements[previous.body.kind]?.proposal_id !== previous.body.proposal_id ||
           Boolean(data?.agreements[previous.body.kind]?.fulfilled_at)) ? undefined : previous);
@@ -188,8 +201,9 @@ export function PassengerDetourActions({
   const choices = !activeEdit && !proposalId && sentProposal !== version ? data?.request_fallbacks : undefined;
   const hasActions = detourKinds.some(kind => data?.request_fallbacks?.[kind] || data?.agreements[kind]);
   const locked = busy || loading;
-  const junction = view?.scope === scope && view.junction?.meetingVersion === version ? view.junction : undefined;
-  const offerJunction = data?.shortfall_junction_preview_enabled === true && junction && onShortfallJunction;
+  const junctionView = view?.scope === scope ? view : undefined;
+  const junctions = junctionView?.junctions?.filter(junction => junction.meetingVersion === version) ?? [];
+  const junctionOffered = Boolean(onShortfallJunction && junctionView?.junctionOffered);
   const cancelShortfall = data?.shortfall_cancel_available === true && onCancelShortfall;
   const capScope = data ? jointDetourCapScope(data) : data;
   const jointCap = <JointDetourCapActions bookingId={id} role="passenger" revision={scope} expectedScope={capScope}
@@ -199,15 +213,25 @@ export function PassengerDetourActions({
     <>
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
-      {status === "confirmed" && (cancelShortfall || offerJunction) && readError === undefined && <>
+      {status === "confirmed" && (cancelShortfall || junctionOffered) && readError === undefined && <>
         <p>{appText("Для заезда не набралось нужное число пассажиров", "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы")}</p>
-        {offerJunction && <button type="button" className="btn-ghost" disabled={locked || cancellationDisabled}
-          onClick={() => { if (junction && currentScope.current === scope && isAccountSession(owner)) offerJunction(junction); }}>
-          {appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә")}
-        </button>}
-        {cancelShortfall && <button type="button" className="btn-ghost" disabled={locked || cancellationDisabled} onClick={onCancelShortfall}>
-          {appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға")}
-        </button>}
+        <div className="act-card__actions">
+          {onShortfallJunction && junctions.map(junction => <button key={junction.side} type="button" className="btn-ghost"
+            data-shortfall-junction-side={junction.side} disabled={locked || cancellationDisabled}
+            onClick={() => { if (currentScope.current === scope && isAccountSession(owner)) onShortfallJunction(junction); }}>
+            {junction.sideExplicit ? shortfallJunctionLabel(appText, junction.side)
+              : appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә")}
+          </button>)}
+          {cancelShortfall && <button type="button" className="btn-ghost" disabled={locked || cancellationDisabled} onClick={onCancelShortfall}>
+            {appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға")}
+          </button>}
+        </div>
+        {junctionOffered && junctionView?.junctionIssue && <p className="form-error" role="alert">
+          {appText("Не получилось загрузить запасные остановки", "Запас туҡталыштарҙы тейәп булманы")}
+        </p>}
+        {junctionOffered && !junctionView?.junctionIssue && !junctions.length && !locked && <p className="muted" role="status">
+          {appText("Запасные остановки сейчас недоступны", "Запас туҡталыштар әле мөмкин түгел")}
+        </p>}
       </>}
       {(locked || (data === undefined && readError === undefined)) && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
       {readError !== undefined && <div role="alert">
