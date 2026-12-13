@@ -43,6 +43,40 @@ const helper=screen.match(/function passengerOrderIsActive\([\s\S]*?\n}/)?.[0];
 assert.ok(helper,'Восстановление включает живую очередь');
 const helperCode=await transform(prelude+`const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];`+helper+'\nexport {passengerOrderIsActive};',{loader:'ts',format:'esm'});
 const {passengerOrderIsActive}=await import('data:text/javascript;base64,'+Buffer.from(helperCode.code).toString('base64'));
+// Both the stale auto-close and a later wait deadline can have exactly the same
+// status, old cancel reason and dates. Do not claim either reason for that row.
+const expiredView=screen.slice(screen.indexOf('if (s === "expired") {'),screen.indexOf('// --- Отменён: InstantFinalCard'));
+assert.ok(expiredView.startsWith('if (s === "expired") {'));
+const expiredCode=await transform(prelude+`
+const SubHeader='header',YuMoon='moon',WaitForCarCard='wait-controls';
+const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];
+${helper}
+export function renderExpired(order,appText){
+  const s=order.status,navigate=()=>{},onRefresh=()=>{},onCancelled=()=>{},onNewOrder=()=>{};
+  ${expiredView}
+}
+`,{loader:'tsx',format:'esm',jsx:'transform',jsxFactory:'__jsx',jsxFragment:'__fragment'});
+const {renderExpired}=await import('data:text/javascript;base64,'+Buffer.from(expiredCode.code).toString('base64'));
+for(const [appText,noCar,ended,waitingLabel] of [
+  [(ru,ba)=>ru,'Рядом пока никого','Поиск завершён','Ищем машину дальше'],
+  [(ru,ba)=>ba,'Яҡында әлегә бер кем юҡ','Эҙләү тамамланды','Машинаны эҙләүҙе дауам итәбеҙ'],
+]){
+  const ordinary={id:68,status:'expired',wait_until:null};
+  const ambiguous={...ordinary,cancel_by:'system',cancel_reason:'stuck_timeout'};
+  for(const [order,expected] of [
+    [ordinary,noCar],
+    [{...ordinary,women_only:true},noCar],
+    [ambiguous,ended],
+    [{...ambiguous,women_only:true},ended],
+    [{...ambiguous,wait_until:queued.wait_until},waitingLabel],
+  ]){
+    const branch=all(renderExpired(order,appText));
+    assert.equal(text(branch.find(n=>n.type==='h2')),expected);
+    assert.equal(branch.find(n=>n.type==='wait-controls')?.props.order,order);
+  }
+}
+console.log('✓ Неоднозначное закрытие поиска: честный текст RU/BA, активное ожидание и обычный результат не перепутаны');
+
 assert.equal(passengerOrderIsActive(queued),true);
 assert.equal(passengerOrderIsActive({...queued,wait_until:'2020-01-01T00:00:00'}),false);
 assert.equal(passengerOrderIsActive({...queued,wait_until:null}),false);
