@@ -209,7 +209,7 @@ export function PassengerDetourActions({
   const junctions = junctionView?.junctions?.filter(junction => junction.meetingVersion === version) ?? [];
   const junctionOffered = Boolean(onShortfallJunction && junctionView?.junctionOffered);
   const cancelShortfall = data?.shortfall_cancel_available === true && onCancelShortfall;
-  const shares = status === "confirmed" && !details.onboard_at && readError === undefined ? fixedDetourShares(data) : undefined;
+  const shares = status === "confirmed" && !phase && !details.onboard_at && readError === undefined ? fixedDetourShares(data) : undefined;
   const capScope = data ? jointDetourCapScope(data) : data;
   const jointCap = <JointDetourCapActions bookingId={id} role="passenger" revision={scope} expectedScope={capScope}
     canCheckCurrent={details.route_detour === true && readError === undefined} />;

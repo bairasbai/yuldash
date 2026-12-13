@@ -402,7 +402,15 @@ await test('пассажир видит проверенную долю на д�
     assert.deepEqual(lines(render(PassengerDetour, { ...props, status: 'onboard' })), []);
     const changed = { ...details, meeting_version: details.meeting_version + 1 };
     assert.deepEqual(lines(render(PassengerDetour, { ...props, details: changed })), []);
-    assert.deepEqual(lines(render(PassengerDetour, { ...props, phase: 'departed' })), []);
+    for (const phase of ['departed', 'arriving']) {
+      const inProgress = { ...props, phase };
+      const before = reads;
+      assert.deepEqual(lines(render(PassengerDetour, inProgress)), []);
+      const cleanupPhase = await effects();
+      assert.equal(reads, before + 1);
+      assert.deepEqual(lines(render(PassengerDetour, inProgress)), []);
+      cleanupPhase();
+    }
 
     render(PassengerDetour, props);
     contributions = [];
