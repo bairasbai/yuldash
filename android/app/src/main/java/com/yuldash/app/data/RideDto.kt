@@ -67,6 +67,7 @@ data class RideDto(
     val travelerCountAvailable: Boolean = false,
     val seriesManaged: Boolean = false,
     val hasBookings: Boolean? = null,
+    val bookingTiming: RideBookingTiming? = null,
 )
 
 /** Успех редактирования остановок подтверждаем только полной карточкой с условиями. */
@@ -103,6 +104,7 @@ internal fun JSONObject.toRideDto(): RideDto {
     canPriceNewBookingsOnly = optBoolean("can_price_new_bookings_only"),
     canReschedule = optBoolean("can_reschedule"),
     directBookingPolicyV52 = optBoolean("direct_booking_policy_v52"),
+    bookingTiming = rideBookingTiming(),
     boardingAssistanceAvailable = optBoolean("boarding_assistance_available"),
     travelerCountAvailable = opt("traveler_count_available") == true,
     seriesManaged = opt("series_managed") == true,

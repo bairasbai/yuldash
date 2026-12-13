@@ -66,7 +66,7 @@ class RideshareSmallFixesTest {
     private fun details(driverId: Int, language: AppLanguage = AppLanguage.Ru, bookingId: Int? = null) {
         compose.setContent { if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides language) {
             YuldashTheme { BookingScreen(ride(driverId), bookingId, emptyList(), emptyMap(), {}, {}, {}, {},
-                onConfirmRide = { _, _, _, _, _, _ -> }) }
+                onConfirmRide = { _, _, _, _, _, _, _ -> }) }
         } }
         compose.waitForIdle()
     }

@@ -66,6 +66,7 @@ internal object BookingCommandApi {
             val currentTerms = CommandIntent.BookingTerms(
                 if (body.isNull("expected_terms_version")) null else body.getLong("expected_terms_version"),
                 forAnother, boardingAssistance, hasComposition, publicWire,
+                expectedMode = body.opt("expected_booking_mode") as? String,
             )
             snapshot to prepare(owner.account, rideId, snapshot.payloadHash, previousKey, retry, currentTerms)
         }.getOrElse { return Result.failure(it) }
@@ -270,6 +271,8 @@ internal fun bookingCommandSnapshot(
     val outgoing = if (originalTerms == null) body else JSONObject(body, body.keys().asSequence().toList().toTypedArray()).apply {
         if (originalTerms.version == null) remove("expected_terms_version")
         else put("expected_terms_version", originalTerms.version)
+        if (originalTerms.expectedMode == null) remove("expected_booking_mode")
+        else put("expected_booking_mode", originalTerms.expectedMode)
     }
     CommandFingerprint.create(BookingCommandOutcome.SCOPE, rideId.toLong(), outgoing)
 } catch (_: Exception) {
@@ -282,7 +285,7 @@ internal fun bookingPayload(
     expectedPrice: Int?, expectedTermsVersion: Long?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String? = null,
     largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
-    baggageSeats: Int? = null,
+    baggageSeats: Int? = null, expectedBookingMode: String? = null,
 ): JSONObject = JSONObject().put("ride_id", rideId).put("seats", seats)
         .put("pay_method", payMethod)
         .put("pay_amount", payAmount ?: JSONObject.NULL)
@@ -300,6 +303,7 @@ internal fun bookingPayload(
             if (dropoffStop != null) put("dropoff_stop", dropoffStop)
             if (expectedPrice != null) put("expected_price", expectedPrice)
             if (expectedTermsVersion != null) put("expected_terms_version", expectedTermsVersion)
+            if (expectedBookingMode != null) put("expected_booking_mode", expectedBookingMode)
             if (meeting != null && !meeting.isEmpty) put("meeting", meeting.toJson())
             if (alighting != null && !alighting.isEmpty) put("alighting", alighting.toJson())
             if (minorPassenger) {

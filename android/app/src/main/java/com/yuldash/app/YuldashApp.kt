@@ -1465,7 +1465,8 @@ private fun YuldashAppContent() {
                         recovery.refreshingTerms = false
                     }
                 }
-                key(displayedRide, displayedBookingId, displayedSession, displayedOwner, displayedRevision) {
+                val bookingFormKey = if (displayedBookingId == null) displayedRide?.id else displayedRide
+                key(bookingFormKey, displayedBookingId, displayedSession, displayedOwner, displayedRevision) {
                     BookingScreen(
                     ride = selectedRide ?: rides.firstOrNull(),
                     bookingId = activeBookingId,
@@ -1521,7 +1522,7 @@ private fun YuldashAppContent() {
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }
                     } else null,
-                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName ->
+                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode ->
                         val pickupStop = meetingDraft.pickup
                         val dropoffStop = meetingDraft.dropoff
                         val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
@@ -1550,7 +1551,7 @@ private fun YuldashAppContent() {
                                         val result = submitDisplayedBooking(displayedRide, rid, displayedSession, recovery, original,
                                             selectedSeats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat,
                                             pickupStop, dropoffStop, meetPickup, meetDropoff, travelerName, largeBaggage,
-                                            routeDetour, boardingAssistanceForBooking, baggageSeats,
+                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode,
                                         ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
                                         if (!isDisplayedBookingCurrent()) return@launch
                                         ApiClient.runIfCurrentSession(displayedSession) {

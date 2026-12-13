@@ -6,7 +6,7 @@ const t = checker();
 const h = globalThis.__multi = { generation: "a", sent: [], routes: [], own: null, refreshed: 0 };
 const ride = { id: 7, driver_id: 8, from_city: "Баймак", to_city: "Уфа", waypoints: "", depart_at: "2030-01-02T10:00:00Z", seats_left: 3, price: 500, driver_name: "Тест", category: "regular" };
 for (const lang of ["ru", "ba"]) {
-  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops", "/featureRules"], mocks: {
+  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops", "/featureRules", "/useRideBookingMode"], mocks: {
     "/i18n/lang": langMock(lang),
     "/api/client": `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} } export const getSessionGeneration=()=>globalThis.__multi.generation; globalThis.__multi.ApiError=ApiError;`,
     "/api/rides": "export const fetchRide = (...args) => globalThis.__multi.readRide?.(...args);",

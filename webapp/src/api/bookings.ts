@@ -21,6 +21,7 @@ export type BookingStatus =
 import type { DriverPayMethod } from "./driverPaySettings";
 
 export type PayMethod = "cash" | "sbp" | "negotiate";
+export type BookingMode = "instant" | "manual";
 /** Фаза водителя внутри активной поездки. */
 export type DriverPhase = "" | "departed" | "arriving";
 
@@ -55,6 +56,7 @@ export interface CreateBookingInput {
   expected_price?: number;
   /** RS-02 А: версия условий рейса, которую видел клиент; stale → 409 ride_terms_changed. */
   expected_terms_version?: number;
+  expected_booking_mode?: BookingMode;
   /** RS-03 А: точное место встречи по желанию (точка на карте/курируемый ориентир + пояснение). */
   meeting?: MeetingPointInput;
   /** RS-03 А: точное место высадки по желанию. */

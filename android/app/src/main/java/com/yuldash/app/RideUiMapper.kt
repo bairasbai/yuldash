@@ -9,6 +9,7 @@ internal fun com.yuldash.app.data.RideDto.toUiRide(): Ride = Ride(
     departAtIso = departAt, stopBoardingMinutes = stopBoardingMinutes,
     hasDeparted = hasDeparted, boardingClosed = boardingClosed, seatReview = seatReview,
     directBookingPolicyV52 = directBookingPolicyV52,
+    bookingTiming = bookingTiming,
     boardingAssistanceAvailable = boardingAssistanceAvailable,
     travelerCountAvailable = travelerCountAvailable,
     canCloseDetourRequests = canCloseDetourRequests,

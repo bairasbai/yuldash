@@ -273,6 +273,26 @@ await assert.rejects(api.createBooking({ ...legacyBody, expected_terms_version: 
   problem("changed"));
 console.log("PASS replay keeps the exact original terms after seat changes and rejects edited bookings");
 
+for (const originalMode of ["instant", undefined]) {
+  await restore();
+  const requests = [];
+  const route = ["1-е Туркменево", "Сибай"];
+  const intent = { ride_id: body.ride_id, seats: 1, pickup_stop: route[0], dropoff_stop: route[1],
+    ...(originalMode && { expected_booking_mode: originalMode }) };
+  globalThis.fetch = async (url, options) => {
+    requests.push({ path: new URL(url).pathname, body: options.body, key: options.headers["Idempotency-Key"] });
+    if (requests.length === 1) throw new TypeError("connection closed before forwarding");
+    return reply(booking);
+  };
+  await assert.rejects(api.createBooking(intent, signal(), ownerA(), undefined, false, undefined, route), problem("unknown"));
+  const persisted = await restarted.readBookingCommand(ownerA(), body.ride_id);
+  assert.equal(persisted.expectedMode, originalMode);
+  assert.equal(persisted.publicSelection, undefined);
+  await restarted.createBooking({ ...intent, expected_booking_mode: "manual" }, signal(), ownerA(), persisted, true);
+  assert.deepEqual(requests[1], requests[0]);
+}
+console.log("PASS cold replay of a numbered stop keeps the original booking mode and key");
+
 await restore();
 let releasePost;
 let began;

@@ -54,6 +54,7 @@ const sheetMock = `export const useSheetExit=()=>({leaving:false,portal:n=>n,dia
 const mockFor = lang => ({
   "/i18n/lang": langMock(lang), "/api/client": clientMock,
   "/useSheetExit": sheetMock,
+  "/api/rides": 'export const fetchRide = () => globalThis.__segment.fetchRide();',
   "react-router-dom": `export const Link='a';export const useNavigate=()=> (...a)=>globalThis.__segment.routes.push(a);`,
   "/features": `export const useFeatures=()=>({rides:true,parcels:true,ready:true}),getFeatures=()=>({rides:true,parcels:true,ready:true});`,
   "/AuthProvider": `export const useAuth=()=>({isAuthed:true});`,
@@ -62,7 +63,7 @@ const mockFor = lang => ({
   "/api/bookingCommands": bookingCommandStub(`export const createBooking=(body,signal)=>{globalThis.__segment.sent.push({body,signal});return globalThis.__segment.send?.()??Promise.resolve({id:55});};`),
 });
 for (const lang of ["ru", "ba"]) {
-  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops", "/featureRules"], mocks: mockFor(lang) });
+  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops", "/featureRules", "/useRideBookingMode"], mocks: mockFor(lang) });
   const Choice = await bundleComponent("src/components/PickupStopChoice.tsx", { exportName: "DropoffStopChoice", real: ["/utils/pickupStops"], mocks: { "/i18n/lang": langMock(lang) } });
   const Note = await bundleComponent("src/components/PickupStopChoice.tsx", { exportName: "BookingSegmentNote", real: ["/utils/pickupStops"], mocks: { "/i18n/lang": langMock(lang) } });
   await t.test(`${lang}: высадка предлагает только последующие остановки и конечную; legacy NULL честный`, () => {
@@ -95,6 +96,42 @@ for (const lang of ["ru", "ba"]) {
     s.unmount(); assert.equal(h.sent[0].signal.aborted, true); h.generation = "b"; resolve({ id: 90 }); await pending;
     assert.equal(h.routes.length, 0); h.send = undefined;
   });
+  await t.test(lang + ": ожидание режима и ошибка блокируют бронь, повторное чтение даёт явную заявку", async () => {
+    const existingDocument = globalThis.document;
+    globalThis.document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
+    const timedRide = { ...ride, waypoints: "", direct_booking_policy_v52: true,
+      requires_manual_confirmation: false, booking_server_at: "2030-01-01T16:59:00Z" };
+    h.generation = "a"; h.sent = []; h.ownBooking = null; h.send = undefined;
+    let rejectFirst;
+    h.fetchRide = () => new Promise((_, reject) => { rejectFirst = reject; });
+    const s = mount(Sheet, { ride: timedRide, onClose() {} });
+    try {
+      s.render();
+      const cta = () => all(s.tree).find(n => n.type === "button" && n.props.className?.includes("sheet__cta"));
+      assert.equal(cta().props.disabled, true);
+      await cta().props.onClick();
+      assert.equal(h.sent.length, 0);
+      rejectFirst(new TypeError("unavailable"));
+      await s.settle();
+      assert.equal(cta().props.disabled, true);
+      await cta().props.onClick();
+      assert.equal(h.sent.length, 0);
+      h.fetchRide = async () => ({ ...timedRide, requires_manual_confirmation: true });
+      const retryText = lang === "ba" ? "Тағы бер тикшерергә" : "Проверить ещё раз";
+      button(s.tree, retryText).props.onClick();
+      await s.settle();
+      assert.equal(h.sent.length, 0);
+      assert.equal(text(cta()), lang === "ba" ? "Заявка ебәреү" : "Отправить заявку");
+      await cta().props.onClick();
+      assert.equal(h.sent.length, 1);
+      assert.equal(h.sent[0].body.expected_booking_mode, "manual");
+    } finally {
+      s.unmount();
+      globalThis.document = existingDocument;
+      h.fetchRide = undefined;
+    }
+  });
+
   // Отказы сервера по месту посадки/высадки читаются СЛОВАМИ СЕРВЕРА (на языке интерфейса), а не общей фразой
   // «Не получилось забронировать»: из них человек понимает, что выбрать иначе (приёмка сайта 23.10.2026, M5).
   const REFUSALS = [

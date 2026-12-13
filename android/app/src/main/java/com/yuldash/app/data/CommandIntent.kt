@@ -34,6 +34,7 @@ internal class CommandIntent(
         val boardingAssistance: Boolean = false,
         val hasComposition: Boolean = false,
         val publicCompositionWire: String? = null,
+        val expectedMode: String? = null,
     )
     data class Slot(
         val rideId: Int, val key: String, val hash: String, val createdAt: Long, val state: State,
@@ -105,7 +106,8 @@ internal class CommandIntent(
             val terms = if (item.has("terms_version")) {
                 BookingTerms(if (item.isNull("terms_version")) null else item.getLong("terms_version"),
                     item.optBoolean("for_another"), item.optBoolean("boarding_assistance"),
-                    item.opt("has_composition") == true, item.opt("public_composition_wire") as? String)
+                    item.opt("has_composition") == true, item.opt("public_composition_wire") as? String,
+                    item.opt("expected_booking_mode") as? String)
             } else null
             Slot(item.getInt("ride_id"), item.getString("key"), item.getString("hash"),
                 item.getLong("created"), State.valueOf(item.getString("state")), terms).also {
@@ -126,6 +128,7 @@ internal class CommandIntent(
                 if (it.boardingAssistance) item.put("boarding_assistance", true)
                 if (it.hasComposition) item.put("has_composition", true)
                 it.publicCompositionWire?.let { wire -> item.put("public_composition_wire", wire) }
+                it.expectedMode?.let { mode -> item.put("expected_booking_mode", mode) }
             }
             array.put(item)
         }
