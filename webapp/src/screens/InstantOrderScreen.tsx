@@ -1254,6 +1254,9 @@ function TrackingView({
   const [altBusy, setAltBusy] = useState(false);
 
   const s = order.status;
+  const hasRecordedWait = s === "onboard" && order.waiting_fee_kop > 0;
+  const discountedRideOnly = hasRecordedWait && order.promo_discount_kop > 0
+    && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
   const enRoute = s === "accepted" || s === "arriving";
   const unlocked = isUnlocked(s);
@@ -1645,9 +1648,19 @@ function TrackingView({
           </span>
         </div>
         <div className="info-row">
-          <span className="info-row__k">{appText("Цена", "Хаҡ")}</span>
-          <span className="info-row__v">{priceLabel(order.price_estimate, ru)}</span>
+          <span className="info-row__k">
+            {hasRecordedWait ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)") : appText("Цена", "Хаҡ")}
+          </span>
+          <span className="info-row__v">
+            {discountedRideOnly ? kopExactLabel(order.passenger_price_kop) : priceLabel(order.price_estimate, ru)}
+          </span>
         </div>
+        {hasRecordedWait && (
+          <div className="info-row">
+            <span className="info-row__k">{appText("Ожидание", "Көтөү")}</span>
+            <span className="info-row__v">{kopExactLabel(order.waiting_fee_kop)}</span>
+          </div>
+        )}
         {order.category === "comfort" && (
           <div className="info-row">
             <span className="info-row__k">{appText("Класс", "Класс")}</span>
