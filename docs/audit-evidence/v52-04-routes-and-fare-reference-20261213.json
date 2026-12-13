@@ -1,0 +1,67 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.3 §3, правила 5–6 и 8",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "candidate": "fb9eee28c5d5920e6e17bff4fbb96e277b0da55c",
+  "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
+  "routes": {
+    "database": "qa_detour_rule58",
+    "passed": 8,
+    "warnings": 1,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-1/routes.log",
+        "sha256": "888f9ada596ec65e9492386970a77057f93030d9228e2494224b62c8ae881d87"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-1/migrate.log",
+        "sha256": "31f9b3ab8b13690122fc43056906694d6b32c11179064ddc77676858d784a99f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-1/processes.log",
+        "sha256": "839fd356b6365c17e035661eccbc4bf75aa1f9bc1d4e1ef5745646b00c2220d0"
+      }
+    ],
+    "conclusion": "На тестовой оси приняты граница двух ветвей, порядок в обе стороны, одно общее измерение через два согласованных пина и прежняя цена брони."
+  },
+  "fare_reference": {
+    "database": "qa_detour_rule58",
+    "passed": 4,
+    "warnings": 1,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/fare.log",
+        "sha256": "1630fd1a1e54abcf45293d69398dcdd58678aa6d53d0c7491c8620c7819ddd80"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/fare-junit.xml",
+        "sha256": "86c48908097d9af2bb5656f7e469b99bc80ed9655ea4e3d4932e4b50de3d7089"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/processes.log",
+        "sha256": "75326f581f832ab85afa39140ee2716823776e4e9e20cca98e5904d690a19a2f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/verified.log",
+        "sha256": "4b4be3a9d05302b0261929571a4f4d228b12a4d31334c4670f21882387390b22"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule8-synthetic-segment-share.py",
+        "sha256": "b3cc77fce4c146a92ece843af6ce382a566d18b6adf77d00320ab24cbe31fb37"
+      }
+    ],
+    "source_segment_rubles": 350,
+    "segment_calculation": "(325 − 150) × 2 = 350 ₽ по штатному API брони от выбранной развилки",
+    "distinct_share_scenario": "На отдельной группе 3 человека и одно багажное место. Для одной брони две стороны в одном проходе дают одну долю 7 ₽, сосед получает 3 ₽.",
+    "reference_only_rubles": 357,
+    "result": "Приватное чтение зафиксированной доли одинаково у водителя и владельца, чужой получает 403. Нет записей платежей, проводок и банковских операций."
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Две отдельные независимые приёмки подтвердили адресный серверный маршрут и справочный целорублёвый расчёт. Старый этап fare тогда завершился ошибкой тестовых данных, успешный этап routes учитывается отдельно."
+  },
+  "limits": [
+    "Оба направления и общие пины проверены на синтетике с подменой OSRM. Две реальные ветви, рабочая геометрия и общий итог в клиентах остаются отдельной проверкой.",
+    "357 ₽ получены из двух разных тестовых сцен. Продуктовая итоговая цена до посадки, её принятие и применение к оплате остаются открытыми."
+  ]
+}

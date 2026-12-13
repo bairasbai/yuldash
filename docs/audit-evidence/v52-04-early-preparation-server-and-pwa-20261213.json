@@ -1,0 +1,77 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.3 §3, правила 2–3",
+  "scope": "Подготовка раннего выезда, приватный выбор при недоборе и сводная PWA",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "integrated_candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+  "postgres_candidate": "016808914c5ad3421a4693a0dcd5b814deb418c3",
+  "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
+  "pwa_tree": "80dc2d35ea9af771f3524238eaa1f2b12ed04b9b",
+  "postgres": {
+    "database": "qa_detour_early_preparation",
+    "migration_from": "ek_detour_cover_consent",
+    "migration_to": "el_detour_departure_preparation",
+    "passed": 133,
+    "skipped": 0,
+    "warnings": 5,
+    "closed_port": 59478,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-preparation-pg-1/old-migration.log",
+        "sha256": "2fe778ef6179b2536aa1168b4bd995b7e773fb0a8d445918460830cea4952659"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-preparation-pg-1/new-migration.log",
+        "sha256": "d377ed7b931054063bc3418d247741ce40da06c7d55639295d42a23931934dd7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-preparation-pg-1/pytest.log",
+        "sha256": "7f6dba870a2e6f9ef070203bc7791afa1fb80359da8fb8a19e205009f4dd3706"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-preparation-pg-1/processes.log",
+        "sha256": "fc6c613b50f7e976c25a5c4dd2665632d6623256046b232335af50ffd7ed6775"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-preparation-pg-1/verified.log",
+        "sha256": "971922854b5f20e5245e10d80c2ab0ee40b9321749e36b832ef26f1ed4f5ce96"
+      }
+    ]
+  },
+  "pwa": {
+    "typescript_exit": 0,
+    "vite_exit": 0,
+    "suites": 183,
+    "checks": 3389,
+    "matching_source_files": 825,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-pwa-artifacts-2/check.log",
+        "sha256": "03565ee8c18c184a28a2af2fa8492654ad4ea58be79161c37853528cef2adf40"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-pwa-artifacts-2/build-exit.log",
+        "sha256": "69a87df3e9c1ec555996be349f1d9f5d9d38aa872f6f9959fb683a90e4ef277d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-pwa-artifacts-2/source-files.sha256",
+        "sha256": "a03eb1533c811a26be7b0363ce7ec3ed63aeb1f58ba0995a9ee747f2f96caa92"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-pwa-artifacts-2/dist/index.html",
+        "sha256": "a6b76f75a63d028023bceccb9575f406b04e81746cccf316a930459841ef885e"
+      }
+    ]
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "PostgreSQL и сборка точного e7aa2659 приняты независимо в пределах протоколов. Серверное дерево совпадает с прежней версией. PWA повторно прошла 183 набора и 3 389 проверок, SHA index и список 825 исходных файлов совпали."
+  },
+  "limits": [
+    "Два дерева backend совпадают по Git. PostgreSQL выполнила адресные тесты в отдельной базе.",
+    "Гонка нового доказательства подготовки с фактическим выездом, обрыв ответа и смешанные клиентские прогоны проходят отдельно.",
+    "Первая волна проходит без предоплаты. Рабочая компенсация, порядок при молчании, отзыв связи и полевой допуск требуют отдельного решения."
+  ],
+  "previous_client_candidate": "fb9eee28c5d5920e6e17bff4fbb96e277b0da55c",
+  "android_tree": "3462f125f95f4d26777896b271a10be71bc5c168"
+}
