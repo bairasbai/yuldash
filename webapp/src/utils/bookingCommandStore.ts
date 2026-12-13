@@ -482,14 +482,18 @@ function shortfallCoverTransaction<T>(owner: BookingCommandOwner,
   return transaction(owner, edit, requireCurrent, JSON.stringify([SHORTFALL_COVER_CONSENT_SCOPE, owner.namespace]));
 }
 
-export function readShortfallCoverCommand(owner: BookingCommandOwner, bookingId: number, version: number) {
-  return shortfallCoverTransaction(owner, rows => ({ result: rows.find(row => row.bookingId === bookingId && row.version === version) }));
+export function readShortfallCoverCommand(owner: BookingCommandOwner, bookingId: number) {
+  return shortfallCoverTransaction(owner, rows => {
+    const commands = rows.filter(row => row.bookingId === bookingId);
+    return { result: commands.find(row => row.state === "unknown") ?? commands[commands.length - 1] };
+  });
 }
 
 export function reserveShortfallCoverCommand(owner: BookingCommandOwner,
     draft: Omit<SavedShortfallCoverCommand, "key" | "createdAt" | "state">) {
   return shortfallCoverTransaction<SavedShortfallCoverCommand | undefined>(owner, rows => {
-    if (rows.some(row => row.bookingId === draft.bookingId && row.version === draft.version)) return { result: undefined };
+    if (rows.some(row => row.bookingId === draft.bookingId &&
+        (row.state === "unknown" || row.terms.terms_key === draft.terms.terms_key))) return { result: undefined };
     const updated = [...rows];
     if (updated.length >= MAX_SLOTS) {
       const resolved = updated.findIndex(row => row.state === "applied");

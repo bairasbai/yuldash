@@ -141,22 +141,22 @@ export async function closeShortfallCover(owner: BookingCommandOwner, command: S
     method: "POST", signal, oneShot: true,
     body: JSON.stringify({ scope: SHORTFALL_COVER_CONSENT_SCOPE, target_id: command.bookingId, payload_hash: command.hash }),
     allowAttempt: async () => {
-      const stored = await readShortfallCoverCommand(owner, command.bookingId, command.version);
+      const stored = await readShortfallCoverCommand(owner, command.bookingId);
       return stored?.key === command.key && stored.state === "unknown";
     },
   });
   return coverIntent(owner, command, intent, signal);
 }
 
-export function canRetryShortfallCover(command: SavedShortfallCoverCommand): boolean {
+export function canRetryShortfallCover(command: SavedShortfallCoverCommand, version: number): boolean {
   const age = Date.now() - command.createdAt;
-  return command.state === "unknown" && age >= 0 && age < BOOKING_RETRY_WINDOW;
+  return command.state === "unknown" && command.version === version && age >= 0 && age < BOOKING_RETRY_WINDOW;
 }
 
 export async function submitShortfallCover(owner: BookingCommandOwner, command: SavedShortfallCoverCommand,
-    signal: AbortSignal, isAvailable: () => boolean): Promise<CoverConsentOutcome> {
+    version: number, signal: AbortSignal, isAvailable: () => boolean): Promise<CoverConsentOutcome> {
   const current = await checkShortfallCover(owner, command, signal);
-  if (current.state !== "unseen" || !canRetryShortfallCover(command) || !isAvailable()) return current;
+  if (current.state !== "unseen" || !canRetryShortfallCover(command, version) || !isAvailable()) return current;
   const preview = await previewShortfallCover(owner, command.bookingId, signal);
   if (!sameShortfallCover(command.terms, preview)) return current;
   const wire = body(command.terms);
@@ -164,7 +164,7 @@ export async function submitShortfallCover(owner: BookingCommandOwner, command: 
   if (payloadHash !== command.hash) throw new Error("Detour contribution fingerprint changed");
   active(owner, signal);
   const allowAttempt = async () => {
-    const previous = await readShortfallCoverCommand(owner, command.bookingId, command.version);
+    const previous = await readShortfallCoverCommand(owner, command.bookingId);
     return previous?.key === command.key && previous.state === "unknown" && isAvailable();
   };
   try {

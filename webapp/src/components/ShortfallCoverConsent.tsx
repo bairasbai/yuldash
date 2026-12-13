@@ -55,17 +55,15 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
     setBusy(true);
     setFailed(false);
     try {
-      const command = await readShortfallCoverCommand(owner, bookingId, version);
+      const command = await readShortfallCoverCommand(owner, bookingId);
       if (!current(signal)) return;
       if (command) setView({ savedCommand: command });
       const result = command ? await checkShortfallCover(owner, command, signal) : undefined;
       if (!current(signal)) return;
-      if (result?.state === "saved") {
-        setView({ receipt: result.receipt });
-        return;
-      }
+      const receipt = result?.state === "saved" ? result.receipt : undefined;
+      if (receipt) setView({ receipt });
       const preview = advertised ? await previewShortfallCover(owner, bookingId, signal) : null;
-      if (current(signal)) setView({ preview, savedCommand: result?.state === "unseen" ? command : undefined,
+      if (current(signal)) setView({ preview, receipt, savedCommand: result?.state === "unseen" ? command : undefined,
         rejected: result?.state === "rejected" });
     } catch {
       if (current(signal)) setFailed(true);
@@ -73,7 +71,7 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
       if (operation.current === signal) operation.current = undefined;
       if (current(signal)) setBusy(false);
     }
-  }, [advertised, bookingId, current, owner, version]);
+  }, [advertised, bookingId, current, owner]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -86,25 +84,25 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
   async function confirm(terms: ShortfallCoverTerms) {
     const signal = lifetime.current?.signal;
     if (!signal || !current(signal) || !available.current || operation.current === signal ||
-        !sameShortfallCover(terms, view?.preview)) return;
+        !canOffer || !sameShortfallCover(terms, preview)) return;
     operation.current = signal;
     setBusy(true);
     setFailed(false);
     try {
-      const command = view?.savedCommand ?? await prepareShortfallCover(owner, bookingId, version, terms, signal);
+      const pending = command ?? await prepareShortfallCover(owner, bookingId, version, terms, signal);
       if (!current(signal)) return;
       setDialog(undefined);
-      if (!command) {
+      if (!pending) {
         setFailed(true);
         return;
       }
-      setView({ savedCommand: command });
-      const result = await submitShortfallCover(owner, command, signal, () => available.current);
+      setView({ savedCommand: pending, receipt: view?.receipt });
+      const result = await submitShortfallCover(owner, pending, version, signal, () => available.current);
       if (!current(signal)) return;
       if (result.state === "saved") setView({ receipt: result.receipt });
       else {
         const preview = advertised ? await previewShortfallCover(owner, bookingId, signal) : null;
-        if (current(signal)) setView({ preview, savedCommand: result.state === "unseen" ? command : undefined,
+        if (current(signal)) setView({ preview, receipt: view?.receipt, savedCommand: result.state === "unseen" ? pending : undefined,
           rejected: result.state === "rejected" });
       }
     } catch {
@@ -115,11 +113,12 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
     }
   }
 
-  const command = view?.savedCommand;
+  const command = view?.savedCommand?.state === "unknown" ? view.savedCommand : undefined;
   const preview = advertised && !failed ? view?.preview : undefined;
-  const retry = command && preview && canRetryShortfallCover(command) && sameShortfallCover(command.terms, preview);
-  const canCloseAttempt = command && !busy && !failed && !retry &&
-    (!advertised || preview !== undefined && (!canRetryShortfallCover(command) || !sameShortfallCover(command.terms, preview)));
+  const retry = command && preview && canRetryShortfallCover(command, version) && sameShortfallCover(command.terms, preview);
+  const canCloseAttempt = command && !busy && !retry &&
+    (!canRetryShortfallCover(command, version) || !advertised || preview !== undefined);
+  const canOffer = preview && (!view?.receipt || !sameShortfallCover(view.receipt, preview)) && (!command || retry);
 
   async function closeAttempt(saved: SavedShortfallCoverCommand) {
     const signal = lifetime.current?.signal;
@@ -143,7 +142,7 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
     }
   }
 
-  if (!isAccountSession(owner) || (!advertised && !command && !view?.receipt && !view?.rejected)) return null;
+  if (!isAccountSession(owner) || (!advertised && !view?.savedCommand && !view?.receipt && !view?.rejected)) return null;
   const title = appText("Полный вклад за заезд", "Өҫтәмә инеү өсөн тулы өлөш");
   const pointLabel = (side: "pickup" | "dropoff") => side === "pickup" ? appText("Посадка", "Ултырыу") : appText("Высадка", "Төшөү");
   const close = () => { if (!busy) setDialog(undefined); };
@@ -162,7 +161,7 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
       {appText("Согласие на полный вклад сейчас недоступно", "Тулы өлөшкә ризалашыу әле мөмкин түгел")}
     </p>}
     <div className="act-card__actions">
-      {preview && !view?.receipt && (!command || retry) && <button type="button" className="btn-ghost" style={{ minHeight: 48 }}
+      {canOffer && <button type="button" className="btn-ghost" style={{ minHeight: 48 }}
         disabled={disabled || busy} onClick={() => setDialog(preview)}>
         {command ? appText("Повторить отправку", "Яңынан ебәреү") : title}
       </button>}
@@ -175,7 +174,7 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
     </div>
     {dialog && advertised && <AlertDialog modal title={title} descriptionId={descriptionId}
       text={dialog.sides.map(pointLabel).join(" · ") + " · " + rideshareFareLabel(dialog.total_rubles)}
-      confirm={{ label: appText("Согласиться", "Ризалашырға"), disabled: disabled || !sameShortfallCover(dialog, preview),
+      confirm={{ label: appText("Согласиться", "Ризалашырға"), disabled: disabled || !canOffer || !sameShortfallCover(dialog, preview),
         busy, onClick: () => void confirm(dialog) }}
       dismiss={{ label: appText("Отмена", "Баш тартыу"), disabled: busy, onClick: close }} onClose={close} />}
   </>;
