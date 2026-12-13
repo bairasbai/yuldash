@@ -121,8 +121,36 @@
     "failures": 0,
     "errors": 0,
     "skipped": 0,
-    "release": "interrupted",
-    "loopback": "not_started",
+    "release_exit": 0,
+    "loopback_exit": 0,
+    "unsigned_release_sha256": "1a482510e99512eb8ba78bca1eba7335a408f96625726a30b443e03950e07eec",
+    "independent_review": "gpt-6.1-sol: сверены 66 XML, 277 тестов, версии Android и backend, три сборки и фактические SHA APK.",
+    "resume_artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-3/android-exit.log",
+        "sha256": "6c48533e250a8aa677fc630a18eb0425556b5f640bfb9ab648c8557bc3771c90"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-3/android-release.log",
+        "sha256": "bb5d0a985aa95b9a6de63a8973f5ce14fcf00b1141dbd8313dc416e8bef94229"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-3/android-loopback.log",
+        "sha256": "ac6f93ef868b7994eb7e0a99e6e99a33b2a9691e2712128aad3139ac62257660"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-3/processes.log",
+        "sha256": "19e41b537b90f1f7e8a1c5c763d333477e043ddec83445260d3dec736159a988"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-3/app-debug.apk",
+        "sha256": "66528360fcec7b291c081d98a85a26f3221cee5bdff2d6c0b4c9a0d15392b783"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-3/app-debug-androidTest.apk",
+        "sha256": "12aa421161f074b0010d900c39fbfe00bbd1abd46635a369b6b7af01d71bdffd"
+      }
+    ],
     "artifacts": [
       {
         "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-2/android-exit.log",
