@@ -16,6 +16,7 @@ from app.db import engine
 from app.models import Booking, BookingStatus, Ride, RideStatus, User, UserRole
 from app.rideshare_codriver_models import RideCodriverInvitation
 from app.timeutil import utcnow
+from test_rideshare_pilot_corridors import FIRST, KUSEEVO, SIBAY
 from test_segment_seats import _pax
 
 
@@ -131,6 +132,54 @@ def test_busy_commitment_lock_allows_exact_retry(client, user_factory, monkeypat
     assert retry.status_code == 200, retry.text
     with Session(engine) as session:
         assert len(session.exec(select(Booking).where(Booking.ride_id == ride_id)).all()) == 1
+        assert session.get(Ride, ride_id).seats_left == 2
+
+
+def test_accepted_codriver_requires_explicit_consent_and_an_open_direction(client, user_factory, monkeypatch):
+    owner = _pax(user_factory, "Владелец рейса с участником", role=UserRole.driver)
+    codriver = _pax(user_factory, "Второй водитель", role=UserRole.driver)
+    passenger = _pax(user_factory, "Пассажир рейса с участником")
+    ride_id = accepted_ride(owner, codriver, utcnow() + timedelta(hours=6))
+    with Session(engine) as session:
+        ride = session.get(Ride, ride_id)
+        ride.from_city = SIBAY
+        ride.to_city = KUSEEVO
+        ride.terms_version = 2
+        session.commit()
+
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", False)
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    monkeypatch.setattr(settings, "rideshare_pilot_stop_order", FIRST)
+    monkeypatch.setattr(settings, "rideshare_codriver_enabled", False)
+    monkeypatch.setattr(settings, "rideshare_codriver_allowed_routes", {(SIBAY, KUSEEVO)})
+    base = {"ride_id": ride_id, "expected_codriver_version": 2}
+    closed = client.post("/bookings", headers=passenger["auth"], json=base)
+    assert closed.status_code == 403, closed.text
+    assert closed.json()["detail"]["code"] == "codriver_booking_unavailable"
+
+    monkeypatch.setattr(settings, "rideshare_codriver_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_codriver_allowed_routes", {(KUSEEVO, SIBAY)})
+    wrong_direction = client.post("/bookings", headers=passenger["auth"], json=base)
+    assert wrong_direction.status_code == 403, wrong_direction.text
+
+    monkeypatch.setattr(settings, "rideshare_codriver_allowed_routes", {(SIBAY, KUSEEVO)})
+    for version in ({}, {"expected_codriver_version": 1}):
+        refused = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, **version})
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["code"] == "codriver_confirmation_required"
+    with Session(engine) as session:
+        assert session.get(Ride, ride_id).seats_left == 3
+        assert not session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all()
+
+    headers = {**passenger["auth"], "Idempotency-Key": KEY_PREFIX + uuid4().hex}
+    agreed = client.post("/bookings/commands/v1", headers=headers, json=base)
+    assert agreed.status_code == 200, agreed.text
+    monkeypatch.setattr(settings, "rideshare_codriver_enabled", False)
+    replay = client.post("/bookings/commands/v1", headers=headers, json=base)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == agreed.json()["id"]
+    with Session(engine) as session:
+        assert len(session.exec(select(Booking.id).where(Booking.ride_id == ride_id)).all()) == 1
         assert session.get(Ride, ride_id).seats_left == 2
 
 

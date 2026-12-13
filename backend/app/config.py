@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     taxi_worker_enabled: bool = True
     rideshare_enabled: bool = False
     rideshare_booking_policy_v52: bool = False
+    rideshare_codriver_enabled: bool = False
+    rideshare_codriver_allowed_routes: set[tuple[str, str]] = Field(default_factory=set)
     rideshare_booking_traveler_count_enabled: bool = False
     rideshare_boarding_assistance_enabled: bool = False
     rideshare_chat_media_retry_enabled: bool = False

@@ -30,7 +30,7 @@ from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayM
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, cancel_reason_text
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
-from ..rideshare_participation import lock_personal_commitments, require_available_for_another_ride
+from ..rideshare_participation import lock_personal_commitments, require_available_for_another_ride, require_codriver_consent
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
 from ..security import current_user, gen_otp, normalize_guardian_phone
@@ -354,6 +354,7 @@ class BookIn(BaseModel):
     # 409 price_changed. Старый клиент без неё — бронь по актуальной цене участка под замком.
     expected_price: Optional[int] = None
     expected_booking_mode: Optional[Literal["instant", "manual"]] = None
+    expected_codriver_version: Optional[int] = Field(default=None, ge=0)
     # RS-03 А: точное место встречи/высадки по желанию (точка на карте, ориентир, пояснение).
     # Не прислали — как раньше (место = остановка/начало/конец). Проверка — до списания мест.
     meeting: Optional[meeting_points.MeetingIn] = None
@@ -734,6 +735,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if body.seats < 1:
         raise herr(400, "Количество мест должно быть больше 0", "Урын һаны 0-дан күберәк булырға тейеш")
     # FOR UPDATE: блокируем строку поездки на время транзакции → нет овербукинга при гонке.
+    ride_reschedule.lock_sqlite_ride(session, body.ride_id)
     ride = session.exec(select(Ride).where(Ride.id == body.ride_id).with_for_update()
                         .execution_options(populate_existing=True)).first()
     if not ride or ride.status != RideStatus.active:
@@ -814,6 +816,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
                                              stop_name=dropoff_stop or "", user_id=user.id, entry=entry,
                                              skip_moderation=keyed)
     if not keyed and (body.meeting is not None or body.alighting is not None):
+        ride_reschedule.lock_sqlite_ride(session, body.ride_id)
         ride = session.exec(select(Ride).where(Ride.id == body.ride_id)
                             .with_for_update().execution_options(populate_existing=True)).first()
         if not ride or ride.status != RideStatus.active:
@@ -846,6 +849,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         rideshare_detour.require_requests_open(ride)
     guard_rideshare(ride.category)
     ride_seats.require_open_boarding(ride)
+    require_codriver_consent(session, ride, user.id, body.expected_codriver_version)
     if not keyed:
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)

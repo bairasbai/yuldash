@@ -169,6 +169,19 @@ def active_policy(catalog: dict | None = None) -> PilotCorridors | None:
     return PilotCorridors((first,))
 
 
+def codriver_route_allowed(ride: Ride) -> bool:
+    allowed = settings.rideshare_codriver_allowed_routes
+    if (not settings.rideshare_enabled or not settings.rideshare_codriver_enabled or not allowed
+            or ride.category in (RideCategory.parcel, RideCategory.cargo)):
+        return False
+    pilot = active_policy()
+    return pilot is not None and any(
+        (route.resolve(ride.from_city), route.resolve(ride.to_city)) in allowed
+        and route.issue(ride.from_city, ride.to_city, ride.category, ride.waypoints, publication=True) is None
+        for route in pilot.routes
+    )
+
+
 def market_page(run_query, query, limit: int):
     """Apply the route policy before the public page limit. The ordinary feed keeps its SQL limit."""
     pilot = active_policy()
