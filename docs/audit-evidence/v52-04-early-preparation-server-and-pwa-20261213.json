@@ -238,5 +238,26 @@
     "Первая волна проходит без предоплаты. Рабочая компенсация, порядок при молчании, отзыв связи и полевой допуск требуют отдельного решения."
   ],
   "previous_client_candidate": "fb9eee28c5d5920e6e17bff4fbb96e277b0da55c",
-  "android_tree": "3462f125f95f4d26777896b271a10be71bc5c168"
+  "android_tree": "3462f125f95f4d26777896b271a10be71bc5c168",
+  "early_visual_a": {
+    "passed_measurements": 8,
+    "head": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "review": "Android водитель и PWA пассажир, RU/BA в обеих темах, ширина 320 dp/CSS. Независимо приняты измерения, восстановление языка PWA прервалось. B остаётся отдельным испытанием.",
+    "state": "partial_A",
+    "passed_checks_total": 16,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-visual-5/evidence/runs/V52-04-rule2-early-preparation-on-A-cover/result.json",
+        "sha256": "a37fe79975d533bb45c8a71915f689576e32bc6c64ed1951aa02d262cec7bf39"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-visual-5/evidence/runs/V52-04-rule2-early-preparation-on-A-cover/shots/early-departure-driver-android-ba-dark.png",
+        "sha256": "2478cd3a16a34fd8201858bb54ac19a3fe61094451fd59b3f9cb28c66705f43f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-visual-5/evidence/runs/V52-04-rule2-early-preparation-on-A-cover/shots/e-a-cover-early-departure-passenger-browser-ba-light.png",
+        "sha256": "e706604b4b1498fa77979a6218c82885bc13f8a2e0ca85615ded41e7248bb029"
+      }
+    ]
+  }
 }

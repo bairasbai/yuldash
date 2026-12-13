@@ -84,5 +84,29 @@
         "sha256": "c45a83d7ef96df9f08d8ed3c32d437427ed05bb3cb459a96e229bc90ec2011c6"
       }
     ]
+  },
+  "retained_draft_and_recovery_b": {
+    "review": "Подтверждены журнал 276/322/327, единственная запись назначения с rev=2, черновик, явное чтение 325 и ручной повтор без второго напоминания. Два участника получили по одному уведомлению. Передача Android-резерву остановилась на поиске select.",
+    "candidate": "c48d1eba4b2c7ccb6a145c3b6e153c99d413824d",
+    "passed_checks": 57,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/evidence/runs/V52-04-mixed-detour-duty-B/result.json",
+        "sha256": "5e2e6740d4523b42287b1e3540e8d93d1ca556bb05876926f2854dcb740c544e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/evidence/runs/V52-04-mixed-detour-duty-B/shots/FAIL-pwa-1.png",
+        "sha256": "3dade3510332b742475e1353cc2959a06eed1dea6fa48fb64896a41ea39a7850"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/wire.jsonl",
+        "sha256": "bda23a0da336979c6cc2f6031f292e17398a99f10abc59d4e5849a34cb279955"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/candidate.json",
+        "sha256": "f9c608dc0bde7929630dc320eff356216b8fa3d43f7c767f065953e468a16282"
+      }
+    ],
+    "state": "partial_B"
   }
 }
