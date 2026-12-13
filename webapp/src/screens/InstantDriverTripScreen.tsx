@@ -1156,19 +1156,20 @@ function OfferOverlay({
   const gross = order.driver_gross_kop ?? 0;
   const hasServerNet = gross > 0;
   const income = hasServerNet ? kopExactLabel(order.driver_net_kop ?? 0) : `${order.price_estimate} ₽`;
+  const pickupUnpriced = order.pickup_pending === true;
   const feePct = order.driver_fee_percent ?? 0;
   const feePctLabel = String(Math.round(feePct * 100) / 100).replace(".", ",");
   const rating = order.passenger_rating;
   const trustHead = rating != null ? appText(`Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`, `Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`) : appText("Пассажир · новичок", "Пассажир · яңы юлсы");
   const trustDetail = order.passenger_trips > 0 ? appText(`${order.passenger_trips} завершённых поездок`, `${order.passenger_trips} тамамланған сәфәр`) : appText("Первая поездка в Юлдаш", "Юлдашта тәүге сәфәр");
   const notes: string[] = [];
-  if (hasServerNet)
-    notes.push(
-      appText(
-        `Пассажир платит ${kopExactLabel(gross)} · комиссия ${kopExactLabel(order.driver_fee_kop ?? 0)} (${feePctLabel}%)`,
-        `Пассажир ${kopExactLabel(gross)} түләй · комиссия ${kopExactLabel(order.driver_fee_kop ?? 0)} (${feePctLabel}%)`
-      )
-    );
+  if (hasServerNet) {
+    const fee = `${kopExactLabel(order.driver_fee_kop ?? 0)} (${feePctLabel}%)`;
+    const sum = kopExactLabel(gross);
+    notes.push(pickupUnpriced
+      ? appText(`Без доплаты за подачу: ${sum} · комиссия ${fee}`, `Килеп алыу өҫтәмәһенән тыш: ${sum} · комиссия ${fee}`)
+      : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
+  }
   if ((order.pickup_fee_kop ?? 0) > 0)
     notes.push(appText(`Подача: ${kopExactLabel(order.pickup_fee_kop ?? 0)} тебе сверху, без комиссии`, `Килеп алыу: ${kopExactLabel(order.pickup_fee_kop ?? 0)} һиңә өҫтәмә, комиссияһыҙ`));
   if (order.pickup_enroute) notes.push(appText("Тебе по пути — надбавка за подачу половинная", "Юл ыңғайы — килеп алыу өҫтәмәһе яртылаш"));
@@ -1176,13 +1177,13 @@ function OfferOverlay({
     notes.push(appText(`Тяжёлая дорога: +${kopExactLabel(order.weather_fee_kop ?? 0)}, без комиссии`, `Ауыр юл: +${kopExactLabel(order.weather_fee_kop ?? 0)}, комиссияһыҙ`));
   if ((order.options_fee_kop ?? 0) > 0)
     notes.push(appText(`Кресло и опции: +${kopExactLabel(order.options_fee_kop ?? 0)}, без комиссии`, `Ултырғыс һәм өҫтәмәләр: +${kopExactLabel(order.options_fee_kop ?? 0)}, комиссияһыҙ`));
-  if (order.promo_discount_kop > 0)
-    notes.push(
-      appText(
-        `Пассажир отдаст ${kopExactLabel(passengerPayKop(order))}: скидку оплачивает Юлдаш, твой доход не меняется`,
-        `Пассажир ${kopExactLabel(passengerPayKop(order))} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`
-      )
-    );
+  if (order.promo_discount_kop > 0) {
+    const pay = kopExactLabel(passengerPayKop(order));
+    notes.push(pickupUnpriced
+      ? appText(`Со скидкой без доплаты: ${pay}. Скидку оплачивает Юлдаш`, `Ташлама менән, өҫтәмәһеҙ: ${pay}. Ташламаны Юлдаш түләй`)
+      : appText(`Пассажир отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
+        `Пассажир ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`));
+  }
 
   const danger = !canAccept || secondsLeft <= 5;
   const R = 27;
@@ -1258,6 +1259,13 @@ function OfferOverlay({
               </span>
             </div>
           </div>
+
+          {pickupUnpriced && (
+            <ul className="toffer-notes"><li>{appText(
+              "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+              "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй."
+            )}</li></ul>
+          )}
 
           {/* InstantOfferPassengerTrust */}
           <div className="toffer-trust">

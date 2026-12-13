@@ -6505,6 +6505,13 @@ internal fun InstantOfferOverlay(
                 ) {
                     InstantOfferRouteCard(order)
                     InstantOfferMoneyAndClass(order)
+                    if (order.pickupPending) Text(
+                        appText(
+                            "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+                            "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
+                        ),
+                        style = CanonCaption, color = CanonMutedStrong,
+                    )
                     InstantOfferPassengerTrust(order)
                     InstantOfferHonestDetails(order)
                     Spacer(Modifier.height(CanonSpace.xs))
@@ -6733,12 +6740,14 @@ private fun InstantOfferPassengerTrust(order: InstantOrderDto) {
 @Composable
 private fun InstantOfferHonestDetails(order: InstantOrderDto) {
     val notes = buildList {
-        if (order.driverGrossKop > 0) add(
-            appText(
-                "Пассажир платит ${formatTaxiKop(order.driverGrossKop)} · комиссия ${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)",
-                "Пассажир ${formatTaxiKop(order.driverGrossKop)} түләй · комиссия ${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)",
-            )
-        )
+        if (order.driverGrossKop > 0) {
+            val sum = formatTaxiKop(order.driverGrossKop)
+            val fee = "${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)"
+            add(if (order.pickupPending) appText(
+                "Без доплаты за подачу: $sum · комиссия $fee",
+                "Килеп алыу өҫтәмәһенән тыш: $sum · комиссия $fee",
+            ) else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
+        }
         if (order.pickupFeeKop > 0) add(
             appText(
                 "Подача: ${formatTaxiKop(order.pickupFeeKop)} тебе сверху, без комиссии",
@@ -6760,12 +6769,16 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
                 "Ултырғыс һәм өҫтәмәләр: +${formatTaxiKop(order.optionsFeeKop)}, комиссияһыҙ",
             )
         )
-        if (order.hasPromoDiscount) add(
-            appText(
-                "Пассажир отдаст ${formatTaxiKop(order.passengerPayKop)}: скидку оплачивает Юлдаш, твой доход не меняется",
-                "Пассажир ${formatTaxiKop(order.passengerPayKop)} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
-            )
-        )
+        if (order.hasPromoDiscount) {
+            val pay = formatTaxiKop(order.passengerPayKop)
+            add(if (order.pickupPending) appText(
+                "Со скидкой без доплаты: $pay. Скидку оплачивает Юлдаш",
+                "Ташлама менән, өҫтәмәһеҙ: $pay. Ташламаны Юлдаш түләй",
+            ) else appText(
+                "Пассажир отдаст $pay: скидку оплачивает Юлдаш, твой доход не меняется",
+                "Пассажир $pay бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
+            ))
+        }
     }
     if (notes.isEmpty()) return
     Surface(color = CanonSurface, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {

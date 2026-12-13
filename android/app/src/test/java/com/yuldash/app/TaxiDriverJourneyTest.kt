@@ -34,6 +34,7 @@ class TaxiDriverJourneyTest {
     private val reads = CopyOnWriteArrayList<String>()
     private var returnedToLine = 0
     private var rejectFirst = false
+    private var pickupPending = false
     @Volatile private var status = "offered"
     private val expiry = Instant.now().plusSeconds(600).toString()
 
@@ -108,9 +109,34 @@ class TaxiDriverJourneyTest {
         assertEquals(listOf("accept", "accept", "arrived", "onboard", "done"), writes.toList())
     }
 
-    private fun mount() {
+    @Test fun russianOfferExplainsPendingPickupBeforeAccept() {
+        checkPendingOffer(AppLanguage.Ru, "Принять", "Доплата за подачу ещё не рассчитана и не входит в сумму.")
+    }
+
+    @Test fun bashkirOfferExplainsPendingPickupBeforeAccept() {
+        checkPendingOffer(AppLanguage.Ba, "Ҡабул итеү", "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.")
+    }
+
+    @Test fun settledOfferDoesNotWarnAboutUnknownPickup() {
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Доплата за подачу ещё не рассчитана и не входит в сумму.").assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
+    private fun checkPendingOffer(language: AppLanguage, accept: String, notice: String) {
+        pickupPending = true
+        mount(language)
+        waitForText(accept)
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(notice))
+        compose.onNodeWithText(notice).assertIsDisplayed()
+        compose.onNodeWithText(accept).assertIsEnabled()
+        assertTrue(writes.isEmpty())
+    }
+
+    private fun mount(language: AppLanguage = AppLanguage.Ru) {
         compose.setContent {
-            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides language) {
                 val id = openedOrder.value
                 if (id == null) {
                     InstantDriverOnlineController(online = true, mapContent = { Box(it) },
@@ -145,7 +171,7 @@ class TaxiDriverJourneyTest {
             compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
         }
     }
-    private fun order() = """{"id":71,"status":"$status","role":"driver","offer_expires_at":"$expiry","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Пункт А","to_text":"Пункт Б","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"passenger_name":"Тестовый пассажир","driver_id":9}"""
+    private fun order() = """{"id":71,"status":"$status","role":"driver","offer_expires_at":"$expiry","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Пункт А","to_text":"Пункт Б","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"pickup_pending":$pickupPending,"passenger_name":"Тестовый пассажир","driver_id":9}"""
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)
 }
