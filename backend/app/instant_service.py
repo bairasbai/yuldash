@@ -2646,7 +2646,8 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if actor == Actor.driver and target == S.accepted:
         profile = session.exec(
             select(DriverProfile.car_options, DriverProfile.car_class,
-                   DriverProfile.car_classes_available, DriverProfile.car_classes_enabled)
+                   DriverProfile.car_classes_available, DriverProfile.car_classes_enabled,
+                   DriverProfile.online)
             .where(DriverProfile.user_id == user_id).with_for_update()
         ).first()
 
@@ -2666,11 +2667,15 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
     _guard_actor(order, actor, user_id, target)
     if target == S.accepted:
-        if not cc.covers_options(profile.car_options if profile is not None else None, order.options):
+        if profile is None or not profile.online:
+            raise herr(403, "Ты не на линии. Пропусти заказ.",
+                       "Һин линияла түгел. Заказды үткәреп ебәр.",
+                       code="taxi_offer_driver_offline")
+        if not cc.covers_options(profile.car_options, order.options):
             raise herr(403, "У машины нет нужных опций. Пропусти заказ.",
                        "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
                        code="taxi_offer_options_changed")
-        if profile is None or not _takes_order_class(profile, order_categories(order)):
+        if not _takes_order_class(profile, order_categories(order)):
             raise herr(403, "Подходящий класс машины больше недоступен. Пропусти заказ.",
                        "Машинаның тура килгән класы хәҙер мөмкин түгел. Заказды үткәреп ебәр.",
                        code="taxi_offer_class_changed")
