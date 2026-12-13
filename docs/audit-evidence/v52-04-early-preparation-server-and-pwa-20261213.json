@@ -91,6 +91,28 @@
       }
     ]
   },
+  "sqlite_full": {
+    "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
+    "exit": 0,
+    "passed": 8676,
+    "skipped": 569,
+    "warnings": 1047,
+    "duration_seconds": 2100.66,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-sqlite-full-2/pytest.log",
+        "sha256": "7015185c73125f3b7102e81130e4ec15f58e4b73e77552d8d82c60b9559347e0"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-sqlite-full-2/pytest-exit.log",
+        "sha256": "7762a3793aa8f732fc6b89149f6e8e8dd24d185f8f019000d9e98640e2afe8d4"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-sqlite-full-2/processes.log",
+        "sha256": "04d70b414e2f7e604afa9a96d98d9f05efb3d908600dc8eadd4bf72f49cfb2ed"
+      }
+    ]
+  },
   "android": {
     "debug_build_exit": 0,
     "android_test_compile_exit": 0,
