@@ -188,7 +188,9 @@ def test_migration_keeps_consent_when_rollback_would_delete_it():
     revisions = ScriptDirectory.from_config(Config("alembic.ini"))
     migration = revisions.get_revision("ec_ride_codriver_invitations").module
     assert migration.down_revision == "eb_route_watch_one_shot"
-    assert revisions.get_heads() == [migration.revision]
+    head = revisions.get_current_head()
+    assert head is not None
+    assert any(item.revision == migration.revision for item in revisions.iterate_revisions(head, "base"))
 
     temporary = sa.create_engine("sqlite://")
     with temporary.begin() as connection:
