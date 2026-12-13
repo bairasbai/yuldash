@@ -597,10 +597,10 @@ export default function DriverCabinetScreen() {
                   {user && <RideCodriverAction ride={r} owner={{ userId: user.id, generation }} open={codriverOn} onRoster={updateCodriver} />}
                   <RideSeatReviewAction ride={r} />
                   {!r.series_managed && rescheduleAction(r)}
-                  <RideDepartureAction ride={r} onRecorded={() => {
+                  {user && <RideDepartureAction key={JSON.stringify([generation, user.id, r.id])} ride={r} owner={{ userId: user.id, generation }} onRecorded={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, has_departed: true } : item));
                     setPassengersReload(value => value + 1);
-                  }} />
+                  }} />}
                   {r.series_managed ? (
                     <RideSeriesReview ride={r} owner={decisionOwner}>
                       {(selected, close) => (

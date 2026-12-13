@@ -18,6 +18,7 @@ interface Props {
   version: number;
   advertised: boolean;
   disabled: boolean;
+  onAccepted?: () => void;
 }
 
 interface View {
@@ -34,7 +35,7 @@ export function ShortfallCoverConsent(props: Props) {
   return <CoverControl {...props} owner={owner} key={JSON.stringify([owner.namespace, owner.generation])} />;
 }
 
-function CoverControl({ bookingId, version, advertised, disabled, owner: identity }: Props & { owner: BookingCommandOwner }) {
+function CoverControl({ bookingId, version, advertised, disabled, onAccepted, owner: identity }: Props & { owner: BookingCommandOwner }) {
   const [owner] = useState(identity);
   const { appText } = useLang();
   const descriptionId = useId();
@@ -61,7 +62,10 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
       const result = command ? await checkShortfallCover(owner, command, signal) : undefined;
       if (!current(signal)) return;
       const receipt = result?.state === "saved" ? result.receipt : undefined;
-      if (receipt) setView({ receipt });
+      if (receipt) {
+        setView({ receipt });
+        if (command?.state === "unknown") onAccepted?.();
+      }
       const preview = advertised ? await previewShortfallCover(owner, bookingId, signal) : null;
       if (current(signal)) setView({ preview, receipt, savedCommand: result?.state === "unseen" ? command : undefined,
         rejected: result?.state === "rejected" });
@@ -71,7 +75,7 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
       if (operation.current === signal) operation.current = undefined;
       if (current(signal)) setBusy(false);
     }
-  }, [advertised, bookingId, current, owner]);
+  }, [advertised, bookingId, current, onAccepted, owner]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,8 +103,10 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
       setView({ savedCommand: pending, receipt: view?.receipt });
       const result = await submitShortfallCover(owner, pending, version, signal, () => available.current);
       if (!current(signal)) return;
-      if (result.state === "saved") setView({ receipt: result.receipt });
-      else {
+      if (result.state === "saved") {
+        setView({ receipt: result.receipt });
+        onAccepted?.();
+      } else {
         const preview = advertised ? await previewShortfallCover(owner, bookingId, signal) : null;
         if (current(signal)) setView({ preview, receipt: view?.receipt, savedCommand: result.state === "unseen" ? pending : undefined,
           rejected: result.state === "rejected" });
@@ -129,8 +135,10 @@ function CoverControl({ bookingId, version, advertised, disabled, owner: identit
     try {
       const result = await closeShortfallCover(owner, saved, signal);
       if (!current(signal)) return;
-      if (result.state === "saved") setView({ receipt: result.receipt });
-      else if (result.state === "rejected") {
+      if (result.state === "saved") {
+        setView({ receipt: result.receipt });
+        onAccepted?.();
+      } else if (result.state === "rejected") {
         operation.current = undefined;
         await refresh(signal);
       }

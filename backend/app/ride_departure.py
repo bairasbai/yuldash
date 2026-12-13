@@ -8,6 +8,9 @@ from sqlmodel import Session, select
 
 from . import ride_control_call, rideshare_detour_snapshot
 from .rideshare_detour_contribution_freeze import freeze_group_contribution_under_ride_lock
+from .rideshare_detour_departure_preparation import (
+    departure_preparation_enabled, require_early_departure_choice_under_ride_lock,
+)
 from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .ride_stops import pickup_of
@@ -18,7 +21,8 @@ def prepare_departure_under_ride_lock(
 ) -> tuple[datetime, list[Booking]]:
     capture = config.rideshare_enabled and config.rideshare_detour_early_departure_snapshot_enabled
     control_call = Booking.control_call_at.is_not(None)
-    confirmed = or_(control_call, Booking.route_detour.is_(True)) if capture else control_call
+    needs_detours = capture or departure_preparation_enabled(session, config)
+    confirmed = or_(control_call, Booking.route_detour.is_(True)) if needs_detours else control_call
     bookings = session.exec(select(Booking).where(
         Booking.ride_id == ride.id,
         or_(Booking.status == BookingStatus.pending, and_(Booking.status == BookingStatus.confirmed, confirmed)),
@@ -32,9 +36,11 @@ def prepare_departure_under_ride_lock(
             continue
         if booking.control_call_at is not None and pickup_of(ride, booking).kind == "start":
             ride_control_call.require_resolved(booking)
-        if capture and booking.route_detour:
+        if needs_detours and booking.route_detour:
             detours.append(booking)
 
+    if detours:
+        require_early_departure_choice_under_ride_lock(session, ride, config=config, locked_detours=detours)
     if not capture:
         return clock(), pending
 

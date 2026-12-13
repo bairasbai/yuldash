@@ -8,6 +8,7 @@ from .config import Settings, settings
 from .errors import herr
 from .models import Booking, Ride
 from .rideshare_detour_contribution_read import FixedDetourContribution, read_fixed_detour_contributions_under_locks
+from .rideshare_detour_departure_preparation import read_prepared_booking_under_locks
 
 UNAVAILABLE_RU = "Действие больше недоступно."
 UNAVAILABLE_BA = "Ғәмәл хәҙер мөмкин түгел."
@@ -62,7 +63,10 @@ def read_terms_under_locks(session: Session, ride: Ride, booking: Booking, actor
     if not _booking_eligible(ride, booking):
         raise shortfall_cancel_refusal(409, "detour_shortfall_cancel_unavailable")
 
-    results = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config)
+    preparation = read_prepared_booking_under_locks(session, ride, booking, config=config)
+    prepared = preparation.results.get(booking.id)
+    results = (prepared if prepared is not None else
+               read_fixed_detour_contributions_under_locks(session, ride, booking, config=config))
     if not _can_use_proofs(session, booking, results):
         raise shortfall_cancel_refusal(409, "detour_shortfall_cancel_unavailable")
 
@@ -75,4 +79,6 @@ def read_terms_under_locks(session: Session, ride: Ride, booking: Booking, actor
             for result in results if result.minimum_status == "shortfall"
         ],
     }
+    if prepared is not None:
+        terms["preparation_id"] = preparation.preparation_id
     return idempotency.fingerprint(idempotency.Scope.BOOKING_DETOUR_SHORTFALL_CANCEL, booking.id, terms)

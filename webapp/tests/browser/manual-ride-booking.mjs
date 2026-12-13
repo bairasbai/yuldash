@@ -57,6 +57,9 @@ async function scenario(browser, lang, theme, driver) {
         if (closureAttempts === 1) return route.abort("failed");
         return route.fulfill({ json: { ...ride, boarding_closed: true } });
       }
+      if (path === "/rides/81/detour/departure-preparation" && request.method() === "GET") {
+        return route.fulfill({ status: 404, json: { detail: "Not Found" } });
+      }
       if (path === "/rides/81/depart" && request.method() === "POST") {
         departureAttempts++;
         if (departureAttempts === 1) return route.fulfill({ status: 409, json: { detail: {

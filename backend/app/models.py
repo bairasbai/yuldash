@@ -11,6 +11,7 @@ from . import rideshare_codriver_models  # noqa: F401 — registers private co-d
 from . import rideshare_detour_cap_models  # noqa: F401 — registers accepted detour caps
 from . import rideshare_detour_contribution_models  # noqa: F401 — registers the private contribution evidence
 from . import rideshare_detour_cover_models  # noqa: F401 — registers private shortfall consents
+from . import rideshare_detour_preparation_models  # noqa: F401 — registers early departure preparations
 from . import rideshare_detour_duty_models  # noqa: F401 — registers detour review assignments
 from . import rideshare_detour_joint_cap_models  # noqa: F401 — registers pending and accepted joint detour caps
 from . import rideshare_detour_owner_models  # noqa: F401 — registers detour owner statements

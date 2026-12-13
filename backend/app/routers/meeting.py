@@ -33,6 +33,7 @@ from ..rideshare_detour_cap_driver import (
 from ..rideshare_detour_cap_receipt import read_detour_cap_receipt
 from ..rideshare_detour_contribution_read import read_fixed_detour_contributions_under_locks
 from ..rideshare_detour_cover_consent import cover_consent_enabled, cover_shortfall
+from ..rideshare_detour_departure_preparation import read_prepared_booking_under_locks
 from ..rideshare_detour_driver_refusal import applicable as driver_refusal_applicable, enabled as driver_refusal_enabled
 from ..rideshare_detour_shortfall_cancel import is_available_under_locks as detour_shortfall_cancel_available
 from ..rideshare_detour_shortfall_junction import shortfall_junction_choice_enabled
@@ -145,22 +146,24 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
             and driver_refusal_applicable(booking, ride) and not is_blocked(session, booking.passenger_id, ride.driver_id)):
         state["driver_refusal_enabled"] = True
     if read_contributions:
+        preparation = read_prepared_booking_under_locks(session, ride, booking, config=config) if passenger else None
         contributions = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config)
         state["contributions"] = [result.public_state() for result in contributions]
+        choices = preparation.results.get(booking.id, contributions) if preparation is not None else contributions
         if (passenger and cover_consent_enabled(session, config) and cover_consent_enabled(session, settings)
-                and cover_shortfall(contributions, terms) is not None):
+                and cover_shortfall(choices, terms) is not None):
             state["shortfall_cover_consent_enabled"] = True
-        if detour_shortfall_cancel_available(session, ride, booking, user.id, config=config, results=contributions):
+        if detour_shortfall_cancel_available(session, ride, booking, user.id, config=config, results=choices):
             state["shortfall_cancel_available"] = True
         if (passenger and shortfall_junction_choice_enabled(session, config)
                 and shortfall_junction_choice_enabled(session, settings)):
-            independent = {item.sides[0]: item.minimum_status for item in contributions if len(item.sides) == 1}
+            independent = {item.sides[0]: item.minimum_status for item in choices if len(item.sides) == 1}
             if set(terms) == independent.keys():
                 # Only a hint to fetch the private preview; the server still checks the chosen side.
                 shortfalls = [side for side, status in independent.items() if status == "shortfall"]
                 if shortfalls:
                     state["shortfall_junction_sides"] = shortfalls
-                    if len(terms) == 1 and len(contributions) == 1:
+                    if len(terms) == 1 and len(choices) == 1:
                         state["shortfall_junction_preview_enabled"] = True
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode

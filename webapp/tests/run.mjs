@@ -101,6 +101,7 @@ const ALL_SUITES = [
   { test: "driver-detour-refusal-test", src: null, out: null, bundle: false },
   { test: "detour-owner-answer-test", src: null, out: null, bundle: false },
   { test: "shortfall-cover-consent-test", src: null, out: null, bundle: false },
+  { test: "detour-departure-preparation-test", src: null, out: null, bundle: false },
   { test: "detour-duty-recovery-test", src: null, out: null, bundle: false },
   { test: "joint-detour-cap-api-test", src: null, out: null, bundle: false },
   { test: "joint-detour-cap-recovery-test", src: null, out: null, bundle: false },
