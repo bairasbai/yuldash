@@ -930,16 +930,9 @@ def resolve_incident(incident_id: int, body: ResolveIn,
     incident_type = session.exec(select(Incident.type).where(Incident.id == incident_id)).first()
     if incident_type == rideshare_detour_cases.INCIDENT_TYPE:
         return _resolve_detour_case(session, incident_id, body, user)
-    # Блокируем строку спора ДО проверки статуса — тот же приём, что у admin_resolve_report
-    # в routers/safety.py (N8, независимое ревью leaf-3.1). Без лока два одновременных клика
-    # «Подтвердить» (двойной тап админа / авто-ретрай при плохой связи) оба читают ещё не
-    # решённый статус и оба прогоняют apply_incident_resolution: страйк/предупреждение
-    # накручивается дважды и пауза пересчитывается заново — обвинённый получает лестницу
-    # за одно и то же дело два раза, хотя админ (в своей голове) решил его один раз.
-    # get_or_create_safety_profile(lock=True) внутри apply_incident_resolution блокирует
-    # ТОЛЬКО профиль обвинённого — это не мешает второму потоку заново выполнить саму логику
-    # начисления после того, как первый коммитнул. SQLite `FOR UPDATE` игнорирует (однопоточные
-    # тесты не ломаются), гарантию на PostgreSQL даёт изолированный кластер (флаг pg).
+    # В PostgreSQL блокируем спор до проверки статуса. Повторный запрос увидит
+    # принятое решение и не начислит второй страйк. Блокировка профиля обвинённого
+    # внутри apply_incident_resolution защищает только сам профиль.
     inc = session.exec(
         select(Incident).where(Incident.id == incident_id).with_for_update()
     ).first()
