@@ -228,6 +228,94 @@
       }
     ]
   },
+  "early_client_on": {
+    "head": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "passed_scenarios": 6,
+    "passed_checks": 79,
+    "state": "independently_accepted_on_synthetic_runtime",
+    "a": {
+      "cover": [
+        137,
+        164,
+        180
+      ],
+      "junction": [
+        333,
+        357,
+        378
+      ],
+      "cancel": [
+        528,
+        561,
+        573
+      ]
+    },
+    "b": {
+      "cover": [
+        688,
+        819,
+        836
+      ],
+      "junction": [
+        947,
+        1075,
+        1091
+      ],
+      "cancel": [
+        1203,
+        1346,
+        1356
+      ],
+      "recovered_preparation_get": 689
+    },
+    "review": "gpt-6.1-sol: проверены обе роли, подготовка без тела, явный выбор, отдельный выезд, квитанция, состояние мест и отсутствие финансовых записей. В B/cover обрыв ответа после сохранения, один POST и чтение GET.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/evidence/runs/V52-04-rule2-early-preparation-on-A-cover/result.json",
+        "sha256": "acafe3cd3a452a4feebd37d901fa84efc183947cbee6bae171ba923e5ca08846"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/evidence/runs/V52-04-rule2-early-preparation-on-A-junction/result.json",
+        "sha256": "555fe623e2055bdfe6d40f4df81d4fe778d942f97ec534ae419bed888a75c91a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/evidence/runs/V52-04-rule2-early-preparation-on-A-cancel/result.json",
+        "sha256": "2fa78b6ec9a07cb14506f6201ad74aa62680506b20d0cae6e02e43518580dfc6"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/evidence/runs/V52-04-rule2-early-preparation-on-B-cover/result.json",
+        "sha256": "6e0f9b5bd61debb937f8ceca08ca93b35847964fe0101f6679e78185bbc4c683"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/evidence/runs/V52-04-rule2-early-preparation-on-B-junction/result.json",
+        "sha256": "e9141b1ba23cf109fa521300f57a01c4b401348bd6dbb62026304550ef2c6920"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/evidence/runs/V52-04-rule2-early-preparation-on-B-cancel/result.json",
+        "sha256": "687a4e39fb6c4b9ad587a409f7191a7e2f057c4f70be4ba8cdd1cc2ad30bc2a3"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/wire.jsonl",
+        "sha256": "e44b087298e81b4e2ddf8fa08373898f695a2068375833980320792cdbc4a82a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-on-live-6/candidate.json",
+        "sha256": "a733433aa5ddfba11867f2c8b6f231b24619ab3ed82fd7e5b7611766497c021e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-early-on-session-queue.log",
+        "sha256": "05a3f4554a0ad671efbc366f38abe5508ab3dddad83972a31444b49ac03d4599"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule2-early-preparation-session-scenario.mjs",
+        "sha256": "8aac68c061f90b3a22c950825ab42ba1de0c4cec2e31ff189252ef1f1b9c9af9"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule2-early-preparation-session-stand.ps1",
+        "sha256": "6cb6c91875de892cb6526c58ff2d0c199fc428ff0b279bf34b0f5f91dcb37165"
+      }
+    ]
+  },
   "review": {
     "model": "gpt-6.1-sol",
     "conclusion": "PostgreSQL и сборка PWA на точном e7aa2659 приняты независимо в пределах протоколов. Серверное дерево совпадает с прежней версией. PWA повторно прошла 183 набора и 3 389 проверок, SHA index и список 825 исходных файлов совпали."
