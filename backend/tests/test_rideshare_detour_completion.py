@@ -74,7 +74,7 @@ def _prepare_legacy_detour_completion(client, driver, owner, ride_id, booking_id
             existing.onboard_at -= timedelta(minutes=6)
         session.commit()
     pickup = _evidence(client, owner, booking_id, "pickup")
-    assert _fulfill(client, owner, booking_id, pickup).status_code == 200
+    assert _fulfill(client, owner, booking_id, {**pickup, "contacted_traveler": True}).status_code == 200
     return _evidence(client, owner, booking_id, "dropoff")
 
 
@@ -158,6 +158,62 @@ def test_confirming_uses_the_passenger_and_the_exact_proposal_version(client, tw
     assert state["agreements"]["pickup"]["fulfilled_at"] == response.json()["fulfilled_at"]
     assert "fulfilled_boarding_at" not in state["agreements"]["pickup"]
     assert "fulfilled_at" not in state["agreements"]["dropoff"]
+
+
+@pytest.mark.parametrize("kind", ("pickup", "dropoff"))
+def test_new_confirmation_for_another_requires_owner_contact(client, two_detours, monkeypatch, kind):
+    driver, owner, ride_id, booking_id = two_detours
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        booking.traveler_name = "Фактический пассажир"
+        session.add(booking)
+        session.commit()
+    monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
+
+    _board(client, driver, booking_id)
+    _depart(client, driver, ride_id)
+    evidence = _evidence(client, owner, booking_id, kind)
+
+    response = _fulfill(client, owner, booking_id, evidence)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "contact_confirmation_required"
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        assert "fulfilled_at" not in agreements(booking)[kind]
+        assert session.exec(select(Incident).where(Incident.booking_id == booking_id)).first() is None
+
+
+def test_exact_legacy_confirmation_replays_after_completion(client, two_detours, monkeypatch):
+    driver, owner, ride_id, booking_id = two_detours
+    _board(client, driver, booking_id)
+    _depart(client, driver, ride_id)
+    pickup = _evidence(client, owner, booking_id, "pickup")
+    pickup_saved = _fulfill(client, owner, booking_id, pickup)
+    assert pickup_saved.status_code == 200
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        booking.traveler_name = "Фактический пассажир"
+        session.add(booking)
+        session.commit()
+    monkeypatch.setattr(settings, "rideshare_detour_agreement_enabled", False)
+
+    path = f"/bookings/{booking_id}/detour"
+    assert client.get(path, headers=owner["auth"]).json()["requires_owner_contact"] is True
+    assert "requires_owner_contact" not in client.get(path, headers=driver["auth"]).json()
+    dropoff = _evidence(client, owner, booking_id, "dropoff")
+    denied = _fulfill(client, owner, booking_id, {**dropoff, "contacted_traveler": False})
+    assert denied.status_code == 409
+    malformed = _fulfill(client, owner, booking_id, {**dropoff, "contacted_traveler": "true"})
+    assert malformed.status_code == 422
+
+    dropoff_saved = _fulfill(client, owner, booking_id, {**dropoff, "contacted_traveler": True})
+    assert dropoff_saved.status_code == 200
+    assert client.post(f"/rides/{ride_id}/complete", headers=driver["auth"]).status_code == 200
+    for evidence, saved in ((pickup, pickup_saved), (dropoff, dropoff_saved)):
+        replay = _fulfill(client, owner, booking_id, evidence)
+        assert replay.status_code == 200 and replay.json() == saved.json()
+    with Session(engine) as session:
+        assert session.exec(select(Incident).where(Incident.booking_id == booking_id)).first() is None
 
 
 def test_whole_ride_rejection_does_not_close_other_bookings(client, two_detours, user_factory):
@@ -285,7 +341,7 @@ def test_late_answer_to_old_boarding_preserves_the_open_detour_case(client, two_
     _correct_boarding(client, driver, owner, booking_id)
     pickup = _evidence(client, owner, booking_id, "pickup")
     assert pickup["boarding_at"] != previous["boarding_at"]
-    assert _fulfill(client, owner, booking_id, pickup).status_code == 200
+    assert _fulfill(client, owner, booking_id, {**pickup, "contacted_traveler": True}).status_code == 200
     assert _finish(client, driver, ride_id, booking_id, whole_ride=True, versioned=True).status_code == 200
 
     with Session(engine) as session:

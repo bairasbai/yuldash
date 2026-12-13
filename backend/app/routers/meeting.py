@@ -66,6 +66,7 @@ class DetourFulfillmentIn(BaseModel):
     proposal_id: str = Field(min_length=1, max_length=40)
     proposal_version: int = Field(ge=1, strict=True)
     boarding_at: str = Field(min_length=1, max_length=40)
+    contacted_traveler: bool = Field(False, strict=True)
 
 
 def _dto(session, booking_id: int, ride: Ride, viewer_id: int, **extra):
@@ -110,6 +111,8 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     }
     if terms and booking.onboard_at is not None:
         state["boarding_at"] = rideshare_detour.boarding_token(booking)
+    if passenger and terms and booking.traveler_name is not None:
+        state["requires_owner_contact"] = True
     return state
 
 
@@ -174,6 +177,7 @@ def confirm_detour_fulfillment(
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     fulfilled_at = rideshare_detour.record_fulfillment(
         booking, ride, body.kind, body.proposal_id, body.proposal_version, body.boarding_at,
+        contacted_traveler=body.contacted_traveler,
     )
     session.commit()
     response.headers["Cache-Control"] = "no-store"

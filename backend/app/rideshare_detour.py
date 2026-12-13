@@ -167,7 +167,7 @@ def fulfillment_options(booking: Booking, ride: Ride, terms: dict) -> list[Detou
 
 
 def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_id: str,
-                       proposal_version: int, expected_boarding: str) -> str:
+                       proposal_version: int, expected_boarding: str, *, contacted_traveler: bool) -> str:
     terms = agreements(booking)
     term = terms.get(kind)
     if (term is None or term["proposal_id"] != proposal_id
@@ -187,6 +187,11 @@ def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_
     if kind == "dropoff" and ride.actual_departed_at is None:
         raise herr(409, "Подтверждение высадки доступно после выезда.",
                    "Төшөүҙе юлға сыҡҡандан һуң раҫлап була.", code="detour_fulfillment_before_departure")
+
+    if booking.traveler_name is not None and not contacted_traveler:
+        raise herr(409, "Сначала свяжись с пассажиром и подтверди, что заезд выполнен.",
+                   "Тәүҙә юлсы менән бәйләнешкә ин һәм өҫтәмә инеүҙең үтәлеүен раҫла.",
+                   code="contact_confirmation_required")
 
     fulfilled_at = utcnow().isoformat()
     term.update(fulfilled_at=fulfilled_at, fulfilled_boarding_at=boarding)
