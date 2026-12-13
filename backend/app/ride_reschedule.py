@@ -12,6 +12,7 @@ from .driver_pay_settings import passenger_ride
 from .errors import herr
 from .models import Booking, BookingStatus, Notification, Ride, RideStatus
 from .ride_stops import parse_stops
+from .rideshare_participation import require_codriver_schedule_unchanged
 from .services import notify_map_changed, send_recorded_notification, stage_notification
 from .timeutil import utcnow
 from .workday import local_now
@@ -112,6 +113,7 @@ def propose(session: Session, ride: Ride, depart_at: datetime, minutes: list[int
     if ride.terms_version != expected_version:
         raise herr(409, "Условия рейса изменились. Обнови карточку.", "Рейс шарттары үҙгәрҙе. Карточканы яңырт.",
                    code="ride_terms_changed")
+    require_codriver_schedule_unchanged(session, ride.id)
     if depart_at <= now or depart_at == ride.depart_at:
         raise herr(400, "Укажи новое время выезда в будущем.", "Киләсәктәге яңы сығыу ваҡытын күрһәт.",
                    code="schedule_change_departure_invalid")

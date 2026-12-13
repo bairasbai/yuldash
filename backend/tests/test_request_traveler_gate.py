@@ -98,9 +98,8 @@ def test_concurrent_traveler_confirmations_of_two_offers_commit_only_one_booking
         offers.append((response_id, path, offer.json()["version"]))
 
     ready = Barrier(2)
-    # PostgreSQL должен встретить два запроса перед блокировкой заявки.
-    # SQLite не блокирует чтение строки: доводим оба запроса до записи.
-    step = "_locked_response" if engine.dialect.name == "postgresql" else "_mutate_response"
+    # Стартуют обе команды до захвата строки заявки в PostgreSQL или писателя в SQLite.
+    step = "_locked_response"
     original = getattr(requests_mod, step)
 
     def meet_before_write(*args, **kwargs):

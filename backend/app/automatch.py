@@ -17,6 +17,7 @@
 import sys
 from datetime import timedelta
 
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from . import rideshare_disruption
@@ -24,6 +25,8 @@ from .config import settings
 from .db import engine
 from .models import DeviceToken, RequestResponse, RideRequest
 from .request_traveler import request_traveler_mode
+from .rideshare_codriver_models import RideCodriverInvitation
+from .rideshare_participation import active_codriver_commitments
 from .safety_logic import may_ride_together
 from .services import driver_rating, notify_admin_telegram
 from .timeutil import utcnow
@@ -112,6 +115,14 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
     restrictions = rideshare_disruption.active_restrictions(
         session, utcnow(), {o.driver_id for offers in offers_by_request.values() for o in offers if o.ride_id is None},
     )
+    offer_drivers = {offer.driver_id for offers in offers_by_request.values() for offer in offers}
+    offer_rides = {offer.ride_id for offers in offers_by_request.values() for offer in offers if offer.ride_id is not None}
+    commitments = session.exec(active_codriver_commitments().where(or_(
+        RideCodriverInvitation.invitee_id.in_(passenger_ids | offer_drivers),
+        RideCodriverInvitation.ride_id.in_(offer_rides),
+    ))).all()
+    committed_drivers = {commitment.invitee_id for commitment in commitments}
+    rides_requiring_consent = {commitment.ride_id for commitment in commitments}
     for req in active:
         # Только пассажир БЕЗ приложения: сам принять не может → это «помощь». Есть приложение → выбирает сам.
         if req.passenger_id in with_device:
@@ -125,6 +136,10 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
             and may_ride_together(session, req.passenger_id, o.driver_id)
         ]
         needs_traveler = request_traveler_mode(req) != "self"
+        if rideshare_disruption.is_passenger_category(req.category):
+            if not needs_traveler and req.passenger_id in committed_drivers:
+                continue
+            offers = [o for o in offers if o.driver_id not in committed_drivers and o.ride_id not in rides_requiring_consent]
         if needs_traveler:
             offers = [o for o in offers if (o.last_offer_by or "driver") == "driver"]
         if not offers:

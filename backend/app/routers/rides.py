@@ -36,7 +36,7 @@ from .. import meeting_points, ride_stop_edit
 from .. import (ride_seats, rideshare_detour, rideshare_disruption, rideshare_feed_rank,
                 rideshare_pilot_route, rideshare_replacement)
 from ..ride_stops import MAX_STOPS, parse_stops, split_raw
-from ..rideshare_participation import require_available_for_another_ride
+from ..rideshare_participation import require_available_for_another_ride, require_codriver_schedule_unchanged
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import account_paused, ensure_active, guard_women_only_publish, has_verified_female_driver_profile
 from ..schemas import (DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,
@@ -635,6 +635,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
     locked_offer_requests = None
     if body.waypoints is not None and settings.rideshare_edit_stops_enabled:
         locked_offer_requests = ride_stop_edit.lock_offer_requests(session, ride_id, user.id)
+    ride_reschedule.lock_sqlite_ride(session, ride_id)
     ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()
                         .execution_options(populate_existing=True)).first()
     if not ride:
@@ -663,6 +664,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         new_waypoints = _clean_publish_stops(body.waypoints)
         stops_changed = new_waypoints != " | ".join(split_raw(ride.waypoints))
     if stops_changed:
+        require_codriver_schedule_unchanged(session, ride_id)
         if live:
             raise herr(409, "Пассажиры уже выбрали остановки. Остановки можно менять без действующих броней.",
                        "Юлсылар туҡталыштарҙы һайланы. Актив брондарһыҙ туҡталыштарҙы үҙгәртеп була.",
@@ -730,6 +732,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
             raise herr(400, "Время выезда уже прошло", "Сығыу ваҡыты үтеп киткән")
     depart_changed = body.depart_at is not None and body.depart_at != ride.depart_at
     if depart_changed:
+        require_codriver_schedule_unchanged(session, ride_id)
         if ride.actual_departed_at is not None:
             raise herr(409, "Рейс уже выехал. Время выезда изменить нельзя.",
                        "Рейс юлға сыҡҡан инде. Сығыу ваҡытын үҙгәртеп булмай.", code="ride_departure_closed")
@@ -745,6 +748,7 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
         timetable_json = ride_timetable.encode(ride, body.stop_boarding_minutes)
         timetable_changed = timetable_json != ride.stop_boarding_minutes_json
         if timetable_changed:
+            require_codriver_schedule_unchanged(session, ride_id)
             if ride.actual_departed_at is not None:
                 raise herr(409, "Рейс уже выехал. Время остановок изменить нельзя.",
                            "Рейс юлға сыҡҡан инде. Туҡталыш ваҡытын үҙгәртеп булмай.",

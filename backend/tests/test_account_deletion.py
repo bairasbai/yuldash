@@ -12,6 +12,7 @@
 живут дальше. Иначе нарушитель одним тапом уничтожал доказательства против себя.
 """
 from datetime import date, timedelta
+from uuid import uuid4
 
 from cryptography.fernet import Fernet
 from sqlalchemy import text as satext
@@ -26,6 +27,7 @@ from app.rideshare_bank_models import (
     RideshareBankApproval, RideshareBankCheckout, RideshareBankOperation, RideshareBankRecipientSetup,
 )
 from app.rideshare_bank_recipient import BankRecipientScope, save_bank_recipient
+from app.rideshare_codriver_models import RideCodriverInvitation
 from app.timeutil import utcnow
 
 
@@ -267,6 +269,14 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
         # Я как пассажир в ЧУЖОЙ поездке: своя бронь + заявка + отклик на чужую заявку.
         other_ride = M.Ride(driver_id=oid, from_city="C", to_city="D", depart_at=utcnow())
         s.add(other_ride); s.commit(); s.refresh(other_ride)
+        owned_invitation_id, received_invitation_id = uuid4().hex, uuid4().hex
+        invitation_expiry = utcnow() + timedelta(hours=2)
+        s.add_all([
+            RideCodriverInvitation(id=owned_invitation_id, ride_id=ride.id, invitee_id=oid,
+                                   expires_at=invitation_expiry),
+            RideCodriverInvitation(id=received_invitation_id, ride_id=other_ride.id, invitee_id=uid,
+                                   expires_at=invitation_expiry),
+        ])
         s.add(M.Booking(ride_id=other_ride.id, passenger_id=uid, seats=1, price=100))
         my_req = M.RideRequest(passenger_id=uid, from_city="A", to_city="B", seats=1)
         other_req = M.RideRequest(passenger_id=oid, from_city="A", to_city="B", seats=1)
@@ -313,6 +323,9 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
     with Session(engine) as s:
         assert s.get(User, uid) is None                 # аккаунт удалён
         assert s.get(User, oid) is not None             # чужой пользователь цел
+        assert s.get(RideCodriverInvitation, owned_invitation_id) is None
+        foreign_invitation = s.get(RideCodriverInvitation, received_invitation_id)
+        assert foreign_invitation is not None and foreign_invitation.invitee_id is None
         setting = s.get(M.AppSetting, "qa.account_deletion")
         change = s.exec(select(M.AppSettingChange).where(M.AppSettingChange.key == "qa.account_deletion")).one()
         assert (setting.value, setting.updated_by) == (False, None)

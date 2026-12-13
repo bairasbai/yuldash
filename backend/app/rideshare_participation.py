@@ -42,6 +42,13 @@ def require_codriver_consent(session: Session, ride: Ride, passenger_id: int, ve
         raise herr(*CODRIVER_CONFIRMATION_REQUIRED, code="codriver_confirmation_required")
 
 
+def require_codriver_schedule_unchanged(session: Session, ride_id: int) -> None:
+    if accepted_codriver(session, ride_id) is not None:
+        raise herr(409, "У рейса есть второй водитель. Его расписание менять нельзя.",
+                   "Рейстың икенсе йөрөтөүсеһе бар. Уның расписаниеһын үҙгәртеп булмай.",
+                   code="codriver_schedule_locked")
+
+
 def lock_personal_commitments(session: Session, user_id: int) -> None:
     """Serialize commitments with co-driver acceptance under the same User lock."""
     try:
@@ -64,13 +71,16 @@ def lock_personal_commitments(session: Session, user_id: int) -> None:
                    code="codriver_schedule_retry") from error
 
 
-def require_available_for_another_ride(session: Session, user_id: int) -> None:
-    """The caller holds the user lock until the new commitment is stored."""
-    accepted = select(RideCodriverInvitation.id).join(Ride, Ride.id == RideCodriverInvitation.ride_id).where(
-        RideCodriverInvitation.invitee_id == user_id,
+def active_codriver_commitments():
+    return select(RideCodriverInvitation).join(Ride, Ride.id == RideCodriverInvitation.ride_id).where(
         RideCodriverInvitation.status == "accepted",
         Ride.status == RideStatus.active,
-    ).limit(1)
-    if session.exec(accepted).first() is not None:
+    )
+
+
+def require_available_for_another_ride(session: Session, user_id: int) -> None:
+    """The caller holds the user lock until the new commitment is stored."""
+    query = active_codriver_commitments().where(RideCodriverInvitation.invitee_id == user_id)
+    if session.exec(query.limit(1)).first() is not None:
         # An active ride has no reliable end time from which to plan a transfer.
         raise herr(*SCHEDULE_UNCONFIRMED, code=SCHEDULE_UNCONFIRMED_CODE)

@@ -56,6 +56,8 @@ from .models import (
     WaitlistEntry,
     WebPushSubscription,
 )
+from .rideshare_codriver_models import RideCodriverInvitation
+from .rideshare_participation import active_codriver_commitments
 from .storage import get_storage
 
 # Заказ такси ещё «живой»: он либо ищет машину, либо кто-то уже едет.
@@ -190,6 +192,14 @@ def guard_can_delete(session: Session, user: User) -> None:
                    "и возвращайся к удалению аккаунта.",
                    "Һинең юлдаш сәфәрендә бронең бар. Уны кире ал — йөрөтөүсегә хәбәр китә, "
                    "шунан аккаунтты юйырға ҡайт.")
+
+    recent = utcnow() - timedelta(days=settings.account_delete_stale_days)
+    commitments = active_codriver_commitments().where(RideCodriverInvitation.invitee_id == user.id,
+                                                       Ride.depart_at >= recent)
+    if session.exec(commitments.limit(1)).first() is not None:
+        raise herr(409, "Ты второй водитель в активном рейсе. Заверши рейс вместе с водителем или обратись в поддержку.",
+                   "Һин әүҙем рейста икенсе йөрөтөүсе. Рейсты йөрөтөүсе менән тамамла йәки ярҙамға мөрәжәғәт ит.",
+                   code="codriver_account_active")
 
     my_ride_ids = list(session.exec(select(Ride.id).where(Ride.driver_id == user.id)).all())
     if my_ride_ids:
@@ -658,7 +668,10 @@ def delete_user_account(session: Session, user: User) -> None:
                 ride_seats.recompute(session, ride)
     # 3.10 Заявки + поездки.
     session.execute(delete(RideRequest).where(RideRequest.passenger_id == uid))
+    session.execute(update(RideCodriverInvitation).where(RideCodriverInvitation.invitee_id == uid)
+                    .values(invitee_id=None))
     if ride_ids:
+        session.execute(delete(RideCodriverInvitation).where(RideCodriverInvitation.ride_id.in_(ride_ids)))
         session.execute(delete(RouteWatchEvent).where(RouteWatchEvent.ride_id.in_(ride_ids)))
         session.execute(delete(RouteWatchNotice).where(RouteWatchNotice.ride_id.in_(ride_ids)))
     session.execute(delete(Ride).where(Ride.driver_id == uid))
