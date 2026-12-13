@@ -57,6 +57,7 @@ from .models import (
     WebPushSubscription,
 )
 from .rideshare_codriver_models import RideCodriverInvitation
+from .rideshare_detour_owner_models import DetourOwnerResponse
 from .rideshare_participation import active_codriver_commitments
 from .storage import get_storage
 
@@ -656,6 +657,9 @@ def delete_user_account(session: Session, user: User) -> None:
     dele(RequestResponse, *resp)
     # 3.9 Брони (после всех детей, что на них ссылаются).
     if booking_ids:
+        session.execute(delete(DetourOwnerResponse).where(
+            DetourOwnerResponse.booking_id.in_(booking_ids), DetourOwnerResponse.incident_id.is_(None),
+        ))
         session.execute(delete(Booking).where(Booking.id.in_(booking_ids)))
     # RS-02 А5: освободившиеся места живых броней пассажира на чужих активных рейсах —
     # пересчёт снимка в той же транзакции (до удаления самих рейсов удаляемого водителя на 3.10:

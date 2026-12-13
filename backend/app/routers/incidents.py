@@ -17,6 +17,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from .. import ride_reschedule, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
+from .. import rideshare_detour_owner_response
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
@@ -107,10 +108,16 @@ class IncidentOut(BaseModel):
 
     detour_context: Optional[rideshare_detour_cases.DetourEvidence] = None
     detour_revision: Optional[int] = None
+    detour_owner_answer: Optional[rideshare_detour_owner_response.CaseAnswer] = None
+    detour_owner_answer_target: Optional[rideshare_detour_owner_response.AnswerTarget] = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, serialize):
         result = serialize(self)
+        if self.detour_owner_answer is None:
+            result.pop("detour_owner_answer", None)
+        if self.detour_owner_answer_target is None:
+            result.pop("detour_owner_answer_target", None)
         if self.detour_context is None:
             result.pop("detour_context", None)
             result.pop("detour_revision", None)
@@ -151,6 +158,7 @@ class AdminIncidentOut(BaseModel):
     disruption_pickup_at: Optional[datetime] = None
     detour_context: Optional[rideshare_detour_cases.DetourEvidence] = None
     detour_revision: Optional[int] = None
+    detour_owner_answer: Optional[rideshare_detour_owner_response.CaseAnswer] = None
 
 
 # ----------------------------- Хелперы -----------------------------
@@ -224,14 +232,26 @@ def _incident_out(session: Session, inc: Incident, viewer: User) -> IncidentOut:
         evidence_urls=urls_from_csv(inc.evidence_urls),
         respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
         booking_route=_context_route(session, inc),
-        **_detour_fields(inc),
+        **_detour_fields(session, inc, viewer.id),
     )
 
 
-def _detour_fields(inc: Incident) -> dict:
+def _detour_fields(session: Session, inc: Incident, viewer_id: int | None = None) -> dict:
     if inc.type != rideshare_detour_cases.INCIDENT_TYPE:
         return {}
-    return {"detour_context": rideshare_detour_cases.public_context(inc), "detour_revision": inc.detour_revision}
+    context = rideshare_detour_cases.public_context(inc)
+    fields = {"detour_context": context, "detour_revision": inc.detour_revision}
+    answer = rideshare_detour_owner_response.case_answer(session, inc)
+    if answer is not None:
+        fields["detour_owner_answer"] = answer
+    if viewer_id is not None and viewer_id == inc.reporter_id and inc.booking_id is not None:
+        booking = session.get(Booking, inc.booking_id)
+        ride = session.get(Ride, booking.ride_id) if booking is not None else None
+        if booking is not None and booking.passenger_id == viewer_id and ride is not None:
+            fields["detour_owner_answer_target"] = rideshare_detour_owner_response.target(
+                session, booking, ride, context.kind, inc,
+            )
+    return fields
 
 
 def create_incident(
@@ -391,13 +411,14 @@ def _file_detour_case(session: Session, body: IncidentIn, passenger: User) -> In
 
     existing = rideshare_detour_cases.find_case(session, booking, body.detour)
     if existing is not None:
-        automatic = rideshare_detour_cases.opened_on_completion(existing)
-        if automatic:
+        can_add_statement = (rideshare_detour_cases.opened_on_completion(existing) or
+                             rideshare_detour_owner_response.case_answer(session, existing) is not None)
+        if can_add_statement:
             existing = rideshare_detour_cases.lock_case(session, existing.id)
         if existing.reporter_id != passenger.id or existing.respondent_id != ride.driver_id:
             raise herr(403, "Нет доступа к этому спору", "Был бәхәскә инеү юҡ")
         rideshare_detour_cases.require_same_proposal(existing, body.detour)
-        if automatic:
+        if can_add_statement:
             _add_detour_owner_statement(session, existing, body, passenger.id)
         return _incident_out(session, existing, passenger)
 
@@ -418,6 +439,7 @@ def _file_detour_case(session: Session, body: IncidentIn, passenger: User) -> In
     )
     session.add(inc)
     session.flush()
+    rideshare_detour_cases.link_recorded_owner_responses(session, booking, body.detour, inc.id)
     notice = stage_notification(
         session, ride.driver_id, "safety", "Обращение по заезду", "Өҫтәмә инеү буйынса мөрәжәғәт",
         "Пассажир описал, что случилось. Расскажи свою версию.",
@@ -779,7 +801,7 @@ def admin_incidents(status: Optional[str] = None, user: User = Depends(require_t
             evidence_urls=urls_from_csv(inc.evidence_urls),
             respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
             booking_route=_context_route(session, inc),
-            **_detour_fields(inc),
+            **_detour_fields(session, inc),
             **({
                 "disruption_revision": inc.disruption_revision,
                 "disruption_at": inc.disruption_at,

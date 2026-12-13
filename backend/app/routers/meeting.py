@@ -20,6 +20,7 @@ from sqlalchemy import update
 from sqlmodel import Session, select
 
 from .. import geo, meeting_points, ride_reschedule, rideshare_detour, rideshare_detour_fallback
+from .. import idempotency, rideshare_detour_cases, rideshare_detour_owner_response
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -32,7 +33,7 @@ from ..rideshare_detour_route import (
     recheck_address_detour_snapshot, select_address_axis,
 )
 from ..security import current_user
-from ..services import booking_and_ride_for_user, lock_booking_and_ride_for_user, push_notification
+from ..services import booking_and_ride_for_user, lock_booking_and_ride_for_user, push_notification, send_recorded_notification
 from ..timeutil import utcnow
 
 router = APIRouter(tags=["meeting"])
@@ -113,6 +114,11 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
         state["boarding_at"] = rideshare_detour.boarding_token(booking)
     if passenger and terms and booking.traveler_name is not None:
         state["requires_owner_contact"] = True
+        state["owner_answers"] = {
+            kind: answer.model_dump(mode="json")
+            for kind in ("pickup", "dropoff")
+            if (answer := rideshare_detour_owner_response.target(session, booking, ride, kind)) is not None
+        }
     return state
 
 
@@ -175,13 +181,47 @@ def confirm_detour_fulfillment(
                    "Өҫтәмә инеүҙе ошо брондағы юлсы раҫлай.", code="detour_fulfillment_passenger_required")
     ride_reschedule.lock_sqlite_ride(session, ride.id)
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+    owner_answer_path_required = False
+    if booking.traveler_name is not None:
+        reference = rideshare_detour_cases.DetourReference(
+            kind=body.kind, proposal_id=body.proposal_id, proposal_version=body.proposal_version,
+        )
+        owner_answer_path_required = rideshare_detour_owner_response.requires_answer_command(session, booking, reference)
     fulfilled_at = rideshare_detour.record_fulfillment(
         booking, ride, body.kind, body.proposal_id, body.proposal_version, body.boarding_at,
-        contacted_traveler=body.contacted_traveler,
+        contacted_traveler=body.contacted_traveler, owner_answer_path_required=owner_answer_path_required,
     )
     session.commit()
     response.headers["Cache-Control"] = "no-store"
     return {"kind": body.kind, "fulfilled_at": fulfilled_at}
+
+
+@router.post("/bookings/{booking_id}/detour/owner-response/commands/v1")
+def answer_for_detour_traveler(
+    booking_id: int, body: rideshare_detour_owner_response.OwnerAnswer, response: Response,
+    intent: Annotated[idempotency.CommandInput, Depends(idempotency.require_wire_command)],
+    user: User = Depends(current_user), session: Session = Depends(get_session),
+):
+    response.headers["Cache-Control"] = "no-store"
+    owner_id = user.id
+    command = intent.command(idempotency.Scope.BOOKING_DETOUR_OWNER_RESPONSE, booking_id, body)
+
+    def apply() -> idempotency.Applied:
+        booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+        if booking.passenger_id != owner_id:
+            raise herr(403, "Ответ может отправить заказчик поездки.",
+                       "Яуапты сәфәргә заказ биргән кеше ебәрә ала.", code="detour_owner_response_owner_required")
+        result, notice = rideshare_detour_owner_response.apply_answer(session, booking, ride, body, command.key)
+        return idempotency.Applied(
+            booking.id, booking.created_at, result,
+            after_commit=(lambda: send_recorded_notification(session, notice)) if notice is not None else None,
+        )
+
+    refusals = rideshare_detour_owner_response.REFUSALS
+    return idempotency.execute(
+        session, owner_id, command, apply, final_refusals=refusals,
+        rejected_response=lambda code: rideshare_detour_owner_response.refusal(code) if code in refusals else None,
+    )
 
 
 @router.post("/bookings/{booking_id}/meeting-point")

@@ -25,11 +25,21 @@ TRAVELER_DETOUR_UNAVAILABLE = (
     "За другого пока можно забронировать только без заезда.",
     "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.",
 )
+OWNER_CONTACT_REQUIRED_CODE = "contact_confirmation_required"
+OWNER_CONTACT_REQUIRED = (
+    409, "Для этого ответа сначала свяжись с пассажиром.",
+    "Был яуап өсөн тәүҙә юлсы менән бәйләнешкә ин.",
+)
 
 
 def require_new_passenger_detour(traveler_name: str | None) -> None:
     if traveler_name is not None:
         raise herr(*TRAVELER_DETOUR_UNAVAILABLE, code=TRAVELER_DETOUR_UNAVAILABLE_CODE)
+
+
+def require_owner_contact(claimed: bool) -> None:
+    if not claimed:
+        raise herr(*OWNER_CONTACT_REQUIRED, code=OWNER_CONTACT_REQUIRED_CODE)
 
 
 def enabled(booking: Booking, ride: Ride) -> bool:
@@ -167,7 +177,8 @@ def fulfillment_options(booking: Booking, ride: Ride, terms: dict) -> list[Detou
 
 
 def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_id: str,
-                       proposal_version: int, expected_boarding: str, *, contacted_traveler: bool) -> str:
+                       proposal_version: int, expected_boarding: str, *, contacted_traveler: bool,
+                       owner_answer_path_required: bool = False) -> str:
     terms = agreements(booking)
     term = terms.get(kind)
     if (term is None or term["proposal_id"] != proposal_id
@@ -188,10 +199,12 @@ def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_
         raise herr(409, "Подтверждение высадки доступно после выезда.",
                    "Төшөүҙе юлға сыҡҡандан һуң раҫлап була.", code="detour_fulfillment_before_departure")
 
-    if booking.traveler_name is not None and not contacted_traveler:
-        raise herr(409, "Сначала свяжись с пассажиром и подтверди, что заезд выполнен.",
-                   "Тәүҙә юлсы менән бәйләнешкә ин һәм өҫтәмә инеүҙең үтәлеүен раҫла.",
-                   code="contact_confirmation_required")
+    if booking.traveler_name is not None:
+        require_owner_contact(contacted_traveler)
+        if owner_answer_path_required:
+            raise herr(409, "Открой карточку заезда, чтобы оставить ответ.",
+                       "Яуап ҡалдырыу өсөн өҫтәмә инеү карточкаһын ас.",
+                       code="detour_owner_response_requires_command")
 
     fulfilled_at = utcnow().isoformat()
     term.update(fulfilled_at=fulfilled_at, fulfilled_boarding_at=boarding)

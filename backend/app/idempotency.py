@@ -48,6 +48,7 @@ class Scope(str, Enum):
     BOOKING_DRIVER_STATUS = "booking.driver_status"
     BOOKING_TRIP_STATUS = "booking.trip_status"
     BOOKING_CARD_CONFIRM = "booking.card_confirm"
+    BOOKING_DETOUR_OWNER_RESPONSE = "booking.detour_owner_response"
 
     @property
     def ref_kind(self) -> str:
@@ -196,6 +197,12 @@ def _current(session: Session, owner_id: int, receipt: CommandReceipt) -> dict |
         return None
     if owner_id not in (booking.passenger_id, ride.driver_id) or is_blocked(session, booking.passenger_id, ride.driver_id):
         raise _denied()
+    if receipt.scope == Scope.BOOKING_DETOUR_OWNER_RESPONSE.value:
+        from .rideshare_detour_owner_response import read_receipt
+
+        if booking.passenger_id != owner_id:
+            raise _denied()
+        return read_receipt(session, booking, owner_id, receipt.request_key)
     return booking_command_dto(session, booking, ride, owner_id)
 
 

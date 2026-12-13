@@ -12,6 +12,7 @@ from . import rideshare_detour
 from .cancel_reason_text import DETOUR_EMERGENCY_TEXT
 from .errors import herr
 from .models import Booking, BookingStatus, Incident, Notification, Ride
+from .rideshare_detour_owner_models import DetourOwnerResponse
 from .services import stage_notification
 from .timeutil import utcnow
 from .visibility import PROBLEM_REPORT_WINDOW
@@ -71,6 +72,17 @@ def can_review_at_completion(booking: Booking, ride: Ride) -> bool:
     return bool(booking.traveler_name) and booking.onboard_at is not None and ride.actual_departed_at is not None
 
 
+def link_recorded_owner_responses(session: Session, booking: Booking, reference: DetourReference, incident_id: int) -> None:
+    session.execute(update(DetourOwnerResponse).where(
+        DetourOwnerResponse.booking_id == booking.id,
+        DetourOwnerResponse.kind == reference.kind,
+        DetourOwnerResponse.proposal_version == reference.proposal_version,
+        DetourOwnerResponse.boarding_at == booking.onboard_at,
+        DetourOwnerResponse.incident_id.is_(None),
+        DetourOwnerResponse.effect == "recorded",
+    ).values(incident_id=incident_id))
+
+
 def stage_completion_cases(session: Session, booking: Booking, ride: Ride, now: datetime) -> list[Notification]:
     """Record missing confirmations under the completion transaction's ride and booking locks."""
     if not can_review_at_completion(booking, ride):
@@ -83,6 +95,7 @@ def stage_completion_cases(session: Session, booking: Booking, ride: Ride, now: 
         existing = find_case(session, booking, reference)
         if existing is not None:
             require_same_proposal(existing, reference)
+            link_recorded_owner_responses(session, booking, reference, existing.id)
             continue
         # Keep both participants attached for access and account erasure. The role records who opened the case.
         incident = Incident(
@@ -92,6 +105,7 @@ def stage_completion_cases(session: Session, booking: Booking, ride: Ride, now: 
         )
         session.add(incident)
         session.flush()
+        link_recorded_owner_responses(session, booking, reference, incident.id)
         for party_id in (booking.passenger_id, ride.driver_id):
             notices.append(stage_notification(
                 session, party_id, "safety", "Заезд требует проверки", "Өҫтәмә инеүҙе тикшерергә кәрәк",
