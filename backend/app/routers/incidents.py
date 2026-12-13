@@ -635,19 +635,20 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
         raise herr(409, "Обжаловать можно только решённый спор", "Тик хәл ителгән бәхәскә ялыу бирелә")
     if inc.appeal_status:
         raise herr(409, "Апелляция по этому спору уже подана", "Был бәхәс буйынса ялыу бирелгән инде")
-    inc.appeal_text = clamp(body.text, 2000)
+    appeal_text = clamp(body.text, 2000)
     if detour:
         rideshare_detour_cases.require_revision(inc, body.expected_detour_revision)
-        if not inc.appeal_text:
+        if not appeal_text:
             raise herr(422, "Напиши причину апелляции", "Ялыуҙың сәбәбен яҙ")
         rideshare_detour_duty.end_review(session, inc, reopen=True)
         rideshare_detour_cases.advance(inc, "appealed")
     if disruption:
         if inc.resolution != rideshare_disruption.CONFIRMED:
             raise herr(409, "Разбор закрыт без нарушения", "Тикшереү ҡағиҙә боҙоуһыҙ ябылды")
-        if not inc.appeal_text:
+        if not appeal_text:
             raise herr(422, "Напиши причину апелляции", "Ялыуҙың сәбәбен яҙ")
         inc.disruption_revision += 1
+    inc.appeal_text = appeal_text
     inc.appeal_status = "requested"
     if not detour:
         inc.status = "appealed"
@@ -868,6 +869,8 @@ def _resolve_detour_case(session: Session, incident_id: int, body: ResolveIn, mo
     if not note:
         raise herr(422, "Объясни решение", "Ҡарарҙы аңлат")
 
+    # Read the follow-up before mutating Incident so PostgreSQL writes the case once.
+    rideshare_detour_duty.end_review(session, inc)
     if inc.status == "appealed":
         inc.appeal_status = "upheld" if inc.resolution == body.resolution else "overturned"
     inc.resolution = body.resolution
@@ -875,7 +878,6 @@ def _resolve_detour_case(session: Session, incident_id: int, body: ResolveIn, mo
     inc.resolution_note = note
     inc.resolved_at = utcnow()
     inc.resolved_by = moderator.id
-    rideshare_detour_duty.end_review(session, inc)
     rideshare_detour_cases.advance(inc, "resolved")
     session.add(inc)
     notices = [

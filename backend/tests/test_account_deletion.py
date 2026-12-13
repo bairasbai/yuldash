@@ -28,7 +28,7 @@ from app.rideshare_bank_models import (
 )
 from app.rideshare_bank_recipient import BankRecipientScope, save_bank_recipient
 from app.rideshare_codriver_models import RideCodriverInvitation
-from app.rideshare_detour_cases import INCIDENT_TYPE as DETOUR_REVIEW
+from app.rideshare_detour_cases import INCIDENT_TYPE as DETOUR_REVIEW, DetourEvidence
 from app.rideshare_detour_duty_models import DetourReviewFollowup
 from app.rideshare_detour_owner_models import DetourOwnerResponse
 from app.timeutil import utcnow
@@ -199,10 +199,15 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
                                  status="resolved", resolved_by=uid)
         s.add(foreign_inc); s.commit(); s.refresh(foreign_inc)
         foreign_inc_id = foreign_inc.id
+        detour_context = DetourEvidence(
+            kind="pickup", proposal_version=1, agreed_at=utcnow(), departed_at=utcnow(),
+            boarded_at=None, cancelled_at=None, completed_at=None, passenger_confirmed_at=None,
+            driver_reported_emergency=None,
+        ).model_dump_json()
         detour_review = M.Incident(reporter_id=oid, respondent_id=other2.id, type=DETOUR_REVIEW,
-                                   status="under_review")
+                                   detour_context_json=detour_context, status="under_review")
         detour_report = M.Incident(reporter_id=uid, respondent_id=oid, type=DETOUR_REVIEW,
-                                   status="under_review")
+                                   detour_context_json=detour_context, status="under_review")
         s.add_all([detour_review, detour_report])
         s.flush()
         detour_review_id = detour_review.id
