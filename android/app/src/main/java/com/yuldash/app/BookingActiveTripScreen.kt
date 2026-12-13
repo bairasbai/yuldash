@@ -446,6 +446,7 @@ internal fun BookingScreen(
             to = it.toCity.ifBlank { ride.to },
             time = formatDepart(it.departAt.ifBlank { ride.time }),
             driver = it.driverName.ifBlank { ride.driver },
+            codriver = it.codriver,
             car = it.driverCar.ifBlank { ride.car },
             price = if (it.price > 0) it.price else ride.price,
             seats = it.seats,
@@ -524,7 +525,12 @@ internal fun BookingScreen(
         (guardianName.isNotBlank() && guardianPhone.isNotBlank())
     val travelerReady = !forAnother || (!ride.womenOnly &&
         (onGuestBooking != null || normalizedBookingTravelerName(travelerName) != null))
-    val timingForm = rememberBookingTiming(if (bookingId == null) ride else null, recovery?.retry == true)
+    val verifyRoster = rememberFeatures().isOn(Feature.RideshareCodriver) || ride.codriver != null
+    val timingForm = rememberBookingTiming(
+        ride.takeIf { bookingId == null }, recovery?.retry == true,
+        verifyRoster = verifyRoster && recovery != null,
+        onRosterChanged = { recovery?.requireFreshTerms() },
+    )
     val timing = timingForm.timing?.takeIf { it.valid }
     val personalReview = ride.directBookingPolicyV52 && (largeBaggage || routeDetour || boardingAssistance || minorPassenger || forAnother)
     var bookingMode by remember(timing, personalReview) { mutableStateOf(timing?.mode(personalReview)) }
@@ -761,6 +767,21 @@ internal fun BookingScreen(
                         if (isBookingDisplayCurrent() && OfflineTripSnapshots.privateDetails(details)) runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$driverPhone"))) }
                     },
                 )
+            }
+            displayRide.codriver?.let { codriver ->
+                item(key = "codriver-name") {
+                    Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+                        RideCodriverName(codriver)
+                        if (bookingId == null && recovery?.retry != true && onGuestBooking == null) {
+                            Text(
+                                appText("Подтверждая бронь, ты соглашаешься с указанными водителями.",
+                                    "Бронде раҫлап, күрһәтелгән йөрөтөүселәргә ризалашаһың."),
+                                style = CanonBody,
+                                color = CanonMutedStrong,
+                            )
+                        }
+                    }
+                }
             }
             item {
                 BookingRouteDecisionCard(displayRide, bookingId != null, distanceText, routeFromPoint, routeToPoint, contactUnlocked,
@@ -2005,6 +2026,11 @@ internal fun ActiveTripContent(
                     toPoint = activeToPoint,
                     liveBookingId = bookingId,
                     modifier = Modifier.appearIn(0),
+                    codriver = when {
+                        terminalBooking != null -> null
+                        pickupDetails != null -> pickupDetails?.codriver
+                        else -> heroRide?.codriver
+                    },
                 )
             }
             // Пассажир до посадки: номер водителя и точка встречи. Без сети они в паспорте ниже.
@@ -2490,6 +2516,7 @@ internal fun ActiveTripOptionBHero(
     boardingCodeLoadFailed: Boolean = false,
     onRetryBoardingCode: () -> Unit = {},
     boardingCodeAvailable: Boolean = true,
+    codriver: com.yuldash.app.data.RideshareCodriverDto? = null,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ActiveTripDriverCard(
@@ -2503,6 +2530,7 @@ internal fun ActiveTripOptionBHero(
             phoneUnlocked = phoneUnlocked,
             onCall = onCall,
         )
+        RideCodriverName(codriver)
         // Села — код больше не нужен: карточка плавно уходит, а не висит над «В пути».
         AnimatedVisibility(
             visible = boardingCodeAvailable && showBoardingCode(passengerStatus, bookingStatus),

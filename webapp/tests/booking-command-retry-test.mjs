@@ -8,7 +8,7 @@ import { IDBFactory } from "fake-indexeddb";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const compiled = await build({
   stdin: {
-    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession} from './src/api/client';export * from './src/api/bookingCommands';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';",
+    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession} from './src/api/client';export * from './src/api/bookingCommands';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';export {answerCodriver} from './src/api/codriver';",
     resolveDir: root, loader: "ts",
   },
   bundle: true, write: false, format: "esm", platform: "node",
@@ -292,6 +292,42 @@ for (const originalMode of ["instant", undefined]) {
   assert.deepEqual(requests[1], requests[0]);
 }
 console.log("PASS cold replay of a numbered stop keeps the original booking mode and key");
+
+for (const crewVersion of [0, undefined]) {
+  for (const route of [publicRoute, undefined]) {
+    await restore();
+    const sent = [];
+    const input = { ...publicSegment, ...(crewVersion !== undefined && { expected_codriver_version: crewVersion }) };
+    globalThis.fetch = async (url, options) => {
+      assert.equal(new URL(url).pathname, "/bookings/commands/v1");
+      sent.push({ body: options.body, key: options.headers["Idempotency-Key"] });
+      if (sent.length === 1) throw new TypeError("response interrupted");
+      return reply(booking);
+    };
+    await assert.rejects(api.createBooking(input, signal(), ownerA(), undefined, false, undefined, route), problem("unknown"));
+    const saved = await restarted.readBookingCommand(ownerA(), body.ride_id);
+    assert.equal(saved.expectedCodriverVersion, crewVersion);
+    const recovered = await restarted.restorePublicBookingInput(saved);
+    assert.deepEqual(recovered, route ? input : undefined);
+    if (route) assert.equal(await restarted.restorePublicBookingInput({ ...saved, expectedCodriverVersion: 3 }), undefined);
+    await restarted.createBooking({ ...(recovered ?? input), expected_codriver_version: 4 }, signal(), ownerA(), saved, true);
+    assert.equal(sent[1].key, sent[0].key);
+    assert.deepEqual(JSON.parse(sent[1].body), JSON.parse(sent[0].body));
+    if (crewVersion !== undefined) assert.equal(sent[1].body, sent[0].body);
+  }
+}
+console.log("PASS public and uncached booking retries keep the original co-driver version or its absence");
+
+await restore();
+const invitationId = crypto.randomUUID();
+globalThis.fetch = async (url, options) => {
+  assert.equal(new URL(url).pathname, `/rideshare/codriver/invitations/${invitationId}/answer`);
+  assert.equal(options.method, "POST");
+  assert.deepEqual(JSON.parse(options.body), { accept: true, expected_terms_version: 0 });
+  return reply({ invitation_id: invitationId.replace(/-/g, ""), status: "accepted" });
+};
+await api.answerCodriver(invitationId, true, 0, ownerA(), signal());
+console.log("PASS invitation answer sends the terms version shown to the co-driver");
 
 await restore();
 let releasePost;

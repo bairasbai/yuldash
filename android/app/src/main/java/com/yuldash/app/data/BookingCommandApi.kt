@@ -67,6 +67,7 @@ internal object BookingCommandApi {
                 if (body.isNull("expected_terms_version")) null else body.getLong("expected_terms_version"),
                 forAnother, boardingAssistance, hasComposition, publicWire,
                 expectedMode = body.opt("expected_booking_mode") as? String,
+                expectedCodriverVersion = body.readExpectedCodriverVersion(),
             )
             snapshot to prepare(owner.account, rideId, snapshot.payloadHash, previousKey, retry, currentTerms)
         }.getOrElse { return Result.failure(it) }
@@ -273,6 +274,8 @@ internal fun bookingCommandSnapshot(
         else put("expected_terms_version", originalTerms.version)
         if (originalTerms.expectedMode == null) remove("expected_booking_mode")
         else put("expected_booking_mode", originalTerms.expectedMode)
+        if (originalTerms.expectedCodriverVersion == null) remove("expected_codriver_version")
+        else put("expected_codriver_version", originalTerms.expectedCodriverVersion)
     }
     CommandFingerprint.create(BookingCommandOutcome.SCOPE, rideId.toLong(), outgoing)
 } catch (_: Exception) {
@@ -286,6 +289,7 @@ internal fun bookingPayload(
     travelerName: String? = null,
     largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
     baggageSeats: Int? = null, expectedBookingMode: String? = null,
+    expectedCodriverVersion: Long? = null,
 ): JSONObject = JSONObject().put("ride_id", rideId).put("seats", seats)
         .put("pay_method", payMethod)
         .put("pay_amount", payAmount ?: JSONObject.NULL)
@@ -304,6 +308,7 @@ internal fun bookingPayload(
             if (expectedPrice != null) put("expected_price", expectedPrice)
             if (expectedTermsVersion != null) put("expected_terms_version", expectedTermsVersion)
             if (expectedBookingMode != null) put("expected_booking_mode", expectedBookingMode)
+            if (expectedCodriverVersion != null) put("expected_codriver_version", expectedCodriverVersion)
             if (meeting != null && !meeting.isEmpty) put("meeting", meeting.toJson())
             if (alighting != null && !alighting.isEmpty) put("alighting", alighting.toJson())
             if (minorPassenger) {

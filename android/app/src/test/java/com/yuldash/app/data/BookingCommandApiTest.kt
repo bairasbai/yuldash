@@ -59,7 +59,7 @@ class BookingCommandApiTest {
     @Test fun forAnotherKeepsItsEndpointKeyAndExactNameAfterLostReply() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"traveler_name":true}"""))
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
-        val result = ApiClient.bookWithStatus(73, 1, travelerName = "Айгөл")
+        val result = ApiClient.bookWithStatus(73, 1, travelerName = "Айгөл", expectedCodriverVersion = 9L)
         assertEquals(CommandIntent.Problem.Unknown, (result.exceptionOrNull() as CommandIntent.Failure).problem)
         assertEquals("/me", request().path)
         assertEquals("/bookings/capabilities", request().path)
@@ -68,15 +68,17 @@ class BookingCommandApiTest {
         val original = first.body.readUtf8()
         assertEquals("/bookings/for-another/commands/v1", first.path)
         assertEquals("Айгөл", JSONObject(original).getString("traveler_name"))
+        assertEquals(9L, JSONObject(original).getLong("expected_codriver_version"))
         assertEquals(stored.key, first.getHeader("Idempotency-Key"))
         assertTrue(stored.bookingTerms?.forAnother == true)
+        assertEquals(9L, stored.bookingTerms?.expectedCodriverVersion)
 
         assertTrue(ApiClient.bookWithStatus(73, 1, previousKey = stored.key, retry = true).isFailure)
         assertTrue(ApiClient.bookWithStatus(73, 1, previousKey = stored.key, retry = true, travelerName = "Зилә").isFailure)
         assertEquals(3, server.requestCount)
         server.enqueue(bookingCommandResponse(73, "pending"))
         assertEquals("pending", ApiClient.bookWithStatus(73, 1, previousKey = stored.key,
-            retry = true, travelerName = "Айгөл").getOrThrow().status)
+            retry = true, travelerName = "Айгөл", expectedCodriverVersion = 10L).getOrThrow().status)
         val replay = request()
         assertEquals(first.path, replay.path)
         assertEquals(stored.key, replay.getHeader("Idempotency-Key"))
@@ -124,6 +126,7 @@ class BookingCommandApiTest {
         val first = request()
         val stored = slot()
         val bytes = first.body.readUtf8()
+        assertFalse(JSONObject(bytes).has("expected_codriver_version"))
         assertEquals(stored.key, first.getHeader("Idempotency-Key"))
         assertEquals(stored.hash, CommandFingerprint.create("booking.create", 73, JSONObject(bytes)).payloadHash)
 
@@ -135,7 +138,7 @@ class BookingCommandApiTest {
         assertEquals(3, server.requestCount)
         server.enqueue(bookingCommandResponse(73, "cancelled"))
         assertEquals("cancelled", ApiClient.bookWithStatus(73, 2, pickupStop = "Өфө", previousKey = stored.key,
-            retry = true).getOrThrow().status)
+            retry = true, expectedCodriverVersion = 10L).getOrThrow().status)
         val replay = request()
         assertEquals("/bookings/commands/v1", replay.path)
         assertEquals(stored.key, replay.getHeader("Idempotency-Key"))
@@ -204,6 +207,16 @@ class BookingCommandApiTest {
         assertFalse(reopened.canSubmit)
         reopened.freshTermsShown()
         assertTrue(reopened.canSubmit)
+    }
+
+    @Test fun crewRefusalRequiresFreshDisplayedTermsBeforeSendingAgain() {
+        for (code in listOf("codriver_confirmation_required", "codriver_booking_unavailable")) {
+            val recovery = BookingRecoveryState(1L)
+            recovery.apply(BookingCommandOutcome(CommandIntent.State.Rejected, rejectionCode = code))
+            assertFalse(recovery.canSubmit)
+            recovery.freshTermsShown()
+            assertTrue(recovery.canSubmit)
+        }
     }
 
     @Test fun deletionConfirmationPurgesOriginalAccountEvenWhenAnotherLogsIn() = runBlocking {

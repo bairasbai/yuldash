@@ -35,7 +35,7 @@ import {
   fetchDriverBookings,
   type DriverBooking,
 } from "../api/bookings";
-import type { Ride } from "../api/rides";
+import type { CodriverSummary, Ride } from "../api/rides";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import RideEditActions from "../components/RideEditActions";
 import RideRescheduleAction from "../components/RideRescheduleAction";
@@ -46,6 +46,8 @@ import RideCloseDetourRequestsAction from "../components/RideCloseDetourRequests
 import RideSeatReviewAction from "../components/RideSeatReviewAction";
 import DriverPassengers from "../components/DriverPassengers";
 import RideShareNote from "../components/RideShareNote";
+import CodriverInvitations from "../components/CodriverInvitations";
+import RideCodriverAction from "../components/RideCodriverAction";
 import DeclineBookingButton from "../components/DeclineBookingButton";
 import { BookingCompositionSummary } from "../components/BookingComposition";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
@@ -150,7 +152,9 @@ export default function DriverCabinetScreen() {
   // Такси выключено на сервере (`/config/features`) — без линии, приоритета, поездок такси и
   // готовности к работе, как в Android (taxiOn, ProfileScreen.kt). Анкета таксиста и сроки
   // документов остаются: набор идёт и до запуска.
-  const taxiOn = isOpen("taxi", useFeatures());
+  const features = useFeatures();
+  const taxiOn = isOpen("taxi", features);
+  const codriverOn = features.rides && features.rideshare_codriver;
 
   const [status, setStatus] = useState<Status>("loading");
   const [driver, setDriver] = useState<DriverStatus | null>(null);
@@ -175,6 +179,9 @@ export default function DriverCabinetScreen() {
     }
   }
   const [rides, setRides] = useState<Ride[]>([]);
+  const updateCodriver = useCallback((rideId: number, codriver: CodriverSummary | null) => {
+    setRides(list => list.map(ride => ride.id === rideId && (ride.codriver ?? null) !== codriver ? { ...ride, codriver } : ride));
+  }, []);
   const ridesRequest = useRef(0);
   const [schedules, setSchedules] = useState<DriverSchedule[]>([]);
   const [finishing, setFinishing] = useState<number | null>(null);
@@ -448,6 +455,7 @@ export default function DriverCabinetScreen() {
       {status === "loading" && <LoadingList count={2} />}
       {status === "error" && <ErrorState onRetry={() => load()} />}
 
+      {user && <CodriverInvitations key={`${user.id}:${generation}`} owner={{ userId: user.id, generation }} open={codriverOn} />}
       {(status !== "ready" || !driver) && decisionRecovery && <div className="cabinet">{decisionRecovery}</div>}
 
       {status === "ready" && driver && (
@@ -586,6 +594,7 @@ export default function DriverCabinetScreen() {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, boarding_closed: true } : item));
                   }} />
                   <RideCloseDetourRequestsAction ride={r} />
+                  {user && <RideCodriverAction ride={r} owner={{ userId: user.id, generation }} open={codriverOn} onRoster={updateCodriver} />}
                   <RideSeatReviewAction ride={r} />
                   {!r.series_managed && rescheduleAction(r)}
                   <RideDepartureAction ride={r} onRecorded={() => {

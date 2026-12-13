@@ -83,7 +83,8 @@ class BookingCompositionCommandTest {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         val failure = ApiClient.bookWithStatus(73, 2, pickupStop = route.first(), dropoffStop = route.last(),
             expectedPrice = 510, expectedTermsVersion = 7, largeBaggage = true, baggageSeats = 1,
-            publishedRoute = route).exceptionOrNull() as CommandIntent.Failure
+            publishedRoute = route, expectedBookingMode = "manual", expectedCodriverVersion = 7L)
+            .exceptionOrNull() as CommandIntent.Failure
         assertEquals(CommandIntent.Problem.Unknown, failure.problem)
         assertEquals("/me", request().path)
         assertEquals("/bookings/capabilities", request().path)
@@ -92,6 +93,8 @@ class BookingCompositionCommandTest {
         val wire = sent.body.readUtf8()
         assertEquals(1, JSONObject(wire).getInt("traveler_count"))
         assertEquals(1, JSONObject(wire).getInt("baggage_seats"))
+        assertEquals(7L, JSONObject(wire).getLong("expected_codriver_version"))
+        assertEquals("manual", JSONObject(wire).getString("expected_booking_mode"))
         val stored = slots().single()
         assertEquals(wire, restorePublicCompositionWire(stored))
         assertNull(restorePublicCompositionWire(stored.copy(hash = "0".repeat(64))))
@@ -147,6 +150,9 @@ class BookingCompositionCommandTest {
         val addressWire = JSONObject(wire).put("pickup_stop", address).toString()
         assertNull(keepPublicCompositionWire(73, addressWire, listOf(address, route.last())))
         assertNull(keepPublicCompositionWire(73, public.put("meeting", JSONObject()).toString(), route))
+        assertNull(keepPublicCompositionWire(73, JSONObject(wire).put("expected_codriver_version", "7").toString(), route))
+        assertNull(keepPublicCompositionWire(73, JSONObject(wire).put("expected_codriver_version", JSONObject.NULL).toString(), route))
+        assertNull(keepPublicCompositionWire(73, JSONObject(wire).put("phone", "+12025550132").toString(), route))
     }
 
     @Test fun participantReadAcceptsOnlyConsistentIntegersAndLegacyStaysUnknown() {

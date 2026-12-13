@@ -33,6 +33,7 @@ import { usePassengerCancellation } from "../components/PassengerCancellation";
 import { useRefreshOwnBookings } from "../booking/OwnBookingsProvider";
 import { bookingLinkPath } from "../utils/bookingLink";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
+import CodriverName from "../components/CodriverName";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
@@ -255,6 +256,7 @@ export default function BookingScreen() {
                 )}
               </span>
             </div>
+            {d.codriver && <CodriverName codriver={d.codriver} />}
             {(d.driver_car || driverCarColor) && (
               <div className="info-row">
                 <span className="info-row__k">{appText("Машина", "Машина")}</span>

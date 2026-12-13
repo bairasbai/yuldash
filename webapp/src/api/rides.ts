@@ -19,6 +19,11 @@ export interface RideSeatReview {
   confirmed: boolean;
 }
 
+export interface CodriverSummary {
+  name: string;
+  verified: boolean;
+}
+
 export interface Ride {
   driver_pay_methods?: DriverPayMethod[];
   card_payment?: false;
@@ -62,6 +67,8 @@ export interface Ride {
   boosted?: boolean;
   status?: "active" | "done" | "cancelled" | string; // есть в /driver/rides (RideOut)
   driver_name: string;
+  codriver?: CodriverSummary | null;
+  codriver_crew_version?: number | null;
   driver_rating: number;
   driver_rating_count?: number;
   driver_verified: boolean;

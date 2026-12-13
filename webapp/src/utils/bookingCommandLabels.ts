@@ -12,6 +12,9 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
     case "price_changed": return appText("Цена поездки изменилась.", "Сәфәр хаҡы үҙгәрҙе.");
     case "booking_mode_changed":
     case "ride_terms_changed": return appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.");
+    case "codriver_confirmation_required": return appText("Проверь, кто будет за рулём, и подтверди бронь снова.",
+      "Кем йөрөтәсәген тикшер ҙә бронде ҡабат раҫла.");
+    case "codriver_booking_unavailable": return appText("Бронь недоступна.", "Бронь мөмкин түгел.");
     case "ride_boarding_closed": return appText("Водитель закрыл посадку на этот рейс.", "Йөрөтөүсе был рейсҡа ултыртыуҙы япты.");
     case "seats_not_enough": return appText("На этом участке не хватило мест.", "Был участкала урындар етмәне.");
     case "pay_method_not_accepted": return appText("Водитель изменил способы оплаты. Выбери другой или договорись с ним.",

@@ -82,6 +82,8 @@ internal data class Ride(
     val travelerCountAvailable: Boolean = false,
     val seriesManaged: Boolean = false,
     val hasBookings: Boolean? = null,
+    val codriver: com.yuldash.app.data.RideshareCodriverDto? = null,
+    val codriverCrewVersion: Long? = null,
 )
 
 internal data class PopularRoute(

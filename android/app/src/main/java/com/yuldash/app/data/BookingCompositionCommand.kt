@@ -8,6 +8,7 @@ internal const val ASSISTED_BOOKING_COMPOSITION_PATH = "/bookings/with-boarding-
 
 private val publicCompositionFields = setOf(
     "ride_id", "seats", "pickup_stop", "dropoff_stop", "expected_price", "expected_terms_version", "expected_booking_mode",
+    "expected_codriver_version",
     "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour",
     "boarding_assistance", "traveler_count", "baggage_seats",
 )
@@ -37,7 +38,8 @@ private fun publicCompositionStops(body: JSONObject, rideId: Int): Pair<String, 
     if ((baggage > 0 && body.opt("large_baggage") != true) ||
         (body.has("boarding_assistance") && !assisted) ||
         listOf("front_seat", "large_baggage", "route_detour").any { body.has(it) && body.opt(it) !is Boolean } ||
-        listOf("pay_amount", "expected_price", "expected_terms_version").any { !optionalUnsignedInteger(body, it) } ||
+        listOf("pay_amount", "expected_price", "expected_terms_version", "expected_codriver_version")
+            .any { !optionalUnsignedInteger(body, it) } ||
         (body.has("expected_booking_mode") && body.opt("expected_booking_mode") !in setOf("instant", "manual")) ||
         (body.has("pay_method") && body.opt("pay_method") !in setOf("cash", "sbp", "negotiate"))
     ) return null

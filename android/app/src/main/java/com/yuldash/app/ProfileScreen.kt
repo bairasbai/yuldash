@@ -1384,7 +1384,8 @@ internal fun DriverCabinetScreen(
     onReturnRide: ((com.yuldash.app.data.RideReturnTemplate) -> Unit)? = null,
     onReviewRidePublication: () -> Unit = onCreateRide,
 ) {
-    val taxiOn = rememberFeatures().isOn(Feature.Taxi)   // запуск волнами: такси выключено → без линии, панели и поездок такси
+    val features = rememberFeatures()
+    val taxiOn = features.isOn(Feature.Taxi)   // запуск волнами: такси выключено → без линии, панели и поездок такси
     // Реальные опубликованные поездки водителя с сервера (раньше фильтровали демо-список по имени → всегда пусто).
     var driverRides by remember { mutableStateOf<List<Ride>>(emptyList()) }
     // Отличаем «маршрутов нет» от «сеть упала»: иначе при обрыве водитель видит ложное «нет маршрутов».
@@ -1627,6 +1628,7 @@ internal fun DriverCabinetScreen(
             driverBookings = driverBookings,
             boardingScope = rateScope,
             boardingOwner = meetingSession,
+            codriverEnabled = features.isOn(Feature.RideshareCodriver),
             onFallbackPointChanged = { authority, kind ->
                 if (authority.currentAccount()) {
                     // Close the previous private point while the canonical booking is reloaded.
@@ -2926,6 +2928,7 @@ internal fun DriverCabinetContent(
     driverBookings: List<com.yuldash.app.data.DriverBookingDto>,
     boardingScope: CoroutineScope? = null,
     boardingOwner: Long = ApiClient.queueSessionGeneration(),
+    codriverEnabled: Boolean = false,
     onBoardingResult: ((Int, BoardingResult) -> Unit)? = null,
     onFallbackPointChanged: ((FallbackCardScope, String) -> Unit)? = null,
     ratingText: String,
@@ -3178,10 +3181,13 @@ internal fun DriverCabinetContent(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CabinetMetric(appText("Мои маршруты", "Минең маршруттар"), driverRides.size.toString(), Modifier.weight(1f))
-                CabinetMetric(appText("Свободно", "Буш"), driverRides.sumOf { it.seats }.toString(), Modifier.weight(1f))
-                CabinetMetric(appText("Рейтинг", "Рейтинг"), ratingText, Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CabinetMetric(appText("Мои маршруты", "Минең маршруттар"), driverRides.size.toString(), Modifier.weight(1f))
+                    CabinetMetric(appText("Свободно", "Буш"), driverRides.sumOf { it.seats }.toString(), Modifier.weight(1f))
+                    CabinetMetric(appText("Рейтинг", "Рейтинг"), ratingText, Modifier.weight(1f))
+                }
+                DriverCodriverInboxAction(boardingOwner, codriverEnabled)
             }
         }
         // Маршруты на экране прежние, а обновить их не вышло. Раньше сбой замечали только при
@@ -3228,6 +3234,7 @@ internal fun DriverCabinetContent(
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
                     RideBoardingActions(ride, onDepartRide)
+                    DriverCodriverAction(ride, boardingOwner, codriverEnabled, onRetryRides)
                     RideLegsLoad(ride)
                     DriverRideCabinetActions(
                         ride,

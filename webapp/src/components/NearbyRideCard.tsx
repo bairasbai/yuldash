@@ -7,6 +7,7 @@ import { rideDriverRating } from "../utils/rideDriverRating";
 import type { ReactNode } from "react";
 import { useLang } from "../i18n/lang";
 import type { NearRide } from "../api/discovery";
+import CodriverName from "./CodriverName";
 import { SmallAvatar } from "./adminUi";
 import InviteDriverCallout from "./InviteDriverCallout";
 import WatchRouteButton from "./WatchRouteButton";
@@ -67,7 +68,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
   const km = ride.distance_km;
   return (
     <article
-      className="nrc"
+      className={ride.codriver ? "nrc nrc--crew" : "nrc"}
       onClick={onOpen}
       role="button"
       tabIndex={0}
@@ -119,6 +120,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
           {rideDriverRating(ride)?.toFixed(1) ?? appText("Нет оценок", "Баһалар юҡ")}
         </span>
       </div>
+      {ride.codriver && <CodriverName codriver={ride.codriver} />}
       <div className="nrc__trust">
         {initialPickupStop(ride) ? <MatchedPickupStopNote ride={ride} /> : trust && (
           <>

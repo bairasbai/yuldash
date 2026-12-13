@@ -100,7 +100,8 @@ internal class BookingRecoveryState(val generation: Long) {
     }
 
     private fun requireFreshTerms(code: String?) {
-        if (code in setOf("price_changed", "ride_terms_changed", "booking_mode_changed", "seats_not_enough", "booking_traveler_women_only",
+        if (code in setOf("price_changed", "ride_terms_changed", "booking_mode_changed", "codriver_confirmation_required",
+            "codriver_booking_unavailable", "seats_not_enough", "booking_traveler_women_only",
             "booking_traveler_no_minors", "pay_method_not_accepted", "ride_boarding_closed", BOOKING_COMPOSITION_UNAVAILABLE)) requireFreshTerms()
     }
 
@@ -301,6 +302,9 @@ private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? 
     CommandIntent.Problem.Rejected -> when (code) {
         "price_changed" -> appText("Цена поездки изменилась.", "Сәфәр хаҡы үҙгәрҙе.")
         "ride_terms_changed", "booking_mode_changed" -> appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.")
+        "codriver_confirmation_required" -> appText("Проверь, кто будет за рулём, и подтверди бронь снова.",
+            "Кем йөрөтәсәген тикшер ҙә бронде ҡабат раҫла.")
+        "codriver_booking_unavailable" -> appText("Бронь сейчас недоступна.", "Бронь әлегә мөмкин түгел.")
         "pay_method_not_accepted" -> appText("Водитель изменил способы оплаты. Выбери другой или договорись с ним.",
             "Йөрөтөүсе түләү ысулдарын үҙгәртте. Икенсеһен һайла йәки уның менән килеш.")
         "ride_boarding_closed" -> appText("Водитель закрыл посадку на этот рейс.", "Йөрөтөүсе был рейсҡа ултыртыуҙы япты.")

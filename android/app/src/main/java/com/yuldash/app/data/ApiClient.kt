@@ -863,7 +863,8 @@ object ApiClient {
 
     /** Одна поездка по id — публичная витрина (без ПДн). Для deep-link yulbash.ru/r/{id}. */
     suspend fun getRide(id: Int, expectedGeneration: Long? = null): Result<RideDto> =
-        call("GET", "/rides/$id", null, auth = true, expectedGeneration = expectedGeneration).map { it.toRideDto() }
+        call("GET", "/rides/$id", null, auth = true, expectedGeneration = expectedGeneration, freshRead = true)
+            .map { it.toRideDto() }
 
     /**
      * Ближайшие поездки по маршруту клиента, отсортированы по времени выезда (ранняя — первой).
@@ -1048,10 +1049,11 @@ object ApiClient {
         travelerName: String? = null,
         largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
         baggageSeats: Int? = null, publishedRoute: List<String>? = null, expectedBookingMode: String? = null,
+        expectedCodriverVersion: Long? = null,
     ): Result<BookingCreatedDto> = BookingCommandApi.book(rideId,
         bookingPayload(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone,
             frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName,
-            largeBaggage, routeDetour, boardingAssistance, baggageSeats, expectedBookingMode),
+            largeBaggage, routeDetour, boardingAssistance, baggageSeats, expectedBookingMode, expectedCodriverVersion),
         expectedGeneration, previousKey, retry, onPrepared, publishedRoute)
 
     internal suspend fun bookingCommandRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null,

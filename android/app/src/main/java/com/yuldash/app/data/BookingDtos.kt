@@ -84,6 +84,8 @@ data class BookingDetailsDto(
     val routeDetour: Boolean = false,
     val travelerCount: Int? = null,
     val baggageSeats: Int? = null,
+    val codriver: RideshareCodriverDto? = null,
+    val codriverCrewVersion: Long? = null,
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
@@ -138,6 +140,8 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         seats = seats,
         travelerCount = composition?.first,
         baggageSeats = composition?.second,
+        codriver = o.readCodriver(),
+        codriverCrewVersion = o.readCodriverCrewVersion(),
         price = o.optInt("price"),
         driverPayMethods = driverPayMethodList(o.optJSONArray("driver_pay_methods")),
         cardPayment = o.optBoolean("card_payment", false),

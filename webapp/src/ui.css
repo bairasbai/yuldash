@@ -2528,6 +2528,19 @@ button.list-row:active {
   align-items: center;
   gap: 12px;
 }
+.sheet__driver--crew {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+}
+.sheet__driver--crew .ride-card__price,
+.sheet__driver--crew .ride-card__driver-name,
+.ride-card--crew .ride-card__driver-name,
+.nrc--crew .nrc__name,
+.codriver-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .sheet__cta {
   width: 100%;
   margin-top: 18px;

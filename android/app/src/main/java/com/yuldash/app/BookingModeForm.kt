@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -23,18 +24,25 @@ internal data class BookingTimingForm(
 )
 
 @Composable
-internal fun rememberBookingTiming(ride: Ride?, exactRetry: Boolean): BookingTimingForm {
+internal fun rememberBookingTiming(
+    ride: Ride?,
+    exactRetry: Boolean,
+    verifyRoster: Boolean = false,
+    onRosterChanged: () -> Unit = {},
+): BookingTimingForm {
     val rideId = ride?.id?.toIntOrNull()
     val initial = ride?.bookingTiming
     val session = ApiClient.queueSessionGeneration()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val expected = rideId != null && initial != null && !exactRetry
+    val expected = rideId != null && (initial != null || verifyRoster) && !exactRetry
+    val rosterChanged by rememberUpdatedState(onRosterChanged)
+    val visibleRoster = ride?.codriver to ride?.codriverCrewVersion
     var timing by remember(rideId, initial, session) { mutableStateOf(initial) }
-    var status by remember(rideId, expected, session) {
+    var status by remember(rideId, visibleRoster, expected, session) {
         mutableStateOf(if (expected) BookingTimingStatus.Loading else BookingTimingStatus.Ready)
     }
     var request by remember(rideId, session) { mutableIntStateOf(0) }
-    LaunchedEffect(rideId, initial, session, lifecycle, expected, request) {
+    LaunchedEffect(rideId, initial, visibleRoster, session, lifecycle, expected, request) {
         if (!expected || rideId == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             status = BookingTimingStatus.Loading
@@ -43,8 +51,12 @@ internal fun rememberBookingTiming(ride: Ride?, exactRetry: Boolean): BookingTim
             val roundTripMs = SystemClock.elapsedRealtime() - started
             ApiClient.runIfUnchangedSession(session) {
                 val next = fresh?.bookingTiming
-                if (fresh == null || (fresh.directBookingPolicyV52 && next?.valid != true)) {
+                if (fresh == null || (fresh.directBookingPolicyV52 && next?.valid != true) ||
+                    (fresh.codriver == null) != (fresh.codriverCrewVersion == null)
+                ) {
                     status = BookingTimingStatus.Error
+                } else if (visibleRoster != (fresh.codriver to fresh.codriverCrewVersion)) {
+                    rosterChanged()
                 } else {
                     val previous = timing
                     timing = next?.copy(instantEndsAtMs = next.instantEndsAtMs?.let { end ->

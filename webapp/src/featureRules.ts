@@ -33,6 +33,7 @@ export interface Features {
   readonly parcels: boolean;
   readonly ads: boolean;
   readonly business: boolean;
+  readonly rideshare_codriver: boolean;
 }
 
 /** Состояние для экрана. `ready` — ответ известен (из запомненного или от сервера). */
@@ -46,9 +47,10 @@ export const FEATURES_OFF: Features = Object.freeze({
   parcels: false,
   ads: false,
   business: false,
+  rideshare_codriver: false,
 });
 
-const KEYS = ["rides", "taxi", "courier", "parcels", "ads", "business"] as const;
+const KEYS = ["rides", "taxi", "courier", "parcels", "ads", "business", "rideshare_codriver"] as const;
 
 function isRecord(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === "object" && raw !== null && !Array.isArray(raw);
@@ -69,6 +71,7 @@ export function parseFeatures(raw: unknown): Features {
     parcels: on("parcels"),
     ads: on("ads"),
     business: on("business"),
+    rideshare_codriver: on("rideshare_codriver"),
   });
 }
 

@@ -37,6 +37,7 @@ import org.json.JSONObject
 /** Направление, которое сервер включает отдельно. `key` — имя поля в ответе /config/features. */
 internal enum class Feature(val key: String) {
     Rides("rides"),
+    RideshareCodriver("rideshare_codriver"),
     Taxi("taxi"),
     Courier("courier"),
     Parcels("parcels"),
@@ -108,7 +109,8 @@ internal object FeatureFlags {
         val on = Feature.entries.filter { f ->
             json.has(f.key) && !json.isNull(f.key) && json.opt(f.key) == true
         }.toSet()
-        return FeatureSet(on, known = true, fetchedAtMs = fetchedAtMs)
+        val available = if (Feature.Rides in on) on else on - Feature.RideshareCodriver
+        return FeatureSet(available, known = true, fetchedAtMs = fetchedAtMs)
     }
 
     /** Пора ли спросить сервер заново. Неизвестное — всегда пора. */

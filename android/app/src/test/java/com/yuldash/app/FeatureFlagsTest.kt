@@ -54,6 +54,15 @@ class FeatureFlagsTest {
     }
 
     @Test
+    fun `приглашения открываются только вместе с попуткой и явным флагом`() {
+        fun on(json: String) = FeatureFlags.parse(JSONObject(json), 1L).isOn(Feature.RideshareCodriver)
+        assertFalse(on("""{"rides":true}"""))
+        assertFalse(on("""{"rides":true,"rideshare_codriver":"true"}"""))
+        assertFalse(on("""{"rides":false,"rideshare_codriver":true}"""))
+        assertTrue(on("""{"rides":true,"rideshare_codriver":true}"""))
+    }
+
+    @Test
     fun `доставка открыта, если открыта хоть одна её половина`() {
         assertTrue(FeatureSet(setOf(Feature.Parcels), true, 0).deliveryOn)
         assertTrue(FeatureSet(setOf(Feature.Courier), true, 0).deliveryOn)

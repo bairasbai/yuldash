@@ -247,5 +247,20 @@ await test("карточка поиска показывает цену учас
   }
 });
 
+await test("в карточке видны оба водителя после согласия, без телефона", () => {
+  const ride = {
+    id: 1, from_city: "Кусеево", to_city: "Сибай", depart_at: "2026-12-11T09:00:00Z",
+    driver_name: "Основной Водитель", price: 600,
+  };
+  for (const [lang, label] of [["ru", "Второй водитель"], ["ba", "Икенсе йөрөтөүсе"]]) {
+    const render = (extra = {}) => html(lang, m.h(m.NearbyRideCard, { ride: { ...ride, ...extra }, onOpen: noop }));
+    assert.doesNotMatch(render(), /data-testid="codriver-name"/);
+    const crew = render({ codriver: { name: "Второй Водитель", verified: true, phone: "+79000000001" } });
+    assert.ok(crew.includes("Основной Водитель"));
+    assert.ok(crew.includes(label + " · Второй Водитель"));
+    assert.ok(!crew.includes("+79000000001"));
+  }
+});
+
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);

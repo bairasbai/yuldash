@@ -46,6 +46,7 @@ internal suspend fun submitDisplayedBooking(
         expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price,
         expectedTermsVersion = ride.termsVersion,
         expectedBookingMode = expectedBookingMode,
+        expectedCodriverVersion = ride.codriverCrewVersion.takeIf { ride.codriver != null },
         meeting = meeting, alighting = alighting, expectedGeneration = generation,
         previousKey = recovery.slot?.key, retry = recovery.retry, onPrepared = onPrepared, travelerName = travelerName,
         largeBaggage = ride.directBookingPolicyV52 && largeBaggage,

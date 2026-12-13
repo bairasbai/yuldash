@@ -32,10 +32,10 @@ const check = (ok, label, extra = "") => {
 };
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-const KEYS = ["rides", "taxi", "courier", "parcels", "ads", "business"];
-const ALL_ON = { rides: true, taxi: true, courier: true, parcels: true, ads: true, business: true };
-const ALL_OFF = { rides: false, taxi: false, courier: false, parcels: false, ads: false, business: false };
-const flagsOf = (s) => ({ rides: s.rides, taxi: s.taxi, courier: s.courier, parcels: s.parcels, ads: s.ads, business: s.business });
+const KEYS = ["rides", "taxi", "courier", "parcels", "ads", "business", "rideshare_codriver"];
+const ALL_ON = Object.fromEntries(KEYS.map(key => [key, true]));
+const ALL_OFF = Object.fromEntries(KEYS.map(key => [key, false]));
+const flagsOf = (state) => Object.fromEntries(KEYS.map(key => [key, state[key]]));
 
 // ---------------------------------------------------------------- 1. разбор ответа
 check(eq(R.parseFeatures(ALL_ON), ALL_ON), "ответ «всё включено» разобран как есть");
@@ -61,7 +61,7 @@ for (const [label, value] of [
   ["объект", {}],
   ["массив", [true]],
 ]) {
-  const got = R.parseFeatures({ rides: value, taxi: value, courier: value, parcels: value, ads: value, business: value });
+  const got = R.parseFeatures(Object.fromEntries(KEYS.map(key => [key, value])));
   check(KEYS.every((k) => got[k] === false), `не-булево значение (${label}) считается выключенным`);
 }
 
@@ -77,6 +77,7 @@ check(R.parseFeaturesResponse(null) === null && R.parseFeaturesResponse("<html>"
   "ответ не-объект (HTML прокси, строка, массив) — это сбой запроса, а не «всё выключено»");
 check(eq(R.parseFeaturesResponse({}), ALL_OFF), "пустой объект — это ответ «ничего не включено»");
 check(KEYS.every((k) => R.FEATURES_OFF[k] === false), "FEATURES_OFF: выключены все направления");
+check(!R.parseFeatures({ rides: true }).rideshare_codriver, "старый ответ сервера не открывает приглашения водителей");
 
 // ---------------------------------------------------------------- 2. запомненное
 const AT = 1_800_000_000_000;
