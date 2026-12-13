@@ -518,5 +518,256 @@
     "independent_review": "verified the private AVD, APK, screenshots and wire sequence; the wire alone does not identify the retry initiator",
     "pwa": "the browser received mock SMS HTTP 200; verification was not sent in this run",
     "result": "partial"
+  },
+  "mixed_private_avd_current": {
+    "apk_sha256": "7e9283cbb45faf3646d29a318fc5d68957e0d7a8e55b309f40631bf01e412fbd",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "total_passed": 94,
+    "databases": [
+      {
+        "directory": "test-results/v5201-local-20261212-audit/private-mixed-1",
+        "run_id": "8d20ff2479004087865ccfb347295f23",
+        "source_sha": "aca3138639023a8e0e14a9d71aa5ac975493e70d",
+        "database_sha256": "2dd34d5a03aadedadc9704463871ec1381512157ccc6b7984f7bde49217f8749",
+        "wire_sha256": "7ea4da3639570b8a3d0d94f0dae50ee371b37764b8eab3d90b72244ebe7ab11a"
+      },
+      {
+        "directory": "test-results/v5201-local-20261212-audit/private-mixed-5",
+        "run_id": "735cd927f5ec4d028381b1c6dbb4c37f",
+        "source_sha": "bafd7adfeb0de493ce55c2dde5364ec098a003b2",
+        "database_sha256": "f503889cf21a5a15f3a61494fbce9777268709e9e9c847cda75815160406d629",
+        "wire_sha256": "56c89854e21b7f1d208cb346ae9c5fa61ee554129a1e02f46d891aef63813474",
+        "note": "fresh database required by the QA server"
+      }
+    ],
+    "runs": [
+      {
+        "scenario": "V52-01-A-private-mixed-1-outbound",
+        "direction": [
+          "Сибай",
+          "Кусеево"
+        ],
+        "roles": [
+          "PWA driver",
+          "Android passenger"
+        ],
+        "segment": [
+          "Мукасово 2-е",
+          "Ахмерово"
+        ],
+        "booking_id": 1,
+        "checks_passed": 24,
+        "raw_result_sha256": "ddec710cce8abdb62d69716b26fc9383e9679ade15ac0473829680df82799267"
+      },
+      {
+        "scenario": "V52-01-B-private-mixed-1-outbound",
+        "direction": [
+          "Сибай",
+          "Кусеево"
+        ],
+        "roles": [
+          "Android driver",
+          "PWA passenger"
+        ],
+        "segment": [
+          "2-е Туркменево",
+          "Исянбетово"
+        ],
+        "booking_id": 2,
+        "checks_passed": 23,
+        "raw_result_sha256": "ffeb90c12a5c25d165b354f54718fb204ef543617a0f7c16cc1a065c8e7f51cb"
+      },
+      {
+        "scenario": "V52-01-B-private-mixed-1-inbound",
+        "direction": [
+          "Кусеево",
+          "Сибай"
+        ],
+        "roles": [
+          "Android driver",
+          "PWA passenger"
+        ],
+        "segment": [
+          "Ахмерово",
+          "Мукасово 2-е"
+        ],
+        "booking_id": 3,
+        "checks_passed": 23,
+        "raw_result_sha256": "9e0c24857210ee350a40cde7ee7d6f9f7046156b17822de830fd372dc45f5884"
+      },
+      {
+        "scenario": "V52-01-A-private-mixed-5-inbound",
+        "direction": [
+          "Кусеево",
+          "Сибай"
+        ],
+        "roles": [
+          "PWA driver",
+          "Android passenger"
+        ],
+        "segment": [
+          "Исянбетово",
+          "2-е Туркменево"
+        ],
+        "booking_id": 1,
+        "checks_passed": 24,
+        "raw_result_sha256": "f3dded5e32f759e9aed874cfaa3984fc0e76fbdcb69bebeb3123b42f147a80d5"
+      }
+    ],
+    "interruptions": {
+      "original_a_inbound_sha256": "a193ea8669b585fbbcf9f6ae2aa472a29efa6ee366618b49002494eae8c5b72c",
+      "cause_before_publication": "null root in the QA input helper; fresh retry initially reached configuration assertion before onboarding finished",
+      "qa_fix": [
+        "46120cbb7",
+        "bafd7adfe"
+      ],
+      "previous_database_reuse": "QA server refused to open an existing database"
+    },
+    "independent_review": "verified the four raw results, both isolated SQLite files read-only, one pending single-seat booking per ride, all 400/400/403 refusals, APK and PWA hashes, closed test API scope"
+  },
+  "talkback_pwa_authenticated": {
+    "source_sha": "aca3138639023a8e0e14a9d71aa5ac975493e70d",
+    "local_run": "test-results/v5201-local-20261212-audit/private-mixed-1/evidence/runs/v5201-talkback-stand/result.json",
+    "raw_result_sha256": "7531367633a346c07d98fe8bf92180bf973c367e28656bdf4f7b79793202b692",
+    "runner_sha256_at_review": "21e15a90f3489ce3d3597133e21ded3a70154c30e4783e9c9818821a0f79b0aa",
+    "checks_passed": 10,
+    "reader": "TalkBack 15.0.0.639625893 in Android Chrome 124.0.6367.219",
+    "profile": "Russian light",
+    "observed": "authenticated PWA announces Повторить in the speech overlay and retries with hardware Enter; empty text becomes visible in the DOM; after-key screenshot shows the loading animation",
+    "announced_png_sha256": "38d62e76aa01ab857169333e42bc7ed1ac015b930acbf7cffda26e566e76c9a9",
+    "after_key_png_sha256": "9534d0ba994c654991bcf70f986aba3e67e200d325f005441d6b5dc18a067fd8",
+    "wire_sequence": {
+      "set_fault": 61,
+      "last_interrupted_browser_retry": 83,
+      "clear": 85,
+      "browser_near_http_200": 86
+    },
+    "environment": "local mock SMS, private AVD with no default route, loopback requests, navigator.onLine override and service worker bypass for the API error test",
+    "independent_review": "passed within the scope of the named profile, actual speech overlay, actions and wire"
+  },
+  "talkback_android_keyboard": {
+    "source_sha": "bafd7adfeb0de493ce55c2dde5364ec098a003b2",
+    "local_run": "test-results/v5201-local-20261212-audit/talkback-native-final/evidence/runs/v5201-talkback-stand/result.json",
+    "raw_result_sha256": "06f4c57dd9adaf96e0ffb081fcb804f4eec35d1209fbab413b80070536733dbd",
+    "stand_checks_passed": 6,
+    "reader": "TalkBack 15.0.0.639625893",
+    "profile": "Russian light, private AVD display height raised to fit retry in view, 1080 × 3100 PNG; normal physical 1080 × 2340 restored",
+    "action": "KEYCODE_DPAD_CENTER",
+    "quiet_after_clear_before_key_ms": 1376,
+    "action_log_sha256": "2ebb90513d5d217ca1465eebe4b7b40222ef2617cff6ed5dbfb32dacc64db60c",
+    "wire_log_sha256": "8ac284a70c3031644ed0816fdb9915c8e28f5fa4b1e1f50ce86a3df3bdc69208",
+    "wire_sequence": {
+      "last_interrupted_android_near": 68,
+      "clear": 70,
+      "android_near_http_200": 71
+    },
+    "announced_png_sha256": "81d203ea735372e65429a22199b67971c27af4e54880d83c47822468f8264a01",
+    "empty_png_sha256": "fd82a2db363b5b2aee4d02cfe67762b5b881bf61b3425327302d0ce3ca276d86",
+    "independent_review": "verified device and APK provenance, screen reader speech overlay, the key and timed wire sequence, and the visible empty feed"
+  },
+  "older_android_closed_link": {
+    "android_build_source_sha": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+    "apk_sha256": "5a922fabd7a19a4119aaa9b793c794d420ac8289c984f199ee751a770c5b808a",
+    "source_sha": "bafd7adfeb0de493ce55c2dde5364ec098a003b2",
+    "local_run": "test-results/v5201-local-20261212-audit/older-android-1/evidence/runs/v5201-older-android-link/result.json",
+    "raw_result_sha256": "f08d08b20ebdc4be382401689226c403c4596791564c378bece7083a404a1f1d",
+    "checks_passed": 11,
+    "outcome": "synthetic historical Сибай → Баймак stays hidden, direct endpoints and the older Android link get 404, automated check confirms unchanged seats and zero bookings",
+    "wire_log_sha256": "e3ba8d16f5fe57863f6a169362e84efb8405bf523428e4626ecfd4b5274dd5c0",
+    "independent_review": "Real ACTION_VIEW after login observed as Android GET /rides/1 HTTP 404, with three public endpoints closed, unchanged seats and no bookings for the historical outside-corridor ride. The visible denial and close action were independently checked in the screenshot, without asserting button activation.",
+    "visible_dialog": {
+      "profile": "ru light",
+      "screenshot": "test-results/v5201-local-20261212-audit/older-android-1/evidence/runs/v5201-older-android-link/shots/older-android-closed-link.png",
+      "sha256": "295e06ec24bf95754ce43c9ddfe1e73ce8ee8ce7e1449664d37ed16d50b1c971",
+      "title": "Поездка недоступна",
+      "message": "Поездка удалена или доступ к ней закрыт.",
+      "action": "Закрыть"
+    }
+  },
+  "older_android_source_provenance": {
+    "source_sha": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+    "apk_sha256": "5a922fabd7a19a4119aaa9b793c794d420ac8289c984f199ee751a770c5b808a",
+    "archive_scope": "android paths only; 1107 tracked files matched the Git tree after Git line-ending normalization, and zero protected entries were in the tracked set",
+    "archive_manifest": "test-results/v5201-local-20261212-audit/older-android-proof/source-blobs.json",
+    "archive_manifest_sha256": "cb31ff0c7a25b1199de62f10454e674c2b40f372e882306025f6d1fca8b5dff1",
+    "build_log": "test-results/v5201-local-20261212-audit/older-android-proof/assemble.log",
+    "build_process_log": "test-results/v5201-local-20261212-audit/older-android-proof/process.log",
+    "independent_review": "1107 paths and canonical blob IDs matched the pinned Git tree and the files in the build working directory. The digest identifies the built artifact; byte-for-byte build reproducibility was outside this check."
+  },
+  "older_android_mixed_outbound": {
+    "android_build_source_sha": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+    "source_sha": "bafd7adfeb0de493ce55c2dde5364ec098a003b2",
+    "apk_sha256": "5a922fabd7a19a4119aaa9b793c794d420ac8289c984f199ee751a770c5b808a",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "local_run": "test-results/v5201-local-20261212-audit/older-android-1/evidence/runs/V52-01-B-older-android-1-outbound/result.json",
+    "raw_result_sha256": "618186e933c7014f350d17b9b39929a56680852ddb0f622bbe7233838c12fd3c",
+    "wire_log_sha256": "e3ba8d16f5fe57863f6a169362e84efb8405bf523428e4626ecfd4b5274dd5c0",
+    "sqlite_sha256": "89304ddb4250c27b6b4c919ac29de801cec46e04b31c86aec6940634620f1322",
+    "run_id": "e6687664566a4eeda123aa0a35f609b2",
+    "checks_passed": 23,
+    "pair": "android-driver+pwa-passenger",
+    "route_from": "Сибай",
+    "route_to": "Кусеево",
+    "pickup": "2-е Туркменево (Баймакский р-н)",
+    "dropoff": "Исянбетово (Баймакский р-н)",
+    "publication_denials": {
+      "backtracking": 400,
+      "wrong namesake": 400,
+      "closed second corridor": 403
+    },
+    "booking": {
+      "ride_id": 2,
+      "id": 1,
+      "status": "pending",
+      "seats": 1,
+      "ride_seats_remaining": 2
+    },
+    "independent_review": "Verified SHA-256 of the installed historical APK, 23 green checks, Android denials on the wire, HTTP 200 publication and PWA booking, and the final booking and seats directly on the read-only SQLite database. This run covers one historical client pair."
+  },
+  "candidate_artifacts": {
+    "source_sha": "bafd7adfeb0de493ce55c2dde5364ec098a003b2",
+    "android_debug_apk": "test-results/v5201-local-20261212-audit/candidate-artifacts/app-debug-v5201.apk",
+    "android_apk_sha256": "7e9283cbb45faf3646d29a318fc5d68957e0d7a8e55b309f40631bf01e412fbd",
+    "pwa_dist": "test-results/v5201-local-20261212-audit/candidate-artifacts/pwa-dist",
+    "pwa_dist_sha256": "28504b70e3a014b0d333e9497facaa256782326ab520508902df1f30901eaaed",
+    "retention": "Exact files tested on the loopback-only stand, retained for the combined rideshare evidence chain.",
+    "android_build_source_sha": "15c1cf36bcc45e09f252dd575bb80cf62b2e249e"
+  },
+  "android_layout_private_final": {
+    "source_sha": "bafd7adfeb0de493ce55c2dde5364ec098a003b2",
+    "local_run": "test-results/v5201-local-20261212-audit/android-layout-private/evidence/runs/v5201-android-login-flag-probe/result.json",
+    "raw_result_sha256": "857f08fffd9d415b15546558563c7e072cbbc5edaca7fb92af6c0e506b8f1293",
+    "avd_provenance": "test-results/v5201-local-20261212-audit/android-layout-private/avd-provenance.json",
+    "avd_provenance_sha256": "0fbcf620ee5a468ccf398b2b3429659fa82e3cc355e2b176090ebcae9a10a21a",
+    "checks_passed": 14,
+    "checks_failed": 0,
+    "display": {
+      "pixel_width": 840,
+      "pixel_height": 1920,
+      "density_dpi": 420,
+      "width_dp": 320,
+      "font_scale": 1.35,
+      "search_action_height_px": {
+        "ru": 177,
+        "ba": 147
+      }
+    },
+    "shots": {
+      "corridor-search-ba-dark.png": "c02ae826871abe7c49d4401457e28b8ac0423062c8a4f1a0dd6de068ac954a72",
+      "corridor-search-ba-light.png": "68c34842cc78966dafbb4fa22e95ac58ad3d426a77c074fd24556e7f549b0cc6",
+      "corridor-search-ru-dark.png": "1cd78ad27e42dc1fe334024b9fd5333935c86eb41344e1772d04ac40cde6afdb",
+      "corridor-search-ru-light.png": "3e726d383c7116fcd8f16b321429221da3530b7ae9418c307da63b3715a14979"
+    },
+    "visual_scope": "The three mode labels and two corridor actions are fully visible in all four profiles. Taxi and Courier placeholder labels are verified. The common bottom bar wraps some word endings and the greeting is truncated at this size.",
+    "display_restored": "1080 × 2340 at 440 dpi",
+    "exit_code": 0
+  },
+  "final_local_review": {
+    "candidate_sha": "bafd7adfeb0de493ce55c2dde5364ec098a003b2",
+    "requirement": "V52-01 on V5.5",
+    "scope": "Local synthetic corridor acceptance including Android driver and PWA driver in both directions, server routes, previous APK, UI layout and keyboard retry with TalkBack",
+    "receipt": "Independent checks covered four current pairs, PostgreSQL, SQLite, previous APK, both clients with TalkBack and the private Android layout",
+    "field_release": "Field validation, native language confirmation, candidate CI and separate permission for the second corridor are pending",
+    "full_rideshare_mode_chain": "V52-01 evidence contributes to the mode chain; other packages are tracked in the registry."
   }
 }
