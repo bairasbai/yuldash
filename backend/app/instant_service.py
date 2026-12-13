@@ -3366,8 +3366,10 @@ def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool 
 def reconcile_offer(session: Session, order: InstantOrder) -> InstantOrder:
     """Ленивый таймаут: если оффер протух — двигаем к следующему кандидату.
     Так работает без фонового воркера (arq) — на чтении заказа/поллинге оффера."""
-    if order.status == S.offered and order.offer_expires_at and order.offer_expires_at < utcnow():
-        return advance_after_no_accept(session, order)
+    if order.status == S.offered and order.offer_expires_at:
+        now = utcnow()
+        if order.offer_expires_at < now:
+            return advance_after_no_accept(session, order, expired_before=now)
     return order
 
 
