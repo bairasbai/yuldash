@@ -31,6 +31,17 @@
     "migration_to": "ek_detour_cover_consent",
     "closed_port": 59478
   },
+  "sqlite": {
+    "checkout_commit": "aca309b83c0fe74f226472efcad3e7578df78254",
+    "passed": 8675,
+    "skipped": 539,
+    "warnings": 1047,
+    "exit_code": 0,
+    "artifact": {
+      "path": "test-results/v5204-local-20261213-qa/rule2-cover-consent-sqlite-full-1/pytest.log",
+      "sha256": "8165f56a2f62ebae9560d1830543e593d05cef5e9230ca7329abcb909ccadcd3"
+    }
+  },
   "review": {
     "model": "gpt-6.1-sol",
     "conclusion": "Серверная часть независимо принята",
