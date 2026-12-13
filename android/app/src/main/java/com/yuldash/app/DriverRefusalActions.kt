@@ -218,11 +218,14 @@ internal fun rememberDriverRefusalCard(
         if (authorized && current()) {
             val pending = state?.pending.takeIf { actionsAllowed }
             val targets = state?.targets.orEmpty().filter { actionsAllowed && actor == FallbackActor.Driver }
-            val ready = enabled() && !busy && (saved == null || recovery in setOf(RefusalRecovery.Recorded, RefusalRecovery.Changed))
+            val canShowChoice = enabled() && (saved == null || recovery in setOf(RefusalRecovery.Recorded, RefusalRecovery.Changed))
+            val ready = canShowChoice && !busy
             val repeat = saved?.takeIf { recovery == RefusalRecovery.Repeat && enabled() && it.permitted(state) }
-            val selected = picked?.takeIf { ready && it.command.permitted(state) }
-            if (selected != null) DriverRefusalConfirmation(selected, onDismiss = { picked = null }) {
-                submit(selected.command, repeat = false)
+            val selected = picked?.takeIf { canShowChoice && it.command.permitted(state) }
+            if (selected != null) {
+                DriverRefusalConfirmation(selected, confirmEnabled = !busy, onDismiss = { picked = null }) {
+                    submit(selected.command, repeat = false)
+                }
             }
             val visible = pending != null || targets.isNotEmpty() || saved != null || readFailed || busy && enabled() ||
                 actionsAllowed && recovery == RefusalRecovery.Changed
@@ -314,7 +317,12 @@ private fun DriverRefusalReceiptText(receipt: DriverRefusalReceipt) {
 }
 
 @Composable
-private fun DriverRefusalConfirmation(choice: RefusalChoice, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun DriverRefusalConfirmation(
+    choice: RefusalChoice,
+    confirmEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CanonSurface,
@@ -331,8 +339,12 @@ private fun DriverRefusalConfirmation(choice: RefusalChoice, onDismiss: () -> Un
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(appText("Подтвердить", "Раҫларға"), style = CanonBodyStrong, color = CanonText)
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) {
+                Text(
+                    appText("Подтвердить", "Раҫларға"),
+                    style = CanonBodyStrong,
+                    color = if (confirmEnabled) CanonText else CanonMuted,
+                )
             }
         },
         dismissButton = {
