@@ -33,6 +33,7 @@ from ..rideshare_detour_cap_driver import (
 from ..rideshare_detour_cap_receipt import read_detour_cap_receipt
 from ..rideshare_detour_contribution_read import read_fixed_detour_contributions_under_locks
 from ..rideshare_detour_cover_consent import cover_consent_enabled, cover_shortfall
+from ..rideshare_detour_driver_refusal import applicable as driver_refusal_applicable, enabled as driver_refusal_enabled
 from ..rideshare_detour_shortfall_cancel import is_available_under_locks as detour_shortfall_cancel_available
 from ..rideshare_detour_shortfall_junction import shortfall_junction_choice_enabled
 from ..rideshare_detour_joint_pending import joint_detour_cap_enabled
@@ -43,7 +44,9 @@ from ..rideshare_detour_route import (
     recheck_address_detour_snapshot, select_address_axis,
 )
 from ..security import current_user
-from ..services import booking_and_ride_for_user, lock_booking_and_ride_for_user, push_notification, send_recorded_notification
+from ..services import (
+    booking_and_ride_for_user, is_blocked, lock_booking_and_ride_for_user, push_notification, send_recorded_notification,
+)
 from ..timeutil import utcnow
 
 router = APIRouter(tags=["meeting"])
@@ -138,6 +141,9 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
         "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, utcnow()) if passenger else {},
         "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
     }
+    if (terms and driver_refusal_enabled(session, config) and driver_refusal_enabled(session, settings)
+            and driver_refusal_applicable(booking, ride) and not is_blocked(session, booking.passenger_id, ride.driver_id)):
+        state["driver_refusal_enabled"] = True
     if read_contributions:
         contributions = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config)
         state["contributions"] = [result.public_state() for result in contributions]

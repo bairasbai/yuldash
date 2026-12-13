@@ -27,7 +27,9 @@ from ..driver_pay_settings import methods_for_driver, passenger_ride, require_dr
 from ..errors import herr
 from ..features import guard_delivery_ride, guard_rideshare
 from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
-from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON, cancel_reason_text
+from ..cancel_reason_text import (
+    DETOUR_DRIVER_REFUSAL_CANCEL_REASON, DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON, cancel_reason_text,
+)
 from ..rideshare_detour_shortfall_cancel import (
     SHORTFALL_FINAL_REFUSALS, read_terms_under_locks, replay_shortfall_refusal, shortfall_cancel_refusal,
 )
@@ -2428,7 +2430,7 @@ def cancel_booking(booking_id: int, background: BackgroundTasks, body: Optional[
 
 def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, session: Session, *, attempts: int,
                     background: Optional[BackgroundTasks] = None, keyed: bool = False,
-                    detour_shortfall_key: str | None = None):
+                    detour_shortfall_key: str | None = None, detour_driver_refusal: bool = False):
     """Отмена поездки пассажиром или водителем. Места возвращаются в поездку.
     B8-8 («увод мимо приложения»): отмена ПОСЛЕ открытия контакта (бронь подтверждена —
     телефон виден — или в чате уже переписывались) помечается contact_then_cancel —
@@ -2514,6 +2516,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             причина_код = ride_reschedule.EXPIRED if schedule_state == "expired" else ride_reschedule.DECLINED
         if detour_shortfall_key is not None:
             причина_код = DETOUR_SHORTFALL_CANCEL_REASON
+        if detour_driver_refusal:
+            причина_код = DETOUR_DRIVER_REFUSAL_CANCEL_REASON
         replacement = (rideshare_replacement.capture(booking, ride, when)
                        if user.id == ride.driver_id and _raw_reason != "no_show" else None)
         changed = session.execute(update(Booking).where(
@@ -2521,7 +2525,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             Booking.schedule_offer_version.is_not_distinct_from(booking.schedule_offer_version),
             Booking.schedule_offer_state.is_not_distinct_from(booking.schedule_offer_state),
         ).values(
-            status=BookingStatus.cancelled, cancelled_at=when, contact_then_cancel=contact_opened,
+            status=BookingStatus.cancelled, cancelled_at=when,
+            contact_then_cancel=contact_opened and not detour_driver_refusal,
             cancel_reason="driver_declined" if declined else причина_код,
             decline_reason=причина_код if declined else None,
             schedule_offer_state=schedule_state,
@@ -2542,7 +2547,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             if attempts <= 1:
                 raise herr(409, "Бронь уже изменилась — обнови экран", "Бронь үҙгәргән инде — экранды яңырт")
             return _cancel_booking(booking_id, body, user, session, attempts=attempts - 1,
-                                   background=background, keyed=keyed, detour_shortfall_key=detour_shortfall_key)
+                                   background=background, keyed=keyed, detour_shortfall_key=detour_shortfall_key,
+                                   detour_driver_refusal=detour_driver_refusal)
         disruption_notice = (rideshare_disruption.record(session, booking, ride, when)
                              if driver and emergency_reason is None else None)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;
