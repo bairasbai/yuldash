@@ -47,7 +47,7 @@ const pickupDisclosure = {
   ba: "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
 };
 
-async function run(browser, lang, theme, code, message, priceCase, offerHeight = 750) {
+async function run(browser, lang, theme, code, message, priceCase, offerHeight = 750, withStopsAndInset = false) {
   const context = await browser.newContext({
     serviceWorkers: "block", colorScheme: theme, reducedMotion: "reduce",
     isMobile: !!priceCase, hasTouch: !!priceCase,
@@ -75,6 +75,10 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
       promo_discount_kop: promo, passenger_price_kop: 50000 + knownFee - promo,
     });
   }
+  if (withStopsAndInset) offer.stops = [
+    { lat: 54.71, lng: 56.04, text: "Скрытая проверочная точка один", done: false },
+    { lat: 54.72, lng: 56.05, text: "Скрытая проверочная точка два", done: false },
+  ];
   try {
     await context.addInitScript(({ lang, theme, token }) => {
       localStorage.setItem("yuldash.lang", lang);
@@ -114,12 +118,25 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
     await font.waitFor({ state: "attached" });
     assert.equal(await font.evaluate(node => Number(getComputedStyle(node).zoom)), 1.3);
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+    if (withStopsAndInset) {
+      // Имитируем нижний отступ 34 px при масштабе 1,3. Это не прогон на iPhone.
+      await page.addStyleTag({ content: ".toffer__actions { padding-bottom: calc(var(--space-sm) + 26px); }" });
+    }
     const [title, accept, skip] = labels[lang];
     const dialog = page.getByRole("dialog", { name: title, exact: true });
     if (priceCase) {
       const body = await dialog.innerText();
       const acceptButton = dialog.getByRole("button", { name: accept, exact: true });
       const descriptionId = await acceptButton.getAttribute("aria-describedby");
+      if (withStopsAndInset) {
+        const count = dialog.getByText(lang === "ru" ? "Остановки по пути: 2" : "Юлдағы туҡталыштар: 2", { exact: true });
+        assert.equal(await count.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+          return box.top >= 0 && box.bottom <= innerHeight && (hit === node || node.contains(hit));
+        }), true, "stop count must be visible on the first frame");
+        assert.ok(!body.includes("Скрытая проверочная точка"), "stop addresses must not be shown");
+      }
       if (priceCase === "pending") {
         assert.ok(body.includes(pickupDisclosure[lang]));
         assert.ok(descriptionId);
@@ -185,11 +202,14 @@ try {
   });
   for (const lang of ["ru", "ba"]) for (const theme of ["light", "dark"]) {
     for (const offerHeight of [568, 480]) {
-      for (const priceCase of ["known_zero", "known_fee", "pending"]) {
-        await run(browser, lang, theme, null, null, priceCase, offerHeight);
+      if (!process.env.TAXI_COMBINED_ONLY) {
+        for (const priceCase of ["known_zero", "known_fee", "pending"]) {
+          await run(browser, lang, theme, null, null, priceCase, offerHeight);
+        }
       }
+      await run(browser, lang, theme, null, null, "pending", offerHeight, true);
     }
-    if (!process.env.TAXI_PENDING_ONLY) {
+    if (!process.env.TAXI_PENDING_ONLY && !process.env.TAXI_COMBINED_ONLY) {
       for (const [code, message] of Object.entries(refusals)) await run(browser, lang, theme, code, message);
     }
   }
