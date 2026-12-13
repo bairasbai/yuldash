@@ -1,7 +1,7 @@
 {
   "requirement": "V52-04",
   "plan": "V5.3 §3, правила 2–3",
-  "scope": "Подготовка раннего выезда, приватный выбор при недоборе и сводная PWA",
+  "scope": "Подготовка раннего выезда, приватный выбор при недоборе и сводные локальные проверки Android и PWA",
   "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
   "integrated_candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
   "postgres_candidate": "016808914c5ad3421a4693a0dcd5b814deb418c3",
@@ -63,9 +63,38 @@
       }
     ]
   },
+  "android": {
+    "debug_build_exit": 0,
+    "android_test_compile_exit": 0,
+    "unit_xml_suites": 66,
+    "passed": 277,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "release": "interrupted",
+    "loopback": "not_started",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-2/android-exit.log",
+        "sha256": "bd9a5964d9f94fecf01f4c64f70a67375ee999f95dc939e69f718e3a2c3155d2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-2/android-default.log",
+        "sha256": "27fb382ea673da9aa01b344b6b52d8579958e200c3b1fcd342a1c114fd17f8e2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-2/unit-results-summary.log",
+        "sha256": "bb29a5dfc54048d012afe6332fc1c7dacf300d012459d478d0a5b7b2f38ddde9"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-integrated-early-android-artifacts-2/TEST-com.yuldash.app.FileSizeRatchetTest.xml",
+        "sha256": "a88c16219212f336bcf0b74ca4b24a78f2263a30829bff269c067188e7fdba28"
+      }
+    ]
+  },
   "review": {
     "model": "gpt-6.1-sol",
-    "conclusion": "PostgreSQL и сборка точного e7aa2659 приняты независимо в пределах протоколов. Серверное дерево совпадает с прежней версией. PWA повторно прошла 183 набора и 3 389 проверок, SHA index и список 825 исходных файлов совпали."
+    "conclusion": "PostgreSQL и сборка PWA на точном e7aa2659 приняты независимо в пределах протоколов. Серверное дерево совпадает с прежней версией. PWA повторно прошла 183 набора и 3 389 проверок, SHA index и список 825 исходных файлов совпали."
   },
   "limits": [
     "Два дерева backend совпадают по Git. PostgreSQL выполнила адресные тесты в отдельной базе.",
