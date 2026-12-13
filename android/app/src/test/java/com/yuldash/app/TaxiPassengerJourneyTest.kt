@@ -1,10 +1,14 @@
 package com.yuldash.app
 
 import android.app.Application
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Context
+import android.content.DialogInterface.BUTTON_POSITIVE
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -18,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** Real passenger UI/API; the HTTP fixture advances the other participant's statuses. */
@@ -55,7 +60,7 @@ class TaxiPassengerJourneyTest {
                         path == "/instant/nearby-drivers" -> json("""{"drivers":[]}""")
                         path == "/instant/estimate" -> {
                             estimates.add(request.body.readUtf8())
-                            json("""{"price":250,"distance_km":4.0,"eta_min":12.0,"zone":"city","category":"standard","tariff_id":1,"options":[{"category":"standard","price":250,"open":true}]}""")
+                            json("""{"price":250,"distance_km":4.0,"eta_min":12.0,"pickup_eta_min":9,"zone":"city","category":"standard","tariff_id":1,"options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]}""")
                         }
                         path == "/instant/orders" && request.method == "POST" -> {
                             creates.add(request.body.readUtf8())
@@ -118,19 +123,55 @@ class TaxiPassengerJourneyTest {
         assertEquals(JSONObject(creates[0]).toString(), JSONObject(creates[1]).toString())
     }
 
-    private fun chooseAddress() {
+    @Test fun scheduledQuoteDoesNotShowCurrentPickupMinutesRu() =
+        verifyPickupTiming(AppLanguage.Ru, "На время", "Сейчас", "Детали заказа", "мин в пути")
+
+    @Test fun scheduledQuoteDoesNotShowCurrentPickupMinutesBa() =
+        verifyPickupTiming(AppLanguage.Ba, "Ваҡытҡа", "Хәҙер", "Заказ деталдәре", "мин юлда")
+
+    private fun verifyPickupTiming(language: AppLanguage, later: String, now: String, details: String, trip: String) {
+        chooseAddress(language)
+        compose.onNodeWithContentDescription(details).performClick()
+        waitForText("12 $trip", substring = true)
+        compose.onNodeWithText(later).performScrollTo().performClick()
+        compose.runOnIdle {
+            (ShadowDialog.getLatestDialog() as DatePickerDialog).getButton(BUTTON_POSITIVE).performClick()
+        }
+        compose.runOnIdle {
+            (ShadowDialog.getLatestDialog() as TimePickerDialog).getButton(BUTTON_POSITIVE).performClick()
+        }
+        compose.waitUntil(15000) { estimates.any { JSONObject(it).has("scheduled_at") } }
+        waitForText("12 $trip", substring = true)
+        // The quote still describes a 12-minute trip, but not a car arriving in 2/7/9 minutes.
+        for (eta in listOf("2 мин", "7 мин", "≈2 мин", "≈7 мин", "≈9 мин", "≈2 минуттан", "≈7 минуттан", "≈9 минуттан")) {
+            compose.onAllNodesWithText(eta, substring = true, useUnmergedTree = true)
+                .fetchSemanticsNodes().filter { node ->
+                    // "12 мин" is the legitimate time in the car.
+                    node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)
+                        .orEmpty().any { Regex("(?<![0-9])" + Regex.escape(eta)).containsMatchIn(it.text) }
+                }.let { assertTrue("Scheduled quote showed pickup: $eta", it.isEmpty()) }
+        }
+        compose.onNodeWithText(now).performScrollTo().performClick()
+        compose.waitUntil(15000) { estimates.size >= 3 && !JSONObject(estimates.last()).has("scheduled_at") }
+        waitForText("≈ 2 мин")
+        assertTrue(creates.isEmpty())
+    }
+
+    private fun chooseAddress(language: AppLanguage = AppLanguage.Ru) {
         compose.setContent {
-            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides language) {
                 InstantOrderScreen(onBack = {}, onLoginRequired = {}, embedded = true,
                     payMethod = PayMethods.CASH, renderNativeMap = false)
             }
         }
-        waitForText("Дом")
-        compose.onNode(hasText("Дом") and hasClickAction()).performClick()
-        waitForText("Заказать")
+        val home = if (language == AppLanguage.Ru) "Дом" else "Өй"
+        val order = if (language == AppLanguage.Ru) "Заказать" else "Заказ итеү"
+        waitForText(home)
+        compose.onNode(hasText(home) and hasClickAction()).performClick()
+        waitForText(order)
         compose.waitUntil(15000) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            estimates.isNotEmpty() && !compose.onNodeWithText("Заказать").fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
+            estimates.isNotEmpty() && !compose.onNodeWithText(order).fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
         }
     }
 
@@ -138,11 +179,11 @@ class TaxiPassengerJourneyTest {
         status = next
         waitForText(label)
     }
-    private fun waitForText(value: String) {
+    private fun waitForText(value: String, substring: Boolean = false) {
         compose.waitUntil(15000) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             compose.mainClock.advanceTimeBy(100)
-            compose.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText(value, substring = substring, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
     }
     private fun verifyCreate() {

@@ -320,8 +320,14 @@ export interface EstimateResult {
   dynamic_k?: number;
   /** Потолок наценки: выше него цена не поднимется ни при каком спросе. */
   pricing_cap_k?: number;
-  /** Цены обоих классов одним запросом — пассажир выбирает с открытыми глазами. */
-  options: { category: TaxiCategory | string; price: number; base_price?: number }[];
+  /** Цены и ориентир подачи отдельно для каждого класса. */
+  options: {
+    category: TaxiCategory | string;
+    price: number;
+    base_price?: number;
+    open?: boolean;
+    pickup_eta_min?: number | null;
+  }[];
   /**
    * Скидка по промокоду. Сервер применяет её сам — вводить ничего не нужно,
    * поля приходят всегда (ноль = скидки нет, а не «не пришло»).

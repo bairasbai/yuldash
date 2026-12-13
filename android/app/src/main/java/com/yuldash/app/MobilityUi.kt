@@ -343,7 +343,7 @@ internal fun TaxiServiceClassTile(
                         modifier = Modifier.align(Alignment.TopStart),
                     ) {
                         Text(
-                            appText("$pickupEtaMin мин", "$pickupEtaMin мин"),
+                            appText("≈ $pickupEtaMin мин", "≈ $pickupEtaMin мин"),
                             color = if (selected) CanonText else CanonMutedStrong,
                             style = CanonMicro,
                             fontWeight = FontWeight.SemiBold,

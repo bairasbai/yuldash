@@ -2341,6 +2341,8 @@ private fun InstantDestinationPicker(
     )
     var acceptedEstimateInputs by remember { mutableStateOf<List<Any?>?>(null) }
     val estimateCurrent = estimate != null && acceptedEstimateInputs == estimateInputs
+    // Сервер видит машины рядом сейчас, а не в выбранное время предзаказа.
+    val showPickupMinutes = estimateCurrent && !estimating && scheduledAtMs == null
     // Оценка цены, когда есть обе точки (и при смене класса — тариф другой).
     LaunchedEffect(estimateInputs) {
         val f = effFrom; val t = toPoint
@@ -2673,7 +2675,7 @@ private fun InstantDestinationPicker(
                                 iconNightRes = cls.iconNightRes,
                                 // Минуты — только для открытого класса и только когда машины
                                 // этого класса реально рядом: иначе цифра станет обещанием.
-                                pickupEtaMin = if (isOpen) opt?.pickupEtaMin else null,
+                                pickupEtaMin = if (showPickupMinutes && isOpen) opt?.pickupEtaMin else null,
                                 onClick = {
                                     if (isOpen) {
                                         category = cls.category
@@ -2808,10 +2810,12 @@ private fun InstantDestinationPicker(
                                         val meta = buildList {
                                             if (est.distanceKm > 0) add(appText("≈ ${est.distanceKm.toInt()} км", "≈ ${est.distanceKm.toInt()} км"))
                                             if (est.etaMin > 0) add(appText("≈ ${est.etaMin.toInt()} мин в пути", "≈ ${est.etaMin.toInt()} мин юлда"))
-                                            // Время ПОДАЧИ — то, что человек на самом деле хочет знать перед
-                                            // заказом. Раньше его не показывали вообще: была только длительность
-                                            // поездки, и «когда приедет?» оставалось без ответа.
-                                            est.pickupEtaMin?.let { add(appText("машина через ≈$it мин", "машина ≈$it минуттан")) }
+                                            if (showPickupMinutes) {
+                                                est.options.firstOrNull { it.category == category && it.open }
+                                                    ?.pickupEtaMin?.let {
+                                                        add(appText("машина через ≈$it мин", "машина ≈$it минуттан"))
+                                                    }
+                                            }
                                         }.joinToString("  ·  ")
                                         if (meta.isNotBlank()) Text(
                                             meta, color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,

@@ -1,8 +1,10 @@
 // Настоящие ComposeView и PlacePicker; заменены только hooks, карта и API.
+import "./taxi-pickup-timing-test.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transform } from "esbuild";
 
+const pickupTiming = readFileSync(new URL("../src/utils/taxiPickupTiming.ts", import.meta.url), "utf8");
 const source = readFileSync(new URL("../src/screens/InstantOrderScreen.tsx", import.meta.url), "utf8");
 const views = source.slice(source.indexOf("function ComposeView("), source.indexOf("function TrackingView("));
 assert.ok(views.includes("function PlacePicker("));
@@ -23,7 +25,9 @@ const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Нал�
 class ApiError extends Error{};
 const priceLabel=p=>p+' ₽',categoryLabel=cat=>cat,minDateTimeNow=()=>'',maxDateTimeInDays=()=>'',SCHEDULE_MAX_DAYS=7;
 const fetchNearbyDrivers=async()=>({drivers:[]});
-const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,options:[]}};
+const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,pickup_eta_min:9,options:[
+  {category:'standard',price:300,pickup_eta_min:2},{category:'comfort',price:350,pickup_eta_min:7}
+]}};
 const createInstantOrder=async body=>{h.orders.push(body);return {id:81,status:'searching'}};
 const createScheduledOrder=async()=>({id:82});
 const fetchSavedPlaces=async()=>h.places,fetchRecentPlaces=async()=>[];
@@ -33,7 +37,7 @@ const tags = [...new Set([...views.matchAll(/<([A-Z][A-Za-z0-9]*)\b/g)].map(m=>m
   .filter(name=>!["PlacePicker","Point","EstimateResult","NearbyDriver","TaxiCategory","OrderStop","PaymentMethod"].includes(name));
 const tagStubs = tags.map(name=>`const ${name}='${name}';`).join('\n');
 async function compile(text) {
-  const result=await transform(prelude+tagStubs+'\n'+text+'\nexport {ComposeView,PlacePicker};',{
+  const result=await transform(pickupTiming+'\n'+prelude+tagStubs+'\n'+text+'\nexport {ComposeView,PlacePicker};',{
     loader:'tsx',format:'esm',jsx:'transform',jsxFactory:'__jsx',jsxFragment:'__fragment',target:'es2022',
   });
   return import('data:text/javascript;base64,'+Buffer.from(result.code).toString('base64'));
@@ -93,6 +97,13 @@ try {
   const expected={from_lat:54.73,from_lng:55.95,to_lat:54.75,to_lng:55.99,from_text:'Дом',to_text:'Работа'};
   for(const [key,value]of Object.entries(expected)){assert.equal(h.orders[0][key],value);assert.equal(h.estimates.at(-1)[key],value)}
   assert.equal(ordered.id,81);assert.ok(h.used.includes(1)&&h.used.includes(2));
+  const etaChips=tree=>all(tree).filter(n=>n.props.className==='taxi-class__eta').map(n=>n.props.children[0]);
+  tree=render(ComposeView,props(),compose);
+  assert.deepEqual(etaChips(tree),['≈ 2 мин','≈ 7 мин'],'У каждого класса свои минуты, а не общие 9');
+  all(tree).find(n=>n.type==='button'&&n.props.className==='taxi-when__tab'&&n.props.children.includes('На время')).props.onClick();
+  assert.deepEqual(etaChips(render(ComposeView,props(),compose)),[],'При выборе предзаказа минуты исчезают до ответа сервера');
+  console.log('✓ Витрина берёт время подачи из класса, не переносит минуты на предзаказ');
+
   // Проверка чувствительности: модель прежнего UI без редактируемого поля А.
   const baseline=views.replace(/<PlacePicker\s+origin[\s\S]*?\n        \/>/,'<div className="taxi-route__row">{from?.text}</div>');
   assert.notEqual(baseline,views);
