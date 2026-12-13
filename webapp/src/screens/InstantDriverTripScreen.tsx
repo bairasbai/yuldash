@@ -79,6 +79,7 @@ import { track } from "../analytics";
 import {
   canRestoreDriverOrder,
   clearStoredDriverOrder,
+  driverOrderRestoreState,
   isCurrentDriverOrderPoll,
   isReleasedDriverOrderStatus,
 } from "../utils/driverActiveOrder";
@@ -197,6 +198,7 @@ export default function InstantDriverTripScreen() {
   const ru = lang !== "ba";
   const navigate = useNavigate();
   const [boot, setBoot] = useState<Boot>("loading");
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [driver, setDriver] = useState<DriverStatus | null>(null);
   const [onlineBusy, setOnlineBusy] = useState(false);
   // Предрейсовая готовность на сегодня (580-ФЗ). null = сервер о ней не знает → блок скрыт.
@@ -239,43 +241,49 @@ export default function InstantDriverTripScreen() {
   }, []);
 
   // ---------------- Загрузка: заявка таксиста + статус водителя + активная поездка ----------------
-  const load = useCallback((signal?: AbortSignal) => {
+  const load = useCallback(async (signal: AbortSignal) => {
     setBoot("loading");
-    fetchTaxiApplication(signal)
-      .then((app) => {
-        if (app.status !== "approved") {
-          setBoot("need-approval");
-          return;
+    try {
+      const app = await fetchTaxiApplication(signal);
+      if (signal.aborted) return;
+      if (app.status !== "approved") {
+        setBoot("need-approval");
+        return;
+      }
+      const st = await fetchDriverStatus(signal);
+      if (signal.aborted) return;
+      // У водителя нет /mine. Прежде чем ждать новый оффер, сверяем сохранённую поездку.
+      const saved = Number(localStorage.getItem(ACTIVE_KEY) || 0);
+      if (saved) {
+        try {
+          const o = await fetchInstantOrder(saved, signal);
+          if (signal.aborted || !canRestoreDriverOrder(activeIdRef.current, saved)) return;
+          const state = driverOrderRestoreState(o, saved);
+          if (state === "unknown") throw new Error("Unknown saved taxi order");
+          if (state === "active") setCurrentActive(o);
+          else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+        } catch (e) {
+          if (signal.aborted) return;
+          // Обрыв, 5xx и неполный ответ оставляют id для повторного чтения, а не отправляют
+          // водителя искать новую поездку. Очистка только при известном исходе.
+          if (!(e instanceof ApiError && (e.status === 403 || e.status === 404))) throw e;
+          clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
         }
-        return fetchDriverStatus(signal).then((st) => {
-          setDriver(st);
-          setBoot("ready");
-          // Восстановление активной поездки (id в localStorage — у водителя нет /mine).
-          const saved = Number(localStorage.getItem(ACTIVE_KEY) || 0);
-          if (saved) {
-            fetchInstantOrder(saved)
-              .then((o) => {
-                if (!canRestoreDriverOrder(activeIdRef.current, saved)) return;
-                if (["accepted", "arriving", "onboard"].includes(o.status)) setCurrentActive(o);
-                else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
-              })
-              .catch(() => clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved));
-          }
-        });
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // 404 = заявка не подана → онбординг; иначе ошибка.
-        if (e instanceof ApiError && e.status === 404) setBoot("need-approval");
-        else setBoot("error");
-      });
+      }
+      setDriver(st);
+      setBoot("ready");
+    } catch (e) {
+      if (signal.aborted || (e instanceof Error && e.name === "AbortError")) return;
+      if (e instanceof ApiError && e.status === 404) setBoot("need-approval");
+      else setBoot("error");
+    }
   }, [setCurrentActive]);
 
   useEffect(() => {
     const ac = new AbortController();
-    load(ac.signal);
+    void load(ac.signal);
     return () => ac.abort();
-  }, [load]);
+  }, [load, bootAttempt]);
 
   // Готовность на сегодня, смена и зона — отдельными запросами: их отсутствие не должно ломать экран.
   useEffect(() => {
@@ -643,7 +651,7 @@ export default function InstantDriverTripScreen() {
         <div className="state" style={{ paddingTop: 40 }}>
           <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
           <h2>{appText("Не получилось загрузить", "Йөкләргә булманы")}</h2>
-          <button type="button" className="btn-primary" onClick={() => load()}>
+          <button type="button" className="btn-primary" onClick={() => setBootAttempt((n) => n + 1)}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
