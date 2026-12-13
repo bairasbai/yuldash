@@ -116,7 +116,7 @@ function TaxiDriverCompletedState({
         <section className="tdc-hero appear" style={{ "--i": 1 } as React.CSSProperties}>
           <span className="tdc-hero__icon" aria-hidden><IconCheck size={28} /></span>
           <span className="tdc-hero__label">
-            {hasBreakdown ? appText("Чистыми за поездку", "Сәфәрҙән таҙа килем") : appText("Получено за поездку", "Сәфәр өсөн алынды")}
+            {hasBreakdown ? appText("Чистыми за поездку", "Сәфәрҙән таҙа килем") : appText("Сумма поездки", "Сәфәр хаҡы")}
           </span>
           <span className="tdc-hero__amount">{kopExactLabel(income)}</span>
         </section>
@@ -124,7 +124,7 @@ function TaxiDriverCompletedState({
         {/* TaxiDriverMoneySummary: три ячейки через вертикальные разделители 1×64. */}
         <section className="tdc-money appear" style={{ "--i": 2 } as React.CSSProperties}>
           <div className="tdc-money__cell">
-            <small>{appText("Заплатил", "Түләне")}</small>
+            <small>{appText("Сумма для пассажира", "Пассажир өсөн сумма")}</small>
             <strong>{kopExactLabel(passengerPayKop(order))}</strong>
           </div>
           <span className="tdc-money__div" aria-hidden />
