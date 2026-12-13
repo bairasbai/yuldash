@@ -5,6 +5,7 @@ import com.yuldash.app.rideshareRubToKop
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,18 +17,18 @@ class FixedDetourContributionTest {
                 FixedDetourContribution(DetourContributionScope.Pickup, 32),
                 FixedDetourContribution(DetourContributionScope.Dropoff, 0),
             ),
-            parseDetourState(response(row("pickup", share = 32), row("dropoff", share = 0))).fixedContributions,
+            parseDetourState(response(row("pickup", share = 32), row("dropoff", share = 0))).fixedContributions.shares,
         )
         assertEquals(
             listOf(FixedDetourContribution(DetourContributionScope.Both, Int.MAX_VALUE)),
             parseDetourState(response(row("dropoff", "pickup", share = Int.MAX_VALUE, maximum = Int.MAX_VALUE)))
-                .fixedContributions,
+                .fixedContributions.shares,
         )
     }
 
     @Test
     fun absentIncompleteOrUnverifiedSharesStayHidden() {
-        assertTrue(parseDetourState(JSONObject()).fixedContributions.isEmpty())
+        assertTrue(parseDetourState(JSONObject()).fixedContributions.shares.isEmpty())
         val invalid = listOf(
             row("pickup").put("minimum_status", "shortfall"),
             row("pickup").put("minimum_status", "unknown"),
@@ -45,22 +46,22 @@ class FixedDetourContributionTest {
             row(),
         )
         invalid.forEach { value ->
-            assertTrue(value.toString(), parseDetourState(response(value)).fixedContributions.isEmpty())
+            assertTrue(value.toString(), parseDetourState(response(value)).fixedContributions.shares.isEmpty())
         }
         val unrelated = response(row("pickup", "dropoff"))
         unrelated.getJSONObject("agreements").remove("dropoff")
-        assertTrue(parseDetourState(unrelated).fixedContributions.isEmpty())
+        assertTrue(parseDetourState(unrelated).fixedContributions.shares.isEmpty())
     }
 
     @Test
     fun contradictorySharesAreNotDisplayedTwice() {
         assertTrue(
             parseDetourState(response(row("pickup", share = 32), row("pickup", share = 40)))
-                .fixedContributions.isEmpty(),
+                .fixedContributions.shares.isEmpty(),
         )
         assertTrue(
             parseDetourState(response(row("pickup", "dropoff"), row("dropoff")))
-                .fixedContributions.isEmpty(),
+                .fixedContributions.shares.isEmpty(),
         )
     }
 
@@ -68,6 +69,46 @@ class FixedDetourContributionTest {
     fun contributionFormattingKeepsZeroAndTheFullIntegerRange() {
         assertEquals("0 ₽", kopToRub(rideshareRubToKop(0L)))
         assertEquals("2 147 483 647 ₽", kopToRub(rideshareRubToKop(Int.MAX_VALUE.toLong())))
+    }
+
+    @Test
+    fun emptyArrayEnablesReadingAndAbsentOrMalformedFieldDisablesIt() {
+        assertFalse(parseDetourState(JSONObject()).fixedContributions.enabled)
+        assertFalse(parseDetourState(response().put("contributions", JSONObject.NULL)).fixedContributions.enabled)
+        assertFalse(parseDetourState(response().put("contributions", JSONObject())).fixedContributions.enabled)
+        val waiting = parseDetourState(response()).fixedContributions
+        assertTrue(waiting.enabled)
+        assertTrue(waiting.shares.isEmpty())
+    }
+
+    @Test
+    fun refreshKeepsKnownRightWithoutStaleMoneyUntilOffIsRead() {
+        val off = parseDetourState(JSONObject()).fixedContributions
+        val waiting = parseDetourState(response()).fixedContributions
+        val ready = parseDetourState(response(row("pickup"))).fixedContributions
+        assertFalse(off.afterRefresh(observed = null, failed = true).enabled)
+        assertEquals(ready, waiting.afterRefresh(ready, failed = false))
+        assertEquals(waiting, ready.afterRefresh(observed = null, failed = true))
+        assertEquals(waiting, off.afterRefresh(ready, failed = true))
+        assertEquals(off, ready.afterRefresh(off, failed = false))
+    }
+
+    @Test
+    fun onlyCompleteAndCurrentAgreementsAuthorizeAContribution() {
+        val invalid = listOf(
+            agreement(" ").put("proposal_version", 1),
+            agreement("x".repeat(41)),
+            agreement("valid").put("proposal_version", "1"),
+            agreement("valid").put("proposal_version", 1.5),
+            agreement("valid").put("proposal_version", Int.MAX_VALUE.toLong() + 1),
+            agreement("valid").put("fallback", ""),
+            agreement("valid").put("confirmed_at", JSONObject.NULL),
+        )
+        invalid.forEach { term ->
+            val response = response(row("pickup"))
+            response.getJSONObject("agreements").put("pickup", term)
+            assertTrue(term.toString(), parseDetourState(response).fixedContributions.shares.isEmpty())
+        }
     }
 
     private fun response(vararg contributions: JSONObject): JSONObject =

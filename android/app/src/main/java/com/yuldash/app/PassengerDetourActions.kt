@@ -414,7 +414,7 @@ private fun passengerDetourContent(
                     }
                     if (summary != null) {
                         if (authorized && showFixedContributions && target.status == "confirmed" && target.onboardAt == null) {
-                            FixedDetourContributionRows(summary.fixedContributions)
+                            FixedDetourContributionRows(summary.fixedContributions.shares)
                         }
                         if (retry == null && (cap == null || summary.capMode == DetourCapMode.Off)) AppButton(
                             text = appText("Обновить заезд", "Өҫтәмә инеүҙе яңыртыу"),
