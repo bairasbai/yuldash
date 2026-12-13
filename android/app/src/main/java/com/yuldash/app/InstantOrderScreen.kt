@@ -702,7 +702,12 @@ private fun taxiPromoHonestText(): String = appText(
  * Скидки нет → карточка не рисуется вовсе: обычному заказу лишняя плашка только мешает.
  */
 @Composable
-internal fun TaxiPromoPayRow(order: InstantOrderDto, forDriver: Boolean, modifier: Modifier = Modifier) {
+internal fun TaxiPromoPayRow(
+    order: InstantOrderDto,
+    forDriver: Boolean,
+    modifier: Modifier = Modifier,
+    waitingShownSeparately: Boolean = false,
+) {
     if (!order.hasPromoDiscount) return
     val savedText = formatTaxiKop(order.promoDiscountKop)
     Surface(color = CanonMint, shape = CanonItemShape, modifier = modifier.fillMaxWidth()) {
@@ -714,6 +719,9 @@ internal fun TaxiPromoPayRow(order: InstantOrderDto, forDriver: Boolean, modifie
                     if (forDriver) appText(
                         "Пассажир отдаёт на руки ${formatTaxiKop(order.passengerPayKop)}",
                         "Пассажир ҡулға ${formatTaxiKop(order.passengerPayKop)} бирә",
+                    ) else if (waitingShownSeparately) appText(
+                        "За поездку без ожидания: ${formatTaxiKop(order.passengerPayKop)}",
+                        "Сәфәр өсөн (көтөүһеҙ): ${formatTaxiKop(order.passengerPayKop)}",
                     ) else appText(
                         "К оплате водителю ${formatTaxiKop(order.passengerPayKop)}",
                         "Йөрөтөүсегә түләргә ${formatTaxiKop(order.passengerPayKop)}",
@@ -4167,9 +4175,10 @@ internal fun InstantDriverEnRouteCard(
                 }
                 // Сколько отдать водителю. Раньше в активном заказе суммы не было вообще: человек
                 // садился в машину и вспоминал цену по памяти, а со скидкой по промокоду это
-                // прямой спор на дороге. Показываем ровно то, что уходит из рук.
+                // прямой спор на дороге. Зафиксированное ожидание показываем отдельной суммой.
+                val hasRecordedWait = order.status == "onboard" && order.waitingFeeKop > 0
                 if (order.hasPromoDiscount) {
-                    TaxiPromoPayRow(order = order, forDriver = false)
+                    TaxiPromoPayRow(order = order, forDriver = false, waitingShownSeparately = hasRecordedWait)
                 } else {
                     Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -4178,7 +4187,8 @@ internal fun InstantDriverEnRouteCard(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    appText("К оплате водителю", "Йөрөтөүсегә түләргә"),
+                                    if (hasRecordedWait) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+                                    else appText("К оплате водителю", "Йөрөтөүсегә түләргә"),
                                     color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,
                                 )
                                 Text(
@@ -4192,6 +4202,15 @@ internal fun InstantDriverEnRouteCard(
                                 fontWeight = FontWeight.Bold,
                             )
                         }
+                    }
+                }
+                if (hasRecordedWait) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = CanonSpace.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(appText("Ожидание", "Көтөү"), style = CanonCaption, color = CanonMuted, modifier = Modifier.weight(1f))
+                        Text(formatTaxiKop(order.waitingFeeKop), style = CanonBody, color = CanonText, fontWeight = FontWeight.Bold)
                     }
                 }
                 // «Я на месте» → живой таймер ожидания (бесплатное окно → платно).

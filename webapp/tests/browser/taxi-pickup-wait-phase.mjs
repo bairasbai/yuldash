@@ -11,8 +11,8 @@ const api = "/__taxi_wait_phase";
 const server = await preview({ root, configFile: false, preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
 const origin = "http://127.0.0.1:" + server.httpServer.address().port;
 const labels = {
-  ru: ["Развернуть панель", "Бесплатное ожидание", "Платное ожидание", "В пути"],
-  ba: ["Панелде йәйеү", "Бушлай көтөү", "Түләүле көтөү", "Юлда"],
+  ru: ["Развернуть панель", "Бесплатное ожидание", "Платное ожидание", "В пути", "Ожидание", "За поездку без ожидания"],
+  ba: ["Панелде йәйеү", "Бушлай көтөү", "Түләүле көтөү", "Юлда", "Көтөү", "Сәфәр өсөн (көтөүһеҙ)"],
 };
 const sample = {
   id: 42, role: "passenger", category: "standard", from_text: "Точка теста А", to_text: "Точка теста Б",
@@ -21,13 +21,19 @@ const sample = {
   waiting_started_at: "2026-12-12T23:00:00", wait_free_min: 5, wait_fee_rub_per_min: 5,
 };
 
-async function run(browser, lang, theme, cold) {
+async function run(browser, lang, theme, scene) {
+  const cold = scene !== "warm";
+  const hasFee = scene !== "zero";
+  const promo = scene === "promo";
   const context = await browser.newContext({
     serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 }, timezoneId: "Asia/Yekaterinburg",
   });
   const page = await context.newPage();
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
-  let order = { ...sample, status: cold ? "onboard" : "arriving", waiting_fee_kop: cold ? 500 : 0 };
+  let order = {
+    ...sample, status: cold ? "onboard" : "arriving", waiting_fee_kop: cold && hasFee ? 500 : 0,
+    promo_discount_kop: promo ? 4000 : 0, passenger_price_kop: promo ? 26000 : 30000,
+  };
   const writes = [];
   const polls = [];
   try {
@@ -62,14 +68,17 @@ async function run(browser, lang, theme, cold) {
     await page.clock.install({ time: new Date(cold ? "2026-12-12T23:07:00Z" : "2026-12-12T23:04:50Z") });
     await page.goto(origin + "/taxi");
     await page.locator("html").evaluate(node => { node.style.fontSize = "130%"; });
-    const [expand, free, paid, aboard] = labels[lang];
+    const [expand, free, paid, aboard, fixedWait, rideOnly] = labels[lang];
     const grip = page.getByRole("button", { name: expand, exact: true });
     await grip.waitFor();
     await grip.press("Enter");
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.equal(await page.locator(".taxi-sheet-scaffold").getAttribute("data-stop"), "full");
     const timer = page.locator(".wait-counter");
+    const waitingLine = page.locator(".info-row").filter({ has: page.getByText(fixedWait, { exact: true }) });
+    const rideLine = page.locator(".info-row").filter({ has: page.getByText(rideOnly, { exact: true }) });
     if (!cold) {
+      assert.equal(await waitingLine.count(), 0);
       assert.match(await timer.innerText(), new RegExp(free));
       await page.clock.fastForward(90000);
       assert.match(await timer.innerText(), new RegExp(paid));
@@ -83,10 +92,26 @@ async function run(browser, lang, theme, cold) {
     assert.equal(await progress.getAttribute("aria-valuetext"), aboard);
     if (!cold) assert.ok(polls.includes("onboard"));
     assert.equal(await timer.count(), 0, "Переданный сервером старт ожидания не включает счётчик после посадки");
-    await page.clock.fastForward(120000);
+    if (hasFee) {
+      assert.equal(await waitingLine.count(), 1, "Фиксированное ожидание видно до чека");
+      assert.equal(await waitingLine.locator(".info-row__v").innerText(), "5 ₽");
+      assert.equal(await rideLine.locator(".info-row__v").innerText(), promo ? "260 ₽" : "300 ₽");
+      await page.clock.fastForward(120000);
+      assert.equal(await waitingLine.locator(".info-row__v").innerText(), "5 ₽");
+      if (!cold) {
+        // После отдельной остановки API присылает накопленное ожидание, не новое ожидание у подъезда.
+        order = { ...order, waiting_fee_kop: 1500 };
+        await page.clock.fastForward(4000);
+        await waitingLine.getByText("15 ₽", { exact: true }).waitFor();
+        assert.equal(await rideLine.locator(".info-row__v").innerText(), promo ? "260 ₽" : "300 ₽");
+      }
+    } else {
+      assert.equal(await waitingLine.count(), 0);
+      assert.equal(await rideLine.count(), 0);
+    }
     assert.equal(await timer.count(), 0);
     assert.deepEqual(writes, []);
-    console.log(lang, theme, cold ? "cold onboard" : "arriving → onboard", "passed");
+    console.log(lang, theme, scene, "passed");
   } finally {
     await context.close();
   }
@@ -100,7 +125,7 @@ try {
   });
   for (const lang of ["ru", "ba"])
     for (const theme of ["light", "dark"])
-      for (const cold of [false, true]) await run(browser, lang, theme, cold);
+      for (const scene of ["warm", "cold", "zero", "promo"]) await run(browser, lang, theme, scene);
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));
