@@ -42,7 +42,12 @@ const reads = {
   "/instant/demand": { zones: [] },
 };
 
-async function run(browser, lang, theme, code, message) {
+const pickupDisclosure = {
+  ru: "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+  ba: "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
+};
+
+async function run(browser, lang, theme, code, message, priceCase) {
   const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 } });
   const writes = [];
   const page = await context.newPage();
@@ -54,6 +59,16 @@ async function run(browser, lang, theme, code, message) {
     category: "standard", payment_method: "cash", price_estimate: 450, options: ["seat_1_4"],
     passenger_rating: 4.9, passenger_trips: 48, promo_discount_kop: 0,
   };
+  if (priceCase) {
+    const knownFee = priceCase === "known_fee" ? 9000 : 0;
+    const promo = priceCase === "pending" ? 3000 : 0;
+    Object.assign(offer, {
+      price_estimate: 500 + knownFee / 100, driver_gross_kop: 50000 + knownFee,
+      driver_net_kop: 48500 + knownFee, driver_fee_kop: 1500, driver_fee_percent: 3,
+      pickup_pending: priceCase === "pending", pickup_fee_kop: knownFee,
+      promo_discount_kop: promo, passenger_price_kop: 50000 + knownFee - promo,
+    });
+  }
   try {
     await context.addInitScript(({ lang, theme, token }) => {
       localStorage.setItem("yuldash.lang", lang);
@@ -92,6 +107,23 @@ async function run(browser, lang, theme, code, message) {
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     const [title, accept, skip] = labels[lang];
     const dialog = page.getByRole("dialog", { name: title, exact: true });
+    if (priceCase) {
+      const body = await dialog.innerText();
+      if (priceCase === "pending") {
+        assert.ok(body.includes(pickupDisclosure[lang]));
+        assert.ok(body.includes(lang === "ru" ? "Без доплаты за подачу: 500" : "Килеп алыу өҫтәмәһенән тыш: 500"));
+        assert.ok(body.includes(lang === "ru" ? "Со скидкой без доплаты: 470" : "Ташлама менән, өҫтәмәһеҙ: 470"));
+        assert.ok(!body.includes(lang === "ru" ? "Пассажир платит 500" : "Пассажир 500 ₽ түләй"));
+      } else {
+        assert.ok(!body.includes(pickupDisclosure[lang]));
+        const known = lang === "ru" ? "Подача: 90" : "Килеп алыу: 90";
+        assert.equal(body.includes(known), priceCase === "known_fee");
+      }
+      assert.equal(await dialog.getByRole("button", { name: accept, exact: true }).isEnabled(), true);
+      assert.deepEqual(writes, []);
+      console.log(lang, theme, priceCase, "pickup disclosure before accept passed");
+      return;
+    }
     await dialog.getByRole("button", { name: accept, exact: true }).click();
     const note = dialog.getByRole("status");
     assert.equal(await note.innerText(), message[lang]);
@@ -111,9 +143,12 @@ try {
     headless: true, executablePath: process.env.CHROMIUM_PATH,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
-  for (const [code, message] of Object.entries(refusals)) {
-    for (const lang of ["ru", "ba"]) {
-      for (const theme of ["light", "dark"]) await run(browser, lang, theme, code, message);
+  for (const lang of ["ru", "ba"]) for (const theme of ["light", "dark"]) {
+    for (const priceCase of ["known_zero", "known_fee", "pending"]) {
+      await run(browser, lang, theme, null, null, priceCase);
+    }
+    if (!process.env.TAXI_PENDING_ONLY) {
+      for (const [code, message] of Object.entries(refusals)) await run(browser, lang, theme, code, message);
     }
   }
 } finally {
