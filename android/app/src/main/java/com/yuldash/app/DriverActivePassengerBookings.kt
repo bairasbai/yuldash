@@ -74,6 +74,8 @@ internal fun rememberDriverActivePassengerBookings(
                         val jointCap = rememberJointDetourCapCard(
                             b.bookingId, boardingOwner, JointCapActor.Driver, authorized = ownerId != null,
                             revision = b.meetingVersion,
+                            showFixedContributions = b.status == "confirmed" && b.boardingUndo.onboardAt == null &&
+                                driverRides.none { ride -> ride.id == b.rideId.toString() && ride.hasDeparted },
                             isCurrent = { latestRidingBookings.any { it.bookingId == b.bookingId && it.rideId == b.rideId } },
                         )
                         jointCap()

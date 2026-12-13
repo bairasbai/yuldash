@@ -65,6 +65,7 @@ internal fun rememberPassengerDetourUi(
     onOpenIncident: ((Int) -> Unit)? = null,
     onShortfallCancel: (() -> Unit)? = null,
     onShortfallJunction: ((ShortfallJunctionTerms) -> Unit)? = null,
+    showFixedContributions: Boolean = true,
     onChanged: () -> Unit,
 ): PassengerDetourUi? {
     if (bookingId == null) return null
@@ -129,7 +130,8 @@ internal fun rememberPassengerDetourUi(
         passengerDetourContent(bookingId, target, owner, fresh != null, ownerResponse, onOpenIncident, isCurrent = {
             screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } == target
         }, onChanged = { if (screenCurrent()) latestChanged() }, onCapRecorded = ::reloadChangedPoint,
-            onShortfallCancel = onShortfallCancel, onShortfallJunction = onShortfallJunction)
+            onShortfallCancel = onShortfallCancel, onShortfallJunction = onShortfallJunction,
+            showFixedContributions = showFixedContributions)
     }
     val jointCap = rememberJointDetourCapCard(
         bookingId, owner, JointCapActor.Passenger, authorized = fresh != null, revision = fresh?.version,
@@ -167,6 +169,7 @@ private fun passengerDetourContent(
     onCapRecorded: () -> Unit,
     onShortfallCancel: (() -> Unit)?,
     onShortfallJunction: ((ShortfallJunctionTerms) -> Unit)?,
+    showFixedContributions: Boolean,
 ): PassengerDetourUi? {
     val scope = rememberCoroutineScope()
     val latestCurrent by rememberUpdatedState(isCurrent)
@@ -410,6 +413,9 @@ private fun passengerDetourContent(
                             style = CanonCaption, color = CanonMuted)
                     }
                     if (summary != null) {
+                        if (authorized && showFixedContributions && target.status == "confirmed" && target.onboardAt == null) {
+                            FixedDetourContributionRows(summary.fixedContributions)
+                        }
                         if (retry == null && (cap == null || summary.capMode == DetourCapMode.Off)) AppButton(
                             text = appText("Обновить заезд", "Өҫтәмә инеүҙе яңыртыу"),
                             style = AppButtonStyle.Secondary, enabled = !locked,

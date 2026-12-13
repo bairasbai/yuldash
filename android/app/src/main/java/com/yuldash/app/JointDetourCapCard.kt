@@ -22,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.FixedDetourContribution
 import com.yuldash.app.data.JointCapAction
 import com.yuldash.app.data.JointCapActor
 import com.yuldash.app.data.JointCapCommand
@@ -43,6 +44,7 @@ internal fun rememberJointDetourCapCard(
     authorized: Boolean,
     revision: Int?,
     sourceScope: JointDetourCapScope? = null,
+    showFixedContributions: Boolean = false,
     isCurrent: () -> Boolean,
 ): @Composable () -> Unit {
     val actions = remember(bookingId, owner, actor) { JointDetourCapActions(bookingId, owner, actor) }
@@ -50,9 +52,11 @@ internal fun rememberJointDetourCapCard(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestCurrent by rememberUpdatedState(isCurrent)
     val latestAuthorized by rememberUpdatedState(authorized)
+    val latestShowFixedContributions by rememberUpdatedState(showFixedContributions)
     val authority = revision to sourceScope
     val latestAuthority by rememberUpdatedState(authority)
     var view by remember(actions, authority) { mutableStateOf<JointCapView>(JointCapView.Unavailable) }
+    var contributions by remember(actions, authority) { mutableStateOf(emptyList<FixedDetourContribution>()) }
     var known by remember(actions, authority) { mutableStateOf(false) }
     var busy by remember(actions) { mutableStateOf(false) }
 
@@ -72,6 +76,7 @@ internal fun rememberJointDetourCapCard(
             }
             if (current()) {
                 view = next
+                if (next == JointCapView.LoadFailed) contributions = emptyList()
                 if (next != JointCapView.Unavailable) known = true
             }
         } finally {
@@ -79,29 +84,40 @@ internal fun rememberJointDetourCapCard(
         }
     }
 
+    suspend fun readCurrent(): JointCapView {
+        var loaded = emptyList<FixedDetourContribution>()
+        val next = actions.read { loaded = it }
+        if (current() && actor == JointCapActor.Driver && next != JointCapView.LoadFailed) contributions = loaded
+        return next
+    }
+
     fun refresh() {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { update(actions::read) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { update(::readCurrent) }
     }
 
     LaunchedEffect(actions, authorized, authority) {
         if (authorized) {
             snapshotFlow { busy }.first { !it }
-            update(actions::read)
+            update(::readCurrent)
         }
     }
     LaunchedEffect(actions, authorized, authority, lifecycle) {
         if (authorized) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 delay(JOINT_CAP_REFRESH_MS)
-                if (view is JointCapView.Current) update(actions::read)
+                if (view is JointCapView.Current || (latestShowFixedContributions && contributions.isNotEmpty())) {
+                    update(::readCurrent)
+                }
             }
         }
     }
     return {
         val drawn = view
-        if (current() && (known || drawn is JointCapView.Current || drawn == JointCapView.Saved)) {
+        val showJoint = known || drawn is JointCapView.Current || drawn == JointCapView.Saved
+        val shownContributions = contributions.takeIf { latestShowFixedContributions }.orEmpty()
+        if (current() && (showJoint || shownContributions.isNotEmpty())) {
             TripAuthorityContent(::current) {
-                JointDetourCapContent(drawn, actor, busy, onRefresh = ::refresh) { command ->
+                JointDetourCapContent(drawn, actor, busy, showJoint, shownContributions, onRefresh = ::refresh) { command ->
                     val shown = view as? JointCapView.Current
                     if (shown == drawn && shown?.permits(command, Instant.now()) == true && !busy && current()) {
                         scope.launch(start = CoroutineStart.UNDISPATCHED) { update { actions.send(command, shown.retry, ::current) } }
@@ -117,10 +133,13 @@ private fun JointDetourCapContent(
     view: JointCapView,
     actor: JointCapActor,
     busy: Boolean,
+    showJoint: Boolean,
+    contributions: List<FixedDetourContribution>,
     onRefresh: () -> Unit,
     onAction: (JointCapCommand) -> Unit,
 ) {
-    if (view == JointCapView.Unavailable && !busy) return
+    val drawJoint = showJoint && (view != JointCapView.Unavailable || busy)
+    if (!drawJoint && contributions.isEmpty()) return
     val status = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     val available = view as? JointCapView.Current
     val state = available?.state
@@ -151,6 +170,8 @@ private fun JointDetourCapContent(
             Modifier.fillMaxWidth().padding(CanonSpace.lg),
             verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
         ) {
+            FixedDetourContributionRows(contributions)
+            if (!drawJoint) return@Column
             Text(
                 appText("Посадка", "Ултырыу") + " · " + appText("Высадка", "Төшөү"),
                 style = CanonCaption, color = CanonMuted,

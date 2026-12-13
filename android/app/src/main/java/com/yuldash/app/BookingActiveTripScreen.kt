@@ -610,7 +610,8 @@ internal fun BookingScreen(
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { bookingCancelled && details?.role == "passenger" }, detailsSession, ::isBookingDisplayCurrent)
     val detourUi = rememberPassengerDetourUi(bookingId, detailsSession, {
         currentOwnBookingDetails(currentBookingParentDetails(bookingId?.let { OfflineTripSnapshots.projection(it)?.details }, bookingId, ride))
-    }, ::isBookingDisplayCurrent, onOpenIncident = onOpenDetourIncident) { detailsReload++ }
+    }, ::isBookingDisplayCurrent, onOpenIncident = onOpenDetourIncident,
+        showFixedContributions = !displayRide.hasDeparted) { detailsReload++ }
     Scaffold(
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Детали поездки", "Сәфәр тураһында"), onBack) },
@@ -1930,6 +1931,7 @@ internal fun ActiveTripContent(
         onOpenIncident = onOpenDetourIncident,
         onShortfallCancel = passengerTripCancellation?.takeUnless { it.blocked }?.openShortfall,
         onShortfallJunction = passengerTripCancellation?.takeUnless { it.blocked }?.openJunction,
+        rideHasDeparted = ride?.hasDeparted == true,
     ) { voiceScope.launch { loadTripDetails() } }
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }

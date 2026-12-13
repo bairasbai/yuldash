@@ -16,6 +16,14 @@ internal data class DetourAgreement(
     val fulfilledAt: String?,
 )
 
+internal enum class DetourContributionScope(val sides: Set<String>) {
+    Pickup(setOf("pickup")),
+    Dropoff(setOf("dropoff")),
+    Both(setOf("pickup", "dropoff")),
+}
+
+internal data class FixedDetourContribution(val scope: DetourContributionScope, val shareRubles: Int)
+
 internal data class DetourState(
     val fallbacks: Map<String, String>,
     val agreements: Map<String, DetourAgreement>,
@@ -30,6 +38,7 @@ internal data class DetourState(
     val shortfallCancelAvailable: Boolean = false,
     val shortfallJunctionPreviewEnabled: Boolean = false,
     val shortfallJunctionSides: List<String>? = null,
+    val fixedContributions: List<FixedDetourContribution> = emptyList(),
 )
 
 internal fun parseDetourState(body: JSONObject): DetourState {
@@ -45,17 +54,18 @@ internal fun parseDetourState(body: JSONObject): DetourState {
     val answers = body.optJSONObject("owner_answers").takeIf { requiresOwnerContact }
     val junctionSides = body.optJSONArray("shortfall_junction_sides")
     val junctionKinds = List(junctionSides?.length() ?: 0) { junctionSides?.opt(it) }
+    val currentAgreements = detourKinds.mapNotNull { kind ->
+        val term = agreements?.optJSONObject(kind) ?: return@mapNotNull null
+        val id = term.nonBlank("proposal_id") ?: return@mapNotNull null
+        val version = term.optInt("proposal_version")
+        if (version < 1) return@mapNotNull null
+        val fallback = term.nonBlank("fallback") ?: return@mapNotNull null
+        val confirmedAt = term.nonBlank("confirmed_at") ?: return@mapNotNull null
+        kind to DetourAgreement(id, version, fallback, confirmedAt, term.nonBlank("fulfilled_at"))
+    }.toMap()
     return DetourState(
         fallbacks = names("fallbacks"),
-        agreements = detourKinds.mapNotNull { kind ->
-            val term = agreements?.optJSONObject(kind) ?: return@mapNotNull null
-            val id = term.nonBlank("proposal_id") ?: return@mapNotNull null
-            val version = term.optInt("proposal_version")
-            if (version < 1) return@mapNotNull null
-            val fallback = term.nonBlank("fallback") ?: return@mapNotNull null
-            val confirmedAt = term.nonBlank("confirmed_at") ?: return@mapNotNull null
-            kind to DetourAgreement(id, version, fallback, confirmedAt, term.nonBlank("fulfilled_at"))
-        }.toMap(),
+        agreements = currentAgreements,
         requestFallbacks = names("request_fallbacks"),
         fulfillable = detourKinds.filter { it in kinds }.toSet(),
         boardingAt = body.nonBlank("boarding_at"),
@@ -74,7 +84,31 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         shortfallJunctionPreviewEnabled = body.opt("shortfall_junction_preview_enabled") == true,
         shortfallJunctionSides = detourKinds.filter { it in junctionKinds }
             .takeIf { body.has("shortfall_junction_sides") },
+        fixedContributions = parseFixedDetourContributions(body, currentAgreements.keys),
     )
+}
+
+private fun parseFixedDetourContributions(body: JSONObject, agreements: Set<String>): List<FixedDetourContribution> {
+    val rows = body.optJSONArray("contributions") ?: return emptyList()
+    val contributions = (0 until rows.length()).mapNotNull { index ->
+        val row = rows.optJSONObject(index) ?: return@mapNotNull null
+        row.fixedDetourContribution(agreements)
+    }
+    val coveredSides = contributions.flatMap { it.scope.sides }
+    return contributions.takeIf { coveredSides.size == coveredSides.toSet().size }.orEmpty()
+}
+
+private fun JSONObject.fixedDetourContribution(agreements: Set<String>): FixedDetourContribution? {
+    if (opt("minimum_status") != "met" || opt("split_available") != true) return null
+    val maximum = opt("maximum_rubles") as? Int ?: return null
+    val share = opt("share_rubles") as? Int ?: return null
+    if (share !in 0..maximum) return null
+    val rawSides = optJSONArray("sides") ?: return null
+    if (rawSides.length() !in 1..2) return null
+    val sides = List(rawSides.length()) { rawSides.opt(it) as? String ?: return null }.toSet()
+    if (sides.size != rawSides.length() || !agreements.containsAll(sides)) return null
+    val scope = DetourContributionScope.entries.firstOrNull { it.sides == sides } ?: return null
+    return FixedDetourContribution(scope, share)
 }
 
 private fun JSONObject.nonBlank(key: String): String? =
