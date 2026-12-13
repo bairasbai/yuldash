@@ -1656,7 +1656,9 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         if booking.status == BookingStatus.pending and not ride_seats.holds_seat(booking):
             raise herr(409, "Сначала подтверди заявку.", "Тәүҙә заявканы раҫла.",
                        code="manual_booking_not_confirmed")
-        rideshare_detour.require_completion(booking)
+        review_unanswered = rideshare_detour_cases.can_review_at_completion(booking, ride)
+        if not review_unanswered:
+            rideshare_detour.require_completion(booking)
         # Только начавшаяся поездка, иначе поддельное завершение рисовало бы бейдж доверия.
         if ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
@@ -1664,12 +1666,17 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
                        code="trip_not_started" if keyed else None)
         # Решение принимает БД, а не прочитанный выше ORM-объект: другой запрос уже мог
         # завершить или отменить бронь. Побочные действия выполняет только выигравший переход.
+        now = utcnow()
         moved = session.execute(update(Booking).where(
             Booking.id == booking.id,
             Booking.status.notin_((BookingStatus.done, BookingStatus.cancelled)),
             Booking.schedule_offer_state.is_distinct_from("pending"),
-        ).values(status=BookingStatus.done, done_at=utcnow(), driver_phase="",
+        ).values(status=BookingStatus.done, done_at=now, driver_phase="",
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
+        case_notices = []
+        if moved and review_unanswered:
+            session.refresh(booking)
+            case_notices = rideshare_detour_cases.stage_completion_cases(session, booking, ride, now)
         if not keyed:
             session.commit()
         session.refresh(booking)
@@ -1679,11 +1686,14 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
                     return idempotency.booking_applied(session, booking, ride, user.id)
                 return {"ok": True, "status": "done"}
             raise herr(409, "Поездка не активна", "Сәфәр актив түгел", code="trip_inactive" if keyed else None)
+        def after_commit():
+            for notice in case_notices:
+                send_recorded_notification(session, notice)
+            _notify_driver_done(session, booking, ride)
+
         if keyed:
-            return idempotency.booking_applied(
-                session, booking, ride, user.id, after_commit=lambda: _notify_driver_done(session, booking, ride),
-            )
-        _notify_driver_done(session, booking, ride)
+            return idempotency.booking_applied(session, booking, ride, user.id, after_commit=after_commit)
+        after_commit()
         return {"ok": True, "status": "done"}
     # «выехал/подъезжает» бессмысленны на мёртвой броне — иначе push «Водитель выехал» по отменённой/завершённой.
     if booking.status in (BookingStatus.cancelled, BookingStatus.done):

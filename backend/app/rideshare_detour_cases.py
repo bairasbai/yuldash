@@ -11,11 +11,13 @@ from sqlmodel import Session, select
 from . import rideshare_detour
 from .cancel_reason_text import DETOUR_EMERGENCY_TEXT
 from .errors import herr
-from .models import Booking, BookingStatus, Incident, Ride
+from .models import Booking, BookingStatus, Incident, Notification, Ride
+from .services import stage_notification
 from .timeutil import utcnow
 from .visibility import PROBLEM_REPORT_WINDOW
 
 INCIDENT_TYPE = "rideshare_agreed_detour"
+AUTOMATIC_REPORTER_ROLE = "system"
 CONFIRMED = "detour_violation_confirmed"
 
 
@@ -43,6 +45,52 @@ def _digest(value: str) -> str:
 
 def case_key(booking: Booking, reference: DetourReference) -> str:
     return _digest(f"{booking.id}:{reference.kind}:{reference.proposal_version}")
+
+
+def opened_on_completion(incident: Incident) -> bool:
+    return incident.type == INCIDENT_TYPE and incident.reporter_role == AUTOMATIC_REPORTER_ROLE
+
+
+def case_owner_id(session: Session, incident: Incident) -> int | None:
+    if not opened_on_completion(incident):
+        return incident.reporter_id
+    booking = session.get(Booking, incident.booking_id) if incident.booking_id is not None else None
+    return booking.passenger_id if booking is not None else None
+
+
+def can_review_at_completion(booking: Booking, ride: Ride) -> bool:
+    return (bool(booking.traveler_name) and booking.onboard_at is not None and ride.actual_departed_at is not None)
+
+
+def stage_completion_cases(session: Session, booking: Booking, ride: Ride, now: datetime) -> list[Notification]:
+    """Record missing confirmations under the completion transaction's ride and booking locks."""
+    if not can_review_at_completion(booking, ride):
+        return []
+    notices = []
+    for kind, term in rideshare_detour.visible_agreements(booking).items():
+        if term.get("fulfilled_at") is not None:
+            continue
+        reference = DetourReference(kind=kind, proposal_id=term["proposal_id"], proposal_version=term["proposal_version"])
+        key = case_key(booking, reference)
+        existing = session.exec(select(Incident).where(Incident.detour_key == key)).first()
+        if existing is not None:
+            require_same_proposal(existing, reference)
+            continue
+        incident = Incident(
+            booking_id=booking.id, respondent_id=ride.driver_id, type=INCIDENT_TYPE,
+            reporter_role=AUTOMATIC_REPORTER_ROLE, status="under_review", detour_key=key,
+            detour_context_json=snapshot(booking, ride, reference, now),
+        )
+        session.add(incident)
+        session.flush()
+        for party_id in (booking.passenger_id, ride.driver_id):
+            notices.append(stage_notification(
+                session, party_id, "safety", "Заезд требует проверки", "Өҫтәмә инеүҙе тикшерергә кәрәк",
+                "Поездка закончилась. По заезду открыто обращение.",
+                "Сәфәр тамамланды. Өҫтәмә инеү буйынса мөрәжәғәт асылды.",
+                ref_kind="incident", ref_id=incident.id,
+            ))
+    return notices
 
 
 def _require_current(matches: bool) -> None:

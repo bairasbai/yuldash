@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 from sqlmodel import Session, select
@@ -11,7 +12,9 @@ from app.config import settings
 from app.db import engine
 from app.incident_escalate import escalate_silent_incidents
 from app.models import Booking, BookingStatus, Incident, Notification, Ride, SafetyProfile, UserRole
-from app.rideshare_detour_cases import CONFIRMED, INCIDENT_TYPE
+from app.rideshare_detour_cases import (
+    AUTOMATIC_REPORTER_ROLE, CONFIRMED, INCIDENT_TYPE, DetourReference, case_key, snapshot,
+)
 from app.timeutil import utcnow
 from app.visibility import PROBLEM_REPORT_WINDOW
 from test_cancel_in_transit_honest import _board
@@ -53,6 +56,96 @@ def _notice_count(iid):
         return len(session.exec(select(Notification.id).where(
             Notification.ref_kind == "incident", Notification.ref_id == iid,
         )).all())
+
+
+@pytest.fixture
+def automatic_case(client, two_detours):
+    driver, owner, rid, bid = two_detours
+    form = _form(client, driver, owner, bid, "dropoff")
+    _board(client, driver, bid)
+    _depart(client, driver, rid)
+    with Session(engine) as session:
+        now = utcnow()
+        booking = session.get(Booking, bid)
+        booking.traveler_name = "Близкий пассажир"
+        booking.status = BookingStatus.done
+        booking.done_at = now
+        ride = session.get(Ride, rid)
+        ref = DetourReference.model_validate(form["detour"])
+        incident = Incident(
+            booking_id=bid, respondent_id=driver["id"], type=INCIDENT_TYPE,
+            reporter_role=AUTOMATIC_REPORTER_ROLE, status="under_review", detour_key=case_key(booking, ref),
+            detour_context_json=snapshot(booking, ride, ref, now),
+        )
+        session.add(incident)
+        session.commit()
+        return driver, owner, form, incident.id
+
+
+def test_automatic_case_owner_sees_case_and_can_attach_one_statement(client, automatic_case, user_factory, monkeypatch):
+    driver, owner, form, iid = automatic_case
+    stranger = user_factory("Посторонний")
+    moderator = user_factory("Модератор", role=UserRole.admin)
+    link = f"/incidents/{iid}"
+    case = client.get(link, headers=owner["auth"]).json()
+    assert case["id"] == iid and case["my_role"] == "reporter"
+    assert case["reporter_role"] == AUTOMATIC_REPORTER_ROLE and case["description"] == ""
+    assert case["detour_revision"] == 0
+    assert client.get(link, headers=driver["auth"]).json()["my_role"] == "respondent"
+    assert client.get(link, headers=moderator["auth"]).json()["my_role"] == "admin"
+    assert client.get(link, headers=stranger["auth"]).status_code == 403
+    for actor in (owner, driver):
+        assert iid in [item["id"] for item in client.get("/incidents/mine", headers=actor["auth"]).json()]
+    assert iid not in [item["id"] for item in client.get("/incidents/mine", headers=stranger["auth"]).json()]
+    assert _file(client, stranger, form).status_code == 403
+    assert _file(client, driver, form).status_code == 403
+
+    owner_photo = f"/secure/evidence/{owner['id']}_owner.jpg"
+    driver_photo = f"/secure/evidence/{driver['id']}_driver.jpg"
+    monkeypatch.setattr("app.routers.incidents.get_storage", lambda: SimpleNamespace(
+        exists=lambda item: item in {f"evidence/{owner['id']}_owner.jpg", f"evidence/{driver['id']}_driver.jpg"},
+        is_remote=True, url=lambda _: "/fixture-photo",
+    ))
+    assert _file(client, owner, dict(form, evidence_urls=[driver_photo])).status_code == 403
+    assert client.get(link, headers=owner["auth"]).json() == case
+    supplied = dict(form, evidence_urls=[owner_photo])
+    response = _file(client, owner, supplied)
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert (updated["id"], updated["detour_revision"], updated["description"]) == (iid, 1, form["description"])
+    assert updated["detour_context"] == case["detour_context"]
+    assert updated["reporter_role"] == AUTOMATIC_REPORTER_ROLE and updated["evidence_urls"] == [owner_photo]
+    assert _file(client, owner, supplied).json() == updated
+    changed = _file(client, owner, dict(form, description="Другой текст."))
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "detour_case_owner_statement_saved"
+    assert client.get(link, headers=owner["auth"]).json() == updated
+
+    reply = _change(client, driver, iid, "respond", statement="Дорога была закрыта",
+                    expected_detour_revision=1, evidence_urls=[driver_photo])
+    assert reply.status_code == 200 and reply.json()["detour_revision"] == 2
+    for actor in (owner, driver, moderator):
+        for photo in (owner_photo, driver_photo):
+            assert client.get(photo, headers=actor["auth"], follow_redirects=False).status_code == 307
+    assert client.get(driver_photo, headers=stranger["auth"], follow_redirects=False).status_code == 403
+
+    deliveries = []
+    monkeypatch.setattr("app.routers.incidents.send_recorded_notification",
+                        lambda _, notice: deliveries.append(notice.user_id))
+    monkeypatch.setattr("app.routers.incidents.notify_admin_telegram", lambda _: None)
+    resolution = _decision(client, moderator, iid, 2, confirmed=False)
+    assert resolution.status_code == 200 and resolution.json()["detour_revision"] == 3
+    assert deliveries == [owner["id"], driver["id"]]
+    assert _file(client, owner, supplied).json()["detour_revision"] == 3
+    assert _file(client, owner, dict(form, description="Позднее пояснение.")).status_code == 409
+    appeal = _change(client, owner, iid, "appeal", text="Сверьте факты.", expected_detour_revision=3)
+    assert appeal.status_code == 200 and appeal.json()["detour_revision"] == 4
+    assert _change(client, stranger, iid, "appeal", text="Сверьте факты.", expected_detour_revision=4).status_code == 403
+    with Session(engine) as session:
+        cases = session.exec(select(Incident).where(Incident.booking_id == form["booking_id"])).all()
+        assert len(cases) == 1 and cases[0].reporter_id is None and cases[0].compensation_kop == 0
+        assert set(session.exec(select(Notification.user_id).where(
+            Notification.ref_kind == "incident", Notification.ref_id == iid,
+        ))) == {owner["id"], driver["id"]}
 
 
 def test_access_exact_agreement_and_replay_after_emergency(client, two_detours, user_factory, monkeypatch):
@@ -97,6 +190,7 @@ def test_access_exact_agreement_and_replay_after_emergency(client, two_detours, 
 
     monkeypatch.setattr(settings, "safety_incidents_per_hour", 0)
     assert _file(client, passenger, pickup).json() == case
+    assert _file(client, passenger, dict(pickup, description="Новый текст.")).json() == case
     assert _notice_count(iid) == 1
     ordinary = dict(pickup, type="route_detour")
     ordinary.pop("detour")

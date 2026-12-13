@@ -33,7 +33,7 @@ from ..models import (Booking, BookingStatus, DriverProfile, MedicalPartner, Rid
                       RideStatus, TextFlag, User, UserRole)
 from .. import workday as workday_mod
 from .. import meeting_points, ride_stop_edit
-from .. import (ride_seats, rideshare_detour, rideshare_disruption, rideshare_feed_rank,
+from .. import (ride_seats, rideshare_detour, rideshare_detour_cases, rideshare_disruption, rideshare_feed_rank,
                 rideshare_pilot_route, rideshare_replacement)
 from ..ride_stops import MAX_STOPS, parse_stops, split_raw
 from ..rideshare_participation import require_available_for_another_ride, require_codriver_schedule_unchanged
@@ -2019,7 +2019,8 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
     affected = _live_bookings(session, ride_id)
     if user.id == ride.driver_id:
         for booking in affected:
-            rideshare_detour.require_completion(booking)
+            if not rideshare_detour_cases.can_review_at_completion(booking, ride):
+                rideshare_detour.require_completion(booking)
     now = utcnow()
     schedule_notices = ride_reschedule.expire_bookings(session, ride, affected, now)
     for booking in affected:
@@ -2029,6 +2030,7 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
     session.add(ride)
     completed: list[Booking] = []
     dropped: list[Booking] = []      # брони, которые водитель так и не подтвердил
+    case_notices = []
     for b in affected:
         if b.status == BookingStatus.cancelled:
             continue
@@ -2051,20 +2053,24 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
             b.status = BookingStatus.done
             b.done_at = now   # от неё — окно «Сообщить о проблеме» пассажира (bookings.problem_report_left)
             completed.append(b)
+            case_notices.extend(rideshare_detour_cases.stage_completion_cases(session, b, ride, now))
         session.add(b)
     if keyed:
         session.flush()
         return idempotency.Applied(
             ride.id, ride.created_at, idempotency.ride_command_dto(session, ride),
-            lambda: _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices),
+            lambda: _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices, case_notices),
         )
     session.commit()
-    _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices)
+    _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices, case_notices)
     return _ride_terminal_result(session, ride, keyed)
 
 
 def _notify_ride_completed(session: Session, ride: Ride, affected: list[Booking],
-                           completed: list[Booking], dropped: list[Booking], schedule_notices: list) -> None:
+                           completed: list[Booking], dropped: list[Booking], schedule_notices: list,
+                           case_notices: list) -> None:
+    for notice in case_notices:
+        send_recorded_notification(session, notice)
     ride_reschedule.deliver(session, schedule_notices)
     for b in affected:
         trip_wake.poke(b.id)             # каналы координат этих броней закрываются сразу

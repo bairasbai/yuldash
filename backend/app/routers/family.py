@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from .. import idempotency, meeting_points, trip_wake
+from .. import idempotency, meeting_points, ride_reschedule, rideshare_detour_cases, trip_wake
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -24,7 +24,8 @@ from ..models import (
 from ..rating_service import apply_rating, booking_rating_open, guard_rating_window
 from ..security import SMS_PHONE_RE, current_user, normalize_guardian_phone
 from ..services import (pick_lang, sms_lang_of, booking_and_ride_for_user,
-                        lock_booking_and_ride_for_user, may_send_family_sms, push_bilingual, send_text)
+                        lock_booking_and_ride_for_user, may_send_family_sms, push_bilingual,
+                        send_recorded_notification, send_text)
 from ..timeutil import utcnow
 # Планку «завершить можно только начавшуюся поездку» держим одну на оба пути к переходу
 # (водительский в bookings.py и пассажирский здесь) — иначе они разъедутся при первой же правке.
@@ -479,6 +480,8 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
     # Очередь могла прочитать «в пути» до отмены/исправления посадки. Перечитываем под теми
     # же локами Ride→Booking, что у отмены: закрытая поездка не сообщает близким «доехал».
     if not keyed:
+        if body.status == "done" and booking.traveler_name:
+            ride_reschedule.lock_sqlite_ride(session, booking.ride_id)
         ride = session.exec(select(Ride).where(Ride.id == booking.ride_id)
                             .with_for_update().execution_options(populate_existing=True)).first()
         booking = session.exec(select(Booking).where(Booking.id == booking_id)
@@ -498,6 +501,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
     # «Завершил поездку» → реально закрываем бронь на сервере (раньше статус уходил только близким,
     # а бронь висела активной). Идемпотентно: повторный done не открывает новое завершение.
     moved = 0
+    case_notices = []
     if body.status == "done" and booking.status != BookingStatus.done:
         # Пассажир завершает только ПОСЛЕ «Сел» водителя (решение лида по PR #174, 17.10.2026).
         # Иначе та же неявка другой дверью: не пришёл, а после времени выезда сам «завершил»
@@ -523,10 +527,14 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
                        code="trip_not_started" if keyed else None)
         # Условный UPDATE: «Отменить» водителя в ту же секунду (граница окна) или неявка не
         # перепишутся в «завершена» — и наоборот, завершённую не откатит запоздавшая отмена.
+        now = utcnow()
         moved = session.execute(update(Booking).where(
             Booking.id == booking.id, Booking.status == BookingStatus.onboard,
-        ).values(status=BookingStatus.done, done_at=utcnow(),
+        ).values(status=BookingStatus.done, done_at=now,
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
+        if moved and ride is not None and rideshare_detour_cases.can_review_at_completion(booking, ride):
+            session.refresh(booking)
+            case_notices = rideshare_detour_cases.stage_completion_cases(session, booking, ride, now)
         if not keyed:
             session.commit()
         session.refresh(booking)
@@ -541,6 +549,8 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
         def after_commit():
             if moved:
                 trip_wake.poke(booking_id)
+            for notice in case_notices:
+                send_recorded_notification(session, notice)
             try:
                 _send_committed_family_status(session, booking_id, user, body.status, changed)
             finally:
@@ -553,6 +563,8 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
         return idempotency.booking_applied(session, booking, ride, user.id,
                                           after_commit=after_commit if moved or changed else None)
     if moved:
+        for notice in case_notices:
+            send_recorded_notification(session, notice)
         trip_wake.poke(booking.id)
         _reward_passenger_done(session, ride)
     return notify_family_trip_status(session, booking_id, user, body.status)

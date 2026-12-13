@@ -13,7 +13,7 @@ from typing import List, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field, model_serializer
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlmodel import Session, select
 
 from .. import ride_reschedule, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
@@ -197,11 +197,25 @@ def _party_name(session: Session, uid: Optional[int]) -> str:
     return _name(session.get(User, uid))
 
 
+def _incident_party_filter(user_id: int):
+    owned_bookings = select(Booking.id).where(Booking.passenger_id == user_id)
+    automatic_detour = and_(
+        Incident.type == rideshare_detour_cases.INCIDENT_TYPE,
+        Incident.reporter_role == rideshare_detour_cases.AUTOMATIC_REPORTER_ROLE,
+    )
+    return or_(
+        Incident.respondent_id == user_id,
+        and_(~automatic_detour, Incident.reporter_id == user_id),
+        and_(automatic_detour, Incident.booking_id.in_(owned_bookings)),
+    )
+
+
 def _incident_out(session: Session, inc: Incident, viewer: User) -> IncidentOut:
-    if viewer.id == inc.reporter_id:
+    owner_id = rideshare_detour_cases.case_owner_id(session, inc)
+    if viewer.id == owner_id:
         my_role, other_id = "reporter", inc.respondent_id
     elif viewer.id == inc.respondent_id:
-        my_role, other_id = "respondent", inc.reporter_id
+        my_role, other_id = "respondent", owner_id
     else:
         my_role, other_id = "admin", inc.respondent_id
     return IncidentOut(
@@ -345,6 +359,33 @@ def create_incident(
     return inc
 
 
+def _add_detour_owner_statement(session: Session, incident: Incident, body: IncidentIn, owner_id: int) -> None:
+    description = clamp(body.description, 2000)
+    if not description and not body.evidence_urls:
+        return
+    if not description:
+        raise herr(422, "Расскажи, что случилось", "Ни булғанын һөйлә")
+    evidence = incident.evidence_urls
+    if body.evidence_urls is not None:
+        guard_own_evidence(body.evidence_urls, owner_id, already=evidence)
+        evidence = csv_from_urls(body.evidence_urls)
+    if description == incident.description and evidence == incident.evidence_urls:
+        return
+    if incident.status != "under_review":
+        raise herr(409, "По разбору уже принято решение", "Тикшереү буйынса ҡарар ҡабул ителгән инде")
+    if incident.description:
+        # This request can be retried without a revision, so it must not replace an earlier statement.
+        raise herr(409, "Пояснение уже сохранено. Открой обращение.",
+                   "Аңлатма һаҡланған инде. Мөрәжәғәтте ас.", code="detour_case_owner_statement_saved")
+
+    incident.description = description
+    incident.evidence_urls = evidence
+    rideshare_detour_cases.advance(incident, "under_review")
+    session.add(incident)
+    session.commit()
+    record_open_text_flag(moderate_text(description), owner_id, place="incident", ref_id=incident.id, session=session)
+
+
 def _file_detour_case(session: Session, body: IncidentIn, passenger: User) -> IncidentOut:
     if body.booking_id is None or body.detour is None or body.order_id is not None:
         raise herr(422, "Выбери бронь и согласованный заезд.", "Бронде һәм килешелгән өҫтәмә инеүҙе һайла.")
@@ -358,9 +399,15 @@ def _file_detour_case(session: Session, body: IncidentIn, passenger: User) -> In
     key = rideshare_detour_cases.case_key(booking, body.detour)
     existing = session.exec(select(Incident).where(Incident.detour_key == key)).first()
     if existing is not None:
-        if existing.reporter_id != passenger.id or existing.respondent_id != ride.driver_id:
+        automatic = rideshare_detour_cases.opened_on_completion(existing)
+        if automatic:
+            existing = rideshare_detour_cases.lock_case(session, existing.id)
+        owner_id = rideshare_detour_cases.case_owner_id(session, existing)
+        if owner_id != passenger.id or existing.respondent_id != ride.driver_id:
             raise herr(403, "Нет доступа к этому спору", "Был бәхәскә инеү юҡ")
         rideshare_detour_cases.require_same_proposal(existing, body.detour)
+        if automatic:
+            _add_detour_owner_statement(session, existing, body, passenger.id)
         return _incident_out(session, existing, passenger)
 
     description = clamp(body.description, 2000)
@@ -436,7 +483,7 @@ def file_incident(body: IncidentIn, background: BackgroundTasks,
 def my_incidents(user: User = Depends(current_user), session: Session = Depends(get_session)):
     rows = session.exec(
         select(Incident)
-        .where((Incident.reporter_id == user.id) | (Incident.respondent_id == user.id))
+        .where(_incident_party_filter(user.id))
         .order_by(Incident.id.desc())
     ).all()
     return [_incident_out(session, inc, user) for inc in rows]
@@ -447,7 +494,8 @@ def get_incident(incident_id: int, user: User = Depends(current_user), session: 
     inc = session.get(Incident, incident_id)
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
-    if user.id not in (inc.reporter_id, inc.respondent_id) and user.role != UserRole.admin:
+    parties = rideshare_detour_cases.case_owner_id(session, inc), inc.respondent_id
+    if user.role != UserRole.admin and user.id not in parties:
         raise herr(403, "Нет доступа к этому спору", "Был бәхәскә инеү юҡ")
     return _incident_out(session, inc, user)
 
@@ -558,7 +606,7 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
         inc = rideshare_disruption.lock_incident(session, incident_id)
         if inc is None:
             raise herr(404, "Спор не найден", "Бәхәс табылманы")
-    if user.id not in (inc.reporter_id, inc.respondent_id):
+    if user.id not in (rideshare_detour_cases.case_owner_id(session, inc), inc.respondent_id):
         raise herr(403, "Обжаловать может только участник спора", "Тик бәхәс ҡатнашыусыһы ялыу бирә ала")
     # Апелляция — только на ВЫНЕСЕННОЕ решение и только один раз. Без гейтов: «обжаловать» можно
     # было открытый/закрытый спор (перетирая статус), а повторные апелляции спамили админ-канал
@@ -599,7 +647,7 @@ def withdraw_incident(incident_id: int, user: User = Depends(current_user), sess
     inc = session.get(Incident, incident_id)
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
-    if user.id != inc.reporter_id:
+    if user.id != rideshare_detour_cases.case_owner_id(session, inc):
         raise herr(403, "Закрыть спор миром может только заявитель", "Бәхәсте тыныслыҡ менән тик ялыу биреүсе яба ала")
     if inc.type == rideshare_detour_cases.INCIDENT_TYPE:
         raise herr(409, "Обращение по заезду проверит модератор.",
@@ -673,7 +721,7 @@ def _can_view_evidence(session: Session, user_id: int, name: str) -> bool:
     (найдено при переносе экрана посылки в PWA, 13.09.2026). Ищем запись, где юзер — участник
     И имя файла встречается в одном из полей со ссылками."""
     row = session.exec(select(Incident.id).where(
-        or_(Incident.reporter_id == user_id, Incident.respondent_id == user_id),
+        _incident_party_filter(user_id),
         or_(Incident.evidence_urls.contains(name), Incident.respondent_evidence_urls.contains(name)),
     )).first()
     if row is not None:
@@ -773,7 +821,7 @@ def _resolve_detour_case(session: Session, incident_id: int, body: ResolveIn, mo
             "Модератор объяснил решение в обращении.", "Модератор мөрәжәғәттә ҡарарын аңлатты.",
             ref_kind="incident", ref_id=incident_id,
         )
-        for party_id in (inc.reporter_id, inc.respondent_id) if party_id is not None
+        for party_id in (rideshare_detour_cases.case_owner_id(session, inc), inc.respondent_id) if party_id is not None
     ]
     session.commit()
     admin_action(moderator.id, "incident.resolve", incident_id=incident_id, fault=body.fault,

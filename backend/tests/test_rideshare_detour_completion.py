@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+import json
 from threading import Barrier
 
 import pytest
@@ -9,9 +10,10 @@ from sqlmodel import Session, select
 
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, Notification, Ride, RideStatus, UserRole
+from app.models import Booking, BookingStatus, Incident, LedgerEntry, Notification, Payment, Ride, RideStatus, UserRole
 from app.ride_stops import stop_point
 from app.rideshare_detour import agreements
+from app.rideshare_detour_cases import INCIDENT_TYPE
 from app.timeutil import utcnow
 from test_cancel_in_transit_honest import _board
 from test_rideshare_detour_agreement import _agree, _confirm, _propose, trip as agreement_trip
@@ -59,6 +61,32 @@ def _finish(client, actor, rid, bid, whole_ride, versioned):
     if whole_ride:
         return client.post(f"/rides/{rid}{command}/complete", headers=headers)
     return client.post(f"/bookings/{bid}{command}/driver-status", headers=headers, json={"status": "done"})
+
+
+def _prepare_legacy_detour_completion(client, driver, owner, ride_id, booking_id, *, age_boarding=False):
+    _board(client, driver, booking_id)
+    _depart(client, driver, ride_id)
+    with Session(engine) as session:
+        # Earlier versions allowed this combination when the detours were agreed.
+        existing = session.get(Booking, booking_id)
+        existing.traveler_name = "Фактический пассажир"
+        if age_boarding:
+            existing.onboard_at -= timedelta(minutes=6)
+        session.commit()
+    pickup = _evidence(client, owner, booking_id, "pickup")
+    assert _fulfill(client, owner, booking_id, pickup).status_code == 200
+    return _evidence(client, owner, booking_id, "dropoff")
+
+
+def _correct_boarding(client, driver, owner, booking_id):
+    base = f"/bookings/{booking_id}/boarded/undo"
+    undo = client.post(base, headers=driver["auth"])
+    assert undo.status_code == 200 and undo.json()["boarding_undo_request_id"], undo.text
+    confirmed = client.post(base + "/respond", headers=owner["auth"], json={
+        "request_id": undo.json()["boarding_undo_request_id"], "confirm": True,
+    })
+    assert confirmed.status_code == 200 and confirmed.json()["status"] == "confirmed", confirmed.text
+    _board(client, driver, booking_id)
 
 
 @pytest.mark.parametrize("whole_ride", [False, True], ids=["booking", "ride"])
@@ -154,20 +182,131 @@ def test_whole_ride_rejection_does_not_close_other_bookings(client, two_detours,
         )).first() is None
 
 
+@pytest.mark.parametrize("whole_ride", [False, True], ids=["booking", "ride"])
+def test_driver_ends_movement_with_one_case_for_the_unanswered_legacy_detour(
+    client, two_detours, user_factory, whole_ride,
+):
+    driver, owner, ride_id, disputed_id = two_detours
+    ordinary = user_factory("Обычный пассажир")
+    created = client.post("/bookings", headers=ordinary["auth"], json={
+        "ride_id": ride_id, "pickup_stop": "Бурибай", "dropoff_stop": "Акъяр",
+    })
+    assert created.status_code == 200, created.text
+    ordinary_id = created.json()["id"]
+    _confirm(client, driver, ordinary_id)
+    dropoff = _prepare_legacy_detour_completion(client, driver, owner, ride_id, disputed_id)
+
+    def finish(headers, *, keyed: bool):
+        version = "/commands/v1" if keyed else ""
+        if whole_ride:
+            return client.post(f"/rides/{ride_id}{version}/complete", headers=headers)
+        return client.post(f"/bookings/{disputed_id}{version}/driver-status", headers=headers, json={"status": "done"})
+
+    first_key = _keyed(driver)
+    for headers in (first_key, first_key, _keyed(driver)):
+        finished = finish(headers, keyed=True)
+        assert finished.status_code == 200 and finished.json()["status"] == "done", finished.text
+    once_more = finish(driver["auth"], keyed=False)
+    assert once_more.status_code == 200 and once_more.json()["status"] == "done"
+    if not whole_ride:
+        assert client.post(f"/rides/{ride_id}/complete", headers=driver["auth"]).status_code == 200
+
+    late = _fulfill(client, owner, disputed_id, dropoff)
+    assert late.status_code == 409 and late.json()["detail"]["code"] == "detour_fulfillment_onboard"
+    with Session(engine) as session:
+        assert session.get(Ride, ride_id).status == RideStatus.done
+        assert session.get(Booking, ordinary_id).status == BookingStatus.done
+        closed = session.get(Booking, disputed_id)
+        assert closed.status == BookingStatus.done
+        assert agreements(closed)["pickup"]["fulfilled_at"]
+        assert "fulfilled_at" not in agreements(closed)["dropoff"] and not closed.paid
+        case = session.exec(select(Incident).where(
+            Incident.type == INCIDENT_TYPE, Incident.booking_id == disputed_id,
+        )).one()
+        assert (case.status, case.reporter_id, case.reporter_role, case.respondent_id, case.description) == (
+            "under_review", None, "system", driver["id"], "",
+        )
+        evidence = json.loads(case.detour_context_json)
+        assert (evidence["kind"], evidence["passenger_confirmed_at"]) == ("dropoff", None)
+        ids = (ordinary_id, disputed_id)
+        assert not session.exec(select(Payment.id).where(Payment.booking_id.in_(ids))).first()
+        assert not session.exec(select(LedgerEntry.id).where(LedgerEntry.booking_id.in_(ids))).first()
+        assert session.exec(select(Notification).where(
+            Notification.ref_kind == "booking_done", Notification.ref_id == ordinary_id,
+        )).one()
+
+
+@pytest.mark.parametrize("versioned", [False, True], ids=["legacy", "v1"])
+def test_owner_completes_old_detour_trip_without_confirming_detour(client, two_detours, versioned):
+    driver, owner, ride_id, booking_id = two_detours
+    _prepare_legacy_detour_completion(client, driver, owner, ride_id, booking_id, age_boarding=True)
+    command = "/commands/v1" if versioned else ""
+    headers = _keyed(owner) if versioned else owner["auth"]
+    finish = client.post(f"/bookings/{booking_id}{command}/trip-status", headers=headers, json={"status": "done"})
+    assert finish.status_code == 200, finish.text
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        assert booking.status == BookingStatus.done and "fulfilled_at" not in agreements(booking)["dropoff"]
+        cases = session.exec(select(Incident).where(Incident.booking_id == booking_id, Incident.type == INCIDENT_TYPE)).all()
+        assert [json.loads(case.detour_context_json)["kind"] for case in cases] == ["dropoff"]
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+def test_manual_report_and_completion_share_one_legacy_detour_case(client, two_detours):
+    driver, owner, ride_id, booking_id = two_detours
+    dropoff = _prepare_legacy_detour_completion(client, driver, owner, ride_id, booking_id)
+    dropoff.pop("boarding_at")
+    barrier = Barrier(2)
+
+    def report():
+        barrier.wait(timeout=10)
+        return client.post("/incidents", headers=owner["auth"], json={
+            "booking_id": booking_id, "respondent_id": driver["id"], "type": INCIDENT_TYPE,
+            "detour": dropoff, "description": "Пассажир пока не подтвердил высадку.",
+        })
+
+    def finish():
+        barrier.wait(timeout=10)
+        return _finish(client, driver, ride_id, booking_id, whole_ride=True, versioned=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(report), pool.submit(finish)]
+        responses = [request.result(timeout=20) for request in requests]
+    assert all(response.status_code == 200 for response in responses), [response.text for response in responses]
+    with Session(engine) as session:
+        first = session.exec(select(Incident).where(Incident.booking_id == booking_id, Incident.type == INCIDENT_TYPE)).one()
+        assert first.id == responses[0].json()["id"] and first.description == "Пассажир пока не подтвердил высадку."
+        assert session.get(Booking, booking_id).status == BookingStatus.done
+
+
+def test_late_answer_to_old_boarding_preserves_the_open_detour_case(client, two_detours):
+    driver, owner, ride_id, booking_id = two_detours
+    previous = _prepare_legacy_detour_completion(client, driver, owner, ride_id, booking_id)
+    _correct_boarding(client, driver, owner, booking_id)
+    pickup = _evidence(client, owner, booking_id, "pickup")
+    assert pickup["boarding_at"] != previous["boarding_at"]
+    assert _fulfill(client, owner, booking_id, pickup).status_code == 200
+    assert _finish(client, driver, ride_id, booking_id, whole_ride=True, versioned=True).status_code == 200
+
+    with Session(engine) as session:
+        key, context, rev = session.exec(select(
+            Incident.detour_key, Incident.detour_context_json, Incident.detour_revision,
+        ).where(Incident.booking_id == booking_id, Incident.type == INCIDENT_TYPE)).one()
+        assert json.loads(context)["boarded_at"] == pickup["boarding_at"]
+    assert _fulfill(client, owner, booking_id, previous).status_code == 409
+    with Session(engine) as session:
+        case = session.exec(select(Incident).where(Incident.detour_key == key)).one()
+        assert (case.detour_context_json, case.detour_revision, case.status) == (context, rev, "under_review")
+        assert "fulfilled_at" not in agreements(session.get(Booking, booking_id))["dropoff"]
+
+
 def test_corrected_boarding_invalidates_an_old_fulfillment(client, two_detours):
     driver, passenger, rid, bid = two_detours
     _board(client, driver, bid)
     original = _evidence(client, passenger, bid, "pickup")
     first = _fulfill(client, passenger, bid, original)
     assert first.status_code == 200, first.text
-    base = f"/bookings/{bid}/boarded/undo"
-    undo = client.post(base, headers=driver["auth"])
-    assert undo.status_code == 200 and undo.json()["boarding_undo_request_id"], undo.text
-    confirmed = client.post(base + "/respond", headers=passenger["auth"], json={
-        "request_id": undo.json()["boarding_undo_request_id"], "confirm": True,
-    })
-    assert confirmed.status_code == 200 and confirmed.json()["status"] == "confirmed", confirmed.text
-    _board(client, driver, bid)
+    _correct_boarding(client, driver, passenger, bid)
     state = client.get(f"/bookings/{bid}/detour", headers=driver["auth"]).json()
     assert state["boarding_at"] != original["boarding_at"]
     assert "fulfilled_at" not in state["agreements"]["pickup"]
