@@ -15,7 +15,7 @@
 //  • Оффер: таймер по серверному дедлайну, «Принять»/«Пропустить» (на вебе — звук/вибро вместо звонка).
 //  • Активная поездка: «Я на месте» → «Пассажир сел» → «Завершить», телефон и чат после accept.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -1157,6 +1157,7 @@ function OfferOverlay({
   const hasServerNet = gross > 0;
   const income = hasServerNet ? kopExactLabel(order.driver_net_kop ?? 0) : `${order.price_estimate} ₽`;
   const pickupUnpriced = order.pickup_pending === true;
+  const pickupDisclosureId = useId();
   const feePct = order.driver_fee_percent ?? 0;
   const feePctLabel = String(Math.round(feePct * 100) / 100).replace(".", ",");
   const rating = order.passenger_rating;
@@ -1260,13 +1261,6 @@ function OfferOverlay({
             </div>
           </div>
 
-          {pickupUnpriced && (
-            <ul className="toffer-notes"><li>{appText(
-              "Доплата за подачу ещё не рассчитана и не входит в сумму.",
-              "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй."
-            )}</li></ul>
-          )}
-
           {/* InstantOfferPassengerTrust */}
           <div className="toffer-trust">
             <span className="toffer-trust__icon" aria-hidden><IconShield size={24} /></span>
@@ -1290,12 +1284,20 @@ function OfferOverlay({
           {note && <p className="toffer__note" role="status">{note}</p>}
         </div>
 
+        {pickupUnpriced && (
+          <ul className="toffer-notes"><li id={pickupDisclosureId}>{appText(
+            "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+            "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй."
+          )}</li></ul>
+        )}
+
         {/* Решение закреплено вне прокрутки: отказ не выглядит опасным, принятие — самое заметное. */}
         <div className="toffer__actions">
           <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting}>
             {appText("Пропустить", "Үткәреп ебәреү")}
           </button>
-          <button type="button" className="btn-primary toffer__btn" onClick={beginAccept} disabled={accepting || !canAccept}>
+          <button type="button" className="btn-primary toffer__btn" onClick={beginAccept} disabled={accepting || !canAccept}
+            aria-describedby={pickupUnpriced ? pickupDisclosureId : undefined}>
             {accepting ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : appText("Принять", "Ҡабул итеү")}
           </button>
         </div>

@@ -6,7 +6,9 @@ import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
@@ -109,10 +111,12 @@ class TaxiDriverJourneyTest {
         assertEquals(listOf("accept", "accept", "arrived", "onboard", "done"), writes.toList())
     }
 
+    @Config(qualifiers = "w320dp-h568dp")
     @Test fun russianOfferExplainsPendingPickupBeforeAccept() {
         checkPendingOffer(AppLanguage.Ru, "Принять", "Доплата за подачу ещё не рассчитана и не входит в сумму.")
     }
 
+    @Config(qualifiers = "w320dp-h568dp")
     @Test fun bashkirOfferExplainsPendingPickupBeforeAccept() {
         checkPendingOffer(AppLanguage.Ba, "Ҡабул итеү", "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.")
     }
@@ -126,17 +130,22 @@ class TaxiDriverJourneyTest {
 
     private fun checkPendingOffer(language: AppLanguage, accept: String, notice: String) {
         pickupPending = true
-        mount(language)
+        mount(language, fontScale = 1.3f)
         waitForText(accept)
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText(notice))
-        compose.onNodeWithText(notice).assertIsDisplayed()
-        compose.onNodeWithText(accept).assertIsEnabled()
+        val scroll = compose.onNode(hasScrollAction()).getUnclippedBoundsInRoot()
+        val disclosure = compose.onNodeWithText(notice).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val action = compose.onNodeWithText(accept).assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
+        assertTrue("Warning must be outside the scroll and above the action", disclosure.top >= scroll.bottom && disclosure.bottom <= action.top)
         assertTrue(writes.isEmpty())
     }
 
-    private fun mount(language: AppLanguage = AppLanguage.Ru) {
+    private fun mount(language: AppLanguage = AppLanguage.Ru, fontScale: Float? = null) {
         compose.setContent {
-            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides language) {
+            val density = LocalDensity.current
+            if (mounted.value) CompositionLocalProvider(
+                LocalAppLanguage provides language,
+                LocalDensity provides if (fontScale == null) density else Density(density.density, fontScale),
+            ) {
                 val id = openedOrder.value
                 if (id == null) {
                     InstantDriverOnlineController(online = true, mapContent = { Box(it) },
@@ -171,7 +180,12 @@ class TaxiDriverJourneyTest {
             compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
         }
     }
-    private fun order() = """{"id":71,"status":"$status","role":"driver","offer_expires_at":"$expiry","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Пункт А","to_text":"Пункт Б","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"pickup_pending":$pickupPending,"passenger_name":"Тестовый пассажир","driver_id":9}"""
+    private fun order(): String {
+        val from = if (pickupPending) "Уфа, улица Менделеева, 158, вход со стороны парковки" else "Пункт А"
+        val to = if (pickupPending) "Баймакский район, село Большебасаево, улица Центральная, у сельского клуба" else "Пункт Б"
+        val promo = if (pickupPending) 3000 else 0
+        return """{"id":71,"status":"$status","role":"driver","offer_expires_at":"$expiry","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"$from","to_text":"$to","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"pickup_pending":$pickupPending,"promo_discount_kop":$promo,"passenger_price_kop":${25000 - promo},"passenger_name":"Тестовый пассажир","driver_id":9}"""
+    }
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)
 }

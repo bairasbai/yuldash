@@ -6505,17 +6505,18 @@ internal fun InstantOfferOverlay(
                 ) {
                     InstantOfferRouteCard(order)
                     InstantOfferMoneyAndClass(order)
-                    if (order.pickupPending) Text(
-                        appText(
-                            "Доплата за подачу ещё не рассчитана и не входит в сумму.",
-                            "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
-                        ),
-                        style = CanonCaption, color = CanonMutedStrong,
-                    )
                     InstantOfferPassengerTrust(order)
                     InstantOfferHonestDetails(order)
                     Spacer(Modifier.height(CanonSpace.xs))
                 }
+
+                if (order.pickupPending) Text(
+                    appText(
+                        "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+                        "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
+                    ),
+                    style = CanonCaption, color = CanonMutedStrong,
+                )
 
                 // Решение закреплено вне прокрутки. Две кнопки рядом соответствуют задаче:
                 // отказ не выглядит опасным, принятие остаётся самым заметным действием.

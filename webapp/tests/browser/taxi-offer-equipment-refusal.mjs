@@ -48,7 +48,10 @@ const pickupDisclosure = {
 };
 
 async function run(browser, lang, theme, code, message, priceCase) {
-  const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 } });
+  const context = await browser.newContext({
+    serviceWorkers: "block", colorScheme: theme, reducedMotion: "reduce",
+    viewport: { width: 320, height: priceCase ? 568 : 750 },
+  });
   const writes = [];
   const page = await context.newPage();
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
@@ -63,6 +66,8 @@ async function run(browser, lang, theme, code, message, priceCase) {
     const knownFee = priceCase === "known_fee" ? 9000 : 0;
     const promo = priceCase === "pending" ? 3000 : 0;
     Object.assign(offer, {
+      from_text: "Уфа, улица Менделеева, 158, вход со стороны парковки",
+      to_text: "Баймакский район, село Большебасаево, улица Центральная, у сельского клуба",
       price_estimate: 500 + knownFee / 100, driver_gross_kop: 50000 + knownFee,
       driver_net_kop: 48500 + knownFee, driver_fee_kop: 1500, driver_fee_percent: 3,
       pickup_pending: priceCase === "pending", pickup_fee_kop: knownFee,
@@ -109,17 +114,35 @@ async function run(browser, lang, theme, code, message, priceCase) {
     const dialog = page.getByRole("dialog", { name: title, exact: true });
     if (priceCase) {
       const body = await dialog.innerText();
+      const acceptButton = dialog.getByRole("button", { name: accept, exact: true });
+      const descriptionId = await acceptButton.getAttribute("aria-describedby");
       if (priceCase === "pending") {
         assert.ok(body.includes(pickupDisclosure[lang]));
+        assert.ok(descriptionId);
+        const qualification = await dialog.evaluate((node, id) => {
+          const scroll = node.querySelector(".toffer__scroll");
+          const notice = document.getElementById(id);
+          const action = node.querySelector(".toffer__actions").getBoundingClientRect();
+          const box = notice?.getBoundingClientRect();
+          return {
+            message: notice?.textContent,
+            visible: !!box && box.width > 0 && box.height > 0 && !scroll.contains(notice) &&
+              scroll.scrollTop === 0 && box.left >= 0 && box.right <= innerWidth &&
+              box.top >= 0 && box.bottom <= action.top && action.bottom <= innerHeight,
+          };
+        }, descriptionId);
+        assert.equal(qualification.message, pickupDisclosure[lang]);
+        assert.equal(qualification.visible, true, "disclosure must be visible without scrolling before accept");
         assert.ok(body.includes(lang === "ru" ? "Без доплаты за подачу: 500" : "Килеп алыу өҫтәмәһенән тыш: 500"));
         assert.ok(body.includes(lang === "ru" ? "Со скидкой без доплаты: 470" : "Ташлама менән, өҫтәмәһеҙ: 470"));
         assert.ok(!body.includes(lang === "ru" ? "Пассажир платит 500" : "Пассажир 500 ₽ түләй"));
       } else {
         assert.ok(!body.includes(pickupDisclosure[lang]));
+        assert.equal(descriptionId, null);
         const known = lang === "ru" ? "Подача: 90" : "Килеп алыу: 90";
         assert.equal(body.includes(known), priceCase === "known_fee");
       }
-      assert.equal(await dialog.getByRole("button", { name: accept, exact: true }).isEnabled(), true);
+      assert.equal(await acceptButton.isEnabled(), true);
       assert.deepEqual(writes, []);
       console.log(lang, theme, priceCase, "pickup disclosure before accept passed");
       return;
