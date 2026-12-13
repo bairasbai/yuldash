@@ -3,6 +3,19 @@ import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
 const actions=readFileSync(new URL('../src/components/TaxiTripActions.tsx',import.meta.url),'utf8');
 const screen=readFileSync(new URL('../src/screens/InstantOrderScreen.tsx',import.meta.url),'utf8');
+const finalSubtitle=screen.match(/if \(s === "cancelled"\) \{\s+(const fee[\s\S]*?)\n    return \(/)?.[1];
+assert.ok(finalSubtitle, 'Passenger cancellation renders a subtitle');
+const subtitle=Function('order','appText','kopExactLabel',finalSubtitle+'; return subtitle;');
+for(const [language,ru] of [['ru',true],['ba',false]]){
+ const show=order=>subtitle(order,(a,b)=>ru?a:b,kop=>kop===7550?'75,50 ₽':String(kop));
+ assert.equal(show({cancel_by:'system'}),ru?'Заказ закрыт автоматически.':'Заказ автоматик ябылды.',language);
+ assert.equal(show({}),ru?'Не удалось уточнить, кто отменил заказ.':'Заказды кем кире алғанын асыҡлап булманы.',language);
+ assert.match(show({cancel_by:'passenger'}),ru?/Ты отменил.*бесплатно/:/Һин заказды кире алдың.*бушлай/);
+ assert.match(show({cancel_by:'driver'}),ru?/Водитель отменил/:/Йөрөтөүсе баш тартты/);
+ assert.match(show({cancel_by:'passenger',cancel_fee_kop:7550}),/75,50 ₽/);
+ assert.match(show({cancel_by:'driver',no_show:true,wait_free_min:3,cancel_fee_kop:7550}),/3\+.*75,50 ₽/);
+ console.log('✓ taxi cancellation actor '+language+': system, missing actor, passenger, driver, fee, no show');
+}
 const card=actions.slice(actions.indexOf('export function WaitForCarCard('),actions.indexOf('// ----------------------------- Зимняя проверка: когда спрашивать'));
 const h=globalThis.__waitCard={states:[],refs:[],effects:[],si:0,ri:0,cancels:[],waits:[],closed:0,retried:0,refreshes:0};
 const prelude=`const h=globalThis.__waitCard;const __jsx=(type,props,...children)=>({type,props:{...props,children}}),__fragment='fragment';
