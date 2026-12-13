@@ -1,5 +1,5 @@
 import { ApiError, apiCommand } from "./client";
-import { parseDetourCapTiming, parseDetourCapValue } from "./bookingDetour";
+import { parseDetourCapTiming, parseDetourCapValue, validDetourProposalId, validDetourProposalVersion } from "./bookingDetour";
 import type { BookingDetourState, DetourCapValue } from "./bookingDetour";
 import type { TripPassOwner } from "../utils/tripPass";
 
@@ -25,20 +25,12 @@ export type JointDetourCapState =
   | { state: "offered"; offer: JointDetourCapOffer }
   | { state: "confirmed"; receipt: JointDetourCapReceipt };
 
-function validProposalId(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0 && [...value].length <= 40;
-}
-
-function validProposalVersion(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 2_147_483_647;
-}
-
 export function jointDetourCapScope(state: BookingDetourState): JointDetourCapScope | null {
   if (state.joint_cap_enabled !== true) return null;
   const pickup = state.agreements?.pickup;
   const dropoff = state.agreements?.dropoff;
-  if (!validProposalId(pickup?.proposal_id) || !validProposalVersion(pickup?.proposal_version)
-      || !validProposalId(dropoff?.proposal_id) || !validProposalVersion(dropoff?.proposal_version)
+  if (!validDetourProposalId(pickup?.proposal_id) || !validDetourProposalVersion(pickup?.proposal_version)
+      || !validDetourProposalId(dropoff?.proposal_id) || !validDetourProposalVersion(dropoff?.proposal_version)
       || pickup.proposal_version === dropoff.proposal_version) return null;
   return {
     pickup_proposal_id: pickup.proposal_id, pickup_proposal_version: pickup.proposal_version,
@@ -48,8 +40,8 @@ export function jointDetourCapScope(state: BookingDetourState): JointDetourCapSc
 
 function checkedScope(scope: JointDetourCapScope): JointDetourCapScope {
   const { pickup_proposal_id, pickup_proposal_version, dropoff_proposal_id, dropoff_proposal_version } = scope;
-  if (!validProposalId(pickup_proposal_id) || !validProposalVersion(pickup_proposal_version)
-      || !validProposalId(dropoff_proposal_id) || !validProposalVersion(dropoff_proposal_version)
+  if (!validDetourProposalId(pickup_proposal_id) || !validDetourProposalVersion(pickup_proposal_version)
+      || !validDetourProposalId(dropoff_proposal_id) || !validDetourProposalVersion(dropoff_proposal_version)
       || pickup_proposal_version === dropoff_proposal_version) {
     throw new Error("invalid joint detour cap scope");
   }

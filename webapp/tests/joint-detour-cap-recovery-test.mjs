@@ -71,9 +71,10 @@ assert(driver && passenger);
 const signal = new AbortController().signal;
 const read = (command, current = true) => api.readJointDetourAction(42, owner, current, signal, command);
 const future = () => new Date(Date.now() + 60_000).toISOString();
+const confirmed_at = "2030-01-02T03:04:05Z";
 const agreements = {
-  pickup: { proposal_id: "pickup", proposal_version: 2 },
-  dropoff: { proposal_id: "dropoff", proposal_version: 3 },
+  pickup: { proposal_id: "pickup", proposal_version: 2, fallback: "Alpha", confirmed_at },
+  dropoff: { proposal_id: "dropoff", proposal_version: 3, fallback: "Beta", confirmed_at },
 };
 
 await t.test("Кнопки зависят от роли, нового согласия и срока, ноль передаётся точно", () => {
@@ -127,6 +128,10 @@ await t.test("Доля водителя приходит тем же GET, тре
   contributions = [{ ...fixed, sides: ["dropoff", "pickup"] }];
   assert.deepEqual((await read()).shares, [{ kind: "both", rubles: 0 }]);
   contributions = [];
+  assert.deepEqual((await read()).shares, []);
+  contributions = undefined;
+  assert.equal((await read()).shares, undefined);
+  contributions = { sides: ["pickup"], share_rubles: 0 };
   assert.equal((await read()).shares, undefined);
 
   for (const bad of [
@@ -136,19 +141,37 @@ await t.test("Доля водителя приходит тем же GET, тре
     { sides: [] }, { sides: ["pickup", "pickup"] }, { sides: ["dropoff", "future"] }, { sides: "pickup" },
   ]) {
     contributions = [{ ...fixed, ...bad }];
-    assert.equal((await read()).shares, undefined);
+    assert.deepEqual((await read()).shares, []);
   }
   contributions = [{ ...fixed, sides: ["pickup", "dropoff"] }, fixed];
-  assert.equal((await read()).shares, undefined);
+  assert.deepEqual((await read()).shares, []);
   reply = () => response({ agreements: { dropoff: agreements.dropoff }, contributions: [fixed] });
-  assert.equal((await read()).shares, undefined);
+  assert.deepEqual((await read()).shares, []);
+
+  for (const invalid of [
+    {}, { ...agreements.pickup, proposal_id: " " }, { ...agreements.pickup, proposal_id: "p".repeat(41) },
+    { ...agreements.pickup, proposal_version: 0 }, { ...agreements.pickup, proposal_version: "2" },
+    { ...agreements.pickup, proposal_version: 1.5 }, { ...agreements.pickup, proposal_version: 2_147_483_648 },
+    { ...agreements.pickup, fallback: undefined }, { ...agreements.pickup, fallback: 123 },
+    { ...agreements.pickup, confirmed_at: undefined }, { ...agreements.pickup, confirmed_at: " " },
+  ]) {
+    reply = () => response({ agreements: { pickup: invalid, dropoff: agreements.dropoff }, contributions: [
+      fixed, { ...fixed, sides: ["pickup", "dropoff"] },
+    ] });
+    assert.deepEqual((await read()).shares, []);
+  }
 });
 
-await t.test("Водитель теряет долю при новом статусе сразу, при пустом ответе после опроса", async () => {
+await t.test("Водитель узнаёт долю после пустого ответа, но выключение чтения прекращает опрос", async () => {
   const useJointView = await bundleComponent("src/utils/useJointDetourCap.ts", {
     exportName: "useJointDetourCap",
+    real: ["/bookingDetour"],
     mocks: {
-      "/client": "export const getAccountSession=()=>({});",
+      "/client": `
+        export const getAccountSession=()=>({});
+        export const ApiError=globalThis.__shareApiError=class extends Error { constructor(status) { super(); this.status=status; } };
+        export const apiCommand=()=>{throw new Error("unexpected request");};
+      `,
       "/jointDetourCapCommand": "export const readJointDetourAction=()=>globalThis.__shareRead();",
       "/jointDetourCapPending": `
         export const jointPendingOwner=account=>account, jointPendingOwnerActive=()=>true;
@@ -159,13 +182,29 @@ await t.test("Водитель теряет долю при новом стат�
     },
   });
   const share = { kind: "pickup", rubles: 17 };
-  globalThis.__shareRead = async () => ({ shares: [share] });
+  globalThis.__shareRead = async () => { throw new Error("offline"); };
   const previousWindow = globalThis.window;
   globalThis.window = { setTimeout, clearTimeout };
-  const hook = mount(({ revision }) => useJointView(42, "driver", true, revision), { revision: "confirmed" });
+  const hook = mount(({ revision, checkFixedShares = true }) => useJointView(42, "driver", true, revision, checkFixedShares),
+    { revision: "confirmed" });
   try {
     hook.render();
+    assert.equal((await hook.settle()).view.failed, true);
+    assert.equal(globalThis.__shareTick, null);
+    globalThis.__shareRead = async () => ({ shares: [] });
+    await hook.tree.refresh();
+    assert.deepEqual((await hook.settle()).view.shares, []);
+
+    globalThis.__shareRead = async () => ({ shares: [share] });
+    globalThis.__shareTick();
     assert.deepEqual((await hook.settle()).view.shares, [share]);
+
+    globalThis.__shareRead = async () => { throw new Error("offline"); };
+    globalThis.__shareTick();
+    const failed = (await hook.settle()).view;
+    assert.equal(failed.failed, true);
+    assert.deepEqual(failed.shares, []);
+
     globalThis.__shareRead = async () => ({});
     globalThis.__shareTick();
     assert.equal((await hook.settle()).view.shares, undefined);
@@ -174,12 +213,21 @@ await t.test("Водитель теряет долю при новом стат�
     globalThis.__shareRead = async () => ({ shares: [share] });
     await hook.tree.refresh();
     assert.deepEqual((await hook.settle()).view.shares, [share]);
-    globalThis.__shareRead = async () => ({});
-    hook.props = { revision: "confirmed:departed" };
-    assert.equal(hook.render().view, undefined);
+    globalThis.__shareRead = async () => { throw new globalThis.__shareApiError(403); };
+    globalThis.__shareTick();
     assert.equal((await hook.settle()).view.shares, undefined);
+    assert.equal(globalThis.__shareTick, null);
+
+    globalThis.__shareRead = async () => ({ shares: [share] });
+    await hook.tree.refresh();
+    assert.deepEqual((await hook.settle()).view.shares, [share]);
+    hook.props = { revision: "onboard", checkFixedShares: false };
+    assert.equal(hook.render().view, undefined);
+    await hook.settle();
+    assert.equal(globalThis.__shareTick, null);
   } finally {
     hook.unmount();
+    delete globalThis.__shareApiError;
     delete globalThis.__shareRead;
     delete globalThis.__shareTick;
     if (previousWindow === undefined) delete globalThis.window;

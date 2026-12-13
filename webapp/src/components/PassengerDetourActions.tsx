@@ -208,7 +208,7 @@ export function PassengerDetourActions({
   const junctions = junctionView?.junctions?.filter(junction => junction.meetingVersion === version) ?? [];
   const junctionOffered = Boolean(onShortfallJunction && junctionView?.junctionOffered);
   const cancelShortfall = data?.shortfall_cancel_available === true && onCancelShortfall;
-  const shares = status === "confirmed" && !details.onboard_at && readError === undefined ? fixedDetourShares(data) : [];
+  const shares = status === "confirmed" && !details.onboard_at && readError === undefined ? fixedDetourShares(data) : undefined;
   const capScope = data ? jointDetourCapScope(data) : data;
   const jointCap = <JointDetourCapActions bookingId={id} role="passenger" revision={scope} expectedScope={capScope}
     canCheckCurrent={details.route_detour === true && readError === undefined} />;
@@ -217,7 +217,7 @@ export function PassengerDetourActions({
     <>
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
-      {shares.length > 0 && <FixedDetourShares shares={shares} />}
+      {shares?.length ? <FixedDetourShares shares={shares} /> : null}
       {status === "confirmed" && (cancelShortfall || junctionOffered) && readError === undefined && <>
         <p>{appText("Для заезда не набралось нужное число пассажиров", "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы")}</p>
         <div className="act-card__actions">

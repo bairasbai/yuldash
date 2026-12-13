@@ -36,15 +36,34 @@ function isDetourAmount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647;
 }
 
-export function fixedDetourShares(state: BookingDetourState | null | undefined): FixedDetourShare[] {
-  if (!state || !Array.isArray(state.contributions)) return [];
+function nonBlank(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+export function validDetourProposalId(value: unknown): value is string {
+  return nonBlank(value) && [...value].length <= 40;
+}
+
+export function validDetourProposalVersion(value: unknown): value is number {
+  return isDetourAmount(value) && value > 0;
+}
+
+function currentDetourAgreement(agreement: DetourAgreement | undefined): boolean {
+  return validDetourProposalId(agreement?.proposal_id) && validDetourProposalVersion(agreement?.proposal_version) &&
+    nonBlank(agreement?.fallback) && nonBlank(agreement?.confirmed_at);
+}
+
+/** An explicit contributions array keeps the private read available before a share is fixed. */
+export function fixedDetourShares(state: BookingDetourState | null | undefined): FixedDetourShare[] | undefined {
+  if (!state || !Array.isArray(state.contributions)) return undefined;
+  const currentSides = detourKinds.filter(side => currentDetourAgreement(state.agreements?.[side]));
   const shares: FixedDetourShare[] = [];
   for (const row of state.contributions as unknown[]) {
     if (!row || typeof row !== "object") continue;
     const { sides, minimum_status, split_available, share_rubles, maximum_rubles } = row as Record<string, unknown>;
     if (!Array.isArray(sides) || minimum_status !== "met" || split_available !== true ||
         !isDetourAmount(share_rubles) || !isDetourAmount(maximum_rubles) || share_rubles > maximum_rubles) continue;
-    const agreed = detourKinds.filter(side => sides.includes(side) && state.agreements?.[side]);
+    const agreed = currentSides.filter(side => sides.includes(side));
     if (!agreed.length || agreed.length !== sides.length) continue;
     const kind = agreed.length === 2 ? "both" : agreed[0];
     if (shares.some(share => share.kind === kind || share.kind === "both" || kind === "both")) return [];

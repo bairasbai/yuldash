@@ -71,5 +71,5 @@ export async function readJointDetourAction(
     : "closed");
   // A receipt may have been committed as the current scope changed.
   if (outcome === "closed" && await readReceipt()) return { outcome: "saved" };
-  return { snapshot, outcome, ...(shares.length ? { shares } : {}) };
+  return { snapshot, outcome, ...(shares === undefined ? {} : { shares }) };
 }

@@ -16,7 +16,8 @@ export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revisi
 }) {
   const { appText } = useLang();
   const sourceRevision = JSON.stringify({ revision, expectedScope });
-  const { view, busy, refresh, send } = useJointDetourCap(bookingId, role, canCheckCurrent, sourceRevision);
+  const checkFixedShares = role === "driver" && showFixedShares === true && canCheckCurrent;
+  const { view, busy, refresh, send } = useJointDetourCap(bookingId, role, canCheckCurrent, sourceRevision, checkFixedShares);
   const snapshot = view?.snapshot && (expectedScope === undefined ||
     (expectedScope !== null && sameJointScope(expectedScope, view.snapshot.scope))) ? view.snapshot : undefined;
   const state = snapshot?.state;
@@ -24,7 +25,7 @@ export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revisi
   const visibleOffer = offer && (role === "passenger" || offer.passenger_confirmed) ? offer : undefined;
   const expired = useDetourCapExpired(visibleOffer?.expiresAt);
   const failed = view?.failed && ((canCheckCurrent && expectedScope !== null) || Boolean(view.pending));
-  const shares = showFixedShares && canCheckCurrent && !view?.failed ? view?.shares : undefined;
+  const shares = checkFixedShares && !view?.failed ? view?.shares : undefined;
   const fixedShares = shares?.length ? <FixedDetourShares shares={shares} /> : null;
   if (fixedShares && !snapshot && !view?.pending && !view?.saved) {
     return <section className="act-card">{fixedShares}</section>;

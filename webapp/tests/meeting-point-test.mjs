@@ -364,7 +364,12 @@ const PassengerDetour = await component('src/components/PassengerDetourActions.t
 await test('пассажир видит проверенную долю на двух языках и теряет её при новом состоянии', async () => {
   for (const lang of ['ru', 'ba']) {
     h.reset(); h.lang = lang;
-    const agreements = { pickup: { fallback: 'Alpha' }, dropoff: { fallback: 'Beta' } };
+    const confirmed_at = '2030-01-02T03:04:05Z';
+    const confirmedAgreements = {
+      pickup: { proposal_id: 'pickup', proposal_version: 2, fallback: 'Alpha', confirmed_at },
+      dropoff: { proposal_id: 'dropoff', proposal_version: 3, fallback: 'Beta', confirmed_at },
+    };
+    let agreements = confirmedAgreements;
     const fixed = { minimum_status: 'met', split_available: true, maximum_rubles: 74 };
     let contributions = [
       { ...fixed, sides: ['pickup'], share_rubles: 0 },
@@ -403,6 +408,13 @@ await test('пассажир видит проверенную долю на д�
     assert.deepEqual(lines(render(PassengerDetour, props)), []);
 
     contributions = [{ ...fixed, sides: ['dropoff', 'pickup'], share_rubles: 28 }];
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), [joint + ' · 28 ₽']);
+
+    agreements = { ...agreements, pickup: {} };
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), []);
+    agreements = confirmedAgreements;
     h.interval(); await flush();
     assert.deepEqual(lines(render(PassengerDetour, props)), [joint + ' · 28 ₽']);
     h.detour = async () => { throw new Error('offline'); };
