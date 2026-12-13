@@ -43,6 +43,10 @@ data class IncidentDto(
     val disruptionRevision: Int? = null,
     val disruptionAt: String? = null,
     val disruptionPickupAt: String? = null,
+    val detourKind: String? = null,
+    val detourRevision: Int? = null,
+    val detourOwnerAnswer: DetourCaseOwnerAnswer? = null,
+    val detourOwnerAnswerTarget: DetourOwnerAnswerTarget? = null,
 ) {
     /** Спор ещё живой — по нему можно что-то сделать. */
     val isActive: Boolean get() = status == "open" || status == "awaiting_response" ||

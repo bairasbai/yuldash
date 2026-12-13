@@ -167,7 +167,8 @@ internal suspend fun restoreBookingSnapshotNavigation(
                     onDriverFinished = { id -> if (currentLive()) vm.driverFinishedBooking(id) else false },
                     onSos = { if (currentLive()) onSos() }, onSupport = { if (currentLive()) onSupport() },
                     onTrustedContacts = { if (currentLive()) onTrustedContacts() }, onTripStopped = { if (currentLive()) onTripStopped() },
-                    onOpenReceipt = { if (currentReceipt(it)) onOpenReceipt(it) }, detourReport = detourReport)
+                    onOpenReceipt = { if (currentReceipt(it)) onOpenReceipt(it) }, detourReport = detourReport,
+                    onOpenDetourIncident = { if (currentLive()) onOpenDetourIncident(it) })
             }
         }
     }

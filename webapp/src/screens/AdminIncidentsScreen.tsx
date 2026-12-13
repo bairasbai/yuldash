@@ -36,7 +36,7 @@ import {
   lateDisruptionResolutionLabel,
 } from "../utils/lateDisruption";
 
-import { DETOUR_CONFIRMED, DETOUR_TITLE, DETOUR_TYPE, detourResolutionLabel } from "../utils/detourIncident";
+import { DETOUR_CONFIRMED, DETOUR_TITLE, DETOUR_TYPE, detourOwnerOutcomeLabel, detourResolutionLabel } from "../utils/detourIncident";
 const DETOUR_RESOLUTIONS = [
   { key: DETOUR_CONFIRMED, fault: "respondent", ru: "Подтвердить нарушение", ba: "Ҡағиҙә боҙолоуын раҫларға" },
   { key: "dismissed", fault: "none", ru: "Нарушение не подтвердилось", ba: "Ҡағиҙә боҙолоуы раҫланманы" },
@@ -408,6 +408,13 @@ export default function AdminIncidentsScreen() {
                   )}
 
                   {detour && i.detour_context && <DetourContextRows context={i.detour_context} />}
+                  {detour && i.detour_owner_answer && <div className="info-row">
+                    <span className="info-row__k">{appText("Ответ заказчика", "Заказ биреүсенең яуабы")}</span>
+                    <span className="info-row__v">
+                      {detourOwnerOutcomeLabel(i.detour_owner_answer.outcome, appText)}
+                      {dayMonthClock(i.detour_owner_answer.responded_at) && <> · {dayMonthClock(i.detour_owner_answer.responded_at)}</>}
+                    </span>
+                  </div>}
                   {disruption ? (
                     <SideBlock
                       who={appText("Зафиксировано Юлдашем", "Юлдаш теркәгән")}

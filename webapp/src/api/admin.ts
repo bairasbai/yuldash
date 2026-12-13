@@ -13,6 +13,7 @@
 // ================================================================
 import { apiGet, apiPost, apiDelete, getToken, isOwnApiUrl } from "./client";
 import type { DetourContext } from "./incidents";
+import type { DetourOwnerCaseAnswer } from "./detourOwnerAnswers";
 import { acceptResponse, type ResponseItem } from "./requests";
 import type { Parcel } from "./parcels";
 
@@ -766,6 +767,7 @@ export interface AdminIncident {
   disruption_pickup_at?: string | null;
   detour_context?: DetourContext;
   detour_revision?: number;
+  detour_owner_answer?: DetourOwnerCaseAnswer;
 }
 
 export function fetchAdminIncidents(

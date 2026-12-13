@@ -661,20 +661,41 @@ private fun IncidentRow(inc: IncidentDto, onClick: () -> Unit) {
 internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val session by ApiClient.sessionChanges.collectAsState()
 
-    var inc by remember(incidentId) { mutableStateOf<IncidentDto?>(null) }
-    var loading by remember(incidentId) { mutableStateOf(true) }
-    var error by remember(incidentId) { mutableStateOf(false) }
+    var inc by remember(incidentId, session) { mutableStateOf<IncidentDto?>(null) }
+    var loading by remember(incidentId, session) { mutableStateOf(true) }
+    var error by remember(incidentId, session) { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
 
-    var statement by remember(incidentId) { mutableStateOf("") }
-    var appealText by remember(incidentId) { mutableStateOf("") }
-    var photos by remember(incidentId) { mutableStateOf<List<String>>(emptyList()) }
-    var uploading by remember(incidentId) { mutableStateOf(false) }
-    var busy by remember(incidentId) { mutableStateOf(false) }
-    var errText by remember(incidentId) { mutableStateOf<String?>(null) }
-    var confirmPeace by remember(incidentId) { mutableStateOf(false) }
-    var appealOpen by remember(incidentId) { mutableStateOf(false) }
+    var statement by remember(incidentId, session) { mutableStateOf("") }
+    var appealText by remember(incidentId, session) { mutableStateOf("") }
+    var photos by remember(incidentId, session) { mutableStateOf<List<String>>(emptyList()) }
+    var uploading by remember(incidentId, session) { mutableStateOf(false) }
+    var busy by remember(incidentId, session) { mutableStateOf(false) }
+    var errText by remember(incidentId, session) { mutableStateOf<String?>(null) }
+    var confirmPeace by remember(incidentId, session) { mutableStateOf(false) }
+    var appealOpen by remember(incidentId, session) { mutableStateOf(false) }
+
+    val ownerResponse = remember(incidentId, session) { DetourOwnerResponseState() }
+    fun answerTarget(incident: IncidentDto) = incident.detourOwnerAnswerTarget?.takeIf {
+        incident.id == incidentId && incident.type == AGREED_DETOUR_INCIDENT_TYPE && incident.myRole == "reporter" &&
+            incident.status == "under_review" && it.bookingId == incident.bookingId &&
+            it.kind == incident.detourKind && incident.detourRevision != null && it.detourRevision == incident.detourRevision
+    }
+    val ownerCase = inc?.takeIf { it.type == AGREED_DETOUR_INCIDENT_TYPE && it.myRole == "reporter" }
+    val ownerTarget = ownerCase?.let(::answerTarget)
+    val ownerActions = rememberDetourOwnerResponse(
+        ownerResponse, ownerCase?.bookingId, setOfNotNull(ownerCase?.detourKind),
+        session, ownerTarget?.let { mapOf(it.kind to it) }.orEmpty(),
+        isCurrent = { scope.isActive && !loading && !error && !busy },
+        readTarget = { kind ->
+            ApiClient.getIncident(incidentId, expectedGeneration = session).map {
+                answerTarget(it)?.takeIf { target -> target.kind == kind }
+            }
+        },
+        onChanged = { reload++ },
+    )
 
     val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val uploadFail = appText("Фото не загрузилось, попробуй ещё раз", "Фото йөкләнмәне, тағы ҡабатла")
@@ -692,20 +713,24 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(incidentId, reload) {
+    LaunchedEffect(incidentId, reload, session) {
+        val generation = session
         loading = true; error = false
-        ApiClient.getIncident(incidentId)
-            .onSuccess { inc = it }
-            .onFailure { error = true }
+        val result = ApiClient.getIncident(incidentId, expectedGeneration = generation)
+        if (!isActive || !ApiClient.isCurrentSession(generation)) return@LaunchedEffect
+        result.onSuccess { inc = it }.onFailure { error = true }
         loading = false
     }
 
     fun act(block: suspend () -> Result<IncidentDto>) {
-        if (busy) return
+        val generation = session
+        if (busy || !ApiClient.isCurrentSession(generation)) return
         busy = true; errText = null
         scope.launch {
-            block()
-                .onSuccess { inc = it; statement = ""; appealText = ""; photos = emptyList() }
+            if (!ApiClient.isCurrentSession(generation)) return@launch
+            val result = block()
+            if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
+            result.onSuccess { inc = it; statement = ""; appealText = ""; photos = emptyList() }
                 .onFailure { errText = (it as? ApiException)?.message ?: errFallback }
             busy = false
         }
@@ -736,6 +761,27 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                 }
                 else -> {
                     item(key = "header") { Box(Modifier.appearIn(0)) { IncidentHeaderCard(i) } }
+                    val detourKind = i.detourKind
+                    if (detourKind != null) {
+                        item(key = "detour-owner-response") {
+                            AppCard(Modifier.appearIn(1)) {
+                                Column(
+                                    Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                                ) {
+                                    Text(detourOwnerKindText(detourKind), style = CanonBodyStrong, color = CanonText)
+                                    i.detourOwnerAnswer?.let { DetourCaseOwnerAnswerText(it) }
+                                    if (error) {
+                                        Text(errFallback, style = CanonBody, color = CanonText)
+                                        AppButton(
+                                            text = appText("Повторить", "Ҡабатлау"), onClick = { reload++ },
+                                            style = AppButtonStyle.Secondary,
+                                        )
+                                    }
+                                    ownerActions.actions(detourKind, !loading && !error && !busy)
+                                }
+                            }
+                        }
+                    }
                     if (!i.isSystemIncident || i.description.isNotBlank() || i.evidenceUrls.isNotEmpty()) {
                         item(key = "side-reporter") {
                             Box(Modifier.appearIn(1)) {
@@ -872,7 +918,8 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 3. Апелляция — один раз, только на вынесенное решение.
-                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.canAppeal && (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
+                    if (i.canAppeal && (i.type != AGREED_DETOUR_INCIDENT_TYPE || i.detourRevision != null) &&
+                        (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
                         item(key = "appeal") {
                             Box(Modifier.appearIn(6)) {
                                 AppCard {
@@ -902,7 +949,8 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                             style = AppButtonStyle.Secondary,
                                             icon = Icons.Default.Report,
                                             loading = busy,
-                                            enabled = !busy,
+                                            enabled = !busy && !ownerActions.busy &&
+                                                (i.type != AGREED_DETOUR_INCIDENT_TYPE || (!loading && !error)),
                                         )
                                     }
                                 }
@@ -1025,11 +1073,16 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy && appealText.isNotBlank(),
+                    enabled = !busy && appealText.isNotBlank() && i != null && i.canAppeal &&
+                        (i.type != AGREED_DETOUR_INCIDENT_TYPE || (i.detourRevision != null && !loading && !error)),
                     modifier = Modifier.heightIn(min = FairTouch),
                     onClick = {
                         appealOpen = false
-                        if (i != null) act { ApiClient.appealIncident(i.id, appealText) }
+                        if (i != null) {
+                            val revision = i.detourRevision.takeIf { i.type == AGREED_DETOUR_INCIDENT_TYPE }
+                            val generation = session
+                            act { ApiClient.appealIncident(i.id, appealText, revision, generation) }
+                        }
                     },
                 ) {
                     Text(appText("Подать", "Бирергә"), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = FairBody)

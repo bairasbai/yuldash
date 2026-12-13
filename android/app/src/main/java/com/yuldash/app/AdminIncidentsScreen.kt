@@ -253,6 +253,7 @@ private fun AdminIncidentCard(
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
 
+                inc.detourOwnerAnswer?.let { DetourCaseOwnerAnswerText(it) }
                 inc.disruptionAt?.let {
                     Text(appText("Отмена", "Кире алыу") + " · " + formatDepart(it), color = CanonMuted, style = CanonCaption)
                 }

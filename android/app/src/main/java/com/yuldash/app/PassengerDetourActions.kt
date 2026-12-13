@@ -51,6 +51,7 @@ internal fun rememberPassengerDetourUi(
     owner: Long,
     currentDetails: () -> BookingDetailsDto?,
     isCurrentParent: () -> Boolean,
+    onOpenIncident: ((Int) -> Unit)? = null,
     onChanged: () -> Unit,
 ): PassengerDetourUi? {
     if (bookingId == null) return null
@@ -62,6 +63,7 @@ internal fun rememberPassengerDetourUi(
     val fallbackRefreshScope = rememberCoroutineScope()
     fun freshProjection() = OfflineTripSnapshots.projection(bookingId)?.takeIf { it.details === latestDetails() }
     val snapshotOwner = OfflineTripSnapshots.currentOwner()
+    val ownerResponse = remember(bookingId, owner, snapshotOwner) { DetourOwnerResponseState() }
     var retained by remember(bookingId, owner, snapshotOwner) { mutableStateOf<DetourEditorScope?>(null) }
     fun screenCurrent() = ApiClient.isCurrentSession(owner) && latestParent() &&
         OfflineTripSnapshots.currentOwner() == snapshotOwner &&
@@ -110,7 +112,7 @@ internal fun rememberPassengerDetourUi(
     SideEffect { if (fresh != null) retained = fresh }
     val target = fresh ?: retained
     val detour = if (target == null) null else key(bookingId, owner, snapshotOwner, target) {
-        passengerDetourContent(bookingId, target, owner, fresh != null, isCurrent = {
+        passengerDetourContent(bookingId, target, owner, fresh != null, ownerResponse, onOpenIncident, isCurrent = {
             screenCurrent() && freshProjection()?.let { it.details.detourEditorScope(it.proof.request.epoch) } == target
         }, onChanged = { if (screenCurrent()) onChanged() })
     }
@@ -137,6 +139,8 @@ private fun passengerDetourContent(
     target: DetourEditorScope,
     owner: Long,
     authorized: Boolean,
+    ownerResponse: DetourOwnerResponseState,
+    onOpenIncident: ((Int) -> Unit)?,
     isCurrent: () -> Boolean,
     onChanged: () -> Unit,
 ): PassengerDetourUi? {
@@ -250,6 +254,23 @@ private fun passengerDetourContent(
         target.proposalId == null && it.version == target.version && summary?.requestFallbacks?.get(it.kind) == it.fallback
     }
     val locked = busy || loading || ambiguous != null
+    val ownerActions = rememberDetourOwnerResponse(
+        ownerResponse, bookingId.takeIf { summary?.requiresOwnerContact == true && authorized }, detourKinds.toSet(),
+        owner, summary?.ownerAnswers.orEmpty().filterValues { it.bookingId == bookingId },
+        isCurrent = { current() && authorized },
+        readTarget = { kind ->
+            MeetingPointApi.detour(bookingId, owner).fold(
+                onSuccess = { Result.success(it.ownerAnswers[kind]) },
+                onFailure = {
+                    val error = it as? ApiException
+                    if (error?.status == 404 && error.detailCode == "detour_unavailable") Result.success(null)
+                    else Result.failure(it)
+                },
+            )
+        },
+        onChanged = { scope.launch { refresh() } },
+        onOpenIncident = onOpenIncident,
+    )
     val propose = appText("Предложить заезд", "Өҫтәмә инеү тәҡдим итеү")
     val fallback = appText("Запасная остановка", "Запас туҡталыш")
     val repeat = appText("Повторить", "Ҡабатлау")
@@ -318,18 +339,26 @@ private fun passengerDetourContent(
                         if (summary.agreements.isEmpty() && summary.requestFallbacks.isEmpty() && !locked && target.proposalFallback == null) {
                             Text(appText("Сейчас заезд недоступен", "Әле өҫтәмә инеү мөмкин түгел"), style = CanonCaption, color = CanonMuted)
                         }
+                        if (summary.requiresOwnerContact) Text(
+                            appText("Ответит заказчик после связи с пассажиром.", "Заказ биреүсе юлсы менән бәйләнешкә ингәс яуап бирер."),
+                            style = CanonCaption, color = CanonMuted,
+                        )
                         detourKinds.forEach { kind ->
-                            val title = if (kind == "pickup") appText("Посадка", "Ултырыу") else appText("Высадка", "Төшөү")
+                            val title = detourOwnerKindText(kind)
                             val agreement = summary.agreements[kind]
                             val stop = summary.requestFallbacks[kind]
                             if (agreement != null) {
                                 Text("$title · " + appText("Заезд согласован", "Өҫтәмә инеү килешелде"), style = CanonBodyStrong, color = CanonText)
                                 Text("$fallback · ${agreement.fallback}", style = CanonCaption, color = CanonMuted)
-                                if (agreement.fulfilledAt != null) {
+                                if (agreement.fulfilledAt != null &&
+                                    !(kind in ownerActions.fulfilledKinds && summary.requiresOwnerContact)) {
                                     Text(appText("Выполнение подтверждено", "Үтәлеүе раҫланды"), style = CanonCaption, color = CanonText)
                                 }
+                                if (summary.requiresOwnerContact || kind in ownerActions.recoveryKinds) {
+                                    ownerActions.actions(kind, !locked && retry == null)
+                                }
                                 val boardingAt = summary.boardingAt
-                                if (kind in summary.fulfillable && boardingAt != null && retry == null) {
+                                if (!summary.requiresOwnerContact && kind in summary.fulfillable && boardingAt != null && retry == null) {
                                     AppButton(
                                         text = appText("Подтвердить выполнение", "Үтәлеүен раҫлау"),
                                         enabled = !locked,
@@ -351,6 +380,10 @@ private fun passengerDetourContent(
                                         },
                                     )
                                 }
+                            }
+                            if (agreement == null && kind in ownerActions.recoveryKinds) {
+                                Text(title, style = CanonBodyStrong, color = CanonText)
+                                ownerActions.actions(kind, !locked && retry == null)
                             }
                             if (stop != null && target.proposalId == null && selected == null && retry == null) {
                                 AppButton(

@@ -3,6 +3,8 @@ import { COMMAND_KEY_PREFIX } from "./commandFingerprint";
 import type { TripStatus } from "../api/family";
 import type { BookingMode } from "../api/bookings";
 import { purgePassengerTripStatusActions } from "./outboxStore";
+import type { DetourKind } from "../api/bookingDetour";
+import type { DetourOwnerOutcome } from "../api/detourOwnerAnswers";
 import type { RideSeriesIntent, RideSeriesResult } from "./rideSeriesIntent";
 
 type State = "unknown" | "applied" | "rejected" | "closed_no_effect";
@@ -411,6 +413,47 @@ export function releaseCardConfirmation(owner: BookingCommandOwner, command: Sav
   });
 }
 
+export const DETOUR_OWNER_ANSWER_SCOPE = "booking.detour_owner_response";
+
+export interface SavedDetourOwnerCommand {
+  bookingId: number;
+  kind: DetourKind;
+  outcome: DetourOwnerOutcome;
+  version: number;
+  key: string;
+  hash: string;
+  wireBody: string;
+  createdAt: number;
+}
+
+function detourOwnerTransaction<T>(
+  owner: BookingCommandOwner, edit: (rows: SavedDetourOwnerCommand[]) => Edit<T, SavedDetourOwnerCommand>,
+  requireCurrent = true,
+) {
+  return transaction(owner, edit, requireCurrent, JSON.stringify([DETOUR_OWNER_ANSWER_SCOPE, owner.namespace]));
+}
+
+export function readDetourOwnerCommand(owner: BookingCommandOwner, bookingId: number, kind: DetourKind) {
+  return detourOwnerTransaction(owner, rows => ({ result: rows.find(row => row.bookingId === bookingId && row.kind === kind) }));
+}
+
+export function reserveDetourOwnerCommand(owner: BookingCommandOwner, draft: Omit<SavedDetourOwnerCommand, "key" | "createdAt">) {
+  return detourOwnerTransaction<SavedDetourOwnerCommand | undefined>(owner, rows => {
+    if (rows.length >= MAX_SLOTS || rows.some(row => row.bookingId === draft.bookingId && row.kind === draft.kind)) {
+      return { result: undefined };
+    }
+    const command = { ...draft, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), createdAt: Date.now() };
+    return { result: command, updated: [...rows, command] };
+  });
+}
+
+export function releaseDetourOwnerCommand(owner: BookingCommandOwner, command: SavedDetourOwnerCommand) {
+  return detourOwnerTransaction(owner, rows => {
+    if (!rows.some(row => row.key === command.key)) return { result: false };
+    return { result: true, updated: rows.filter(row => row.key !== command.key) };
+  });
+}
+
 function legacyPassengerGenerationTransaction<T>(
   owner: BookingCommandOwner, edit: (rows: string[]) => Edit<T, string>, requireCurrent = true,
 ) {
@@ -450,5 +493,6 @@ export async function purgeBookingCommands(owner: BookingCommandOwner): Promise<
     passengerTripStatuses.purge(owner),
     purgeLegacyPassengerStatuses(owner),
     cardConfirmationTransaction(owner, () => ({ result: undefined, updated: null }), false),
+    detourOwnerTransaction(owner, () => ({ result: undefined, updated: null }), false),
   ]);
 }

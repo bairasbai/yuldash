@@ -8,6 +8,7 @@ import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { useLang } from "../i18n/lang";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { MeetingPointPicker } from "./MeetingPointPicker";
+import { DetourOwnerAnswer } from "./DetourOwnerAnswer";
 
 type DetourAction =
   | { path: "meeting-point"; body: DetourProposalInput }
@@ -62,7 +63,8 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
       setView({ scope, data });
       setReadError(undefined);
       setRetryAction(previous => previous?.path === "detour/fulfilled" &&
-        (data?.boarding_at !== previous.body.boarding_at || data?.agreements[previous.body.kind]?.proposal_id !== previous.body.proposal_id ||
+        (data?.requires_owner_contact || data?.boarding_at !== previous.body.boarding_at ||
+          data?.agreements[previous.body.kind]?.proposal_id !== previous.body.proposal_id ||
           Boolean(data?.agreements[previous.body.kind]?.fulfilled_at)) ? undefined : previous);
     } catch {
       if (current()) setReadError("");
@@ -196,10 +198,13 @@ export function PassengerDetourActions({ details, status, phase, onChanged }: {
           <b>{kindLabel(kind)} · {appText("Заезд согласован", "Өҫтәмә инеү килешелде")}</b>
           <p>{fallbackLabel} · {term.fallback}</p>
           {term.fulfilled_at ? <p role="status">{appText("Выполнение подтверждено", "Үтәлеүе раҫланды")}</p> :
-            boarding && data?.fulfillable?.includes(kind) && <button type="button" className="btn-primary" style={{ minHeight: 48 }}
+            !data?.requires_owner_contact && boarding && data?.fulfillable?.includes(kind) && <button type="button" className="btn-primary" style={{ minHeight: 48 }}
               disabled={locked || !!retry || readError !== undefined} onClick={() => void send({ path: "detour/fulfilled", body: {
                 kind, boarding_at: boarding, proposal_id: term.proposal_id, proposal_version: term.proposal_version,
               } })}>{appText("Подтвердить выполнение", "Үтәлеүен раҫлау")}</button>}
+          {data?.requires_owner_contact && <DetourOwnerAnswer bookingId={id} kind={kind} target={data.owner_answers?.[kind]}
+            fulfilled={!!term.fulfilled_at} disabled={locked || readError !== undefined}
+            onRefresh={() => { void refresh(false); onChanged(); }} />}
         </div>;
       })}
       {detourKinds.map(kind => {

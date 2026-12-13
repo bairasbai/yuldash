@@ -5436,6 +5436,10 @@ object ApiClient {
             disruptionRevision = nInt(this, "disruption_revision"),
             disruptionAt = nStr(this, "disruption_at"),
             disruptionPickupAt = nStr(this, "disruption_pickup_at"),
+            detourKind = (optJSONObject("detour_context")?.opt("kind") as? String)?.takeIf { it in detourKinds },
+            detourRevision = detourRevision(),
+            detourOwnerAnswer = optJSONObject("detour_owner_answer")?.detourCaseOwnerAnswer(),
+            detourOwnerAnswerTarget = optJSONObject("detour_owner_answer_target")?.detourOwnerAnswerTarget(),
         )
     }
 
@@ -5447,8 +5451,9 @@ object ApiClient {
         }
 
     /** Один спор (участник или админ). */
-    suspend fun getIncident(id: Int): Result<IncidentDto> =
-        call("GET", "/incidents/$id", null, auth = true).map { it.toIncidentDto() }
+    suspend fun getIncident(id: Int, expectedGeneration: Long? = null): Result<IncidentDto> =
+        call("GET", "/incidents/$id", null, auth = true, expectedGeneration = expectedGeneration,
+            freshRead = expectedGeneration != null).map { it.toIncidentDto() }
 
     /** Открыть спор. Контекст обязателен: бронь попутки ИЛИ такси-заказ — иначе сервер даёт 400
      *  (без привязки к общей поездке спор стал бы каналом харассмента). */
@@ -5482,9 +5487,16 @@ object ApiClient {
     }
 
     /** Апелляция — только на решённый спор и только один раз (сервер даёт 409 иначе). */
-    suspend fun appealIncident(id: Int, text: String): Result<IncidentDto> =
-        call("POST", "/incidents/$id/appeal", JSONObject().put("text", text.take(2000)), auth = true)
-            .map { it.toIncidentDto() }
+    suspend fun appealIncident(
+        id: Int, text: String, expectedDetourRevision: Int? = null, expectedGeneration: Long? = null,
+    ): Result<IncidentDto> {
+        val body = JSONObject().put("text", text.take(2000))
+        if (expectedDetourRevision != null) body.put("expected_detour_revision", expectedDetourRevision)
+        return call(
+            "POST", "/incidents/$id/appeal", body, auth = true, expectedGeneration = expectedGeneration,
+            singleAttemptMutation = expectedDetourRevision != null, retryOnNetwork = expectedDetourRevision == null,
+        ).map { it.toIncidentDto() }
+    }
 
     /** «Мы решили миром» — закрывает спор без последствий. Может только заявитель и только до вердикта. */
     suspend fun withdrawIncident(id: Int): Result<IncidentDto> =

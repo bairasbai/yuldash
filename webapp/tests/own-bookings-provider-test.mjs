@@ -84,6 +84,7 @@ const mocks = {
   cancelledintransit: `export default "cancelledintransit";`,
   notificationRating: `export default "notificationRating";`,
   detourReport: `export default "detourReport";`,
+  ownerAnswer: `export const DetourOwnerAnswer=()=>null;`,
 };
 const icons = [...readFileSync(root+"src/components/Icons.tsx","utf8").matchAll(/export (?:const|function) (Icon\w+)/g)].map(m=>m[1]);
 mocks.icons=icons.map(name=>`export const ${name}="icon";`).join("\n");
@@ -114,6 +115,7 @@ const result=await build({
   bundle:true,write:false,platform:"node",format:"esm",jsx:"automatic",
   plugins:[{name:"private-seat-boundaries",setup(b){
     b.onResolve({filter:/.*/},a=>{
+      if (a.path.endsWith("/DetourOwnerAnswer")) return {path:"ownerAnswer",namespace:"fixture"};
       const key=a.path in mocks?a.path:a.path==="react-router-dom"?"router":Object.entries(suffixes).find(([suffix])=>a.path.endsWith(suffix))?.[1];
       return key?{path:key,namespace:"fixture"}:undefined;
     });

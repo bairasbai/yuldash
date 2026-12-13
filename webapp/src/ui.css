@@ -19598,6 +19598,11 @@ button.settings-row:active {
   box-shadow: var(--depth-sheet);
   animation: fadeUp var(--motion-normal) cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
+.detour-owner-answer-dialog {
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .adlg__title {
   margin: 0;
   color: var(--text);

@@ -19,6 +19,7 @@ import {
   type Incident,
 } from "../api/incidents";
 import { LoadingList } from "../components/States";
+import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconHeart, IconShield, IconWarn } from "../components/Icons";
 import { formatWhen, rubLabel } from "../utils/format";
@@ -31,7 +32,7 @@ import {
   lateDisruptionResolutionLabel,
 } from "../utils/lateDisruption";
 import { incidentStatusLabel } from "./FairnessCenterScreen";
-import { DETOUR_TITLE, DETOUR_TYPE, canAppealDetour, canRespondToDetour, detourKindLabel, detourResolutionLabel } from "../utils/detourIncident";
+import { DETOUR_TITLE, DETOUR_TYPE, canAppealDetour, canRespondToDetour, detourKindLabel, detourOwnerOutcomeLabel, detourResolutionLabel } from "../utils/detourIncident";
 
 type Status = "loading" | "error" | "ready";
 type DetourAction = "respond" | "appeal";
@@ -113,6 +114,17 @@ export default function IncidentDetailScreen() {
     return error instanceof ApiError && error.message
       ? error.message
       : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.");
+  }
+
+  async function refreshOwnerAnswer() {
+    const signal = routeScope.current?.signal;
+    if (!signal || signal.aborted) return;
+    try {
+      const refreshed = await fetchIncident(incidentId, signal);
+      if (!signal.aborted) setInc(refreshed);
+    } catch (error) {
+      if (!signal.aborted) setErr(message(error));
+    }
   }
 
   async function refreshDetour() {
@@ -225,6 +237,10 @@ export default function IncidentDetailScreen() {
           {detour && inc.detour_context && (
             <p className="act-card__text">{detourKindLabel(inc.detour_context.kind, appText)}</p>
           )}
+          {detour && inc.detour_owner_answer && <div className="act-card">
+            <div className="act-card__title">{appText("Ответ заказчика", "Заказ биреүсенең яуабы")}</div>
+            <p className="act-card__text">{detourOwnerOutcomeLabel(inc.detour_owner_answer.outcome, appText)}</p>
+          </div>}
 
           {/* Версия заявителя */}
           <h2 className="section-title">
@@ -349,6 +365,9 @@ export default function IncidentDetailScreen() {
           {/* Действия — по одному экрану за раз, без «стены кнопок» */}
           {sheet === "none" && (
             <>
+              {detour && inc.my_role === "reporter" && inc.booking_id !== null && inc.detour_context &&
+                <DetourOwnerAnswer key={inc.id} bookingId={inc.booking_id} kind={inc.detour_context.kind} caseId={inc.id}
+                  target={inc.status === "under_review" ? inc.detour_owner_answer_target : undefined} onRefresh={refreshOwnerAnswer} />}
               {canRespond && (
                 <div className="act-card act-card--warn">
                   <div className="act-card__title">

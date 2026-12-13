@@ -33,9 +33,10 @@ import BookingDriverRows from "../components/BookingDriverRows";
 import CodriverName from "../components/CodriverName";
 import { MeetingActions } from "../components/MeetingActions";
 import { PassengerDetourActions } from "../components/PassengerDetourActions";
+import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
-import type { DetourKind } from "../api/bookingDetour";
+import { detourKinds, type DetourKind } from "../api/bookingDetour";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchBookingDetails,
@@ -1074,6 +1075,8 @@ export default function ActiveTripScreen() {
         {details.route_detour && (st === "confirmed" || st === "onboard") &&
           <PassengerDetourActions key={`detour:${sessionGeneration}:${bookingId}`} details={details} status={st}
             phase={trip?.driver_phase} onChanged={syncBookingDetails} />}
+        {details.route_detour && st === "done" && detourKinds.map(kind =>
+          <DetourOwnerAnswer key={kind} bookingId={bookingId} kind={kind} />)}
       </>}
       {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
         <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}

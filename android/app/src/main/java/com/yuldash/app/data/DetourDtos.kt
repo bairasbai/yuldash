@@ -20,6 +20,8 @@ internal data class DetourState(
     val requestFallbacks: Map<String, String>,
     val fulfillable: Set<String>,
     val boardingAt: String?,
+    val requiresOwnerContact: Boolean = false,
+    val ownerAnswers: Map<String, DetourOwnerAnswerTarget> = emptyMap(),
 )
 
 internal fun parseDetourState(body: JSONObject): DetourState {
@@ -30,6 +32,8 @@ internal fun parseDetourState(body: JSONObject): DetourState {
     val agreements = body.optJSONObject("agreements")
     val fulfillable = body.optJSONArray("fulfillable")
     val kinds = List(fulfillable?.length() ?: 0) { fulfillable?.optString(it) }
+    val requiresOwnerContact = body.opt("requires_owner_contact") == true
+    val answers = body.optJSONObject("owner_answers").takeIf { requiresOwnerContact }
     return DetourState(
         fallbacks = names("fallbacks"),
         agreements = detourKinds.mapNotNull { kind ->
@@ -44,6 +48,10 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         requestFallbacks = names("request_fallbacks"),
         fulfillable = detourKinds.filter { it in kinds }.toSet(),
         boardingAt = body.nonBlank("boarding_at"),
+        requiresOwnerContact = requiresOwnerContact,
+        ownerAnswers = detourKinds.mapNotNull { kind ->
+            answers?.optJSONObject(kind)?.detourOwnerAnswerTarget()?.takeIf { it.kind == kind }?.let { kind to it }
+        }.toMap(),
     )
 }
 

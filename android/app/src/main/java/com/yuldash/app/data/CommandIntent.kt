@@ -37,9 +37,11 @@ internal class CommandIntent(
         val expectedMode: String? = null,
         val expectedCodriverVersion: Long? = null,
     )
+    data class DetourOwnerTerms(val outcome: DetourOwnerOutcome, val replyVersion: Int)
     data class Slot(
         val rideId: Int, val key: String, val hash: String, val createdAt: Long, val state: State,
         val bookingTerms: BookingTerms? = null,
+        val detourOwnerTerms: DetourOwnerTerms? = null,
     )
     class Failure(val problem: Problem, val slot: Slot? = null, val rejectionCode: String? = null,
                   val existingBooking: BookingCreatedDto? = null) :
@@ -53,6 +55,7 @@ internal class CommandIntent(
     fun prepare(
         account: String, rideId: Int, hash: String, previousKey: String?, retry: Boolean,
         bookingTerms: BookingTerms? = null,
+        detourOwnerTerms: DetourOwnerTerms? = null,
     ): Slot {
         val rows = list(account).toMutableList()
         val prior = rows.firstOrNull { it.rideId == rideId }
@@ -62,7 +65,8 @@ internal class CommandIntent(
             }
             if (prior.hash != hash || (prior.bookingTerms?.forAnother == true) != (bookingTerms?.forAnother == true) ||
                 (prior.bookingTerms?.boardingAssistance == true) != (bookingTerms?.boardingAssistance == true) ||
-                (prior.bookingTerms?.hasComposition == true) != (bookingTerms?.hasComposition == true)) {
+                (prior.bookingTerms?.hasComposition == true) != (bookingTerms?.hasComposition == true) ||
+                prior.detourOwnerTerms != detourOwnerTerms) {
                 throw Failure(Problem.Changed, prior)
             }
             if (!canRetry(prior, clock())) throw Failure(Problem.Expired, prior)
@@ -77,7 +81,9 @@ internal class CommandIntent(
             if (terminal < 0) throw Failure(Problem.Full)
             rows.removeAt(terminal)
         }
-        val slot = Slot(rideId, CommandFingerprint.KEY_PREFIX + UUID.randomUUID(), hash, clock(), State.Unknown, bookingTerms)
+        require(detourOwnerTerms == null || (bookingTerms == null && detourOwnerTerms.replyVersion > 0))
+        val slot = Slot(rideId, CommandFingerprint.KEY_PREFIX + UUID.randomUUID(), hash, clock(), State.Unknown,
+            bookingTerms, detourOwnerTerms)
         rows.add(slot)
         save(account, rows)
         return slot
@@ -111,8 +117,14 @@ internal class CommandIntent(
                     expectedMode = item.opt("expected_booking_mode") as? String,
                     expectedCodriverVersion = item.readExpectedCodriverVersion())
             } else null
+            val detourOwnerTerms = if (item.has("detour_owner_outcome") || item.has("detour_owner_reply_version")) {
+                val outcome = DetourOwnerOutcome.entries.single { it.wire == item.get("detour_owner_outcome") }
+                val version = item.get("detour_owner_reply_version") as Int
+                require(terms == null && version > 0)
+                DetourOwnerTerms(outcome, version)
+            } else null
             Slot(item.getInt("ride_id"), item.getString("key"), item.getString("hash"),
-                item.getLong("created"), State.valueOf(item.getString("state")), terms).also {
+                item.getLong("created"), State.valueOf(item.getString("state")), terms, detourOwnerTerms).also {
                 require(it.rideId > 0 && it.key.matches(Regex("cmd1_[a-f0-9-]{36}")) &&
                     it.hash.matches(Regex("[a-f0-9]{64}")) && it.createdAt >= 0L)
             }
@@ -132,6 +144,9 @@ internal class CommandIntent(
                 it.publicCompositionWire?.let { wire -> item.put("public_composition_wire", wire) }
                 it.expectedMode?.let { mode -> item.put("expected_booking_mode", mode) }
                 it.expectedCodriverVersion?.let { version -> item.put("expected_codriver_version", version) }
+            }
+            slot.detourOwnerTerms?.let { terms ->
+                item.put("detour_owner_outcome", terms.outcome.wire).put("detour_owner_reply_version", terms.replyVersion)
             }
             array.put(item)
         }

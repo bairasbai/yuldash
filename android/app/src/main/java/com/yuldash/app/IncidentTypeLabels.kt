@@ -52,7 +52,7 @@ internal fun driverDisruptionResolutionLabel(resolution: String): String = when 
 @Composable
 internal fun incidentTypeLabel(key: String): String = when (key) {
     DRIVER_DISRUPTION_TYPE -> appText("Поздняя отмена водителем", "Йөрөтөүсе һуңлап кире алған")
-    AGREED_DETOUR_INCIDENT_TYPE -> appText("Согласованный заезд сорвался", "Килешелгән өҫтәмә инеү өҙөлдө")
+    AGREED_DETOUR_INCIDENT_TYPE -> appText("Проверка согласованного заезда", "Килешелгән өҫтәмә инеүҙе тикшереү")
     else -> (incidentTypesRide + incidentTypesParcel + overbookingIncident).firstOrNull { it.key == key }
         ?.let { appText(it.ru, it.ba) }
         ?: appText("Спор", "Бәхәс")

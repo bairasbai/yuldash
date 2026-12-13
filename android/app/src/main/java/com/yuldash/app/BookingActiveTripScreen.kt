@@ -610,7 +610,7 @@ internal fun BookingScreen(
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { bookingCancelled && details?.role == "passenger" }, detailsSession, ::isBookingDisplayCurrent)
     val detourUi = rememberPassengerDetourUi(bookingId, detailsSession, {
         currentOwnBookingDetails(currentBookingParentDetails(bookingId?.let { OfflineTripSnapshots.projection(it)?.details }, bookingId, ride))
-    }, ::isBookingDisplayCurrent) { detailsReload++ }
+    }, ::isBookingDisplayCurrent, onOpenIncident = onOpenDetourIncident) { detailsReload++ }
     Scaffold(
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Детали поездки", "Сәфәр тураһында"), onBack) },
@@ -1464,6 +1464,7 @@ internal fun ActiveTripContent(
     isCurrentParent: (() -> Boolean)?,
     isCurrentReceiptParent: (() -> Boolean)?,
     detourReport: AgreedDetourReportState? = null,
+    onOpenDetourIncident: ((Int) -> Unit)? = null,
 ) {
     ResizeWindowForKeyboard()
     val context = LocalContext.current
@@ -1932,7 +1933,7 @@ internal fun ActiveTripContent(
         terminalBooking == null && role != "driver" && (bookingStatus.isBlank() || bookingStatus in CONTACT_STATUSES)
     }
     val detourUi = rememberPassengerDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
-        { !showChat && isTripChatActive() }) { voiceScope.launch { loadTripDetails() } }
+        { !showChat && isTripChatActive() }, onOpenIncident = onOpenDetourIncident) { voiceScope.launch { loadTripDetails() } }
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->

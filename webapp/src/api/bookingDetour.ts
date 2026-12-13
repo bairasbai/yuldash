@@ -1,6 +1,7 @@
 import { ApiError, apiCommand } from "./client";
 import type { BookingDetails, MeetingPointInput } from "./bookings";
 import type { TripPassOwner } from "../utils/tripPass";
+import type { DetourOwnerAnswerTarget } from "./detourOwnerAnswers";
 
 export const detourKinds = ["pickup", "dropoff"] as const;
 export type DetourKind = typeof detourKinds[number];
@@ -19,6 +20,8 @@ export interface BookingDetourState {
   request_fallbacks?: Partial<Record<DetourKind, string>>;
   fulfillable?: DetourKind[];
   boarding_at?: string;
+  requires_owner_contact?: boolean;
+  owner_answers?: Partial<Record<DetourKind, DetourOwnerAnswerTarget>>;
 }
 
 export interface DetourProposalInput {
