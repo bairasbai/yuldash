@@ -31,8 +31,8 @@ def _unavailable(status: int, code: str):
 
 @router.get("/bookings/{booking_id}/detour/shortfall/junction-preview")
 def preview_shortfall_junction(
-    booking_id: int, side: rideshare_detour.DetourKind | None = None,
-    user: User = Depends(current_user), session: Session = Depends(get_session),
+    booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session), *,
+    side: rideshare_detour.DetourKind | None = None,
 ):
     if not shortfall_junction_enabled(session, settings):
         raise _unavailable(404, "detour_shortfall_junction_off")
