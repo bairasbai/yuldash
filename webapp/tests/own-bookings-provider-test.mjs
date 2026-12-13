@@ -87,6 +87,7 @@ const mocks = {
   detourReport: `export default "detourReport";`,
   ownerAnswer: `export const DetourOwnerAnswer=()=>null;`,
   shortfallCoverConsent: `export const ShortfallCoverConsent="shortfall-cover-consent";`,
+  driverDetourRefusal: `export const DriverDetourRefusal=()=>null;`,
 };
 const icons = [...readFileSync(root+"src/components/Icons.tsx","utf8").matchAll(/export (?:const|function) (Icon\w+)/g)].map(m=>m[1]);
 mocks.icons=icons.map(name=>`export const ${name}="icon";`).join("\n");
@@ -119,6 +120,7 @@ const result=await build({
     b.onResolve({filter:/.*/},a=>{
       if (a.path.endsWith("/DetourOwnerAnswer")) return {path:"ownerAnswer",namespace:"fixture"};
       if (a.path.endsWith("/ShortfallCoverConsent")) return {path:"shortfallCoverConsent",namespace:"fixture"};
+      if (a.path.endsWith("/DriverDetourRefusal")) return {path:"driverDetourRefusal",namespace:"fixture"};
       const key=a.path in mocks?a.path:a.path==="react-router-dom"?"router":Object.entries(suffixes).find(([suffix])=>a.path.endsWith(suffix))?.[1];
       return key?{path:key,namespace:"fixture"}:undefined;
     });

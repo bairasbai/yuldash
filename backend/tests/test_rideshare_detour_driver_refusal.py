@@ -11,8 +11,7 @@ from app.cancel_reason_text import DETOUR_DRIVER_REFUSAL_CANCEL_REASON
 from app.config import settings
 from app.db import engine
 from app.models import Booking, BookingStatus, Ride, User
-from app.rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
-from app.rideshare_detour_snapshot_models import DetourGroupSnapshotMember
+from app.rideshare_detour_cap_models import DetourCapReceipt
 from app.routers import meeting_driver_refusal, rides
 from app.safety_logic import is_late_cancel
 from app.timeutil import utcnow
@@ -24,7 +23,8 @@ from test_rideshare_detour_joint_driver import joint_offer  # noqa: F401
 from test_rideshare_detour_route import axis, catalog  # noqa: F401
 from test_rideshare_detour_shared_request import approved_request  # noqa: F401
 from test_rideshare_independent_detour_shortfall import (
-    SIDES, _prepare_shortfall, _state, migrated_contribution_case,  # noqa: F401
+    SIDES, _enable_shortfall_junction, _seal_both_proofs, _set_independent_edges, _state,
+    migrated_contribution_case,  # noqa: F401
 )
 
 
@@ -70,51 +70,39 @@ def _answer_body(client, case, decision):
     return body
 
 
-def _prepare(case, monkeypatch):
-    identifiers = _prepare_shortfall(case, monkeypatch, set())
-    monkeypatch.setattr(settings, "rideshare_detour_driver_refusal_enabled", True)
+def _prepare(case, monkeypatch, *, with_neighbor=False):
+    passages = _set_independent_edges(case, set())
     with Session(engine) as session, session.begin():
         booking = session.get(Booking, case.booking_id)
         # The shared fixture starts with a separately negotiated amount.
         booking.pay_amount = booking.price
+        if with_neighbor:
+            _seed_pickup_neighbor(session, booking, session.get(Booking, case.neighbor_id))
+        session.flush()
         ride_seats.recompute(session, session.get(Ride, case.ride_id))
+
+    identifiers = _seal_both_proofs(case, passages, pickup_neighbor_id=case.neighbor_id if with_neighbor else None)
+    _enable_shortfall_junction(case, monkeypatch)
+    monkeypatch.setattr(settings, "rideshare_detour_driver_refusal_enabled", True)
     return identifiers
 
 
-def _add_frozen_neighbour(case, proof_id):
-    """Seed one synthetic companion share in the already measured pickup group."""
-    with Session(engine) as session, session.begin():
-        booking = session.get(Booking, case.booking_id)
-        neighbour = session.get(Booking, case.neighbor_id)
-        neighbour.pickup_stop, neighbour.dropoff_stop = booking.pickup_stop, booking.dropoff_stop
-        neighbour.meet_lat, neighbour.meet_lng = booking.meet_lat, booking.meet_lng
-        neighbour.meet_landmark_id, neighbour.meet_version = booking.meet_landmark_id, booking.meet_version
-        pickup = {**rideshare_detour.agreements(booking)["pickup"], "proposal_id": uuid4().hex}
-        neighbour.detour_agreements_json = json.dumps({"pickup": pickup})
-
-        proof = session.get(DetourContributionObservation, proof_id)
-        assert proof.confirmed_travelers == booking.seats and proof.total_rubles > 1
-        proof.confirmed_travelers += neighbour.seats
-        proof.member_count += 1
-        proof.split_available = True
-        pledge = session.get(DetourContributionObservationMember, (proof_id, booking.id))
-        pledge.amount_rubles = min(pledge.maximum_rubles, proof.total_rubles - 1)
-        neighbour_amount = proof.total_rubles - pledge.amount_rubles
-        neighbour_offer = uuid4().hex[:24]
-        session.add(DetourContributionObservationMember(**{
-            **pledge.model_dump(), "booking_id": neighbour.id, "traveler_count": neighbour.seats,
-            "maximum_rubles": neighbour_amount, "amount_rubles": neighbour_amount,
-            "pickup_proposal_id": pickup["proposal_id"], "cap_offer_id": neighbour_offer,
-            "pickup_receipt_offer_id": neighbour_offer,
-        }))
-        member = session.get(DetourGroupSnapshotMember, (
-            case.ride_id, proof.branch_id, proof.route_fingerprint, proof.passage, booking.id,
-        ))
-        session.add(DetourGroupSnapshotMember(**{
-            **member.model_dump(), "booking_id": neighbour.id, "traveler_count": neighbour.seats,
-        }))
-        session.flush()
-        ride_seats.recompute(session, session.get(Ride, case.ride_id))
+def _seed_pickup_neighbor(session, booking, neighbor):
+    """Agree the same pickup for a second booking before observing the group."""
+    neighbor.pickup_stop, neighbor.dropoff_stop = booking.pickup_stop, booking.dropoff_stop
+    neighbor.meet_lat, neighbor.meet_lng = booking.meet_lat, booking.meet_lng
+    neighbor.meet_landmark_id, neighbor.meet_version = booking.meet_landmark_id, booking.meet_version
+    neighbor.traveler_count = 1
+    pickup = {**rideshare_detour.agreements(booking)["pickup"], "proposal_id": uuid4().hex}
+    neighbor.detour_agreements_json = json.dumps({"pickup": pickup})
+    cap = session.get(DetourCapReceipt, (booking.id, "pickup", pickup["proposal_version"]))
+    assert booking.id < neighbor.id
+    # 1,099 synthetic extra meters at 10 rubles/km give a 10-ruble total after flooring.
+    cap.maximum_rubles = 10
+    session.add(DetourCapReceipt(**{
+        **cap.model_dump(), "booking_id": neighbor.id, "passenger_id": neighbor.passenger_id,
+        "proposal_id": pickup["proposal_id"], "offer_id": uuid4().hex[:24], "travelers": neighbor.traveler_count,
+    }))
 
 
 @postgres
@@ -125,15 +113,16 @@ def test_refusal_after_a_met_minimum_changes_only_its_booking(
     client, migrated_contribution_case, monkeypatch, side, decision,  # noqa: F811
 ):
     case = migrated_contribution_case
-    proof_ids = _prepare(case, monkeypatch)
-    _add_frozen_neighbour(case, proof_ids["pickup"])
+    proof_ids = _prepare(case, monkeypatch, with_neighbor=True)
     before, ride_before, evidence, members, caps = _state(case, proof_ids)
     initial = _detour(client, case)
     neighbor = _detour(client, case, "other", case.neighbor_id)
     assert initial["driver_refusal_enabled"] is True
     assert len(initial["contributions"]) == 2
     assert all(proof["minimum_status"] == "met" for proof in initial["contributions"])
-    assert neighbor["contributions"][0]["share_rubles"] > 0
+    assert (evidence["pickup"]["confirmed_travelers"], evidence["pickup"]["member_count"]) == (3, 2)
+    share, = neighbor["contributions"]
+    assert share["sides"] == ["pickup"] and share["share_rubles"] == 3
     assert "shortfall_cancel_available" not in initial
     shortfall = client.get(f"/bookings/{case.booking_id}/detour/shortfall/junction-preview",
                            params={"side": side}, headers=_auth(case, "passenger"))
@@ -299,7 +288,9 @@ def test_departure_and_driver_refusal_follow_the_ride_lock(
 
 
 @postgres
-def test_failure_between_cancel_and_receipt_rolls_back_both(client, migrated_contribution_case, monkeypatch):
+def test_failure_between_cancel_and_receipt_rolls_back_both(
+    client, migrated_contribution_case, monkeypatch,  # noqa: F811
+):
     case = migrated_contribution_case
     proof_ids = _prepare(case, monkeypatch)
     proposed = _target(client, case)
@@ -330,7 +321,7 @@ def test_failure_between_cancel_and_receipt_rolls_back_both(client, migrated_con
 @postgres
 @pytest.mark.parametrize(("change", "status"), [("off", 404), ("payment", 409), ("logout", 401)])
 def test_unanswered_refusal_rechecks_permission_before_first_choice(
-    client, migrated_contribution_case, monkeypatch, change, status,
+    client, migrated_contribution_case, monkeypatch, change, status,  # noqa: F811
 ):
     case = migrated_contribution_case
     proof_ids = _prepare(case, monkeypatch)

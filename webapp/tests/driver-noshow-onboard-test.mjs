@@ -5,7 +5,7 @@
 // «в пути» не принимает (409). С 18.10.2026 «Не пришёл» — это DriverNoShow (срок от сервера и вопрос
 // «Точно?»; его проверяет driver-noshow-wait-test.mjs): здесь видно, КОМУ он достаётся и что в него
 // уходит. Исполняем настоящий компонент; заменены только хуки React, язык, сеть, DriverBoarding
-// (driver-marks-boarding-test.mjs) и DriverNoShow.
+// (driver-marks-boarding-test.mjs), DriverNoShow и отдельная карточка отказа от заезда.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,7 @@ const modules = {
   card: `export default 'FileIncidentCard';`,
   boarding: `export default 'DriverBoarding';`,
   noshow: `export default 'DriverNoShow';`,
+  driverDetourRefusal: `export const DriverDetourRefusal=()=>null;`,
   cabinet: `export const SectionHeader='SectionHeader';`,
 };
 
@@ -58,6 +59,7 @@ const result = await build({
           : p.endsWith("/FileIncidentCard") ? "card"
           : p.endsWith("/DriverBoarding") ? "boarding"
           : p.endsWith("/DriverNoShow") ? "noshow"
+          : p.endsWith("/DriverDetourRefusal") ? "driverDetourRefusal"
           : p.endsWith("/cabinetUi") ? "cabinet"
           : null;
         return key ? { path: key, namespace: "mock" } : null;

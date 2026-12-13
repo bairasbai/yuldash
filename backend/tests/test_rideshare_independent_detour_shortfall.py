@@ -190,7 +190,7 @@ def _road_for_side(side, split):
     return httpx.MockTransport(reply), requests, [anchors, via]
 
 
-def _seal_both_proofs(case, passages):
+def _seal_both_proofs(case, passages, *, pickup_neighbor_id=None):
     _record_composition(case)
     evidence_ids = {}
     cutoffs = set()
@@ -202,7 +202,11 @@ def _seal_both_proofs(case, passages):
         assert requests == expected_requests, f"{side}: incomplete OSRM requests ({len(requests)})"
         assert measured is not None, f"{side}: OSRM responses were not accepted"
         assert measured.capture.request.passage == passage
-        assert [agreement.kind for agreement, _ in measured.capture.request.agreements] == [side]
+        expected = {(case.booking_id, side)}
+        if side == "pickup" and pickup_neighbor_id is not None:
+            expected.add((pickup_neighbor_id, side))
+        agreements = measured.capture.request.agreements
+        assert [(agreement.booking_id, agreement.kind) for agreement, _ in agreements] == sorted(expected)
         cutoffs.add(measured.capture.cutoff_at)
         with Session(engine) as session, session.begin():
             observation = store_detour_contribution_observation(session, measured, config=case.config)
@@ -240,6 +244,11 @@ def _prepare_shortfall(case, monkeypatch, shortfalls):
     passages = _set_independent_edges(case, shortfalls)
     identifiers = _seal_both_proofs(case, passages)
     assert len(set(identifiers.values())) == 2
+    _enable_shortfall_junction(case, monkeypatch)
+    return identifiers
+
+
+def _enable_shortfall_junction(case, monkeypatch):
     for key in (
         "rideshare_booking_policy_v52", "rideshare_detour_agreement_enabled", "rideshare_detour_address_measurement_enabled",
         "rideshare_detour_address_axes", "rideshare_detour_address_limit_seconds", "rideshare_detour_osrm_enabled",
@@ -250,7 +259,6 @@ def _prepare_shortfall(case, monkeypatch, shortfalls):
     monkeypatch.setattr(settings, "rideshare_detour_shortfall_junction_enabled", True)
     monkeypatch.setattr(settings, "rideshare_detour_shortfall_junction_choice_enabled", True)
     monkeypatch.setattr(meeting_shortfall_junction, "send_recorded_notification", lambda *_a, **_kw: None)
-    return identifiers
 
 
 def _preview_side(client, case, side=None, role="passenger"):

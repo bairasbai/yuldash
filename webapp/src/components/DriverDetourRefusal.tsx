@@ -138,6 +138,6 @@ function RefusalCard({ owner: identity, bookingId, role, scope, canCheckCurrent,
           confirm(selected);
         },
       }}
-      dismiss={{ label: appText("Назад", "Кире"), onClick: close }} onClose={close} />}
+      dismiss={{ label: appText("Назад", "Артҡа"), onClick: close }} onClose={close} />}
   </section>;
 }

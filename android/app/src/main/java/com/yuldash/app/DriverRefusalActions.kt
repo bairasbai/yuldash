@@ -337,7 +337,7 @@ private fun DriverRefusalConfirmation(choice: RefusalChoice, onDismiss: () -> Un
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(appText("Назад", "Кире"), style = CanonBody, color = CanonText)
+                Text(appText("Назад", "Артҡа"), style = CanonBody, color = CanonText)
             }
         },
     )
