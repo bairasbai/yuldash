@@ -1,0 +1,60 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.3 §3, правило 3",
+  "scope": "Признак возможного уменьшения рядом с точным максимумом действующей приватной оферты",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "candidate": "7241e4a36dc1a48ee566e78aaf74ea85ff16b6c9",
+  "backend_tree": "fa360e6b083bab36366d80a1cdf0aee608bcd8b7",
+  "pwa_tree": "a210fa28aa070a64d86ffb8a369524fc32c45511",
+  "postgres": {
+    "database": "qa_detour_max_preview",
+    "migration": "ek_detour_cover_consent",
+    "passed": 113,
+    "skipped": 0,
+    "warnings": 2,
+    "closed_port": 59478,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule3-max-preview-pg-1/pytest.log",
+        "sha256": "fb11a861d3459b9e0c19ceea58a1d92ddf95266532e436870bbeda5f5296aeac"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule3-max-preview-pg-1/migrate.log",
+        "sha256": "ca90e5327449dfd040549ed2f7504222e1343737802a6989489162d08c7752b1"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule3-max-preview-pg-1/processes.log",
+        "sha256": "edb2fbf2a0777815cd0202fd9e7dd80eae007b600c8e35827f5a90f98b5945ba"
+      }
+    ]
+  },
+  "pwa": {
+    "typescript_exit": 0,
+    "vite_exit": 0,
+    "suites": 182,
+    "checks": 3378,
+    "index_sha256": "f40b5a5ef32bf551a862e3b345a4bc0f439c7dcf39c058e0540a74a616bbab1c",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule3-max-preview-pwa-artifacts-1/check.log",
+        "sha256": "1ffb6fe7e35004222867dd5186bde4824e81461ef3e9ef6bdb00161149f2deff"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule3-max-preview-pwa-artifacts-1/build-exit.log",
+        "sha256": "c9dddc034a051be3ef67cd4a1ba5df728858089139ebcb3ddf81da4c654713bc"
+      }
+    ]
+  },
+  "prepared_fixture": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-rule2-max-preview-seed-2/rule3-max-preview-fixture.json",
+    "sha256": "df55e74324810df9297898773facaf5d7645b0a1a13dd62e3fc97794e4623b78"
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Серверные процессы проходят по проверенным протоколам. Статических блокеров клиентов не обнаружено."
+  },
+  "limits": [
+    "Подсказка объясняет, при каком условии вклад может уменьшиться. Действующие максимумы, команды согласия и прежние квитанции подтверждены в текущем формате.",
+    "Отдельно проходят обычные Android-сборка, обе смешанные связки и визуальная проверка. Оригинальное вложение V5.2 для подтверждения второго числового предела в просмотренном Git отсутствует."
+  ]
+}
