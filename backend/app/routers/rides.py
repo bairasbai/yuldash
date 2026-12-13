@@ -36,6 +36,7 @@ from .. import meeting_points, ride_stop_edit
 from .. import (ride_seats, rideshare_detour, rideshare_disruption, rideshare_feed_rank,
                 rideshare_pilot_route, rideshare_replacement)
 from ..ride_stops import MAX_STOPS, parse_stops, split_raw
+from ..rideshare_participation import require_available_for_another_ride
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import account_paused, ensure_active, guard_women_only_publish, has_verified_female_driver_profile
 from ..schemas import (DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,
@@ -467,7 +468,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
     # это тот же самый тап. «Исправил и опубликовал заново» отличается хотя бы одним полем
     # и проходит как новая поездка. Лочим строку водителя: иначе два запроса пройдут SELECT
     # одновременно и оба вставят.
-    if rideshare_disruption.enabled() and session.get_bind().dialect.name == "sqlite":
+    if session.get_bind().dialect.name == "sqlite":
         rideshare_disruption.lock_driver(session, user.id)
     driver_lock = select(User).where(User.id == user.id).with_for_update()
     if series is not None and body.women_only:
@@ -484,6 +485,7 @@ def _create_ride(body: RideIn, user: User, session: Session, *, keyed: bool = Fa
         return twin
     guard_rideshare(body.category)
     rideshare_pilot_route.require_admitted(pilot_issue)
+    require_available_for_another_ride(session, user.id)
     rideshare_disruption.require_publication(session, user.id, body.category, lock=False)
     if keyed:
         if series is None:

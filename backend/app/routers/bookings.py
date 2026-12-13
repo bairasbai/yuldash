@@ -30,6 +30,7 @@ from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayM
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, cancel_reason_text
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
+from ..rideshare_participation import lock_personal_commitments, require_available_for_another_ride
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
 from ..security import current_user, gen_otp, normalize_guardian_phone
@@ -866,6 +867,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         ride, booking_time, passenger_needs_review=passenger_needs_review,
     )
     manual_until = ride_booking_policy.manual_request_deadline(ride, pickup_stop, booking_time, entry) if requires_manual else None
+    if manual_until is None and body.traveler_name is None:
+        lock_personal_commitments(session, user.id)
+        require_available_for_another_ride(session, user.id)
     instant = policy_enabled and not requires_manual
     # RS-02 Б: цена за место на СВОЁМ участке, которую человек видел перед бронью, — сверяем
     # с актуальной под тем же замком, до любого списания мест.
@@ -2198,6 +2202,12 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     if manual_until is not None:
         if now >= manual_until or ride.status != RideStatus.active:
             raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
+        if booking.traveler_name is None:
+            lock_personal_commitments(session, booking.passenger_id)
+            require_available_for_another_ride(session, booking.passenger_id)
+            now = utcnow()
+            if now >= manual_until:
+                raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
         if booking.front_seat and (not ride.front_seat_available or _front_seat_is_taken(session, ride.id)):
             raise herr(409, *FRONT_SEAT_TAKEN, code="front_seat_taken")
         if not ride_seats.take(

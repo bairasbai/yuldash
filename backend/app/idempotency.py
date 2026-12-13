@@ -24,6 +24,7 @@ from .models import Booking, BookingStatus, CommandReceipt, Ride, RideStatus, Us
 from .ride_booking_policy import FINAL_REFUSALS as MANUAL_BOOKING_FINAL_REFUSALS
 from .ride_seats import BOARDING_CLOSED
 from .rideshare_detour import ROUTE_LOCKED
+from .rideshare_participation import SCHEDULE_UNCONFIRMED, SCHEDULE_UNCONFIRMED_CODE
 from .rideshare_pilot_route import ROUTE_REFUSALS
 from .services import is_blocked, ride_out
 from .timeutil import utcnow
@@ -311,6 +312,7 @@ class BookingTravelerConflict(HTTPException):
 _FINAL_REFUSALS = {
     **MANUAL_BOOKING_FINAL_REFUSALS,
     **ROUTE_REFUSALS,
+    SCHEDULE_UNCONFIRMED_CODE: SCHEDULE_UNCONFIRMED,
     "ride_boarding_closed": BOARDING_CLOSED,
     "detour_route_locked": ROUTE_LOCKED,
     "pay_method_not_accepted": METHOD_NOT_ACCEPTED,
