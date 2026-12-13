@@ -169,7 +169,7 @@ private fun passengerDetourContent(
     val latestChanged by rememberUpdatedState(onChanged)
     fun current() = scope.isActive && ApiClient.isCurrentSession(owner) && latestCurrent()
     var state by remember(bookingId, owner) { mutableStateOf<DetourState?>(null) }
-    var junction by remember(bookingId, owner) { mutableStateOf<ShortfallJunctionTerms?>(null) }
+    var junctions by remember(bookingId, owner) { mutableStateOf(emptyList<ShortfallJunctionTerms>()) }
     val latestJunctionAction by rememberUpdatedState(onShortfallJunction)
     var available by remember(bookingId, owner) { mutableStateOf(true) }
     var draft by remember(bookingId, owner) { mutableStateOf<DetourDraft?>(null) }
@@ -188,12 +188,18 @@ private fun passengerDetourContent(
         try {
             val result = MeetingPointApi.detour(bookingId, owner)
             if (!current()) return null
-            junction = null
-            if (result.getOrNull()?.shortfallJunctionPreviewEnabled == true && latestJunctionAction != null) {
-                val preview = BookingDecisionApi.previewShortfallJunction(owner, bookingId)
+            val summary = result.getOrNull()
+            val sides: List<String?> = when {
+                latestJunctionAction == null -> emptyList()
+                summary?.shortfallJunctionSides != null -> summary.shortfallJunctionSides
+                summary?.shortfallJunctionPreviewEnabled == true -> listOf(null)
+                else -> emptyList()
+            }
+            junctions = sides.mapNotNull { side ->
+                val preview = BookingDecisionApi.previewShortfallJunction(owner, bookingId, side)
                 if (!current()) return null
-                junction = preview.getOrNull()?.takeIf { it.meetingVersion == target.version }
-                loadFailed = preview.isFailure
+                if (preview.isFailure) loadFailed = true
+                preview.getOrNull()?.takeIf { it.meetingVersion == target.version }
             }
             result.onSuccess {
                 state = it
@@ -354,25 +360,33 @@ private fun passengerDetourContent(
                     }
                     cap?.content?.invoke()
                     val cancelShortfall = summary?.shortfallCancelAvailable == true && onShortfallCancel != null
-                    val showJunction = summary?.shortfallJunctionPreviewEnabled == true &&
-                        junction?.meetingVersion == target.version && onShortfallJunction != null
-                    if (authorized && target.status == "confirmed" && (cancelShortfall || showJunction)) {
+                    val choices = junctions.takeIf { onShortfallJunction != null }.orEmpty()
+                    if (authorized && target.status == "confirmed" && (cancelShortfall || choices.isNotEmpty())) {
                         Text(appText("Для заезда не набралось нужное число пассажиров",
                             "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы"), style = CanonCaption, color = CanonText)
-                        if (showJunction) AppButton(
-                            text = appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә"),
-                            style = AppButtonStyle.Secondary, enabled = !locked,
-                            onClick = {
-                                if (current() && state?.shortfallJunctionPreviewEnabled == true) {
-                                    junction?.let { latestJunctionAction?.invoke(it) }
-                                }
-                            },
-                        )
+                        choices.forEach { preview ->
+                            AppButton(
+                                text = if (preview.requestedSide != null) shortfallJunctionLabel(preview.requestedSide)
+                                else appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә"),
+                                style = AppButtonStyle.Secondary, enabled = !locked,
+                                onClick = {
+                                    if (current() && !loading && !busy && ambiguous == null && preview in junctions) {
+                                        latestJunctionAction?.invoke(preview)
+                                    }
+                                },
+                            )
+                        }
                         if (cancelShortfall) AppButton(
                             text = appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға"),
                             style = AppButtonStyle.Secondary, enabled = !locked,
                             onClick = { if (current() && state?.shortfallCancelAvailable == true) onShortfallCancel?.invoke() },
                         )
+                    }
+                    if (authorized && target.status == "confirmed" && !locked && !loadFailed &&
+                        onShortfallJunction != null && summary?.shortfallJunctionSides?.isNotEmpty() == true &&
+                        choices.isEmpty()) {
+                        Text(appText("Запасные остановки сейчас недоступны", "Запас туҡталыштар әле мөмкин түгел"),
+                            style = CanonCaption, color = CanonMuted)
                     }
                     if (summary != null) {
                         if (retry == null && (cap == null || summary.capMode == DetourCapMode.Off)) AppButton(

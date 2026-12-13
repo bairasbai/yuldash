@@ -448,26 +448,45 @@ class DriverBookingDecisionApiTest {
         assertEquals(3, server.requestCount)
     }
 
-@Test fun junctionRecoveryRequiresTheExactReceiptAndFreshMeetingVersion() = runBlocking {
+    @Test fun junctionRecoveryRequiresTheExactReceiptAndFreshMeetingVersion() = runBlocking {
+        verifyJunctionRecovery(side = null)
+    }
+
+    @Test fun explicitJunctionRejectsAnotherSideAndRepeatsTheSameBodyAfterRestart() = runBlocking {
+        verifyJunctionRecovery(side = "dropoff")
+    }
+
+    private suspend fun verifyJunctionRecovery(side: String?) {
         val meta = MemoryDiskPreferences()
         val secure = MemoryDiskPreferences()
         val stableScope = "fb735358-4190-4db1-baae-bdf9654829ca"
         OfflineTripSnapshots.installForTest(SnapshotPreferencesDisk(meta, secure)) { null }
         OfflineTripSnapshots.activate(7, stableScope, generation())
-        server.enqueue(json("""{"stop":"Alpha","side":"pickup","meeting_version":2,"terms_key":"$terms"}"""))
-        val shown = requireNotNull(BookingDecisionApi.previewShortfallJunction(generation(), 21).getOrThrow())
+        val previewPath = "/bookings/21/detour/shortfall/junction-preview" + side?.let { "?side=$it" }.orEmpty()
+        if (side != null) {
+            server.enqueue(json("""{"stop":"Alpha","side":"pickup","meeting_version":2,"terms_key":"$terms"}"""))
+            assertTrue(BookingDecisionApi.previewShortfallJunction(generation(), 21, side).isFailure)
+            assertEquals("/me", request().path)
+            assertEquals(previewPath, request().path)
+        }
+        val returnedSide = side ?: "pickup"
+        server.enqueue(json("""{"stop":"Alpha","side":"$returnedSide","meeting_version":2,"terms_key":"$terms"}"""))
+        val shown = requireNotNull(BookingDecisionApi.previewShortfallJunction(generation(), 21, side).getOrThrow())
         assertEquals(2, shown.meetingVersion)
-        assertEquals("/me", request().path)
-        assertEquals("/bookings/21/detour/shortfall/junction-preview", request().path)
+        if (side == null) assertEquals("/me", request().path)
+        assertEquals(previewPath, request().path)
 
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         assertTrue(BookingDecisionApi.chooseShortfallJunction(generation(), shown) { true }.isFailure)
         val posted = request()
         assertEquals("/bookings/21/commands/v1/choose-detour-shortfall-junction", posted.path)
-        assertEquals("""{"terms_key":"$terms"}""", posted.body.readUtf8())
+        val postedBody = posted.body.readUtf8()
+        val expected = if (side == null) """{"terms_key":"$terms"}""" else """{"side":"$side","terms_key":"$terms"}"""
+        assertEquals(expected, postedBody)
         val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
         assertEquals(saved.key, posted.getHeader("Idempotency-Key"))
         assertEquals(BookingDecisionAction.PassengerShortfallJunction, saved.action)
+        assertEquals(side, saved.junctionSide)
         assertTrue(pending().isEmpty())
 
         startBookingCommandSession(server)
@@ -477,6 +496,14 @@ class DriverBookingDecisionApiTest {
         assertTrue(OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, 21))
         assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
         assertEquals("/me", request().path)
+        if (side != null) {
+            server.enqueue(json("{}", code = 500))
+            assertTrue(BookingDecisionApi.repeat(generation(), saved).isFailure)
+            val repeated = request()
+            assertEquals(posted.path, repeated.path)
+            assertEquals(saved.key, repeated.getHeader("Idempotency-Key"))
+            assertEquals(postedBody, repeated.body.readUtf8())
+        }
         val applied = """{"state":"applied","scope":"booking.detour_shortfall_junction","target_id":21,
             "ref_kind":"booking","ref_id":21,"payload_hash":"{fingerprint}","current":
             {"id":21,"ride_id":4,"passenger_id":7,"status":"confirmed","meeting_version":3}}"""

@@ -41,6 +41,7 @@ internal data class ShortfallJunctionTerms(
     val stop: String,
     val side: String,
     val termsKey: String,
+    val requestedSide: String? = null,
 )
 
 private val passengerReasons = setOf("", "plans_changed", "found_other", "driver_no_response")
@@ -48,6 +49,7 @@ private val passengerReasons = setOf("", "plans_changed", "found_other", "driver
 internal data class BookingDecision(
     val bookingId: Int, val action: BookingDecisionAction, val key: String, val hash: String,
     val createdAt: Long, val state: CommandIntent.State, val termsKey: String? = null, val reason: String? = null,
+    val junctionSide: String? = null,
 )
 
 internal data class BookingDecisionOutcome(
@@ -92,17 +94,19 @@ internal class BookingDecisionStore(
             BookingDecision(row.getInt("booking_id"), BookingDecisionAction.valueOf(row.getString("action")),
                 row.getString("key"), row.getString("hash"), row.getLong("created"),
                 CommandIntent.State.valueOf(row.getString("state")), row.opt("terms_key") as? String,
-                row.opt("reason") as? String).also {
+                row.opt("reason") as? String, if (row.has("junction_side")) row.get("junction_side") as String else null).also {
                 require(it.bookingId > 0 && it.createdAt >= 0 && it.key.matches(keyPattern) && it.hash.matches(hashPattern))
                 require(if (it.action.needsTerms) it.termsKey?.matches(hashPattern) == true else it.termsKey == null)
                 require(if (it.action == BookingDecisionAction.PassengerCancel) it.reason in passengerReasons else it.reason == null)
+                require(it.junctionSide == null ||
+                    (it.action == BookingDecisionAction.PassengerShortfallJunction && it.junctionSide in detourKinds))
             }
         }.also { require(it.map(BookingDecision::bookingId).distinct().size == it.size) }
     }
 
     fun reserve(
         account: String, bookingId: Int, action: BookingDecisionAction, hash: String,
-        previousKey: String?, termsKey: String?, reason: String? = null,
+        previousKey: String?, termsKey: String?, reason: String? = null, junctionSide: String? = null,
     ): BookingDecision {
         val rows = list(account)
         val prior = rows.find { it.bookingId == bookingId }
@@ -116,7 +120,7 @@ internal class BookingDecisionStore(
             updated.removeAt(evict)
         }
         val decision = BookingDecision(bookingId, action, CommandFingerprint.KEY_PREFIX + UUID.randomUUID(),
-            hash, clock(), CommandIntent.State.Unknown, termsKey, reason)
+            hash, clock(), CommandIntent.State.Unknown, termsKey, reason, junctionSide)
         save(account, updated + decision)
         return decision
     }
@@ -149,7 +153,7 @@ internal class BookingDecisionStore(
         rows.forEach {
             array.put(JSONObject().put("booking_id", it.bookingId).put("action", it.action.name)
                 .put("key", it.key).put("hash", it.hash).put("created", it.createdAt).put("state", it.state.name)
-                .put("terms_key", it.termsKey).put("reason", it.reason))
+                .put("terms_key", it.termsKey).put("reason", it.reason).put("junction_side", it.junctionSide))
         }
         persist(account, array.toString())
     }
@@ -296,10 +300,11 @@ internal object BookingDecisionApi {
             send(owner, decision, canSend)
         }
 
-    suspend fun previewShortfallJunction(generation: Long, id: Int): Result<ShortfallJunctionTerms?> =
+    suspend fun previewShortfallJunction(generation: Long, id: Int, side: String? = null): Result<ShortfallJunctionTerms?> =
         authorized(generation) { owner ->
-            require(id > 0)
-            val response = request(owner, "GET", "/bookings/$id/detour/shortfall/junction-preview")
+            require(id > 0 && (side == null || side in detourKinds))
+            val query = side?.let { "?side=$it" }.orEmpty()
+            val response = request(owner, "GET", "/bookings/$id/detour/shortfall/junction-preview$query")
             val refusal = response.exceptionOrNull() as? ApiException
             if (refusal?.status == 404 || refusal?.detailCode == "detour_shortfall_junction_unavailable") {
                 return@authorized Result.success(null)
@@ -308,11 +313,12 @@ internal object BookingDecisionApi {
                 if (!preview.has("terms_key")) return@mapCatching null
                 val version = preview.get("meeting_version") as Int
                 val stop = preview.get("stop") as String
-                val side = preview.get("side") as String
+                val previewSide = preview.get("side") as String
                 val termsKey = preview.get("terms_key") as String
-                require(version >= 0 && stop.isNotBlank() && stop.length <= 160 && side in detourKinds &&
+                require(version >= 0 && stop.isNotBlank() && stop.length <= 160 && previewSide in detourKinds &&
+                    (side == null || side == previewSide) &&
                     termsKey.matches(BookingDecisionStore.hashPattern))
-                ShortfallJunctionTerms(owner, id, version, stop, side, termsKey)
+                ShortfallJunctionTerms(owner, id, version, stop, previewSide, termsKey, requestedSide = side)
             }
         }
 
@@ -320,12 +326,16 @@ internal object BookingDecisionApi {
         generation: Long, terms: ShortfallJunctionTerms, canSend: () -> Boolean,
     ): Result<BookingDecisionOutcome> = authorized(generation) { owner ->
         if (owner != terms.owner) return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Superseded))
+        require(terms.requestedSide == null || terms.requestedSide == terms.side)
         val id = terms.bookingId
         val action = BookingDecisionAction.PassengerShortfallJunction
         val decision = use(owner) {
             val prior = store.list(owner.account).find { it.bookingId == id }
-            val fingerprint = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms.termsKey))
-            store.reserve(owner.account, id, action, fingerprint.payloadHash, prior?.key, terms.termsKey)
+            val fingerprint = CommandFingerprint.create(
+                action.scope, id.toLong(), body(action, terms.termsKey, junctionSide = terms.requestedSide),
+            )
+            store.reserve(owner.account, id, action, fingerprint.payloadHash, prior?.key, terms.termsKey,
+                junctionSide = terms.requestedSide)
         }.getOrElse { return@authorized Result.failure(it) }
         send(owner, decision, canSend)
     }
@@ -344,7 +354,10 @@ internal object BookingDecisionApi {
     private suspend fun send(
         owner: BookingCommandApi.CommandOwner, decision: BookingDecision, canSend: () -> Boolean = { true },
     ): Result<BookingDecisionOutcome> {
-        val snap = CommandFingerprint.create(decision.action.scope, decision.bookingId.toLong(), body(decision.action, decision.termsKey, decision.reason))
+        val snap = CommandFingerprint.create(
+            decision.action.scope, decision.bookingId.toLong(),
+            body(decision.action, decision.termsKey, decision.reason, decision.junctionSide),
+        )
         require(snap.payloadHash == decision.hash)
         if (decision.action.privateHold != null) {
             if (!updatePassportHold(owner, decision, held = true)) {
@@ -480,11 +493,17 @@ internal object BookingDecisionApi {
         return !terms.confirmedId.isNullOrBlank() && !terms.sourceOnboardAt.isNullOrBlank()
     }
 
-    private fun body(action: BookingDecisionAction, terms: String?, reason: String? = null): JSONObject? {
+    private fun body(
+        action: BookingDecisionAction, terms: String?, reason: String? = null, junctionSide: String? = null,
+    ): JSONObject? {
         action.driverStatus?.let { return JSONObject().put("status", it) }
         if (action == BookingDecisionAction.ConfirmAssisted) return JSONObject().put("boarding_assistance_seen", true)
         if (!action.needsTerms) return null
         require(terms != null && terms.matches(BookingDecisionStore.hashPattern))
+        if (action == BookingDecisionAction.PassengerShortfallJunction) {
+            require(junctionSide == null || junctionSide in detourKinds)
+            return JSONObject().put("terms_key", terms).put("side", junctionSide)
+        }
         if (action.privateHold != null) return JSONObject().put("terms_key", terms)
         val reasonCode = if (action == BookingDecisionAction.PassengerCancel) reason else ""
         require(reasonCode in passengerReasons)

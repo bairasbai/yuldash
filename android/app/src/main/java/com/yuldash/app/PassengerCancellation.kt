@@ -72,6 +72,13 @@ internal data class PassengerCancellationUi(
 )
 
 @Composable
+internal fun shortfallJunctionLabel(side: String?): String = when (side) {
+    "pickup" -> appText("Запасная остановка для посадки", "Ултырыу өсөн запас туҡталыш")
+    "dropoff" -> appText("Запасная остановка для высадки", "Төшөү өсөн запас туҡталыш")
+    else -> appText("Запасная остановка", "Запас туҡталыш")
+}
+
+@Composable
 internal fun rememberActiveTripPassengerCancellation(
     generation: Long,
     bookingId: Int?,
@@ -239,7 +246,7 @@ internal fun rememberPassengerCancellation(
             onDismissRequest = { junction = null },
             containerColor = CanonSurface,
             shape = CanonCardShape,
-            title = { Text(appText("Запасная остановка", "Запас туҡталыш")) },
+            title = { Text(shortfallJunctionLabel(preview.requestedSide)) },
             text = {
                 val side = if (preview.side == "pickup") appText("Посадка", "Ултырыу")
                     else appText("Высадка", "Төшөү")
@@ -318,7 +325,7 @@ internal fun rememberPassengerCancellation(
                 }
                 pending.forEach { row ->
                     val isJunction = row.action == BookingDecisionAction.PassengerShortfallJunction
-                    val label = if (isJunction) appText("Запасная остановка", "Запас туҡталыш")
+                    val label = if (isJunction) shortfallJunctionLabel(row.junctionSide)
                         else appText("Запрос отмены брони", "Бронды кире алыу һорауы")
                     val id = row.bookingId
                     Text("$label №$id", style = CanonBodyStrong)
