@@ -15887,6 +15887,20 @@ button.settings-row:active {
   border-radius: var(--radius-item);
   background: var(--surface);
 }
+.detour-duty .info-row {
+  flex-wrap: wrap;
+}
+.detour-duty .info-row__v,
+.detour-duty .act-card__text {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.detour-duty .field__input {
+  min-width: 0;
+}
+.detour-duty > .act-card__actions:not(:empty) {
+  margin-top: var(--space-sm);
+}
 .inc-resolve h3 {
   margin: 0;
   color: var(--text);

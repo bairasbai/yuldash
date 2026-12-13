@@ -8,6 +8,7 @@
 // ================================================================
 import { apiGet, apiPost } from "./client";
 import type { DetourOwnerAnswerTarget, DetourOwnerCaseAnswer } from "./detourOwnerAnswers";
+import type { DetourFollowup } from "./detourDuty";
 
 /** GET /me/standing — моё положение: надёжность, страйки, пауза. */
 export interface Standing {
@@ -73,6 +74,7 @@ export interface Incident {
   detour_context?: DetourContext;
   detour_owner_answer?: DetourOwnerCaseAnswer;
   detour_owner_answer_target?: DetourOwnerAnswerTarget;
+  detour_followup?: DetourFollowup;
 }
 
 export function fetchMyIncidents(signal?: AbortSignal): Promise<Incident[]> {

@@ -20,6 +20,7 @@ import {
 } from "../api/incidents";
 import { LoadingList } from "../components/States";
 import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
+import { DetourDutyStatus, detourDutyActive } from "../components/DetourDutyStatus";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconHeart, IconShield, IconWarn } from "../components/Icons";
 import { formatWhen, rubLabel } from "../utils/format";
@@ -241,6 +242,11 @@ export default function IncidentDetailScreen() {
             <div className="act-card__title">{appText("Ответ заказчика", "Заказ биреүсенең яуабы")}</div>
             <p className="act-card__text">{detourOwnerOutcomeLabel(inc.detour_owner_answer.outcome, appText)}</p>
           </div>}
+          {detour && inc.detour_followup && detourDutyActive(inc.status) && (
+            <div className="act-card detour-duty">
+              <DetourDutyStatus followup={inc.detour_followup} />
+            </div>
+          )}
 
           {/* Версия заявителя */}
           <h2 className="section-title">
