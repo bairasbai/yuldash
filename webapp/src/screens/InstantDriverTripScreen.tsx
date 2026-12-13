@@ -481,7 +481,7 @@ export default function InstantDriverTripScreen() {
     } catch (e) {
       if (e instanceof ApiError && (
         e.code === "taxi_offer_options_changed" || e.code === "taxi_offer_class_changed"
-          || e.code === "taxi_offer_driver_offline"
+          || e.code === "taxi_offer_driver_offline" || e.code === "taxi_offer_preference_changed"
       )) {
         setAcceptNote(e.message);
         return "retry";

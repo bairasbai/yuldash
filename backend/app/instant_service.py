@@ -2647,7 +2647,7 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         profile = session.exec(
             select(DriverProfile.car_options, DriverProfile.car_class,
                    DriverProfile.car_classes_available, DriverProfile.car_classes_enabled,
-                   DriverProfile.online)
+                   DriverProfile.online, DriverProfile.gender_verified)
             .where(DriverProfile.user_id == user_id).with_for_update()
         ).first()
 
@@ -2679,6 +2679,13 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
             raise herr(403, "Подходящий класс машины больше недоступен. Пропусти заказ.",
                        "Машинаның тура килгән класы хәҙер мөмкин түгел. Заказды үткәреп ебәр.",
                        code="taxi_offer_class_changed")
+        if order.women_only:
+            # Ручка уже держит User; проекция читает свежие данные, не кэш объекта сессии.
+            driver = session.exec(select(User.id, User.gender).where(User.id == user_id)).first()
+            if not _verified_female_driver(driver, profile):
+                raise herr(403, "Заказ больше не подходит по условиям подбора. Пропусти заказ.",
+                           "Заказ хәҙер һайлау шарттарына тура килмәй. Заказды үткәреп ебәр.",
+                           code="taxi_offer_preference_changed")
 
     now = utcnow()
     values = {"status": target, f"{target.value}_at": now}
