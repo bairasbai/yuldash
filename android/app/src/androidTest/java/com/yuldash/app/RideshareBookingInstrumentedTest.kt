@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.MeetingPointInput
+import com.yuldash.app.data.RideBookingTiming
 import com.yuldash.app.ui.theme.YuldashTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,41 +87,54 @@ class RideshareBookingInstrumentedTest {
     @Test fun travelerChoiceWorksInBashkirDark() = verifyTravelerChoice(AppLanguage.Ba, true)
 
     @Test
-    fun newBookingForAnotherKeepsExactPlacesUntilChoosingRouteStops() {
+    fun newBookingForAnotherKeepsExactPlacesUntilChoosingRouteStops() = withRidesForPreview {
+        val pickupStop = "Тестовая остановка"
+        val ride = previewRide().copy(
+            waypoints = listOf(pickupStop),
+            directBookingPolicyV52 = true,
+            bookingTiming = RideBookingTiming(requiresManual = false, instantEndsAtMs = null, cutoffUtc = null),
+        )
         val initialPickup = MeetingPointInput(lat = 52.59, lng = 58.32)
         val initialDropoff = MeetingPointInput(lat = 52.72, lng = 58.67)
         var pickup by mutableStateOf<MeetingPointInput?>(initialPickup)
         var dropoff by mutableStateOf<MeetingPointInput?>(initialDropoff)
         var detour by mutableStateOf(true)
         var submittedTraveler: String? = null
+        var submittedMode: String? = null
         composeRule.setContent {
             YuldashTheme {
                 CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                     BookingScreen(
-                        ride = previewRide().copy(directBookingPolicyV52 = true),
+                        ride = ride,
+                        pickupStop = pickupStop, dropoffStop = ride.to,
                         ads = emptyList(), adStats = emptyMap(),
                         onBack = {}, onMessage = {}, onAdImpression = {}, onAdClick = {},
                         initialForAnother = true,
                         routeDetour = detour, onRouteDetourChange = { detour = it },
                         meetPickup = pickup, onMeetPickupChange = { pickup = it },
                         meetDropoff = dropoff, onMeetDropoffChange = { dropoff = it },
-                        onConfirmRide = { _, _, _, _, _, travelerName, _ -> submittedTraveler = travelerName },
+                        onConfirmRide = { _, _, _, _, _, travelerName, mode ->
+                            submittedTraveler = travelerName
+                            submittedMode = mode
+                        },
                     )
                 }
             }
         }
 
+        composeRule.onNodeWithText("Детали поездки").assertIsDisplayed()
         val form = composeRule.onNode(hasScrollToIndexAction())
         val traveler = hasSetTextAction() and hasText("Имя пассажира")
         form.performScrollToNode(traveler)
         composeRule.onNode(traveler).performTextReplacement("Айгөл")
-        val submit = composeRule.onNodeWithText("Забронировать место")
+        val submit = composeRule.onNodeWithText("Отправить заявку")
         submit.assertIsNotEnabled()
         val detourToggle = hasText("Нужен заезд с маршрута") and isToggleable()
         form.performScrollToNode(detourToggle)
         composeRule.onNode(detourToggle).assertIsNotEnabled()
         val routeChoice = hasText("Продолжить с остановками по маршруту")
         form.performScrollToNode(routeChoice)
+        composeRule.onNodeWithText("$pickupStop → ${ride.to}").assertIsDisplayed()
         composeRule.runOnIdle {
             assertEquals(initialPickup, pickup)
             assertEquals(initialDropoff, dropoff)
@@ -135,7 +149,24 @@ class RideshareBookingInstrumentedTest {
             assertFalse(detour)
         }
         submit.assertIsEnabled().performClick()
-        composeRule.runOnIdle { assertEquals("Айгөл", submittedTraveler) }
+        composeRule.runOnIdle {
+            assertEquals("Айгөл", submittedTraveler)
+            assertEquals("manual", submittedMode)
+        }
+    }
+
+    private inline fun withRidesForPreview(block: () -> Unit) {
+        val previous = FeatureFlags.current
+        val wasSettled = FeatureFlags.settled.value
+        val automatic = FeatureFlags.automaticRefreshEnabled
+        // This preview runs before the local API starts. The route snapshot is already supplied.
+        FeatureFlags.setForTest(FeatureSet(setOf(Feature.Rides), known = true, fetchedAtMs = 0L))
+        try {
+            block()
+        } finally {
+            if (previous == FeatureSet.UNKNOWN && !wasSettled) FeatureFlags.coldStartForTest(automatic)
+            else FeatureFlags.setForTest(previous, automatic)
+        }
     }
 
     private fun verifyTravelerChoice(language: AppLanguage, dark: Boolean) {
