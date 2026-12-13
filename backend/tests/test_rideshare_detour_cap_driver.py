@@ -76,6 +76,8 @@ def test_cap_answer_writes_receipt_discards_pending_and_replays_after_expiry(cli
     assert len(requests) == 4
     clock[0] += timedelta(minutes=12)
     monkeypatch.setattr(settings, "rideshare_detour_cap_http_enabled", False)
+    with Session(engine) as session, session.begin():
+        session.get(Booking, booking_id).traveler_name = "Тестовый пассажир"
     exact = _answer(client, booking_id, driver, body)
     assert exact.status_code == 200 and exact.json()["already"] is True and exact.json()["detour_cap"] == projected
     assert _answer(client, booking_id, driver, {**body, "cap_maximum_rubles": 14}).status_code == 409
@@ -89,6 +91,42 @@ def test_cap_answer_writes_receipt_discards_pending_and_replays_after_expiry(cli
         assert rideshare_detour.agreements(booking)["pickup"]["proposal_id"] == scope["proposal_id"]
         assert session.get(PendingDetourCap, offer["offer_id"]) is None
         assert session.get(DetourCapReceipt, (booking_id, "pickup", scope["base_version"])).maximum_rubles == 13
+
+
+@POSTGRES
+@pytest.mark.parametrize("action", ["quote", "accept", "answer", "answer_after_measurement"])
+def test_historical_pending_cap_for_another_cannot_be_agreed(client, cap_answer_case, monkeypatch, action):
+    driver, passenger, _, booking_id, point, scope, _ = cap_answer_case
+    offer, body, requests = _start(client, cap_answer_case, monkeypatch, confirm=action.startswith("answer"))
+    requests.clear()
+    with Session(engine) as session:
+        previous = _before(session.get(Booking, booking_id))
+
+    def book_for_another():
+        with Session(engine) as session, session.begin():
+            session.get(Booking, booking_id).traveler_name = "Тестовый пассажир"
+
+    if action == "answer_after_measurement":
+        requests = _osrm(monkeypatch, point, update=book_for_another)
+        monkeypatch.setattr(driver_cap, "configured_osrm_router", meeting_detour_cap.configured_osrm_router)
+    else:
+        book_for_another()
+
+    if action == "quote":
+        response = _quote(client, booking_id, passenger, scope)
+    elif action == "accept":
+        response = _accept(client, booking_id, passenger, scope, offer)
+    else:
+        response = _answer(client, booking_id, driver, body)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "booking_traveler_detour_unavailable"
+    assert len(requests) == (2 if action == "answer_after_measurement" else 0)
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        assert _before(booking) == previous
+        assert rideshare_detour.agreements(booking) == {}
+        assert session.get(DetourCapReceipt, (booking_id, "pickup", scope["base_version"])) is None
 
 
 def test_detour_state_distinguishes_off_from_unavailable_and_required(client, cap_answer_case, monkeypatch):
