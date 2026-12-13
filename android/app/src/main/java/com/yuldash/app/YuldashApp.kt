@@ -1539,6 +1539,7 @@ private fun YuldashAppContent() {
                             val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
                             if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
                                 (original != null || (!rideCategoryClosed(displayedRide.category) &&
+                                    (!routeDetour || travelerName == null) &&
                                     (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
                                     (travelerName != null || baggageSeats == 0 || displayedRide.travelerCountAvailable) &&
                                     selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&

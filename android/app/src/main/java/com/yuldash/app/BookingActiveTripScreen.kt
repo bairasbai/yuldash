@@ -319,8 +319,8 @@ internal fun BookingScreen(
     dropoffStop: String? = ride?.let(::initialDropoffStop), onDropoffStopChange: (String) -> Unit = {},
     selectedSeats: Int = 1, onSeatsChange: (Int) -> Unit = {}, bookingBusy: Boolean = false,
     // RS-03 А: точное место встречи/высадки по желанию (состояние — наверху, экран рисует).
-    meetPickup: MeetingPointInput? = null, onMeetPickupChange: (MeetingPointInput) -> Unit = {},
-    meetDropoff: MeetingPointInput? = null, onMeetDropoffChange: (MeetingPointInput) -> Unit = {},
+    meetPickup: MeetingPointInput? = null, onMeetPickupChange: (MeetingPointInput?) -> Unit = {},
+    meetDropoff: MeetingPointInput? = null, onMeetDropoffChange: (MeetingPointInput?) -> Unit = {},
     recovery: BookingRecoveryState? = null, onOpenRecoveredBooking: (com.yuldash.app.data.BookingCreatedDto) -> Unit = {},
     onRefreshBookingTerms: (() -> Unit)? = null,
     initialMinor: Boolean = false,
@@ -521,6 +521,7 @@ internal fun BookingScreen(
     val segmentSeats = bookableSeats(displayRide, pickupStop, dropoffStop)
     val canCreateBooking = bookingId == null && !displayRide.boardingClosed && segmentSeats > 0
     val canRepeatOriginal = bookingId == null && recovery?.preparedRetry != null
+    val forAnotherDetourBlocked = bookingId == null && !canRepeatOriginal && forAnother && routeDetour
     val requiredContactsReady = onGuestBooking != null || !minorPassenger ||
         (guardianName.isNotBlank() && guardianPhone.isNotBlank())
     val travelerReady = !forAnother || (!ride.womenOnly &&
@@ -558,7 +559,7 @@ internal fun BookingScreen(
     }
     val primaryEnabled = if (bookingId == null) !bookingBusy && recovery?.canSubmit != false &&
         (canRepeatOriginal || (canCreateBooking && timingForm.status == BookingTimingStatus.Ready &&
-            requiredContactsReady && travelerReady &&
+            requiredContactsReady && travelerReady && !forAnotherDetourBlocked &&
             (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
             (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
             canBookSeats(segmentSeats, selectedSeats, bookingBusy) && segmentReady(ride, pickupStop, dropoffStop)))
@@ -898,7 +899,8 @@ internal fun BookingScreen(
                 }
                 if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
                     ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy,
-                        showManualNotice = !boardingAssistance && (bookingMode == "manual" || personalReview))
+                        showManualNotice = !boardingAssistance && !forAnotherDetourBlocked && (bookingMode == "manual" || personalReview),
+                        detourChangeEnabled = !bookingBusy && !forAnotherDetourBlocked)
                 }
                 if (!forAnother && (displayRide.travelerCountAvailable || baggageSeats > 0) && recovery?.retry != true) item {
                     BookingCompositionPicker(selectedSeats, baggageSeats, largeBaggage,
@@ -914,6 +916,17 @@ internal fun BookingScreen(
                             forAnother = it
                             if (!it) travelerName = ""
                         }, onName = { travelerName = it })
+                }
+                if (forAnotherDetourBlocked) item(key = "booking-traveler-detour") {
+                    val route = if (segmentReady(displayRide, pickupStop, dropoffStop)) "$pickupStop → $dropoffStop" else null
+                    val hasExactPlaces = listOfNotNull(meetPickup, meetDropoff).any { !it.isEmpty && !it.clear }
+                    BookingTravelerDetourNotice(route, hasExactPlaces, !bookingBusy) {
+                        if (isBookingDisplayCurrent() && !bookingBusy) {
+                            onMeetPickupChange(null)
+                            onMeetDropoffChange(null)
+                            onRouteDetourChange(false)
+                        }
+                    }
                 }
                 item {
                     if (!ride.noMinors) {

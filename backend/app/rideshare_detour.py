@@ -19,6 +19,17 @@ ROUTE_LOCKED = (
     409, "Водитель закрыл приём новых заявок на заезд. Можно выбрать остановку по маршруту.",
     "Йөрөтөүсе өҫтәмә инеүгә яңы ғаризалар ҡабул итеүҙе япты. Маршруттағы туҡталышты һайларға була.",
 )
+TRAVELER_DETOUR_UNAVAILABLE_CODE = "booking_traveler_detour_unavailable"
+TRAVELER_DETOUR_UNAVAILABLE = (
+    409,
+    "За другого пока можно забронировать только без заезда.",
+    "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.",
+)
+
+
+def require_new_passenger_detour(traveler_name: str | None) -> None:
+    if traveler_name is not None:
+        raise herr(*TRAVELER_DETOUR_UNAVAILABLE, code=TRAVELER_DETOUR_UNAVAILABLE_CODE)
 
 
 def enabled(booking: Booking, ride: Ride) -> bool:
@@ -90,7 +101,8 @@ def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
 
 
 def request_fallbacks(booking: Booking, ride: Ride, fallbacks: dict[str, str], now: datetime) -> dict[str, str]:
-    if (not enabled(booking, ride) or not before_departure(ride) or ride.detour_requests_closed_at is not None
+    if (booking.traveler_name is not None or not enabled(booking, ride)
+            or not before_departure(ride) or ride.detour_requests_closed_at is not None
             or not submission_window_open(ride, now)
             or booking.meet_changes >= settings.meeting_point_max_changes):
         return {}

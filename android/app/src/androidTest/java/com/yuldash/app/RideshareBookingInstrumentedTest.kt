@@ -8,15 +8,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yuldash.app.data.MeetingPointInput
 import com.yuldash.app.ui.theme.YuldashTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -75,6 +84,59 @@ class RideshareBookingInstrumentedTest {
     @Test fun travelerChoiceWorksInRussianDark() = verifyTravelerChoice(AppLanguage.Ru, true)
     @Test fun travelerChoiceWorksInBashkirLight() = verifyTravelerChoice(AppLanguage.Ba, false)
     @Test fun travelerChoiceWorksInBashkirDark() = verifyTravelerChoice(AppLanguage.Ba, true)
+
+    @Test
+    fun newBookingForAnotherKeepsExactPlacesUntilChoosingRouteStops() {
+        val initialPickup = MeetingPointInput(lat = 52.59, lng = 58.32)
+        val initialDropoff = MeetingPointInput(lat = 52.72, lng = 58.67)
+        var pickup by mutableStateOf<MeetingPointInput?>(initialPickup)
+        var dropoff by mutableStateOf<MeetingPointInput?>(initialDropoff)
+        var detour by mutableStateOf(true)
+        var submittedTraveler: String? = null
+        composeRule.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    BookingScreen(
+                        ride = previewRide().copy(directBookingPolicyV52 = true),
+                        ads = emptyList(), adStats = emptyMap(),
+                        onBack = {}, onMessage = {}, onAdImpression = {}, onAdClick = {},
+                        initialForAnother = true,
+                        routeDetour = detour, onRouteDetourChange = { detour = it },
+                        meetPickup = pickup, onMeetPickupChange = { pickup = it },
+                        meetDropoff = dropoff, onMeetDropoffChange = { dropoff = it },
+                        onConfirmRide = { _, _, _, _, _, travelerName, _ -> submittedTraveler = travelerName },
+                    )
+                }
+            }
+        }
+
+        val form = composeRule.onNode(hasScrollToIndexAction())
+        val traveler = hasSetTextAction() and hasText("Имя пассажира")
+        form.performScrollToNode(traveler)
+        composeRule.onNode(traveler).performTextReplacement("Айгөл")
+        val submit = composeRule.onNodeWithText("Забронировать место")
+        submit.assertIsNotEnabled()
+        val detourToggle = hasText("Нужен заезд с маршрута") and isToggleable()
+        form.performScrollToNode(detourToggle)
+        composeRule.onNode(detourToggle).assertIsNotEnabled()
+        val routeChoice = hasText("Продолжить с остановками по маршруту")
+        form.performScrollToNode(routeChoice)
+        composeRule.runOnIdle {
+            assertEquals(initialPickup, pickup)
+            assertEquals(initialDropoff, dropoff)
+            assertTrue(detour)
+            assertNull(submittedTraveler)
+        }
+
+        composeRule.onNode(routeChoice).performClick()
+        composeRule.runOnIdle {
+            assertNull(pickup)
+            assertNull(dropoff)
+            assertFalse(detour)
+        }
+        submit.assertIsEnabled().performClick()
+        composeRule.runOnIdle { assertEquals("Айгөл", submittedTraveler) }
+    }
 
     private fun verifyTravelerChoice(language: AppLanguage, dark: Boolean) {
         val title = if (language == AppLanguage.Ru) "Еду не я" else "Мин бармайым"

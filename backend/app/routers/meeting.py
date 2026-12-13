@@ -200,7 +200,8 @@ def propose(body: ProposeIn, booking_id: int,
     # Валидация точки (модерация пояснения может закоммитить сессию — перезахват ниже).
     stop_name = (booking.pickup_stop or "") if body.kind == "pickup" else (booking.dropoff_stop or "")
     point = meeting_points.validate_meeting(session, ride, body.kind, body.point,
-                                            stop_name=stop_name, user_id=user.id, booking_id=booking.id)
+                                            stop_name=stop_name, user_id=user.id, booking_id=booking.id,
+                                            skip_moderation=body.detour_fallback is not None and booking.traveler_name is not None)
     booking, ride = _relock(session, booking_id, ride.id)
     status = booking.status
     if status in (BookingStatus.done, BookingStatus.cancelled):
@@ -263,6 +264,7 @@ def propose(body: ProposeIn, booking_id: int,
     # confirmed/onboard — предложение; действует прежняя точка.
     now = utcnow()
     if body.detour_fallback is not None:
+        rideshare_detour.require_new_passenger_detour(booking.traveler_name)
         rideshare_detour.require_requests_open(ride)
         deadline = rideshare_detour.require_submission_window(ride, now)
         proposal["submission_proof"] = {
@@ -396,7 +398,8 @@ def answer(body: AnswerIn, booking_id: int,
     detour_consent = body.accept and body.confirm_detour
     requires_measurement = detour_consent and settings.rideshare_detour_address_measurement_enabled
     measurement = None
-    if requires_measurement and not _detour_answer_already_saved(booking, body):
+    if (requires_measurement and booking.traveler_name is None
+            and not _detour_answer_already_saved(booking, body)):
         consent = AddressDetourAnswer(viewer_id, body.proposal_id, body.base_version, body.accept, body.confirm_detour)
         measurement = _measure_pending_detour(session, ride, booking, consent)
 
@@ -429,6 +432,7 @@ def answer(body: AnswerIn, booking_id: int,
             raise herr(409, "Проверь условия и отдельно подтверди заезд",
                        "Шарттарҙы тикшер һәм өҫтәмә инеүҙе айырым раҫла", code="detour_consent_required")
         if fallback is not None:
+            rideshare_detour.require_new_passenger_detour(booking.traveler_name)
             point = proposal["point"]
             rideshare_detour.require_fallback(booking, ride, kind, fallback, (point.get("lat"), point.get("lng")))
             shared_branch = None

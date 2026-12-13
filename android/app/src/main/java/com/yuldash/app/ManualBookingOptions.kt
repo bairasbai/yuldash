@@ -28,10 +28,11 @@ internal fun ManualBookingOptions(
     onRouteDetourChange: (Boolean) -> Unit,
     enabled: Boolean,
     showManualNotice: Boolean = largeBaggage || routeDetour,
+    detourChangeEnabled: Boolean = enabled,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
         ManualBookingToggle(appText("Крупный багаж", "Ҙур багаж"), largeBaggage, enabled, onLargeBaggageChange)
-        ManualBookingToggle(appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк"), routeDetour, enabled, onRouteDetourChange)
+        ManualBookingToggle(appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк"), routeDetour, detourChangeEnabled, onRouteDetourChange)
         if (showManualNotice) Text(
             appText("Водитель должен подтвердить заявку. Место будет за тобой после подтверждения.",
                 "Йөрөтөүсе заявканы раҫларға тейеш. Урын раҫлауҙан һуң һиңә ҡала."),

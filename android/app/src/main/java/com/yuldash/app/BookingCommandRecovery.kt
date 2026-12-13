@@ -315,6 +315,7 @@ private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? 
             "Һинең юлсы мәғлүмәттәре икенсе булған бронең бар.")
         "booking_traveler_women_only" -> appText("В поездку «Только женщины» можно бронировать место только для себя.",
             "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.")
+        "booking_traveler_detour_unavailable" -> bookingTravelerDetourUnavailable()
         "booking_traveler_no_minors" -> appText("Водитель не берёт пассажиров младше 18 без взрослого рядом.",
             "Йөрөтөүсе оло кешеһеҙ 18-ҙән кесе юлсыларҙы алмай.")
         else -> appText("Сервер отклонил запрос на бронь.", "Сервер бронлау һорауын кире ҡаҡты.")

@@ -802,6 +802,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         guard_rideshare(ride.category)
         rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
         ride_seats.require_open_boarding(ride)
+        if body.route_detour:
+            rideshare_detour.require_new_passenger_detour(body.traveler_name)
     if keyed and existing is None:
         guard_delivery_ride(ride.category)
     if existing is None:
@@ -856,6 +858,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight)
         return _booking_result(session, repeat, ride, user.id, keyed)
     if body.route_detour:
+        # В старом запросе модерация могла освободить замок и изменить найденную бронь.
+        rideshare_detour.require_new_passenger_detour(body.traveler_name)
         rideshare_detour.require_requests_open(ride)
     guard_rideshare(ride.category)
     ride_seats.require_open_boarding(ride)

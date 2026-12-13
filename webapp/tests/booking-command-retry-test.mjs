@@ -112,6 +112,7 @@ assert.equal(await api.readBookingCommand(ownerA(), body.ride_id), undefined);
 console.log("PASS old server receives no booking or name");
 
 await restore();
+const oldOtherTravelerDetour = { ...forAnother, route_detour: true };
 let travelerKey;
 let originalTravelerBody;
 let oldInstance = true;
@@ -123,20 +124,21 @@ globalThis.fetch = async (url, opts) => {
     originalTravelerBody ??= opts.body;
     assert.equal(opts.headers["Idempotency-Key"], travelerKey);
     assert.equal(opts.body, originalTravelerBody);
-    assert.deepEqual(JSON.parse(opts.body), forAnother);
+    assert.deepEqual(JSON.parse(opts.body), oldOtherTravelerDetour);
     return oldInstance ? reply({ detail: "old instance" }, 404) : reply(booking);
   }
   assert.fail("unexpected path for another passenger: " + path);
 };
-await assert.rejects(api.createBooking(forAnother, signal(), ownerA()), problem("unsupported"));
+await assert.rejects(api.createBooking(oldOtherTravelerDetour, signal(), ownerA()), problem("unsupported"));
 const travelerSaved = await restarted.readBookingCommand(ownerA(), body.ride_id);
 assert.equal(travelerSaved.key, travelerKey);
 assert.equal(travelerSaved.forAnother, true);
 assert.doesNotMatch(JSON.stringify(travelerSaved), /Ҡунаҡ Һынау|traveler_name/);
 await assert.rejects(restarted.createBooking(body, signal(), ownerA(), travelerSaved, true), error => error.kind === "changed");
 oldInstance = false;
-assert.equal((await api.createBooking(forAnother, signal(), ownerA(), travelerSaved, true)).id, booking.id);
-console.log("PASS mixed deployment keeps the same key and dedicated address");
+await assert.rejects(restarted.createBooking(forAnother, signal(), ownerA(), travelerSaved, true), error => error.kind === "changed");
+assert.equal((await api.createBooking(oldOtherTravelerDetour, signal(), ownerA(), travelerSaved, true)).id, booking.id);
+console.log("PASS mixed deployment keeps the same key and exact original detour request on the dedicated address");
 
 await restore();
 let conflictKey;

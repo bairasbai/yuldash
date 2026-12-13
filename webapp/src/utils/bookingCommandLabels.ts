@@ -1,3 +1,5 @@
+export const BOOKING_TRAVELER_DETOUR_UNAVAILABLE = "booking_traveler_detour_unavailable";
+
 export function bookingRefusalMessage(appText: (ru: string, ba: string) => string, code?: string | null): string {
   if (code === "manual_booking_pickup_required") return appText("Выбери место посадки для заявки.", "Заявка өсөн ултырыу урынын һайла.");
   if (code === "manual_booking_pickup_time_missing") return appText("Водитель ещё не указал время посадки на этой остановке.",
@@ -25,6 +27,8 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
       "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.");
     case "booking_traveler_no_minors": return appText("Водитель не берёт пассажиров младше 18 без взрослого рядом.",
       "Йөрөтөүсе оло кешеһеҙ 18-ҙән кесе юлсыларҙы алмай.");
+    case BOOKING_TRAVELER_DETOUR_UNAVAILABLE: return appText("За другого пока можно забронировать только без заезда.",
+      "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.");
     case "booking_traveler_count_unavailable": return appText("Указать число людей в этой брони пока нельзя.",
       "Был брондә кешеләр һанын әлегә күрһәтеп булмай.");
     case "booking_traveler_conflict": return appText("У тебя уже есть бронь с другими данными пассажира.",
