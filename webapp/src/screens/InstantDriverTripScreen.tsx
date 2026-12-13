@@ -479,6 +479,10 @@ export default function InstantDriverTripScreen() {
       localStorage.setItem(ACTIVE_KEY, String(o.id));
       return "accepted";
     } catch (e) {
+      if (e instanceof ApiError && e.code === "taxi_offer_options_changed") {
+        setAcceptNote(e.message);
+        return "retry";
+      }
       const st = e instanceof ApiError ? e.status : -1;
       if (st === 409 || st === 410) {
         // Гонку проиграли: заказ уже у другого. Говорим об этом и ждём следующий.

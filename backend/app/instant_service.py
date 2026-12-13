@@ -2641,6 +2641,13 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
 
     accept НЕ идемпотентен (idempotent=False): два одновременных accept → второму 409.
     Остальные переходы идемпотентны (двойной тап не ломает)."""
+    # Профиль перед заказом: изменение опций и принятие должны видеть один порядок.
+    driver_options = None
+    if actor == Actor.driver and target == S.accepted:
+        driver_options = session.exec(
+            select(DriverProfile.car_options).where(DriverProfile.user_id == user_id).with_for_update()
+        ).first()
+
     order = session.exec(
         select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
     ).first()
@@ -2656,6 +2663,10 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if ALLOWED.get((source, actor)) != target:
         raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
     _guard_actor(order, actor, user_id, target)
+    if target == S.accepted and not cc.covers_options(driver_options, order.options):
+        raise herr(403, "У машины нет нужных опций. Пропусти заказ.",
+                   "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
+                   code="taxi_offer_options_changed")
 
     now = utcnow()
     values = {"status": target, f"{target.value}_at": now}

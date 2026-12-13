@@ -1,0 +1,104 @@
+// Build with VITE_API_BASE=/__taxi_offer_equipment, then run with local Playwright.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { preview } from "vite";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const api = "/__taxi_offer_equipment";
+const server = await preview({ root, configFile: false, preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+const origin = "http://127.0.0.1:" + server.httpServer.address().port;
+const message = {
+  ru: "У машины нет нужных опций. Пропусти заказ.",
+  ba: "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
+};
+const labels = {
+  ru: ["Входящий заказ", "Принять", "Пропустить"],
+  ba: ["Яңы заказ", "Ҡабул итеү", "Үткәреп ебәреү"],
+};
+const reads = {
+  "/me": { id: 19, role: "driver", verified: true },
+  "/taxi/application": { status: "approved" },
+  "/driver/status": { online: true },
+  "/taxi/pretrip": { confirmed: true },
+  "/driver/debt": { pay_now_kop: 0 },
+  "/instant/workday": { net_today_kop: 0, seconds_online: 120, remaining_sec: 3600, orders_today: 0 },
+  "/instant/zone": { work_city: "Уфа" },
+  "/instant/demand": { zones: [] },
+};
+
+async function run(browser, lang, theme) {
+  const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 } });
+  const writes = [];
+  const page = await context.newPage();
+  const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
+  const now = new Date("2026-12-13T07:29:00Z");
+  let offer = {
+    id: 701, offer_expires_at: new Date(+now + 22500).toISOString(), status: "offered",
+    from_text: "Точка теста А", to_text: "Точка теста Б", distance_km: 7, eta_min: 20,
+    category: "standard", payment_method: "cash", price_estimate: 450, options: ["seat_1_4"],
+    passenger_rating: 4.9, passenger_trips: 48, promo_discount_kop: 0,
+  };
+  try {
+    await context.addInitScript(({ lang, theme, token }) => {
+      localStorage.setItem("yuldash.lang", lang);
+      localStorage.setItem("yuldash.theme", theme);
+      localStorage.setItem("yuldash.session", "synthetic-taxi-offer-equipment");
+      localStorage.setItem("yuldash.token", token);
+      localStorage.setItem("yuldash.refresh", "synthetic-refresh");
+    }, { lang, theme, token });
+    await context.routeWebSocket("**/*", socket => socket.close());
+    await context.route("**/*", route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      const method = request.method();
+      if (!url.pathname.startsWith(api + "/")) return method === "GET" ? route.continue() : route.abort();
+      const path = url.pathname.slice(api.length);
+      if (path === "/me" || path === "/me/update") return route.fulfill({ json: reads["/me"] });
+      if (method === "GET" && Object.hasOwn(reads, path)) return route.fulfill({ json: reads[path] });
+      if (method === "GET" && path === "/instant/driver/offer") return route.fulfill({ json: { offer } });
+      if (method === "POST" && path === "/instant/presence") return route.fulfill({ json: { ok: true } });
+      if (method === "GET") return route.fulfill({ json: [] });
+      writes.push(path);
+      if (path === "/instant/orders/701/accept") {
+        return route.fulfill({ status: 403, json: { detail: { ...message, code: "taxi_offer_options_changed" } } });
+      }
+      if (path === "/instant/orders/701/decline") {
+        offer = null;
+        return route.fulfill({ json: {} });
+      }
+      return route.abort();
+    });
+    page.setDefaultTimeout(9000);
+    await page.clock.install({ time: now });
+    await page.goto(origin + "/taxi-drive");
+    await page.locator("html").evaluate(node => { node.style.fontSize = "130%"; });
+    assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+    const [title, accept, skip] = labels[lang];
+    const dialog = page.getByRole("dialog", { name: title, exact: true });
+    await dialog.getByRole("button", { name: accept, exact: true }).click();
+    const note = dialog.getByRole("status");
+    assert.equal(await note.innerText(), message[lang]);
+    assert.deepEqual(writes, ["/instant/orders/701/accept"]);
+    await dialog.getByRole("button", { name: skip, exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(writes, ["/instant/orders/701/accept", "/instant/orders/701/decline"]);
+    console.log(lang, theme, "equipment refusal and intentional skip passed");
+  } finally {
+    await context.close();
+  }
+}
+
+let browser;
+try {
+  browser = await chromium.launch({
+    headless: true, executablePath: process.env.CHROMIUM_PATH,
+    args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+  });
+  for (const lang of ["ru", "ba"]) for (const theme of ["light", "dark"]) await run(browser, lang, theme);
+} finally {
+  await browser?.close();
+  await new Promise(resolve => server.httpServer.close(resolve));
+}
