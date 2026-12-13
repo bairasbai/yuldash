@@ -1,5 +1,7 @@
 package com.yuldash.app.data
 
+import org.json.JSONObject
+
 /** Спор «Справедливости» (двусторонний разбор). Поля `reporterId/Name/Phone` и
  *  `respondentId/Name/Phone` заполнены ТОЛЬКО в админ-выдаче: участникам телефон второй
  *  стороны не отдаём — это приватность, не забывчивость.
@@ -61,4 +63,52 @@ data class IncidentDto(
     /** «Решили миром» — только заявитель и только до вердикта. */
     val canWithdraw: Boolean get() = myRole == "reporter" &&
         (status == "open" || status == "awaiting_response" || status == "under_review")
+}
+
+internal fun JSONObject.toIncidentDto(): IncidentDto {
+    fun optionalInt(key: String): Int? = if (isNull(key)) null else optInt(key)
+    fun optionalString(key: String): String? = if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+    fun urls(key: String): List<String> =
+        optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
+    return IncidentDto(
+        id = optInt("id"),
+        bookingId = optionalInt("booking_id"),
+        type = optString("type"),
+        severe = optBoolean("severe"),
+        status = optString("status"),
+        reporterRole = optString("reporter_role"),
+        description = optString("description"),
+        respondentStatement = optString("respondent_statement"),
+        respondedAt = optionalString("responded_at"),
+        resolution = optString("resolution"),
+        fault = optString("fault"),
+        resolutionNote = optString("resolution_note"),
+        compensationKop = optInt("compensation_kop"),
+        appealText = optString("appeal_text"),
+        appealStatus = optString("appeal_status"),
+        createdAt = optString("created_at"),
+        updatedAt = optString("updated_at"),
+        resolvedAt = optionalString("resolved_at"),
+        myRole = optString("my_role"),
+        otherName = optString("other_name"),
+        evidenceUrls = urls("evidence_urls"),
+        respondentEvidenceUrls = urls("respondent_evidence_urls"),
+        route = optionalString("booking_route"),
+        // Только в админ-выдаче (у участников пусто — приватность: телефон второй стороны не отдаём).
+        reporterId = optInt("reporter_id"),
+        reporterName = optString("reporter_name"),
+        reporterPhone = optString("reporter_phone"),
+        respondentId = optInt("respondent_id"),
+        respondentName = optString("respondent_name"),
+        respondentPhone = optString("respondent_phone"),
+        disruptionRevision = optionalInt("disruption_revision"),
+        disruptionAt = optionalString("disruption_at"),
+        disruptionPickupAt = optionalString("disruption_pickup_at"),
+        detourKind = (optJSONObject("detour_context")?.opt("kind") as? String)?.takeIf { it in detourKinds },
+        detourRevision = detourRevision(),
+        detourOwnerAnswer = optJSONObject("detour_owner_answer")?.detourCaseOwnerAnswer(),
+        detourOwnerAnswerTarget = optJSONObject("detour_owner_answer_target")?.detourOwnerAnswerTarget(),
+        detourDutyFollowup = optJSONObject("detour_followup")?.let { runCatching { it.detourDutyFollowup() }.getOrNull() },
+        detourDutyAdmin = optJSONObject("detour_followup_admin")?.let { runCatching { it.detourDutyAdmin() }.getOrNull() },
+    )
 }

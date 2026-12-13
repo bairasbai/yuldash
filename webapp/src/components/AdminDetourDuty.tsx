@@ -11,6 +11,7 @@ import {
   type DetourDutyUpdate,
 } from "../api/detourDuty";
 import { useLang } from "../i18n/lang";
+import { serverDate } from "../utils/serverTime";
 import { DetourDutyStatus, detourDutyActive } from "./DetourDutyStatus";
 
 export type DetourDutyDraft =
@@ -159,11 +160,11 @@ export function AdminDetourDuty({ incident, owner, draft, onDraftChange, busy, b
           {admin.can_update && !draft && (
             <>
               <button type="button" className="btn-soft" disabled={disabled} onClick={() => {
-                const previous = followup.next_review_at ? new Date(followup.next_review_at) : null;
+                const previous = serverDate(followup.next_review_at);
                 onDraftChange({
                   kind: "schedule",
                   reason: followup.delay_reason,
-                  when: previous && Number.isFinite(previous.getTime()) ? inputTime(previous) : "",
+                  when: previous ? inputTime(previous) : "",
                 });
               }}>
                 {appText("Назначить следующую сверку", "Киләһе тикшереүҙе билдәләү")}

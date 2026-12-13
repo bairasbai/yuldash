@@ -5399,52 +5399,6 @@ object ApiClient {
     // объясняет обоим. Фото-доказательства приватны (/secure/evidence, видят только стороны и админ).
     // Бэкенд был готов давно, но в приложении подсистемы не существовало (аудит 2026-07-26).
 
-    private fun JSONObject.toIncidentDto(): IncidentDto {
-        fun urls(key: String): List<String> =
-            optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
-        return IncidentDto(
-            id = optInt("id"),
-            bookingId = nInt(this, "booking_id"),
-            type = optString("type"),
-            severe = optBoolean("severe"),
-            status = optString("status"),
-            reporterRole = optString("reporter_role"),
-            description = optString("description"),
-            respondentStatement = optString("respondent_statement"),
-            respondedAt = nStr(this, "responded_at"),
-            resolution = optString("resolution"),
-            fault = optString("fault"),
-            resolutionNote = optString("resolution_note"),
-            compensationKop = optInt("compensation_kop"),
-            appealText = optString("appeal_text"),
-            appealStatus = optString("appeal_status"),
-            createdAt = optString("created_at"),
-            updatedAt = optString("updated_at"),
-            resolvedAt = nStr(this, "resolved_at"),
-            myRole = optString("my_role"),
-            otherName = optString("other_name"),
-            evidenceUrls = urls("evidence_urls"),
-            respondentEvidenceUrls = urls("respondent_evidence_urls"),
-            route = nStr(this, "booking_route"),
-            // Только в админ-выдаче (у участников пусто — приватность: телефон второй стороны не отдаём).
-            reporterId = optInt("reporter_id"),
-            reporterName = optString("reporter_name"),
-            reporterPhone = optString("reporter_phone"),
-            respondentId = optInt("respondent_id"),
-            respondentName = optString("respondent_name"),
-            respondentPhone = optString("respondent_phone"),
-            disruptionRevision = nInt(this, "disruption_revision"),
-            disruptionAt = nStr(this, "disruption_at"),
-            disruptionPickupAt = nStr(this, "disruption_pickup_at"),
-            detourKind = (optJSONObject("detour_context")?.opt("kind") as? String)?.takeIf { it in detourKinds },
-            detourRevision = detourRevision(),
-            detourOwnerAnswer = optJSONObject("detour_owner_answer")?.detourCaseOwnerAnswer(),
-            detourOwnerAnswerTarget = optJSONObject("detour_owner_answer_target")?.detourOwnerAnswerTarget(),
-            detourDutyFollowup = optJSONObject("detour_followup")?.let { runCatching { it.detourDutyFollowup() }.getOrNull() },
-            detourDutyAdmin = optJSONObject("detour_followup_admin")?.let { runCatching { it.detourDutyAdmin() }.getOrNull() },
-        )
-    }
-
     /** Мои споры (и где я заявитель, и где обвинён) — лента «Центра справедливости». */
     suspend fun getMyIncidents(): Result<List<IncidentDto>> =
         call("GET", "/incidents/mine", null, auth = true).map { obj ->

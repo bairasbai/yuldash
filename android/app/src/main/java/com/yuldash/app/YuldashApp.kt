@@ -185,7 +185,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -2535,20 +2534,6 @@ internal fun ScreenTopBar(title: String, onBack: () -> Unit) {
         )
     )
 }
-
-/** Each animated tab owns its actions even while its outgoing content recomposes. */
-internal class HomeTabActionGate(
-    private val accepts: () -> Boolean,
-    private val choose: (HomeTab, () -> Unit) -> Unit = { _, action -> action() },
-) {
-    fun isCurrent(): Boolean = accepts()
-    fun select(tab: HomeTab, afterSelection: () -> Unit) { if (accepts()) choose(tab, afterSelection) }
-    fun guard(action: () -> Unit): () -> Unit = { if (accepts()) action() }
-    fun <A> guard(action: (A) -> Unit): (A) -> Unit = { a -> if (accepts()) action(a) }
-    fun <A, B> guard(action: (A, B) -> Unit): (A, B) -> Unit = { a, b -> if (accepts()) action(a, b) }
-    fun <A, B, C> guard(action: (A, B, C) -> Unit): (A, B, C) -> Unit = { a, b, c -> if (accepts()) action(a, b, c) }
-}
-internal val LocalHomeTabActionGate = staticCompositionLocalOf { HomeTabActionGate(accepts = { true }) }
 
 @Composable
 internal fun HomeScreen(
