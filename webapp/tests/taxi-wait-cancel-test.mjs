@@ -1,3 +1,4 @@
+import "./taxi-history-search-status-test.mjs";
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
