@@ -17,11 +17,17 @@ from app.rideshare_detour_scheduled_policy import activate_scheduled_detour_poli
 from app.rideshare_detour_snapshot_models import DetourScheduledPolicy
 from app.routers import meeting_detour_cap
 from test_rideshare_detour_agreement import _agree
-from test_rideshare_detour_measurement_answer import ANCHORS, _mock_osrm, measured_trip, trip  # noqa: F401
+from test_rideshare_detour_measurement_answer import ANCHORS, _mock_osrm, _seed_landmark, measured_trip, trip  # noqa: F401
 from test_rideshare_detour_osrm import _reply
 
 
 POSTGRES = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires migrated PostgreSQL")
+_SHARE_WORKFLOW_FLAGS = (
+    "rideshare_detour_shared_measurement_enabled",
+    "rideshare_detour_contribution_observation_enabled",
+    "rideshare_detour_scheduled_observation_enabled",
+    "rideshare_detour_scheduled_seal_enabled",
+)
 
 
 def _address(booking_id):
@@ -59,10 +65,11 @@ def api_case(request, monkeypatch):
     return driver, passenger, ride_id, booking_id, point, scope, clock
 
 
-def _osrm(monkeypatch, point, *, update=lambda: None, unavailable=False):
+def _osrm(monkeypatch, point, *, update=lambda: None, unavailable=False, zero=False):
     pins = point["lat"], point["lng"]
     baseline = _reply(ANCHORS, (400, 900, 400), (40, 90, 30))
-    via = _reply((*ANCHORS[:2], pins, *ANCHORS[2:]), (400, 1200, 1000, 400), (40, 70, 75, 30))
+    via_legs = (400, 1100, 800, 400) if zero else (400, 1200, 1000, 400)
+    via = _reply((*ANCHORS[:2], pins, *ANCHORS[2:]), via_legs, (40, 70, 75, 30))
     calls = []
 
     def respond(request):
@@ -90,6 +97,36 @@ def _accept(client, booking_id, actor, scope, offer):
 
 def _read(client, booking_id, actor, scope):
     return client.get(_address(booking_id), params=scope, headers=actor["auth"])
+
+
+def _enable_cap_decrease(monkeypatch, config):
+    for name in _SHARE_WORKFLOW_FLAGS:
+        monkeypatch.setattr(config, name, True)
+
+
+def _configure_shared_proposal(monkeypatch, booking_id, point, gap):
+    _enable_cap_decrease(monkeypatch, settings)
+    landmark_id = _seed_landmark(point)
+    axes = json.loads(settings.rideshare_detour_address_axes)
+    axis, = axes
+    slot, = axis["slots"]
+    slot["shared_branches"] = [{"id": "east", "landmark_ids": [landmark_id]}]
+    if gap != "order":
+        axis["shared_visit_orders"] = [{
+            "edge": slot["edge"], "branch_id": "east",
+            "forward_landmark_ids": [landmark_id], "reverse_landmark_ids": [landmark_id],
+        }]
+    monkeypatch.setattr(settings, "rideshare_detour_address_axes", json.dumps(axes))
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        proposal = json.loads(booking.meet_proposal)
+        proposal["point"]["landmark_id"] = landmark_id
+        if gap == "submission":
+            del proposal["submission_proof"]
+        booking.meet_proposal = json.dumps(proposal, sort_keys=True)
+        generation = session.get(DetourScheduledPolicy, 1).generation
+        assert activate_scheduled_detour_policy(session, settings, expected_generation=generation) is not None
+        session.commit()
 
 
 def test_http_cap_gate_preserves_existing_meeting_agreement(client, api_case, monkeypatch):
@@ -150,6 +187,40 @@ def test_passenger_quote_and_consent_then_driver_read_recover_without_new_record
         row = session.get(PendingDetourCap, offer["offer_id"])
         assert row.passenger_confirmed_at == agreed_at
         assert session.get(Booking, booking_id).meet_proposal
+
+
+@POSTGRES
+@pytest.mark.parametrize("gap", [None, "order", "submission", "zero"])
+def test_offer_advertises_possible_decrease_only_for_timely_shared_route(client, api_case, monkeypatch, gap):
+    driver, passenger, _, booking_id, point, scope, clock = api_case
+    _configure_shared_proposal(monkeypatch, booking_id, point, gap)
+    calls = _osrm(monkeypatch, point, zero=gap == "zero")
+    response = _quote(client, booking_id, passenger, scope)
+    assert response.status_code == 200, response.text
+    offer = response.json()
+    expected = {
+        "offer_id", "maximum_rubles", "expires_at", "proposal_version", "passenger_confirmed",
+    }
+    if gap is None:
+        expected.add("may_decrease")
+        assert offer["may_decrease"] is True
+    assert set(offer) == expected
+    assert offer["maximum_rubles"] == (0 if gap == "zero" else 13)
+    assert _read(client, booking_id, passenger, scope).json() == offer
+
+    accepted = {**offer, "passenger_confirmed": True}
+    assert _accept(client, booking_id, passenger, scope, offer).json() == accepted
+    assert _read(client, booking_id, driver, scope).json() == accepted
+    if gap is None:
+        without_hint = {key: value for key, value in accepted.items() if key != "may_decrease"}
+        for name in _SHARE_WORKFLOW_FLAGS:
+            with monkeypatch.context() as off:
+                off.setattr(settings, name, False)
+                assert _read(client, booking_id, driver, scope).json() == without_hint
+    clock[0] += timedelta(seconds=120)
+    expired = _read(client, booking_id, driver, scope)
+    assert expired.status_code == 409 and "may_decrease" not in expired.json()
+    assert len(calls) == 2
 
 
 @POSTGRES

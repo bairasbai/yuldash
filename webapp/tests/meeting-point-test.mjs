@@ -788,6 +788,39 @@ await test('неизвестный режим блокирует согласи�
   cleanup();
 });
 
+await test('в текущей одиночной оферте условие снижения показывается рядом с максимумом на двух языках', async () => {
+  for (const driver of [false,true]) {
+    for (const lang of ['ru','ba']) {
+      const copy=lang==='ba'
+        ? 'Өҫтәмә инеү сығымдарын бүлешеп булһа, сумма кәмеүе мөмкин.'
+        : 'Сумма может уменьшиться, если расходы на заезд получится разделить.';
+      for (const sample of [
+        {maximum_rubles:154,may_decrease:true,visible:true},
+        {maximum_rubles:154},
+        {maximum_rubles:154,may_decrease:false},
+        {maximum_rubles:154,may_decrease:'true'},
+        {maximum_rubles:0,may_decrease:true},
+      ]) {
+        h.reset(); h.lang=lang;
+        const {visible,...offer}=sample;
+        h.detour=async(path,owner,opts)=> {
+          assert.equal(opts.method,'GET');
+          return path.startsWith(paidPath+'?')
+            ? {...paidOffer,...offer,passenger_confirmed:driver}
+            : {cap_mode:'required'};
+        };
+        const ui=driver?DriverAnswer:PassengerCap;
+        const props=driver?{b:paidBooking,onDone(){}}:{...passengerProps,onChanged(){}};
+        render(ui,props);const cleanup=await effects();
+        const shown=textOf(render(ui,props));
+        assert.ok(shown.includes(sample.maximum_rubles+' ₽'));
+        assert.equal(shown.includes(copy),Boolean(visible));
+        cleanup();
+      }
+    }
+  }
+});
+
 await test('истёкшая оферта выключает согласие в обеих ролях без отправки', async () => {
   for (const driver of [false,true]) {
     h.reset();
@@ -795,7 +828,7 @@ await test('истёкшая оферта выключает согласие в
     h.detour = async (path,owner,opts) => {
       if (opts.method === 'POST') { posts.push(path); throw new Error('unexpected write'); }
       if (path.startsWith(paidPath+'?')) {
-        return {...paidOffer,passenger_confirmed:driver,expires_at:'2000-01-01T00:00:00'};
+        return {...paidOffer,maximum_rubles:154,may_decrease:true,passenger_confirmed:driver,expires_at:'2000-01-01T00:00:00'};
       }
       return {cap_mode:'required'};
     };
@@ -804,6 +837,7 @@ await test('истёкшая оферта выключает согласие в
     render(ui,props); const cleanup = await effects();
     const tree = render(ui,props);
     assert.ok(textOf(tree).includes('Действие больше недоступно'));
+    assert.ok(!textOf(tree).includes('Сумма может уменьшиться'));
     assert.ok(action(tree,'Проверить ещё раз'));
     if (driver) {
       const agree = action(tree,'Подтвердить заезд');

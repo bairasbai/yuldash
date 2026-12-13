@@ -1,4 +1,5 @@
 import type { JointDetourCapScope } from "../api/jointDetourCap";
+import { detourCapReductionCopy } from "../i18n/dict";
 import { useLang } from "../i18n/lang";
 import { rideshareFareLabel } from "../utils/format";
 import { jointDetourAction, sameJointScope, type JointDetourRole } from "../utils/jointDetourCapCommand";
@@ -56,6 +57,8 @@ export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revisi
       {!view.failed && amount !== undefined && <p className="act-card__text">
         {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(amount)}
       </p>}
+      {canCheckCurrent && !view.failed && !busy && !expired && visibleOffer?.may_decrease === true &&
+        visibleOffer.maximum_rubles > 0 && <p className="act-card__text">{appText(...detourCapReductionCopy)}</p>}
       {message && <p className={failed && !busy ? "form-error" : "muted"}
         role={failed && !busy ? "alert" : "status"}>{message}</p>}
       {action && <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={busy}

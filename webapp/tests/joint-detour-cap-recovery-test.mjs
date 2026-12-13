@@ -78,7 +78,7 @@ const agreements = {
 
 await t.test("Кнопки зависят от роли, нового согласия и срока, ноль передаётся точно", () => {
   const available = { state: "available" };
-  const offer = { ...receipt, expiresAt: 101, passenger_confirmed: false };
+  const offer = { ...receipt, expiresAt: 101, passenger_confirmed: false, may_decrease: true };
   const offered = { state: "offered", offer };
   const agreed = { state: "offered", offer: { ...offer, passenger_confirmed: true } };
   assert.deepEqual(api.jointDetourAction("passenger", scope, available, 100), quote);
@@ -203,6 +203,7 @@ await t.test("Выход удаляет запись даже для закры�
 
 const Card = await bundleComponent("src/components/JointDetourCapActions.tsx", {
   exportName: "JointDetourCapActions",
+  real: ["/dict", "/useDetourCapExpired"],
   mocks: {
     "/lang": `export const useLang=()=>({appText:(ru,ba)=>globalThis.__jointCard.lang==="ba"?ba:ru});`,
     "/format": `export const rideshareFareLabel=amount=>amount+" ₽";`,
@@ -254,6 +255,45 @@ await t.test("Водитель видит максимум и кнопку то�
   assert(text(card.render()).includes("0 ₽"));
   assert(button(card.tree, "Өҫтәмә инеүҙе раҫлау"));
   card.unmount();
+});
+
+await t.test("Условие снижения видно в живой общей оферте обеим ролям на русском и башкирском", () => {
+  for (const role of ["passenger", "driver"]) {
+    for (const lang of ["ru", "ba"]) {
+      const copy = lang === "ba"
+        ? "Өҫтәмә инеү сығымдарын бүлешеп булһа, сумма кәмеүе мөмкин."
+        : "Сумма может уменьшиться, если расходы на заезд получится разделить.";
+      const offer = { ...receipt, maximum_rubles: 154, expiresAt: Date.now() + 60_000,
+        passenger_confirmed: role === "driver", may_decrease: true };
+      const show = (value, extra = {}) => {
+        globalThis.__jointCard.view = { snapshot: { scope, state: { state: "offered", offer: value } }, ...extra };
+      };
+      globalThis.__jointCard.lang = lang;
+      show(offer);
+      const card = mount(Card, { ...cardProps, role });
+      const visible = text(card.render());
+      assert(visible.includes("154 ₽"));
+      assert(visible.includes(copy));
+      for (const hidden of [
+        { ...offer, expiresAt: 0 },
+        { ...offer, maximum_rubles: 0 },
+        { ...offer, may_decrease: undefined },
+        { ...offer, may_decrease: "true" },
+      ]) {
+        show(hidden);
+        assert(!text(card.render()).includes(copy), JSON.stringify(hidden));
+      }
+      show(offer, { failed: true });
+      assert(!text(card.render()).includes(copy));
+      show(offer);
+      card.props = { ...cardProps, role, canCheckCurrent: false };
+      assert(!text(card.render()).includes(copy));
+      card.props = { ...cardProps, role };
+      globalThis.__jointCard.view = { snapshot: { scope, state: { state: "confirmed", receipt: offer } } };
+      assert(!text(card.render()).includes(copy));
+      card.unmount();
+    }
+  }
 });
 
 t.done();

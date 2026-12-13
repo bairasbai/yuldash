@@ -10,6 +10,7 @@ from ..config import Settings, settings
 from ..db import engine, get_session
 from ..models import User
 from ..rideshare_detour_cap import _MAX_CAP_RUBLES
+from ..rideshare_detour_cap_api import detour_cap_decrease_enabled
 from ..rideshare_detour_joint_driver import (
     JointDetourDriverAnswer,
     JointDetourReceiptStatus,
@@ -79,8 +80,8 @@ def _active_settings() -> Settings:
     return settings
 
 
-def _offer_out(offer: JointDetourOfferStatus, intent: JointDetourCapIntent) -> dict:
-    return {
+def _offer_out(offer: JointDetourOfferStatus, intent: JointDetourCapIntent, config: Settings) -> dict:
+    result = {
         "offer_id": offer.offer_id,
         "maximum_rubles": offer.maximum_rubles,
         "expires_at": offer.expires_at.isoformat() + "Z",
@@ -88,6 +89,9 @@ def _offer_out(offer: JointDetourOfferStatus, intent: JointDetourCapIntent) -> d
         "dropoff_proposal_version": intent.dropoff_proposal_version,
         "passenger_confirmed": offer.passenger_confirmed_at is not None,
     }
+    if offer.maximum_rubles > 0 and detour_cap_decrease_enabled(config):
+        result["may_decrease"] = True
+    return result
 
 
 def _receipt_out(receipt: JointDetourReceiptStatus) -> dict:
@@ -122,7 +126,7 @@ def read_joint_cap(
         return {"state": "available"}
     row, _ = pending
     offer = JointDetourOfferStatus(row.id, row.maximum_rubles, row.shown_at, row.expires_at, row.passenger_confirmed_at)
-    return {"state": "offered", "offer": _offer_out(offer, intent)}
+    return {"state": "offered", "offer": _offer_out(offer, intent, config)}
 
 
 @router.post(_PATH + "/quote")
@@ -140,11 +144,12 @@ def quote_joint_cap(
     measured = measure_captured_joint_detour_cap(captured, config=_active_settings())
     if measured is None:
         raise _unavailable()
-    offer = offer_joint_detour_cap_under_locks(session, intent, user, measured, config=_active_settings())
+    config = _active_settings()
+    offer = offer_joint_detour_cap_under_locks(session, intent, user, measured, config=config)
     if offer is None:
         raise _unavailable()
     session.commit()
-    return _offer_out(offer, intent)
+    return _offer_out(offer, intent, config)
 
 
 @router.post(_PATH + "/accept")
@@ -153,13 +158,14 @@ def accept_joint_cap(
     session: Session = Depends(get_session),
 ):
     intent = body.intent(booking_id)
+    config = _active_settings()
     offer = accept_joint_detour_cap_under_locks(
-        session, intent, user, offer_id=body.offer_id, maximum_rubles=body.maximum_rubles, config=_active_settings(),
+        session, intent, user, offer_id=body.offer_id, maximum_rubles=body.maximum_rubles, config=config,
     )
     if offer is None:
         raise _unavailable()
     session.commit()
-    return _offer_out(offer, intent)
+    return _offer_out(offer, intent, config)
 
 
 @router.post(_PATH + "/confirm")

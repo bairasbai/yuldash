@@ -7,6 +7,11 @@
 export type Lang = "ru" | "ba";
 export type Pair = readonly [ru: string, ba: string];
 
+export const detourCapReductionCopy: Pair = [
+  "Сумма может уменьшиться, если расходы на заезд получится разделить.",
+  "Өҫтәмә инеү сығымдарын бүлешеп булһа, сумма кәмеүе мөмкин.", // DRAFT
+];
+
 export const dict = {
   // Нижняя навигация
   navMap: ["Карта", "Карта"], // DRAFT

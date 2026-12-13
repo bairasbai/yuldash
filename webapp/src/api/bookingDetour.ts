@@ -98,10 +98,13 @@ interface DetourCapAmount extends DetourCapValue {
   proposal_version: number;
 }
 
-export interface DetourCapOffer extends DetourCapAmount {
+export interface DetourCapOfferDetails {
   expiresAt: number;
   passenger_confirmed: boolean;
+  may_decrease?: true;
 }
+
+export interface DetourCapOffer extends DetourCapAmount, DetourCapOfferDetails {}
 
 interface DetourCapReceipt extends DetourCapAmount {
   kind: DetourKind;
@@ -118,10 +121,14 @@ export function parseDetourCapValue(value: unknown): DetourCapValue {
   return { offer_id, maximum_rubles };
 }
 
-export function parseDetourCapTiming(
+export function parseDetourCapOfferDetails(
   value: unknown, requireExplicitUtc = false,
-): { expiresAt: number; passenger_confirmed: boolean } {
-  const { expires_at, passenger_confirmed } = value as { expires_at?: unknown; passenger_confirmed?: unknown };
+): DetourCapOfferDetails {
+  const { expires_at, passenger_confirmed, may_decrease } = value as {
+    expires_at?: unknown;
+    passenger_confirmed?: unknown;
+    may_decrease?: unknown;
+  };
   if (typeof expires_at !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(?:Z|\+00:00)?$/.test(expires_at)
       || typeof passenger_confirmed !== "boolean") throw new Error("invalid detour cap offer");
   const explicitUtc = expires_at.endsWith("Z") || expires_at.endsWith("+00:00");
@@ -131,7 +138,7 @@ export function parseDetourCapTiming(
   if (!Number.isFinite(expiresAt) || new Date(expiresAt).toISOString().slice(0, 19) !== expires_at.slice(0, 19)) {
     throw new Error("invalid detour cap expiration");
   }
-  return { expiresAt, passenger_confirmed };
+  return { expiresAt, passenger_confirmed, ...(may_decrease === true && { may_decrease }) };
 }
 
 function capAmount(value: unknown, version: number): DetourCapAmount {
@@ -142,7 +149,7 @@ function capAmount(value: unknown, version: number): DetourCapAmount {
 
 function capOffer(value: unknown, scope: DetourCapScope): DetourCapOffer {
   const amount = capAmount(value, scope.base_version);
-  return { ...amount, ...parseDetourCapTiming(value) };
+  return { ...amount, ...parseDetourCapOfferDetails(value) };
 }
 
 function capPath(id: number): string {
