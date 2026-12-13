@@ -27,6 +27,30 @@ export interface BookingDetourState {
   shortfall_cancel_available?: unknown;
   shortfall_junction_preview_enabled?: unknown;
   shortfall_junction_sides?: unknown;
+  contributions?: unknown;
+}
+
+export type FixedDetourShare = { kind: DetourKind | "both"; rubles: number };
+
+function isDetourAmount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647;
+}
+
+export function fixedDetourShares(state: BookingDetourState | null | undefined): FixedDetourShare[] {
+  if (!state || !Array.isArray(state.contributions)) return [];
+  const shares: FixedDetourShare[] = [];
+  for (const row of state.contributions as unknown[]) {
+    if (!row || typeof row !== "object") continue;
+    const { sides, minimum_status, split_available, share_rubles, maximum_rubles } = row as Record<string, unknown>;
+    if (!Array.isArray(sides) || minimum_status !== "met" || split_available !== true ||
+        !isDetourAmount(share_rubles) || !isDetourAmount(maximum_rubles) || share_rubles > maximum_rubles) continue;
+    const agreed = detourKinds.filter(side => sides.includes(side) && state.agreements?.[side]);
+    if (!agreed.length || agreed.length !== sides.length) continue;
+    const kind = agreed.length === 2 ? "both" : agreed[0];
+    if (shares.some(share => share.kind === kind || share.kind === "both" || kind === "both")) return [];
+    shares.push({ kind, rubles: share_rubles });
+  }
+  return shares;
 }
 
 export interface DetourProposalInput {
@@ -108,8 +132,7 @@ interface DetourCapReceipt extends DetourCapAmount {
 export function parseDetourCapValue(value: unknown): DetourCapValue {
   const fields = value as Partial<DetourCapValue> | null;
   if (!fields || typeof fields.offer_id !== "string" || !/^[A-Za-z0-9_-]{24}$/.test(fields.offer_id)
-      || typeof fields.maximum_rubles !== "number" || !Number.isSafeInteger(fields.maximum_rubles)
-      || fields.maximum_rubles < 0 || fields.maximum_rubles > 2_147_483_647) {
+      || !isDetourAmount(fields.maximum_rubles)) {
     throw new Error("invalid detour cap");
   }
   const { offer_id, maximum_rubles } = fields;

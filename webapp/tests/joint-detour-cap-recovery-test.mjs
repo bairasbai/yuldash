@@ -114,6 +114,79 @@ await t.test("После OFF сначала читается точная кви
   assert.deepEqual(requests, [receiptPath, receiptPath]);
 });
 
+await t.test("Доля водителя приходит тем же GET, требует действующих соглашений и целых рублей", async () => {
+  const fixed = { sides: ["pickup"], minimum_status: "met", split_available: true, share_rubles: 0, maximum_rubles: 45 };
+  let contributions = [fixed, { ...fixed, sides: ["dropoff"], share_rubles: 45 }];
+  reply = address => {
+    assert.equal(address.pathname, basePath);
+    return response({ agreements, joint_cap_enabled: false, contributions });
+  };
+  requests.length = 0;
+  assert.deepEqual((await read()).shares, [{ kind: "pickup", rubles: 0 }, { kind: "dropoff", rubles: 45 }]);
+  assert.deepEqual(requests, [basePath]);
+  contributions = [{ ...fixed, sides: ["dropoff", "pickup"] }];
+  assert.deepEqual((await read()).shares, [{ kind: "both", rubles: 0 }]);
+  contributions = [];
+  assert.equal((await read()).shares, undefined);
+
+  for (const bad of [
+    { minimum_status: "shortfall" }, { minimum_status: "unknown" }, { split_available: false }, { split_available: 1 },
+    { share_rubles: undefined }, { share_rubles: -1 }, { share_rubles: 0.5 }, { share_rubles: "0" }, { share_rubles: 46 },
+    { maximum_rubles: undefined }, { maximum_rubles: 2_147_483_648 }, { maximum_rubles: "45" },
+    { sides: [] }, { sides: ["pickup", "pickup"] }, { sides: ["dropoff", "future"] }, { sides: "pickup" },
+  ]) {
+    contributions = [{ ...fixed, ...bad }];
+    assert.equal((await read()).shares, undefined);
+  }
+  contributions = [{ ...fixed, sides: ["pickup", "dropoff"] }, fixed];
+  assert.equal((await read()).shares, undefined);
+  reply = () => response({ agreements: { dropoff: agreements.dropoff }, contributions: [fixed] });
+  assert.equal((await read()).shares, undefined);
+});
+
+await t.test("Водитель теряет долю при новом статусе сразу, при пустом ответе после опроса", async () => {
+  const useJointView = await bundleComponent("src/utils/useJointDetourCap.ts", {
+    exportName: "useJointDetourCap",
+    mocks: {
+      "/client": "export const getAccountSession=()=>({});",
+      "/jointDetourCapCommand": "export const readJointDetourAction=()=>globalThis.__shareRead();",
+      "/jointDetourCapPending": `
+        export const jointPendingOwner=account=>account, jointPendingOwnerActive=()=>true;
+        export const JOINT_DETOUR_REQUEST_MS=1000, readJointPending=async()=>undefined;
+        export const claimJointPending=undefined, clearJointPending=undefined, releaseJointPending=undefined;
+      `,
+      "/useVisibleInterval": "export const useVisibleInterval=(_,task,enabled)=>{globalThis.__shareTick=enabled?task:null};",
+    },
+  });
+  const share = { kind: "pickup", rubles: 17 };
+  globalThis.__shareRead = async () => ({ shares: [share] });
+  const previousWindow = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  const hook = mount(({ revision }) => useJointView(42, "driver", true, revision), { revision: "confirmed" });
+  try {
+    hook.render();
+    assert.deepEqual((await hook.settle()).view.shares, [share]);
+    globalThis.__shareRead = async () => ({});
+    globalThis.__shareTick();
+    assert.equal((await hook.settle()).view.shares, undefined);
+    assert.equal(globalThis.__shareTick, null);
+
+    globalThis.__shareRead = async () => ({ shares: [share] });
+    await hook.tree.refresh();
+    assert.deepEqual((await hook.settle()).view.shares, [share]);
+    globalThis.__shareRead = async () => ({});
+    hook.props = { revision: "confirmed:departed" };
+    assert.equal(hook.render().view, undefined);
+    assert.equal((await hook.settle()).view.shares, undefined);
+  } finally {
+    hook.unmount();
+    delete globalThis.__shareRead;
+    delete globalThis.__shareTick;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
 await t.test("Обрыв до записи даёт ручной повтор только после чтения точной действующей оферты", async () => {
   requests.length = 0;
   reply = address => {
@@ -203,6 +276,7 @@ await t.test("Выход удаляет запись даже для закры�
 
 const Card = await bundleComponent("src/components/JointDetourCapActions.tsx", {
   exportName: "JointDetourCapActions",
+  real: ["/FixedDetourShares"],
   mocks: {
     "/lang": `export const useLang=()=>({appText:(ru,ba)=>globalThis.__jointCard.lang==="ba"?ba:ru});`,
     "/format": `export const rideshareFareLabel=amount=>amount+" ₽";`,
@@ -215,6 +289,24 @@ globalThis.__jointCard = {
   action: api.jointDetourAction, sameScope: api.sameJointScope, refresh() {}, send() {}, busy: false,
 };
 const cardProps = { bookingId: 42, role: "driver", canCheckCurrent: true, revision: "current-booking" };
+
+await t.test("Зафиксированная доля видна водителю отдельно от согласия и без новой кнопки", () => {
+  for (const [lang, label] of [["ru", "Доля заезда · Обе точки"], ["ba", "Өҫтәмә инеү өлөшө · Ике урын"]]) {
+    const shareView = { shares: [{ kind: "both", rubles: 55 }] };
+    Object.assign(globalThis.__jointCard, { lang, view: shareView });
+    const card = mount(Card, { ...cardProps, showFixedShares: true });
+    const tree = card.render();
+    const lines = all(tree).find(node => node.type?.name === "FixedDetourShares");
+    assert.equal(lines.type(lines.props).map(text).join(), label + " · 55 ₽");
+    assert.equal(all(tree).filter(node => node.type === "button").length, 0);
+    card.props = { ...cardProps, showFixedShares: false };
+    assert.equal(card.render(), null);
+    card.props = { ...cardProps, showFixedShares: true };
+    globalThis.__jointCard.view = { ...shareView, failed: true };
+    assert(!all(card.render()).some(node => node.type?.name === "FixedDetourShares"));
+    card.unmount();
+  }
+});
 
 await t.test("Первая ошибка проверки видна на двух языках, после успешного OFF карточка скрыта", () => {
   for (const lang of ["ru", "ba"]) {

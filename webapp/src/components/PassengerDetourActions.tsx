@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BookingDetails, BookingStatus, MeetingPointInput } from "../api/bookings";
 import type { ShortfallJunctionTerms } from "../api/bookingDecisions";
 import {
-  detourKinds, fetchBookingDetour, isDetourOutcomeUncertain, readMeetingSnapshot, sendDetourWrite,
+  detourKinds, fetchBookingDetour, fixedDetourShares, isDetourOutcomeUncertain, readMeetingSnapshot, sendDetourWrite,
   type BookingDetourState, type DetourFulfillmentInput, type DetourKind, type DetourProposalInput,
 } from "../api/bookingDetour";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
@@ -13,6 +13,7 @@ import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { JointDetourCapActions } from "./JointDetourCapActions";
 import { MeetingPointPicker } from "./MeetingPointPicker";
 import { DetourOwnerAnswer } from "./DetourOwnerAnswer";
+import { FixedDetourShares } from "./FixedDetourShares";
 
 type DetourAction =
   | { path: "meeting-point"; body: DetourProposalInput }
@@ -207,6 +208,7 @@ export function PassengerDetourActions({
   const junctions = junctionView?.junctions?.filter(junction => junction.meetingVersion === version) ?? [];
   const junctionOffered = Boolean(onShortfallJunction && junctionView?.junctionOffered);
   const cancelShortfall = data?.shortfall_cancel_available === true && onCancelShortfall;
+  const shares = status === "confirmed" && !details.onboard_at && readError === undefined ? fixedDetourShares(data) : [];
   const capScope = data ? jointDetourCapScope(data) : data;
   const jointCap = <JointDetourCapActions bookingId={id} role="passenger" revision={scope} expectedScope={capScope}
     canCheckCurrent={details.route_detour === true && readError === undefined} />;
@@ -215,6 +217,7 @@ export function PassengerDetourActions({
     <>
     <section className="act-card">
       <div className="act-card__title">{appText("Заезд с маршрута", "Маршруттан ситкә инеү")}</div>
+      {shares.length > 0 && <FixedDetourShares shares={shares} />}
       {status === "confirmed" && (cancelShortfall || junctionOffered) && readError === undefined && <>
         <p>{appText("Для заезда не набралось нужное число пассажиров", "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы")}</p>
         <div className="act-card__actions">

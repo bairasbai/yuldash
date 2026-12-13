@@ -361,6 +361,57 @@ await test('clear и обычное предложение показывают 
 
 const PassengerDetour = await component('src/components/PassengerDetourActions.tsx', 'PassengerDetourActions');
 
+await test('пассажир видит проверенную долю на двух языках и теряет её при новом состоянии', async () => {
+  for (const lang of ['ru', 'ba']) {
+    h.reset(); h.lang = lang;
+    const agreements = { pickup: { fallback: 'Alpha' }, dropoff: { fallback: 'Beta' } };
+    const fixed = { minimum_status: 'met', split_available: true, maximum_rubles: 74 };
+    let contributions = [
+      { ...fixed, sides: ['pickup'], share_rubles: 0 },
+      { ...fixed, sides: ['dropoff'], share_rubles: 74 },
+    ];
+    let reads = 0;
+    h.detour = async (path, owner, opts) => {
+      assert.equal(path, '/bookings/' + details.booking_id + '/detour');
+      assert.equal(opts.method, 'GET');
+      reads++;
+      return { agreements, fallbacks: {}, contributions };
+    };
+    const props = { details, status: 'confirmed', onChanged() {} };
+    const lines = tree => byName(tree, 'FixedDetourShares').flatMap(node =>
+      node.type(node.props).map(line => textOf(line).replace(/\s+/g, ' ')));
+    render(PassengerDetour, props);
+    const cleanup = await effects();
+    const labels = lang === 'ru' ? ['Доля заезда · Посадка', 'Доля заезда · Высадка'] :
+      ['Өҫтәмә инеү өлөшө · Ултырыу', 'Өҫтәмә инеү өлөшө · Төшөү'];
+    assert.deepEqual(lines(render(PassengerDetour, props)), [labels[0] + ' · 0 ₽', labels[1] + ' · 74 ₽']);
+    assert.equal(reads, 1);
+    assert.equal(h.calls.length, 0);
+
+    contributions = [{ ...fixed, sides: ['dropoff', 'pickup'], share_rubles: 28 }];
+    h.interval(); await flush();
+    const joint = lang === 'ru' ? 'Доля заезда · Обе точки' : 'Өҫтәмә инеү өлөшө · Ике урын';
+    assert.deepEqual(lines(render(PassengerDetour, props)), [joint + ' · 28 ₽']);
+    assert.deepEqual(lines(render(PassengerDetour, { ...props, status: 'onboard' })), []);
+    const changed = { ...details, meeting_version: details.meeting_version + 1 };
+    assert.deepEqual(lines(render(PassengerDetour, { ...props, details: changed })), []);
+    assert.deepEqual(lines(render(PassengerDetour, { ...props, phase: 'departed' })), []);
+
+    render(PassengerDetour, props);
+    contributions = [];
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), []);
+
+    contributions = [{ ...fixed, sides: ['dropoff', 'pickup'], share_rubles: 28 }];
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), [joint + ' · 28 ₽']);
+    h.detour = async () => { throw new Error('offline'); };
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), []);
+    cleanup();
+  }
+});
+
 await test('при недоборе посадка и высадка выбираются отдельно по свежим условиям: RU/BA', async () => {
   for (const lang of ['ru', 'ba']) {
     h.reset(); h.lang = lang;

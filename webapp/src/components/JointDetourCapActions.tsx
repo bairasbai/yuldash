@@ -4,13 +4,15 @@ import { rideshareFareLabel } from "../utils/format";
 import { jointDetourAction, sameJointScope, type JointDetourRole } from "../utils/jointDetourCapCommand";
 import { useDetourCapExpired } from "../utils/useDetourCapExpired";
 import { useJointDetourCap } from "../utils/useJointDetourCap";
+import { FixedDetourShares } from "./FixedDetourShares";
 
-export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revision, expectedScope }: {
+export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revision, expectedScope, showFixedShares }: {
   bookingId: number;
   role: JointDetourRole;
   canCheckCurrent: boolean;
   revision: string;
   expectedScope?: JointDetourCapScope | null;
+  showFixedShares?: boolean;
 }) {
   const { appText } = useLang();
   const sourceRevision = JSON.stringify({ revision, expectedScope });
@@ -22,6 +24,11 @@ export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revisi
   const visibleOffer = offer && (role === "passenger" || offer.passenger_confirmed) ? offer : undefined;
   const expired = useDetourCapExpired(visibleOffer?.expiresAt);
   const failed = view?.failed && ((canCheckCurrent && expectedScope !== null) || Boolean(view.pending));
+  const shares = showFixedShares && canCheckCurrent && !view?.failed ? view?.shares : undefined;
+  const fixedShares = shares?.length ? <FixedDetourShares shares={shares} /> : null;
+  if (fixedShares && !snapshot && !view?.pending && !view?.saved) {
+    return <section className="act-card">{fixedShares}</section>;
+  }
   if (!view || (!snapshot && !view.pending && !view.saved && !failed)) return null;
 
   const confirmed = state?.state === "confirmed";
@@ -56,6 +63,7 @@ export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revisi
       {!view.failed && amount !== undefined && <p className="act-card__text">
         {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(amount)}
       </p>}
+      {fixedShares}
       {message && <p className={failed && !busy ? "form-error" : "muted"}
         role={failed && !busy ? "alert" : "status"}>{message}</p>}
       {action && <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={busy}

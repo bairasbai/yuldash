@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getAccountSession } from "../api/client";
+import type { FixedDetourShare } from "../api/bookingDetour";
 import { acceptJointDetourCap, confirmJointDetourCap, quoteJointDetourCap } from "../api/jointDetourCap";
 import {
   readJointDetourAction, type JointDetourCommand, type JointDetourRole, type JointDetourReadback, type JointDetourSnapshot,
@@ -13,6 +14,7 @@ import { useVisibleInterval } from "./useVisibleInterval";
 
 type View = {
   snapshot?: JointDetourSnapshot;
+  shares?: FixedDetourShare[];
   saved?: boolean;
   pending?: JointDetourPending;
   canRepeat?: boolean;
@@ -22,14 +24,14 @@ type View = {
 async function showResult(
   owner: JointPendingOwner, result: JointDetourReadback, pending?: JointDetourPending, ownAttempt = false,
 ): Promise<View> {
-  const { outcome, snapshot } = result;
-  if (!pending) return { snapshot };
+  const { outcome, snapshot, shares } = result;
+  if (!pending) return { snapshot, shares };
   const free = ownAttempt || pending.lockedUntil <= Date.now();
   if (outcome === "saved" || (outcome === "closed" && free)) {
     await clearJointPending(owner, pending);
-    return { snapshot, saved: !snapshot && outcome === "saved" };
+    return { snapshot, shares, saved: !snapshot && outcome === "saved" };
   }
-  return { snapshot, pending, canRepeat: free && outcome === "repeat" };
+  return { snapshot, shares, pending, canRepeat: free && outcome === "repeat" };
 }
 
 async function submit(owner: JointPendingOwner, command: JointDetourCommand, signal: AbortSignal): Promise<JointDetourSnapshot> {
@@ -112,7 +114,7 @@ export function useJointDetourCap(bookingId: number, role: JointDetourRole, canC
   }, [refresh]);
 
   const view = loaded?.revision === stamp ? loaded.view : undefined;
-  useVisibleInterval(10_000, () => void refresh(true), Boolean(view?.snapshot || view?.pending));
+  useVisibleInterval(10_000, () => void refresh(true), Boolean(view?.snapshot || view?.pending || (role === "driver" && view?.shares?.length)));
 
   function send(command: JointDetourCommand, retry?: JointDetourPending) {
     if (!canCheckCurrent) return;
