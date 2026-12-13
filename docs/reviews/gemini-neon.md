@@ -389,7 +389,7 @@
 
 ## Пакет 17 · серверные тесты
 
-Промежуточная сверка на 13 декабря 2026 года. Целиком проверены 20 из 28 исходных пакетов. В пакете 17 подтверждены 105 из 133 файлов — 38 в прежней сверке, 52 в следующей серии и 15 после сброса лимита Neon. Ревизия исходников этой серии — a0899641571f3b8ddf70e28ec89fc54ffeeba4e1.
+Промежуточная сверка на 13 декабря 2026 года. Целиком проверены 20 из 28 исходных пакетов. В пакете 17 подтверждены 114 из 133 файлов — 38 в прежней сверке, 52 в следующей серии и 24 после сброса лимита Neon. Ревизия исходников этой серии — a0899641571f3b8ddf70e28ec89fc54ffeeba4e1.
 
 Ниже ссылки на завершённые ответы и направления проверки для исправлений. Замечания к тестам требуют сверки с действующим контрактом. Предположения о поведении рабочего сервера из статического обзора ещё не подтверждены. Реальные данные и вызовы рабочих сервисов не использовались.
 
@@ -463,6 +463,18 @@
 - Три закрытых файла пакета 17: backend/tests/test_forms_do_not_take_nonsense.py 1–175, backend/tests/test_incident_order_context.py 1–115, backend/tests/test_geo_logs_without_coordinates.py 1–72. [Neon](https://gemini.google.com/app/e843f7eedb05df34), все три END INLINE в ответе. Проверить охват методов и сигнатур AST-сторожем форм, код причины при отклонении невалидного ввода; в сценариях спорных поездок проверять статус до JSON и смысл ожидаемого отказа; проверка логов должна смотреть все записи логгера. Сравнение двух телефонных литералов модели пропущено через локальную сверку исходника без вывода номеров.
 
 Отдельная сверка test_geo_logs_without_coordinates.py:65,72 показала, что последовательности цифр в исходной фикстуре и утверждении совпадают. Различие в ответе Neon возникло после обезличивания, поэтому это наблюдение не учитывается как дефект. Остальные рекомендации по охвату записей журнала проверяются отдельно.
+
+- В тестах фиксированной цены и расчёта поездки проверять, что сторож чтения исходников действительно выполняется при запуске из разных папок. Ожидаемые границы расчёта сверить с действующим контрактом. [test_frozen_delivery_price_freezes_its_explanation_too.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_frozen_delivery_price_freezes_its_explanation_too.py), [test_intercity_and_courier_price.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_intercity_and_courier_price.py), [ответ Neon](https://gemini.google.com/app/fbf237c6730d7f03).
+
+- В тесте воронки закрепить время фикстурой, проверять результат подготовительных запросов до чтения JSON. Проверить повтор записи события и отдельно подтвердить заявленный сценарий недоступности Redis. [test_funnel.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_funnel.py), [ответ Neon](https://gemini.google.com/app/f2d506454cd92867).
+
+- В конкурентном тесте явно проверять ожидаемое распределение результатов, чтобы ошибки подготовки не выглядели допустимым исходом. В проверке выхода сверять структуру ответа и задавать время сценария управляемой фикстурой. [test_last_seat_race.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_last_seat_race.py), [test_leaving_does_not_depend_on_others.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_leaving_does_not_depend_on_others.py), [ответ Neon](https://gemini.google.com/app/5dd57349942fc2b2).
+
+- В тестах жалоб сверить название и проверяемый результат, проверять статусы подготовки. В сценариях ночных уведомлений подтвердить успешность подготовки поездки, сверять возвращаемый счётчик с контрактом и проверять фактическое выполнение воркера. [test_incidents.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_incidents.py), [test_help_comes_when_the_phone_is_silent.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_help_comes_when_the_phone_is_silent.py), [ответ Neon](https://gemini.google.com/app/24a6927699c129b2).
+
+- После удаления метаданных проверять сохранность изображения и ожидаемый результат на повреждённых PNG/WebP. В тестах чека сравнивать точную сумму в копейках и явно задавать сценарий наценки тестовой конфигурацией. [test_image_metadata_stripped.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_image_metadata_stripped.py), [test_honest_receipt.py](https://github.com/bairasbai/yuldash/blob/a0899641571f3b8ddf70e28ec89fc54ffeeba4e1/backend/tests/test_honest_receipt.py), [ответ Neon](https://gemini.google.com/app/33f217b56d2987e6).
+
+Эти девять файлов просмотрены статически. Замечания о поведении рабочего кода требуют локальной сверки.
 
 ### Локальные исправления
 
