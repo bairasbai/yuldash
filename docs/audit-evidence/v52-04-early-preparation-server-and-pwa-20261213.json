@@ -63,6 +63,34 @@
       }
     ]
   },
+  "postgres_race": {
+    "candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "passed": 3,
+    "closed_port": 59478,
+    "independent_review": "gpt-6.1-sol, приняты три синтетические проверки с фактическим ожиданием pg_blocking_pids. Подтверждены единственная квитанция, отсутствие проведения денег и неизменность отметки выезда при повторе.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-race-pg-2/verified.log",
+        "sha256": "9f7dc6b94af097a3078899de745c54b986f14aa56bc2b9b7dc383caa28738b2e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-race-pg-2/race.log",
+        "sha256": "c64f554c9e1f3c3a0549fa5a20ff729590ad878d02f374516342c67976161ce2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-race-pg-2/processes.log",
+        "sha256": "6800c409d28c1bc57fa7c45debda78b1a60da58095545d2c85af41447be53338"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule2-early-race-pg-2/migrate.log",
+        "sha256": "ae4f9bea842db32911b6131158220c04e6bda6ba95c03583559af5a640d3cf2c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule2-early-preparation-race.py",
+        "sha256": "2a555d9e19eca46fdcac6d41c1bf3f2fe13e6c189119b89d8e9980ca5a26c18b"
+      }
+    ]
+  },
   "android": {
     "debug_build_exit": 0,
     "android_test_compile_exit": 0,
@@ -98,7 +126,7 @@
   },
   "limits": [
     "Два дерева backend совпадают по Git. PostgreSQL выполнила адресные тесты в отдельной базе.",
-    "Гонка нового доказательства подготовки с фактическим выездом, обрыв ответа и смешанные клиентские прогоны проходят отдельно.",
+    "Гонка нового доказательства подготовки с фактическим выездом принята на PostgreSQL. Обрыв ответа и смешанные клиентские прогоны проходят отдельно.",
     "Первая волна проходит без предоплаты. Рабочая компенсация, порядок при молчании, отзыв связи и полевой допуск требуют отдельного решения."
   ],
   "previous_client_candidate": "fb9eee28c5d5920e6e17bff4fbb96e277b0da55c",
