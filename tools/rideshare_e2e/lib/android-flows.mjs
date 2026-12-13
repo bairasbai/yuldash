@@ -46,7 +46,11 @@ export async function login({ telegramId, firstName, phone }) {
   await A.scrollTap("Код из Telegram");
   if (!/^\d{6}$/.test(code)) throw new Error("Expected the six synthetic Telegram code digits");
   const digits = [...code].map(digit => "KEYCODE_" + digit);
-  A.adb(["shell", "input", "keyboard", "keyevent", ...digits], { quiet: true });
+  try {
+    A.adb(["shell", "input", "keyboard", "keyevent", ...digits], { quiet: true });
+  } catch {
+    throw new Error("Android could not enter the synthetic Telegram code");
+  }
   A.hideKeyboard();
   await A.scrollTap("Войти");
   await sleep(3500);
