@@ -5682,7 +5682,7 @@ internal fun InstantDriverOnlineController(
     // Заказ, от которого водитель ТОЛЬКО ЧТО отказался и по которому мы необязательным шагом
     // спрашиваем «почему». Отказ уже ушёл на сервер — тут остался один вопрос, не блокирующий.
     var declineAskFor by remember { mutableStateOf<Int?>(null) }
-    val acceptTakenMsg = appText("Заказ уже взял другой водитель", "Заказды башҡа йөрөтөүсе алды")
+    val acceptUnconfirmedMsg = appText("Не удалось подтвердить, что заказ принят.", "Заказды ҡабул итеүҙе раҫлап булманы.")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
     // Presence-heartbeat (координаты не логируем). Следим за связью: если heartbeat не долетает,
@@ -5796,11 +5796,11 @@ internal fun InstantDriverOnlineController(
                     ApiClient.instantAccept(current.id)
                         .onSuccess { offer = null; onOpenTrip(it.id) }
                         .onFailure { e ->
-                            // 409 (гонку проиграли/оффер протух) — заказ ушёл, закрываем и ждём следующий.
+                            // Конфликт не говорит, кто назначен. Первый запрос мог пройти до обрыва связи.
                             // Сеть/5xx — не молчим: говорим, что не взяли, оффер оставляем на повтор.
                             val st = (e as? ApiException)?.status
                             if (st == 409 || st == 410) {
-                                Toast.makeText(ctx, acceptTakenMsg, Toast.LENGTH_SHORT).show(); offer = null
+                                Toast.makeText(ctx, acceptUnconfirmedMsg, Toast.LENGTH_SHORT).show(); offer = null
                             } else {
                                 // Сервер уже объяснил отказ на двух языках — своё
                                 // «проверь связь» здесь бывает прямой неправдой.

@@ -67,5 +67,12 @@ check(
   "ошибка accept выпускает отложенный таймер без stale accepting"
 );
 
+const conflictBranch = screen.match(/if \(st === 409 \|\| st === 410\) \{([\s\S]*?)return "closed"/)?.[1];
+check(
+  conflictBranch?.includes('appText("Не удалось подтвердить, что заказ принят.", "Заказды ҡабул итеүҙе раҫлап булманы.")') &&
+    !conflictBranch.includes("Заказ уже взял другой водитель"),
+  "409/410 не объявляют другого водителя без подтверждения (RU/BA)"
+);
+
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);

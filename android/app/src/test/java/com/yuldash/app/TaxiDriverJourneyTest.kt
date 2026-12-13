@@ -34,6 +34,7 @@ class TaxiDriverJourneyTest {
     private val reads = CopyOnWriteArrayList<String>()
     private var returnedToLine = 0
     private var rejectFirst = false
+    @Volatile private var acceptConflict: Int? = null
     @Volatile private var status = "offered"
     private val expiry = Instant.now().plusSeconds(600).toString()
 
@@ -60,6 +61,11 @@ class TaxiDriverJourneyTest {
                             writes.add(path.substringAfterLast('/'))
                             if (rejectFirst && writes.size == 1) return json("""{"detail":"Тестовый отказ принятия"}""", 503)
                             val action = writes.last()
+                            if (action == "accept") acceptConflict?.let { response ->
+                                // Имитируем 409 после уже назначенного себе заказа, а 410 — истёкший оффер.
+                                status = if (response == 409) "accepted" else "expired"
+                                return json("""{"detail":{"ru":"Этот шаг сейчас недоступен","ba":"Был аҙым хәҙер мөмкин түгел"}}""", response)
+                            }
                             val expected = mapOf("accept" to "offered", "arrived" to "accepted", "onboard" to "arriving", "done" to "onboard")
                             if (status != expected.getValue(action)) return json("{}", 409)
                             status = mapOf("accept" to "accepted", "arrived" to "arriving", "onboard" to "onboard", "done" to "done").getValue(action)
@@ -108,9 +114,31 @@ class TaxiDriverJourneyTest {
         assertEquals(listOf("accept", "accept", "arrived", "onboard", "done"), writes.toList())
     }
 
-    private fun mount() {
+    @Test fun ownAcceptConflictDoesNotClaimAnotherDriverInRussian() {
+        assertUnconfirmedAccept(409, AppLanguage.Ru, "Принять", "Не удалось подтвердить, что заказ принят.")
+    }
+
+    @Test fun expiredOfferDoesNotClaimAnotherDriverInBashkir() {
+        assertUnconfirmedAccept(410, AppLanguage.Ba, "Ҡабул итеү", "Заказды ҡабул итеүҙе раҫлап булманы.")
+    }
+
+    private fun assertUnconfirmedAccept(code: Int, lang: AppLanguage, label: String, note: String) {
+        acceptConflict = code
+        mount(lang)
+        waitForText(label)
+        compose.onNodeWithText(label).performClick()
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            ShadowToast.getTextOfLatestToast() == note
+        }
+        compose.runOnIdle { assertNull(openedOrder.value) }
+        assertEquals(listOf("accept"), writes.toList())
+        assertEquals(if (code == 409) "accepted" else "expired", status)
+    }
+
+    private fun mount(lang: AppLanguage = AppLanguage.Ru) {
         compose.setContent {
-            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides lang) {
                 val id = openedOrder.value
                 if (id == null) {
                     InstantDriverOnlineController(online = true, mapContent = { Box(it) },
