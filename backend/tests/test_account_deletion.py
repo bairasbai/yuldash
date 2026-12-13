@@ -29,6 +29,7 @@ from app.rideshare_bank_models import (
 from app.rideshare_bank_recipient import BankRecipientScope, save_bank_recipient
 from app.rideshare_codriver_models import RideCodriverInvitation
 from app.rideshare_detour_cases import INCIDENT_TYPE as DETOUR_REVIEW, DetourEvidence
+from app.rideshare_detour_cover_models import DetourShortfallCoverConsent
 from app.rideshare_detour_duty_models import DetourReviewFollowup
 from app.rideshare_detour_owner_models import DetourOwnerResponse
 from app.timeutil import utcnow
@@ -298,7 +299,13 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
             RideCodriverInvitation(id=received_invitation_id, ride_id=other_ride.id, invitee_id=uid,
                                    expires_at=invitation_expiry),
         ])
-        s.add(M.Booking(ride_id=other_ride.id, passenger_id=uid, seats=1, price=100))
+        other_booking = M.Booking(ride_id=other_ride.id, passenger_id=uid, seats=1, price=100)
+        s.add(other_booking)
+        s.flush()
+        s.add(DetourShortfallCoverConsent(
+            booking_id=other_booking.id, owner_id=uid, terms_key="a" * 64, payload_hash="b" * 64,
+            sides="pickup", total_rubles=10, maximum_rubles=20, accepted_at=utcnow(),
+        ))
         my_req = M.RideRequest(passenger_id=uid, from_city="A", to_city="B", seats=1)
         other_req = M.RideRequest(passenger_id=oid, from_city="A", to_city="B", seats=1)
         s.add(my_req); s.add(other_req); s.commit(); s.refresh(other_req)

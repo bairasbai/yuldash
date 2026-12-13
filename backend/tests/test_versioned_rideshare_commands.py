@@ -11,6 +11,7 @@ from app import idempotency
 from app.command_fingerprint import parse_body, wire_fingerprint
 from app.db import engine
 from app.models import Booking, CommandReceipt, Notification, Ride, TripShare, UserRole
+from app.rideshare_detour_cover_models import DetourShortfallCoverConsent
 from app.rideshare_detour_owner_models import DetourOwnerResponse
 from test_command_trip_transitions import _family_share, trip
 
@@ -36,6 +37,9 @@ def _action(scope, trip):
         }),
         "booking.detour_shortfall_junction": (passenger, booking_path + "/choose-detour-shortfall-junction", booking, {
             "terms_key": "a" * 64, "side": "pickup",
+        }),
+        "booking.detour_shortfall_cover": (passenger, booking_path + "/accept-detour-shortfall-cover", booking, {
+            "terms_key": "a" * 64, "total_rubles": 10,
         }),
         "booking.no_show": (driver, booking_path + "/no-show", booking, None),
         "booking.driver_status": (driver, booking_path + "/driver-status", booking, {"status": "arriving"}),
@@ -63,6 +67,7 @@ def _state():
             session.exec(select(Booking.id, Booking.status, Booking.driver_phase, Booking.seats).order_by(Booking.id)).all(),
             session.exec(select(Notification.id).order_by(Notification.id)).all(),
             session.exec(select(DetourOwnerResponse.key_hash).order_by(DetourOwnerResponse.key_hash)).all(),
+            session.exec(select(DetourShortfallCoverConsent.terms_key).order_by(DetourShortfallCoverConsent.terms_key)).all(),
             session.exec(select(CommandReceipt.id, CommandReceipt.state).order_by(CommandReceipt.id)).all(),
         )
 

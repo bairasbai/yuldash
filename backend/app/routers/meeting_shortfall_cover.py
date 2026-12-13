@@ -152,8 +152,6 @@ def accept_shortfall_cover(
     user: User = Depends(current_user), credentials: HTTPAuthorizationCredentials = Depends(bearer),
     session: Session = Depends(get_session),
 ):
-    if session.get_bind().dialect.name != "postgresql":
-        raise _unavailable(404, _OFF)
     command = intent.command(idempotency.Scope.BOOKING_DETOUR_SHORTFALL_COVER, booking_id, body)
 
     def apply() -> idempotency.Applied:

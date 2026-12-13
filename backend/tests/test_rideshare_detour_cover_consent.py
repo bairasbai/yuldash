@@ -2,6 +2,7 @@
 
 import re
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from queue import Queue
 
 import pytest
@@ -24,6 +25,7 @@ from test_rideshare_detour_joint_passenger import _contend, _wait_on_holder
 from test_rideshare_detour_route import axis, catalog  # noqa: F401
 from test_rideshare_detour_shared_request import approved_request  # noqa: F401
 from test_rideshare_detour_shortfall_cover import _enable, _preview, _saved_state
+from test_rideshare_detour_shortfall_junction import _prepare as prepare_one_side
 
 
 _WRITE = "rideshare_detour_shortfall_cover_consent_enabled"
@@ -153,6 +155,29 @@ def test_exact_cover_receipt_survives_off_and_unchanged_booking_money(client, co
         session.get(User, case.actors["passenger"]["id"]).auth_epoch += 1
     assert _receipt(client, case, body["terms_key"]).status_code == 401
     assert _submit(client, case, body).status_code == 401
+
+
+@postgres
+@pytest.mark.parametrize("side", ["pickup", "dropoff"])
+def test_cover_write_uses_current_single_side_driver_receipt(client, request, joint_case, monkeypatch, side):  # noqa: F811
+    receipt_name = f"{side}_receipt"
+    joint_case[receipt_name] = replace(joint_case[receipt_name], maximum_rubles=20)
+    case = request.getfixturevalue("contribution_case")
+    identifier = prepare_one_side(case, monkeypatch, side)
+    _enable(monkeypatch)
+    monkeypatch.setattr(settings, _WRITE, True)
+    preview = _preview(client, case)
+    assert preview.status_code == 200, preview.text
+    terms = preview.json()
+    assert terms["sides"] == [side] and terms["maximum_rubles"] == 20
+    assert 0 < terms["total_rubles"] <= 20 and re.fullmatch(r"[0-9a-f]{64}", terms["terms_key"])
+    body = {key: terms[key] for key in ("terms_key", "total_rubles")}
+    before = _saved_state(case, identifier)
+    response = _submit(client, case, body)
+    assert response.status_code == 200, response.text
+    assert response.json() == {**terms, "accepted_at": response.json()["accepted_at"]}
+    assert len(_consents(case)) == 1
+    assert _saved_state(case, identifier)[:4] == before[:4] and _money(case) == ([], [])
 
 
 @postgres
