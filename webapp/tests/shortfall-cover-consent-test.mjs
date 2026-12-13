@@ -95,6 +95,11 @@ globalThis.fetch = async (url, { method }) => {
 };
 assert.deepEqual(await afterReload.checkShortfallCover(owner, historical, signal), { state: "saved", receipt });
 console.log("PASS loss after commit and reopening with consent OFF recover the original private receipt");
+for (const accepted_at of ["2026-02-29T07:12:00Z", "2026-12-13T07:12:00", "2026-12-13T07:12:00.1234567Z"]) {
+  globalThis.fetch = async () => json({ ...receipt, accepted_at });
+  await assert.rejects(afterReload.checkShortfallCover(owner, historical, signal), /Unexpected detour contribution receipt/);
+}
+console.log("PASS receipt time accepts server microseconds and rejects malformed or ambiguous UTC dates");
 
 const pendingRetry = await api.prepareShortfallCover(owner, 43, 3, terms, signal);
 const writes = [];

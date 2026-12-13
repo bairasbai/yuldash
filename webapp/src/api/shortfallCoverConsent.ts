@@ -6,6 +6,7 @@ import {
   type BookingCommandOwner, type ShortfallCoverTerms, type SavedShortfallCoverCommand,
 } from "../utils/bookingCommandStore";
 import { commandFingerprint } from "../utils/commandFingerprint";
+import { serverDate } from "../utils/serverTime";
 import { BOOKING_RETRY_WINDOW } from "./bookingCommands";
 
 export type CoverConsentReceipt = ShortfallCoverTerms & { accepted_at: string };
@@ -66,9 +67,10 @@ export async function prepareShortfallCover(owner: BookingCommandOwner, bookingI
 function coverReceipt(value: unknown, command: SavedShortfallCoverCommand): CoverConsentReceipt {
   const terms = coverTerms(value);
   const { accepted_at } = value as Partial<CoverConsentReceipt>;
+  const acceptedAt = typeof accepted_at === "string" ? serverDate(accepted_at) : null;
   if (!sameShortfallCover(command.terms, terms) || typeof accepted_at !== "string" ||
-      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(accepted_at) || !Number.isFinite(Date.parse(accepted_at)) ||
-      new Date(accepted_at).toISOString().slice(0, 19) !== accepted_at.slice(0, 19)) {
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(accepted_at) ||
+      !acceptedAt || acceptedAt.toISOString().slice(0, 19) !== accepted_at.slice(0, 19)) {
     throw new Error("Unexpected detour contribution receipt");
   }
   return { ...terms, accepted_at };

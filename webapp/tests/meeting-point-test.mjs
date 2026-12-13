@@ -35,6 +35,7 @@ const modules = {
     export const apiCommand=(...args)=>globalThis.__meetPoint.detour(...args);`,
   ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,
   ownerAnswer: `export const DetourOwnerAnswer=()=>null;`,
+  shortfallCoverConsent: `export const ShortfallCoverConsent="shortfall-cover-consent";`,
   features: `const flags={rides:true,taxi:true,courier:true,parcels:true,ads:true,business:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
   soon: `export default ()=>null;`,
   analytics: `export const track=()=>{};`,
@@ -56,6 +57,7 @@ async function component(path, name = "default") {
       b.onResolve({filter:/.*/}, args=>{
         const p=args.path;
         if (p.endsWith("/DetourOwnerAnswer")) return {path:"ownerAnswer",namespace:"mock"};
+        if (p.endsWith("/ShortfallCoverConsent")) return {path:"shortfallCoverConsent",namespace:"mock"};
         const rowKey=args.importer.endsWith('DriverPassengers.tsx')?(p.endsWith('/DriverBoarding')||p.endsWith('/DriverNoShow')||p.endsWith('/FileIncidentCard')?'rowStub':p.endsWith('/cabinetUi')?'cabinetUi':p.endsWith('/Icons')?'rowIcons':p.endsWith('/PickupStopChoice')?'bookingSegment':null):null;
         const key=p.endsWith('/utils/useVisibleInterval')?'visible':p.endsWith('/utils/useDriverStages')?'stageHook':p.endsWith('/DriverStageRecovery')?'stageRecovery':rowKey??(Object.hasOwn(modules,p)?p:p.endsWith('/i18n/lang')?'lang':p.endsWith('/auth/AuthProvider')?'auth':p.endsWith('/api/bookings')?'bookings':p.endsWith('/api/bookingCommands')?'commands':p.endsWith('/api/rides')?'rides':p.endsWith('/api/geo')?'geo':(p.endsWith('/api/client')||(p==='./client'&&args.importer.endsWith('bookingDetour.ts')))?'client':p.endsWith('/booking/OwnBookingsProvider')?'ownBookings':p.endsWith('/features')?'features':p.endsWith('/ComingSoon')?'soon':p.endsWith('/analytics')?'analytics':p.endsWith('/components/States')?'states':p.endsWith('YandexMap')?'ymap':p.endsWith('/components/ScreenHeader')?'header':null);
         return key?{path:key,namespace:'mock'}:null;
@@ -400,6 +402,27 @@ await test('при недоборе посадка и высадка выбир�
   }
 });
 
+await test('полный вклад требует точный признак и текущую подтверждённую бронь', async () => {
+  for (const [available, phase, status, expected] of [
+    [undefined, undefined, 'confirmed', false],
+    ['true', undefined, 'confirmed', false],
+    [true, 'departed', 'confirmed', false],
+    [true, 'arriving', 'confirmed', false],
+    [true, undefined, 'onboard', false],
+    [true, undefined, 'confirmed', true],
+  ]) {
+    h.reset();
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cover_consent_enabled: available });
+    const props = { details, status, phase, onChanged() {} };
+    render(PassengerDetour, props);
+    const cleanup = await effects();
+    const control = all(render(PassengerDetour, props)).find(node => node.type === 'shortfall-cover-consent');
+    assert.equal(control.props.advertised, expected);
+    assert.equal(control.props.version, details.meeting_version);
+    cleanup();
+  }
+});
+
 await test('отмена при недоборе видна только по строгому true и вызывает штатный диалог: RU/BA', async () => {
   for (const lang of ['ru', 'ba']) for (const available of [undefined, false, 1, 'true', true]) {
     h.reset(); h.lang = lang; let opened = 0;
@@ -477,9 +500,10 @@ await test('404 старого сервера скрывает заезд, ош�
     render(PassengerDetour,props); const cleanup=await effects();
     let tree=render(PassengerDetour,props);
     if (status===404) {
-      assert.equal(textOf(tree),"");
+      assert.equal(textOf(tree).trim(),"");
       assert.equal(all(tree).filter(node=>node.type==="button").length,0);
-      assert.equal(tree.props.expectedScope,null);
+      assert.equal(byName(tree, 'JointDetourCapActions')[0].props.expectedScope, null);
+      assert.equal(all(tree).find(node => node.type === 'shortfall-cover-consent').props.advertised, false);
     }
     else {
       assert.ok(textOf(tree).includes('Не получилось загрузить заезд'));

@@ -86,6 +86,7 @@ const mocks = {
   notificationRating: `export default "notificationRating";`,
   detourReport: `export default "detourReport";`,
   ownerAnswer: `export const DetourOwnerAnswer=()=>null;`,
+  shortfallCoverConsent: `export const ShortfallCoverConsent="shortfall-cover-consent";`,
 };
 const icons = [...readFileSync(root+"src/components/Icons.tsx","utf8").matchAll(/export (?:const|function) (Icon\w+)/g)].map(m=>m[1]);
 mocks.icons=icons.map(name=>`export const ${name}="icon";`).join("\n");
@@ -117,6 +118,7 @@ const result=await build({
   plugins:[{name:"private-seat-boundaries",setup(b){
     b.onResolve({filter:/.*/},a=>{
       if (a.path.endsWith("/DetourOwnerAnswer")) return {path:"ownerAnswer",namespace:"fixture"};
+      if (a.path.endsWith("/ShortfallCoverConsent")) return {path:"shortfallCoverConsent",namespace:"fixture"};
       const key=a.path in mocks?a.path:a.path==="react-router-dom"?"router":Object.entries(suffixes).find(([suffix])=>a.path.endsWith(suffix))?.[1];
       return key?{path:key,namespace:"fixture"}:undefined;
     });
