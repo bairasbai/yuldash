@@ -1,0 +1,71 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.5 §03",
+  "scope": "Функциональный ответ владельца ранее согласованного заезда за близкого",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "backend": "c48d1eba4b2c7ccb6a145c3b6e153c99d413824d",
+  "android": "c48d1eba4b2c7ccb6a145c3b6e153c99d413824d",
+  "pwa": "bcafeee0b34415b9ad3f2cd07c63053bf3509f47",
+  "candidate": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-owner-ab-3/candidate.json",
+    "sha256": "2a45e688dd94eaab4c1caa985b72888246395145b1ff21a21fe1c1ea08d895a4"
+  },
+  "reports": [
+    {
+      "pair": "A",
+      "checks_passed": 46,
+      "roles": "PWA-водитель, Android-пассажир и Android-заказчик",
+      "report": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-owner-ab-3/evidence/runs/V52-04-mixed-owner-detour-response-A/result.json",
+        "sha256": "9e95bbf96bbd30ec221b851f614f515cb67e87b503c7595ea359b4547d6bec81"
+      },
+      "ride_id": 1,
+      "ordinary_booking_id": 1,
+      "disputed_booking_id": 2,
+      "incident_id": 1,
+      "owner_answer_wire": [
+        210,
+        216
+      ],
+      "unauthorized_wire": 225
+    },
+    {
+      "pair": "B",
+      "checks_passed": 41,
+      "roles": "Android-водитель, PWA-пассажир и PWA-заказчик",
+      "report": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-owner-ab-3/evidence/runs/V52-04-mixed-owner-detour-response-B/result.json",
+        "sha256": "871aec80bfed028f4b5dd03539d58ff62b66780909c4fa3638d49ad3dcea62eb"
+      },
+      "ride_id": 2,
+      "ordinary_booking_id": 3,
+      "disputed_booking_id": 4,
+      "incident_id": 2,
+      "owner_answer_wire": [
+        411
+      ],
+      "unauthorized_wire": 524
+    }
+  ],
+  "shared_sqlite": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-owner-ab-3/corridor.db",
+    "sha256": "b331494b8894079959382dc2a087eeeee5f07a1cf55b786467e3acd71f322d96"
+  },
+  "wire": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-owner-ab-3/wire.jsonl",
+    "sha256": "2e1bedd1e2e32b6ae8ae2a808531554270bf1975bef1284ca963406215aeab52"
+  },
+  "payments": 0,
+  "ledger_entries": 0,
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Функциональный срез принят локально",
+    "method": "Исходники и сценарий запуска, HTTP-журнал, Chromium request и SQLite в mode=ro&immutable=1"
+  },
+  "limits": [
+    "Живой интерфейс этой серии проверен по-русски в светлой теме. Визуальная матрица, TalkBack и сопровождение открыты.",
+    "Для чужого запроса выпущен новый тестовый JWT текущей редакции. Маршрут HTTP /auth/refresh проверяется отдельно.",
+    "Перехваченный запрос Chromium, HTTP 200 и квитанция подтверждают отправку в B. Снимок подтверждённой команды сохранил соседнюю область экрана.",
+    "В живой серии сохранённую квитанцию заново прочитали. Точный повтор POST проверяется серверными тестами."
+  ]
+}
