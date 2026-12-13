@@ -1,0 +1,131 @@
+{
+  "requirement": "V52-03",
+  "scope": "Local price and booking cutoff evidence on V5.5, before co-driver integration.",
+  "baseline": "fdabd438d2700a958aecf3938c751825f4b2ab0d",
+  "candidate_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+  "previous_v5202_branch": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+  "artifacts": {
+    "android_debug_apk": "test-results/v5203-local-20261213-qa/booking-mode-artifacts/app-debug-loopback.apk",
+    "android_sha256": "95d7ea1b152fee208d8b39a652029792fb1fe27e2a38b803603af1a329e32fd3",
+    "pwa_dist": "test-results/v5203-local-20261213-qa/booking-mode-artifacts/pwa-dist",
+    "pwa_sha256": "4a6ef8a65e13fa1adaf9ba8677e75cbe3a2488a5f0e63f57acd3f95246bb3c9e"
+  },
+  "scope_of_data": "Two separate loopback-only stands with fresh synthetic SQLite. Android and PWA share the same API and SQLite inside each scenario. Cutoff clock supplied by the running QA server. Actual emulator UTC offset +0500. Russian, light theme.",
+  "fixture_before_cutoff_utc": "2026-12-13T16:30:00Z",
+  "cutoff_utc": "2026-12-13T17:00:00Z",
+  "explicit_manual_at_utc": "2026-12-13T17:01:00Z",
+  "departure_utc": "2026-12-14T01:10:00Z",
+  "manual_deadline_utc": "2026-12-13T19:01:00Z",
+  "scenarios": [
+    {
+      "pair": "PWA driver and Android passenger",
+      "route": [
+        "Сибай",
+        "Кусеево (Баймакский р-н)"
+      ],
+      "pickup": "Сибай",
+      "dropoff": "Мукасово 2-е (Баймакский р-н)",
+      "full_price_rub": 650,
+      "segment_price_rub": 260,
+      "pay_amount_rub": 260,
+      "seats_total": 3,
+      "seats_after_pending": 3,
+      "seats_after_confirmation": 2,
+      "bookings": 1,
+      "run_id": "dcaf0ea355754bdc8331d1c72e749822",
+      "source_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+      "checks_passed": 13,
+      "raw_runner_result": "failed only while opening further details from the confirmed list because the runner omitted the district in the exact title lookup",
+      "independent_review": "Product flow accepted. The screenshot captured by the failed lookup independently shows the confirmed booking, chosen stops, 260 ₽ and local departure 06:10. Opening active details from the list was not completed.",
+      "result": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/evidence/runs/V52-03-booking-cutoff-A/result.json",
+      "result_sha256": "6e254754f51eb5779ba28956195427a59d9f6bb4e735d72324c77b2ae542cb8b",
+      "confirmed_image": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/evidence/runs/V52-03-booking-cutoff-A/shots/FAIL-android.png",
+      "confirmed_image_sha256": "a5b6a3a0436433bc5d532ee27af18f6b407728a148287a8fb1bb3a62d8b3b8e8",
+      "sqlite": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/corridor.db",
+      "sqlite_sha256": "8c2bb11c48ed7b25ed04f93ff1249c84b3cf71174c3afaa4ccecdfcc06cdf4b1",
+      "wire": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/wire.jsonl",
+      "wire_sha256": "af341a2353420127f1d9d898d6e97dbf0be8c06d0663c2caec390b611e8d6204",
+      "wire_events": {
+        "android_stale_409": 94,
+        "android_create_200": 98,
+        "browser_confirm_200": 124
+      }
+    },
+    {
+      "pair": "Android driver and PWA passenger",
+      "route": [
+        "Кусеево (Баймакский р-н)",
+        "Сибай"
+      ],
+      "pickup": "Кусеево (Баймакский р-н)",
+      "dropoff": "Ахмерово (Баймакский р-н)",
+      "full_price_rub": 660,
+      "segment_price_rub": 270,
+      "pay_amount_rub": 270,
+      "seats_total": 3,
+      "seats_after_pending": 3,
+      "seats_after_confirmation": 2,
+      "bookings": 1,
+      "run_id": "0d09ad2ad83c4c1f8d4f85f7c4168984",
+      "source_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+      "checks_passed": 13,
+      "raw_runner_result": "passed",
+      "independent_review": "Product flow and runner accepted. The PWA trip screenshot shows the confirmed segment and departure time. The selected price is verified in the booking form and SQLite.",
+      "result": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/evidence/runs/V52-03-booking-cutoff-B/result.json",
+      "result_sha256": "99684350a941dd859042e5f7601c6ef5f36306313c3c38cee9f977287e5762c2",
+      "confirmed_image": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/evidence/runs/V52-03-booking-cutoff-B/shots/pwa-p1-passenger-confirmed.png",
+      "confirmed_image_sha256": "903fd08de91488ee52431104c126d54f47c5a8a0c4290e157f3cd58a1044eeed",
+      "sqlite": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/corridor.db",
+      "sqlite_sha256": "02a358a0681327fe7a7dc0e79d17fb079a321b904859eb43afa272113508cadb",
+      "wire": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/wire.jsonl",
+      "wire_sha256": "10683de60908c409a30faca312d5ba2a8dbf543b82282dbdb1ba8329eba5650f",
+      "wire_events": {
+        "browser_stale_409": 110,
+        "browser_create_200": 115,
+        "android_confirm_200": 150
+      }
+    }
+  ],
+  "addressed_verification": {
+    "first_substage": {
+      "source_sha": "3a50251ce",
+      "android_green": 29,
+      "android_counts": [
+        20,
+        7,
+        2
+      ],
+      "pwa_counts": [
+        16,
+        67
+      ],
+      "sqlite_green": 24,
+      "sqlite_skipped": 2
+    },
+    "mode_substage": {
+      "source_sha": "b8a66115c",
+      "android_green": 36,
+      "android_counts": [
+        20,
+        10,
+        6
+      ],
+      "sqlite_green": 61,
+      "sqlite_skipped": 10,
+      "postgres_green": 78,
+      "postgres_identity": "qa_v5203_booking at 127.0.0.1:59441",
+      "postgres_log": "test-results/v5203-local-20261213-qa/booking-boundary-pg/pytest.log",
+      "postgres_log_sha256": "0b5e8d8b809dee338fdc7d75f2c51f13a8d6ca66a0e3f2ff8b8259125feb4541",
+      "postgres_stopped_and_removed": true
+    },
+    "full_pwa": {
+      "source_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+      "suites": 176,
+      "checks": 3312,
+      "check_log": "test-results/v5203-local-20261213-qa/booking-boundary-pwa-final-check.log",
+      "check_log_sha256": "f07f8cf441c101756512cec46266da9f3530bfdaddd9b4fc39f0a71eb29f47b1",
+      "build_log": "test-results/v5203-local-20261213-qa/booking-boundary-pwa-final-build.log",
+      "build_log_sha256": "d563efc0e5aef3c13f1cc0ce30d047155ab415dafac0b388504fa200f214219c"
+    }
+  }
+}
