@@ -1081,15 +1081,16 @@ def test_все_волны_кроме_попуток_выключены_их_д�
     """Состояние прода «как на запуске»: ни одной переменной не задано — значения по умолчанию.
     Берём их из настроек сервера, а не пишем руками, чтобы тест не разошёлся с прод-умолчаниями."""
     from app.config import Settings
-    for флаг in ("taxi_enabled", "courier_enabled", "parcels_enabled", "ads_enabled", "business_enabled"):
+    for флаг in ("taxi_enabled", "courier_enabled", "parcels_enabled", "ads_enabled", "business_enabled",
+                 "rideshare_codriver_enabled"):
         умолчание = Settings.model_fields[флаг].default
         assert умолчание is False, f"{флаг}: по умолчанию включено — на проде откроется без документов"
         monkeypatch.setattr(settings, флаг, умолчание, raising=False)
 
     # Публичная сводка для приложения и сайта: только попутки.
     сводка = client.get("/config/features").json()
-    assert сводка == {"rides": True, "taxi": False, "courier": False, "parcels": False, "ads": False,
-                      "business": False}, сводка
+    assert сводка == {"rides": True, "rideshare_codriver": False, "taxi": False, "courier": False,
+                      "parcels": False, "ads": False, "business": False}, сводка
 
     пассажир = user_factory("ВолныПассажир")
     водитель = user_factory("ВолныВодитель", role=UserRole.driver)
