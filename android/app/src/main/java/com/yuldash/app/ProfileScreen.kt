@@ -1637,6 +1637,7 @@ internal fun DriverCabinetScreen(
                     bookingsReload++
                 }
             },
+            onRefusalChanged = { if (ApiClient.isCurrentSession(meetingSession)) bookingsReload++ },
             driverPaySettings = {
                 Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                     var recipientRevision by remember(meetingSession) { mutableIntStateOf(0) }
@@ -2931,6 +2932,7 @@ internal fun DriverCabinetContent(
     codriverEnabled: Boolean = false,
     onBoardingResult: ((Int, BoardingResult) -> Unit)? = null,
     onFallbackPointChanged: ((FallbackCardScope, String) -> Unit)? = null,
+    onRefusalChanged: () -> Unit = {},
     ratingText: String,
     onToggleOnline: (Boolean) -> Unit,
     // (bookingId, звёзды, обратный вызов «ушло/не ушло») — карточка должна знать исход,
@@ -3003,7 +3005,7 @@ internal fun DriverCabinetContent(
     val ridesDone = archive.count { it.status == "done" }
     val passengersServed = archive.filter { it.status == "done" }.sumOf { it.seatsBooked ?: (it.seatsTotal - it.seatsLeft).coerceAtLeast(0) }
     val activePassengerBookings = rememberDriverActivePassengerBookings(
-        driverBookings, driverRides, boardingOwner, boardingScope, onBoardingResult, onFallbackPointChanged,
+        driverBookings, driverRides, boardingOwner, boardingScope, onBoardingResult, onFallbackPointChanged, onRefusalChanged,
         meetingAnswers, onAnswerMeeting, bookingDecisionBlocked, driverStageDecisions, onOpenTrip = onOpenTrip,
     )
     // F1: подтверждение отмены — отмена каскадно снимает брони пассажиров, случайный тап недопустим.

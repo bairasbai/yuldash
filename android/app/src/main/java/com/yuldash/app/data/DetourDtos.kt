@@ -31,6 +31,7 @@ internal data class DetourState(
     val shortfallCoverConsentEnabled: Boolean = false,
     val shortfallJunctionPreviewEnabled: Boolean = false,
     val shortfallJunctionSides: List<String>? = null,
+    val driverRefusalEnabled: Boolean = false,
 )
 
 internal fun parseDetourState(body: JSONObject): DetourState {
@@ -76,6 +77,7 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         shortfallJunctionPreviewEnabled = body.opt("shortfall_junction_preview_enabled") == true,
         shortfallJunctionSides = detourKinds.filter { it in junctionKinds }
             .takeIf { body.has("shortfall_junction_sides") },
+        driverRefusalEnabled = body.opt("driver_refusal_enabled") == true,
     )
 }
 

@@ -24,6 +24,7 @@ internal object BookingCommandApi {
         PassengerTripStatusApi.init(storage)
         DetourOwnerResponseApi.init(storage)
         ShortfallCoverApi.init(storage)
+        DriverRefusalApi.init(storage)
         RideshareCardCheckoutApi.init(storage)
     }
 
@@ -192,7 +193,7 @@ internal object BookingCommandApi {
                     val accountPrefix = CommandIntent.accountPrefix(base, id)
                     val storagePrefixes = listOf(CommandIntent.prefKey(""), RidePublicationIntent.prefKey(""),
                         RideSeriesStore.prefKey(""), BookingDecisionStore.prefKey(""), PassengerTripStatusApi.prefKey(""),
-                        RideshareCardCheckoutApi.prefKey(""), ShortfallCoverApi.prefKey("")) +
+                        RideshareCardCheckoutApi.prefKey(""), ShortfallCoverApi.prefKey(""), DriverRefusalApi.prefKey("")) +
                         detourKinds.map { DetourOwnerResponseApi.prefKey(it, "") }
                     runCatching {
                         prefs?.all?.keys.orEmpty().mapNotNull { key ->
@@ -218,6 +219,7 @@ internal object BookingCommandApi {
             PassengerTripStatusApi.purge(it)
             DetourOwnerResponseApi.purge(it)
             ShortfallCoverApi.purge(it)
+            DriverRefusalApi.purge(it)
             RideshareCardCheckoutApi.purge(it)
         }
     }

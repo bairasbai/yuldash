@@ -284,10 +284,12 @@ import com.yuldash.app.data.RequestDto
 import com.yuldash.app.data.NotifDto
 import com.yuldash.app.data.AdDto
 import com.yuldash.app.data.TripPassStore
+import com.yuldash.app.data.FallbackActor
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.Outbox
 import com.yuldash.app.ui.theme.YuldashTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
@@ -611,6 +613,28 @@ internal fun BookingScreen(
     val detourUi = rememberPassengerDetourUi(bookingId, detailsSession, {
         currentOwnBookingDetails(currentBookingParentDetails(bookingId?.let { OfflineTripSnapshots.projection(it)?.details }, bookingId, ride))
     }, ::isBookingDisplayCurrent, onOpenIncident = onOpenDetourIncident) { detailsReload++ }
+    fun currentPassengerRefusalDetails() = bookingId?.let(OfflineTripSnapshots::projection)?.details?.takeIf {
+        isBookingDisplayCurrent() && it.role == "passenger" && it.routeDetour && it.status == "confirmed" &&
+            it.boardingUndo.onboardAt == null && ride.matchesPrivateBookingRide(it.bookingId, it.rideId)
+    }
+    val refusalDetails = currentPassengerRefusalDetails()
+    val driverRefusal = if (bookingId != null && details?.role == "passenger") {
+        rememberDriverRefusalCard(
+            bookingId, detailsSession, FallbackActor.Passenger, authorized = true,
+            actionsAllowed = refusalDetails != null, revision = refusalDetails?.meetingVersion,
+            isCurrent = ::isBookingDisplayCurrent,
+            canAct = { currentPassengerRefusalDetails()?.meetingVersion == refusalDetails?.meetingVersion &&
+                refusalDetails != null },
+            onOutcome = {
+                if (!bookingCancelled && bookingOwner != null && isBookingDisplayCurrent()) {
+                    bookingScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        OfflineTripSnapshots.privateChanged(bookingOwner, bookingId)
+                        if (isBookingDisplayCurrent()) detailsReload++
+                    }
+                }
+            },
+        )
+    } else null
     Scaffold(
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Детали поездки", "Сәфәр тураһында"), onBack) },
@@ -708,6 +732,7 @@ internal fun BookingScreen(
                     }
                 }
                 if (bookingId != null && details?.role == "passenger") item(key = "passenger-trip-status") {
+                    driverRefusal?.invoke()
                     CancelledPassengerOptions(bookingId, detailsSession, ::isBookingDisplayCurrent, replacement)
                 }
             }
@@ -840,6 +865,7 @@ internal fun BookingScreen(
                 item(key = "booking-meeting-$bookingId") {
                     PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
                         completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
+                    if (!bookingCancelled) driverRefusal?.invoke()
                 }
             }
             if (bookingTraveler != null) item { BookingTravelerText(bookingTraveler) }
@@ -1773,9 +1799,38 @@ internal fun ActiveTripContent(
     val stageBlocked = role == "driver" && bookingId?.let { driverDecisions?.blocked?.invoke(it) } == true
     val liveTripAccess = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::allowsLive) == true }
     RevealPendingDriverDecision(activeTripListState, bookingId, driverDecisions?.hasPending == true && !showChat && liveTripAccess)
+    fun currentTripRefusalDetails() = currentTripPrivateDetails(bookingId)?.takeIf {
+        !showChat && isTripChatActive() && driverPhase.isBlank() && it.role == role && it.routeDetour &&
+            it.status == "confirmed" && it.boardingUndo.onboardAt == null
+    }
+    val refusalDetails = authorityRevision.let { currentTripRefusalDetails() }
+    val refusalActor = when (role) {
+        "driver" -> FallbackActor.Driver
+        "passenger" -> FallbackActor.Passenger
+        else -> null
+    }
+    val driverRefusal = if (bookingId != null && refusalActor != null) {
+        rememberDriverRefusalCard(
+            bookingId, tripSession, refusalActor, authorized = !showChat,
+            actionsAllowed = refusalDetails != null, revision = refusalDetails?.meetingVersion,
+            isCurrent = { !showChat && isTripSessionCurrent() },
+            canAct = { currentTripRefusalDetails()?.meetingVersion == refusalDetails?.meetingVersion &&
+                refusalDetails != null },
+            onOutcome = {
+                if (tripOwner != null && isTripDetailsCurrent()) {
+                    voiceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        OfflineTripSnapshots.privateChanged(tripOwner, bookingId)
+                        if (isTripDetailsCurrent()) loadTripDetails()
+                    }
+                }
+            },
+        )
+    } else null
     val passengerStatusContent: (@Composable () -> Unit)? = if (role == "passenger" && bookingId != null) { {
-        if (bookingStatus == "cancelled") CancelledPassengerOptions(bookingId, tripSession, ::isTripSessionCurrent, replacement)
-        else {
+        if (bookingStatus == "cancelled") {
+            driverRefusal?.invoke()
+            CancelledPassengerOptions(bookingId, tripSession, ::isTripSessionCurrent, replacement)
+        } else {
             val forAnother = authorityRevision.let { visibleBookingTraveler(currentTripPrivateDetails(bookingId)?.traveler) != null }
             PassengerTripStatusRecoveryCard(bookingId, tripSession, bookingStatus, forAnother, ::isTripSessionCurrent,
                 canSubmit = { role == "passenger" && bookingStatus == "onboard" && isTripChatActive() },
@@ -1890,7 +1945,7 @@ internal fun ActiveTripContent(
             passengerStatus = if (bookingStatus == "cancelled" && role == "passenger") { {
                 passengerStatusContent?.invoke()
                 AgreedDetourReportButton(detourReport)
-            } } else null,
+            } } else driverRefusal.takeIf { bookingStatus == "cancelled" },
             cancellationRecovery = {
                 ActiveTripCancellationRecovery(tripSession, bookingId, { role }, ::isTripSessionCurrent, cancellationWork) {
                     if (isTripDetailsCurrent()) tripDetails.retryUnverified()
@@ -2071,6 +2126,7 @@ internal fun ActiveTripContent(
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 detourUi?.driverCard?.invoke()
+                driverRefusal?.invoke()
             }
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {
