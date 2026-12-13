@@ -32,6 +32,7 @@
 import sys
 from datetime import timedelta
 
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
@@ -40,7 +41,7 @@ from . import rideshare_detour_scheduler
 from .config import settings
 from .db import engine
 from .logs import log
-from .models import InstantOrder, InstantOrderStatus as S, ParcelDelivery
+from .models import DriverProfile, InstantOrder, InstantOrderStatus as S, ParcelDelivery
 from .services import push_notification
 from .timeutil import utcnow
 
@@ -261,22 +262,24 @@ def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
     приложение — и подбор замирал до его возвращения."""
     now = utcnow()
     stale_before = now - timedelta(minutes=settings.order_offer_stale_min)
+    offline = select(DriverProfile.user_id).where(DriverProfile.online.is_(False))
     rows = session.exec(
         select(InstantOrder).where(
             InstantOrder.status == S.offered,
-            InstantOrder.offer_expires_at != None,      # noqa: E711
             InstantOrder.offer_expires_at < now,
+            # Ушедший с линии не может принять заказ; ждём только срока уже показанной карточки.
+            # Для водителя на линии или старой записи без профиля сохраняем прежнюю паузу.
+            or_(InstantOrder.offered_at.is_(None), InstantOrder.offered_at <= stale_before,
+                InstantOrder.current_offer_driver_id.in_(offline)),
         ).limit(200)
     ).all()
     moved = []
     for o in rows:
-        if o.offered_at and o.offered_at > stale_before:
-            continue                                    # только что предложили — пусть подумает
         if dry_run:
             moved.append(o.id)
             continue
         try:
-            isv.advance_after_no_accept(session, o, notify=False)
+            isv.advance_after_no_accept(session, o, notify=False, expired_before=now)
             moved.append(o.id)
         except Exception as e:  # noqa: BLE001
             log.warning(f"[TAXI-WORKER] сдвиг оффера #{o.id}: {type(e).__name__}: {e}")

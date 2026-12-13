@@ -3335,21 +3335,24 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True) -
     return try_offer_next(session, order, notify)
 
 
-def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True,
+                            *, expired_before: datetime | None = None) -> InstantOrder:
     """Оффер отклонён/протух → назад в searching → следующий кандидат.
 
     Условие `status = offered` — то же CAS, что в `start_matching`: без него протухший оффер
     из фоновой пачки воскрешал заказ, который водитель уже принял (заказ отбирался у него
-    посреди подачи) или который пассажир уже отменил."""
+    посреди подачи) или который пассажир уже отменил. Воркер также сверяет срок при записи:
+    обновление экрана пассажиром могло уже передать заказ другому водителю."""
+    claim = update(InstantOrder).where(InstantOrder.id == order.id, InstantOrder.status == S.offered)
+    if expired_before is not None:
+        claim = claim.where(InstantOrder.offer_expires_at < expired_before)
     result = session.execute(
-        update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status == S.offered)
-        .values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
+        claim.values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
     )
     session.commit()
     order = session.get(InstantOrder, order.id)
     if result.rowcount == 0:
-        return order        # заказ уже не в оффере (принят/отменён/закрыт) — не трогаем
+        return order        # уже другой оффер либо заказ больше не в поиске
     return try_offer_next(session, order, notify)
 
 
