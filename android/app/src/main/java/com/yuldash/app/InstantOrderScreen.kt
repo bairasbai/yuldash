@@ -6696,10 +6696,15 @@ private fun InstantOfferSmallFact(
 @Composable
 private fun InstantOfferPassengerTrust(order: InstantOrderDto) {
     val rating = order.passengerRating
-    val headline = if (rating != null) {
-        val stars = String.format(java.util.Locale.US, "%.1f", rating).replace('.', ',')
-        appText("Пассажир ★ $stars", "Пассажир ★ $stars")
-    } else appText("Пассажир · новичок", "Пассажир · яңы юлсы")
+    // Рейтинг принадлежит аккаунту заказчика, не человеку, за которого заказали.
+    val headline = when {
+        order.forOther -> appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
+        rating != null -> {
+            val stars = String.format(java.util.Locale.US, "%.1f", rating).replace('.', ',')
+            appText("Пассажир ★ $stars", "Пассажир ★ $stars")
+        }
+        else -> appText("Пассажир · новичок", "Пассажир · яңы юлсы")
+    }
     val detail = if (order.passengerTrips > 0) {
         appText("${order.passengerTrips} завершённых поездок", "${order.passengerTrips} тамамланған сәфәр")
     } else appText("Первая поездка в Юлдаш", "Юлдашта тәүге сәфәр")
@@ -6715,16 +6720,16 @@ private fun InstantOfferPassengerTrust(order: InstantOrderDto) {
         ) {
             Surface(shape = CircleShape, color = CanonGold.copy(alpha = 0.14f), modifier = Modifier.size(46.dp)) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Shield, contentDescription = null, tint = CanonGoldInk,
+                    Icon(if (order.forOther) Icons.Default.Person else Icons.Default.Shield, contentDescription = null, tint = CanonGoldInk,
                         modifier = Modifier.size(24.dp))
                 }
             }
             Spacer(Modifier.width(CanonSpace.sm))
             Column(Modifier.weight(1f)) {
                 Text(headline, style = CanonBody, color = CanonText, fontWeight = FontWeight.Bold)
-                Text(detail, style = CanonMicro, color = CanonMutedStrong)
+                if (!order.forOther) Text(detail, style = CanonMicro, color = CanonMutedStrong)
             }
-            Icon(Icons.Default.Star, contentDescription = appText("Рейтинг пассажира", "Пассажир рейтингы"),
+            if (!order.forOther) Icon(Icons.Default.Star, contentDescription = appText("Рейтинг пассажира", "Пассажир рейтингы"),
                 tint = CanonGold, modifier = Modifier.size(24.dp))
         }
     }
