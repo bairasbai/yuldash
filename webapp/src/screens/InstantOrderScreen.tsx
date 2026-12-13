@@ -1726,14 +1726,8 @@ function TrackingView({
 }
 
 // ----------------------------- Ожидание у подъезда -----------------------------
-/**
- * Водитель приехал и ждёт. Сначала окно бесплатное — показываем, сколько его
- * осталось; потом счётчик платного. Смысл в том, чтобы цифра была ДО списания,
- * а не пришла счётом после поездки: именно так люди и ссорятся с такси.
- *
- * Считаем на клиенте от waiting_started_at — сервер отдаёт момент начала и тариф,
- * а тикать секунды на сервере незачем.
- */
+/** До окончания бесплатного окна показываем таймер, потом только ставку.
+ * Клиент не знает серверного потолка: начисленную сумму не вычисляем по часам экрана. */
 function WaitCounter({ order }: { order: InstantOrder }) {
   const { appText } = useLang();
   const [now, setNow] = useState(() => Date.now());
@@ -1769,19 +1763,16 @@ function WaitCounter({ order }: { order: InstantOrder }) {
     );
   }
 
-  const paidMin = Math.max(0, Math.floor(elapsedSec / 60) - (order.wait_free_min ?? 0));
-  const paidRub = paidMin * (order.wait_fee_rub_per_min ?? 0);
+  const rate = order.wait_fee_rub_per_min;
+  const showRate = Number.isFinite(rate) && rate > 0;
   return (
-    <div className="wait-counter wait-counter--paid">
+    <div className={"wait-counter" + (showRate ? " wait-counter--paid" : "")}>
       <div className="wait-counter__row">
         <IconClock size={18} />
         <b>
-          {appText(
-            `Платное ожидание · +${order.wait_fee_rub_per_min} ₽/мин` +
-              (paidRub > 0 ? ` (уже +${paidRub} ₽)` : ""),
-            `Түләүле көтөү · +${order.wait_fee_rub_per_min} ₽/мин` +
-              (paidRub > 0 ? ` (инде +${paidRub} ₽)` : "")
-          )}
+          {showRate
+            ? appText(`Платное ожидание · +${rate} ₽/мин`, `Түләүле көтөү · +${rate} ₽/мин`)
+            : appText("Ожидание", "Көтөү")}
         </b>
       </div>
     </div>

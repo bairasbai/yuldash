@@ -3810,8 +3810,7 @@ private fun InstantOptionsBlock(
 }
 
 // ------------------------------ Таймер ожидания (обе стороны) ------------------------------
-/** «Машина на месте»: живой таймер — бесплатное окно тикает вниз, дальше честно копится
- *  платное ожидание (+N ₽/мин, целыми минутами — как считает сервер). */
+/** До конца бесплатного окна — таймер, затем ставка. Общий потолок знает только сервер. */
 @Composable
 internal fun InstantWaitingRow(order: InstantOrderDto) {
     val startMs = order.waitingStartedAt?.let { isoUtcToEpochMs(it) } ?: return
@@ -3819,7 +3818,11 @@ internal fun InstantWaitingRow(order: InstantOrderDto) {
     val elapsedSec = ((now - startMs) / 1000).coerceAtLeast(0)
     val freeSec = order.waitFreeMin * 60L
     val isFree = elapsedSec < freeSec
-    val accent by animateColorAsState(if (isFree) CanonGreen2 else CanonRed, tween(CanonMotion.SLOW), label = "waitAccent")
+    val showRate = order.waitFeeRubPerMin > 0
+    val accent by animateColorAsState(
+        if (isFree) CanonGreen2 else if (showRate) CanonRed else CanonMuted,
+        tween(CanonMotion.SLOW), label = "waitAccent",
+    )
     // Доля бесплатного окна, что ещё осталась. Тикает раз в секунду — тянем плавно, чтобы
     // полоска ползла, а не дёргалась. Стартовое значение = реальный остаток (это обратный
     // отсчёт, а не «рост»: анимировать его с нуля было бы враньём).
@@ -3843,10 +3846,11 @@ internal fun InstantWaitingRow(order: InstantOrderDto) {
                         color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
                     )
                 } else {
-                    val paidRub = ((elapsedSec / 60 - order.waitFreeMin).coerceAtLeast(0)) * order.waitFeeRubPerMin
                     Text(
-                        appText("Платное ожидание · +${order.waitFeeRubPerMin} ₽/мин" + (if (paidRub > 0) " (уже +$paidRub ₽)" else ""),
-                            "Түләүле көтөү · +${order.waitFeeRubPerMin} ₽/мин" + (if (paidRub > 0) " (инде +$paidRub ₽)" else "")),
+                        if (showRate) appText(
+                            "Платное ожидание · +${order.waitFeeRubPerMin} ₽/мин",
+                            "Түләүле көтөү · +${order.waitFeeRubPerMin} ₽/мин",
+                        ) else appText("Ожидание", "Көтөү"),
                         color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
                     )
                 }

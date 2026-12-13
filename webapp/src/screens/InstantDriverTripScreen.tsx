@@ -1554,19 +1554,20 @@ function WaitingRow({ order, now }: { order: InstantOrder; now: number }) {
   const isFree = elapsed < freeSec;
   const left = freeSec - elapsed;
   const leftLabel = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-  const paidRub = Math.max(0, Math.floor(elapsed / 60) - order.wait_free_min) * order.wait_fee_rub_per_min;
+  // Местный счётчик не знает общего потолка, поэтому на экране только ставка.
+  const rate = order.wait_fee_rub_per_min;
+  const showRate = Number.isFinite(rate) && rate > 0;
   const freeLeft = freeSec > 0 ? Math.min(1, Math.max(0, left / freeSec)) : 0;
   return (
-    <div className={"ttrip-wait" + (isFree ? "" : " is-paid")}>
+    <div className={"ttrip-wait" + (!isFree && showRate ? " is-paid" : "")}>
       <span className="ttrip-wait__row">
         <IconClock size={18} />
         <strong>
           {isFree
             ? appText(`Бесплатное ожидание ${leftLabel}`, `Бушлай көтөү ${leftLabel}`)
-            : appText(
-                `Платное ожидание · +${order.wait_fee_rub_per_min} ₽/мин${paidRub > 0 ? ` (уже +${paidRub} ₽)` : ""}`,
-                `Түләүле көтөү · +${order.wait_fee_rub_per_min} ₽/мин${paidRub > 0 ? ` (инде +${paidRub} ₽)` : ""}`
-              )}
+            : showRate
+              ? appText(`Платное ожидание · +${rate} ₽/мин`, `Түләүле көтөү · +${rate} ₽/мин`)
+              : appText("Ожидание", "Көтөү")}
         </strong>
       </span>
       {isFree && (
