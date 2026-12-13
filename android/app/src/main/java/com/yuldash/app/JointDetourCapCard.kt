@@ -162,6 +162,7 @@ private fun JointDetourCapContent(
                     style = CanonBodyStrong, color = CanonText,
                 )
             }
+            if (visibleOffer?.mayDecrease == true && !expired) DetourCapReductionHint()
             val message = when {
                 busy -> appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")
                 view == JointCapView.LoadFailed ->

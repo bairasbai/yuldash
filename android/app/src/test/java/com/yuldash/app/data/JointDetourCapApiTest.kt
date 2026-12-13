@@ -64,6 +64,21 @@ class JointDetourCapApiTest {
     }
 
     @Test
+    fun aJointOfferRequiresAnExplicitBooleanToShowPossibleReduction() {
+        val body = offerBody().put("maximum_rubles", 50)
+        val original = parseJointDetourCapOffer(body, scope)
+        assertFalse(original.mayDecrease)
+        for (value in listOf(false, "true", 1, JSONObject.NULL, JSONObject())) {
+            assertFalse(parseJointDetourCapOffer(body.put("may_decrease", value), scope).mayDecrease)
+        }
+        val wrapped = JSONObject().put("state", "offered").put("offer", body.put("may_decrease", true))
+        val withHint = (parseJointDetourCapState(wrapped, scope) as JointDetourCapState.Offered).offer
+        assertTrue(withHint.mayDecrease)
+        assertEquals(original.consent, withHint.consent)
+        assertFalse(parseJointDetourCapOffer(body.put("maximum_rubles", 0), scope).mayDecrease)
+    }
+
+    @Test
     fun rejectsMalformedAmountsDatesAndEitherStaleVersion() {
         val invalid = listOf(
             "offer_id" to "а".repeat(24),

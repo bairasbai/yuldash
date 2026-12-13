@@ -42,6 +42,7 @@ internal data class DetourCapOffer(
     val expiresAt: Instant,
     val proposalVersion: Int,
     val passengerConfirmed: Boolean,
+    val mayDecrease: Boolean = false,
 ) {
     val consent: DetourCapConsent get() = DetourCapConsent(offerId, maximumRubles)
 }
@@ -103,12 +104,14 @@ internal object DetourCapApi {
 
 internal fun parseDetourCapOffer(body: JSONObject, scope: DetourCapScope): DetourCapOffer {
     val version = body.capVersion(scope)
+    val maximumRubles = body.capRubles()
     return DetourCapOffer(
         offerId = body.capOfferId(),
-        maximumRubles = body.capRubles(),
+        maximumRubles = maximumRubles,
         expiresAt = body.capDeadline(),
         proposalVersion = version,
         passengerConfirmed = body.get("passenger_confirmed") as Boolean,
+        mayDecrease = maximumRubles > 0 && body.opt("may_decrease") == true,
     )
 }
 
