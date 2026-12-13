@@ -133,9 +133,16 @@ class TaxiDriverJourneyTest {
         mount(language, fontScale = 1.3f)
         waitForText(accept)
         val scroll = compose.onNode(hasScrollAction()).getUnclippedBoundsInRoot()
+        val countLabel = if (language == AppLanguage.Ru) "Остановки по пути: 2" else "Юлдағы туҡталыштар: 2"
+        val countBounds = compose.onNodeWithText(countLabel).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Stop count must be above the route scrollport", countBounds.bottom <= scroll.top)
+        compose.onNodeWithText("Скрытая проверочная точка один").assertDoesNotExist()
         val disclosure = compose.onNodeWithText(notice).assertIsDisplayed().getUnclippedBoundsInRoot()
         val action = compose.onNodeWithText(accept).assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
         assertTrue("Warning must be outside the scroll and above the action", disclosure.top >= scroll.bottom && disclosure.bottom <= action.top)
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("сельского клуба", substring = true))
+        compose.onNodeWithText("сельского клуба", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(accept).assertIsDisplayed().assertIsEnabled()
         assertTrue(writes.isEmpty())
     }
 
@@ -184,7 +191,8 @@ class TaxiDriverJourneyTest {
         val from = if (pickupPending) "Уфа, улица Менделеева, 158, вход со стороны парковки" else "Пункт А"
         val to = if (pickupPending) "Баймакский район, село Большебасаево, улица Центральная, у сельского клуба" else "Пункт Б"
         val promo = if (pickupPending) 3000 else 0
-        return """{"id":71,"status":"$status","role":"driver","offer_expires_at":"$expiry","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"$from","to_text":"$to","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"pickup_pending":$pickupPending,"promo_discount_kop":$promo,"passenger_price_kop":${25000 - promo},"passenger_name":"Тестовый пассажир","driver_id":9}"""
+        val stops = if (pickupPending) """[{"lat":54.71,"lng":56.04,"text":"Скрытая проверочная точка один"},{"lat":54.72,"lng":56.05,"text":"Скрытая проверочная точка два"}]""" else "[]"
+        return """{"id":71,"status":"$status","role":"driver","offer_expires_at":"$expiry","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"$from","to_text":"$to","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"pickup_pending":$pickupPending,"stops":$stops,"promo_discount_kop":$promo,"passenger_price_kop":${25000 - promo},"passenger_name":"Тестовый пассажир","driver_id":9}"""
     }
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)

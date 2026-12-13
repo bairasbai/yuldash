@@ -1113,6 +1113,7 @@ function OfferOverlay({
   if (windowRef.current.id !== order.id) windowRef.current = { id: order.id, ms: Math.max(1, exp - Date.now()) };
   const now = useNowMs();
   const remaining = Math.max(0, exp - now);
+  const stopCount = Array.isArray(order.stops) ? order.stops.length : 0;
   const secondsLeft = remaining <= 0 ? 0 : Math.ceil(remaining / 1000);
   const canAccept = remaining > 0;
   const progress = Math.min(1, Math.max(0, remaining / windowRef.current.ms));
@@ -1186,6 +1187,7 @@ function OfferOverlay({
         `Пассажир ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`));
   }
 
+  const minSheetHeight = stopCount > 0 && pickupUnpriced ? 320 : 300;
   const danger = !canAccept || secondsLeft <= 5;
   const R = 27;
   const C = 2 * Math.PI * R;
@@ -1202,7 +1204,7 @@ function OfferOverlay({
       </div>
 
       {/* На коротком экране оставляем место для маршрута, в том числе с крупным шрифтом. */}
-      <section className="toffer__sheet" key={order.id} style={{ minHeight: "min(90%, 300px)" }}>
+      <section className="toffer__sheet" key={order.id} style={{ minHeight: `min(90%, ${minSheetHeight}px)` }}>
         <span className="toffer__handle" aria-hidden />
         <div className="toffer__head">
           <div className="toffer__title">
@@ -1210,6 +1212,7 @@ function OfferOverlay({
             <p className={canAccept ? "" : "is-red"}>
               {canAccept ? appText(`Решение за ${secondsLeft} сек`, `${secondsLeft} секундта хәл ит`) : appText("Время вышло", "Ваҡыт үтте")}
             </p>
+            {stopCount > 0 && <p>{appText(`Остановки по пути: ${stopCount}`, `Юлдағы туҡталыштар: ${stopCount}`)}</p>}
           </div>
           {/* InstantOfferTimer: кольцо 62, штрих 4, красное на последних пяти секундах. */}
           <div className={"toffer__timer" + (danger ? " is-red" : "")} role="timer" aria-label={appText(`${secondsLeft} сек`, `${secondsLeft} сек`)}>
