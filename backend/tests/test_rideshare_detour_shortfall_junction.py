@@ -42,7 +42,18 @@ JUNCTIONS = {"pickup": (B_IN_DISTRICT, B), "dropoff": ("Гамма", C)}
 def _catalog_at_stop(source, name, point):
     row, = ride_stops._lookup_place(source, name)
     replacement = replace(row, lat=point[0], lng=point[1])
+    # The historical geometry fixture has only the two lookup indexes.
+    # HTTP stop parsing uses the complete catalog, even on a cold cache.
+    rows = source.get("rows")
+    if rows is None:
+        rows = dict.fromkeys(item for entries in source["namesakes"].values() for item in entries)
+    exact = source.get("exact")
+    if exact is None:
+        exact = {key: entries[0] for key, entries in source["namesakes"].items() if entries}
     return {
+        **source,
+        "rows": [replacement if item == row else item for item in rows],
+        "exact": {key: replacement if item == row else item for key, item in exact.items()},
         "namesakes": {key: [replacement if item == row else item for item in entries]
                       for key, entries in source["namesakes"].items()},
         "with_district": {key: replacement if item == row else item for key, item in source["with_district"].items()},
