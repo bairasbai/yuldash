@@ -23,7 +23,7 @@ import org.robolectric.annotation.GraphicsMode
 class TaxiDriverCompletedGuestTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun mount(language: AppLanguage, dark: Boolean, other: Boolean) {
+    private fun mount(language: AppLanguage, dark: Boolean, other: Boolean, hasBreakdown: Boolean = true) {
         val order = InstantOrderDto(
             id = 42, status = "done", role = "driver",
             fromLat = 0.0, fromLng = 0.0, toLat = 0.0, toLng = 0.0,
@@ -35,7 +35,8 @@ class TaxiDriverCompletedGuestTest {
             passengerRating = 4.9, passengerTrips = 48, driverName = "", driverCar = "",
             driverVerified = false, driverRating = 0.0, driverPhone = "", passengerPhone = "",
             passengerName = if (other) "Тестовый гость" else "Тестовый пассажир", forOther = other,
-            passengerPriceKop = 30_000, driverGrossKop = 30_000, driverFeeKop = 4_500, driverNetKop = 25_500,
+            passengerPriceKop = 30_000, driverGrossKop = if (hasBreakdown) 30_000 else 0,
+            driverFeeKop = 4_500, driverNetKop = 25_500,
         )
         compose.setContent {
             val density = LocalDensity.current.density
@@ -80,5 +81,24 @@ class TaxiDriverCompletedGuestTest {
         compose.onNodeWithText("4,9 · 48 сәфәр").assertDoesNotExist()
         compose.onNodeWithText("Чек һәм ентеклектәр").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Линияға ҡайтыу").assertIsEnabled()
+    }
+
+    @Test fun russianRiderAmountDoesNotClaimPayment() {
+        mount(AppLanguage.Ru, dark = false, other = false)
+        compose.onNodeWithText("Сумма для пассажира").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Заплатил").assertDoesNotExist()
+        compose.onNodeWithText("300 ₽").assertExists()
+        compose.onNodeWithText("45 ₽").assertExists()
+        compose.onNodeWithText("255 ₽").assertExists()
+    }
+
+    @Test fun bashkirFallbackAmountDoesNotClaimMoneyWasReceived() {
+        mount(AppLanguage.Ba, dark = true, other = true, hasBreakdown = false)
+        compose.onNodeWithText("Сәфәр хаҡы").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Пассажир өсөн сумма").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Сәфәр өсөн алынды").assertDoesNotExist()
+        compose.onNodeWithText("Түләне").assertDoesNotExist()
+        compose.onNodeWithText("45 ₽").assertDoesNotExist()
+        compose.onNodeWithText("Чек һәм ентеклектәр").assertExists()
     }
 }

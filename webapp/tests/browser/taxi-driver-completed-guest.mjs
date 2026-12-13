@@ -26,7 +26,12 @@ const reads = {
   "/instant/driver/offer": { offer: null },
 };
 
-async function run(browser, lang, theme, forOther) {
+const money = {
+  ru: ["Сумма для пассажира", "Сумма поездки", "Чистыми за поездку"],
+  ba: ["Пассажир өсөн сумма", "Сәфәр хаҡы", "Сәфәрҙән таҙа килем"],
+};
+
+async function run(browser, lang, theme, forOther, hasBreakdown) {
   const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 } });
   const page = await context.newPage();
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
@@ -36,7 +41,7 @@ async function run(browser, lang, theme, forOther) {
     from_text: "Точка теста А", to_text: "Точка теста Б", distance_km: 7, eta_min: 20, price_estimate: 300,
     passenger_name: forOther ? "Тестовый гость" : "Тестовый пассажир", passenger_phone: "",
     for_other: forOther, passenger_rating: 4.9, passenger_trips: 48,
-    driver_gross_kop: 30000, driver_fee_kop: 4500, driver_net_kop: 25500, passenger_price_kop: 30000,
+    driver_gross_kop: hasBreakdown ? 30000 : 0, driver_fee_kop: 4500, driver_net_kop: 25500, passenger_price_kop: 30000,
     can_rate: true, my_stars: 0, paid: false, promo_discount_kop: 0,
   };
   try {
@@ -78,13 +83,20 @@ async function run(browser, lang, theme, forOther) {
     const who = page.locator(".tdc-rate__who");
     assert.equal(await who.locator("strong").innerText(), order.passenger_name);
     assert.equal(await who.locator("small").innerText(), forOther ? other : direct);
-    assert.equal(await page.locator(".tdc-hero__amount").innerText(), "255 ₽");
+    const [riderAmount, totalLabel, netLabel] = money[lang];
+    assert.equal(await page.locator(".tdc-hero__amount").innerText(), hasBreakdown ? "255 ₽" : "300 ₽");
+    assert.equal(await page.locator(".tdc-hero__label").innerText(), hasBreakdown ? netLabel : totalLabel);
+    const cells = page.locator(".tdc-money__cell");
+    assert.equal(await cells.nth(0).locator("small").innerText(), riderAmount);
+    assert.equal(await cells.nth(0).locator("strong").innerText(), "300 ₽");
+    assert.equal(await cells.nth(1).locator("strong").innerText(), hasBreakdown ? "45 ₽" : "—");
+    assert.equal(await cells.evaluateAll(items => items.every(el => el.scrollWidth <= el.clientWidth + 1)), true);
     assert.equal(await page.getByRole("button", { name: back, exact: true }).isEnabled(), true);
     assert.equal(await page.getByRole("button", { name: new RegExp(receipt) }).isEnabled(), true);
     await who.scrollIntoViewIfNeeded();
     assert.equal(await who.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
     assert.deepEqual(writes, ["/instant/orders/701/done"]);
-    console.log(lang, theme, forOther ? "guest" : "direct", "completed card passed");
+    console.log(lang, theme, forOther ? "guest" : "direct", hasBreakdown ? "net+fee" : "fare only", "completed card passed");
   } finally {
     await context.close();
   }
@@ -98,7 +110,8 @@ try {
   });
   for (const lang of ["ru", "ba"])
     for (const theme of ["light", "dark"])
-      for (const other of [false, true]) await run(browser, lang, theme, other);
+      for (const other of [false, true])
+        for (const hasBreakdown of [true, false]) await run(browser, lang, theme, other, hasBreakdown);
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));

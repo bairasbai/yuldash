@@ -280,7 +280,7 @@ private fun TaxiDriverIncomeHero(order: InstantOrderDto, modifier: Modifier = Mo
             }
             Text(
                 if (hasBreakdown) appText("Чистыми за поездку", "Сәфәрҙән таҙа килем")
-                else appText("Получено за поездку", "Сәфәр өсөн алынды"),
+                else appText("Сумма поездки", "Сәфәр хаҡы"),
                 style = CanonBodyStrong,
                 color = CanonGreen2,
                 textAlign = TextAlign.Center,
@@ -309,7 +309,7 @@ private fun TaxiDriverMoneySummary(order: InstantOrderDto, modifier: Modifier = 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TaxiDriverMoneyCell(
-                label = appText("Заплатил", "Түләне"),
+                label = appText("Сумма для пассажира", "Пассажир өсөн сумма"),
                 value = formatTaxiKop(order.passengerPayKop),
                 modifier = Modifier.weight(1f),
             )
