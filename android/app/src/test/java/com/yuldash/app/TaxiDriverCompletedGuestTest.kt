@@ -1,0 +1,84 @@
+package com.yuldash.app
+
+import android.app.Application
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
+import com.yuldash.app.data.InstantOrderDto
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w320dp-h780dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class TaxiDriverCompletedGuestTest {
+    @get:Rule val compose = createComposeRule()
+
+    private fun mount(language: AppLanguage, dark: Boolean, other: Boolean) {
+        val order = InstantOrderDto(
+            id = 42, status = "done", role = "driver",
+            fromLat = 0.0, fromLng = 0.0, toLat = 0.0, toLng = 0.0,
+            fromText = "Точка А", toText = "Точка Б", category = "standard", paymentMethod = "cash",
+            priceEstimate = 300, priceFinal = 300, distanceKm = 7.0, etaMin = 20.0,
+            driverId = 19, offerExpiresAt = null, cancelBy = "", cancelReason = "", surgeK = 1.0,
+            waitingStartedAt = null, waitingFeeKop = 0, cancelFeeKop = 0, noShow = false,
+            waitFreeMin = 3, waitFeeRubPerMin = 7, noShowAt = null, cancelFeeNowKop = 0,
+            passengerRating = 4.9, passengerTrips = 48, driverName = "", driverCar = "",
+            driverVerified = false, driverRating = 0.0, driverPhone = "", passengerPhone = "",
+            passengerName = if (other) "Тестовый гость" else "Тестовый пассажир", forOther = other,
+            passengerPriceKop = 30_000, driverGrossKop = 30_000, driverFeeKop = 4_500, driverNetKop = 25_500,
+        )
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(
+                LocalAppLanguage provides language,
+                LocalNightRide provides dark,
+                LocalDensity provides Density(density, 1.3f),
+            ) {
+                TaxiDriverCompletedScreen(
+                    order = order,
+                    onReturnToLine = { error("Unexpected return") },
+                    onShiftFinished = { error("Unexpected shift exit") },
+                    onOpenReceipt = { error("Unexpected receipt navigation") },
+                    rateOrder = { _, _, _ -> error("Rendering must not send a rating") },
+                    finishShift = { error("Rendering must not finish the shift") },
+                )
+            }
+        }
+    }
+
+    @Test fun directPassengerKeepsTheirScoreAndTripCount() {
+        mount(AppLanguage.Ru, dark = false, other = false)
+        compose.onNodeWithText("4,9 · 48 поездок").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Тестовый пассажир").assertIsDisplayed()
+        compose.onNodeWithText("Заказ для другого человека").assertDoesNotExist()
+        compose.onNodeWithText("255 ₽").assertExists()
+    }
+
+    @Test fun guestDoesNotInheritBookerRating() {
+        mount(AppLanguage.Ru, dark = true, other = true)
+        compose.onNodeWithText("Заказ для другого человека").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Тестовый гость").assertIsDisplayed()
+        compose.onNodeWithText("4,9 · 48 поездок").assertDoesNotExist()
+        compose.onNodeWithText("Чек и детали").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Вернуться на линию").assertIsEnabled()
+    }
+
+    @Test fun guestRoleIsAlsoClearInBashkir() {
+        mount(AppLanguage.Ba, dark = false, other = true)
+        compose.onNodeWithText("Икенсе кеше өсөн заказ").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Тестовый гость").assertIsDisplayed()
+        compose.onNodeWithText("4,9 · 48 сәфәр").assertDoesNotExist()
+        compose.onNodeWithText("Чек һәм ентеклектәр").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Линияға ҡайтыу").assertIsEnabled()
+    }
+}
