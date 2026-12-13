@@ -9,7 +9,10 @@ export function topActivity() {
   return activities.split(/\r?\n/).find(line => line.includes("topResumedActivity"))?.trim() ?? "";
 }
 export async function ensureApp() {
-  if (!/com\.yuldash\.app/.test(topActivity())) { A.launch(); await sleep(2500); }
+  if (/com\.yuldash\.app/.test(topActivity())) return false;
+  A.launch();
+  await sleep(2500);
+  return true;
 }
 
 /** Back until the bottom navigation is visible; relaunch if the stack is odd. */
@@ -41,7 +44,9 @@ export async function login({ telegramId, firstName, phone }) {
   A.typeText(firstName);
   A.hideKeyboard();
   await A.scrollTap("Код из Telegram");
-  A.typeText(code);
+  if (!/^\d{6}$/.test(code)) throw new Error("Expected the six synthetic Telegram code digits");
+  const digits = [...code].map(digit => "KEYCODE_" + digit);
+  A.adb(["shell", "input", "keyboard", "keyevent", ...digits], { quiet: true });
   A.hideKeyboard();
   await A.scrollTap("Войти");
   await sleep(3500);
