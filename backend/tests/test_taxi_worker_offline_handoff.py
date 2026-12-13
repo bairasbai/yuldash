@@ -13,7 +13,7 @@ from test_taxi_offer_equipment import _offer
 from test_taxi_offer_offline import _go_offline
 
 
-@pytest.mark.parametrize("path", ["offline_worker", "passenger_refresh", "online_worker", "race_with_refresh"])
+@pytest.mark.parametrize("path", ["offline_worker", "passenger_refresh", "online_worker", "race_with_refresh", "race_two_reads"])
 def test_no_skip_reassignment_boundary(client, user_factory, fake_redis, monkeypatch, request, path):
     start = datetime(2026, 12, 13, 13, 0)
     now = start
@@ -54,7 +54,7 @@ def test_no_skip_reassignment_boundary(client, user_factory, fake_redis, monkeyp
 
     assert peek() == (S.offered, first["id"], None, order["price_estimate"], start + timedelta(seconds=20))
     assert events == [(oid, first["id"], start)]
-    if path != "online_worker":
+    if path not in ("online_worker", "race_two_reads"):
         _go_offline(client, first)
     now = start + timedelta(seconds=19)
     assert oid not in worker()
@@ -69,7 +69,7 @@ def test_no_skip_reassignment_boundary(client, user_factory, fake_redis, monkeyp
     else:
         now = start + timedelta(seconds=21)
     _heartbeat(client, second, second_pos)
-    if path != "passenger_refresh":
+    if path not in ("passenger_refresh", "race_two_reads"):
         assert oid in worker(dry_run=True)
     assert peek()[:4] == (S.offered, first["id"], None, order["price_estimate"])
     assert events == [(oid, first["id"], start)]
@@ -78,23 +78,31 @@ def test_no_skip_reassignment_boundary(client, user_factory, fake_redis, monkeyp
         result = client.get(url, headers=passenger["auth"])
         assert result.status_code == 200 and result.json()["id"] == oid
 
+    interleaved_once = False
+    if path in ("race_with_refresh", "race_two_reads"):
+        advance = isv.advance_after_no_accept
+
+        def interleaved(session, selected, notify=True, **kwargs):
+            nonlocal interleaved_once
+            if selected.id == oid and not interleaved_once:
+                # The worker or driver's GET selected the old offer; the passenger refresh wins.
+                interleaved_once = True
+                refresh()
+                assert peek()[1] == second["id"]
+            return advance(session, selected, notify, **kwargs)
+
+        monkeypatch.setattr(isv, "advance_after_no_accept", interleaved)
+
     if path == "passenger_refresh":
         refresh()
+    elif path == "race_two_reads":
+        assert _offer(client, first) is None
     else:
-        if path == "race_with_refresh":
-            advance = isv.advance_after_no_accept
-
-            def interleaved(session, selected, notify=True, **kwargs):
-                if kwargs.get("expired_before") is not None and selected.id == oid:
-                    # Worker selected the old deadline, then the passenger refreshed first.
-                    refresh()
-                    assert peek()[1] == second["id"]
-                return advance(session, selected, notify, **kwargs)
-
-            monkeypatch.setattr(isv, "advance_after_no_accept", interleaved)
         moved = worker()
         if path != "race_with_refresh":
             assert oid in moved
+    if path in ("race_with_refresh", "race_two_reads"):
+        assert interleaved_once
 
     assert peek() == (S.offered, second["id"], None, order["price_estimate"], now + timedelta(seconds=20))
     assert events == [(oid, first["id"], start), (oid, second["id"], now)]
