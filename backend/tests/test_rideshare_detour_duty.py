@@ -55,6 +55,8 @@ def test_confirmed_handoff_preserves_case_and_reports_delay_to_both_sides(
     with Session(engine) as session:
         fare_before = session.get(Booking, booking_path).price
     notice_count = _notice_count(case_id)
+    audit = []
+    monkeypatch.setattr(incidents, "admin_action", lambda uid, action, **details: audit.append((uid, action, details)))
 
     assert original["detour_followup"] == {"assigned": False, "responsible_name": "", "delay_reason": "", "next_review_at": None}
     assert _in_queue(client, duty_admin, "unassigned", case_id)
@@ -126,6 +128,13 @@ def test_confirmed_handoff_preserves_case_and_reports_delay_to_both_sides(
     assert _notice_count(case_id) == notice_count + 2
     with Session(engine) as session:
         assert session.get(Booking, booking_path).price == fare_before
+    assert [(uid, action) for uid, action, _ in audit] == [
+        (duty_admin["id"], "incident.detour_followup.claim"),
+        (duty_admin["id"], "incident.detour_followup.schedule"),
+        (duty_admin["id"], "incident.detour_followup.offer_handoff"),
+        (reserve["id"], "incident.detour_followup.accept_handoff"),
+    ]
+    assert all(details == {"incident_id": case_id} for _, _, details in audit)
 
 
 @pytest.mark.parametrize("bad", [

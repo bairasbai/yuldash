@@ -248,7 +248,7 @@ def _stage_delay(session: Session, incident: Incident, followup: DetourReviewFol
     return True
 
 
-def apply(session: Session, incident_id: int, actor_id: int, auth_epoch: int, action: Action) -> Incident:
+def apply(session: Session, incident_id: int, actor_id: int, auth_epoch: int, action: Action) -> tuple[Incident, bool]:
     incident, users = lock_moderation_scope(
         session, incident_id, actor_id, notify_participants=isinstance(action, Schedule),
         reserve_id=action.reserve_id if isinstance(action, OfferHandoff) else None,
@@ -265,7 +265,7 @@ def apply(session: Session, incident_id: int, actor_id: int, auth_epoch: int, ac
     responsible = _active_admin(session, followup.responsible_id, incident)
     if isinstance(action, Claim):
         if responsible == actor_id:
-            return incident
+            return incident, False
         if responsible is not None:
             raise herr(409, "У разбора уже есть ответственный", "Тикшереү өсөн яуаплы кеше бар инде",
                        code="detour_duty_already_assigned")
@@ -283,15 +283,15 @@ def apply(session: Session, incident_id: int, actor_id: int, auth_epoch: int, ac
                        "Оҙатыуҙы яуаплы кеше үҙгәртә ала", code="detour_duty_not_responsible")
         if isinstance(action, Schedule):
             if not _stage_delay(session, incident, followup, action):
-                return incident
+                return incident, False
         else:
             if action.reserve_id == actor_id or not _eligible(users.get(action.reserve_id), incident):
                 raise herr(422, "Выбери другого дежурного вне поездки",
                            "Сәфәрҙә ҡатнашмаған башҡа дежур кешене һайла", code="detour_reserve_ineligible")
             if followup.handoff_to_id == action.reserve_id:
-                return incident
+                return incident, False
             followup.handoff_to_id, followup.handoff_offered_at = action.reserve_id, utcnow()
     cases.advance(incident, incident.status)
     session.add(followup)
     session.commit()
-    return incident
+    return incident, True

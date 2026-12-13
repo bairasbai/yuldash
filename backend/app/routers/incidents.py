@@ -838,7 +838,9 @@ def update_detour_followup(
     user: User = Depends(require_telegram_admin), session: Session = Depends(get_session),
 ):
     admin_id = user.id
-    inc = rideshare_detour_duty.apply(session, incident_id, admin_id, user.auth_epoch, body)
+    inc, changed = rideshare_detour_duty.apply(session, incident_id, admin_id, user.auth_epoch, body)
+    if changed:
+        admin_action(admin_id, "incident.detour_followup." + body.action, incident_id=incident_id)
     return rideshare_detour_duty.result(session, inc, admin_id)
 
 
