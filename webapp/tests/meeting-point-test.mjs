@@ -11,7 +11,8 @@ const h = globalThis.__meetPoint = {
   reset() { this.states = []; this.refs = []; this.effects = []; this.si = this.ri = 0; this.calls = [];
     this.lang = 'ru'; this.accountCurrent = true; this.lookup = async city => [{id: city === 'Уфа' ? 7 : 8,city,title_ru:'у мечети '+city,title_ba:'мәсет янында '+city}];
     this.propose = async () => ({}); this.answer = async () => ({});
-    this.detour = async () => { throw new Error('unexpected detour request'); }; },
+    this.detour = async () => { throw new Error('unexpected detour request'); };
+    this.departurePreparation = async () => null; },
 };
 const modules = {
   react: `const h=globalThis.__meetPoint; export function useState(value){const i=h.si++, states=h.states; if(!(i in states))states[i]=typeof value==='function'?value():value; return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]}; export function useRef(value){const i=h.ri++; return h.refs[i]??=( {current:value} )}; export const useEffect=(fn)=>{h.effects.push(fn)}; export const useCallback=fn=>fn;`,
@@ -36,6 +37,7 @@ const modules = {
   ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,
   ownerAnswer: `export const DetourOwnerAnswer=()=>null;`,
   shortfallCoverConsent: `export const ShortfallCoverConsent="shortfall-cover-consent";`,
+  departurePreparation: `export const readBookingDeparturePreparation=(...args)=>globalThis.__meetPoint.departurePreparation(...args)`,
   features: `const flags={rides:true,taxi:true,courier:true,parcels:true,ads:true,business:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
   soon: `export default ()=>null;`,
   analytics: `export const track=()=>{};`,
@@ -58,6 +60,7 @@ async function component(path, name = "default") {
         const p=args.path;
         if (p.endsWith("/DetourOwnerAnswer")) return {path:"ownerAnswer",namespace:"mock"};
         if (p.endsWith("/ShortfallCoverConsent")) return {path:"shortfallCoverConsent",namespace:"mock"};
+        if (p.endsWith("/detourDeparturePreparation")) return {path:"departurePreparation",namespace:"mock"};
         const rowKey=args.importer.endsWith('DriverPassengers.tsx')?(p.endsWith('/DriverBoarding')||p.endsWith('/DriverNoShow')||p.endsWith('/FileIncidentCard')?'rowStub':p.endsWith('/cabinetUi')?'cabinetUi':p.endsWith('/Icons')?'rowIcons':p.endsWith('/PickupStopChoice')?'bookingSegment':null):null;
         const key=p.endsWith('/utils/useVisibleInterval')?'visible':p.endsWith('/utils/useDriverStages')?'stageHook':p.endsWith('/DriverStageRecovery')?'stageRecovery':rowKey??(Object.hasOwn(modules,p)?p:p.endsWith('/i18n/lang')?'lang':p.endsWith('/auth/AuthProvider')?'auth':p.endsWith('/api/bookings')?'bookings':p.endsWith('/api/bookingCommands')?'commands':p.endsWith('/api/rides')?'rides':p.endsWith('/api/geo')?'geo':(p.endsWith('/api/client')||(p==='./client'&&args.importer.endsWith('bookingDetour.ts')))?'client':p.endsWith('/booking/OwnBookingsProvider')?'ownBookings':p.endsWith('/features')?'features':p.endsWith('/ComingSoon')?'soon':p.endsWith('/analytics')?'analytics':p.endsWith('/components/States')?'states':p.endsWith('YandexMap')?'ymap':p.endsWith('/components/ScreenHeader')?'header':null);
         return key?{path:key,namespace:'mock'}:null;
@@ -362,6 +365,57 @@ await test('clear и обычное предложение показывают 
 });
 
 const PassengerDetour = await component('src/components/PassengerDetourActions.tsx', 'PassengerDetourActions');
+
+await test('при подготовке к раннему выезду показывается выбор по своей брони, после согласия статус перечитан: RU/BA', async () => {
+  for (const lang of ['ru', 'ba']) {
+    h.reset(); h.lang = lang;
+    const previews = [];
+    let pending = true;
+    let unavailable = false;
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cancel_available: pending,
+      shortfall_cover_consent_enabled: pending, shortfall_junction_sides: pending ? ['pickup'] : [] });
+    h.departurePreparation = async (id, owner, signal) => {
+      assert.equal(id, details.booking_id);
+      assert.equal(owner.userId, 1);
+      assert.ok(signal instanceof AbortSignal);
+      if (unavailable) throw new Error("offline");
+      return { preparation_id: 4, choice_pending: pending, shortfalls: [
+        { sides: ['pickup'], confirmed_travelers: 1, minimum_travelers: 2 },
+      ] };
+    };
+    let cancellations = 0;
+    const props = { details, status: 'confirmed', onChanged() {}, onCancelShortfall() { cancellations++; },
+      onShortfallJunction() {}, readJunctionPreview: async (id, signal, side) => {
+        previews.push(side);
+        return { bookingId: id, side, sideExplicit: true, meetingVersion: details.meeting_version, stop: 'Alpha' };
+      } };
+    render(PassengerDetour, props);
+    const cleanup = await effects();
+    const tree = render(PassengerDetour, props);
+    const message = lang === 'ru' ? 'Водитель готовит ранний выезд' : 'Йөрөтөүсе иртә юлға сығырға әҙерләнә';
+    assert.ok(textOf(tree).includes(message));
+    assert.deepEqual(previews, ['pickup']);
+    click(tree, lang === 'ru' ? 'Отменить бронь без штрафа' : 'Бронде штрафһыҙ кире алырға');
+    assert.equal(cancellations, 1);
+    const cover = all(tree).find(node => node.type === 'shortfall-cover-consent');
+    assert.equal(cover.props.advertised, true);
+    unavailable = true;
+    await h.interval();
+    const unverified = render(PassengerDetour, props);
+    assert.ok(textOf(unverified).includes(message));
+    assert.equal(all(unverified).find(node => node.type === 'shortfall-cover-consent').props.disabled, true);
+    assert.ok(all(unverified).some(node => node.props?.role === 'alert'));
+    unavailable = false;
+    pending = false;
+    cover.props.onAccepted();
+    await flush();
+    const settled = render(PassengerDetour, props);
+    assert.ok(!textOf(settled).includes(message));
+    assert.equal(all(settled).find(node => node.type === 'shortfall-cover-consent').props.advertised, false);
+    assert.deepEqual(previews, ['pickup', 'pickup']);
+    cleanup();
+  }
+});
 
 await test('при недоборе посадка и высадка выбираются отдельно по свежим условиям: RU/BA', async () => {
   for (const lang of ['ru', 'ba']) {

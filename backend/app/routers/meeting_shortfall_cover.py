@@ -21,6 +21,7 @@ from ..rideshare_detour_cover_consent import (
     cover_consent_enabled, cover_preview_enabled, cover_shortfall, cover_terms_key,
 )
 from ..rideshare_detour_cover_models import DetourShortfallCoverConsent
+from ..rideshare_detour_departure_preparation import read_prepared_booking_under_locks
 from ..rideshare_detour_group import _passage_key
 from ..security import bearer, current_user, lock_authenticated_user
 from ..services import is_blocked, lock_booking_and_ride_for_user
@@ -66,7 +67,9 @@ def _read_locked(session: Session, ride: Ride, booking: Booking, config: Setting
                    for side, term in agreements.items())):
         return None
 
-    geometry = lock_current_contribution_geometry(session, ride, booking, config)
+    preparation = read_prepared_booking_under_locks(session, ride, booking, config=config)
+    prepared = preparation.results.get(booking.id)
+    geometry = preparation.geometry if prepared is not None else lock_current_contribution_geometry(session, ride, booking, config)
     if geometry is None:
         return None
     try:
@@ -74,7 +77,8 @@ def _read_locked(session: Session, ride: Ride, booking: Booking, config: Setting
             return None
     except (KeyError, TypeError, ValueError):
         return None
-    results = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config, geometry=geometry)
+    results = (prepared if prepared is not None else
+               read_fixed_detour_contributions_under_locks(session, ride, booking, config=config, geometry=geometry))
     result = cover_shortfall(results, agreements)
     if result is None:
         return None
@@ -89,7 +93,10 @@ def _read_locked(session: Session, ride: Ride, booking: Booking, config: Setting
 
     key = None
     if cover_consent_enabled(session, config) and not is_blocked(session, booking.passenger_id, ride.driver_id):
-        key = cover_terms_key(session, ride, booking, agreements, geometry, evidence, result)
+        key = cover_terms_key(
+            session, ride, booking, agreements, geometry, evidence, result,
+            preparation_id=preparation.preparation_id if prepared is not None else None,
+        )
     return ShortfallCoverPreview(sides=result.sides, total_rubles=result.total_rubles, maximum_rubles=result.maximum_rubles,
                                  terms_key=key, observation_id=result.observation_id)
 

@@ -221,8 +221,8 @@ export function closeRideBoarding(id: number): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/close-boarding`);
 }
 
-export function recordRideDeparture(id: number): Promise<{ id: number; actual_departed_at: string }> {
-  return apiPost(`/rides/${id}/depart`);
+export function recordRideDeparture(id: number, owner: TripPassOwner, signal: AbortSignal) {
+  return apiCommand<{ id: number; actual_departed_at: string }>(`/rides/${id}/depart`, owner, { method: "POST", signal, oneShot: true });
 }
 
 /**

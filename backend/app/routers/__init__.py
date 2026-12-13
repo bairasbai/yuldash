@@ -6,6 +6,7 @@
 """
 from . import admin_switches, ads, antifraud, auth, bookings, meeting, carphoto, chat, command_intents, coupons, courier, debt, discovery, driver_schedule, drivers, events, family, health, incidents, instant, location, medical, notifications, parcels, payments, pickup, places, promo, referral, requests, reviews, rides, route_watch, safety, seasonal, settlements, share, stats, support, sybil, taxi, trust, waitlist, wallet, weather
 from . import meeting_detour_cap, meeting_driver_refusal, meeting_joint_detour_cap, meeting_shortfall_cover, meeting_shortfall_junction
+from . import detour_departure_preparation
 from . import ride_reschedule, rideshare_bank, rideshare_bank_owner, rideshare_bank_recipient, rideshare_codrivers, rideshare_return_plan
 
 all_routers = [
@@ -28,6 +29,7 @@ all_routers = [
     meeting_joint_detour_cap.router,
     meeting_shortfall_junction.router,
     meeting_shortfall_cover.router,
+    detour_departure_preparation.router,
     drivers.router,
     driver_schedule.router,
     chat.router,

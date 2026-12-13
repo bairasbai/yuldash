@@ -12,6 +12,7 @@ from .rideshare_detour_contribution_models import DetourContributionObservation
 from .rideshare_detour_contribution_read import (
     lock_current_contribution_geometry, read_fixed_detour_contributions_under_locks,
 )
+from .rideshare_detour_departure_preparation import read_prepared_booking_under_locks
 from .rideshare_detour_group import _passage_key
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
 from .rideshare_detour_route import resolve_shared_visit_plan
@@ -62,7 +63,9 @@ def read_shortfall_junction_under_locks(
     if not fallback or fallback != agreement.get("fallback"):
         return None
 
-    geometry = lock_current_contribution_geometry(session, ride, booking, config)
+    preparation = read_prepared_booking_under_locks(session, ride, booking, config=config)
+    prepared = preparation.results.get(booking.id)
+    geometry = preparation.geometry if prepared is not None else lock_current_contribution_geometry(session, ride, booking, config)
     if geometry is None:
         return None
     try:
@@ -70,7 +73,8 @@ def read_shortfall_junction_under_locks(
             return None
     except (KeyError, TypeError, ValueError):
         return None
-    results = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config, geometry=geometry)
+    results = (prepared if prepared is not None else
+               read_fixed_detour_contributions_under_locks(session, ride, booking, config=config, geometry=geometry))
     selected = [result for result in results if result.sides == (kind,)]
     if len(selected) != 1 or selected[0].minimum_status != "shortfall":
         return None
@@ -80,7 +84,8 @@ def read_shortfall_junction_under_locks(
         retained = [result for result in results if result.sides == (retained_side,)]
         if len(retained) != 1 or retained[0].observation_id == selected[0].observation_id:
             return None
-        retained_evidence = (retained_side, retained[0].observation_id)
+        if prepared is None:
+            retained_evidence = (retained_side, retained[0].observation_id)
     elif len(results) != 1:
         return None
     evidence = session.get(DetourContributionObservation, selected[0].observation_id, populate_existing=True)
@@ -103,5 +108,6 @@ def read_shortfall_junction_under_locks(
         "booking_created_at": booking.created_at, "meeting_version": booking.meet_version, "departure": ride.depart_at,
         "side": kind, "fallback": fallback, "agreement_id": agreement["proposal_id"],
         "agreement_version": agreement["proposal_version"], "proof": evidence.proof_fingerprint,
+        **({"preparation_id": preparation.preparation_id} if prepared is not None else {}),
     })
     return ShortfallJunction(fallback, kind, terms_key, retained_evidence)

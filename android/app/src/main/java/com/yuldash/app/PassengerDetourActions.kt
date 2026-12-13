@@ -17,6 +17,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BookingDecisionApi
@@ -29,10 +32,13 @@ import com.yuldash.app.data.DetourState
 import com.yuldash.app.data.FallbackActor
 import com.yuldash.app.data.MeetingPointApi
 import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.PassengerDeparturePreparation
+import com.yuldash.app.data.RideDeparturePreparationApi
 import com.yuldash.app.data.ShortfallJunctionTerms
 import com.yuldash.app.data.detourKinds
 import java.util.UUID
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -183,13 +189,50 @@ private fun passengerDetourContent(
     var error by remember(bookingId, owner) { mutableStateOf<String?>(null) }
     var retry by remember(bookingId, owner) { mutableStateOf<DetourCommand?>(null) }
     var ambiguous by remember(bookingId, owner) { mutableStateOf<DetourCommand?>(null) }
+    val confirmedBeforeBoarding = target.status == "confirmed" && target.onboardAt == null
+    var preparation by remember(bookingId, owner) { mutableStateOf<PassengerDeparturePreparation?>(null) }
+    var preparationUnavailable by remember(bookingId, owner) { mutableStateOf(false) }
+    var preparationReading by remember(bookingId, owner) { mutableStateOf(false) }
+    var preparationReadFailed by remember(bookingId, owner) { mutableStateOf(false) }
     val failed = appText("Не получилось отправить. Повтори попытку.", "Ебәреп булманы. Ҡабатлап ҡара.")
     val outdated = appText("Место только что изменилось — посмотри ещё раз", "Урын хәҙер генә үҙгәрҙе — тағы ҡара")
-    suspend fun refresh(): DetourState? {
+    suspend fun refreshPreparation(): Boolean {
+        if (!confirmedBeforeBoarding || preparationUnavailable || preparationReading || !current()) return false
+        preparationReading = true
+        val before = preparation
+        try {
+            RideDeparturePreparationApi.passengerState(bookingId, owner)
+                .onSuccess {
+                    if (current()) {
+                        preparation = it
+                        preparationUnavailable = it == null
+                        preparationReadFailed = false
+                    }
+                }
+                .onFailure { failure ->
+                    if (current()) {
+                        val api = failure as? ApiException
+                        if (api?.status == 409 && api.detailCode == "detour_departure_preparation_unavailable") {
+                            preparation = null
+                            preparationUnavailable = true
+                            preparationReadFailed = false
+                        } else {
+                            preparationReadFailed = true
+                        }
+                    }
+                }
+            return current() && before != preparation
+        } finally {
+            preparationReading = false
+        }
+    }
+    suspend fun refresh(includePreparation: Boolean = true): DetourState? {
         if (!current()) return null
         loading = true
         loadFailed = false
         try {
+            if (includePreparation && state?.agreements?.isNotEmpty() == true) refreshPreparation()
+            if (!current()) return null
             val result = MeetingPointApi.detour(bookingId, owner)
             if (!current()) return null
             val summary = result.getOrNull()
@@ -300,11 +343,27 @@ private fun passengerDetourContent(
 
     if (cap == null && !available && retry == null && ambiguous == null && error == null) return null
     val summary = state
+    val earlyChoice = preparation?.choicePending == true
+    val choiceLocked = locked || (earlyChoice && preparationReadFailed)
     val cover = rememberShortfallCoverConsent(
         bookingId, owner, authorized,
-        advertised = target.status == "confirmed" && target.onboardAt == null && summary?.shortfallCoverConsentEnabled == true,
-        enabled = !locked, isCurrent = ::current, onChanged = { scope.launch { refresh() } },
+        advertised = confirmedBeforeBoarding && summary?.shortfallCoverConsentEnabled == true,
+        enabled = !choiceLocked, isCurrent = ::current, onChanged = { scope.launch { refresh() } },
     )
+    val pollPreparation = authorized && confirmedBeforeBoarding && !preparationUnavailable &&
+        summary?.agreements?.isNotEmpty() == true
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(bookingId, owner, pollPreparation, lifecycle) {
+        if (!pollPreparation) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (current() && !preparationUnavailable) {
+                if (!loading && !busy && ambiguous == null && refreshPreparation() && !loading && !busy) {
+                    refresh(includePreparation = false)
+                }
+                delay(PENDING_BOOKING_REFRESH_MS)
+            }
+        }
+    }
     val selected = draft?.takeIf {
         target.proposalId == null && it.version == target.version && summary?.requestFallbacks?.get(it.kind) == it.fallback
     }
@@ -387,16 +446,32 @@ private fun passengerDetourContent(
                     cap?.content?.invoke()
                     val cancelShortfall = summary?.shortfallCancelAvailable == true && onShortfallCancel != null
                     val choices = junctions.takeIf { onShortfallJunction != null }.orEmpty()
-                    if (authorized && target.status == "confirmed" && (cancelShortfall || choices.isNotEmpty() || cover.hasChoice)) {
-                        Text(appText("Для заезда не набралось нужное число пассажиров",
-                            "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы"), style = CanonCaption, color = CanonText)
+                    if (authorized && confirmedBeforeBoarding &&
+                        (earlyChoice || cancelShortfall || choices.isNotEmpty() || cover.hasChoice)) {
+                        Text(
+                            if (earlyChoice) appText("Водитель готовит ранний выезд. Выбери, как поехать.",
+                                "Йөрөтөүсе иртә юлға сығырға әҙерләнә. Нисек барыуҙы һайла.")
+                            else appText("Для заезда не набралось нужное число пассажиров",
+                                "Өҫтәмә инеү өсөн кәрәкле һанда юлсы йыйылманы"),
+                            style = CanonCaption, color = CanonText,
+                        )
+                        if (earlyChoice && preparationReadFailed) {
+                            Text(appText("Не получилось обновить выбор.", "Һайлауҙы яңыртып булманы."),
+                                style = CanonCaption, color = CanonRed)
+                            AppButton(
+                                text = appText("Проверить ещё раз", "Тағы бер тикшерергә"),
+                                style = AppButtonStyle.Secondary, enabled = !locked && !preparationReading,
+                                onClick = { if (current() && !loading && !preparationReading) scope.launch { refresh() } },
+                            )
+                        }
                         choices.forEach { preview ->
                             AppButton(
                                 text = if (preview.requestedSide != null) shortfallJunctionLabel(preview.requestedSide)
                                 else appText("Перейти на запасную остановку", "Запас туҡталышҡа күсергә"),
-                                style = AppButtonStyle.Secondary, enabled = !locked && !cover.working,
+                                style = AppButtonStyle.Secondary, enabled = !choiceLocked && !cover.working,
                                 onClick = {
-                                    if (current() && !loading && !busy && ambiguous == null && preview in junctions) {
+                                    if (current() && !loading && !busy && ambiguous == null && preview in junctions &&
+                                        !(preparation?.choicePending == true && preparationReadFailed)) {
                                         latestJunctionAction?.invoke(preview)
                                     }
                                 },
@@ -404,8 +479,12 @@ private fun passengerDetourContent(
                         }
                         if (cancelShortfall) AppButton(
                             text = appText("Отменить бронь без штрафа", "Бронде штрафһыҙ кире алырға"),
-                            style = AppButtonStyle.Secondary, enabled = !locked && !cover.working,
-                            onClick = { if (current() && state?.shortfallCancelAvailable == true) onShortfallCancel?.invoke() },
+                            style = AppButtonStyle.Secondary, enabled = !choiceLocked && !cover.working,
+                            onClick = {
+                                if (current() && !loading && !busy && ambiguous == null &&
+                                    !(preparation?.choicePending == true && preparationReadFailed) &&
+                                    state?.shortfallCancelAvailable == true) onShortfallCancel?.invoke()
+                            },
                         )
                     }
                     cover.content()

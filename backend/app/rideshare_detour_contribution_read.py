@@ -36,7 +36,7 @@ class FixedDetourContribution:
         return values
 
 
-def _current_sides(
+def current_contribution_sides(
     terms: dict, passage: PassageKey, pledge: DetourContributionObservationMember,
 ) -> tuple[rideshare_detour.DetourKind, ...]:
     sides = []
@@ -138,7 +138,7 @@ def read_fixed_detour_contributions_under_locks(
     results = []
     for evidence, entry, sealed in rows:
         passage = (evidence.branch_id, evidence.route_fingerprint, evidence.passage)
-        sides = _current_sides(terms, passage, entry)
+        sides = current_contribution_sides(terms, passage, entry)
         sealed_version = entry.pickup_proposal_version if sealed.kind == "pickup" else entry.dropoff_proposal_version
         if sealed.kind not in sides or sealed.proposal_version != sealed_version:
             continue

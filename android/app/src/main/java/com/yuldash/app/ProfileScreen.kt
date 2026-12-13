@@ -1394,6 +1394,7 @@ internal fun DriverCabinetScreen(
     val ctx = LocalContext.current
     val rateScope = rememberCoroutineScope()
     val meetingSession by ApiClient.sessionChanges.collectAsState()
+    val departureOwner = meetingSession
     val returnRide = if (onReturnRide != null) rememberRideReturnActions(onReturnRide) else null
     val meetingAnswers = remember(meetingSession) { DriverMeetingAnswerState { meetingSession == ApiClient.queueSessionGeneration() } }
     val meetingAnswerFailed = appText("Не получилось отправить ответ. Повтори попытку.", "Яуапты ебәреп булманы. Ҡабатлап ҡара.")
@@ -1786,7 +1787,10 @@ internal fun DriverCabinetScreen(
                         .onFailure { Toast.makeText(ctx, serverSaid(it, rideActionFailMsg), Toast.LENGTH_LONG).show() }
                 }
             },
-            onDepartRide = { rideId -> ApiClient.recordRideDeparture(rideId).onSuccess { ridesReload++ } },
+            onDepartRide = { rideId ->
+                ApiClient.recordRideDeparture(rideId, departureOwner)
+                    .onSuccess { if (ApiClient.isCurrentSession(departureOwner)) ridesReload++ }
+            },
             onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes, newBookingsOnly ->
                 rateScope.launch {
                     ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes, newBookingsOnly)

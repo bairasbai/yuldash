@@ -35,9 +35,10 @@ def cover_shortfall(contributions: list[FixedDetourContribution], agreements: di
 def cover_terms_key(
     session: Session, ride: Ride, booking: Booking, agreements: dict,
     geometry: LockedContributionGeometry, evidence: DetourContributionObservation, result: FixedDetourContribution,
+    *, preparation_id: int | None = None,
 ) -> str | None:
-    """Require current driver consent and match each receipt to the sealed pledge."""
-    if evidence.fixed_at is None:
+    """Require current driver consent and match each receipt to the measured pledge."""
+    if evidence.fixed_at is None and preparation_id is None:
         return None
     frozen = session.get(DetourContributionObservationMember, (evidence.id, booking.id), populate_existing=True)
     if frozen is None:
@@ -66,6 +67,7 @@ def cover_terms_key(
         "booking_created_at": booking.created_at, "owner": booking.passenger_id, "driver": ride.driver_id,
         "ride": ride.id, "departure": ride.depart_at, "meeting_version": booking.meet_version,
         "evidence": evidence.id, "proof": evidence.proof_fingerprint, "fixed_at": evidence.fixed_at,
+        **({"preparation_id": preparation_id} if preparation_id is not None else {}),
         "total_rubles": result.total_rubles, "maximum_rubles": result.maximum_rubles, "cap": pledge.cap_offer_id,
         "agreements": [
             (side, agreements[side]["proposal_id"], agreements[side]["proposal_version"], agreements[side]["fallback"])

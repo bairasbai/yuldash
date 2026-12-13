@@ -2435,8 +2435,8 @@ object ApiClient {
     suspend fun closeRideBoarding(rideId: Int): Result<Unit> =
         call("POST", "/rides/$rideId/close-boarding", null, auth = true).map { }
 
-    suspend fun recordRideDeparture(rideId: Int): Result<Unit> =
-        call("POST", "/rides/$rideId/depart", null, auth = true).map { }
+    suspend fun recordRideDeparture(rideId: Int, owner: Long): Result<Unit> =
+        authorized("POST", "/rides/$rideId/depart", null, owner).map { }
 
     /** F3: правка своей поездки (null = поле не менять). POST-алиас /edit: HttpURLConnection не умеет PATCH. */
     suspend fun editRide(rideId: Int, price: Int? = null, comment: String? = null, backMaxTwo: Boolean? = null, frontSeatAvailable: Boolean? = null,
