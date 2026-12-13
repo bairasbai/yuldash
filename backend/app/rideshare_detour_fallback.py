@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import ride_stops, rideshare_detour
+from . import meeting_points, ride_stops, rideshare_detour
 from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, Ride
@@ -87,28 +87,45 @@ def _forbidden():
                 "Был ғәмәл сәфәрҙәге ролең өсөн мөмкин түгел.", code="detour_fallback_actor")
 
 
-def _known_fallback(booking: Booking, ride: Ride, kind: str, agreement: dict) -> str | None:
+def _known_fallback(booking: Booking, ride: Ride, kind: str, agreement: dict,
+                    *, catalog: dict | None = None) -> str | None:
     if agreement.get("fulfilled_at"):
         return None
     fallback = rideshare_detour.fallback_options(booking, ride).get(kind)
-    if not fallback or fallback != agreement["fallback"] or ride_stops.stop_point(ride, fallback) is None:
+    if not fallback or fallback != agreement["fallback"] or ride_stops.stop_point(ride, fallback, entry=catalog) is None:
         return None
     return fallback
 
 
-def _original_fallback(booking: Booking, ride: Ride, target: OfferTarget) -> str | None:
+def _original_fallback(booking: Booking, ride: Ride, target: OfferTarget, *, catalog: dict | None = None) -> str | None:
     agreement = rideshare_detour.agreements(booking).get(target.kind)
     if (not agreement or agreement["proposal_id"] != target.agreement_id
             or agreement["proposal_version"] != target.agreement_version):
         return None
-    return _known_fallback(booking, ride, target.kind, agreement)
+    return _known_fallback(booking, ride, target.kind, agreement, catalog=catalog)
 
 
-def _pending(booking: Booking, ride: Ride, history: list[Offer]) -> Offer | None:
+def _pending(booking: Booking, ride: Ride, history: list[Offer], *, catalog: dict | None = None) -> Offer | None:
     if not history or not _can_change(booking, ride):
         return None
     last = history[-1]
-    return last if last.decision is None and _original_fallback(booking, ride, last) == last.fallback else None
+    return last if last.decision is None and _original_fallback(booking, ride, last, catalog=catalog) == last.fallback else None
+
+
+def has_pending_offer(booking: Booking, ride: Ride, *, catalog: dict) -> bool:
+    return _pending(booking, ride, _history(booking), catalog=catalog) is not None
+
+
+def restore_original_stop(booking: Booking, kind: rideshare_detour.DetourKind) -> None:
+    for field, value in meeting_points.meeting_point_values(kind, None).items():
+        setattr(booking, field, value)
+    booking.meet_version += 1
+    if kind == "pickup":
+        booking.driver_phase = ""
+        booking.arriving_at = None
+        booking.arrival_verified = False
+        booking.control_call_at = None
+        booking.control_call_epoch += 1
 
 
 def state(booking: Booking, ride: Ride, *, driver: bool) -> dict:

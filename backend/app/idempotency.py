@@ -44,6 +44,8 @@ class Scope(str, Enum):
     BOOKING_CREATE = "booking.create"
     BOOKING_CONFIRM = "booking.confirm"
     BOOKING_CANCEL = "booking.cancel"
+    BOOKING_DETOUR_SHORTFALL_CANCEL = "booking.detour_shortfall_cancel"
+    BOOKING_DETOUR_SHORTFALL_JUNCTION = "booking.detour_shortfall_junction"
     BOOKING_NO_SHOW = "booking.no_show"
     BOOKING_DRIVER_STATUS = "booking.driver_status"
     BOOKING_TRIP_STATUS = "booking.trip_status"
@@ -245,6 +247,8 @@ def _view(session: Session, owner_id: int, receipt: CommandReceipt | None) -> di
         result_code = "idempotency_result_gone"
     view = dict(state=receipt.state, scope=receipt.scope, ref_kind=receipt.ref_kind,
                 ref_id=receipt.ref_id, result_code=result_code, current=current)
+    if receipt.scope == Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION.value:
+        view.update(target_id=receipt.target_id, payload_hash=receipt.payload_hash)
     if receipt.state == "rejected" and receipt.result_code == "booking_traveler_conflict":
         booking_id = _visible_conflict_booking_id(session, owner_id, receipt)
         if booking_id is not None:

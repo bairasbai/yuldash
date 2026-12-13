@@ -7,6 +7,7 @@ import {
 } from "../api/bookings";
 import { isDetourOutcomeUncertain, readMeetingSnapshot, sendDetourWrite } from "../api/bookingDetour";
 import { MeetingPointPicker } from "./MeetingPointPicker";
+import { PassengerDetourCap } from "./PassengerDetourCap";
 
 /** RS-03 Б: блок «место» на экране поездки пассажира (сайт).
  *  Есть предложение — «ждём ответа» + «Отозвать»; pending — сразу меняется;
@@ -92,6 +93,10 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
             {appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала.")}
           </p>
           {proposal.detour_fallback && <p className="act-card__text">{appText("Запасная остановка", "Запас туҡталыш")} · {proposal.detour_fallback}</p>}
+          {proposal.detour_fallback && st === "confirmed" && version > 0 && (
+            <PassengerDetourCap key={snapshot} bookingId={details.booking_id} proposalId={proposal.proposal_id}
+              version={version} kind={proposal.kind} owner={owner} onChanged={onChanged} />
+          )}
           <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy}
             onClick={() => withdraw({ proposal_id: proposal.proposal_id, base_version: version })}>
             {retryWithdrawal?.proposal_id === proposal.proposal_id && retryWithdrawal.base_version === version

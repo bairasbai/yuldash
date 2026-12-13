@@ -31,6 +31,12 @@ def _action(scope, trip):
         "booking.create": (passenger, "/bookings/commands/v1", ride, {"ride_id": ride, "seats": 1}),
         "booking.confirm": (driver, booking_path + "/confirm", booking, None),
         "booking.cancel": (passenger, booking_path + "/cancel", booking, {"reason": ""}),
+        "booking.detour_shortfall_cancel": (passenger, booking_path + "/cancel-detour-shortfall", booking, {
+            "terms_key": "a" * 64,
+        }),
+        "booking.detour_shortfall_junction": (passenger, booking_path + "/choose-detour-shortfall-junction", booking, {
+            "terms_key": "a" * 64, "side": "pickup",
+        }),
         "booking.no_show": (driver, booking_path + "/no-show", booking, None),
         "booking.driver_status": (driver, booking_path + "/driver-status", booking, {"status": "arriving"}),
         "booking.trip_status": (passenger, booking_path + "/trip-status", booking, {"status": "arrived"}),

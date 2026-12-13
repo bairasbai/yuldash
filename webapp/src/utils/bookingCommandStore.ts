@@ -1,9 +1,9 @@
 import { API_BASE, isAccountSession } from "../api/client";
 import { COMMAND_KEY_PREFIX } from "./commandFingerprint";
+import type { DetourKind } from "../api/bookingDetour";
 import type { TripStatus } from "../api/family";
 import type { BookingMode } from "../api/bookings";
 import { purgePassengerTripStatusActions } from "./outboxStore";
-import type { DetourKind } from "../api/bookingDetour";
 import type { DetourOwnerOutcome } from "../api/detourOwnerAnswers";
 import type { RideSeriesIntent, RideSeriesResult } from "./rideSeriesIntent";
 
@@ -275,12 +275,19 @@ export function releaseRideSeries(owner: BookingCommandOwner, series: RideSeries
 }
 
 
-export type BookingDecisionAction = "confirm" | "confirm_assisted" | "decline" | "passenger_cancel";
+export type PassengerBookingDecisionAction = "passenger_cancel" | "passenger_cancel_shortfall" | "passenger_shortfall_junction";
+export type DriverBookingDecisionAction = "confirm" | "confirm_assisted" | "decline";
+export type BookingDecisionAction = DriverBookingDecisionAction | PassengerBookingDecisionAction;
+
+export function isPassengerBookingDecision(action: BookingDecisionAction): action is PassengerBookingDecisionAction {
+  return action === "passenger_cancel" || action === "passenger_cancel_shortfall" || action === "passenger_shortfall_junction";
+}
 export interface BookingDecision extends CommandSlot {
   bookingId: number;
   action: BookingDecisionAction;
   termsKey?: string;
   reason?: string;
+  side?: DetourKind;
 }
 
 function driverDecisionTransaction<T>(
@@ -296,7 +303,7 @@ export function readDriverDecisions(owner: BookingCommandOwner) {
 
 export function reserveDriverDecision(
   owner: BookingCommandOwner, bookingId: number, action: BookingDecisionAction, hash: string,
-  previousKey: string | undefined, termsKey?: string, reason?: string,
+  previousKey: string | undefined, termsKey?: string, reason?: string, side?: DetourKind,
 ): Promise<BookingDecision | undefined> {
   return driverDecisionTransaction(owner, rows => {
     const prior = rows.find(row => row.bookingId === bookingId);
@@ -310,6 +317,7 @@ export function reserveDriverDecision(
     const decision: BookingDecision = {
       key: COMMAND_KEY_PREFIX + crypto.randomUUID(), hash, createdAt: Date.now(), state: "unknown",
       bookingId, action, ...(termsKey === undefined ? {} : { termsKey }), ...(reason === undefined ? {} : { reason }),
+      ...(side === undefined ? {} : { side }),
     };
     return { result: decision, updated: [...updated, decision] };
   });

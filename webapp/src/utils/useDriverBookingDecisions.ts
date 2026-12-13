@@ -6,8 +6,8 @@ import {
 } from "../api/bookingDecisions";
 import { useLang } from "../i18n/lang";
 import {
-  isCurrentBookingOwner, readDriverDecisions,
-  type BookingCommandOwner, type BookingDecision, type BookingDecisionAction,
+  isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions,
+  type BookingCommandOwner, type BookingDecision, type DriverBookingDecisionAction,
 } from "../utils/bookingCommandStore";
 
 type Notice = { result: BookingDecisionOutcome; language: string }
@@ -29,7 +29,7 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     try {
       const rows = await readDriverDecisions(owner);
       if (!signal.aborted && isCurrentBookingOwner(owner)) {
-        setPending(rows.filter(row => row.state === "unknown" && row.action !== "passenger_cancel"));
+        setPending(rows.filter(row => row.state === "unknown" && !isPassengerBookingDecision(row.action)));
         setLoadError(false);
       }
     } catch {
@@ -128,7 +128,7 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     note: sameOwner ? noticeMessage(notice) : "",
     loadError: sameOwner && loadError,
     retryLoad: () => setReload(n => n + 1),
-    answer: (id: number, action: Exclude<BookingDecisionAction, "passenger_cancel">) =>
+    answer: (id: number, action: DriverBookingDecisionAction) =>
       run((o, signal) => decideDriverBooking(o, id, action, signal)),
     check: (decision: BookingDecision, close = false) => run((o, signal) => checkDriverDecision(o, decision, close, signal)),
     repeat: (decision: BookingDecision) => run((o, signal) => repeatDriverDecision(o, decision, signal)),

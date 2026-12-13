@@ -33,6 +33,7 @@ internal fun ActiveTripScreen(
     isCurrentReceiptParent: (() -> Boolean)? = null,
     detourReport: AgreedDetourReportState? = null,
     onOpenDetourIncident: ((Int) -> Unit)? = null,
+    cancellationWork: TripCancellationWork? = null,
 ) {
     val currentSession by ApiClient.sessionChanges.collectAsState()
     val projectionOwner by OfflineTripSnapshots.owner.collectAsState()
@@ -50,7 +51,8 @@ internal fun ActiveTripScreen(
         val hint = terminalHint?.takeIf { it.bookingId == bookingId && it.status in setOf("done", "cancelled") }
             ?: InTransitCancels.hint(bookingId, tripSession)
         ActiveTripContent(ride, contacts, bookingId, onBack, onTripEnd, onSos, onSupport, onOpenReceipt, tripSession, chatOpen, onChatOpenChange,
-            hint, onTripStopped, onTrustedContacts, onDriverFinished, isCurrentParent, isCurrentReceiptParent, detourReport, onOpenDetourIncident)
+            hint, onTripStopped, onTrustedContacts, onDriverFinished, isCurrentParent, isCurrentReceiptParent, detourReport,
+            onOpenDetourIncident = onOpenDetourIncident, cancellationWork = cancellationWork)
     }
 }
 

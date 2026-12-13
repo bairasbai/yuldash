@@ -15,6 +15,7 @@ export const passengerDecisionStoreStub = `
   export const bookingCommandOwner = (user, generation) => user ? {userId:user.id,generation,namespace:String(user.id)} : null;
   export const isCurrentBookingOwner = () => true;
   export const readDriverDecisions = async () => [];
+  export const isPassengerBookingDecision = action => ["passenger_cancel", "passenger_cancel_shortfall", "passenger_shortfall_junction"].includes(action);
 `;
 
 export function passengerDecisionStub(submit) {
@@ -24,6 +25,8 @@ export function passengerDecisionStub(submit) {
       ({owner,bookingId,status,consequence:"early",termsKey:"a".repeat(64)});
     export const checkDriverDecision = async () => { throw new Error("Unexpected cancellation reconciliation"); };
     export const repeatDriverDecision = checkDriverDecision;
+    export const chooseShortfallJunction=async()=>{throw new Error("Unexpected junction choice");};
+    export const previewShortfallJunction=async()=>null;
     const submit = ${submit};
     export const cancelPassengerBooking = async (owner,terms,reason) => {
       try { return {state:"applied",booking:await submit(terms.bookingId,reason,terms.termsKey)}; }

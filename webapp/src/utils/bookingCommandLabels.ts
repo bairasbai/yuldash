@@ -1,4 +1,12 @@
+import type { DetourKind } from "../api/bookingDetour";
+
 export const BOOKING_TRAVELER_DETOUR_UNAVAILABLE = "booking_traveler_detour_unavailable";
+
+export function shortfallJunctionLabel(appText: (ru: string, ba: string) => string, side?: DetourKind) {
+  if (side === "pickup") return appText("Запасная остановка для посадки", "Ултырыу өсөн запас туҡталыш");
+  if (side === "dropoff") return appText("Запасная остановка для высадки", "Төшөү өсөн запас туҡталыш");
+  return appText("Запасная остановка", "Запас туҡталыш");
+}
 
 export function bookingRefusalMessage(appText: (ru: string, ba: string) => string, code?: string | null): string {
   if (code === "manual_booking_pickup_required") return appText("Выбери место посадки для заявки.", "Заявка өсөн ултырыу урынын һайла.");

@@ -122,7 +122,7 @@ class DetourScheduledPolicy(SQLModel, table=True):
 
 class DetourSchedulerCursor(SQLModel, table=True):
     __table_args__ = (
-        CheckConstraint("stage IN ('seal', 'observe') AND after_ride_id >= 0", name="ck_detour_scheduler_cursor"),
+        CheckConstraint("stage IN ('seal', 'observe', 'price') AND after_ride_id >= 0", name="ck_detour_scheduler_cursor"),
     )
 
     stage: str = Field(primary_key=True, max_length=7)

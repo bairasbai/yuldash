@@ -214,7 +214,7 @@ async function openCabinet(lang, action = "confirm", secondPending = false, fixt
   globalThis.__cabRideReads = 0; globalThis.__cabHoldRides = false; globalThis.__cabRidesFail = false; globalThis.__cabRideLoads = [];
   const mocks = { "/utils/useDriverStages": `export const useDriverStages=()=>({ready:true,busy:false,pending:[]});`, "/i18n/lang": langMock(lang), "/api/bookings": CABINET_BOOKINGS, "/api/client": CABINET_CLIENT };
   const Cabinet = await bundleComponent("src/screens/DriverCabinetScreen.tsx", { real: ["/utils/format", "/utils/rideCancelWarning", "/utils/useDriverBookingDecisions"], mocks: {
-    "/utils/bookingCommandStore": `export const bookingCommandOwner=(user,generation)=>({userId:user.id,generation});export const readDriverDecisions=async()=>[];export const isCurrentBookingOwner=()=>true;`,
+    "/utils/bookingCommandStore": `export const bookingCommandOwner=(user,generation)=>({userId:user.id,generation});export const readDriverDecisions=async()=>[];export const isCurrentBookingOwner=()=>true;export const isPassengerBookingDecision=action => ["passenger_cancel", "passenger_cancel_shortfall", "passenger_shortfall_junction"].includes(action);`,
     "/api/bookingDecisions": `import { confirmBooking, cancelBooking } from "../api/bookings";
       export class BookingDecisionProblem extends Error {}
       export const checkDriverDecision=async()=>({state:"unseen"});export const repeatDriverDecision=checkDriverDecision;

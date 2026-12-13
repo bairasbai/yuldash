@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BoardingResult
 import com.yuldash.app.data.DriverBookingDto
+import com.yuldash.app.data.JointCapActor
 import com.yuldash.app.data.boardingUndoSecondsAt
 import kotlinx.coroutines.CoroutineScope
 
@@ -43,8 +44,12 @@ internal fun rememberDriverActivePassengerBookings(
         driverFallbackScopes(driverBookings, driverRides, ownerId, boardingOwner)
     } else emptyMap()
     val latestFallbackScopes by rememberUpdatedState(fallbackScopes)
-    SideEffect { fallbackCards.keys.retainAll(fallbackScopes.values.toSet()) }
     val ridingBookings = driverBookings.filter { it.status == "confirmed" || it.status == "onboard" }
+    val latestRidingBookings by rememberUpdatedState(ridingBookings)
+    SideEffect {
+        fallbackCards.keys.retainAll(fallbackScopes.values.toSet())
+        meetingAnswers?.retainCaps(ridingBookings, boardingOwner)
+    }
 
     return {
         if (ridingBookings.isNotEmpty()) {
@@ -65,7 +70,13 @@ internal fun rememberDriverActivePassengerBookings(
                 ) {
                     Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                         PassengerRow(b)
-                        DriverMeetingAnswerRow(b, meetingAnswers, onAnswerMeeting)
+                        DriverMeetingAnswerRow(b, meetingAnswers, boardingOwner, onAnswerMeeting)
+                        val jointCap = rememberJointDetourCapCard(
+                            b.bookingId, boardingOwner, JointCapActor.Driver, authorized = ownerId != null,
+                            revision = b.meetingVersion,
+                            isCurrent = { latestRidingBookings.any { it.bookingId == b.bookingId && it.rideId == b.rideId } },
+                        )
+                        jointCap()
                         fallbackScopes[b.bookingId]?.let { authority ->
                             key(authority) {
                                 val fallback = rememberFallbackCard(

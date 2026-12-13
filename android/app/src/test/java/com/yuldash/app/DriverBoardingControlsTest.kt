@@ -9,6 +9,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -431,10 +433,15 @@ class DriverBoardingControlsTest {
      * (360 − 32 − 24 − 8) / 2). С иконкой и полями AppButton «Подъезжаю» не влезала и переносилась посреди
      * слова. Теперь одна строка без обрезки на обоих языках, высота — как у «Сел».
      */
-    private fun arrivingFitsHalfOfA360dpCard(language: AppLanguage, label: String) {
+    private fun arrivingFitsTheCard(language: AppLanguage, label: String, largeText: Boolean = false) {
+        val cardWidth = if (largeText) 264.dp else 304.dp
+        val fontScale = if (largeText) 1.35f else 1f
         compose.setContent {
-            CompositionLocalProvider(LocalAppLanguage provides language) {
-                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(304.dp)) {
+            CompositionLocalProvider(
+                LocalAppLanguage provides language,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale),
+            ) {
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(cardWidth)) {
                     DriverBoardingControls(bookingId = 42, bookingStatus = "confirmed", boardingUndoSec = 0,
                         passengerId = 7, passengerName = "Айгуль", noShowNeedsArriving = true)
                 }
@@ -458,13 +465,24 @@ class DriverBoardingControlsTest {
         assertTrue("«$label» помещается в кнопку; $sizes",
             glyphs <= layout.layoutInput.constraints.maxWidth + 0.5f)
         val arriving = compose.onNodeWithTag("driverArrivingButton").fetchSemanticsNode().boundsInRoot
-        assertEquals("высота «$label» = высота «Сел»", boardedBounds().height, arriving.height, 0.5f)
-        assertEquals("обе кнопки — половина ряда", boardedBounds().width, arriving.width, 0.5f)
+        val boarded = boardedBounds()
+        assertEquals("кнопки одинаковой ширины", boarded.width, arriving.width, 0.5f)
+        if (largeText) {
+            assertEquals("кнопки выровнены по началу", boarded.left, arriving.left, 0.5f)
+            assertTrue("«Сел» находится выше «$label»", boarded.bottom < arriving.top)
+        } else {
+            assertEquals("обе кнопки остаются в ряду", boarded.top, arriving.top, 0.5f)
+            assertEquals("высота «$label» = высота «Сел»", boarded.height, arriving.height, 0.5f)
+        }
     }
 
-    @Test fun arrivingFitsHalfOfA360dpCardInRussian() = arrivingFitsHalfOfA360dpCard(AppLanguage.Ru, "Подъезжаю")
+    @Test fun arrivingFitsHalfOfA360dpCardInRussian() = arrivingFitsTheCard(AppLanguage.Ru, "Подъезжаю")
 
-    @Test fun arrivingFitsHalfOfA360dpCardInBashkir() = arrivingFitsHalfOfA360dpCard(AppLanguage.Ba, "Яҡынлашам")
+    @Test fun arrivingFitsHalfOfA360dpCardInBashkir() = arrivingFitsTheCard(AppLanguage.Ba, "Яҡынлашам")
+
+    @Test fun largeRussianArrivingLabelFitsTheNarrowCard() = arrivingFitsTheCard(AppLanguage.Ru, "Подъезжаю", largeText = true)
+
+    @Test fun largeBashkirArrivingLabelFitsTheNarrowCard() = arrivingFitsTheCard(AppLanguage.Ba, "Яҡынлашам", largeText = true)
 
     @Test fun bashkirArrivingForTheDriver() {
         card(language = AppLanguage.Ba, needsArriving = true)
