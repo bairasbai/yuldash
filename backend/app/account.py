@@ -57,6 +57,7 @@ from .models import (
     WebPushSubscription,
 )
 from .rideshare_codriver_models import RideCodriverInvitation
+from .rideshare_detour_duty import clear_assignment_for_user
 from .rideshare_detour_owner_models import DetourOwnerResponse
 from .rideshare_participation import active_codriver_commitments
 from .storage import get_storage
@@ -620,6 +621,7 @@ def delete_user_account(session: Session, user: User) -> None:
     # generic-инвариант «ноль ссылок на user.id» по-прежнему держится.
     # appeal_text не трогаем: апелляцию подаёт любая из сторон, автор в модели не хранится —
     # это часть решения по спору (как объяснение админа), а не текст конкретной стороны.
+    clear_assignment_for_user(session, uid)
     dele(Incident,
          and_(Incident.reporter_id == uid, Incident.respondent_id.is_(None)),
          and_(Incident.respondent_id == uid, Incident.reporter_id.is_(None)))
