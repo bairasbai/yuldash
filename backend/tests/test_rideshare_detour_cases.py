@@ -1,7 +1,9 @@
 """A reviewed detour dispute is tied to the agreed version of one booking."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from hashlib import sha256
 from threading import Barrier
 from types import SimpleNamespace
 
@@ -11,7 +13,7 @@ from sqlmodel import Session, select
 from app.config import settings
 from app.db import engine
 from app.incident_escalate import escalate_silent_incidents
-from app.models import Booking, BookingStatus, Incident, Notification, Ride, SafetyProfile, UserRole
+from app.models import Booking, BookingStatus, Incident, Notification, Ride, RideStatus, SafetyProfile, User, UserRole
 from app.rideshare_detour_cases import (
     AUTOMATIC_REPORTER_ROLE, CONFIRMED, INCIDENT_TYPE, DetourReference, case_key, snapshot,
 )
@@ -72,10 +74,12 @@ def automatic_case(client, two_detours):
         booking.done_at = now
         ride = session.get(Ride, rid)
         ref = DetourReference.model_validate(form["detour"])
+        context = json.loads(snapshot(booking, ride, ref, now))
+        context["opened_by"] = "trip_completion"
         incident = Incident(
-            booking_id=bid, respondent_id=driver["id"], type=INCIDENT_TYPE,
+            booking_id=bid, reporter_id=owner["id"], respondent_id=driver["id"], type=INCIDENT_TYPE,
             reporter_role=AUTOMATIC_REPORTER_ROLE, status="under_review", detour_key=case_key(booking, ref),
-            detour_context_json=snapshot(booking, ride, ref, now),
+            detour_context_json=json.dumps(context, ensure_ascii=False, sort_keys=True),
         )
         session.add(incident)
         session.commit()
@@ -119,6 +123,12 @@ def test_automatic_case_owner_sees_case_and_can_attach_one_statement(client, aut
     changed = _file(client, owner, dict(form, description="Другой текст."))
     assert changed.status_code == 409 and changed.json()["detail"]["code"] == "detour_case_owner_statement_saved"
     assert client.get(link, headers=owner["auth"]).json() == updated
+    queue = client.get("/admin/incidents", headers=moderator["auth"])
+    assert queue.status_code == 200, queue.text
+    admin_case = next(row for row in queue.json() if row["id"] == iid)
+    assert (admin_case["reporter_role"], admin_case["reporter_id"], admin_case["reporter_name"],
+            admin_case["reporter_phone"]) == (AUTOMATIC_REPORTER_ROLE, None, "", "")
+    assert admin_case["description"] == form["description"]
 
     reply = _change(client, driver, iid, "respond", statement="Дорога была закрыта",
                     expected_detour_revision=1, evidence_urls=[driver_photo])
@@ -142,10 +152,81 @@ def test_automatic_case_owner_sees_case_and_can_attach_one_statement(client, aut
     assert _change(client, stranger, iid, "appeal", text="Сверьте факты.", expected_detour_revision=4).status_code == 403
     with Session(engine) as session:
         cases = session.exec(select(Incident).where(Incident.booking_id == form["booking_id"])).all()
-        assert len(cases) == 1 and cases[0].reporter_id is None and cases[0].compensation_kop == 0
+        assert len(cases) == 1 and cases[0].reporter_id == owner["id"] and cases[0].compensation_kop == 0
         assert set(session.exec(select(Notification.user_id).where(
             Notification.ref_kind == "incident", Notification.ref_id == iid,
         ))) == {owner["id"], driver["id"]}
+
+
+@pytest.mark.parametrize("deleted_side", ["driver", "owner"])
+def test_automatic_case_survives_delete_and_erases_only_the_deleted_partys_data(
+    client, automatic_case, user_factory, monkeypatch, deleted_side,
+):
+    driver, owner, form, iid = automatic_case
+    moderator = user_factory("Модератор", role=UserRole.admin)
+    owner_photo = f"/secure/evidence/{owner['id']}_owner.jpg"
+    driver_photo = f"/secure/evidence/{driver['id']}_driver.jpg"
+    files = {photo.removeprefix("/secure/") for photo in (owner_photo, driver_photo)}
+    storage = SimpleNamespace(
+        exists=lambda key: key in files, is_remote=True, url=lambda _: "/fixture-photo",
+        delete=files.discard, iter_owned=lambda *_: iter(()),
+    )
+    monkeypatch.setattr("app.account.get_storage", lambda: storage)
+    monkeypatch.setattr("app.routers.incidents.get_storage", lambda: storage)
+
+    supplied = _file(client, owner, dict(form, evidence_urls=[owner_photo]))
+    assert supplied.status_code == 200, supplied.text
+    driver_statement = "Дорога была закрыта"
+    reply = _change(client, driver, iid, "respond", statement=driver_statement,
+                    expected_detour_revision=1, evidence_urls=[driver_photo])
+    assert reply.status_code == 200, reply.text
+    with Session(engine) as session:
+        booking = session.get(Booking, form["booking_id"])
+        ride = session.get(Ride, booking.ride_id)
+        ride.status = RideStatus.done
+        session.commit()
+
+    deleted, remaining = (driver, owner) if deleted_side == "driver" else (owner, driver)
+    response = client.post("/me/delete", headers=deleted["auth"])
+    assert response.status_code == 200, response.text
+    url = f"/incidents/{iid}"
+    assert client.get(url, headers=deleted["auth"]).status_code == 401
+    assert client.get("/incidents/mine", headers=deleted["auth"]).status_code == 401
+    kept = client.get(url, headers=remaining["auth"])
+    assert kept.status_code == 200, kept.text
+    kept = kept.json()
+    assert (kept["id"], kept["status"], kept["reporter_role"], kept["booking_id"]) == (
+        iid, "under_review", AUTOMATIC_REPORTER_ROLE, None,
+    )
+    assert kept["detour_revision"] == reply.json()["detour_revision"]
+    assert kept["detour_context"] == reply.json()["detour_context"]
+    assert iid in [item["id"] for item in client.get("/incidents/mine", headers=remaining["auth"]).json()]
+    if deleted_side == "driver":
+        assert (kept["my_role"], kept["description"], kept["evidence_urls"]) == (
+            "reporter", form["description"], [owner_photo],
+        )
+        assert (kept["respondent_statement"], kept["respondent_evidence_urls"]) == ("", [])
+        kept_photo, erased_photo = owner_photo, driver_photo
+        parties = owner["id"], None
+    else:
+        assert (kept["my_role"], kept["description"], kept["evidence_urls"]) == ("respondent", "", [])
+        assert (kept["respondent_statement"], kept["respondent_evidence_urls"]) == (driver_statement, [driver_photo])
+        kept_photo, erased_photo = driver_photo, owner_photo
+        parties = None, driver["id"]
+
+    assert files == {kept_photo.removeprefix("/secure/")}
+    assert client.get(kept_photo, headers=remaining["auth"], follow_redirects=False).status_code == 307
+    assert client.get(erased_photo, headers=remaining["auth"], follow_redirects=False).status_code == 403
+    queue = client.get("/admin/incidents", headers=moderator["auth"])
+    assert queue.status_code == 200, queue.text
+    admin_case = next(row for row in queue.json() if row["id"] == iid)
+    assert (admin_case["reporter_role"], admin_case["reporter_id"], admin_case["reporter_name"],
+            admin_case["reporter_phone"]) == (AUTOMATIC_REPORTER_ROLE, None, "", "")
+    with Session(engine) as session:
+        assert session.get(User, deleted["id"]) is None
+        assert session.get(Booking, form["booking_id"]) is None
+        incident = session.get(Incident, iid)
+        assert (incident.reporter_id, incident.respondent_id) == parties
 
 
 def test_access_exact_agreement_and_replay_after_emergency(client, two_detours, user_factory, monkeypatch):
@@ -198,6 +279,31 @@ def test_access_exact_agreement_and_replay_after_emergency(client, two_detours, 
     legacy = _file(client, passenger, ordinary)
     assert legacy.status_code == 200, legacy.text
     assert "detour_context" not in legacy.json() and "detour_revision" not in legacy.json()
+
+
+def test_manual_detour_intake_replays_a_case_with_the_legacy_key(client, two_detours):
+    driver, passenger, rid, bid = two_detours
+    form = _form(client, driver, passenger, bid)
+    _depart(client, driver, rid)
+    created = _file(client, passenger, form)
+    assert created.status_code == 200, created.text
+    case = created.json()
+    iid = case["id"]
+    kind, version = form["detour"]["kind"], form["detour"]["proposal_version"]
+    legacy_key = sha256(f"{bid}:{kind}:{version}".encode("utf-8")).hexdigest()
+    with Session(engine) as session:
+        incident = session.get(Incident, iid)
+        assert incident.detour_key != legacy_key
+        incident.detour_key = legacy_key
+        session.commit()
+
+    replayed = _file(client, passenger, form)
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json() == case
+    assert _notice_count(iid) == 1
+    with Session(engine) as session:
+        saved = session.exec(select(Incident).where(Incident.booking_id == bid)).one()
+        assert (saved.id, saved.detour_key) == (iid, legacy_key)
 
 
 def test_expired_or_changed_agreement_does_not_create_case(client, two_detours, monkeypatch):

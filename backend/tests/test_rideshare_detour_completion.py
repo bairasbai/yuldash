@@ -224,7 +224,7 @@ def test_driver_ends_movement_with_one_case_for_the_unanswered_legacy_detour(
             Incident.type == INCIDENT_TYPE, Incident.booking_id == disputed_id,
         )).one()
         assert (case.status, case.reporter_id, case.reporter_role, case.respondent_id, case.description) == (
-            "under_review", None, "system", driver["id"], "",
+            "under_review", owner["id"], "system", driver["id"], "",
         )
         evidence = json.loads(case.detour_context_json)
         assert (evidence["kind"], evidence["passenger_confirmed_at"]) == ("dropoff", None)

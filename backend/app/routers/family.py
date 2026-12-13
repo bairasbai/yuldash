@@ -525,6 +525,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
                        "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                        code="trip_not_started" if keyed else None)
+        review_unanswered = ride is not None and rideshare_detour_cases.can_review_at_completion(booking, ride)
         # Условный UPDATE: «Отменить» водителя в ту же секунду (граница окна) или неявка не
         # перепишутся в «завершена» — и наоборот, завершённую не откатит запоздавшая отмена.
         now = utcnow()
@@ -532,7 +533,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
             Booking.id == booking.id, Booking.status == BookingStatus.onboard,
         ).values(status=BookingStatus.done, done_at=now,
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
-        if moved and ride is not None and rideshare_detour_cases.can_review_at_completion(booking, ride):
+        if moved and review_unanswered:
             session.refresh(booking)
             case_notices = rideshare_detour_cases.stage_completion_cases(session, booking, ride, now)
         if not keyed:

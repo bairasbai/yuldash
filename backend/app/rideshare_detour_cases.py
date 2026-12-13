@@ -18,6 +18,7 @@ from .visibility import PROBLEM_REPORT_WINDOW
 
 INCIDENT_TYPE = "rideshare_agreed_detour"
 AUTOMATIC_REPORTER_ROLE = "system"
+COMPLETION_ORIGIN = "trip_completion"
 CONFIRMED = "detour_violation_confirmed"
 
 
@@ -44,22 +45,30 @@ def _digest(value: str) -> str:
 
 
 def case_key(booking: Booking, reference: DetourReference) -> str:
-    return _digest(f"{booking.id}:{reference.kind}:{reference.proposal_version}")
+    return _digest(f"{booking.id}:{booking.created_at.isoformat()}:{reference.kind}:{reference.proposal_version}")
+
+
+def find_case(session: Session, booking: Booking, reference: DetourReference) -> Incident | None:
+    previous_key = _digest(f"{booking.id}:{reference.kind}:{reference.proposal_version}")
+    return session.exec(select(Incident).where(
+        Incident.booking_id == booking.id,
+        Incident.detour_key.in_((case_key(booking, reference), previous_key)),
+    )).first()
 
 
 def opened_on_completion(incident: Incident) -> bool:
-    return incident.type == INCIDENT_TYPE and incident.reporter_role == AUTOMATIC_REPORTER_ROLE
-
-
-def case_owner_id(session: Session, incident: Incident) -> int | None:
-    if not opened_on_completion(incident):
-        return incident.reporter_id
-    booking = session.get(Booking, incident.booking_id) if incident.booking_id is not None else None
-    return booking.passenger_id if booking is not None else None
+    if incident.type != INCIDENT_TYPE:
+        return False
+    if incident.reporter_role == AUTOMATIC_REPORTER_ROLE:
+        return True
+    if incident.reporter_id is not None or not incident.detour_context_json:
+        return False
+    context = json.loads(incident.detour_context_json)
+    return isinstance(context, dict) and context.get("opened_by") == COMPLETION_ORIGIN
 
 
 def can_review_at_completion(booking: Booking, ride: Ride) -> bool:
-    return (bool(booking.traveler_name) and booking.onboard_at is not None and ride.actual_departed_at is not None)
+    return bool(booking.traveler_name) and booking.onboard_at is not None and ride.actual_departed_at is not None
 
 
 def stage_completion_cases(session: Session, booking: Booking, ride: Ride, now: datetime) -> list[Notification]:
@@ -71,15 +80,15 @@ def stage_completion_cases(session: Session, booking: Booking, ride: Ride, now: 
         if term.get("fulfilled_at") is not None:
             continue
         reference = DetourReference(kind=kind, proposal_id=term["proposal_id"], proposal_version=term["proposal_version"])
-        key = case_key(booking, reference)
-        existing = session.exec(select(Incident).where(Incident.detour_key == key)).first()
+        existing = find_case(session, booking, reference)
         if existing is not None:
             require_same_proposal(existing, reference)
             continue
+        # Keep both participants attached for access and account erasure. The role records who opened the case.
         incident = Incident(
-            booking_id=booking.id, respondent_id=ride.driver_id, type=INCIDENT_TYPE,
-            reporter_role=AUTOMATIC_REPORTER_ROLE, status="under_review", detour_key=key,
-            detour_context_json=snapshot(booking, ride, reference, now),
+            booking_id=booking.id, reporter_id=booking.passenger_id, respondent_id=ride.driver_id, type=INCIDENT_TYPE,
+            reporter_role=AUTOMATIC_REPORTER_ROLE, status="under_review", detour_key=case_key(booking, reference),
+            detour_context_json=snapshot(booking, ride, reference, now, opened_by_completion=True),
         )
         session.add(incident)
         session.flush()
@@ -127,7 +136,8 @@ def report_options(booking: Booking, ride: Ride, now: datetime) -> list[dict]:
     ]
 
 
-def snapshot(booking: Booking, ride: Ride, reference: DetourReference, now: datetime) -> str:
+def snapshot(booking: Booking, ride: Ride, reference: DetourReference, now: datetime, *,
+             opened_by_completion: bool = False) -> str:
     term = rideshare_detour.visible_agreements(booking).get(reference.kind)
     _require_current(term is not None and term["proposal_id"] == reference.proposal_id
                      and term["proposal_version"] == reference.proposal_version)
@@ -135,7 +145,7 @@ def snapshot(booking: Booking, ride: Ride, reference: DetourReference, now: date
     if rejection is not None:
         code, ru, ba = rejection
         raise herr(409, ru, ba, code=code)
-    return json.dumps({
+    context = {
         "proposal_hash": _digest(reference.proposal_id),
         "kind": reference.kind,
         "proposal_version": reference.proposal_version,
@@ -146,7 +156,10 @@ def snapshot(booking: Booking, ride: Ride, reference: DetourReference, now: date
         "completed_at": _time(booking.done_at),
         "passenger_confirmed_at": term.get("fulfilled_at"),
         "driver_reported_emergency": booking.cancel_reason if booking.cancel_reason in DETOUR_EMERGENCY_TEXT else None,
-    }, ensure_ascii=False, sort_keys=True)
+    }
+    if opened_by_completion:
+        context["opened_by"] = COMPLETION_ORIGIN
+    return json.dumps(context, ensure_ascii=False, sort_keys=True)
 
 
 def require_same_proposal(incident: Incident, reference: DetourReference) -> None:
