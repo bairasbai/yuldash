@@ -1,10 +1,12 @@
 """Read and apply a passenger's choice of the verified junction."""
 
+import json
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
-from .. import idempotency, rideshare_detour_fallback
+from .. import idempotency, rideshare_detour, rideshare_detour_fallback
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -13,6 +15,7 @@ from ..models import User
 from ..rideshare_detour_shortfall_junction import (
     read_shortfall_junction_under_locks, shortfall_junction_choice_enabled, shortfall_junction_enabled,
 )
+from ..rideshare_detour_junction_transition import record_transition
 from ..security import current_user
 from ..services import lock_booking_and_ride_for_user, send_recorded_notification, stage_notification
 from .private_booking import PrivateBookingRoute
@@ -28,7 +31,8 @@ def _unavailable(status: int, code: str):
 
 @router.get("/bookings/{booking_id}/detour/shortfall/junction-preview")
 def preview_shortfall_junction(
-    booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
+    booking_id: int, side: rideshare_detour.DetourKind | None = None,
+    user: User = Depends(current_user), session: Session = Depends(get_session),
 ):
     if not shortfall_junction_enabled(session, settings):
         raise _unavailable(404, "detour_shortfall_junction_off")
@@ -36,7 +40,7 @@ def preview_shortfall_junction(
     if booking.passenger_id != user.id:
         raise _unavailable(403, "detour_shortfall_junction_passenger")
     config = settings.model_copy()
-    preview = read_shortfall_junction_under_locks(session, ride, booking, config=config)
+    preview = read_shortfall_junction_under_locks(session, ride, booking, config=config, side=side)
     if not shortfall_junction_enabled(session, settings):
         raise _unavailable(404, "detour_shortfall_junction_off")
     if preview is None:
@@ -51,6 +55,7 @@ class JunctionChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     terms_key: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    side: rideshare_detour.DetourKind | None = None
 
 
 @router.post("/bookings/{booking_id}/commands/v1/choose-detour-shortfall-junction",
@@ -70,15 +75,18 @@ def choose_shortfall_junction(
         config = settings.model_copy()
         if not shortfall_junction_choice_enabled(session, config):
             raise _unavailable(404, "detour_shortfall_junction_choice_off")
-        preview = read_shortfall_junction_under_locks(session, ride, booking, config=config)
+        preview = read_shortfall_junction_under_locks(session, ride, booking, config=config, side=body.side)
         if not shortfall_junction_choice_enabled(session, settings):
             raise _unavailable(404, "detour_shortfall_junction_choice_off")
         if preview is None or preview.terms_key != body.terms_key:
             raise _unavailable(409, _CHANGED)
 
-        # The verified booking has exactly one active agreement on the original route.
-        booking.detour_agreements_json = ""
+        previous_version = booking.meet_version
+        agreements = rideshare_detour.agreements(booking)
+        del agreements[preview.side]
+        booking.detour_agreements_json = json.dumps(agreements, ensure_ascii=False, sort_keys=True) if agreements else ""
         rideshare_detour_fallback.restore_original_stop(booking, preview.side)
+        record_transition(booking, previous_version, preview.retained_evidence)
         note = stage_notification(
             session, ride.driver_id, "booking",
             "Пассажир выбрал запасную остановку", "Юлсы запас туҡталышты һайланы",

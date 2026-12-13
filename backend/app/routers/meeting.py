@@ -140,12 +140,16 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
         state["contributions"] = [result.public_state() for result in contributions]
         if detour_shortfall_cancel_available(session, ride, booking, user.id, config=config, results=contributions):
             state["shortfall_cancel_available"] = True
-        if (passenger and len(terms) == 1 and len(contributions) == 1
-                and contributions[0].minimum_status == "shortfall"
-                and shortfall_junction_choice_enabled(session, config)
+        if (passenger and shortfall_junction_choice_enabled(session, config)
                 and shortfall_junction_choice_enabled(session, settings)):
-            # Only a hint to fetch the private preview. It is not consent or an authority to write.
-            state["shortfall_junction_preview_enabled"] = True
+            independent = {item.sides[0]: item.minimum_status for item in contributions if len(item.sides) == 1}
+            if set(terms) == independent.keys():
+                # Only a hint to fetch the private preview; the server still checks the chosen side.
+                shortfalls = [side for side, status in independent.items() if status == "shortfall"]
+                if shortfalls:
+                    state["shortfall_junction_sides"] = shortfalls
+                    if len(terms) == 1 and len(contributions) == 1:
+                        state["shortfall_junction_preview_enabled"] = True
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
     if (cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed

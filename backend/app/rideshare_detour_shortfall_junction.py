@@ -22,6 +22,7 @@ class ShortfallJunction:
     stop: str
     side: rideshare_detour.DetourKind
     terms_key: str
+    retained_evidence: tuple[rideshare_detour.DetourKind, int] | None = None
 
 
 def shortfall_junction_enabled(session: Session, config: Settings) -> bool:
@@ -36,6 +37,7 @@ def shortfall_junction_choice_enabled(session: Session, config: Settings) -> boo
 
 def read_shortfall_junction_under_locks(
     session: Session, ride: Ride, booking: Booking, *, config: Settings,
+    side: rideshare_detour.DetourKind | None = None,
 ) -> ShortfallJunction | None:
     """Verify the prior stop and side with the Ride and Booking already locked."""
     if (not shortfall_junction_enabled(session, config) or not rideshare_detour.enabled(booking, ride)
@@ -48,10 +50,13 @@ def read_shortfall_junction_under_locks(
         agreements = rideshare_detour.agreements(booking)
     except (TypeError, ValueError):
         return None
-    if not isinstance(agreements, dict) or len(agreements) != 1:
+    if not isinstance(agreements, dict) or not agreements or set(agreements) - {"pickup", "dropoff"}:
         return None
-    kind, agreement = next(iter(agreements.items()))
-    if kind not in ("pickup", "dropoff") or not isinstance(agreement, dict) or agreement.get("fulfilled_at"):
+    if side is None and len(agreements) != 1:
+        return None
+    kind = side if side is not None else next(iter(agreements))
+    agreement = agreements.get(kind)
+    if not isinstance(agreement, dict) or agreement.get("fulfilled_at"):
         return None
     fallback = rideshare_detour.fallback_options(booking, ride).get(kind)
     if not fallback or fallback != agreement.get("fallback"):
@@ -66,9 +71,19 @@ def read_shortfall_junction_under_locks(
     except (KeyError, TypeError, ValueError):
         return None
     results = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config, geometry=geometry)
-    if len(results) != 1 or results[0].minimum_status != "shortfall" or results[0].sides != (kind,):
+    selected = [result for result in results if result.sides == (kind,)]
+    if len(selected) != 1 or selected[0].minimum_status != "shortfall":
         return None
-    evidence = session.get(DetourContributionObservation, results[0].observation_id, populate_existing=True)
+    retained_evidence = None
+    if len(agreements) == 2:
+        retained_side = "dropoff" if kind == "pickup" else "pickup"
+        retained = [result for result in results if result.sides == (retained_side,)]
+        if len(retained) != 1 or retained[0].observation_id == selected[0].observation_id:
+            return None
+        retained_evidence = (retained_side, retained[0].observation_id)
+    elif len(results) != 1:
+        return None
+    evidence = session.get(DetourContributionObservation, selected[0].observation_id, populate_existing=True)
     if (evidence is None or not evidence.junction_checked or not evidence.junction_proof_json
             or evidence.reference_revision != geometry.reference_revision
             or evidence.policy_generation != geometry.policy_generation):
@@ -89,4 +104,4 @@ def read_shortfall_junction_under_locks(
         "side": kind, "fallback": fallback, "agreement_id": agreement["proposal_id"],
         "agreement_version": agreement["proposal_version"], "proof": evidence.proof_fingerprint,
     })
-    return ShortfallJunction(fallback, kind, terms_key)
+    return ShortfallJunction(fallback, kind, terms_key, retained_evidence)

@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from sqlalchemy import and_
+from sqlalchemy import and_, or_
 from sqlmodel import Session, select
 
 from . import geo, rideshare_detour
@@ -11,6 +11,7 @@ from .config import Settings
 from .models import Booking, BookingStatus, Ride
 from .rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
 from .rideshare_detour_group import PassageKey, _passage_key
+from .rideshare_detour_junction_transition import read_transition
 from .rideshare_detour_observation import detour_reference_revision
 from .rideshare_detour_scheduled_policy import active_scheduled_policy, scheduled_policy_fingerprint
 from .rideshare_detour_snapshot import LockedDetourGroupInputs, lock_detour_group_inputs
@@ -98,6 +99,13 @@ def read_fixed_detour_contributions_under_locks(
     pledge = DetourContributionObservationMember
     snapshot = DetourGroupSnapshot
     member = DetourGroupSnapshotMember
+    transition = read_transition(booking, terms)
+    current_version = pledge.booking_meet_version == booking.meet_version
+    if transition is not None:
+        current_version = or_(current_version, and_(
+            price.id == transition.observation_id,
+            pledge.booking_meet_version == transition.before_version,
+        ))
     rows = session.exec(
         select(price, pledge, member)
         .select_from(price)
@@ -111,7 +119,7 @@ def read_fixed_detour_contributions_under_locks(
         .where(
             price.ride_id == ride.id, price.ride_terms_version <= ride.terms_version,
             price.planned_depart_at == ride.depart_at, price.confirmed_travelers.is_not(None),
-            pledge.booking_id == booking.id, pledge.booking_meet_version == booking.meet_version,
+            pledge.booking_id == booking.id, current_version,
             snapshot.ride_terms_version == price.ride_terms_version,
             snapshot.planned_depart_at == price.planned_depart_at, snapshot.cutoff_at == price.cutoff_at,
             snapshot.captured_at == price.fixed_at, snapshot.reason == price.fixed_reason,
@@ -121,7 +129,10 @@ def read_fixed_detour_contributions_under_locks(
         .execution_options(populate_existing=True)
     ).all()
     # Seat reservation and release bump terms_version even when the route is identical.
-    needs_geometry_check = any(evidence.ride_terms_version != ride.terms_version for evidence, _, _ in rows)
+    needs_geometry_check = any(
+        evidence.ride_terms_version != ride.terms_version or entry.booking_meet_version != booking.meet_version
+        for evidence, entry, _ in rows
+    )
     if needs_geometry_check and geometry is None:
         geometry = lock_current_contribution_geometry(session, ride, booking, config)
     results = []
@@ -131,7 +142,14 @@ def read_fixed_detour_contributions_under_locks(
         sealed_version = entry.pickup_proposal_version if sealed.kind == "pickup" else entry.dropoff_proposal_version
         if sealed.kind not in sides or sealed.proposal_version != sealed_version:
             continue
-        if evidence.ride_terms_version != ride.terms_version and (
+        transitioned = entry.booking_meet_version != booking.meet_version
+        if transitioned and (
+            transition is None or sides != (transition.side,) or geometry is None
+            or evidence.reference_revision != geometry.reference_revision
+            or evidence.policy_generation != geometry.policy_generation
+        ):
+            continue
+        if (transitioned or evidence.ride_terms_version != ride.terms_version) and (
             geometry is None
             or any(_passage_key(geometry.inputs.verify(booking, side, terms[side])) != passage for side in sides)
         ):
