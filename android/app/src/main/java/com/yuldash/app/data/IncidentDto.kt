@@ -47,6 +47,8 @@ data class IncidentDto(
     val detourRevision: Int? = null,
     val detourOwnerAnswer: DetourCaseOwnerAnswer? = null,
     val detourOwnerAnswerTarget: DetourOwnerAnswerTarget? = null,
+    val detourDutyFollowup: DetourDutyFollowup? = null,
+    val detourDutyAdmin: DetourDutyAdmin? = null,
 ) {
     /** Спор ещё живой — по нему можно что-то сделать. */
     val isActive: Boolean get() = status == "open" || status == "awaiting_response" ||

@@ -770,6 +770,9 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                 ) {
                                     Text(detourOwnerKindText(detourKind), style = CanonBodyStrong, color = CanonText)
                                     i.detourOwnerAnswer?.let { DetourCaseOwnerAnswerText(it) }
+                                    if (i.status == "under_review" || i.status == "appealed") {
+                                        i.detourDutyFollowup?.let { DetourDutySummary(it) }
+                                    }
                                     if (error) {
                                         Text(errFallback, style = CanonBody, color = CanonText)
                                         AppButton(
@@ -1305,8 +1308,11 @@ private fun IncidentVerdictCard(i: IncidentDto) {
                 else StatusBadge(Icons.Default.CheckCircle, CanonGreen2, CanonMint)
                 Spacer(Modifier.width(FairGap))
                 Text(
-                    if (i.isDriverDisruption) driverDisruptionResolutionLabel(i.resolution)
-                    else appText("Решение", "Ҡарар"),
+                    when {
+                        i.isDriverDisruption -> driverDisruptionResolutionLabel(i.resolution)
+                        i.type == AGREED_DETOUR_INCIDENT_TYPE -> detourCaseResolutionLabel(i.resolution)
+                        else -> appText("Решение", "Ҡарар")
+                    },
                     color = CanonText,
                     fontWeight = FontWeight.Bold,
                     fontSize = FairTitle,

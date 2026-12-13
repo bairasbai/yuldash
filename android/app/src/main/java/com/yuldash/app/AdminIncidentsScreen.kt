@@ -45,7 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,10 +64,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.DetourDutyQueue
+import com.yuldash.app.data.DetourDutyUpdate
 import com.yuldash.app.data.IncidentDto
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private val adminIncidentTabs = listOf("under_review", "awaiting_response", "appealed", "resolved")
+private data class DutyTarget(val update: DetourDutyUpdate, val action: DetourDutyAction)
 
 @Composable
 private fun adminTabLabel(key: String): String = when (key) {
@@ -93,19 +99,47 @@ private fun adminTabHint(key: String): String = when (key) {
 @Composable
 internal fun AdminIncidentsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
-    var tab by remember { mutableStateOf("under_review") }
-    var list by remember { mutableStateOf<List<IncidentDto>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf(false) }
-    var reload by remember { mutableIntStateOf(0) }
-    var resolveTarget by remember { mutableStateOf<IncidentDto?>(null) }
+    val session by ApiClient.sessionChanges.collectAsState()
+    var tab by remember(session) { mutableStateOf("under_review") }
+    var queue by remember(session) { mutableStateOf<DetourDutyQueue?>(null) }
+    var list by remember(session) { mutableStateOf<List<IncidentDto>>(emptyList()) }
+    var loading by remember(session) { mutableStateOf(true) }
+    var error by remember(session) { mutableStateOf(false) }
+    var reload by remember(session) { mutableIntStateOf(0) }
+    var resolveTarget by remember(session) { mutableStateOf<IncidentDto?>(null) }
+    var dutyTarget by remember(session) { mutableStateOf<DutyTarget?>(null) }
 
-    LaunchedEffect(tab, reload) {
+    LaunchedEffect(tab, queue, reload, session) {
         loading = true; error = false
-        ApiClient.adminIncidents(tab)
-            .onSuccess { list = it }
+        val generation = session
+        val activeQueue = queue
+        val result = ApiClient.adminIncidents(tab, activeQueue, expectedGeneration = generation)
+        if (!isActive || !ApiClient.isCurrentSession(generation)) return@LaunchedEffect
+        result
+            .onSuccess { rows ->
+                list = if (activeQueue == null) rows else rows.filter {
+                    it.type == AGREED_DETOUR_INCIDENT_TYPE && it.detourDutyFollowup != null && it.detourDutyAdmin != null
+                }
+            }
             .onFailure { error = true }
         loading = false
+    }
+
+    fun changeFilter(nextTab: String, nextQueue: DetourDutyQueue?) {
+        if (tab == nextTab && queue == nextQueue) return
+        loading = true
+        list = emptyList()
+        tab = nextTab
+        queue = nextQueue
+    }
+
+    fun readDuty(update: DetourDutyUpdate) {
+        list = list.map { row ->
+            if (row.id == update.id && update.revision >= (row.detourRevision ?: 0)) row.copy(
+                status = update.status, detourRevision = update.revision,
+                detourDutyFollowup = update.followup, detourDutyAdmin = update.admin,
+            ) else row
+        }
     }
 
     fun dial(phone: String) {
@@ -137,13 +171,14 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
                 ) {
                     adminIncidentTabs.forEach { k ->
                         NearbyFilterChip(
-                            adminTabIcon(k), adminTabLabel(k), tab == k,
+                            adminTabIcon(k), adminTabLabel(k), tab == k && queue == null,
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { tab = k }
+                        ) { changeFilter(k, null) }
                     }
                 }
             }
-            item(key = "inc-hint") {
+            item(key = "detour-queues") { DetourDutyQueuePicker(queue) { changeFilter(tab, it) } }
+            if (queue == null) item(key = "inc-hint") {
                 AnimatedContent(targetState = tab, label = "incTabHint") { k ->
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -165,7 +200,9 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
                 list.isEmpty() -> item {
                     AppEmptyState(
                         title = appText("Здесь пусто", "Бында буш"),
-                        text = appText("Споров в этом состоянии сейчас нет.", "Был хәлдәге бәхәстәр әлегә юҡ."),
+                        text = if (queue == null)
+                            appText("Споров в этом состоянии сейчас нет.", "Был хәлдәге бәхәстәр әлегә юҡ.")
+                        else appText("В этой очереди пока нет разборов.", "Был сиратта әлегә тикшереүҙәр юҡ."),
                         icon = Icons.Default.Handshake,
                     )
                 }
@@ -176,6 +213,14 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
                             onCallReporter = { dial(inc.reporterPhone) },
                             onCallRespondent = { dial(inc.respondentPhone) },
                             onResolve = { resolveTarget = inc },
+                            actionsEnabled = !loading && !error,
+                            onDuty = { action ->
+                                val revision = inc.detourRevision
+                                val followup = inc.detourDutyFollowup
+                                val admin = inc.detourDutyAdmin
+                                if (revision != null && followup != null && admin != null)
+                                    dutyTarget = DutyTarget(DetourDutyUpdate(inc.id, inc.status, revision, followup, admin), action)
+                            },
                         )
                     }
                 }
@@ -187,13 +232,32 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
     resolveTarget?.let { target ->
         ResolveIncidentDialog(
             inc = target,
+            session = session,
             onDismiss = { resolveTarget = null },
             onReload = {
-                if (target.isDriverDisruption) { loading = true; list = emptyList() }
+                if (target.isDriverDisruption || target.type == AGREED_DETOUR_INCIDENT_TYPE) {
+                    loading = true
+                    list = emptyList()
+                }
                 resolveTarget = null
                 reload++
             },
         )
+    }
+    dutyTarget?.let { target ->
+        key(target.update.id, target.action, session) {
+            AdminDetourDutyDialog(
+                initial = target.update, action = target.action, session = session,
+                onDismiss = { dutyTarget = null; loading = true; reload++ },
+                onRead = ::readDuty,
+                onSaved = {
+                    readDuty(it)
+                    dutyTarget = null
+                    loading = true
+                    reload++
+                },
+            )
+        }
     }
 }
 
@@ -224,8 +288,12 @@ private fun AdminIncidentCard(
     onCallReporter: () -> Unit,
     onCallRespondent: () -> Unit,
     onResolve: () -> Unit,
+    actionsEnabled: Boolean,
+    onDuty: (DetourDutyAction) -> Unit,
 ) {
     val tone = incidentTone(inc)
+    val detour = inc.type == AGREED_DETOUR_INCIDENT_TYPE
+    val detourOpen = inc.status == "under_review" || inc.status == "appealed"
     AppCard {
         Column {
             Row(
@@ -254,6 +322,9 @@ private fun AdminIncidentCard(
                 )
 
                 inc.detourOwnerAnswer?.let { DetourCaseOwnerAnswerText(it) }
+                if (detour && detourOpen) inc.detourDutyFollowup?.let { followup ->
+                    AdminDetourDutyBlock(followup, inc.detourDutyAdmin, actionsEnabled && inc.detourRevision != null, onDuty)
+                }
                 inc.disruptionAt?.let {
                     Text(appText("Отмена", "Кире алыу") + " · " + formatDepart(it), color = CanonMuted, style = CanonCaption)
                 }
@@ -311,8 +382,11 @@ private fun AdminIncidentCard(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    if (inc.isDriverDisruption) driverDisruptionResolutionLabel(inc.resolution)
-                                    else incidentResolutionLabel(inc.resolution),
+                                    when {
+                                        inc.isDriverDisruption -> driverDisruptionResolutionLabel(inc.resolution)
+                                        detour -> detourCaseResolutionLabel(inc.resolution)
+                                        else -> incidentResolutionLabel(inc.resolution)
+                                    },
                                     color = if (punished) CanonWarn else CanonGreen2,
                                     fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 )
@@ -324,13 +398,16 @@ private fun AdminIncidentCard(
                     }
                 }
 
-                if (inc.status != "closed" && !(inc.isDriverDisruption && inc.status == "resolved")) {
+                val canResolve = if (detour) detourOpen
+                else inc.status != "closed" && !(inc.isDriverDisruption && inc.status == "resolved")
+                if (canResolve) {
                     AppButton(
                         text = if (inc.status == "resolved") appText("Пересмотреть решение", "Ҡарарҙы ҡабат ҡарау")
                         else appText("Принять решение", "Ҡарар ҡабул итеү"),
                         onClick = onResolve,
                         style = if (inc.status == "resolved") AppButtonStyle.Secondary else AppButtonStyle.Primary,
                         icon = Icons.Default.CheckCircle,
+                        enabled = !detour || (actionsEnabled && inc.detourRevision != null),
                     )
                 }
             }
@@ -428,7 +505,7 @@ private fun incidentResolutionLabel(key: String): String = when (key) {
 }
 
 @Composable
-private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onReload: () -> Unit) {
+private fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: () -> Unit, onReload: () -> Unit) {
     val scope = rememberCoroutineScope()
     var resolution by remember { mutableStateOf("") }
     var fault by remember { mutableStateOf("respondent") }
@@ -438,7 +515,9 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRel
     var err by remember { mutableStateOf<String?>(null) }
     var stale by remember { mutableStateOf(false) }
 
-    val refresh = inc.isDriverDisruption && (stale || inc.disruptionRevision == null)
+    val detour = inc.type == AGREED_DETOUR_INCIDENT_TYPE
+    val refresh = (inc.isDriverDisruption && inc.disruptionRevision == null) ||
+        (detour && inc.detourRevision == null) || stale
     val refreshHint = appText("Обнови материалы перед решением.", "Ҡарар алдынан мәғлүмәтте яңырт.")
     val errFallback = appText("Не получилось сохранить решение. Проверь сеть.", "Ҡарарҙы һаҡлап булманы. Селтәрҙе тикшер.")
     val chosen = resolutionOptions.firstOrNull { it.key == resolution }
@@ -451,7 +530,7 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRel
         containerColor = CanonSurface,
         title = {
             Text(
-                if (inc.isDriverDisruption) incidentTypeLabel(inc.type)
+                if (inc.isDriverDisruption || detour) incidentTypeLabel(inc.type)
                 else appText("Решение по спору #${inc.id}", "#${inc.id} бәхәс буйынса ҡарар"),
                 color = CanonText, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp,
             )
@@ -477,7 +556,13 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRel
                 }
                 Text(appText("Что решаем", "Нимә хәл итәбеҙ"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (inc.isDriverDisruption) {
+                    if (detour) {
+                        ChoiceRow(
+                            appText("Подтвердить нарушение", "Ҡағиҙә боҙолоуын раҫларға"),
+                            resolution == DETOUR_VIOLATION_CONFIRMED,
+                        ) { resolution = DETOUR_VIOLATION_CONFIRMED }
+                        ChoiceRow(detourCaseResolutionLabel("dismissed"), resolution == "dismissed") { resolution = "dismissed" }
+                    } else if (inc.isDriverDisruption) {
                         for (key in listOf(DRIVER_DISRUPTION_CONFIRMED, "dismissed")) {
                             ChoiceRow(driverDisruptionResolutionLabel(key), resolution == key) { resolution = key }
                         }
@@ -504,7 +589,7 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRel
                     }
                 }
 
-                if (!inc.isDriverDisruption) {
+                if (!inc.isDriverDisruption && !detour) {
                     Text(appText("Кто виноват", "Кем ғәйепле"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         faultOptions.forEach { f ->
@@ -576,27 +661,41 @@ private fun ResolveIncidentDialog(inc: IncidentDto, onDismiss: () -> Unit, onRel
                 modifier = Modifier.heightIn(min = 48.dp),
                 onClick = action@{
                     if (refresh) { onReload(); return@action }
+                    if (busy || !ApiClient.isCurrentSession(session)) return@action
                     busy = true; err = null
                     scope.launch {
-                        ApiClient.adminResolveIncident(
+                        val result = ApiClient.adminResolveIncident(
                             inc.id,
                             resolution = resolution,
                             fault = when {
-                                !inc.isDriverDisruption -> fault
-                                resolution == DRIVER_DISRUPTION_CONFIRMED -> "respondent"
+                                !inc.isDriverDisruption && !detour -> fault
+                                resolution in setOf(DRIVER_DISRUPTION_CONFIRMED, DETOUR_VIOLATION_CONFIRMED) -> "respondent"
                                 else -> "none"
                             },
                             note = note,
                             strike = chosen?.strike == true,
                             suspendDays = if (resolution == "suspend") suspendDays.toIntOrNull() ?: 3 else null,
                             expectedDisruptionRevision = inc.disruptionRevision.takeIf { inc.isDriverDisruption },
+                            expectedDetourRevision = inc.detourRevision.takeIf { detour },
+                            expectedGeneration = session,
                         )
-                            .onSuccess { onReload() }
-                            .onFailure {
-                                val refusal = it as? ApiException
-                                stale = inc.isDriverDisruption && refusal?.status == 409
-                                err = refusal?.message ?: errFallback
+                        if (!isActive || !ApiClient.isCurrentSession(session)) return@launch
+                        result.onSuccess { onReload() }.onFailure {
+                            val refusal = it as? ApiException
+                            stale = (inc.isDriverDisruption || detour) && refusal?.status == 409
+                            if (detour && (refusal == null || refusal.status >= 500)) {
+                                val fresh = ApiClient.getIncident(inc.id, expectedGeneration = session).getOrNull()
+                                if (!isActive || !ApiClient.isCurrentSession(session)) return@launch
+                                if (fresh?.status == "resolved" && fresh.resolution == resolution &&
+                                    fresh.resolutionNote == note.trim()
+                                ) {
+                                    onReload()
+                                    return@launch
+                                }
+                                stale = fresh == null || fresh.detourRevision != inc.detourRevision
                             }
+                            err = refusal?.message ?: errFallback
+                        }
                         busy = false
                     }
                 },

@@ -5440,6 +5440,8 @@ object ApiClient {
             detourRevision = detourRevision(),
             detourOwnerAnswer = optJSONObject("detour_owner_answer")?.detourCaseOwnerAnswer(),
             detourOwnerAnswerTarget = optJSONObject("detour_owner_answer_target")?.detourOwnerAnswerTarget(),
+            detourDutyFollowup = optJSONObject("detour_followup")?.let { runCatching { it.detourDutyFollowup() }.getOrNull() },
+            detourDutyAdmin = optJSONObject("detour_followup_admin")?.let { runCatching { it.detourDutyAdmin() }.getOrNull() },
         )
     }
 
@@ -5539,19 +5541,48 @@ object ApiClient {
         callMultipart("/upload/evidence", bytes, ext, "evidence.$ext", expectedGeneration = expectedGeneration).map { it.optString("url") }
 
     /** Админ: очередь споров. status: open|awaiting_response|under_review|appealed|resolved|closed. */
-    suspend fun adminIncidents(status: String? = null): Result<List<IncidentDto>> =
-        call("GET", "/admin/incidents" + (if (status.isNullOrBlank()) "" else "?status=$status"), null, auth = true)
-            .map { obj ->
-                val arr = obj.optJSONArray("items") ?: JSONArray()
-                (0 until arr.length()).map { arr.getJSONObject(it).toIncidentDto() }
+    internal suspend fun adminIncidents(
+        status: String? = null, queue: DetourDutyQueue? = null, expectedGeneration: Long? = null,
+    ): Result<List<IncidentDto>> {
+        val filter = when {
+            queue != null -> "?detour_queue=${queue.wire}"
+            !status.isNullOrBlank() -> "?status=$status"
+            else -> ""
+        }
+        return call("GET", "/admin/incidents$filter", null, auth = true, expectedGeneration = expectedGeneration,
+            freshRead = expectedGeneration != null).mapCatching { obj ->
+            val arr = obj.getJSONArray("items")
+            (0 until arr.length()).map { arr.getJSONObject(it).toIncidentDto() }
+        }
+    }
+
+    internal suspend fun getDetourDuty(id: Int, session: Long): Result<DetourDutyUpdate> =
+        call("GET", "/admin/incidents/$id/detour-followup", null, auth = true, expectedGeneration = session,
+            freshRead = true).mapCatching { it.detourDutyUpdate(id) }
+
+    internal suspend fun getDetourDutyReserves(id: Int, session: Long): Result<List<DetourDutyReserve>> =
+        call("GET", "/admin/incidents/$id/detour-reserves", null, auth = true, expectedGeneration = session,
+            freshRead = true, arrayResponse = true).mapCatching { obj ->
+            val reserves = obj.getJSONArray("items")
+            (0 until reserves.length()).map { index ->
+                val reserve = reserves.getJSONObject(index)
+                DetourDutyReserve(reserve.getInt("id"), reserve.getString("name"))
             }
+        }
+
+    internal suspend fun updateDetourDuty(
+        id: Int, revision: Int, command: DetourDutyCommand, session: Long,
+    ): Result<DetourDutyUpdate> =
+        call("POST", "/admin/incidents/$id/detour-followup", command.body(revision), auth = true,
+            expectedGeneration = session, singleAttemptMutation = true, retryOnNetwork = false,
+            withoutAuthReplay = true).mapCatching { it.detourDutyUpdate(id) }
 
     /** Админ: решение по спору. Для позднего срыва сервер проверяет версию материалов. */
     suspend fun adminResolveIncident(
         id: Int, resolution: String, fault: String, note: String,
         compensationKop: Int = 0, strike: Boolean = false, suspendDays: Int? = null,
         excludeRating: Boolean = false, shield: Boolean = false,
-        expectedDisruptionRevision: Int? = null,
+        expectedDisruptionRevision: Int? = null, expectedDetourRevision: Int? = null, expectedGeneration: Long? = null,
     ): Result<IncidentDto> {
         val body = JSONObject()
             .put("resolution", resolution).put("fault", fault).put("note", note.take(2000))
@@ -5559,7 +5590,10 @@ object ApiClient {
             .put("exclude_rating", excludeRating).put("shield", shield)
         if (suspendDays != null) body.put("suspend_days", suspendDays)
         if (expectedDisruptionRevision != null) body.put("expected_disruption_revision", expectedDisruptionRevision)
-        return call("POST", "/admin/incidents/$id/resolve", body, auth = true).map { it.toIncidentDto() }
+        if (expectedDetourRevision != null) body.put("expected_detour_revision", expectedDetourRevision)
+        return call("POST", "/admin/incidents/$id/resolve", body, auth = true, expectedGeneration = expectedGeneration,
+            singleAttemptMutation = expectedDetourRevision != null, retryOnNetwork = expectedDetourRevision == null,
+            withoutAuthReplay = expectedDetourRevision != null).map { it.toIncidentDto() }
     }
 
     /** Админ: закрыть посылку вручную (разобрали спор офлайн).
