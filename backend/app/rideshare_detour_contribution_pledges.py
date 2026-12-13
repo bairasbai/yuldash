@@ -28,7 +28,7 @@ class DetourContributionPledge:
     maximum_rubles: int
 
 
-def _member_pledge(
+def read_member_pledge_under_locks(
     session: Session, ride: Ride, booking: Booking, members: tuple[OpenDetourMember, ...], now: datetime,
 ) -> DetourContributionPledge | None:
     terms = rideshare_detour.agreements(booking)
@@ -87,7 +87,7 @@ def read_detour_contribution_pledges_under_locks(
         booking = bookings.get(booking_id)
         if booking is None or booking.id != booking_id or booking.ride_id != ride.id:
             return None
-        pledge = _member_pledge(session, ride, booking, tuple(pair), now)
+        pledge = read_member_pledge_under_locks(session, ride, booking, tuple(pair), now)
         if pledge is None:
             return None
         pledges.append(pledge)

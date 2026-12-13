@@ -32,6 +32,7 @@ from ..rideshare_detour_cap_driver import (
 )
 from ..rideshare_detour_cap_receipt import read_detour_cap_receipt
 from ..rideshare_detour_contribution_read import read_fixed_detour_contributions_under_locks
+from ..rideshare_detour_cover_consent import cover_consent_enabled, cover_shortfall
 from ..rideshare_detour_shortfall_cancel import is_available_under_locks as detour_shortfall_cancel_available
 from ..rideshare_detour_shortfall_junction import shortfall_junction_choice_enabled
 from ..rideshare_detour_joint_pending import joint_detour_cap_enabled
@@ -140,6 +141,9 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     if read_contributions:
         contributions = read_fixed_detour_contributions_under_locks(session, ride, booking, config=config)
         state["contributions"] = [result.public_state() for result in contributions]
+        if (passenger and cover_consent_enabled(session, config) and cover_consent_enabled(session, settings)
+                and cover_shortfall(contributions, terms) is not None):
+            state["shortfall_cover_consent_enabled"] = True
         if detour_shortfall_cancel_available(session, ride, booking, user.id, config=config, results=contributions):
             state["shortfall_cancel_available"] = True
         if (passenger and shortfall_junction_choice_enabled(session, config)

@@ -46,6 +46,7 @@ class Scope(str, Enum):
     BOOKING_CANCEL = "booking.cancel"
     BOOKING_DETOUR_SHORTFALL_CANCEL = "booking.detour_shortfall_cancel"
     BOOKING_DETOUR_SHORTFALL_JUNCTION = "booking.detour_shortfall_junction"
+    BOOKING_DETOUR_SHORTFALL_COVER = "booking.detour_shortfall_cover"
     BOOKING_NO_SHOW = "booking.no_show"
     BOOKING_DRIVER_STATUS = "booking.driver_status"
     BOOKING_TRIP_STATUS = "booking.trip_status"
@@ -199,6 +200,13 @@ def _current(session: Session, owner_id: int, receipt: CommandReceipt) -> dict |
         return None
     if owner_id not in (booking.passenger_id, ride.driver_id) or is_blocked(session, booking.passenger_id, ride.driver_id):
         raise _denied()
+    if receipt.scope == Scope.BOOKING_DETOUR_SHORTFALL_COVER.value:
+        from .rideshare_detour_cover_consent import read_cover_consent
+
+        if booking.passenger_id != owner_id:
+            raise _denied()
+        consent = read_cover_consent(session, booking, owner_id, payload_hash=receipt.payload_hash)
+        return {"accepted": True, "terms_key": consent.terms_key} if consent is not None else None
     if receipt.scope == Scope.BOOKING_DETOUR_OWNER_RESPONSE.value:
         from .rideshare_detour_owner_response import read_receipt
 
@@ -247,7 +255,7 @@ def _view(session: Session, owner_id: int, receipt: CommandReceipt | None) -> di
         result_code = "idempotency_result_gone"
     view = dict(state=receipt.state, scope=receipt.scope, ref_kind=receipt.ref_kind,
                 ref_id=receipt.ref_id, result_code=result_code, current=current)
-    if receipt.scope == Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION.value:
+    if receipt.scope in (Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION.value, Scope.BOOKING_DETOUR_SHORTFALL_COVER.value):
         view.update(target_id=receipt.target_id, payload_hash=receipt.payload_hash)
     if receipt.state == "rejected" and receipt.result_code == "booking_traveler_conflict":
         booking_id = _visible_conflict_booking_id(session, owner_id, receipt)
