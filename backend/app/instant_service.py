@@ -923,6 +923,9 @@ def car_freeing_up_near(session: Session, lat: float, lng: float,
         ride_min = max(float(o.eta_min or 0.0), 1.0)
         if o.status == S.onboard and o.onboard_at is not None:
             left = ride_min - (now - o.onboard_at).total_seconds() / 60.0
+            # Просроченный прогноз не означает, что машина освободится через минуту.
+            if left <= 0:
+                continue
         else:
             # Ещё не посадил: к дороге с пассажиром добавляем время на саму подачу.
             left = ride_min + float(settings.pickup_wait_before_onboard_min)
@@ -1447,10 +1450,9 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
         "option_catalog": [
             {"code": code, "price": cc.option_price_rub(code)} for code in cc.OPTIONS
         ],
-        # «Сюда уже едет машина — подождёшь, и подача будет не нужна». Считаем только когда
-        # подача вообще чего-то стоит: иначе нечего экономить и незачем просить ждать.
+        # Текущая поездка другой машины ничего не говорит о подаче при предзаказе.
         "pickup_wait_hint": (pickup_wait_hint(session, frm[0], frm[1], pickup_fee, now)
-                             if pickup_fee > 0 else None),
+                             if when is None and pickup_fee > 0 else None),
         "pickup_note": pickup_note(pickup_fee, pickup_road, pickup_pending,
                                    int(getattr(t, "pickup_max_rub", 0) or 0),
                                    enroute=enroute, full_fee=pickup_full),
