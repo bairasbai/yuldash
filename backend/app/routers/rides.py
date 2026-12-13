@@ -892,6 +892,7 @@ def _driver_edit_response(ride: Ride, session: Session, *, has_bookings: bool) -
 
 @router.get("/rides", response_model=List[RideOut])
 def search_rides(
+    response: Response,
     from_city: Optional[str] = Query(None, max_length=stop_search.NAME_MAX),
     to_city: Optional[str] = Query(None, max_length=stop_search.NAME_MAX),
     category: Optional[RideCategory] = None,
@@ -906,6 +907,7 @@ def search_rides(
     user: Optional[User] = Depends(current_user_optional),   # есть токен → прячем заблокированных
     session: Session = Depends(get_session),
 ):
+    response.headers["Cache-Control"] = "private, no-store"
     # Горячий путь: дефолтный вызов без фильтров (его шлют ВСЕ на карте/вкладке поездок).
     # Кешируем в Redis на 20с → снимаем нагрузку с БД при наплыве. Фильтрованные запросы (реже) — мимо кеша.
     # Кеш хранит топ-DEFAULT_FEED_LIMIT (v2; v1 хранил всё и на 11k поездок стоил ~400мс/запрос);
@@ -1420,6 +1422,7 @@ _NEAR_SHAPE_AT = 3
 
 @router.get("/rides/near")
 def rides_near(
+    response: Response,
     from_city: Optional[str] = Query(None, max_length=stop_search.NAME_MAX),
     to_city: Optional[str] = Query(None, max_length=stop_search.NAME_MAX),
     lat: Optional[float] = None,
@@ -1439,6 +1442,7 @@ def rides_near(
     """Ближайшие поездки по маршруту клиента, отсортированы по времени выезда (ранняя — первой).
     Если переданы координаты клиента (lat/lng) — добавляем дистанцию до точки выезда и (опц.) фильтр по радиусу.
     Сценарий: водитель отменил/сломался → клиент видит ближайшую по времени машину на своём маршруте и уезжает."""
+    response.headers["Cache-Control"] = "private, no-store"
     # Уже уехавшие (выезд раньше чем RIDE_PAST_GRACE_HOURS назад) — как в общей ленте `/rides`: ночная
     # уборка закрывает их не сразу, а бронь на них всё равно получит «поездка уже уехала» (сквозной
     # проход волны 1, 16.10.2026).
@@ -2211,8 +2215,9 @@ def get_return_template(ride_id: int, user: User = Depends(current_user),
 
 
 @router.get("/rides/{ride_id}", response_model=RideOut)
-def get_ride(ride_id: int, user: Optional[User] = Depends(current_user_optional),
+def get_ride(ride_id: int, response: Response, user: Optional[User] = Depends(current_user_optional),
              session: Session = Depends(get_session)):
+    response.headers["Cache-Control"] = "private, no-store"
     ride = session.get(Ride, ride_id)
     if not ride:
         raise herr(404, "Поездка не найдена", "Сәфәр табылманы")

@@ -359,7 +359,7 @@ class BookIn(BaseModel):
     # 409 price_changed. Старый клиент без неё — бронь по актуальной цене участка под замком.
     expected_price: Optional[int] = None
     expected_booking_mode: Optional[Literal["instant", "manual"]] = None
-    expected_codriver_version: Optional[int] = Field(default=None, ge=0)
+    expected_codriver_version: StrictInt | None = Field(default=None, ge=0)
     # RS-03 А: точное место встречи/высадки по желанию (точка на карте, ориентир, пояснение).
     # Не прислали — как раньше (место = остановка/начало/конец). Проверка — до списания мест.
     meeting: Optional[meeting_points.MeetingIn] = None

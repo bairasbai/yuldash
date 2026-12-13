@@ -335,14 +335,22 @@ def test_accepted_crew_is_public_without_contacts_but_existing_booking_survives_
     route = {"from_city": SIBAY, "to_city": KUSEEVO}
     direct = client.get(f"/rides/{ride_id}")
     assert direct.status_code == 200, direct.text
+    assert direct.headers["Cache-Control"] == "private, no-store"
     expected_driver = {"name": "Имя второго", "verified": True}
     assert direct.json()["codriver"] == expected_driver
     assert direct.json()["driver_name"] == "Имя основного"
     assert second["phone"] not in direct.text and key not in direct.text
-    assert next(row for row in client.get("/rides", params=route).json() if row["id"] == ride_id)["codriver"] == expected_driver
-    near = client.get("/rides/near", params=route).json()
+    market = client.get("/rides", params=route)
+    assert market.headers["Cache-Control"] == "private, no-store"
+    assert next(row for row in market.json() if row["id"] == ride_id)["codriver"] == expected_driver
+    results = client.get("/rides/near", params=route)
+    assert results.headers["Cache-Control"] == "private, no-store"
+    near = results.json()
     assert next(row for row in near["items"] if row["id"] == ride_id)["codriver"] == expected_driver
 
+    mistyped_consent = client.post("/bookings", headers=passenger["auth"],
+                                   json={"ride_id": ride_id, "expected_codriver_version": True})
+    assert mistyped_consent.status_code == 422
     passenger_booking = client.post("/bookings", headers=passenger["auth"], json={
         "ride_id": ride_id, "expected_codriver_version": direct.json()["codriver_crew_version"],
     })
