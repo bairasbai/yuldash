@@ -28,7 +28,13 @@ class TaxiDriverCompletedGuestTest {
 
     private val ratings = mutableListOf<Triple<Int, Int, String>>()
 
-    private fun mount(language: AppLanguage, dark: Boolean, other: Boolean, hasBreakdown: Boolean = true) {
+    private fun mount(
+        language: AppLanguage,
+        dark: Boolean,
+        other: Boolean,
+        hasBreakdown: Boolean = true,
+        canRate: Boolean = true,
+    ) {
         val order = InstantOrderDto(
             id = 42, status = "done", role = "driver",
             fromLat = 0.0, fromLng = 0.0, toLat = 0.0, toLng = 0.0,
@@ -37,7 +43,7 @@ class TaxiDriverCompletedGuestTest {
             driverId = 19, offerExpiresAt = null, cancelBy = "", cancelReason = "", surgeK = 1.0,
             waitingStartedAt = null, waitingFeeKop = 0, cancelFeeKop = 0, noShow = false,
             waitFreeMin = 3, waitFeeRubPerMin = 7, noShowAt = null, cancelFeeNowKop = 0,
-            canRate = true, // Старый ответ сервера разрешал оценку даже для гостя.
+            canRate = canRate,
             passengerRating = 4.9, passengerTrips = 48, driverName = "", driverCar = "",
             driverVerified = false, driverRating = 0.0, driverPhone = "", passengerPhone = "",
             passengerName = if (other) "Тестовый гость" else "Тестовый пассажир", forOther = other,
@@ -80,7 +86,17 @@ class TaxiDriverCompletedGuestTest {
         compose.runOnIdle { assertEquals(listOf(Triple(42, 2, "late")), ratings) }
     }
 
+    @Test fun directPassengerCannotBeRatedWhenServerClosesRatingWindow() {
+        mount(AppLanguage.Ru, dark = false, other = false, canRate = false)
+        compose.onNodeWithText("Тестовый пассажир").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("2 звезды", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Отправить оценку").assertDoesNotExist()
+        compose.onNodeWithText("Чек и детали").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, ratings.size) }
+    }
+
     @Test fun guestDoesNotInheritBookerRating() {
+        // Старый ответ сервера мог разрешать оценку даже для гостя.
         mount(AppLanguage.Ru, dark = true, other = true)
         compose.onNodeWithText("Заказ для другого человека").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Тестовый гость").assertIsDisplayed()

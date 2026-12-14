@@ -125,6 +125,7 @@ class TaxiDriverCompletedInstrumentedTest {
         waitFeeRubPerMin = 5,
         noShowAt = null,
         cancelFeeNowKop = 0,
+        canRate = true, // Недавно завершённая обычная поездка.
         passengerRating = 4.9,
         passengerTrips = 38,
         driverName = "Ильдар",
