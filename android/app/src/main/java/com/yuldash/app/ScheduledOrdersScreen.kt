@@ -1,10 +1,10 @@
 package com.yuldash.app
 
 // «Мои предзаказы» — такси «на время» (scheduled). Список моих будущих заказов:
-//   • route + время подачи + обратный отсчёт («через 2 ч 10 мин» / «пора ехать»);
+//   • route + время подачи + обратный отсчёт («через 2 ч 10 мин» / «время подошло»);
 //   • «Начать поиск сейчас» (activate → обычный экран поиска) и «Отменить».
-// Автодиспетчинг работает на сервере: taxi_worker активирует заказ ко времени, даже если приложение
-// закрыто. Экран дополнительно подхватывает уже активированный заказ из истории и ведёт в живой поиск.
+// Сервер может активировать предзаказ, даже когда приложение закрыто. Экран подхватывает
+// подтверждённый поиск из истории и не выдаёт наступление времени за начало поиска.
 // Все состояния: загрузка, пусто, ошибка+повтор, busy-guard и подтверждение отмены.
 
 import android.widget.Toast
@@ -235,7 +235,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                     }
                     if (data.scheduled.isNotEmpty()) {
                         item {
-                            Text(appText("Ждут своего времени", "Ваҡытын көтә"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                            Text(appText("Предзаказы", "Алдан заказдар"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp,
                                 modifier = Modifier.padding(top = if (data.activated.isNotEmpty()) 4.dp else 0.dp))
                         }
                         items(data.scheduled, key = { it.id }) { order ->
@@ -324,13 +324,14 @@ private fun ScheduledOrderCard(
     onActivate: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val ready = isScheduleReady(order.scheduledAt, nowMs)
+    val minutes = scheduledMinutesUntil(order.scheduledAt, nowMs)
+    val near = minutes != null && minutes in 1L..5L
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = CanonSurface),
         shape = CanonCardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card),
-        border = if (ready) BorderStroke(1.5.dp, CanonGreen2) else null,
+        border = if (near) BorderStroke(1.5.dp, CanonGreen2) else null,
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RouteLine(order)
@@ -338,7 +339,10 @@ private fun ScheduledOrderCard(
                 Icon(Icons.Default.Schedule, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
                 Text(order.scheduledAt?.let { formatDepart(it) } ?: "—", color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                CountdownChip(order.scheduledAt, nowMs)
+                CountdownChip(minutes)
+            }
+            if (minutes == 0L) {
+                Text(appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған."), color = CanonMuted)
             }
             if (order.priceEstimate > 0) {
                 Text(appText("≈ ${order.priceEstimate} ₽ · цену уточним при подаче", "≈ ${order.priceEstimate} ₽ · хаҡты килгәндә асыҡлайбыҙ"),
@@ -415,12 +419,10 @@ private fun activatedScheduledTitle(status: String): String = when (status) {
 }
 
 @Composable
-private fun CountdownChip(iso: String?, nowMs: Long) {
-    val minutes = minutesUntil(iso, nowMs)
-    val ready = minutes != null && minutes <= 0
+private fun CountdownChip(minutes: Long?) {
     val label = when {
         minutes == null -> appText("на время", "ваҡытҡа")
-        ready -> appText("пора", "ваҡыт")
+        minutes == 0L -> appText("Время подошло", "Ваҡыт етте")
         minutes < 60 -> appText("через $minutes мин", "$minutes мин эсендә")
         else -> {
             val h = minutes / 60; val m = minutes % 60
@@ -429,24 +431,20 @@ private fun CountdownChip(iso: String?, nowMs: Long) {
         }
     }
     Surface(
-        color = if (ready) CanonMint else CanonBg,
+        color = CanonBg,
         shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, if (ready) CanonGreen2 else CanonBorder),
+        border = BorderStroke(1.dp, CanonBorder),
     ) {
-        Text(label, color = if (ready) CanonGreen2 else CanonMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        Text(label, color = CanonMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
     }
 }
 
 // ---------- Разбор времени подачи (ISO) ----------
-/** Минуты до времени подачи (может быть отрицательным = уже пора). null = не удалось разобрать. */
-private fun minutesUntil(iso: String?, nowMs: Long): Long? {
-    val ms = parseIsoMs(iso) ?: return null
-    return (ms - nowMs) / 60_000L
-}
-private fun isScheduleReady(iso: String?, nowMs: Long): Boolean {
-    val m = minutesUntil(iso, nowMs) ?: return false
-    return m <= 5   // за 5 минут до подачи подсвечиваем карточку «пора»
+/** Положительное время округляем вверх; 0 означает, что время подошло. */
+internal fun scheduledMinutesUntil(iso: String?, nowMs: Long): Long? {
+    val remaining = (parseIsoMs(iso) ?: return null) - nowMs
+    return if (remaining <= 0L) 0L else (remaining - 1L) / 60_000L + 1L
 }
 /** ISO → epoch ms. Терпимо к 'Z', смещению и «наивному» локальному времени (без зоны). */
 private fun parseIsoMs(iso: String?): Long? {

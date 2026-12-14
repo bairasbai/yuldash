@@ -3,7 +3,7 @@
 //  (зеркало android/ScheduledOrdersScreen.kt и backend routers/instant.py:
 //  GET /instant/scheduled, activate, cancel).
 //
-//  • маршрут + время подачи + обратный отсчёт («через 2 ч 10 мин» / «пора»);
+//  • маршрут + время подачи + обратный отсчёт («через 2 ч 10 мин» / «время подошло»);
 //  • «Начать поиск сейчас» (activate → живой поиск) и «Отменить» с подтверждением;
 //  • «Пора ехать» — уже активированные ко времени (сервер сам перевёл в поиск),
 //    в том числе подхваченные из истории заказов;
@@ -38,11 +38,11 @@ export function shouldShowActivatedScheduled(status: string, scheduledAt: string
   return !terminal || waitingQueue;
 }
 
-/** Минуты до подачи (отрицательные = уже пора); null — время не разобрать. */
+/** Положительное время округляем вверх; 0 означает, что время подошло. */
 function minutesUntil(iso: string | null, nowMs: number): number | null {
   const ms = serverMs(iso);
   if (Number.isNaN(ms)) return null;
-  return Math.floor((ms - nowMs) / 60_000);
+  return Math.max(0, Math.ceil((ms - nowMs) / 60_000));
 }
 
 /** «13.09, 08:30» — formatDepart из приложения: местное время человека. */
@@ -53,20 +53,18 @@ function formatDepart(iso: string | null): string {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}, ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function CountdownChip({ iso, nowMs }: { iso: string | null; nowMs: number }) {
+function CountdownChip({ minutes }: { minutes: number | null }) {
   const { appText } = useLang();
-  const minutes = minutesUntil(iso, nowMs);
-  const ready = minutes != null && minutes <= 0;
   let label: string;
   if (minutes == null) label = appText("на время", "ваҡытҡа");
-  else if (ready) label = appText("пора", "ваҡыт");
+  else if (minutes === 0) label = appText("Время подошло", "Ваҡыт етте");
   else if (minutes < 60) label = appText(`через ${minutes} мин`, `${minutes} мин эсендә`);
   else {
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
     label = m === 0 ? appText(`через ${h} ч`, `${h} сәғәт эсендә`) : appText(`через ${h} ч ${m} мин`, `${h} сәғәт ${m} мин эсендә`);
   }
-  return <span className={"sched-chip" + (ready ? " is-ready" : "")}>{label}</span>;
+  return <span className="sched-chip">{label}</span>;
 }
 
 export default function ScheduledOrdersScreen() {
@@ -184,7 +182,7 @@ export default function ScheduledOrdersScreen() {
         <MobilityScreenIntro
           mode="taxi"
           title={appText("Такси к нужному времени", "Кәрәкле ваҡытҡа такси")}
-          subtitle={appText("Поиск запустится автоматически ко времени подачи.", "Эҙләү килеү ваҡытына автоматик башланыр.")}
+          subtitle={appText("Здесь можно проверить или отменить предзаказ.", "Алдан заказды бында тикшерергә йәки кире алырға мөмкин.")}
           badge={appText("Предзаказ", "Алдан заказ")}
         />
 
@@ -243,18 +241,23 @@ export default function ScheduledOrdersScreen() {
 
             {rows.length > 0 && (
               <>
-                <h2 className="sched__title">{appText("Ждут своего времени", "Ваҡытын көтә")}</h2>
+                <h2 className="sched__title">{appText("Предзаказы", "Алдан заказдар")}</h2>
                 {rows.map((o) => {
                   const minutes = minutesUntil(o.scheduled_at, nowMs);
-                  const ready = minutes != null && minutes <= 5; // за 5 минут до подачи — «пора»
+                  const near = minutes != null && minutes > 0 && minutes <= 5;
                   return (
-                    <article key={o.id} className={"sched-card" + (ready ? " is-ready" : "")}>
+                    <article key={o.id} className={"sched-card" + (near ? " is-ready" : "")}>
                       <RouteTimeline from={o.from_text} to={o.to_text} compact />
                       <div className="sched-card__when">
                         <IconClock size={18} />
                         <strong>{formatDepart(o.scheduled_at)}</strong>
-                        <CountdownChip iso={o.scheduled_at} nowMs={nowMs} />
+                        <CountdownChip minutes={minutes} />
                       </div>
+                      {minutes === 0 && (
+                        <p className="sched-card__price">
+                          {appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.")}
+                        </p>
+                      )}
                       {o.price_estimate > 0 && (
                         <p className="sched-card__price">
                           {appText(`≈ ${o.price_estimate} ₽ · цену уточним при подаче`, `≈ ${o.price_estimate} ₽ · хаҡты килгәндә асыҡлайбыҙ`)}

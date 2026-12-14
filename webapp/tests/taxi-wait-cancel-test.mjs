@@ -51,3 +51,26 @@ assert.ok(screen.includes('list.find(passengerOrderIsActive)'));
 assert.ok(screen.includes('onCancelled={onCancelled} onNewOrder={onNewOrder}'));
 console.log('✓ wait → отмена; отмена до нового заказа; двойной тап; ошибка сохраняет очередь; восстановление активной очереди и истечение срока');
 delete globalThis.__waitCard;
+
+// Предзаказ остаётся доступен для отмены, но наступление времени не доказывает поиск.
+const scheduledScreen = readFileSync(new URL("../src/screens/ScheduledOrdersScreen.tsx", import.meta.url), "utf8");
+const clock = scheduledScreen.match(/function minutesUntil\([\s\S]*?\n\}/)?.[0];
+assert.ok(clock);
+const { code } = await transform(
+  "const serverMs = iso => iso == null ? NaN : Date.parse(iso);\n" + clock + "\nexport { minutesUntil };",
+  { loader: "ts", format: "esm" },
+);
+const { minutesUntil } = await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
+const now = Date.parse("2026-12-14T12:00:00Z");
+for (const [timestamp, minutes] of [
+  ["2026-12-14T12:00:00.001Z", 1],
+  ["2026-12-14T12:05:00Z", 5],
+  ["2026-12-14T12:05:00.001Z", 6],
+  ["2026-12-14T12:00:00Z", 0],
+  ["2026-12-14T11:59:59Z", 0],
+  ["invalid", null],
+  [null, null],
+]) assert.equal(minutesUntil(timestamp, now), minutes, String(timestamp));
+assert.doesNotMatch(scheduledScreen, /Поиск запустится автоматически ко времени подачи/);
+assert.match(scheduledScreen, /minutes === 0 &&[\s\S]{0,220}appText\("Поиск машины пока не подтверждён\.", "Машина эҙләү әлегә раҫланмаған\."\)/);
+console.log("✓ предзаказ: граница времени, нет обещания поиска до подтверждения, RU/BA");
