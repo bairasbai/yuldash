@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchTaxiReceipt,
   markCashReceived,
@@ -40,6 +40,14 @@ import {
   IconWarn,
 } from "../components/Icons";
 import { formatWhen, kopExactLabel, payMethodLabel } from "../utils/format";
+
+// В старом чеке нет сведений о госте: это не разрешение оценивать заказчика.
+function canRateReceipt(r: TaxiReceipt, id: number): boolean {
+  if (r.order_id !== id) return false;
+  return r.role === "passenger" || (r.role === "driver"
+    && "for_other" in r && r.for_other === false
+    && "can_rate" in r && r.can_rate === true);
+}
 
 type State =
   | { kind: "loading" }
@@ -108,6 +116,7 @@ export default function TaxiReceiptScreen() {
   // сам их включил. null = сервер ещё не ответил или чаевые выключены.
   const [tip, setTip] = useState<TipInfo | null>(null);
   // Оценка второй стороны прямо из чека (TaxiReceiptCompactRating).
+  const [owner] = useState(getSessionGeneration);
   const [stars, setStars] = useState(0);
   const [pendingStar, setPendingStar] = useState(0);
   const [rateBusy, setRateBusy] = useState(false);
@@ -216,7 +225,7 @@ export default function TaxiReceiptScreen() {
   }
 
   async function rate(r: TaxiReceipt, value: number) {
-    if (rateBusy) return;
+    if (rateBusy || owner !== getSessionGeneration() || !canRateReceipt(r, id)) return;
     setPendingStar(value);
     setRateBusy(true);
     try {
@@ -399,27 +408,29 @@ export default function TaxiReceiptScreen() {
             </section>
 
             {/* ─── Оценка второй стороны ─── */}
-            <div className="rcpt-rate">
-              <span>{isDriver ? appText("Оценить пассажира", "Пассажирҙы баһалау") : appText("Оценить водителя", "Йөрөтөүсене баһалау")}</span>
-              <div className="rcpt-rate__stars" role="radiogroup">
-                {[1, 2, 3, 4, 5].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    role="radio"
-                    aria-checked={shownStars === v}
-                    aria-label={String(v)}
-                    className={"rcpt-rate__star" + (v <= shownStars ? " is-on" : "")}
-                    disabled={rateBusy}
-                    onClick={() => rate(r, v)}
-                  >
-                    <IconStar size={34} />
-                  </button>
-                ))}
+            {owner === getSessionGeneration() && canRateReceipt(r, id) && (
+              <div className="rcpt-rate">
+                <span>{isDriver ? appText("Оценить пассажира", "Пассажирҙы баһалау") : appText("Оценить водителя", "Йөрөтөүсене баһалау")}</span>
+                <div className="rcpt-rate__stars" role="radiogroup">
+                  {[1, 2, 3, 4, 5].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="radio"
+                      aria-checked={shownStars === v}
+                      aria-label={String(v)}
+                      className={"rcpt-rate__star" + (v <= shownStars ? " is-on" : "")}
+                      disabled={rateBusy}
+                      onClick={() => rate(r, v)}
+                    >
+                      <IconStar size={34} />
+                    </button>
+                  ))}
+                </div>
+                {stars > 0 && !rateErr && <small className="rcpt-rate__ok">{appText("Твоя оценка сохранена", "Һинең баһаң һаҡланды")}</small>}
+                {rateErr && <small className="rcpt-rate__err">{rateErr}</small>}
               </div>
-              {stars > 0 && !rateErr && <small className="rcpt-rate__ok">{appText("Твоя оценка сохранена", "Һинең баһаң һаҡланды")}</small>}
-              {rateErr && <small className="rcpt-rate__err">{rateErr}</small>}
-            </div>
+            )}
 
             {/* ─── Ещё можно ─── */}
             <strong className="rcpt-more">{appText("Ещё можно", "Тағы мөмкин")}</strong>

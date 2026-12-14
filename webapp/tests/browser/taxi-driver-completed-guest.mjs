@@ -36,13 +36,17 @@ async function run(browser, lang, theme, forOther, hasBreakdown) {
   const page = await context.newPage();
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
   const writes = [];
+  const ratings = [];
+  const legacyReceipt = forOther && !hasBreakdown;
+  const closedWindow = !forOther && !hasBreakdown;
   let order = {
     id: 701, status: "onboard", role: "driver", category: "standard", payment_method: "cash",
     from_text: "Точка теста А", to_text: "Точка теста Б", distance_km: 7, eta_min: 20, price_estimate: 300,
     passenger_name: forOther ? "Тестовый гость" : "Тестовый пассажир", passenger_phone: "",
     for_other: forOther, passenger_rating: 4.9, passenger_trips: 48,
     driver_gross_kop: hasBreakdown ? 30000 : 0, driver_fee_kop: 4500, driver_net_kop: 25500, passenger_price_kop: 30000,
-    can_rate: true, my_stars: 0, paid: false, promo_discount_kop: 0,
+    // Simulate a legacy server: the booker can still be rated, even for a guest.
+    can_rate: true, my_stars: forOther && !hasBreakdown ? 2 : 0, paid: false, promo_discount_kop: 0,
   };
   try {
     await context.addInitScript(({ lang, theme, token }) => {
@@ -63,6 +67,16 @@ async function run(browser, lang, theme, forOther, hasBreakdown) {
       const path = url.pathname.slice(api.length);
       if (path === "/me" || path === "/me/update") return route.fulfill({ json: reads["/me"] });
       if (method === "GET" && Object.hasOwn(reads, path)) return route.fulfill({ json: reads[path] });
+      if (method === "GET" && path === "/instant/orders/701/receipt") {
+        return route.fulfill({ json: {
+          order_id: 701, role: "driver", from_text: order.from_text, to_text: order.to_text,
+          amount: 300, amount_kop: 30000, price_kop: 30000, waiting_fee_kop: 0, promo_discount_kop: 0,
+          payment_method: "cash", paid: false, driver_name: "Тестовый водитель", driver_verified: true,
+          my_stars: ratings[0]?.stars ?? order.my_stars,
+          ...(!legacyReceipt && { for_other: forOther }),
+          ...((!legacyReceipt || theme === "dark") && { can_rate: !closedWindow }),
+        } });
+      }
       if (method === "GET" && path === "/instant/orders/701") return route.fulfill({ json: order });
       if (method === "POST" && path === "/instant/presence") return route.fulfill({ json: { ok: true } });
       if (method === "GET") return route.fulfill({ json: [] });
@@ -70,6 +84,10 @@ async function run(browser, lang, theme, forOther, hasBreakdown) {
       if (method === "POST" && path === "/instant/orders/701/done") {
         order = { ...order, status: "done", price_final: 300 };
         return route.fulfill({ json: order });
+      }
+      if (method === "POST" && path === "/instant/orders/701/rate") {
+        ratings.push(request.postDataJSON());
+        return route.fulfill({ json: { ratee_id: 11, rating: 2, count: 1 } });
       }
       return route.abort();
     });
@@ -96,7 +114,43 @@ async function run(browser, lang, theme, forOther, hasBreakdown) {
     await who.scrollIntoViewIfNeeded();
     assert.equal(await who.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
     assert.deepEqual(writes, ["/instant/orders/701/done"]);
-    console.log(lang, theme, forOther ? "guest" : "direct", hasBreakdown ? "net+fee" : "fare only", "completed card passed");
+    const card = page.locator(".tdc-rate");
+    if (forOther) {
+      assert.equal(await card.getByRole("radio").count(), 0, "guest must not offer ratings for the booker");
+      assert.equal(await card.getByRole("button").count(), 0);
+      assert.equal(await card.locator(".tdc-rate__done").count(), 0);
+      assert.deepEqual(ratings, []);
+    } else {
+      await card.getByRole("radio", { name: lang === "ru" ? "2 звезды" : "2 йондоҙ" }).click();
+      await card.getByRole("button", { name: lang === "ru" ? "Опоздание" : "Һуңланы" }).click();
+      assert.deepEqual(ratings, []);
+      await card.getByRole("button", { name: lang === "ru" ? "Отправить оценку" : "Баһаны ебәреү" }).click();
+      await card.getByText(lang === "ru" ? "Спасибо за оценку" : "Баһа өсөн рәхмәт").waitFor();
+      assert.deepEqual(ratings, [{ stars: 2, tags: "late" }]);
+      assert.deepEqual(writes, ["/instant/orders/701/done", "/instant/orders/701/rate"]);
+    }
+    await page.getByRole("button", { name: new RegExp(receipt) }).click();
+    await page.getByText("Заказ № 701", { exact: true }).waitFor();
+    const cash = lang === "ru" ? "Наличные получил" : "Аҡсаны алдым";
+    assert.equal(await page.getByRole("button", { name: cash }).isEnabled(), true);
+    const help = lang === "ru" ? /Проблема с поездкой/ : /Сәфәр менән проблема/;
+    assert.equal(await page.getByRole("button", { name: help }).isEnabled(), true);
+    const receiptStars = page.locator(".rcpt-rate").getByRole("radio");
+    if (forOther || closedWindow) {
+      assert.equal(await receiptStars.count(), 0, "a receipt cannot bypass the rating gate");
+    } else {
+      assert.equal(await receiptStars.count(), 5);
+      assert.equal(await receiptStars.nth(1).getAttribute("aria-checked"), "true");
+      const sent = page.waitForResponse(origin + api + "/instant/orders/701/rate");
+      await receiptStars.nth(3).click();
+      assert.equal((await sent).status(), 200);
+      await page.locator(".rcpt-rate__ok").waitFor();
+      assert.deepEqual(ratings[1], { stars: 4, tags: "" });
+    }
+    await page.getByRole("button", { name: help }).click();
+    await page.getByText(lang === "ru" ? "Что случилось?" : "Нимә булды?").waitFor();
+    assert.equal(ratings.length, forOther ? 0 : closedWindow ? 1 : 2);
+    console.log(lang, theme, forOther ? "guest" : "direct", hasBreakdown ? "net+fee" : "fare only", "completed card + receipt passed");
   } finally {
     await context.close();
   }
@@ -110,7 +164,7 @@ try {
   });
   for (const lang of ["ru", "ba"])
     for (const theme of ["light", "dark"])
-      for (const other of [false, true])
+      for (const other of [true, false])
         for (const hasBreakdown of [true, false]) await run(browser, lang, theme, other, hasBreakdown);
 } finally {
   await browser?.close();

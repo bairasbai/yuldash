@@ -68,7 +68,8 @@ function TaxiDriverCompletedState({
   const initial = name.charAt(0).toUpperCase() || "•";
   const trips = Math.max(0, order.passenger_trips);
   // В заказе для другого человека рейтинг и поездки относятся к заказчику, не к имени в карточке.
-  const trust = order.for_other === true
+  const guest = order.for_other === true;
+  const trust = guest
     ? appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
     : ru
       ? `${ratingLabel(order.passenger_rating, true)} · ${trips} ${pluralRu(trips, "поездка", "поездки", "поездок")}`
@@ -88,7 +89,7 @@ function TaxiDriverCompletedState({
         ];
 
   async function submitRating() {
-    await rating.submit();
+    if (!guest) await rating.submit();
   }
 
   async function finishShift() {
@@ -154,7 +155,7 @@ function TaxiDriverCompletedState({
               <small>{trust}</small>
             </span>
           </div>
-          {sent ? (
+          {guest ? null : sent ? (
             <div className="tdc-rate__done">
               <IconCheckCircle size={44} />
               <strong>{appText("Спасибо за оценку", "Баһа өсөн рәхмәт")}</strong>

@@ -6,10 +6,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import com.yuldash.app.data.InstantOrderDto
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,6 +26,8 @@ import org.robolectric.annotation.GraphicsMode
 class TaxiDriverCompletedGuestTest {
     @get:Rule val compose = createComposeRule()
 
+    private val ratings = mutableListOf<Triple<Int, Int, String>>()
+
     private fun mount(language: AppLanguage, dark: Boolean, other: Boolean, hasBreakdown: Boolean = true) {
         val order = InstantOrderDto(
             id = 42, status = "done", role = "driver",
@@ -32,6 +37,7 @@ class TaxiDriverCompletedGuestTest {
             driverId = 19, offerExpiresAt = null, cancelBy = "", cancelReason = "", surgeK = 1.0,
             waitingStartedAt = null, waitingFeeKop = 0, cancelFeeKop = 0, noShow = false,
             waitFreeMin = 3, waitFeeRubPerMin = 7, noShowAt = null, cancelFeeNowKop = 0,
+            canRate = true, // Старый ответ сервера разрешал оценку даже для гостя.
             passengerRating = 4.9, passengerTrips = 48, driverName = "", driverCar = "",
             driverVerified = false, driverRating = 0.0, driverPhone = "", passengerPhone = "",
             passengerName = if (other) "Тестовый гость" else "Тестовый пассажир", forOther = other,
@@ -50,7 +56,10 @@ class TaxiDriverCompletedGuestTest {
                     onReturnToLine = { error("Unexpected return") },
                     onShiftFinished = { error("Unexpected shift exit") },
                     onOpenReceipt = { error("Unexpected receipt navigation") },
-                    rateOrder = { _, _, _ -> error("Rendering must not send a rating") },
+                    rateOrder = { id, stars, tags ->
+                        ratings.add(Triple(id, stars, tags))
+                        Result.success(Unit)
+                    },
                     finishShift = { error("Rendering must not finish the shift") },
                 )
             }
@@ -63,6 +72,12 @@ class TaxiDriverCompletedGuestTest {
         compose.onNodeWithText("Тестовый пассажир").assertIsDisplayed()
         compose.onNodeWithText("Заказ для другого человека").assertDoesNotExist()
         compose.onNodeWithText("255 ₽").assertExists()
+        compose.onNodeWithContentDescription("2 звезды").performScrollTo().performClick()
+        compose.onNodeWithText("Опоздание").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(0, ratings.size) }
+        compose.onNodeWithText("Отправить оценку").performScrollTo().performClick()
+        compose.onNodeWithText("Спасибо за оценку").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(Triple(42, 2, "late")), ratings) }
     }
 
     @Test fun guestDoesNotInheritBookerRating() {
@@ -70,6 +85,9 @@ class TaxiDriverCompletedGuestTest {
         compose.onNodeWithText("Заказ для другого человека").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Тестовый гость").assertIsDisplayed()
         compose.onNodeWithText("4,9 · 48 поездок").assertDoesNotExist()
+        compose.onNodeWithContentDescription("2 звезды").assertDoesNotExist()
+        compose.onNodeWithText("Отправить оценку").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, ratings.size) }
         compose.onNodeWithText("Чек и детали").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Вернуться на линию").assertIsEnabled()
     }
@@ -79,6 +97,9 @@ class TaxiDriverCompletedGuestTest {
         compose.onNodeWithText("Икенсе кеше өсөн заказ").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Тестовый гость").assertIsDisplayed()
         compose.onNodeWithText("4,9 · 48 сәфәр").assertDoesNotExist()
+        compose.onNodeWithContentDescription("2 йондоҙ").assertDoesNotExist()
+        compose.onNodeWithText("Баһаны ебәреү").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, ratings.size) }
         compose.onNodeWithText("Чек һәм ентеклектәр").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Линияға ҡайтыу").assertIsEnabled()
     }

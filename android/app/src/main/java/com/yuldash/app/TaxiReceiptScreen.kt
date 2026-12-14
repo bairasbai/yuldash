@@ -202,7 +202,7 @@ private fun TaxiReceiptContent(
                 errorStatus == 409 -> TaxiReceiptPendingCard()
                 r == null || errorStatus != null -> AppErrorState(onRetry = { retry() })
                 else -> {
-                    TaxiReceiptCard(r, generation) { isCurrentReceipt(r) }
+                    TaxiReceiptCard(r, generation, loadRemote) { isCurrentReceipt(r) }
                     TaxiAfterRideActions(
                         r,
                         paymentOwner = generation,
@@ -244,14 +244,13 @@ private fun TaxiReceiptTopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
     )
 }
 
-
-// ─────────────────── Карточка чека ───────────────────
-
 @Composable
-private fun TaxiReceiptCard(r: InstantReceiptDto, generation: Long, isCurrentParent: () -> Boolean) {
+private fun TaxiReceiptCard(r: InstantReceiptDto, generation: Long, loadRemote: Boolean, isCurrentParent: () -> Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TaxiReceiptDocument(r, modifier = Modifier.appearIn(0))
-        TaxiReceiptCompactRating(r, generation, isCurrentParent, modifier = Modifier.appearIn(1))
+        if (rememberTaxiReceiptRatingAllowed(r, generation, loadRemote, isCurrentParent)) {
+            TaxiReceiptCompactRating(r, generation, isCurrentParent, modifier = Modifier.appearIn(1))
+        }
     }
 }
 

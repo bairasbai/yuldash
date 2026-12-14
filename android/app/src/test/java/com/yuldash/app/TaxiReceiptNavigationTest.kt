@@ -13,6 +13,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import okhttp3.mockwebserver.*
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -37,6 +38,8 @@ class TaxiReceiptNavigationTest {
     @Volatile private var paid = false
     private var role = "passenger"
     private var firstFailure = 0
+    private var orderReply = """{"id":71,"role":"driver","status":"done","for_other":false,"can_rate":true}"""
+    private var orderStatus = 200
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -47,6 +50,7 @@ class TaxiReceiptNavigationTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     requests.add("${request.method} ${request.requestUrl!!.encodedPath}")
                     return when (request.requestUrl!!.encodedPath) {
+                        "/instant/orders/71" -> json(orderReply, orderStatus)
                         "/instant/orders/71/receipt" -> {
                             receiptTokens.add(request.getHeader("Authorization").orEmpty())
                             if (firstFailure != 0 && receiptTokens.size == 1) json("{}", firstFailure)
@@ -93,6 +97,7 @@ class TaxiReceiptNavigationTest {
         role = "driver"
         openThroughSignal()
         verifyReceipt()
+        waitForText("Оценить пассажира")
         compose.onNodeWithText("Оценить пассажира").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Наличные получил").performScrollTo().performClick()
         waitOrExplain("нет отметки «Оплачено»") {
@@ -102,6 +107,40 @@ class TaxiReceiptNavigationTest {
         assertEquals(2, receiptTokens.size)
         compose.onAllNodesWithText("Наличные получил").assertCountEquals(0)
         compose.onNodeWithText("Оплачено", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun guestReceiptKeepsMoneyAndHidesRatingEvenOnPermissiveServer() {
+        orderReply = JSONObject(orderReply).put("for_other", true).toString()
+        verifyDriverReceiptWithoutRating()
+    }
+
+    @Test fun unavailableRatingCheckDoesNotBlockReceipt() {
+        orderStatus = 503
+        verifyDriverReceiptWithoutRating()
+    }
+
+    private fun verifyDriverReceiptWithoutRating() {
+        role = "driver"
+        openThroughSignal()
+        verifyReceipt()
+        waitOrExplain("нет проверки права на оценку") { "GET /instant/orders/71" in requests }
+        compose.onNodeWithText("Наличные получил").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Оценить пассажира").assertDoesNotExist()
+        assertFalse("POST /instant/orders/71/rate" in requests)
+    }
+
+    @Test fun ratingNeedsBothExplicitFlagsForThisDriverAndCompletedOrder() {
+        fun checkReply(key: String, value: Any?) =
+            allowsDriverRating(JSONObject(orderReply).put(key, value), 71)
+        assertTrue(allowsDriverRating(JSONObject(orderReply), 71))
+        assertFalse(checkReply("id", 72))
+        assertFalse(checkReply("role", "passenger"))
+        assertFalse(checkReply("status", "onboard"))
+        assertFalse(checkReply("can_rate", false))
+        assertFalse(checkReply("can_rate", null))
+        assertFalse(checkReply("for_other", true))
+        assertFalse(checkReply("for_other", null))
+        assertFalse(checkReply("for_other", "false"))
     }
 
     @Test fun loadFailureCanRetrySameOrderWithoutLosingNavigation() {
