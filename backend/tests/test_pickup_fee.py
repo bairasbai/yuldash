@@ -9,6 +9,8 @@
 - комиссию: с компенсации бензина её не берём (решение Александра, 2026-08-23);
 - пересчёты: смена адреса не стирает подачу — водитель к пассажиру уже съездил.
 """
+from datetime import timedelta
+
 import fakeredis
 import pytest
 from sqlmodel import Session, select
@@ -18,8 +20,9 @@ from app import instant_service as isv
 from app import pricing
 from app.config import settings
 from app.db import engine
-from app.models import (CommissionDebt, DriverProfile, InstantOrder, Notification,
-                        Tariff, UserRole)
+from app.models import (CommissionDebt, DriverProfile, InstantOrder,
+                        InstantOrderStatus, Notification, Tariff, UserRole)
+from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)          # Баймак
 DEST = (52.716, 58.664)          # Сибай, ~35 км по дорогам → зона «город»
@@ -339,6 +342,60 @@ def test_wait_hint_appears_when_a_car_is_already_heading_here(client, user_facto
     # Никакой личности: сосед не должен по подсказке вычислить, кто именно едет.
     for leak in ("driver", "order_id", "from", "phone", "name"):
         assert leak not in hint
+
+
+@pytest.mark.parametrize("return_wait_min", [0, 120])
+def test_wait_hint_ignores_round_trip_turnaround(
+    client, user_factory, fake_redis, monkeypatch, request, return_wait_min,
+):
+    origin = _north_of(ORIG, 5.15 if return_wait_min == 0 else 5.55)
+    monkeypatch.setattr(settings, "pickup_wait_radius_km", 0.1)
+    now = utcnow()
+    monkeypatch.setattr(isv, "utcnow", lambda: now)
+    _driver_at(client, user_factory, _north_of(origin, 9.0), "FarRoundPickup")
+    driver = user_factory("InboundRoundDriver", role=UserRole.driver)
+    rider = user_factory("InboundRoundRider")
+    neighbour = user_factory("RoundNeighbour")
+    baseline = _estimate(client, neighbour, frm=origin)
+    assert baseline["pickup_wait_hint"] is None
+    assert baseline["pickup_fee"] >= settings.pickup_wait_min_save_rub > 0
+
+    with Session(engine) as session:
+        session.add(DriverProfile(user_id=driver["id"], car_class="economy"))
+        order = InstantOrder(
+            passenger_id=rider["id"], driver_id=driver["id"],
+            from_lat=DEST[0], from_lng=DEST[1],
+            to_lat=origin[0], to_lng=origin[1],
+            status=InstantOrderStatus.onboard,
+            eta_min=50.0, onboard_at=now - timedelta(minutes=48),
+            round_trip=True, return_wait_min=return_wait_min,
+        )
+        session.add(order)
+        session.commit()
+        order_id = order.id
+
+    def retire_order():
+        with Session(engine) as session:
+            session.get(InstantOrder, order_id).status = InstantOrderStatus.cancelled
+            session.commit()
+
+    request.addfinalizer(retire_order)
+    circular = _estimate(client, neighbour, frm=origin)
+
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        order.round_trip = False
+        order.return_wait_min = 0
+        session.commit()
+    one_way = _estimate(client, neighbour, frm=origin)
+    hint = one_way["pickup_wait_hint"]
+    assert hint is not None and hint["minutes"] == 2
+    assert hint["save_rub"] == one_way["pickup_fee"]
+    assert "2" in hint["ru"] and "2" in hint["ba"]
+
+    for key in ("price", "pickup_fee", "ride_price", "dynamic_k", "options", "tariff_id"):
+        assert circular[key] == baseline[key] == one_way[key], key
+    assert circular["pickup_wait_hint"] is None
 
 
 def test_wait_hint_ignores_cars_that_are_leaving(client, user_factory, fake_redis):

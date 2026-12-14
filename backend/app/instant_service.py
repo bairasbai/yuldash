@@ -914,6 +914,9 @@ def car_freeing_up_near(session: Session, lat: float, lng: float,
     rows = session.exec(
         select(InstantOrder).where(
             InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]),
+            # Первый пункт назначения кругового рейса — разворот, а не освобождение.
+            # Даже без ожидания водитель везёт того же пассажира обратно.
+            InstantOrder.round_trip.is_not(True),
         ).limit(200)
     ).all()
     best: Optional[int] = None
