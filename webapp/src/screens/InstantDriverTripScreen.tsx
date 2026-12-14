@@ -210,7 +210,9 @@ export default function InstantDriverTripScreen() {
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
-  const [acceptNote, setAcceptNote] = useState("");
+  const [failure, setFailure] = useState<{ orderId: number; text: string } | null>(null);
+  // Следующей карточке нельзя наследовать ни ошибку, ни перевод фокуса с предыдущей.
+  const acceptNote = failure && (!offer || failure.orderId === offer.id) ? failure.text : "";
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
   const focusAcceptedOrder = useRef<number | null>(null);
@@ -368,12 +370,19 @@ export default function InstantDriverTripScreen() {
       setOfferBlocked(null);
       return;
     }
+    // После назначения offer уже null, но ответ «Принять» ещё может быть в пути.
+    // До него оставляем диалог модальным; cleanup отсечёт и уже начатый опрос.
+    if (accepting) return;
     let alive = true;
     const tick = () => {
       fetchDriverOffer()
         .then((r) => {
           if (!alive) return;
           setOfferBlocked(r.blocked ?? null);
+          if (r.offer) {
+            const incomingId = r.offer.id;
+            setFailure((prev) => prev?.orderId === incomingId ? prev : null);
+          }
           setOffer((prev) => {
             if (r.offer && (!prev || prev.id !== r.offer.id)) ringOffer();
             return r.offer;
@@ -387,7 +396,7 @@ export default function InstantDriverTripScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [online, active]);
+  }, [online, active, accepting]);
 
   // ---------------- Спрос рядом: раз в минуту, пока на линии без поездки ----------------
   useEffect(() => {
@@ -480,7 +489,8 @@ export default function InstantDriverTripScreen() {
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
     if (!offer || accepting) return "closed"; // второй тап на медленной сети — не второй заказ
-    setAcceptNote("");
+    const setAcceptNote = (text: string) => setFailure({ orderId: offer.id, text });
+    setFailure(null);
     setEndedNote("");
     setAccepting(true);
     try {
@@ -535,7 +545,7 @@ export default function InstantDriverTripScreen() {
   async function skip(afterFailedAccept = false) {
     if (!offer || (accepting && !afterFailedAccept)) return;
     const id = offer.id;
-    setAcceptNote("");
+    if (!afterFailedAccept) setFailure(null);
     setOffer(null);
     try {
       await declineOrder(id);
@@ -876,6 +886,11 @@ function DriverWaiting({
   const ru = lang !== "ba";
   const [stop, setStop] = useState<TaxiSheetStop>("peek");
   const [recenterTick, setRecenterTick] = useState(0);
+  const acceptNoteRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    // Layout effects run after the outgoing modal's cleanup restores native focus.
+    if (acceptNote) acceptNoteRef.current?.focus({ preventScroll: true });
+  }, [acceptNote]);
 
   const zoneName = zone?.work_district?.trim() || zone?.work_city?.trim() || appText("Рядом", "Яҡында");
   const income = workday ? kopExactLabel(Math.max(0, workday.net_today_kop)) : "—";
@@ -980,11 +995,7 @@ function DriverWaiting({
               <span>{appText("Разреши геолокацию в настройках браузера", "Браузер көйләүҙәрендә геолокацияға рөхсәт бир")}</span>
             </div>
           )}
-          {(endedNote || acceptNote) && (
-            <p className="tdw-note" role="status">
-              {acceptNote || endedNote}
-            </p>
-          )}
+          {endedNote && <p className="tdw-note" role="status">{endedNote}</p>}
           <div className={"tdw-demand" + (problem ? " is-gold" : "")}>
             <span className="tdw-demand__icon" aria-hidden>{problem ? <IconCloudOff size={24} /> : <IconSearch size={24} />}</span>
             <span className="tdw-demand__text">
@@ -1015,9 +1026,12 @@ function DriverWaiting({
         </>
       }
       footer={
-        <button type="button" className="btn-soft tdw__off" onClick={onGoOffline}>
-          {appText("Уйти с линии", "Линиянан сығыу")}
-        </button>
+        <>
+          {acceptNote && <p ref={acceptNoteRef} tabIndex={-1} className="tdw-note" role="status">{acceptNote}</p>}
+          <button type="button" className="btn-soft tdw__off" onClick={onGoOffline}>
+            {appText("Уйти с линии", "Линиянан сығыу")}
+          </button>
+        </>
       }
     />
   );
@@ -1128,6 +1142,13 @@ function OfferOverlay({
     titleRef.current?.focus({ preventScroll: true });
   }, [order.id]);
 
+  const noteRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (!note || !noteRef.current) return;
+    noteRef.current.focus({ preventScroll: true });
+    noteRef.current.scrollIntoView({ block: "start" });
+  }, [note]);
+
   const expiryRef = useRef(new DriverOfferExpiry(order.id));
   if (expiryRef.current.orderId !== order.id) {
     expiryRef.current = new DriverOfferExpiry(order.id);
@@ -1149,6 +1170,8 @@ function OfferOverlay({
   const beginAccept = () => {
     if (!canAccept) return;
     if (!expiryRef.current.beginAccept(order.id)) return;
+    // Кнопка станет disabled: не отдавать фокус странице и не повторять команду.
+    titleRef.current?.focus({ preventScroll: true });
     void onAccept().then((result) => {
       const declineAfterFailure = expiryRef.current.finishAccept(order.id, result !== "retry");
       if (declineAfterFailure) onSkipRef.current(true);
@@ -1215,7 +1238,11 @@ function OfferOverlay({
         `Пассажир ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`));
   }
 
-  const minSheetHeight = stopCount > 0 && pickupUnpriced ? 320 : 300;
+  // На низком экране при крупном шрифте даём сообщению ещё одну строку,
+  // не сдвигая кнопки и предупреждение о доплате в область прокрутки.
+  const minSheetHeight = note
+    ? "min(95%, 352px, calc(100% - env(safe-area-inset-top)))"
+    : `min(90%, ${stopCount > 0 && pickupUnpriced ? 320 : 300}px)`;
   const danger = !canAccept || secondsLeft <= 5;
   const R = 27;
   const C = 2 * Math.PI * R;
@@ -1254,7 +1281,7 @@ function OfferOverlay({
       </div>
 
       {/* На коротком экране оставляем место для маршрута, в том числе с крупным шрифтом. */}
-      <section className="toffer__sheet" key={order.id} style={{ minHeight: `min(90%, ${minSheetHeight}px)` }}>
+      <section className="toffer__sheet" key={order.id} style={{ minHeight: minSheetHeight }}>
         <span className="toffer__handle" aria-hidden />
         <div className="toffer__head">
           <div className="toffer__title">
@@ -1335,7 +1362,10 @@ function OfferOverlay({
           )}
 
           {/* Не взяли и не поняли почему — худшее, что может быть за рулём. Говорим прямо. */}
-          {note && <p className="toffer__note" role="status">{note}</p>}
+          {note && (
+            <p ref={noteRef} tabIndex={-1} className="toffer__note" role="status"
+              style={{ padding: "var(--space-xs) var(--space-sm)" }}>{note}</p>
+          )}
         </div>
 
         {pickupUnpriced && (

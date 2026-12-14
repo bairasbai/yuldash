@@ -185,7 +185,12 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
     const note = dialog.getByRole("status");
     assert.equal(await note.innerText(), message[lang]);
     assert.deepEqual(writes, ["/instant/orders/701/accept"]);
-    await dialog.getByRole("button", { name: skip, exact: true }).click();
+    // The sheet closes optimistically. Verify that the intentional decline actually arrived.
+    await Promise.all([
+      page.waitForResponse(response => response.url() === origin + api + "/instant/orders/701/decline" &&
+        response.request().method() === "POST" && response.ok()),
+      dialog.getByRole("button", { name: skip, exact: true }).click(),
+    ]);
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(writes, ["/instant/orders/701/accept", "/instant/orders/701/decline"]);
     console.log(lang, theme, code, "refusal and intentional skip passed");

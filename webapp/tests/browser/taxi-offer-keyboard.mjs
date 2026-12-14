@@ -19,7 +19,7 @@ const reads = {
   "/taxi/application": { status: "approved" },
   "/driver/status": { online: true },
   "/taxi/pretrip": { confirmed: true },
-  "/driver/debt": { pay_now_kop: 0 },
+  "/driver/debt": { pay_now_kop: 0, weeks: [] },
   "/instant/workday": { net_today_kop: 0, seconds_online: 120, remaining_sec: 3600, orders_today: 0 },
   "/instant/zone": { work_city: "Уфа" },
   "/instant/demand": { zones: [] },
@@ -34,6 +34,13 @@ async function run(browser, lang, theme, resolution, height = 750) {
   const changes = [];
   let active = null;
   let offer = null;
+  const pending = resolution.startsWith("slow-");
+  const expiredAccept = resolution === "slow-503-expired";
+  const nextOffer = resolution === "slow-409-next";
+  const retry = resolution === "slow-503" || resolution === "slow-403";
+  const accepted = ["accepted", "slow-200", "slow-503"].includes(resolution);
+  const acceptGate = Promise.withResolvers();
+  let stalePoll = null;
   let expiryPoll = null;
   let releaseExpiryPoll = () => {};
   const page = await context.newPage();
@@ -58,6 +65,12 @@ async function run(browser, lang, theme, resolution, height = 750) {
       if (path === "/me" || path === "/me/update") return route.fulfill({ json: reads["/me"] });
       if (method === "GET" && Object.hasOwn(reads, path)) return route.fulfill({ json: reads[path] });
       if (method === "GET" && path === "/instant/driver/offer") {
+        if (stalePoll) {
+          const gate = stalePoll;
+          stalePoll = null;
+          await gate.promise;
+          return route.fulfill({ json: { offer: retry ? offer : null } });
+        }
         if (expiryPoll) await expiryPoll;
         return route.fulfill({ json: { offer } });
       }
@@ -65,7 +78,18 @@ async function run(browser, lang, theme, resolution, height = 750) {
       if (method === "POST" && path === "/instant/presence") return route.fulfill({ json: { ok: true } });
       if (method === "POST" && (/^\/instant\/orders\/701\/(accept|decline)$/.test(path) || path === "/driver/online")) {
         changes.push(path);
-        if (path.endsWith("/accept") && resolution === "accepted") {
+        if (path.endsWith("/accept") && pending && changes.length === 1) {
+          await acceptGate.promise;
+          if (resolution === "slow-503" || expiredAccept) {
+            if (expiredAccept) offer = null;
+            return route.fulfill({ status: 503, json: { detail: "Fixture" } });
+          }
+          if (resolution === "slow-403") return route.fulfill({ status: 403, json: { detail: {
+            code: "taxi_offer_options_changed", ru: "У машины нет нужных опций. Пропусти заказ.",
+            ba: "Машинала кәрәкле өҫтәмәләр юҡ. Заказды үткәреп ебәр.",
+          } } });
+        }
+        if (path.endsWith("/accept") && accepted) {
           active = { ...offer, status: "accepted", passenger_name: "Синтетический пассажир", driver_fee_percent: 15 };
           offer = null;
           return route.fulfill({ json: active });
@@ -168,8 +192,11 @@ async function run(browser, lang, theme, resolution, height = 750) {
         }), "a full route row must stay reachable inside the modal");
       }
     }
+    const presentedOffer = offer;
     const acceptingOffer = resolution !== "expiry";
-    const path = "/instant/orders/701/" + (acceptingOffer ? "accept" : "decline");
+    const acceptPath = "/instant/orders/701/accept";
+    const declinePath = "/instant/orders/701/decline";
+    const path = !acceptingOffer || expiredAccept || resolution === "slow-403" ? declinePath : acceptPath;
     if (acceptingOffer) {
       await page.keyboard.press("Tab");
       await assertFocus(accept);
@@ -178,14 +205,68 @@ async function run(browser, lang, theme, resolution, height = 750) {
       // reconcile an expired offer, not send the expired fixture again on the next poll.
       expiryPoll = new Promise(resolve => { releaseExpiryPoll = resolve; });
     }
+    const waitForPost = target => page.waitForResponse(result =>
+      result.url() === origin + api + target && result.request().method() === "POST");
+    if (pending) {
+      // A read already on the wire can return null (assignment committed) before the POST returns.
+      const poll = Promise.withResolvers();
+      stalePoll = poll;
+      const [read] = await Promise.all([
+        page.waitForRequest(req => req.url() === origin + api + "/instant/driver/offer"),
+        page.clock.runFor(3100),
+      ]);
+      await Promise.all([
+        page.waitForRequest(req => req.url() === origin + api + acceptPath),
+        page.keyboard.press("Enter"),
+      ]);
+      poll.resolve();
+      assert.deepEqual(await (await read.response()).json(), { offer: retry ? offer : null });
+      await page.clock.runFor(250);
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await page.clock.runFor(250);
+      assert.deepEqual(changes, [acceptPath], "Repeated keys must not take the driver offline");
+      assert.ok(await dialog.evaluate(node => node.matches(":modal") && node.contains(document.activeElement)));
+      assert.equal(await dialog.locator("button:enabled").count(), 0);
+      if (resolution === "slow-200" || expiredAccept) {
+        await page.clock.fastForward(23000);
+        assert.deepEqual(changes, [acceptPath], "Timer must not decline an unresolved acceptance");
+      }
+      const response = waitForPost(acceptPath);
+      const automaticDecline = expiredAccept ? waitForPost(declinePath) : null;
+      acceptGate.resolve();
+      assert.equal((await response).status(), Number(resolution.split("-")[1]));
+      if (automaticDecline) assert.equal((await automaticDecline).status(), 200);
+      if (retry) {
+        const note = dialog.getByRole("status");
+        await note.waitFor();
+        await assertFocus(note);
+        assert.ok((await note.innerText()).length > 0);
+        assert.ok(await note.evaluate(el => {
+          const box = el.getBoundingClientRect(), port = el.closest(".toffer__scroll").getBoundingClientRect();
+          return box.top >= port.top - 1 && box.bottom <= port.bottom + 1;
+        }), "Show the complete error without a manual scroll");
+        await page.keyboard.press("Enter");
+        assert.deepEqual(changes, [acceptPath]);
+        await page.keyboard.press("Tab");
+        await assertFocus(skip);
+        if (path === acceptPath) {
+          await page.keyboard.press("Tab");
+          await assertFocus(accept);
+        }
+      }
+    }
     // The card can close optimistically before the isolated request reaches its mock handler.
-    const [response] = await Promise.all([
-      page.waitForResponse(result => result.url() === origin + api + path && result.request().method() === "POST"),
-      acceptingOffer ? page.keyboard.press("Enter") : page.clock.fastForward(23000),
-    ]);
-    assert.equal(response.status(), resolution === "accept" ? 409 : 200);
+    if (!pending || retry) {
+      const [response] = await Promise.all([
+        waitForPost(path),
+        acceptingOffer ? page.keyboard.press("Enter") : page.clock.fastForward(23000),
+      ]);
+      assert.equal(response.status(), resolution === "accept" ? 409 : 200);
+    }
+    const expectedChanges = retry || expiredAccept ? [acceptPath, path] : [path];
     await dialog.waitFor({ state: "detached" });
-    if (resolution === "accepted") {
+    if (accepted) {
       const heading = page.getByRole("heading", { name: lang === "ru" ? "Поездка" : "Сәфәр", exact: true, level: 1 });
       const arrive = page.getByRole("button", { name: lang === "ru" ? "Я на месте" : "Мин урында", exact: true });
       await heading.waitFor();
@@ -194,7 +275,7 @@ async function run(browser, lang, theme, resolution, height = 750) {
       assert.equal(await heading.evaluate(el => el === document.activeElement), true,
         "Successful acceptance must focus the trip heading; observed " + focusedTag);
       for (const key of ["Enter", "Space"]) await page.keyboard.press(key);
-      assert.deepEqual(changes, [path], "Heading keys must not mark arrival or mutate the order");
+      assert.deepEqual(changes, expectedChanges, "Heading keys must not mark arrival or mutate the order");
       await page.keyboard.press("Tab");
       assert.ok(await page.locator(".ttrip :focus").count(), "Tab continues into the active trip");
       await arrive.focus();
@@ -207,13 +288,45 @@ async function run(browser, lang, theme, resolution, height = 750) {
       await heading.waitFor();
       assert.equal(await heading.evaluate(el => el === document.activeElement), false,
         "Restoring an active trip is not a new acceptance and must not move focus");
+    } else if (resolution === "accept" || resolution === "slow-409" || expiredAccept || nextOffer) {
+      const lost = lang === "ru" ? "Заказ уже взял другой водитель" : "Заказды башҡа йөрөтөүсе алды";
+      const unavailable = lang === "ru" ? "Не удалось взять заказ" : "Заказды алып булманы";
+      const note = page.getByRole("status").filter({ hasText: expiredAccept ? unavailable : lost });
+      // Exercise the old modal's close / return-focus path before pressing Enter again.
+      for (const key of ["Enter", "Space"]) await page.keyboard.press(key);
+      await page.clock.runFor(250);
+      assert.deepEqual(changes, expectedChanges, "Keys after the terminal rejection must not take the driver offline");
+      await note.waitFor();
+      await assertFocus(note);
+      assert.ok(await note.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight;
+      }), "The rejection is fully visible in the collapsed waiting sheet");
+      if (nextOffer) {
+        await offline.focus();
+        offer = { ...presentedOffer, id: 702, offer_expires_at: new Date(now + 30000).toISOString() };
+        await page.clock.runFor(3200);
+        await dialog.waitFor();
+        await assertFocus(dialog.getByRole("heading", { name: title, exact: true }));
+        assert.equal(await note.count(), 0, "New offer must not inherit the old error");
+        offer = null;
+        await page.clock.runFor(3200);
+        await dialog.waitFor({ state: "detached" });
+        assert.equal(await note.count(), 0, "Old error must not return when the new offer disappears");
+        await assertFocus(offline); // Ordinary close still restores the original focus.
+      }
+      const [exit] = await Promise.all([waitForPost("/driver/online"), offline.click()]);
+      assert.equal(exit.ok(), true);
+      assert.deepEqual(exit.request().postDataJSON(), { online: false });
+      expectedChanges.push("/driver/online");
     } else {
       await page.waitForFunction(() => document.activeElement?.classList.contains("tdw__off"));
       await assertFocus(offline);
     }
-    assert.deepEqual(changes, [path]);
+    assert.deepEqual(changes, expectedChanges);
     console.log(lang, theme, height, resolution, "focus and intended action verified");
   } finally {
+    acceptGate.resolve();
     releaseExpiryPoll();
     await context.close();
   }
@@ -225,6 +338,9 @@ try {
     headless: true, executablePath: process.env.CHROMIUM_PATH,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
+  for (const lang of ["ru", "ba"])
+    for (const theme of ["light", "dark"])
+      for (const resolution of ["slow-200", "slow-409", "slow-409-next", "slow-403", "slow-503", "slow-503-expired"]) await run(browser, lang, theme, resolution, 480);
   for (const lang of ["ru", "ba"])
     for (const theme of ["light", "dark"])
       for (const height of [750, 568, 480])
