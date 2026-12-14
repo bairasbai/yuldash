@@ -2226,6 +2226,15 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
     «Эконом 240 ₽» на экране и должен заплатить ровно 240, кто бы ни приехал. Это же снимает
     вопрос «а если приедет Комфорт»: приедет — повезёт, доплаты не будет.
     """
+    # Одновременное принятие старого оффера не должно пропустить смену цены.
+    order = session.exec(
+        select(InstantOrder).where(InstantOrder.id == order.id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
+    if order is None:
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    if order.status not in (S.created, S.searching, S.offered):
+        raise herr(409, "Заказ уже не в поиске", "Заказ инде эҙләүҙә түгел")
     cat = (category or "").strip().lower()
     allowed = set(_FALLBACK_ALLOWED.get(order.category or "standard", ()))
     if cat not in allowed:
@@ -2236,6 +2245,8 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
         raise herr(400, "Класс пока не работает в этом месте",
                    "Был класс был урында әлегә эшләмәй")
     cats = set(cc.parse_classes(order.fallback_categories or ""))
+    restart_match = False
+    withdrawn_driver = None
     cats.add(cc.category_to_class(cat))
     order.fallback_categories = cc.dump_classes(cats)
     price = _category_price(session, order, cat)
@@ -2256,6 +2267,11 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
         # заказ снова уходит в рассылку и водители видят настоящую сумму. Потерять секунды
         # на повторной рассылке не страшно; узнать после поездки, что заплатят втрое меньше
         # обещанного, — это причина уйти из сервиса навсегда.
+        if order.status == S.offered:
+            restart_match = True
+            withdrawn_driver = order.current_offer_driver_id
+            order.status = S.searching
+            order.searching_at = utcnow()
         order.current_offer_driver_id = None
         order.offer_expires_at = None
     session.add(order)
@@ -2265,8 +2281,10 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
     # скидки по промокоду чиним вслед за ней, только вниз (аудит leaf-1.3, B-2).
     promo_ride.reclamp(session, order)
     session.refresh(order)
-    return {"price": order.price_estimate,
-            "categories": sorted(order_categories(order))}
+    response = {"price": order.price_estimate, "categories": sorted(order_categories(order))}
+    if restart_match:
+        try_offer_next(session, order, withdrawn_driver=withdrawn_driver)
+    return response
 
 
 # ============================ Отмены / ожидание / страйки (волна 2 §5, Модель А) ============================
@@ -2642,7 +2660,8 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     accept НЕ идемпотентен (idempotent=False): два одновременных accept → второму 409.
     Остальные переходы идемпотентны (двойной тап не ломает)."""
     order = session.exec(
-        select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
+        select(InstantOrder).where(InstantOrder.id == order_id)
+        .with_for_update().execution_options(populate_existing=True)
     ).first()
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -2683,11 +2702,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
             values["price_final"] = order.price_estimate + ожидание_коп // 100
 
     # Атомарно: сдвигаем статус ТОЛЬКО если он всё ещё source. Иначе гонку проиграли.
-    result = session.execute(
-        update(InstantOrder)
-        .where(InstantOrder.id == order_id, InstantOrder.status == source)
-        .values(**values)
-    )
+    claim = update(InstantOrder).where(InstantOrder.id == order_id, InstantOrder.status == source)
+    if target == S.accepted:
+        claim = claim.where(InstantOrder.current_offer_driver_id == user_id,
+                            InstantOrder.offer_expires_at == order.offer_expires_at)
+    result = session.execute(claim.values(**values))
     session.commit()
     if result.rowcount == 0:
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
@@ -3078,14 +3097,16 @@ def _expire_no_drivers(session: Session, order: InstantOrder, notify: bool = Tru
     notify=False — тихий прогон фонового воркера (очередь «рядом никого», taxi_worker):
     пассажир УЖЕ нажал «подождать», он в курсе; повторять ему «рядом никого» каждые
     две минуты — спам, из-за которого выключают уведомления."""
-    session.execute(
+    result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id)
+        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching)
         .values(status=S.expired, expired_at=utcnow(), current_offer_driver_id=None, offer_expires_at=None)
     )
     session.commit()
-    _cleanup_tried(order.id)
     fresh = session.get(InstantOrder, order.id)
+    if result.rowcount == 0:
+        return fresh
+    _cleanup_tried(order.id)
     if notify:
         push_bilingual(session, fresh.passenger_id,
                        "Рядом никого", "Яҡында водитель юҡ",
@@ -3143,8 +3164,11 @@ def cancel_for_suspended_passenger(session: Session, order: InstantOrder) -> Ins
     return cancelled
 
 
-def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def try_offer_next(session: Session, order: InstantOrder, notify: bool = True,
+                   *, withdrawn_driver: int | None = None) -> InstantOrder:
     """Найти следующего кандидата и отправить ему оффер. Никого/лимит → expired."""
+    if order.status != S.searching:
+        return order
     stopped = cancel_for_suspended_passenger(session, order)
     if stopped is not None:
         return stopped
@@ -3153,19 +3177,18 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -
         return _expire_no_drivers(session, order, notify)
     if order.search_round >= settings.instant_max_offers:
         return _expire_no_drivers(session, order, notify)
-    cands = candidates(r, session, order, exclude=_tried_set(r, order.id))
+    tried = _tried_set(r, order.id)
+    if withdrawn_driver is not None:
+        tried.add(withdrawn_driver)
+    cands = candidates(r, session, order, exclude=tried)
     if not cands:
         return _expire_no_drivers(session, order, notify)
     did = cands[0]
-    try:
-        r.sadd(_tried_key(order.id), did)
-        r.expire(_tried_key(order.id), 3600)
-    except Exception:  # noqa: BLE001
-        pass
     now = utcnow()
-    session.execute(
+    # Отмена могла завершиться уже ПОСЛЕ возврата заказа в поиск.
+    result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id)
+        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching)
         .values(status=S.offered, offered_at=now,
                 current_offer_driver_id=did,
                 offer_expires_at=now + timedelta(seconds=settings.instant_offer_ttl_sec),
@@ -3173,7 +3196,13 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -
     )
     session.commit()
     fresh = session.get(InstantOrder, order.id)
-    _push_offer(session, fresh, did)
+    if result.rowcount:
+        try:
+            r.sadd(_tried_key(order.id), did)
+            r.expire(_tried_key(order.id), 3600)
+        except Exception:  # noqa: BLE001
+            pass
+        _push_offer(session, fresh, did)
     return fresh
 
 
