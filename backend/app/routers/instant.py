@@ -656,12 +656,16 @@ def _order_for_view(session: Session, order_id: int, user: User) -> InstantOrder
 
 
 @router.get("/instant/orders/mine")
-def my_orders(limit: int = 20, user: User = Depends(current_user), session: Session = Depends(get_session)):
-    """Заказы пассажира (свежие сверху) — для экрана статуса/истории."""
-    rows = session.exec(
-        select(InstantOrder).where(InstantOrder.passenger_id == user.id)
-        .order_by(InstantOrder.id.desc()).limit(max(1, min(limit, 100)))
-    ).all()
+def my_orders(limit: int = 20, active_only: bool = False,
+              user: User = Depends(current_user), session: Session = Depends(get_session)):
+    """История пассажира или его текущие заказы; фильтр применяется до лимита."""
+    query = select(InstantOrder).where(InstantOrder.passenger_id == user.id)
+    if active_only:
+        query = query.where(
+            InstantOrder.status.in_(isv.LIVE_ORDER_STATUSES)
+            | ((InstantOrder.status == S.expired) & (InstantOrder.wait_until > utcnow()))
+        )
+    rows = session.exec(query.order_by(InstantOrder.id.desc()).limit(max(1, min(limit, 100)))).all()
     return [isv.order_payload(session, o, user) for o in rows]
 
 

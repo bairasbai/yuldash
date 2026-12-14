@@ -392,9 +392,10 @@ export function cancelScheduled(id: number): Promise<InstantOrder> {
   return apiPost<InstantOrder>(`/instant/scheduled/${id}/cancel`, undefined);
 }
 
-/** GET /instant/orders/mine — заказы пассажира (свежие сверху). */
-export function fetchMyOrders(limit = 20, signal?: AbortSignal): Promise<InstantOrder[]> {
-  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}`, { signal });
+/** История пассажира; activeOnly отбирает текущие заказы до лимита. */
+export function fetchMyOrders(limit = 20, signal?: AbortSignal, activeOnly = false): Promise<InstantOrder[]> {
+  const scope = activeOnly ? "&active_only=true" : "";
+  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}${scope}`, { signal });
 }
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */

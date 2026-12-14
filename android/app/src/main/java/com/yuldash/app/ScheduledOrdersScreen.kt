@@ -88,9 +88,9 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
         if (loaded != null) {
             stale = false
             // Воркер мог активировать заказ до открытия этого экрана. GET /scheduled уже не вернёт
-            // его как scheduled, поэтому дочитываем последние заказы и не оставляем человека без входа
+            // его как scheduled, поэтому дочитываем текущие заказы и не оставляем человека без входа
             // в живой статус поездки.
-            val alreadyActive = ApiClient.getMyInstantOrders(limit = 5).getOrNull().orEmpty()
+            val alreadyActive = ApiClient.getMyInstantOrders(limit = 5, activeOnly = true).getOrNull().orEmpty()
                 .filter { shouldShowActivatedScheduled(it.status, it.scheduledAt, it.waitUntil) }
             data = loaded.copy(activated = (loaded.activated + alreadyActive).distinctBy { it.id })
             error = false
@@ -113,7 +113,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
             delay(30_000)
             ApiClient.getScheduledOrders()
                 .onSuccess { loaded ->
-                    val alreadyActive = ApiClient.getMyInstantOrders(limit = 5).getOrNull().orEmpty()
+                    val alreadyActive = ApiClient.getMyInstantOrders(limit = 5, activeOnly = true).getOrNull().orEmpty()
                         .filter { shouldShowActivatedScheduled(it.status, it.scheduledAt, it.waitUntil) }
                     data = loaded.copy(activated = (loaded.activated + alreadyActive).distinctBy { it.id })
                     stale = false
