@@ -26,7 +26,7 @@ import {
   setPaymentMethod,
   setWaypoints,
   waitForDriver,
-  cancelInstantOrder,
+  cancelPassengerOrder,
   type DestinationQuote,
   type InstantOrder,
   type PaymentMethod,
@@ -744,12 +744,23 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
     setBusy(true);
     setNote("");
     try {
-      await cancelInstantOrder(order.id, "changed_mind");
-      setWaitUntil(null);
-      after();
-    } catch {
-      setNote(appText("Не получилось остановить поиск. Заказ ещё в очереди — попробуй снова.",
-        "Эҙләүҙе туҡтатып булманы. Заказ әле сиратта — тағы ҡабатла."));
+      const result = await cancelPassengerOrder(order.id, "changed_mind", 0);
+      if (result.id === order.id && result.role === "passenger" && result.status === "cancelled" && result.cancel_by === "passenger") {
+        setWaitUntil(null);
+        after();
+      } else {
+        onWaiting();
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.code === "taxi_cancel_fee_changed") {
+        onWaiting();
+        setNote(appText("Условия изменились. Проверь плату в активном заказе.",
+          "Шарттар үҙгәрҙе. Әүҙем заказҙа түләүҙе тикшер."));
+      } else {
+        setNote(appText("Остановка поиска не подтверждена. Проверяем состояние заказа.",
+          "Эҙләүҙе туҡтатыу раҫланманы. Заказдың торошон тикшерәбеҙ."));
+        onWaiting();
+      }
     } finally {
       inFlight.current = false;
       setBusy(false);

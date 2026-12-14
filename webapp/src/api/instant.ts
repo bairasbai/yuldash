@@ -407,6 +407,31 @@ export function cancelInstantOrder(id: number, reason = ""): Promise<InstantOrde
   return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`, { reason });
 }
 
+// Не держим шторку над помощью бесконечно. Обрыв запроса не означает, что отмена не прошла.
+function withinTaxiCancelWindow<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new DOMException("Taxi cancellation response timed out", "AbortError"));
+    }, 10_000);
+  });
+  return Promise.race([request(controller.signal), deadline]).finally(() => clearTimeout(timer));
+}
+
+/** Пассажир подтверждает ровно показанную плату. Старый URL не используется при откате API. */
+export function cancelPassengerOrder(id: number, reason: string, feeKop: number): Promise<InstantOrder> {
+  return withinTaxiCancelWindow((signal) => apiPost<InstantOrder>(`/instant/orders/${id}/cancel-confirmed`, {
+    reason,
+    expected_cancel_fee_kop: feeKop,
+  }, { signal }));
+}
+
+export function readPassengerCancellation(id: number): Promise<InstantOrder> {
+  return withinTaxiCancelWindow((signal) => apiGet<InstantOrder>(`/instant/orders/${id}`, { signal, cache: "no-store" }));
+}
+
 /** POST /instant/orders/{id}/rate — оценить вторую сторону завершённого заказа (1..5). */
 export function rateInstantOrder(
   id: number,

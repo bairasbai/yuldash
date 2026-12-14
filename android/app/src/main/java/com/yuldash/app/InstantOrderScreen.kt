@@ -163,6 +163,9 @@ import com.yuldash.app.data.GeocoderClient
 import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.TaxiCancelApi
+import com.yuldash.app.data.TaxiCancelPrompt
+import com.yuldash.app.data.TaxiCancelResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -1579,42 +1582,54 @@ private fun InstantOrderContent(
     // Связь с сервером при поллинге активного заказа потеряна → мягкий баннер «пробуем ещё», не молчим.
     var pollOffline by remember { mutableStateOf(false) }
     var restoreTick by remember { mutableIntStateOf(0) }
-    // Заказ, по которому человек уже нажал «Отменить» и мы спрашиваем причину. Держим id, а не
-    // копию заказа: сумму подачи диалог возьмёт из живого заказа — пока человек читает, поллинг
-    // успевает её обновить, а платить он будет по свежей.
-    var cancelReasonForId by remember { mutableIntStateOf(0) }
-    val ctx = LocalContext.current
-    val cancelFailMsg = appText(
-        "Не получилось отменить заказ. Проверь сеть и повтори.",
-        "Заказды кире алып булманы. Селтәрҙе тикшереп ҡабатла.",
-    )
-    // Причина (long_wait|found_other|wrong_address|plans_changed|price|other) опциональна: пустая
-    // строка = прежнее поведение. Раньше её не слали вообще, и в статистике было видно только
-    // «отменил» — а «долго ждать» и «дорого» лечатся по-разному: первое матчингом, второе ценой.
+    // Сумма принадлежит видимому вопросу. Поллинг не даёт согласия за человека.
+    var cancelPrompt by remember { mutableStateOf<TaxiCancelPrompt?>(null) }
     var cancelling by remember { mutableStateOf(false) }
+    var checkingCancel by remember(order?.id) { mutableStateOf(false) }
+    var cancelEpoch by remember { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
+    val cancelPending = appText("Проверяем результат отмены", "Кире алыу һөҙөмтәһен тикшерәбеҙ")
     fun isCurrentOrder(id: Int): Boolean = scope.isActive &&
         TaxiNavigationState.isScreenOwner(generation, publisher) &&
         order?.let { it.id == id && it.status !in setOf("done", "cancelled", "expired") } == true
     fun isCurrentPicker(): Boolean = scope.isActive &&
         TaxiNavigationState.isScreenOwner(generation, publisher) &&
         order == null && scheduledConfirmId == 0 && !checking && !restoreError
-    fun cancelOrder(id: Int, reason: String = "") {
-        var accepted = false
-        ApiClient.runIfCurrentSession(generation) {
-            if (isCurrentOrder(id) && !cancelling) { cancelling = true; accepted = true }
-        }
-        if (!accepted) return
+    fun canCancel(id: Int): Boolean {
+        val o = order ?: return false
+        if (!scope.isActive || !TaxiNavigationState.isScreenOwner(generation, publisher) ||
+            o.id != id || o.role != "passenger") return false
+        return o.isSearching || (o.status == "expired" && o.isWaitingQueue) ||
+            (o.status in setOf("accepted", "arriving") && TaxiNavigationState.currentTrip(generation)?.let {
+                it.orderId == id && it.publisher === publisher
+            } == true)
+    }
+    fun askCancel(o: InstantOrderDto) {
+        if (canCancel(o.id) && order == o && cancelPrompt == null && !cancelling && !checkingCancel)
+            cancelPrompt = TaxiCancelPrompt(o.id, o.cancelFeeNowKop)
+    }
+    fun cancelOrder(prompt: TaxiCancelPrompt, reason: String) {
+        if (cancelPrompt !== prompt || cancelling || !canCancel(prompt.orderId)) return
+        cancelPrompt = null
+        cancelling = true
         scope.launch {
             try {
-                if (!isCurrentOrder(id)) return@launch
-                val result = ApiClient.instantCancel(id, reason = reason, expectedGeneration = generation)
+                if (!canCancel(prompt.orderId)) return@launch
+                val result = TaxiCancelApi.submit(prompt, reason, generation)
                 ApiClient.runIfCurrentSession(generation) {
-                    if (!isCurrentOrder(id)) return@runIfCurrentSession
-                    result.onSuccess { if (it.id == id) order = it }
-                        .onFailure { Toast.makeText(ctx, (it as? ApiException)?.message ?: cancelFailMsg, Toast.LENGTH_SHORT).show() }
+                    if (!canCancel(prompt.orderId)) return@runIfCurrentSession
+                    when (result) {
+                        is TaxiCancelResult.Changed -> cancelPrompt = result.prompt
+                        is TaxiCancelResult.Rejected -> Toast.makeText(ctx, result.message, Toast.LENGTH_LONG).show()
+                        TaxiCancelResult.Confirmed, TaxiCancelResult.Unknown -> {
+                            checkingCancel = true
+                            if (result == TaxiCancelResult.Unknown) Toast.makeText(ctx, cancelPending, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             } finally {
-                ApiClient.runIfCurrentSession(generation) { if (scope.isActive) cancelling = false }
+                cancelling = false
+                cancelEpoch++ // Новый GET даже после обрыва ответа, но никогда второй POST.
             }
         }
     }
@@ -1674,7 +1689,8 @@ private fun InstantOrderContent(
     // Запрос идёт ПЕРЕД паузой: вернулся на экран — данные свежие сразу, а не через три секунды.
     val activeId = order?.takeIf { !it.isTerminal || it.isWaitingQueue }?.id
     val pollLifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(generation, activeId, pollLifecycleOwner) {
+    LaunchedEffect(generation, activeId, pollLifecycleOwner, cancelEpoch) {
+        val epoch = cancelEpoch
         val id = activeId ?: return@LaunchedEffect
         pollLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
@@ -1682,7 +1698,9 @@ private fun InstantOrderContent(
                 ApiClient.getInstantOrder(id, expectedGeneration = generation)
                     .onSuccess { fresh ->
                         ApiClient.runIfCurrentSession(generation) {
-                            if (TaxiNavigationState.isScreenOwner(generation, publisher) && order?.id == id && fresh.id == id) {
+                            if (!cancelling && epoch == cancelEpoch && TaxiNavigationState.isScreenOwner(generation, publisher) &&
+                                order?.id == id && fresh.id == id && fresh.role == "passenger") {
+                                checkingCancel = false
                                 order = fresh
                                 pollOffline = false
                             }
@@ -1713,7 +1731,7 @@ private fun InstantOrderContent(
                         // в фоне: системный Back уже открывает отмену внутри TaxiSearchingScreen,
                         // шапка обязана вести себя так же.
                         val active = order
-                        if (active?.isSearching == true) cancelReasonForId = active.id else onBack()
+                        if (active?.isSearching == true) askCancel(active) else onBack()
                     },
                 )
             }
@@ -1751,7 +1769,14 @@ private fun InstantOrderContent(
             // полоска «Ильдар едет · 3 мин» сверху. Гасит сигнал наблюдатель в HomeShell,
             // когда заказ действительно завершился.
             SideEffect {
-                TaxiNavigationState.publishScreen(generation, publisher, phase, current?.id)
+                // После «Подожду машину» тот же id может получить водителя. Пока это возможно,
+                // не заносим его в finishedOrderIds, иначе новый экран поездки уже не откроется.
+                val visiblePhase = when {
+                    phase != "expired" -> phase
+                    current?.isWaitingQueue == true -> "searching"
+                    else -> "picker"
+                }
+                TaxiNavigationState.publishScreen(generation, publisher, visiblePhase, current?.id)
             }
             AnimatedContent(
                 targetState = phase,
@@ -1832,7 +1857,7 @@ private fun InstantOrderContent(
                         // радар вокруг точки подачи и реальные анонимные машины рядом.
                         TaxiSearchingScreen(
                             order = o,
-                            onCancel = { cancelReasonForId = o.id },
+                            onCancel = { askCancel(o) },
                             embedded = embedded,
                             mapContent = if (renderNativeMap) null else { modifier -> Box(modifier) },
                         )
@@ -1852,7 +1877,7 @@ private fun InstantOrderContent(
                         SideEffect { if (livePublication != null) rememberedPublication.last = livePublication }
                         if (publication != null) key(publication) { TaxiTripScreen(
                             order = o,
-                            onCancel = { cancelReasonForId = o.id },
+                            onCancel = { askCancel(o) },
                             onMinimize = onBack,
                             onOpenPayments = onOpenPayments,
                             onOrderUpdated = { fresh ->
@@ -1873,9 +1898,14 @@ private fun InstantOrderContent(
                     "expired" -> current?.let { o ->
                         InstantNoDriversCard(
                             order = o,
-                            onRetry = { order = null },
+                            onRetry = {
+                                if (o.status == "expired" && o.isWaitingQueue) askCancel(o)
+                                else if (o.status == "expired" && order == o && TaxiNavigationState.isScreenOwner(generation, publisher)) order = null
+                            },
                             onDone = onBack,
-                            onOrderUpdated = { order = it },
+                            onOrderUpdated = {
+                                if (order == o && it.id == o.id && TaxiNavigationState.isScreenOwner(generation, publisher)) order = it
+                            },
                         )
                     }
                     "cancelled" -> current?.let { o ->
@@ -1918,21 +1948,41 @@ private fun InstantOrderContent(
             }
             // Связь потеряна во время живого заказа: мягкий баннер сверху, поллинг сам возобновится.
             androidx.compose.animation.AnimatedVisibility(
-                visible = pollOffline && current?.isTerminal == false,
+                visible = pollOffline && activeId != null,
                 enter = fadeIn(), exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) { InstantOfflineBanner() }
-            // Вопрос «почему отменяешь» живёт СНАРУЖИ AnimatedContent: внутри он умирал бы
-            // вместе с уходящей фазой прямо под пальцем.
-            // Показываем, только пока заказ жив: если за это время его закрыл водитель, гасить
-            // уже нечего — окно уходит само, вместо ошибки «заказ не найден» в ответ на касание.
-            current?.takeIf { it.id == cancelReasonForId && !it.isTerminal }?.let { o ->
-                InstantCancelReasonDialog(
-                    feeKop = o.cancelFeeNowKop,
-                    onPick = { code -> cancelReasonForId = 0; cancelOrder(o.id, code) },
-                    onSkip = { cancelReasonForId = 0; cancelOrder(o.id) },
-                    onDismiss = { cancelReasonForId = 0 },
-                )
+            // Вне AnimatedContent: смена фазы не подменяет сумму под пальцем.
+            if (cancelling || checkingCancel) LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+            cancelPrompt?.let { prompt ->
+                if (!canCancel(prompt.orderId)) SideEffect { if (cancelPrompt === prompt) cancelPrompt = null }
+                else key(prompt) {
+                    val dismiss = { if (cancelPrompt === prompt) cancelPrompt = null }
+                    if (prompt.changed) AlertDialog(
+                        onDismissRequest = dismiss, containerColor = CanonSurface,
+                        title = { Text(appText("Плата за отмену изменилась", "Кире алыу хаҡы үҙгәрҙе")) },
+                        text = {
+                            val fee = formatTaxiKop(prompt.feeKop)
+                            Text(appText("Заказ не отменён. Теперь отмена стоит $fee.", "Заказ кире алынманы. Хәҙер кире алыу $fee тора."))
+                        },
+                        confirmButton = {
+                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
+                                if (cancelPrompt === prompt && canCancel(prompt.orderId))
+                                    cancelPrompt = TaxiCancelPrompt(prompt.orderId, prompt.feeKop)
+                            }) { Text(appText("Выбрать причину", "Сәбәпте һайлау")) }
+                        },
+                        dismissButton = {
+                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = dismiss) {
+                                Text(appText("Не отменять", "Кире алмайым"))
+                            }
+                        },
+                    ) else InstantCancelReasonDialog(
+                        feeKop = prompt.feeKop,
+                        onPick = { code -> cancelOrder(prompt, code) },
+                        onSkip = { cancelOrder(prompt, "") },
+                        onDismiss = dismiss,
+                    )
+                }
             }
         }
     }
@@ -4447,17 +4497,7 @@ private fun instantCancelGroups(): List<CancelReasonGroup> = listOf(
 )
 
 /**
- * «Почему отменяешь?» — короткий вопрос перед отменой заказа.
- *
- * Причина НИКОГДА не стоит между человеком и отменой: «Пропустить» гасит заказ сразу, тап мимо
- * окна возвращает к заказу целым. Отмена важнее статистики — если бы вопрос мог заблокировать
- * отмену, человек на морозе остался бы с ненужной машиной ради нашего графика.
- *
- * Если отмена уже платная, сумма подачи стоит прямо в этом окне: предупреждение о деньгах в
- * «Водитель едет» показалось раньше, и прятать сумму за вопросом про статистику нельзя —
- * человек подтверждает, глядя на цифру, а не по памяти.
- *
- * @param feeKop плата за подачу в копейках; 0 — отмена бесплатная, полоса про деньги не рисуется.
+ * Выбор причины и «Пропустить» подтверждают только сумму в заголовке, включая бесплатную отмену.
  */
 @Composable
 private fun InstantCancelReasonDialog(
@@ -4482,7 +4522,7 @@ private fun InstantCancelReasonDialog(
         shape = CanonCardShape,
         title = {
             Text(
-                appText("Почему отменяешь?", "Ниңә кире алаһың?"),
+                appText("Почему отменяешь? Отмена: $feeText", "Ниңә кире алаһың? Кире алыу: $feeText"),
                 color = CanonText, fontSize = TxTitle, lineHeight = LhTitle, fontWeight = FontWeight.Bold,
             )
         },
@@ -4493,8 +4533,7 @@ private fun InstantCancelReasonDialog(
                     .graphicsLayer { alpha = appear; translationY = (1f - appear) * 20.dp.toPx() },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Деньги — первой строкой. Человек уже подтвердил их в предыдущем окне, но
-                // между подтверждением и последним касанием сумма не должна исчезать с экрана.
+                // При платной отмене поясняем, кому передать деньги.
                 if (feeKop > 0) {
                     Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -4537,8 +4576,8 @@ private fun InstantCancelReasonDialog(
                 }
                 Text(
                     appText(
-                        "Не хочешь отвечать — нажми «Пропустить», заказ всё равно отменится.",
-                        "Яуап бирергә теләмәһәң — «Үткәреп ебәреү»гә баҫ, заказ барыбер кире алына.",
+                        "Выбери причину или нажми «Пропустить», чтобы подтвердить отмену.",
+                        "Кире алыуҙы раҫлар өсөн сәбәпте һайла йәки «Үткәреп ебәреү»гә баҫ.",
                     ),
                     color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,
                 )
@@ -4942,10 +4981,9 @@ private fun InstantNoDriversCard(
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember(order.id) { mutableStateOf(false) }
-    // Сервер уже мог поставить заказ в очередь (вернулись на экран) — тогда сразу «ждём».
-    var waitMinutes by remember(order.id) { mutableIntStateOf(if (order.waitUntil.isNullOrBlank()) 0 else -1) }
+    var waitMinutes by remember(order.id) { mutableIntStateOf(0) }
     var err by remember(order.id) { mutableStateOf<String?>(null) }
-    val waiting = waitMinutes != 0
+    val waiting = order.isWaitingQueue
     val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
 
     InstantFinalCard(
@@ -4957,7 +4995,7 @@ private fun InstantNoDriversCard(
         title = if (waiting) appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
         else appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ"),
         subtitle = when {
-            // waitMinutes = -1 → пришли на экран с уже поставленной очередью, точный срок не знаем.
+            // При восстановлении уже поставленной очереди точный срок неизвестен.
             waiting && waitMinutes > 0 -> appText(
                 "Будем искать ещё $waitMinutes минут. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
                 "Тағы $waitMinutes минут эҙләйбеҙ. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
@@ -4978,9 +5016,9 @@ private fun InstantNoDriversCard(
                 "Яҡында буш йөрөтөүсе табылманы. Көтә алабыҙ — берәйһе бушаныу менән хәбәр итәбеҙ.",
             )
         },
-        action = if (waiting) appText("Заказать заново", "Яңынан заказ итеү")
+        action = if (waiting) appText("Остановить поиск", "Эҙләүҙе туҡтатыу")
         else appText("Попробовать ещё раз", "Ҡабат итеп ҡарау"),
-        onAction = onRetry,
+        onAction = { if (!busy) onRetry() },
         onSecondary = onDone,
         extra = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4997,7 +5035,7 @@ private fun InstantNoDriversCard(
                                 ApiClient.waitForDriver(order.id)
                                     .onSuccess { w ->
                                         waitMinutes = if (w.waitMinutes > 0) w.waitMinutes else -1
-                                        w.order?.let(onOrderUpdated)
+                                        onOrderUpdated(w.order ?: order.copy(waitUntil = w.waitUntil))
                                     }
                                     .onFailure { err = (it as? ApiException)?.message ?: errFallback }
                                 busy = false
