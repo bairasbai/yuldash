@@ -149,6 +149,7 @@ class PremiumTaxiScreenshotTest {
         id = 90_001,
         status = status,
         role = role,
+        canRate = status == "done",
         fromLat = 52.5931,
         fromLng = 58.3186,
         toLat = 52.6076,
