@@ -216,7 +216,7 @@ const Driver = await load(
 
 const Taxi = await load(
   "src/screens/InstantOrderScreen.tsx",
-  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {}`]], SHEET_EXIT)
+  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {}`]], [...SHEET_EXIT, /\/utils\/format$/])
 );
 
 // ---------------------------------------------------------------- 5. код вручения (посылки)
@@ -295,7 +295,7 @@ const SHEETS = [
   },
   {
     name: "причина отмены заказа (такси)",
-    open: () => open(Taxi.CancelSheet, { feeRub: 0, busy: false, reason: null, onPick() {}, onConfirm: () => h.calls.push(["confirm"]) }),
+    open: () => open(Taxi.CancelSheet, { feeKop: 0, busy: false, reason: null, onPick() {}, onConfirm: () => h.calls.push(["confirm"]) }),
     dismiss: (x) => x.button("Не отменять").props.onClick(),
     submit: (x) => x.button("btn-danger").props.onClick(),
     sent: () => called("confirm").length,
@@ -618,11 +618,36 @@ await test("«почему не сможешь»: в экране водител
 
 await test("причина отмены заказа: «Не отменять» уводит шторку, а «Отменить» зовёт отмену один раз", async () => {
   reset();
-  const x = open(Taxi.CancelSheet, { feeRub: 120, busy: false, reason: "plans", onPick() {}, onConfirm: () => h.calls.push(["confirm"]) });
+  const x = open(Taxi.CancelSheet, { feeKop: 12_000, busy: false, reason: "plans", onPick() {}, onConfirm: () => h.calls.push(["confirm"]) });
   assert.ok(x.button("Я выхожу"), "при платной отмене кнопка выхода — «Я выхожу»");
   x.button("Всё равно отменить").props.onClick();
   assert.equal(called("confirm").length, 1);
   assert.ok(!x.leaving(), "отмена не ждёт движения: экран меняется сам");
+});
+
+await test("такси: платная отмена показывает сумму до копейки на обоих языках", async () => {
+  try {
+    for (const [lang, warning, confirm] of [
+      ["ru", "Отмена сейчас платная:", "Всё равно отменить"],
+      ["ba", "Кире алыу хәҙер түләүле:", "Барыбер кире алыу"],
+    ]) {
+      for (const [feeKop, label] of [[7_550, "75,50 ₽"], [1, "0,01 ₽"], [0, null]]) {
+        reset();
+        h.lang = lang;
+        const x = open(Taxi.CancelSheet, { feeKop, busy: false, reason: null, onPick() {}, onConfirm() {} });
+        const comment = flat(x.sheet()).find((n) => n.type === "p" && text(n).startsWith(warning));
+        if (label) {
+          assert.ok(comment && text(comment).includes(label), `${lang}: ${feeKop} коп должны быть видны до подтверждения`);
+          assert.ok(x.button(confirm));
+        } else {
+          assert.equal(comment, undefined);
+          assert.equal(x.button(confirm), undefined);
+        }
+      }
+    }
+  } finally {
+    h.lang = "ru";
+  }
 });
 
 await test("код вручения: верный код уходит один раз; «Отмена» уводит шторку, не отправляя код", async () => {

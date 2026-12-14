@@ -1446,7 +1446,7 @@ function TrackingView({
         />
         {cancelOpen && (
           <CancelSheet
-            feeRub={0}
+            feeKop={0}
             busy={busy}
             reason={cancelReason}
             onPick={setCancelReason}
@@ -1682,8 +1682,8 @@ function TrackingView({
         >
           {order.cancel_fee_now_kop > 0
             ? appText(
-                `Отменить (${Math.round(order.cancel_fee_now_kop / 100)} ₽)`,
-                `Кире алыу (${Math.round(order.cancel_fee_now_kop / 100)} ₽)`
+                `Отменить (${kopExactLabel(order.cancel_fee_now_kop)})`,
+                `Кире алыу (${kopExactLabel(order.cancel_fee_now_kop)})`
               )
             : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
@@ -1701,7 +1701,7 @@ function TrackingView({
 
       {cancelOpen && (
         <CancelSheet
-          feeRub={Math.round(order.cancel_fee_now_kop / 100)}
+          feeKop={order.cancel_fee_now_kop}
           busy={busy}
           reason={cancelReason}
           onPick={setCancelReason}
@@ -1792,14 +1792,14 @@ const CANCEL_REASONS: Array<{ id: string; ru: string; ba: string }> = [
  * заказ отменён — экран меняется сам. Во время ухода отмена заперта.
  */
 export function CancelSheet({
-  feeRub,
+  feeKop,
   busy,
   reason,
   onPick,
   onClose,
   onConfirm,
 }: {
-  feeRub: number;
+  feeKop: number;
   busy: boolean;
   reason: string | null;
   onPick: (id: string) => void;
@@ -1827,11 +1827,11 @@ export function CancelSheet({
         </h2>
 
         {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
-        {feeRub > 0 && (
+        {feeKop > 0 && (
           <p className="sheet__comment">
             {appText(
-              `Отмена сейчас платная: ${feeRub} ₽ за подачу — переведи водителю. Частые платные отмены ставят такси на паузу.`,
-              `Кире алыу хәҙер түләүле: килеү өсөн ${feeRub} ₽ — водителгә күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              `Отмена сейчас платная: ${kopExactLabel(feeKop)} за подачу — переведи водителю. Частые платные отмены ставят такси на паузу.`,
+              `Кире алыу хәҙер түләүле: килеү өсөн ${kopExactLabel(feeKop)} — водителгә күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
             )}
           </p>
         )}
@@ -1866,12 +1866,12 @@ export function CancelSheet({
         >
           {busy
             ? appText("Отменяем…", "Кире алабыҙ…")
-            : feeRub > 0
+            : feeKop > 0
               ? appText("Всё равно отменить", "Барыбер кире алыу")
               : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
         <button type="button" className="btn-ghost sheet__dismiss" onClick={exit.close}>
-          {feeRub > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
+          {feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
         </button>
       </div>
     </div>
