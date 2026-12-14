@@ -363,7 +363,9 @@ def test_cancel_paid_after_window_and_arrival(client, user_factory, fake_redis):
     # Предупреждение ДО тапа: payload говорит, что отмена сейчас платная.
     view = client.get(f"/instant/orders/{oid}", headers=pax["auth"]).json()
     assert view["cancel_fee_now_kop"] == CITY_BASE_KOP
-    r = client.post(f"/instant/orders/{oid}/cancel", headers=pax["auth"], json={"reason": "не жду"})
+    r = client.post(f"/instant/orders/{oid}/cancel-confirmed", headers=pax["auth"], json={
+        "reason": "не жду", "expected_cancel_fee_kop": view["cancel_fee_now_kop"],
+    })
     assert r.status_code == 200
     body = r.json()
     assert body["cancel_fee_kop"] == CITY_BASE_KOP

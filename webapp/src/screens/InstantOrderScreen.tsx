@@ -23,7 +23,8 @@ import {
   createScheduledOrder,
   fetchMyOrders,
   fetchInstantOrder,
-  cancelInstantOrder,
+  cancelPassengerOrder,
+  readPassengerCancellation,
   fetchNearbyDrivers,
   ACTIVE_PASSENGER_STATUSES,
   isUnlocked,
@@ -248,13 +249,22 @@ export default function InstantOrderScreen() {
     boot();
   }, [boot]);
 
+  const applyOrderReadback = useCallback((next: InstantOrder) => {
+    setOrder((current) => {
+      if (!current || current.id !== next.id) return current;
+      // Запоздалый поллинг не может открыть обратно подтверждённую отмену пассажира.
+      if (current.status === "cancelled" && current.cancel_by === "passenger") return current;
+      return next;
+    });
+  }, []);
+
   // ---------------- Поллинг активного заказа ----------------
   useEffect(() => {
     if (view !== "tracking" || !order) return;
     let alive = true;
     const tick = () => {
       fetchInstantOrder(order.id)
-        .then((o) => alive && setOrder(o))
+        .then((o) => alive && applyOrderReadback(o))
         .catch(() => {});
     };
     const iv = window.setInterval(tick, POLL_MS);
@@ -281,9 +291,9 @@ export default function InstantOrderScreen() {
   const refreshOrder = useCallback(() => {
     if (!order) return;
     fetchInstantOrder(order.id)
-      .then(setOrder)
+      .then(applyOrderReadback)
       .catch(() => {});
-  }, [order]);
+  }, [order, applyOrderReadback]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
   if (view === "compose" && !features.taxi) {
@@ -327,6 +337,7 @@ export default function InstantOrderScreen() {
         onCancelled={backToCompose}
         onNewOrder={backToCompose}
         onRefresh={refreshOrder}
+        onReadback={applyOrderReadback}
         onOpenChat={() => navigate(`/taxi-chat/${order.id}`)}
       />
     );
@@ -1235,6 +1246,7 @@ function TrackingView({
   onCancelled,
   onNewOrder,
   onRefresh,
+  onReadback,
   onOpenChat,
 }: {
   order: InstantOrder;
@@ -1243,6 +1255,7 @@ function TrackingView({
   onNewOrder: () => void;
   /** Перечитать заказ сразу после действия в поездке (смена адреса, остановки, оплата). */
   onRefresh: () => void;
+  onReadback: (order: InstantOrder) => void;
   onOpenChat: () => void;
 }) {
   const { appText, lang } = useLang();
@@ -1313,34 +1326,111 @@ function TrackingView({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState<string | null>(null);
 
-  /** Отмена не прошла из-за связи — уходить с экрана нельзя, заказ живёт. */
   const [cancelNote, setCancelNote] = useState("");
+  const [cancelFeeKop, setCancelFeeKop] = useState<number | null>(null);
+  const [cancelUnavailable, setCancelUnavailable] = useState(false);
+  const cancelFeeRef = useRef<number | null>(null);
+  const cancelFlight = useRef(false);
 
-  async function cancel(reason: string) {
-    if (busy) return;
+  function showCancelFee(value: number | null) {
+    const fee = value !== null && Number.isSafeInteger(value) && value >= 0 ? value : null;
+    cancelFeeRef.current = fee;
+    setCancelFeeKop(fee);
+    return fee !== null;
+  }
+
+  function openCancellation() {
+    setCancelReason(null);
+    setCancelNote("");
+    setCancelUnavailable(false);
+    showCancelFee(order.cancel_fee_now_kop);
+    setCancelOpen(true);
+  }
+
+  async function readCancellationFee(changed = false) {
+    try {
+      const fresh = await readPassengerCancellation(order.id);
+      if (fresh.id === order.id && fresh.role === "passenger") {
+        onReadback(fresh);
+        if (!ACTIVE_PASSENGER_STATUSES.includes(fresh.status) || fresh.status === "onboard") {
+          setCancelOpen(false); // итог показывает состояние с сервера, а не результат кнопки
+          return;
+        }
+        if (showCancelFee(fresh.cancel_fee_now_kop)) {
+          setCancelNote(changed
+            ? appText("Условия отмены изменились. Проверь сумму и подтверди заново.",
+                      "Кире алыу шарттары үҙгәрҙе. Сумманы тикшер һәм яңынан раҫла.")
+            : appText("Проверь условия и подтверди заново, если ещё хочешь отменить.",
+                      "Шарттарҙы тикшер. Кире алырға теләһәң, яңынан раҫла."));
+          return;
+        }
+      }
+    } catch { /* Старая сумма непригодна; не отправляем отмену, пока не сверим снова. */ }
+    setCancelNote(appText(
+      "Не получилось сверить плату. Проверь условия ещё раз.",
+      "Түләүҙе тикшереп булманы. Шарттарҙы тағы бер тапҡыр тикшер."
+    ));
+  }
+
+  async function refreshCancelTerms() {
+    if (busy || cancelFlight.current) return;
+    cancelFlight.current = true;
+    setBusy(true);
+    try {
+      await readCancellationFee();
+    } finally {
+      cancelFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function cancel(reason: string, shownFee: number | null) {
+    if (busy || cancelFlight.current || shownFee === null || cancelFeeRef.current !== shownFee) return;
+    cancelFlight.current = true;
     setBusy(true);
     setCancelNote("");
     try {
-      await cancelInstantOrder(order.id, reason);
-    } catch (e) {
-      // Сервер ответил (заказ уже завершён/отменён) — выходим, это нормально.
-      // А вот при обрыве связи выходить НЕЛЬЗЯ: раньше экран закрывался, будто
-      // отмена прошла, — водитель ехал, а пассажир был уверен, что отменил.
-      if (e instanceof ApiError && e.status === 0) {
-        setBusy(false);
-        setCancelNote(
-          appText(
-            "Не получилось отменить — нет связи. Заказ ещё активен, попробуй ещё раз.",
-            "Кире алып булманы — бәйләнеш юҡ. Заказ әле әүҙем, тағы ҡабатла."
-          )
-        );
+      const result = await cancelPassengerOrder(order.id, reason, shownFee);
+      if (result.id === order.id && result.role === "passenger" && result.status === "cancelled"
+          && result.cancel_by === "passenger") {
+        onReadback(result);
+        setCancelOpen(false);
         return;
       }
+      // Например, поездку успели завершить. Старую цену уже не подтверждаем.
+      showCancelFee(null);
+      await readCancellationFee();
+    } catch (e) {
+      showCancelFee(null);
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+        setCancelUnavailable(true);
+        setCancelNote(appText(
+          "Отмена не подтверждена. Проверь заказ позже или обратись в поддержку.",
+          "Кире алыу раҫланманы. Заказды һуңыраҡ тикшер йәки ярҙамға мөрәжәғәт ит."
+        ));
+        onRefresh();
+      } else {
+        await readCancellationFee(e instanceof ApiError && e.status === 409 && e.code === "taxi_cancel_fee_changed");
+      }
+    } finally {
+      cancelFlight.current = false;
+      setBusy(false);
     }
-    setBusy(false);
-    setCancelOpen(false);
-    onCancelled();
   }
+
+  const cancelSheet = cancelOpen && (
+    <CancelSheet
+      key={cancelFeeKop ?? "unknown"}
+      feeKop={cancelFeeKop}
+      busy={busy}
+      reason={cancelReason}
+      notice={cancelNote}
+      onRefresh={cancelUnavailable ? undefined : () => void refreshCancelTerms()}
+      onPick={setCancelReason}
+      onClose={() => setCancelOpen(false)}
+      onConfirm={() => void cancel(cancelReason ?? "", cancelFeeKop)}
+    />
+  );
 
   // --- Поиск машины ---
   if (searching) {
@@ -1437,23 +1527,14 @@ function TrackingView({
               type="button"
               className="btn-soft"
               style={{ width: "100%" }}
-              onClick={() => setCancelOpen(true)}
+              onClick={openCancellation}
               disabled={busy}
             >
               {appText("Отменить поиск", "Эҙләүҙе туҡтатыу")}
             </button>
           }
         />
-        {cancelOpen && (
-          <CancelSheet
-            feeRub={0}
-            busy={busy}
-            reason={cancelReason}
-            onPick={setCancelReason}
-            onClose={() => setCancelOpen(false)}
-            onConfirm={() => void cancel(cancelReason ?? "")}
-          />
-        )}
+        {cancelSheet}
       </>
     );
   }
@@ -1677,13 +1758,13 @@ function TrackingView({
           type="button"
           className="btn-ghost"
           style={{ marginTop: 12 }}
-          onClick={() => setCancelOpen(true)}
+          onClick={openCancellation}
           disabled={busy}
         >
           {order.cancel_fee_now_kop > 0
             ? appText(
-                `Отменить (${Math.round(order.cancel_fee_now_kop / 100)} ₽)`,
-                `Кире алыу (${Math.round(order.cancel_fee_now_kop / 100)} ₽)`
+                `Отменить (${kopExactLabel(order.cancel_fee_now_kop)})`,
+                `Кире алыу (${kopExactLabel(order.cancel_fee_now_kop)})`
               )
             : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
@@ -1699,16 +1780,7 @@ function TrackingView({
         }
       />
 
-      {cancelOpen && (
-        <CancelSheet
-          feeRub={Math.round(order.cancel_fee_now_kop / 100)}
-          busy={busy}
-          reason={cancelReason}
-          onPick={setCancelReason}
-          onClose={() => setCancelOpen(false)}
-          onConfirm={() => void cancel(cancelReason ?? "")}
-        />
-      )}
+      {cancelSheet}
     </>
   );
 }
@@ -1792,16 +1864,20 @@ const CANCEL_REASONS: Array<{ id: string; ru: string; ba: string }> = [
  * заказ отменён — экран меняется сам. Во время ухода отмена заперта.
  */
 export function CancelSheet({
-  feeRub,
+  feeKop,
   busy,
   reason,
+  notice,
+  onRefresh,
   onPick,
   onClose,
   onConfirm,
 }: {
-  feeRub: number;
+  feeKop: number | null;
   busy: boolean;
   reason: string | null;
+  notice?: string;
+  onRefresh?: () => void;
   onPick: (id: string) => void;
   /** Шторка уже уехала — убери её со страницы. */
   onClose: () => void;
@@ -1810,10 +1886,13 @@ export function CancelSheet({
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const sheetRef = useRef<HTMLDivElement>(null);
-  const exit = useSheetExit(onClose, sheetRef);
+  // При смене суммы это новое окно согласия с фокусом на шторке, не на отмене.
+  const exit = useSheetExit(onClose, sheetRef, { canClose: () => !busy });
+  const closeWhileIdle = () => { if (!busy) exit.close(); };
+  const isPaid = feeKop !== null && feeKop > 0;
 
   return exit.portal(
-    <div className={exit.backdropClass} onClick={exit.close}>
+    <div className={exit.backdropClass} onClick={closeWhileIdle}>
       <div
         ref={sheetRef}
         className="sheet"
@@ -1826,16 +1905,25 @@ export function CancelSheet({
           {appText("Почему отменяешь?", "Ниңә кире алаһың?")}
         </h2>
 
+        {notice && <p className="sheet__comment" role="status">{notice}</p>}
         {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
-        {feeRub > 0 && (
+        {isPaid && (
           <p className="sheet__comment">
             {appText(
-              `Отмена сейчас платная: ${feeRub} ₽ за подачу — переведи водителю. Частые платные отмены ставят такси на паузу.`,
-              `Кире алыу хәҙер түләүле: килеү өсөн ${feeRub} ₽ — водителгә күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              `Отмена сейчас платная: ${kopExactLabel(feeKop)} за подачу — переведи водителю. Частые платные отмены ставят такси на паузу.`,
+              `Кире алыу хәҙер түләүле: килеү өсөн ${kopExactLabel(feeKop)} — водителгә күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
             )}
           </p>
         )}
 
+        {feeKop === 0 && (
+          <p className="sheet__comment">{appText("Отмена бесплатна", "Кире алыу бушлай")}</p>
+        )}
+        {feeKop === null && onRefresh && (
+          <button type="button" className="btn-soft" disabled={busy || exit.leaving} onClick={onRefresh}>
+            {appText("Сверить условия", "Шарттарҙы тикшерергә")}
+          </button>
+        )}
         <div className="reason-list">
           {CANCEL_REASONS.map((r) => (
             <button
@@ -1860,18 +1948,18 @@ export function CancelSheet({
           type="button"
           className="btn-danger"
           onClick={() => {
-            if (!exit.leaving) onConfirm(); // шторка уже уходит — отмену из неё не отправляем
+            if (!exit.leaving && feeKop !== null) onConfirm();
           }}
-          disabled={busy || exit.leaving}
+          disabled={busy || exit.leaving || feeKop === null}
         >
           {busy
             ? appText("Отменяем…", "Кире алабыҙ…")
-            : feeRub > 0
+            : isPaid
               ? appText("Всё равно отменить", "Барыбер кире алыу")
               : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
-        <button type="button" className="btn-ghost sheet__dismiss" onClick={exit.close}>
-          {feeRub > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
+        <button type="button" className="btn-ghost sheet__dismiss" disabled={busy} onClick={closeWhileIdle}>
+          {isPaid ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
         </button>
       </div>
     </div>

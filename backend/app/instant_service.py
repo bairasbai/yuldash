@@ -2701,7 +2701,9 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     return fresh
 
 
-def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, reason: str = "") -> InstantOrder:
+def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, reason: str = "",
+                 *, expected_cancel_fee_kop: int | None = None,
+                 require_scheduled: bool = False) -> InstantOrder:
     """Отмена заказа пассажиром или водителем. Идемпотентна, под замком.
 
     Деньги (Модель А — только фиксируем, ничего не списываем):
@@ -2711,11 +2713,15 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
       → no_show=true + cancel_fee_kop = подача; это страйк пассажира;
     — обычная отмена водителем штрафа пассажиру НЕ даёт."""
     order = session.exec(
-        select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
+        select(InstantOrder).where(InstantOrder.id == order_id)
+        .with_for_update().execution_options(populate_existing=True)
     ).first()
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     _guard_owns(order, actor, user_id)
+    if require_scheduled and order.status not in (S.scheduled, S.cancelled):
+        raise herr(409, "Предзаказ уже изменился. Открой актуальный заказ.",
+                   "Алдан заказ үҙгәрҙе. Әүҙем заказды ас.", code="taxi_scheduled_cancel_changed")
     # Очередь «подожду машину» держит заказ в `expired` с проставленным `wait_until`: статус
     # терминальный только на словах — фоновый воркер каждые пару минут перезапускает по нему
     # поиск (taxi_worker.retry_waiting_orders). Из-за раннего выхода ниже отмена такого заказа
@@ -2741,6 +2747,10 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
         values["contact_then_cancel"] = True
     if actor == Actor.passenger:
         fee = passenger_cancel_fee_kop(session, order, now)
+        if expected_cancel_fee_kop is not None and fee != expected_cancel_fee_kop:
+            raise herr(409, "Заказ не отменён: плата изменилась. Проверь сумму в актуальном заказе.",
+                       "Заказ кире алынманы: түләү үҙгәрҙе. Әүҙем заказҙа сумманы тикшер.",
+                       code="taxi_cancel_fee_changed", cancel_fee_now_kop=fee)
         if fee > 0:
             values["cancel_fee_kop"] = fee
     elif (reason or "").strip() == NO_SHOW_REASON:

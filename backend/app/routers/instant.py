@@ -207,6 +207,10 @@ class CancelIn(BaseModel):
     reason: str = Field("", max_length=200)
 
 
+class ConfirmedCancelIn(CancelIn):
+    expected_cancel_fee_kop: int = Field(..., ge=0, strict=True)
+
+
 class ZoneIn(BaseModel):
     """База зоны + два согласия. Старые значения (intercity/region) принимаем ради
     приложений, которые ещё не обновились: сервер сам переводит их в базу + тумблеры."""
@@ -642,7 +646,8 @@ def cancel_scheduled(order_id: int, user: User = Depends(current_user),
     order = session.get(InstantOrder, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Предзаказ не найден", "Алдан заказ табылманы")
-    order = isv.cancel_order(session, order_id, isv.Actor.passenger, user.id, "scheduled_cancel")
+    order = isv.cancel_order(session, order_id, isv.Actor.passenger, user.id,
+                             "scheduled_cancel", require_scheduled=True)
     return isv.order_payload(session, order, user)
 
 
@@ -1212,12 +1217,25 @@ def cancel(order_id: int, body: CancelIn | None = None, user: User = Depends(cur
     else:
         raise herr(403, "Нет доступа к заказу", "Заказға рөхсәт юҡ")
     reason = body.reason if body else ""
-    order = isv.cancel_order(session, order_id, actor, user.id, reason)
+    # Нет суммы от старого клиента — согласие только на бесплатную отмену. Это не касается
+    # действий водителя (включая no-show) или внутренних переходов без клиента.
+    fee = 0 if actor == isv.Actor.passenger else None
+    order = isv.cancel_order(session, order_id, actor, user.id, reason, expected_cancel_fee_kop=fee)
     # Права проверены выше, ДО отмены. Водитель, бросивший заказ, может перестать быть его
     # участником прямо в этом вызове: заказ возвращается в поиск и уходит следующему
     # (`_reassign_after_driver_cancel`). Ответ на собственный запрос он получить обязан —
     # тот же случай, что у отказа от оффера, ради которого флаг и заведён.
     return isv.order_payload(session, order, user, actor_authorized=True)
+
+
+@router.post("/instant/orders/{order_id}/cancel-confirmed")
+def cancel_confirmed(order_id: int, body: ConfirmedCancelIn, user: User = Depends(current_user),
+                     session: Session = Depends(get_session)):
+    """Отмена пассажиром по показанной сумме. Отдельный путь: старый сервер не должен
+    проигнорировать согласие при откате и выполнить платную отмену по прежнему API."""
+    order = isv.cancel_order(session, order_id, isv.Actor.passenger, user.id, body.reason,
+                             expected_cancel_fee_kop=body.expected_cancel_fee_kop)
+    return isv.order_payload(session, order, user)
 
 
 @router.post("/instant/orders/{order_id}/passenger-done")
