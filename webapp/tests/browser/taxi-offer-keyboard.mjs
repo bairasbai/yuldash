@@ -32,6 +32,7 @@ async function run(browser, lang, theme, resolution, height = 750) {
     isMobile: constrained, hasTouch: constrained, viewport: { width: 320, height },
   });
   const changes = [];
+  let active = null;
   let offer = null;
   let expiryPoll = null;
   let releaseExpiryPoll = () => {};
@@ -60,15 +61,22 @@ async function run(browser, lang, theme, resolution, height = 750) {
         if (expiryPoll) await expiryPoll;
         return route.fulfill({ json: { offer } });
       }
+      if (method === "GET" && path === "/instant/orders/701" && active) return route.fulfill({ json: active });
       if (method === "POST" && path === "/instant/presence") return route.fulfill({ json: { ok: true } });
       if (method === "POST" && (/^\/instant\/orders\/701\/(accept|decline)$/.test(path) || path === "/driver/online")) {
         changes.push(path);
+        if (path.endsWith("/accept") && resolution === "accepted") {
+          active = { ...offer, status: "accepted", passenger_name: "Синтетический пассажир", driver_fee_percent: 15 };
+          offer = null;
+          return route.fulfill({ json: active });
+        }
         offer = null;
         releaseExpiryPoll();
         return path.endsWith("/accept")
           ? route.fulfill({ status: 409, json: { detail: "Fixture: another driver took it" } })
           : route.fulfill({ json: path === "/driver/online" ? { online: false } : {} });
       }
+      if (method !== "GET") changes.push(path);
       return method === "GET" ? route.fulfill({ json: [] }) : route.abort();
     });
     page.setDefaultTimeout(9000);
@@ -160,8 +168,9 @@ async function run(browser, lang, theme, resolution, height = 750) {
         }), "a full route row must stay reachable inside the modal");
       }
     }
-    const path = "/instant/orders/701/" + (resolution === "accept" ? "accept" : "decline");
-    if (resolution === "accept") {
+    const acceptingOffer = resolution !== "expiry";
+    const path = "/instant/orders/701/" + (acceptingOffer ? "accept" : "decline");
+    if (acceptingOffer) {
       await page.keyboard.press("Tab");
       await assertFocus(accept);
     } else {
@@ -172,13 +181,37 @@ async function run(browser, lang, theme, resolution, height = 750) {
     // The card can close optimistically before the isolated request reaches its mock handler.
     const [response] = await Promise.all([
       page.waitForResponse(result => result.url() === origin + api + path && result.request().method() === "POST"),
-      resolution === "accept" ? page.keyboard.press("Enter") : page.clock.fastForward(23000),
+      acceptingOffer ? page.keyboard.press("Enter") : page.clock.fastForward(23000),
     ]);
     assert.equal(response.status(), resolution === "accept" ? 409 : 200);
     await dialog.waitFor({ state: "detached" });
-    await page.waitForFunction(() => document.activeElement?.classList.contains("tdw__off"));
+    if (resolution === "accepted") {
+      const heading = page.getByRole("heading", { name: lang === "ru" ? "Поездка" : "Сәфәр", exact: true, level: 1 });
+      const arrive = page.getByRole("button", { name: lang === "ru" ? "Я на месте" : "Мин урында", exact: true });
+      await heading.waitFor();
+      await arrive.waitFor();
+      const focusedTag = await page.evaluate(() => document.activeElement?.tagName);
+      assert.equal(await heading.evaluate(el => el === document.activeElement), true,
+        "Successful acceptance must focus the trip heading; observed " + focusedTag);
+      for (const key of ["Enter", "Space"]) await page.keyboard.press(key);
+      assert.deepEqual(changes, [path], "Heading keys must not mark arrival or mutate the order");
+      await page.keyboard.press("Tab");
+      assert.ok(await page.locator(".ttrip :focus").count(), "Tab continues into the active trip");
+      await arrive.focus();
+      await Promise.all([
+        page.waitForResponse(result => result.url() === origin + api + "/instant/orders/701" && result.ok()),
+        page.clock.runFor(3600),
+      ]);
+      await assertFocus(arrive); // Polling must not steal focus after the driver moves it.
+      await page.reload();
+      await heading.waitFor();
+      assert.equal(await heading.evaluate(el => el === document.activeElement), false,
+        "Restoring an active trip is not a new acceptance and must not move focus");
+    } else {
+      await page.waitForFunction(() => document.activeElement?.classList.contains("tdw__off"));
+      await assertFocus(offline);
+    }
     assert.deepEqual(changes, [path]);
-    await assertFocus(offline);
     console.log(lang, theme, height, resolution, "focus and intended action verified");
   } finally {
     releaseExpiryPoll();
@@ -195,7 +228,7 @@ try {
   for (const lang of ["ru", "ba"])
     for (const theme of ["light", "dark"])
       for (const height of [750, 568, 480])
-        for (const resolution of ["expiry", "accept"]) await run(browser, lang, theme, resolution, height);
+        for (const resolution of ["expiry", "accept", "accepted"]) await run(browser, lang, theme, resolution, height);
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));
