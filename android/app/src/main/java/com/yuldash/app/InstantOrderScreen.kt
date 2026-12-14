@@ -1638,7 +1638,7 @@ private fun InstantOrderContent(
                 // Доступность: сеть упала → решает общий флаг (taxiOffByFlag); сервер всё равно гейтит.
                 val availabilityJob = async { ApiClient.getTaxiAvailability(lat, lng) }
                 // А вот список заказов важен: не загрузился — НЕ роняем в пикер молча, вдруг есть живой заказ.
-                val ordersJob = async { ApiClient.getMyInstantOrders(limit = 5, expectedGeneration = generation) }
+                val ordersJob = async { ApiClient.getMyInstantOrders(limit = 5, expectedGeneration = generation, activeOnly = true) }
                 availabilityJob.await().onSuccess { fresh ->
                     ApiClient.runIfCurrentSession(generation) {
                         if (TaxiNavigationState.isScreenOwner(generation, publisher)) availability = fresh

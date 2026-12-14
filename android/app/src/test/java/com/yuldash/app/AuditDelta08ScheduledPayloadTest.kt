@@ -74,7 +74,7 @@ class AuditDelta08ScheduledPayloadTest {
                         """{"access_token":"delta08-token","refresh_token":"delta08-refresh","user":{"name":"Тест"}}"""
                     )
                     request.method == "GET" && path.startsWith("/instant/availability?") -> json("""{"enabled":true}""")
-                    request.method == "GET" && path == "/instant/orders/mine?limit=5" -> json("""{"items":[]}""")
+                    request.method == "GET" && path == "/instant/orders/mine?limit=5&active_only=true" -> json("""{"items":[]}""")
                     request.method == "GET" && path == "/places/saved" -> json(
                         """{"items":[{"id":808,"kind":"home","label":"Дом","address":"Уфа, Ленина 10","lat":54.735,"lng":55.958,"created_at":"2026-09-01T00:00:00Z","used_at":"2026-09-01T00:00:00Z"}]}"""
                     )

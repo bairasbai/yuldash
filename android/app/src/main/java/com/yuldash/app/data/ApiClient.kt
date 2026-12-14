@@ -3012,12 +3012,16 @@ object ApiClient {
         )
     }
 
-    /** Мои быстрые заказы (свежие сверху) — восстановить активный заказ при возврате на экран. */
-    suspend fun getMyInstantOrders(limit: Int = 5, expectedGeneration: Long? = null): Result<List<InstantOrderDto>> =
-        call("GET", "/instant/orders/mine?limit=$limit", null, auth = true, expectedGeneration = expectedGeneration).map { obj ->
+    /** Мои быстрые заказы; activeOnly исключает историю до применения лимита на сервере. */
+    suspend fun getMyInstantOrders(
+        limit: Int = 5, expectedGeneration: Long? = null, activeOnly: Boolean = false,
+    ): Result<List<InstantOrderDto>> {
+        val scope = if (activeOnly) "&active_only=true" else ""
+        return call("GET", "/instant/orders/mine?limit=$limit$scope", null, auth = true, expectedGeneration = expectedGeneration).map { obj ->
             val arr = obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { arr.getJSONObject(it).toInstantOrderDto() }
         }
+    }
 
     /** Детали заказа: пассажир поллит статус (searching→offered→accepted→arriving→onboard→done). */
     suspend fun getInstantOrder(id: Int, expectedGeneration: Long? = null): Result<InstantOrderDto> =

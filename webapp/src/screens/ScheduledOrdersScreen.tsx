@@ -84,7 +84,7 @@ export default function ScheduledOrdersScreen() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const mergeActivated = async (loadedActivated: InstantOrder[], signal?: AbortSignal) => {
-    const recent = await fetchMyOrders(5, signal).catch(() => [] as InstantOrder[]);
+    const recent = await fetchMyOrders(5, signal, true).catch(() => [] as InstantOrder[]);
     const already = recent.filter((o) => shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until));
     const seen = new Set<number>();
     return [...loadedActivated, ...already].filter((o) => (seen.has(o.id) ? false : (seen.add(o.id), true)));

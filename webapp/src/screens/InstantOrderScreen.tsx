@@ -201,7 +201,7 @@ export default function InstantOrderScreen() {
           .catch(() => {});
       }
       // Сначала — есть ли уже живой заказ (восстановление экрана).
-      fetchMyOrders(5)
+      fetchMyOrders(5, undefined, true)
         .then((list) => {
           const live = list.find(passengerOrderIsActive);
           if (live) {
