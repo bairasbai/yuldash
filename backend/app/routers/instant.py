@@ -631,7 +631,7 @@ def activate_scheduled_ep(order_id: int, user: User = Depends(current_user),
     if order.status != S.scheduled:
         raise herr(409, "Предзаказ уже активирован или отменён",
                    "Алдан заказ инде әүҙемләштерелгән йәки кире алынған")
-    order = isv.activate_scheduled(session, order)
+    order = isv.activate_scheduled(session, order, manual=True)
     return isv.order_payload(session, order, user)
 
 

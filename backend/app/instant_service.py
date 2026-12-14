@@ -3201,7 +3201,7 @@ def scheduled_price_cap_rub(shown_rub: int) -> Optional[int]:
     return round_to_10(shown_rub * (1.0 + pct / 100.0))
 
 
-def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
+def activate_scheduled(session: Session, order: InstantOrder, *, manual: bool = False) -> InstantOrder:
     """Активация предзаказа «на время»: scheduled → обычный поиск водителя.
     Цену/сурж пересчитываем ЗАНОВО на момент активации (не фиксируем при бронировании —
     честно: рынок мог измениться), затем стандартный matcher (searching → offered|expired).
@@ -3246,6 +3246,17 @@ def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
                    # Опции заказа несут деньги (кресло 150 ₽). Пересчёт без них обнулил бы
                    # кресло у предзаказа: человек выбрал его вечером, а к утру оно исчезло.
                    options=cc.parse_options(order.options))
+    if order.round_trip and not est["round_trip"]:
+        # Оффер обещает маршрут заказа, не маршрут свежего расчёта. Если обратная
+        # дорога из него исчезла, не меняем сумму и не начинаем подбор.
+        if manual:
+            raise herr(
+                409,
+                "Не удалось подтвердить обратную поездку. Поиск не начат. Повтори позже или отмени предзаказ.",
+                "Кире ҡайтыу сәфәрен раҫлап булманы. Эҙләү башланманы. Һуңыраҡ ҡабатла йәки алдан заказды кире ал.",
+                code="scheduled_return_unavailable",
+            )
+        return order
     # Обещание потолка (по умолчанию выключено, см. scheduled_price_cap_rub). Урезаем ТОЛЬКО
     # цену самой поездки: компенсации — бензин водителя, и платформа не вправе их резать.
     потолок = scheduled_price_cap_rub(int(order.price_estimate or 0))

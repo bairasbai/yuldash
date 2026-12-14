@@ -116,13 +116,13 @@ _ROUTE_LEGS = {
 @pytest.fixture
 def scheduled_market(monkeypatch):
     """Синтетическая дорога и спрос, штатные тарифы и запись заказа в БД."""
-    market = {"demand": 1.0, "legs": [], "matches": []}
+    market = {"demand": 1.0, "legs": [], "matches": [], "routes": dict(_ROUTE_LEGS)}
     offer = isv.try_offer_next
 
     def route(frm, to):
         leg = (tuple(frm), tuple(to))
         market["legs"].append(leg)
-        return pricing.RouteMetrics(*_ROUTE_LEGS[leg])
+        return pricing.RouteMetrics(*market["routes"][leg])
 
     def observe_offer(session, order, *args, **kwargs):
         market["matches"].append(order.id)
@@ -220,3 +220,98 @@ def test_scheduled_activation_keeps_route(client, user_factory, scheduled_market
         assert stored.id == order_id and stored.price_estimate == after["price_estimate"]
     assert scheduled_market["legs"] == legs
     assert scheduled_market["matches"] == [order_id]
+
+
+def _mark_due(*order_ids):
+    with Session(engine) as session:
+        for offset, order_id in enumerate(order_ids):
+            row = session.get(InstantOrder, order_id)
+            row.scheduled_at = utcnow() - timedelta(seconds=len(order_ids) - offset)
+        session.commit()
+
+
+def _saved_return(client, pax, market, wait):
+    market["routes"][(ORIG, DEST)] = (41.0, 32.0)
+    response = _schedule(client, pax, utcnow() + timedelta(hours=1),
+                         round_trip=True, return_wait_min=wait)
+    assert response.status_code == 200, response.text
+    order = response.json()
+    assert order["round_trip"] is True and order["return_wait_min"] == wait
+    return order
+
+
+def _assert_held(client, pax, before):
+    response = client.get(f"/instant/orders/{before['id']}", headers=pax["auth"])
+    assert response.status_code == 200, response.text
+    held = response.json()
+    assert held["status"] == "scheduled"
+    for key in ("price_estimate", "round_trip", "return_wait_min", "stops", "distance_km",
+                "eta_min", "options_fee_kop", "pickup_fee_kop", "promo_discount_kop"):
+        assert held[key] == before[key], key
+
+
+@pytest.mark.parametrize("wait", [0, 120])
+@pytest.mark.parametrize("cause", ["city", "disabled"])
+def test_manual_activation_holds_unpriced_return(
+    client, user_factory, scheduled_market, monkeypatch, wait, cause,
+):
+    monkeypatch.setattr(settings, "instant_intercity_km", 40.0)
+    pax = user_factory("ReturnHeldManual")
+    saved = _saved_return(client, pax, scheduled_market, wait)
+    _mark_due(saved["id"])
+    if cause == "city":
+        scheduled_market["routes"][(ORIG, DEST)] = (39.0, 32.0)
+    else:
+        monkeypatch.setattr(settings, "round_trip_discount_percent", 0)
+
+    url = f"/instant/scheduled/{saved['id']}/activate"
+    for _ in range(2):
+        response = client.post(url, headers=pax["auth"])
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "scheduled_return_unavailable"
+        assert detail["ru"] and detail["ba"] and detail["ru"] != detail["ba"]
+        _assert_held(client, pax, saved)
+    assert scheduled_market["matches"] == []
+
+    if cause == "city":
+        scheduled_market["routes"][(ORIG, DEST)] = (41.0, 32.0)
+        response = client.post(url, headers=pax["auth"])
+        assert response.status_code == 200, response.text
+        after = response.json()
+        assert after["round_trip"] is True and after["return_wait_min"] == wait
+        assert after["status"] != "scheduled"
+        assert after["price_estimate"] == saved["price_estimate"]
+        assert scheduled_market["matches"] == [saved["id"]]
+    else:
+        response = client.post(f"/instant/scheduled/{saved['id']}/cancel", headers=pax["auth"])
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "cancelled"
+        assert response.json()["cancel_fee_kop"] == 0
+
+
+@pytest.mark.parametrize("via", ["list", "worker"])
+def test_automatic_activation_holds_return_but_starts_one_way(
+    client, user_factory, scheduled_market, monkeypatch, via,
+):
+    monkeypatch.setattr(settings, "instant_intercity_km", 40.0)
+    pax = user_factory("ReturnHeldAutomatic")
+    held = _saved_return(client, pax, scheduled_market, 0)
+    ok = _schedule(client, pax, utcnow() + timedelta(hours=1))
+    assert ok.status_code == 200, ok.text
+    good_id = ok.json()["id"]
+    _mark_due(held["id"], good_id)
+    scheduled_market["routes"][(ORIG, DEST)] = (39.0, 32.0)
+
+    if via == "list":
+        response = client.get("/instant/scheduled", headers=pax["auth"])
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert [o["id"] for o in payload["scheduled"]] == [held["id"]]
+        assert [o["id"] for o in payload["activated"]] == [good_id]
+    else:
+        with Session(engine) as session:
+            activated = taxi_worker.activate_due_scheduled(session)
+        assert held["id"] not in activated and good_id in activated
+    _assert_held(client, pax, held)
+    assert scheduled_market["matches"] == [good_id]
