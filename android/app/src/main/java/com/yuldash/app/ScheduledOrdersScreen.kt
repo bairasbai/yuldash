@@ -446,7 +446,7 @@ internal fun scheduledMinutesUntil(iso: String?, nowMs: Long): Long? {
     val remaining = (parseIsoMs(iso) ?: return null) - nowMs
     return if (remaining <= 0L) 0L else (remaining - 1L) / 60_000L + 1L
 }
-/** ISO → epoch ms. Терпимо к 'Z', смещению и «наивному» локальному времени (без зоны). */
+/** ISO → epoch ms. Явное смещение сохраняем; время с сервера без зоны означает UTC. */
 private fun parseIsoMs(iso: String?): Long? {
     if (iso.isNullOrBlank()) return null
     return try {
@@ -457,7 +457,7 @@ private fun parseIsoMs(iso: String?): Long? {
         } catch (_: Exception) {
             try {
                 java.time.LocalDateTime.parse(iso)
-                    .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    .toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
             } catch (_: Exception) {
                 null
             }
