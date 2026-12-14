@@ -206,7 +206,7 @@ internal fun TaxiDriverCompletedScreen(
                     selectedTags = if (code in selectedTags) selectedTags - code else selectedTags + code
                 },
                 onSubmit = {
-                    if (stars <= 0 || ratingSending || ratingSent) return@TaxiDriverPassengerRating
+                    if (order.forOther || !order.canRate || stars <= 0 || ratingSending || ratingSent) return@TaxiDriverPassengerRating
                     ratingSending = true
                     errorText = null
                     scope.launch {
@@ -384,6 +384,8 @@ private fun TaxiDriverPassengerRating(
             verticalArrangement = Arrangement.spacedBy(CanonSpace.md),
         ) {
             TaxiDriverPassengerIdentity(order)
+            // У гостя нет аккаунта в заказе: оценка досталась бы заказчику.
+            if (order.forOther || !order.canRate) return@Column
             AnimatedContent(
                 targetState = sent,
                 transitionSpec = {
@@ -520,7 +522,6 @@ private fun TaxiDriverPassengerIdentity(order: InstantOrderDto) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
             Text(name, style = CanonTitle, color = CanonText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                // Рейтинг и поездки заказчика не относятся к имени гостя в карточке.
                 if (order.forOther) appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
                 else appText(taxiDriverPassengerTrustRu(order), taxiDriverPassengerTrustBa(order)),
                 style = CanonCaption,
