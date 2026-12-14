@@ -55,6 +55,22 @@ check(
   "после сброса active существующий poll снова запрашивает предложения"
 );
 
+check(
+  screen.includes('const online = boot === "ready" && !!driver?.online') &&
+    screen.includes('setDriver(gate === "ready" ? st : null)'),
+  "восстановление поездки без допуска не возвращает водителя на линию"
+);
+check(
+  screen.includes('gate === "ready" || o.status === "onboard"') &&
+    screen.includes('state !== "active" || o.status !== "onboard"'),
+  "без допуска продолжаем показывать только подтверждённую поездку после посадки"
+);
+check(
+  screen.includes('generation === getSessionGeneration()') &&
+    screen.includes('Number(localStorage.getItem(ACTIVE_KEY) || 0) === saved'),
+  "поздний ответ восстановления сверяет поколение входа и сохранённый заказ"
+);
+
 check(isReleasedDriverOrderStatus("cancelled"), "cancelled освобождает водителя");
 check(isReleasedDriverOrderStatus("expired"), "expired освобождает водителя");
 check(!isReleasedDriverOrderStatus("accepted"), "активный accepted не закрывается");

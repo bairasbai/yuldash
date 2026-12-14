@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { commissionLabel } from "../utils/commissionLabel";
 import {
@@ -240,43 +240,47 @@ export default function InstantDriverTripScreen() {
     setActive(order);
   }, []);
 
-  // ---------------- Загрузка: заявка таксиста + статус водителя + активная поездка ----------------
+  // Допуск к новым заказам и доступ к уже начатой поездке проверяются отдельно.
   const load = useCallback(async (signal: AbortSignal) => {
+    const generation = getSessionGeneration();
+    const current = () => !signal.aborted && generation === getSessionGeneration();
     setBoot("loading");
+    let gate: Boot = "error";
+    let st: DriverStatus | null = null;
     try {
       const app = await fetchTaxiApplication(signal);
-      if (signal.aborted) return;
-      if (app.status !== "approved") {
-        setBoot("need-approval");
-        return;
-      }
-      const st = await fetchDriverStatus(signal);
-      if (signal.aborted) return;
-      // У водителя нет /mine. Прежде чем ждать новый оффер, сверяем сохранённую поездку.
-      const saved = Number(localStorage.getItem(ACTIVE_KEY) || 0);
-      if (saved) {
-        try {
-          const o = await fetchInstantOrder(saved, signal);
-          if (signal.aborted || !canRestoreDriverOrder(activeIdRef.current, saved)) return;
-          const state = driverOrderRestoreState(o, saved);
-          if (state === "unknown") throw new Error("Unknown saved taxi order");
-          if (state === "active") setCurrentActive(o);
-          else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
-        } catch (e) {
-          if (signal.aborted) return;
-          // Обрыв, 5xx и неполный ответ оставляют id для повторного чтения, а не отправляют
-          // водителя искать новую поездку. Очистка только при известном исходе.
-          if (!(e instanceof ApiError && (e.status === 403 || e.status === 404))) throw e;
-          clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
-        }
-      }
-      setDriver(st);
-      setBoot("ready");
+      if (!current()) return;
+      if (app.status === "approved") {
+        st = await fetchDriverStatus(signal);
+        gate = "ready";
+      } else gate = "need-approval";
     } catch (e) {
-      if (signal.aborted || (e instanceof Error && e.name === "AbortError")) return;
-      if (e instanceof ApiError && e.status === 404) setBoot("need-approval");
-      else setBoot("error");
+      if (e instanceof ApiError && e.status === 404) gate = "need-approval";
     }
+    if (!current()) return;
+
+    const saved = Number(localStorage.getItem(ACTIVE_KEY) || 0);
+    if (saved) {
+      const sameOrder = () => current() && canRestoreDriverOrder(activeIdRef.current, saved)
+        && Number(localStorage.getItem(ACTIVE_KEY) || 0) === saved;
+      try {
+        const o = await fetchInstantOrder(saved, signal);
+        if (!sameOrder()) return;
+        const state = driverOrderRestoreState(o, saved);
+        if (state === "unknown") {
+          if (gate === "ready") gate = "error";
+        } else if (state === "released") clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+        else if (gate === "ready" || o.status === "onboard") setCurrentActive(o);
+      } catch (e) {
+        if (!sameOrder()) return;
+        // Сбой чтения не подтверждает завершение. Не ищем новый заказ, пока исход неизвестен.
+        if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
+          clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+        } else if (gate === "ready") gate = "error";
+      }
+    }
+    setDriver(gate === "ready" ? st : null);
+    setBoot(gate);
   }, [setCurrentActive]);
 
   useEffect(() => {
@@ -301,7 +305,7 @@ export default function InstantDriverTripScreen() {
     return () => ac.abort();
   }, [boot]);
 
-  const online = !!driver?.online;
+  const online = boot === "ready" && !!driver?.online;
 
   // ---------------- Геолокация (watch) — держим последнюю позицию ----------------
   useEffect(() => {
@@ -424,10 +428,22 @@ export default function InstantDriverTripScreen() {
     if (!active) return;
     let alive = true;
     const orderId = active.id;
+    const generation = getSessionGeneration();
+    const current = () => alive && generation === getSessionGeneration()
+      && isCurrentDriverOrderPoll(activeIdRef.current, orderId);
     const iv = window.setInterval(() => {
       fetchInstantOrder(orderId)
         .then((o) => {
-          if (!alive || !isCurrentDriverOrderPoll(activeIdRef.current, orderId)) return;
+          if (!current() || o.id !== orderId) return;
+          if (boot !== "ready" && o.status !== "done" && !isReleasedDriverOrderStatus(o.status)) {
+            const state = driverOrderRestoreState(o, orderId);
+            if (state === "released") {
+              clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
+              setCurrentActive(null);
+            }
+            if (state !== "active" || o.status !== "onboard") return;
+          }
+          if (o.role !== "driver") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
             setTripNote("");
@@ -453,13 +469,19 @@ export default function InstantDriverTripScreen() {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
           }
         })
-        .catch(() => {});
+        .catch((e) => {
+          if (boot === "ready" || !current()) return;
+          if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
+            clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
+            setCurrentActive(null);
+          }
+        });
     }, OFFER_POLL_MS);
     return () => {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active?.id, boot]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function toggleOnline() {
     if (!driver || onlineBusy) return;
@@ -635,7 +657,7 @@ export default function InstantDriverTripScreen() {
   }
 
   // ---------------- Рендер ----------------
-  if (boot === "loading") {
+  if (!active && boot === "loading") {
     return (
       <>
         <SubHeader title={appText("Я на линии", "Мин линияла")} onBack={() => navigate(-1)} />
@@ -644,7 +666,7 @@ export default function InstantDriverTripScreen() {
     );
   }
 
-  if (boot === "error") {
+  if (!active && boot === "error") {
     return (
       <>
         <SubHeader title={appText("Я на линии", "Мин линияла")} onBack={() => navigate(-1)} />
@@ -659,7 +681,7 @@ export default function InstantDriverTripScreen() {
     );
   }
 
-  if (boot === "need-approval") {
+  if (!active && boot === "need-approval") {
     return (
       <>
         <SubHeader title={appText("Такси Юлдаш", "Юлдаш такси")} onBack={() => navigate(-1)} />
@@ -685,6 +707,7 @@ export default function InstantDriverTripScreen() {
     return (
       <DriverTrip
         order={active}
+        recoveryOnly={boot !== "ready"}
         pos={pos}
         note={tripNote}
         busy={tripBusy}
@@ -1305,6 +1328,7 @@ function OfferOverlay({
  */
 function DriverTrip({
   order,
+  recoveryOnly,
   pos,
   note,
   busy,
@@ -1317,6 +1341,7 @@ function DriverTrip({
   onShiftFinished,
 }: {
   order: InstantOrder;
+  recoveryOnly: boolean;
   pos: GeoPoint | null;
   /** Действие не прошло — показываем прямо у кнопок, а не где-то в стороне. */
   note: string;
@@ -1360,9 +1385,11 @@ function DriverTrip({
         onBack={() => navigate("/driver")}
         onChat={onChat}
         onSafety={() => navigate("/sos")}
-        onOpenExternalNavigator={() => openNavigator(order.to_lat, order.to_lng)}
+        onOpenExternalNavigator={recoveryOnly ? undefined : () => openNavigator(order.to_lat, order.to_lng)}
         onFinish={() => onAdvance("done")}
-        tripControls={<TaxiDriverTripActions order={order} onChanged={onRefresh} />}
+        tripControls={recoveryOnly
+          ? <p className="tdn-err" role="status">{appText("Новые заказы недоступны", "Яңы заказдарҙы алып булмай")}</p>
+          : <TaxiDriverTripActions order={order} onChanged={onRefresh} />}
       />
     );
   }

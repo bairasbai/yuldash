@@ -33,7 +33,7 @@ export default function TaxiDriverOnboardNavigator({
   onBack: () => void;
   onChat: () => void;
   onSafety: () => void;
-  onOpenExternalNavigator: () => void;
+  onOpenExternalNavigator?: () => void;
   onFinish: () => void;
   /** Смена адреса, способ расчёта, «Стоим» — первым в прокрутке, чтобы срочное не терялось. */
   tripControls?: ReactNode;
@@ -123,10 +123,12 @@ export default function TaxiDriverOnboardNavigator({
             <span>{appText("Пассажир платит", "Пассажир түләй")}</span>
             <b>{kopExactLabel(passengerPayKop(order))}</b>
           </div>
-          <button type="button" className="tdn-navi" onClick={onOpenExternalNavigator}>
-            <YuRoute size={18} />
-            {appText("Открыть голосовой навигатор", "Тауышлы навигаторҙы асыу")}
-          </button>
+          {onOpenExternalNavigator && (
+            <button type="button" className="tdn-navi" onClick={onOpenExternalNavigator}>
+              <YuRoute size={18} />
+              {appText("Открыть голосовой навигатор", "Тауышлы навигаторҙы асыу")}
+            </button>
+          )}
           {actionError && <p className="tdn-err">{actionError}</p>}
         </>
       }
