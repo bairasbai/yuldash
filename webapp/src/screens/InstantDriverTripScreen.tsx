@@ -15,7 +15,7 @@
 //  • Оффер: таймер по серверному дедлайну, «Принять»/«Пропустить» (на вебе — звук/вибро вместо звонка).
 //  • Активная поездка: «Я на месте» → «Пассажир сел» → «Завершить», телефон и чат после accept.
 // ================================================================
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -213,6 +213,17 @@ export default function InstantDriverTripScreen() {
   const [acceptNote, setAcceptNote] = useState("");
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
+  const focusAcceptedOrder = useRef<number | null>(null);
+  const tripViewRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (focusAcceptedOrder.current == null || focusAcceptedOrder.current !== active?.id) return;
+    focusAcceptedOrder.current = null;
+    // После принятия кнопка экрана ожидания исчезает. Не фокусируем «Я на месте».
+    const heading = tripViewRef.current?.querySelector("h1");
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }, [active?.id]);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
   const [endedNote, setEndedNote] = useState("");
   /** Действие по активной поездке не прошло — сказать словами, а не ждать поллинга. */
@@ -474,6 +485,7 @@ export default function InstantDriverTripScreen() {
     setAccepting(true);
     try {
       const o = await acceptOrder(offer.id);
+      focusAcceptedOrder.current = o.id;
       setCurrentActive(o);
       setOffer(null);
       localStorage.setItem(ACTIVE_KEY, String(o.id));
@@ -683,6 +695,7 @@ export default function InstantDriverTripScreen() {
   if (active) {
     return (
       <DriverTrip
+        viewRef={tripViewRef}
         order={active}
         pos={pos}
         note={tripNote}
@@ -1354,6 +1367,7 @@ function OfferOverlay({
  * закреплён снизу. После посадки — навигатор; финал — экраны «завершена» / «отменён».
  */
 function DriverTrip({
+  viewRef,
   order,
   pos,
   note,
@@ -1366,6 +1380,7 @@ function DriverTrip({
   onReturnToLine,
   onShiftFinished,
 }: {
+  viewRef: Ref<HTMLDivElement>;
   order: InstantOrder;
   pos: GeoPoint | null;
   /** Действие не прошло — показываем прямо у кнопок, а не где-то в стороне. */
@@ -1433,7 +1448,7 @@ function DriverTrip({
 
   return (
     <>
-      <div className="ttrip">
+      <div className="ttrip" ref={viewRef}>
         <SubHeader title={appText("Поездка", "Сәфәр")} onBack={() => navigate("/driver")} />
         <div className="ttrip__map">
           <YandexMap from={fromPt} to={toPt} me={pos} route={!!(fromPt && toPt)} height="100%" />
