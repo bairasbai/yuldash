@@ -4,7 +4,7 @@
 from datetime import timedelta
 
 import pytest
-from sqlmodel import Session, select
+from sqlmodel import Session, select, update
 
 from app import instant_service as isv, pricing, taxi_worker
 from app.config import settings
@@ -315,3 +315,64 @@ def test_automatic_activation_holds_return_but_starts_one_way(
         assert held["id"] not in activated and good_id in activated
     _assert_held(client, pax, held)
     assert scheduled_market["matches"] == [good_id]
+
+
+def test_worker_progress_past_full_held_window(client, user_factory, scheduled_market, monkeypatch, request):
+    monkeypatch.setattr(settings, "instant_intercity_km", 40.0)
+    held_pax = user_factory("HeldWindowSynthetic")
+    good_pax = user_factory("ReadyWindowSynthetic")
+    held_owners = [held_pax["id"]] + [user_factory("SyntheticHeldOwner")["id"] for _ in range(199)]
+
+    def retire_held_orders():
+        # Эта тестовая база общая для набора: не оставляем просроченные заявки другим тестам.
+        with Session(engine) as session:
+            session.execute(update(InstantOrder).where(InstantOrder.passenger_id.in_(held_owners),
+                                                       InstantOrder.status == S.scheduled)
+                            .values(status=S.cancelled))
+            session.commit()
+
+    request.addfinalizer(retire_held_orders)
+    held = _saved_return(client, held_pax, scheduled_market, 0)
+    cutoff = utcnow() - timedelta(minutes=10)
+    with Session(engine) as session:
+        row = session.get(InstantOrder, held["id"])
+        row.scheduled_at = cutoff
+        fields = row.model_dump(exclude={"id"})
+        session.add_all([
+            InstantOrder(**{**fields, "passenger_id": held_owners[n], "scheduled_at": cutoff + timedelta(seconds=n)})
+            for n in range(1, 200)
+        ])
+        session.commit()
+
+    response = _schedule(client, good_pax, utcnow() + timedelta(hours=1))
+    assert response.status_code == 200
+    good = response.json()["id"]
+    with Session(engine) as session:
+        session.get(InstantOrder, good).scheduled_at = utcnow() - timedelta(minutes=1)
+        session.commit()
+
+    scheduled_market["routes"][(ORIG, DEST)] = (39.0, 32.0)
+    scheduled_market["legs"].clear()
+    with Session(engine) as session:
+        preview = taxi_worker.activate_due_scheduled(session, dry_run=True)
+        assert len(preview) == 200 and good in preview
+        assert session.get(InstantOrder, good).status == S.scheduled
+        assert not scheduled_market["legs"] and not scheduled_market["matches"]
+
+    attempted, progressed = [], []
+    for _ in range(3):
+        before = len(scheduled_market["legs"])
+        with Session(engine) as session:
+            progressed.append(taxi_worker.activate_due_scheduled(session))
+            status = session.get(InstantOrder, good).status
+        attempted.append(len(scheduled_market["legs"]) - before)
+
+    assert good in progressed[0], f"Срочный к подаче предзаказ остался в очереди: {attempted}, {progressed}"
+    assert all(good not in activated for activated in progressed[1:])
+    assert scheduled_market["matches"] == [good]
+    assert status != S.scheduled
+    with Session(engine) as session:
+        pending = session.exec(select(InstantOrder).where(InstantOrder.passenger_id.in_(held_owners))).all()
+        assert len(pending) == 200
+        assert all(o.status == S.scheduled and o.price_estimate == held["price_estimate"] for o in pending)
+        assert sorted(o.scheduled_at for o in pending) == [cutoff + timedelta(seconds=n) for n in range(200)]
