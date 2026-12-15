@@ -29,6 +29,7 @@ import { IconClock, IconCloudOff, IconInfo } from "../components/Icons";
 import { serverDate, serverMs } from "../utils/serverTime";
 
 type Status = "loading" | "ready";
+const REFRESH_DEADLINE_MS = 12_000; // Обе части списка вместе; меньше интервала опроса.
 
 /** Воркер мог активировать предзаказ до открытия экрана — подхватываем его из истории. */
 export function shouldShowActivatedScheduled(status: string, scheduledAt: string | null, waitUntil?: string | null): boolean {
@@ -98,14 +99,21 @@ export default function ScheduledOrdersScreen() {
       setCancelTarget(null);
       setActionNote("");
     }
-    const current = () => !ac.signal.aborted && generation === getSessionGeneration();
+    const current = () => request.current === ac && generation === getSessionGeneration();
     if (showLoading) setStatus("loading");
+    let deadlineId = 0;
+    const deadline = new Promise<never>((_, reject) => {
+      deadlineId = window.setTimeout(() => {
+        reject(new DOMException("Scheduled refresh timed out", "TimeoutError"));
+        ac.abort(); // освобождаем сеть; race завершится и при зависшем разборе ответа
+      }, REFRESH_DEADLINE_MS);
+    });
     try {
-      const loaded = await fetchScheduled(ac.signal);
+      const loaded = await Promise.race([fetchScheduled(ac.signal), deadline]);
       if (!current()) return;
       let recent: InstantOrder[] | null;
       try {
-        recent = await fetchMyOrders(5, ac.signal, true);
+        recent = await Promise.race([fetchMyOrders(5, ac.signal, true), deadline]);
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) throw e;
         recent = null; // сбой запроса активных заказов не означает пустой список
@@ -124,7 +132,7 @@ export default function ScheduledOrdersScreen() {
       setStale(recent == null);
       setStatus("ready");
     } catch (e) {
-      if (ac.signal.aborted) return;
+      if (request.current !== ac) return;
       // 404: старый сервер. 401 и смена сессии: не оставляем карточки прошлого аккаунта.
       if (generation !== getSessionGeneration() || (e instanceof ApiError && (e.status === 404 || e.status === 401))) {
         setRows([]);
@@ -138,6 +146,7 @@ export default function ScheduledOrdersScreen() {
         setStatus("ready");
       }
     } finally {
+      window.clearTimeout(deadlineId);
       if (request.current === ac) request.current = null;
     }
   }, []);
@@ -150,7 +159,9 @@ export default function ScheduledOrdersScreen() {
     }, 30_000);
     return () => {
       window.clearInterval(iv);
-      request.current?.abort();
+      const pending = request.current;
+      request.current = null;
+      pending?.abort();
     };
   }, [load]);
 
