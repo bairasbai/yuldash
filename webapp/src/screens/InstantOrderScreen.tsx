@@ -12,6 +12,7 @@
 //  release-2026-07 → до этого 404/405 → «Такси скоро».
 // ================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -24,7 +25,6 @@ import {
   fetchMyOrders,
   fetchInstantOrder,
   cancelInstantOrder,
-  fetchNearbyDrivers,
   ACTIVE_PASSENGER_STATUSES,
   isUnlocked,
   fetchAlternatives,
@@ -32,7 +32,6 @@ import {
   type InstantOrder,
   type EstimateResult,
   type TaxiCategory,
-  type NearbyDriver,
   type FallbackOption,
   type PaymentMethod,
 } from "../api/instant";
@@ -407,19 +406,7 @@ function ComposeView({
    */
   const [payMethod, setPayMethod] = useState<PaymentMethod>(() => rememberedPayMethod());
   const [error, setError] = useState<string | null>(null);
-  const [nearby, setNearby] = useState<NearbyDriver[]>([]);
-
-  // Анонимные машинки рядом (для «живой» карты).
-  useEffect(() => {
-    if (!from) return;
-    let alive = true;
-    fetchNearbyDrivers(from.lat, from.lng)
-      .then((r) => alive && setNearby(r.drivers))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [from?.lat, from?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+  const nearby = useTaxiNearbyMap(from?.lat, from?.lng);
 
   // Оценка, как только есть обе точки (и при смене класса).
   useEffect(() => {

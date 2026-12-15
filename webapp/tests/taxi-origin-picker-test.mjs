@@ -22,7 +22,7 @@ const rememberedPayMethod=()=>'cash',useRouteWeather=()=>null,track=()=>{};
 const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Наличный'}];
 class ApiError extends Error{};
 const priceLabel=p=>p+' ₽',categoryLabel=cat=>cat,minDateTimeNow=()=>'',maxDateTimeInDays=()=>'',SCHEDULE_MAX_DAYS=7;
-const fetchNearbyDrivers=async()=>({drivers:[]});
+const useTaxiNearbyMap=()=>[];
 const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,options:[]}};
 const createInstantOrder=async body=>{h.orders.push(body);return {id:81,status:'searching'}};
 const createScheduledOrder=async()=>({id:82});
