@@ -317,7 +317,9 @@ def test_automatic_activation_holds_return_but_starts_one_way(
     assert scheduled_market["matches"] == [good_id]
 
 
-def test_worker_progress_past_full_held_window(client, user_factory, scheduled_market, monkeypatch, request):
+@pytest.mark.parametrize("held_seconds", [0.0, 1.5], ids=["instant-route", "slow-held-route"])
+def test_worker_progress_past_full_held_window(client, user_factory, scheduled_market, monkeypatch, request,
+                                               held_seconds):
     monkeypatch.setattr(settings, "instant_intercity_km", 40.0)
     held_pax = user_factory("HeldWindowSynthetic")
     good_pax = user_factory("ReadyWindowSynthetic")
@@ -359,13 +361,42 @@ def test_worker_progress_past_full_held_window(client, user_factory, scheduled_m
         assert session.get(InstantOrder, good).status == S.scheduled
         assert not scheduled_market["legs"] and not scheduled_market["matches"]
 
+    elapsed = 0.0
+    actual_attempts, ready_starts, following_starts = [], [], []
+    activate = isv.activate_scheduled
+
+    def timed_activate(session, order):
+        nonlocal elapsed
+        actual_attempts.append(order.id)
+        if order.id == good:
+            ready_starts.append(elapsed)
+        result = activate(session, order)
+        if result.status == S.scheduled:
+            elapsed += held_seconds
+        return result
+
+    def observe_following_task(_session, _dry_run):
+        following_starts.append(elapsed)
+        return []
+
+    scheduled_task = next(task for task in taxi_worker.ЗАДАЧИ if task[0] == "scheduled_activated")
+    monkeypatch.setattr(taxi_worker, "ЗАДАЧИ", (scheduled_task, ("probe_following", observe_following_task, [])))
+    monkeypatch.setattr(taxi_worker, "monotonic", lambda: elapsed, raising=False)
+    monkeypatch.setattr(isv, "activate_scheduled", timed_activate)
+
     attempted, progressed = [], []
     for _ in range(3):
         before = len(scheduled_market["legs"])
+        elapsed = 0.0
         with Session(engine) as session:
-            progressed.append(taxi_worker.activate_due_scheduled(session))
+            progressed.append(taxi_worker.run_once(session)["scheduled_activated"])
             status = session.get(InstantOrder, good).status
         attempted.append(len(scheduled_market["legs"]) - before)
+
+    assert actual_attempts[0] == held["id"], "Сначала самая ранняя заявка"
+    assert ready_starts == [held_seconds], "Другой тип не должен ждать обработки всей первой группы"
+    assert all(seconds <= 60 for seconds in following_starts), "Предзаказы заняли бюджет остальных задач"
+    assert len(following_starts) == 3
 
     assert good in progressed[0], f"Срочный к подаче предзаказ остался в очереди: {attempted}, {progressed}"
     assert all(good not in activated for activated in progressed[1:])
