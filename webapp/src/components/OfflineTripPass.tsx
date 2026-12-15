@@ -17,7 +17,7 @@ import { useState } from "react";
 import { useLang } from "../i18n/lang";
 import { hideTripPass } from "../utils/offlineTripPass";
 import type { TripPass, TripPassOwner } from "../utils/tripPass";
-import { formatWhen, priceLabel, payMethodLabel } from "../utils/format";
+import { dayMonthClock, formatWhen, priceLabel, payMethodLabel } from "../utils/format";
 import { BookingSegmentNote } from "./PickupStopChoice";
 import { IconPhone, IconWarn } from "./Icons";
 
@@ -56,6 +56,8 @@ export default function OfflineTripPass({ pass }: { pass: TripPass | null }) {
 
   if (!pass) return null;
   const ru = lang !== "ba";
+  const saved = new Date(pass.savedAt);
+  const savedLabel = Number.isFinite(saved.getTime()) ? dayMonthClock(saved.toISOString()) : "";
 
   return (
     <div className="act-card act-card--warn">
@@ -64,12 +66,18 @@ export default function OfflineTripPass({ pass }: { pass: TripPass | null }) {
       </div>
       <p className="act-card__text">
         {appText(
-          "Это снимок поездки с последнего раза, когда была сеть. Номер машины и код посадки в нём настоящие — сверяй смело.",
-          "Был сәфәрҙең селтәр булған сағындағы күренеше. Машина номеры ла, ултырыу коды ла ысын — тикшерә бир."
+          "Данные могли измениться. Если номер машины не совпадает, не садись и не называй код. Проверь поездку, когда появится связь.",
+          "Мәғлүмәт үҙгәргән булыуы мөмкин. Машина номеры тап килмәһә, ултырма һәм кодты әйтмә. Бәйләнеш булғас, сәфәрҙе тикшер."
         )}
       </p>
 
       <div className="info-list" style={{ marginTop: 0 }}>
+        {savedLabel && (
+          <div className="info-row">
+            <span className="info-row__k">{appText("Снимок сохранён", "Күсермә һаҡланған")}</span>
+            <span className="info-row__v">{savedLabel}</span>
+          </div>
+        )}
         <div className="info-row">
           <span className="info-row__k">{appText("Рейс водителя", "Йөрөтөүсенең сәфәре")}</span>
           <span className="info-row__v">
