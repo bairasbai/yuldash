@@ -31,6 +31,8 @@
 """
 import sys
 from datetime import timedelta
+from itertools import zip_longest
+from time import monotonic
 
 from sqlmodel import Session, select
 
@@ -63,6 +65,9 @@ def _last_move_at(o: InstantOrder):
 # ----------------------------- 1. Предзаказы -----------------------------
 def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
     """scheduled с наступившим временем → запускаем поиск. Возврат: id активированных."""
+    # У всего oneshot 180 с. Не начинаем новые расчёты предзаказов после первой
+    # минуты этой задачи; текущая активация завершается как обычно.
+    deadline = monotonic() + 60
     now = utcnow()
     batch_size = 200
     due = select(InstantOrder).where(
@@ -71,20 +76,21 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
         InstantOrder.scheduled_at <= now,
     ).order_by(InstantOrder.scheduled_at, InstantOrder.id)
 
-    # Возврат может оставаться scheduled, пока нет маршрута в обе стороны.
-    # Не отдаём весь лимит одному типу: половина мест зарезервирована для второго,
-    # а свободные места можно занять первым. В выбранной пачке порядок по времени
-    # подачи, при равенстве — по id.
+    # Если новый расчёт не включает заказанный возврат, заказ остаётся scheduled.
+    # Делим лимит и чередуем группы, иначе более ранние медленные расчёты
+    # с возвратом отодвинут даже выбранный заказ только туда.
     one_way = session.exec(due.where(InstantOrder.round_trip.is_not(True)).limit(batch_size)).all()
     round_trips = session.exec(due.where(InstantOrder.round_trip.is_(True)).limit(batch_size)).all()
     one_count = min(len(one_way), max(batch_size // 2, batch_size - len(round_trips)))
-    rows = sorted(one_way[:one_count] + round_trips[:batch_size - one_count],
-                  key=lambda order: (order.scheduled_at, order.id))
+    lanes = [lane for lane in (one_way[:one_count], round_trips[:batch_size - one_count]) if lane]
+    lanes.sort(key=lambda lane: (lane[0].scheduled_at, lane[0].id))
+    rows = (order for pair in zip_longest(*lanes) for order in pair if order is not None)
+    if dry_run:
+        return [o.id for o in rows]
     done = []
     for o in rows:
-        if dry_run:
-            done.append(o.id)
-            continue
+        if monotonic() >= deadline:
+            break
         try:
             started = isv.activate_scheduled(session, o)
             if started.status != S.scheduled:
