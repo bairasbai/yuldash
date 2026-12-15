@@ -64,13 +64,22 @@ def _last_move_at(o: InstantOrder):
 def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
     """scheduled с наступившим временем → запускаем поиск. Возврат: id активированных."""
     now = utcnow()
-    rows = session.exec(
-        select(InstantOrder).where(
-            InstantOrder.status == S.scheduled,
-            InstantOrder.scheduled_at != None,          # noqa: E711 — SQL IS NOT NULL
-            InstantOrder.scheduled_at <= now,
-        ).limit(200)
-    ).all()
+    batch_size = 200
+    due = select(InstantOrder).where(
+        InstantOrder.status == S.scheduled,
+        InstantOrder.scheduled_at.is_not(None),
+        InstantOrder.scheduled_at <= now,
+    ).order_by(InstantOrder.scheduled_at, InstantOrder.id)
+
+    # Возврат может оставаться scheduled, пока нет маршрута в обе стороны.
+    # Не отдаём весь лимит одному типу: половина мест зарезервирована для второго,
+    # а свободные места можно занять первым. В выбранной пачке порядок по времени
+    # подачи, при равенстве — по id.
+    one_way = session.exec(due.where(InstantOrder.round_trip.is_not(True)).limit(batch_size)).all()
+    round_trips = session.exec(due.where(InstantOrder.round_trip.is_(True)).limit(batch_size)).all()
+    one_count = min(len(one_way), max(batch_size // 2, batch_size - len(round_trips)))
+    rows = sorted(one_way[:one_count] + round_trips[:batch_size - one_count],
+                  key=lambda order: (order.scheduled_at, order.id))
     done = []
     for o in rows:
         if dry_run:
