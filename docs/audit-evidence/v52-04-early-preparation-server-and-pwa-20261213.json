@@ -370,6 +370,54 @@
       }
     ]
   },
+  "early_visual_b_current": {
+    "candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "pair": "B",
+    "independently_reviewed": true,
+    "checks_passed": 23,
+    "android_passenger": {
+      "width_dp": 320,
+      "font_scale": 1.35,
+      "passed_variants": 4,
+      "action_pixels": 180,
+      "density_dpi": 420,
+      "action_dp": 68.5714285714
+    },
+    "pwa_driver": {
+      "width_css": 320,
+      "passed_variants": 4
+    },
+    "languages": [
+      "ru",
+      "ba"
+    ],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "narrow_screen_scope": "Предупреждение и кнопка Android полностью видны в отдельных положениях прокрутки. Признак одного кадра false в четырёх профилях. PWA полностью показала сообщение ожидания во всех четырёх профилях.",
+    "wire": {
+      "preparation_dropped_after_server": 104,
+      "preparation_get": 105,
+      "passenger_full_contribution_post": 1240,
+      "driver_departure_post": 1259
+    },
+    "limits": "Во время замеров не было команд выбора или выезда. После замеров пассажир один раз согласился на полный вклад, водитель отдельно подтвердил выезд. Другие варианты проверялись в функциональных прогонах.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-dec16-vis-b4/evidence/runs/V52-04-rule2-early-preparation-on-B-cover/result.json",
+        "sha256": "8613c549567a15b96dff6ec4cb9ef26387b5de432f42652abb9a004b44a710a7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-dec16-vis-b4/evidence/runs/V52-04-rule2-early-preparation-on-B-cover/steps.jsonl",
+        "sha256": "3d01b4dbf20d9a03af327c4b18b8f3e2ebe7991b9dabecd6daeb33b7d605d893"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-dec16-vis-b4/wire.jsonl",
+        "sha256": "0f2e591bf94ca75f206fe660e2807f63aa1bc96ad853730e13009ff12f0e06d8"
+      }
+    ]
+  },
   "scheduled_cover_off_direct_default": {
     "candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
     "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
