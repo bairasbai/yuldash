@@ -196,6 +196,8 @@ class DeclineDestinationIn(BaseModel):
     если половина отказов «далеко от моей зоны» — значит мы плохо спрашиваем зону на линии.
     """
     reason: Literal["shift_end", "out_of_zone", "no_fuel", "other"] = "other"
+    # Пустая строка — явное завершение без предложения. Пропуск — старый клиент.
+    asked_at: str = Field("", max_length=64)
 
 
 class PresenceIn(BaseModel):
@@ -205,6 +207,7 @@ class PresenceIn(BaseModel):
 
 class CancelIn(BaseModel):
     reason: str = Field("", max_length=200)
+    max_cancel_fee_kop: int = Field(0, ge=0, strict=True)
 
 
 class ZoneIn(BaseModel):
@@ -642,7 +645,8 @@ def cancel_scheduled(order_id: int, user: User = Depends(current_user),
     order = session.get(InstantOrder, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Предзаказ не найден", "Алдан заказ табылманы")
-    order = isv.cancel_order(session, order_id, isv.Actor.passenger, user.id, "scheduled_cancel")
+    order = isv.cancel_order(session, order_id, isv.Actor.passenger, user.id, "scheduled_cancel",
+                             scheduled_only=True)
     return isv.order_payload(session, order, user)
 
 
@@ -1018,6 +1022,11 @@ def im_coming(order_id: int, user: User = Depends(current_user),
 
 
 # --------- отмена (обе стороны) ---------
+def _locked_order(session: Session, order_id: int) -> InstantOrder | None:
+    return session.exec(select(InstantOrder).where(InstantOrder.id == order_id)
+                        .with_for_update().execution_options(populate_existing=True)).first()
+
+
 @router.post("/instant/orders/{order_id}/destination")
 def change_destination(order_id: int, body: DestinationIn,
                        user: User = Depends(current_user),
@@ -1031,7 +1040,7 @@ def change_destination(order_id: int, body: DestinationIn,
     междугородной или цена выросла втрое, сначала спрашиваем водителя: пять часов за руль
     и ночёвка в чужом городе — это не «поменял адрес», а другая работа.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
 
@@ -1083,7 +1092,7 @@ def ack_destination(order_id: int, user: User = Depends(current_user),
     Заставить человека посмотреть в телефон за рулём мы не можем, но честно сказать
     пассажиру, что происходит, — можем.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     isv.ack_destination(session, order)
@@ -1100,7 +1109,7 @@ def withdraw_destination(order_id: int, user: User = Depends(current_user),
     водителя, который, может, вообще смотрит на дорогу, — не выход: едем по старому адресу,
     как и договаривались. Поездка при этом не рвётся.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.pending_to_lat is None:
@@ -1114,7 +1123,7 @@ def withdraw_destination(order_id: int, user: User = Depends(current_user),
 def accept_destination(order_id: int, user: User = Depends(current_user),
                        session: Session = Depends(get_session)):
     """Водитель согласился на крупную смену (межгород / тройная цена)."""
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.pending_to_lat is None or order.pending_to_lng is None:
@@ -1144,10 +1153,20 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
     Если ждало согласия на крупную смену — адрес просто не меняется, поездка продолжается
     по старому. Отказ от НОВОГО маршрута не должен рвать тот, на который человек соглашался.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
-    reason = (body.reason if body else "other")
+    # Пропущенная версия позволяет только отклонить имеющееся предложение.
+    # После потери ответа такой же запрос не должен превратиться в завершение.
+    has_version = body is not None and "asked_at" in body.model_fields_set
+    pending = order.pending_to_lat is not None
+    expected = order.pending_asked_at.isoformat() if pending and order.pending_asked_at else None
+    if (pending and has_version and body.asked_at != expected) or (
+        not pending and (not has_version or body.asked_at != "")
+    ):
+        raise herr(409, "Предложение изменилось. Проверь заказ ещё раз.",
+                   "Тәҡдим үҙгәрҙе. Заказды тағы тикшер.")
+    reason = body.reason if body else "other"
 
     # Ждали согласия — просто снимаем предложение, поездка идёт по старому адресу.
     if order.pending_to_lat is not None:
@@ -1233,7 +1252,8 @@ def cancel(order_id: int, body: CancelIn | None = None, user: User = Depends(cur
     else:
         raise herr(403, "Нет доступа к заказу", "Заказға рөхсәт юҡ")
     reason = body.reason if body else ""
-    order = isv.cancel_order(session, order_id, actor, user.id, reason)
+    order = isv.cancel_order(session, order_id, actor, user.id, reason,
+                             max_cancel_fee_kop=body.max_cancel_fee_kop if body else 0)
     # Права проверены выше, ДО отмены. Водитель, бросивший заказ, может перестать быть его
     # участником прямо в этом вызове: заказ возвращается в поиск и уходит следующему
     # (`_reassign_after_driver_cancel`). Ответ на собственный запрос он получить обязан —

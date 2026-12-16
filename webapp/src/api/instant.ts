@@ -123,6 +123,7 @@ export interface InstantOrder {
   destination_ack_overdue?: boolean;
   /** Крупная смена (межгород / тройная цена) ждёт слова водителя. null = ничего не ждём. */
   pending_destination?: {
+    asked_at: string | null;
     to_text: string;
     price: number;
     reason: string;
@@ -398,11 +399,20 @@ export function fetchMyOrders(limit = 20, signal?: AbortSignal): Promise<Instant
 }
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */
-export function fetchInstantOrder(id: number, signal?: AbortSignal): Promise<InstantOrder> {
-  return apiGet<InstantOrder>(`/instant/orders/${id}`, { signal });
+export function fetchInstantOrder(id: number, signal?: AbortSignal, generation?: string): Promise<InstantOrder> {
+  return apiGet<InstantOrder>(`/instant/orders/${id}`, { signal, _generation: generation });
 }
 
-/** POST /instant/orders/{id}/cancel — отмена (обе стороны). reason опционален. */
+/** Нулевой предел защищает и бесплатную отмену, если водитель уже назначен. */
+export function cancelPassengerOrder(
+  id: number, reason: string, maxCancelFeeKop: number, generation: string, signal?: AbortSignal,
+): Promise<InstantOrder> {
+  if (!Number.isSafeInteger(maxCancelFeeKop) || maxCancelFeeKop < 0) throw new RangeError("max_cancel_fee_kop");
+  return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`,
+    { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal });
+}
+
+/** POST /instant/orders/{id}/cancel — отмена водителем. */
 export function cancelInstantOrder(id: number, reason = ""): Promise<InstantOrder> {
   return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`, { reason });
 }
@@ -947,9 +957,10 @@ export type DeclineDestinationReason = "shift_end" | "out_of_zone" | "no_fuel" |
  */
 export function declineDestination(
   orderId: number,
-  reason: DeclineDestinationReason = "other"
+  reason: DeclineDestinationReason,
+  askedAt: string,
 ): Promise<{ ok: boolean; kept_old_destination?: boolean; finished_early?: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/decline`, { reason });
+  return apiPost(`/instant/orders/${orderId}/destination/decline`, { reason, asked_at: askedAt });
 }
 
 /**

@@ -72,6 +72,52 @@ def _события(driver_id: int) -> list:
 
 
 # ==================== 1. Заказ не умирает ====================
+def test_driver_drop_publishes_search_and_event_together(client, user_factory, fake_redis):
+    from sqlalchemy import event
+
+    driver, _, oid = _accepted(client, user_factory, "ОтказАтом", "ЖдуАтом")
+    seen = []
+
+    def observe_commit(_):
+        with Session(engine) as reader:
+            status = reader.get(InstantOrder, oid).status
+            events = reader.exec(select(DriverCancel).where(DriverCancel.order_id == oid)).all()
+            seen.append((status, len(events)))
+
+    with Session(engine) as writer:
+        event.listen(writer, "after_commit", observe_commit)
+        isv.cancel_order(writer, oid, isv.Actor.driver, driver["id"])
+    assert seen[0] == (S.searching, 1)
+    assert all(status != S.cancelled and count == 1 for status, count in seen)
+
+
+@pytest.mark.parametrize("has_candidate", [True, False])
+def test_passenger_cancel_during_rematch_cannot_be_overwritten(
+    client, user_factory, fake_redis, monkeypatch, has_candidate,
+):
+    driver, pax, oid = _accepted(client, user_factory, "ПередумалВезти", "ПередумалЖдать")
+    other = _driver_online(client, user_factory, "СледующийПослеОтказа")
+    sent = []
+
+    def racing_candidates(*args, **kwargs):
+        with Session(engine) as passenger:
+            assert passenger.get(InstantOrder, oid).status == S.searching
+            stopped = isv.cancel_order(passenger, oid, isv.Actor.passenger, pax["id"])
+            assert stopped.status == S.cancelled
+        monkeypatch.setattr(isv, "push_bilingual", lambda *a, **kw: sent.append("expired"))
+        return [other["id"]] if has_candidate else []
+
+    monkeypatch.setattr(isv, "candidates", racing_candidates)
+    monkeypatch.setattr(isv, "_push_offer", lambda *a, **kw: sent.append("offer"))
+    with Session(engine) as writer:
+        result = isv.cancel_order(writer, oid, isv.Actor.driver, driver["id"])
+        assert result.status == S.cancelled
+    order = _db_order(oid)
+    assert order.status == S.cancelled and order.cancel_by == "passenger"
+    assert order.current_offer_driver_id is None
+    assert sent == []
+
+
 def test_a_dropped_order_goes_to_the_next_driver(client, user_factory, fake_redis):
     """Водитель бросил принятый заказ — заказ уходит следующему, а не закрывается.
 

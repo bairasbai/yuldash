@@ -77,6 +77,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
 
   // --- Крупная смена: слово за водителем ---
   if (pending) {
+    const askedAt = pending.asked_at;
     return (
       <div className="act-card act-card--warn">
         <div className="act-card__title">
@@ -122,9 +123,9 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
           <button
             type="button"
             className="btn-ghost"
-            disabled={busy}
+            disabled={busy || !askedAt?.trim()}
             onClick={() =>
-              void run(() => declineDestination(order.id, "out_of_zone"), {
+              askedAt && askedAt.trim() && void run(() => declineDestination(order.id, "out_of_zone", askedAt), {
                 ru: "Не получилось отказаться. Попробуй ещё раз.",
                 ba: "Баш тартып булманы. Тағы ҡабатла.",
               })
@@ -177,7 +178,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
         <DeclineWhySheet
           busy={busy}
           onDecline={(code) =>
-            run(() => declineDestination(order.id, code), {
+            run(() => declineDestination(order.id, code, ""), {
               ru: "Не получилось. Попробуй ещё раз.",
               ba: "Килеп сыҡманы. Тағы ҡабатла.",
             })
@@ -361,7 +362,13 @@ export default function TaxiDriverTripActions({
 
   return (
     <div className="trip-actions">
-      <DestinationChanged order={order} onDone={onChanged} />
+      {/* При смене адреса или предложения закрываем старый вопрос о досрочном завершении. */}
+      <DestinationChanged
+        key={JSON.stringify([order.id, order.destination_changes, order.to_text,
+          order.pending_destination?.asked_at, !!order.pending_destination, order.destination_ack])}
+        order={order}
+        onDone={onChanged}
+      />
       <DriverPaymentMethod order={order} onDone={onChanged} />
 
       {/* Куда заезжаем по пути. Водитель должен видеть это списком, а не узнавать голосом. */}

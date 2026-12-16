@@ -38,9 +38,10 @@ class TaxiIncomingOfferGuardTest {
     @Test
     fun `offer pickup distance comes from server payload`() {
         val api = source("app/src/main/java/com/yuldash/app/data/ApiClient.kt")
+        val parser = source("app/src/main/java/com/yuldash/app/data/InstantOrderJson.kt")
         assertTrue(api.contains("val offerPickupKm: Double? = null"))
         assertTrue(api.contains("val offerPickupEtaMin: Int? = null"))
-        assertTrue(api.contains("optDouble(\"offer_pickup_km\")"))
-        assertTrue(api.contains("optInt(\"offer_pickup_eta_min\")"))
+        assertTrue(parser.contains("optDouble(\"offer_pickup_km\")"))
+        assertTrue(parser.contains("optInt(\"offer_pickup_eta_min\")"))
     }
 }

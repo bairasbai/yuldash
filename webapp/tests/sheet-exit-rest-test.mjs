@@ -216,7 +216,7 @@ const Driver = await load(
 
 const Taxi = await load(
   "src/screens/InstantOrderScreen.tsx",
-  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {}`]], SHEET_EXIT)
+  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {} export const getSessionGeneration=()=>"owner";`]], [...SHEET_EXIT, /\/utils\/format$/])
 );
 
 // ---------------------------------------------------------------- 5. код вручения (посылки)
@@ -295,7 +295,7 @@ const SHEETS = [
   },
   {
     name: "причина отмены заказа (такси)",
-    open: () => open(Taxi.CancelSheet, { feeRub: 0, busy: false, reason: null, onPick() {}, onConfirm: () => h.calls.push(["confirm"]) }),
+    open: () => open(Taxi.CancelSheet, { feeKop: 0, busy: false, reason: null, onPick() {}, onConfirm: () => h.calls.push(["confirm"]) }),
     dismiss: (x) => x.button("Не отменять").props.onClick(),
     submit: (x) => x.button("btn-danger").props.onClick(),
     sent: () => called("confirm").length,
@@ -611,14 +611,32 @@ await test("«почему не сможешь»: в экране водител
   const x = open(sheetEl.type, sheetEl.props);
   x.button("Смена заканчивается").props.onClick();
   await settle(d, x.s);
-  assert.deepEqual(called("decline"), [["decline", 77, "shift_end"]]);
+  assert.deepEqual(called("decline"), [["decline", 77, "shift_end", ""]]);
   assert.deepEqual(called("changed"), [["changed"]], "экран водителя обновлён");
   assert.ok(x.leaving());
 });
 
+await test("Отказ от нового адреса привязан к предложению, без времени досрочно не завершаем", async () => {
+  reset(async () => ({}));
+  const pending = { to_text: "Сибай", asked_at: "2026-12-16T12:01:00", price: 400 };
+  const order = { id: 77, status: "onboard", pending_destination: pending };
+  const dest = mount(Driver.default, { order, onChanged() {} });
+  const host = flat(dest.tree).find(n => /^DestinationChanged\d*$/.test(n.type?.name ?? ""));
+  const d = mount(host.type, host.props);
+  const reject = () => flat(d.tree).find(n => n.type === "button" && /Не поеду туда/.test(text(n)));
+  reject().props.onClick();
+  await settle(d);
+  assert.deepEqual(called("decline"), [["decline", 77, "out_of_zone", pending.asked_at]]);
+  d.render({ ...host.props, order: { ...order, pending_destination: { ...pending, asked_at: null } } });
+  assert.equal(reject().props.disabled, true);
+  reject().props.onClick();
+  assert.equal(called("decline").length, 1);
+});
+
 await test("причина отмены заказа: «Не отменять» уводит шторку, а «Отменить» зовёт отмену один раз", async () => {
   reset();
-  const x = open(Taxi.CancelSheet, { feeRub: 120, busy: false, reason: "plans", onPick() {}, onConfirm: () => h.calls.push(["confirm"]) });
+  const x = open(Taxi.CancelSheet, { feeKop: 12043, busy: false, reason: "plans", onPick() {}, onConfirm: () => h.calls.push(["confirm"]) });
+  assert.match(text(x.s.tree), /120,43 ₽/);
   assert.ok(x.button("Я выхожу"), "при платной отмене кнопка выхода — «Я выхожу»");
   x.button("Всё равно отменить").props.onClick();
   assert.equal(called("confirm").length, 1);
