@@ -251,6 +251,56 @@
       }
     ]
   },
+  "refusal_visual_b_current": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "checks_passed": 31,
+    "independently_reviewed": true,
+    "android_driver": {
+      "width_dp": 320,
+      "font_scale": 1.35,
+      "measured_buttons": 4
+    },
+    "pwa_passenger": {
+      "width_css": 320,
+      "visible_targets": 8,
+      "focus_restored": 4
+    },
+    "languages": [
+      "ru",
+      "ba"
+    ],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "wire": {
+      "driver_refusal": 887,
+      "junction_answer_dropped_after_server": 1079,
+      "junction_receipt_get": 1081,
+      "private_receipt_reads": [
+        1093,
+        1094,
+        1095,
+        1097
+      ]
+    },
+    "result": "Каждый блок замеров прошёл без отправки действия отказа. Между блоками водитель Android подтвердил отказ. После замеров пассажир PWA один раз выбрал развилку и при потере ответа прочитал ту же приватную квитанцию. Цена, места и соседняя доля сохранились. Оплат и проводок нет.",
+    "scope": "В сравнении видимости есть оба решения пассажира. Выполнение в этом прогоне проверено для развилки.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vis-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/result.json",
+        "sha256": "b46b157cb3a08103a5618018b128367923c95686b7d87e90b58758b146b83c91"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vis-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/steps.jsonl",
+        "sha256": "835d20093580254df2a40927b2bd6034584d6f9070f1570b99f7f251a4cf35ff"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vis-b-pg4/wire.jsonl",
+        "sha256": "ce3d0b8e71799635316a641cc9c051c8fd99aabed365943e753f172efee43c3d"
+      }
+    ]
+  },
   "refusal_postgres_current_b": {
     "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
     "checks_passed": 28,
@@ -359,7 +409,7 @@
       "passed": 33,
       "result": "320 dp/CSS, русский и башкирский, обе темы и увеличенный текст. Доступность Android-кнопок, клавиатурный фокус PWA и чтение квитанции развилки."
     },
-    "limits": "Визуальный сценарий B требует отдельного повтора. Все данные синтетические.",
+    "limits": "Матрица B зафиксирована отдельным протоколом. Все данные синтетические.",
     "artifacts": [
       {
         "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-hold/evidence/runs/V52-04-driver-refusal-on-A/result.json",
