@@ -10,6 +10,9 @@ import androidx.compose.runtime.setValue
  * Singleton-объект: переживает смену экранов, не зависит от жизненного цикла Compose.
  */
 object TripLocationBus {
+    internal data class Scope(val bookingId: Int, val session: Long, val driver: Boolean)
+
+    internal var landmarkNeededFor by mutableStateOf<Scope?>(null)
     var rideShareActive by mutableStateOf(false)
     internal var driverBookingClosed: ((Int) -> Unit)? = null
     var peer by mutableStateOf<LocationSocket.Peer?>(null)   // последняя позиция другого участника

@@ -1939,6 +1939,9 @@ internal fun ActiveTripContent(
         onShortfallJunction = passengerTripCancellation?.takeUnless { it.blocked }?.openJunction,
         rideHasDeparted = ride?.hasDeparted == true,
     ) { voiceScope.launch { loadTripDetails() } }
+    val landmarkNeeded = bookingId != null && role in setOf("driver", "passenger") &&
+        bookingStatus in CONTACT_STATUSES && isTripChatActive() && com.yuldash.app.data.TripLocationBus.landmarkNeededFor ==
+        com.yuldash.app.data.TripLocationBus.Scope(bookingId, tripSession, role == "driver")
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->
@@ -1982,7 +1985,18 @@ internal fun ActiveTripContent(
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             driverDecisions?.recovery?.let { recovery -> item(key = "driver-decision-recovery") { recovery() } }
-            if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") { DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0) }
+            if (landmarkNeeded) item(key = "trip-location-quality") {
+                Column(Modifier.tripAuthorityDraw(::isTripChatActive)) {
+                    Text(appText("Геопозиция неточная. Уточни ориентир в чате.",
+                        "Геопозиция теүәл түгел. Ориентирҙы чатта аныҡла."), style = CanonCaption, color = CanonMuted)
+                    TextButton(onClick = { if (isTripChatActive()) showChatView(true) }) {
+                        Text(appText("Открыть чат", "Чатты асырға"))
+                    }
+                }
+            }
+            if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") {
+                DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0, landmarkNeeded)
+            }
             if (passengerStatusContent != null) item(key = "passenger-trip-status") { passengerStatusContent() }
             if (role == "passenger" && detourReport?.options?.isNotEmpty() == true) {
                 item(key = "live-detour-report") { AgreedDetourReportButton(detourReport) }

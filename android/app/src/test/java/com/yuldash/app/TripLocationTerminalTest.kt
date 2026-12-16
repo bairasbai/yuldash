@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.LocationSocket
@@ -90,6 +92,15 @@ class TripLocationTerminalTest {
         assertFalse(shadowOf(svc).isStoppedBySelf)
         assertFalse("Test must start actual GPS subscription", shadowOf(manager).locationUpdateListeners.isEmpty())
         assertFalse("An Intent must not persist GPS authority", prefs.contains("last_booking"))
+        shadowOf(manager).simulateLocation(Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = 54.0
+            longitude = 56.0
+            time = System.currentTimeMillis()
+            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            // The provider has no accuracy reading.
+        })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(TripLocationBus.Scope(42, ApiClient.queueSessionGeneration(), false), TripLocationBus.landmarkNeededFor)
         socket.get().close(1008, "Trip ended")
 
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -103,6 +114,7 @@ class TripLocationTerminalTest {
         assertTrue("Finished trip must release GPS", shadowOf(manager).locationUpdateListeners.isEmpty())
         assertFalse("A killed process must not restore the finished trip", prefs.contains("last_booking"))
         assertNull(TripLocationBus.bookingId)
+        assertNull(TripLocationBus.landmarkNeededFor)
     }
 
     @Test fun delayedTerminalCallbackForOldBookingDoesNotStopNewBooking() {

@@ -192,9 +192,9 @@ class TripLocationRideTest {
 
     private fun noneOpened(): Boolean { repeat(30) { idle(); Thread.sleep(20) }; return opened.isEmpty() }
 
-    private fun gps(lat: Double = lat0) {
+    private fun gps(lat: Double = lat0, accuracyMeters: Float = 5f) {
         shadowOf(manager).simulateLocation(Location(LocationManager.GPS_PROVIDER).apply {
-            latitude = lat; longitude = lng0; accuracy = 5f
+            latitude = lat; longitude = lng0; accuracy = accuracyMeters
             time = System.currentTimeMillis(); elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         })
         idle()
@@ -224,11 +224,76 @@ class TripLocationRideTest {
         assertTrue(noneOpened())
     }
 
+    @Test fun stationaryQualityRecoveryRequiresTheExactNewReplyOnTheSameBooking() {
+        rideOf101and102()
+        val owner = TripLocationBus.Scope(101, ApiClient.queueSessionGeneration(), true)
+        fun newFix(lat: Double = lat0, accuracyMeters: Float = 5f) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(TripLocationService.FIX_INTERVAL_MS))
+            gps(lat, accuracyMeters)
+        }
+        fun frame(): JSONObject {
+            val (booking, point) = requireNotNull(frames.poll(5, TimeUnit.SECONDS))
+            assertEquals(101, booking)
+            return point
+        }
+        fun quality(seq: Int, accepted: Boolean, marker: Long) {
+            val channel = sockets.getValue(101)
+            assertTrue(channel.send("""{"type":"location_quality","seq":$seq,"accepted":$accepted}"""))
+            // The peer frame follows the reply on the same pipe and enters the same service handler.
+            assertTrue(channel.send("""{"type":"loc","role":"passenger","lat":54.0,"lng":56.0,"ts":$marker}"""))
+            waitUntil("quality reply observed before marker $marker") { TripLocationBus.peer?.ts == marker }
+        }
+        newFix()
+        val first = frame()
+        assertEquals(1, first.getInt("seq"))
+        assertEquals(5.0, first.getDouble("accuracy"), 0.0)
+        assertNull(TripLocationBus.landmarkNeededFor)
+
+        newFix(accuracyMeters = 301f)
+        assertEquals(owner, TripLocationBus.landmarkNeededFor)
+        assertTrue(noFrames())
+        quality(1, true, 1)
+        assertEquals(owner, TripLocationBus.landmarkNeededFor)
+
+        newFix()
+        val second = frame()
+        assertEquals(2, second.getInt("seq"))
+        assertEquals(first.getDouble("lat"), second.getDouble("lat"), 0.0)
+        quality(2, true, 2)
+        assertNull(TripLocationBus.landmarkNeededFor)
+
+        // After the server rejects a good-accuracy frame (e.g. too fast), the next fix bypasses the pacer.
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(7))
+        newFix(lat0 + 0.01)
+        assertEquals(3, frame().getInt("seq"))
+        quality(3, false, 3)
+        assertEquals(owner, TripLocationBus.landmarkNeededFor)
+        newFix()
+        assertEquals(4, frame().getInt("seq"))
+        quality(3, true, 4)
+        assertEquals(owner, TripLocationBus.landmarkNeededFor)
+        quality(4, true, 5)
+        assertNull(TripLocationBus.landmarkNeededFor)
+
+        newFix(accuracyMeters = 301f)
+        assertEquals(owner, TripLocationBus.landmarkNeededFor)
+        sockets.getValue(101).close(1012, "Restart")
+        expectOpened(101)
+        assertEquals(owner, TripLocationBus.landmarkNeededFor)
+        newFix()
+        assertEquals(5, frame().getInt("seq"))
+        quality(5, true, 6)
+        assertNull(TripLocationBus.landmarkNeededFor)
+    }
+
     @Test fun closedCarrierHandsGpsToTheNextLiveBooking() {
         val s = rideOf101and102()
+        gps(accuracyMeters = 301f)
+        assertEquals(101, TripLocationBus.landmarkNeededFor?.bookingId)
         serve(row(101, "done"), row(102, "onboard"))
         sockets.getValue(101).close(1008, "Trip ended")
         expectOpened(102)
+        assertNull(TripLocationBus.landmarkNeededFor)
         assertFalse(stopped(s)); assertFalse(gpsOff())
         assertEquals(102, DriverGpsActions.current()!!.carrier)
         gps(); assertEquals(102, frameTo())
