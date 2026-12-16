@@ -347,5 +347,21 @@
         "sha256": "e706604b4b1498fa77979a6218c82885bc13f8a2e0ca85615ded41e7248bb029"
       }
     ]
+  },
+  "scheduled_cover_off_direct_default": {
+    "candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
+    "result": "Один адресный тест SQLite получил 404 с кодом отключённой команды и Cache-Control no-store.",
+    "limit": "Прямой смешанный запрос владельца конкретной PostgreSQL-брони и проверка её состояния остаются отдельным прогоном.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-cover-off-dec16-server/exit.log",
+        "sha256": "1cb57d2395e9c2042140c7b5bdefc2fa616ce1a8de400147266e5a4e4ef0af25"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-cover-off-dec16-server/pytest.log",
+        "sha256": "006813221f37d2c32f7710f8d7f9020455a6546c52653e276b6421ae85b93538"
+      }
+    ]
   }
 }

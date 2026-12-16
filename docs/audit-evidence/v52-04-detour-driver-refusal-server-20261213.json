@@ -108,5 +108,31 @@
       "date": "2026-12-16",
       "finding": "Окно остаётся видимым при удержанном GET. Текст и состояние кнопок подтверждены снимком и XML. Проверки допуска сохранены."
     }
+  },
+  "android_cancellation_local_partial": {
+    "tested": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "result": "partial_then_failed",
+    "pair": "A, пассажир Android и водитель PWA",
+    "checks_passed": 26,
+    "junction_post": 219,
+    "cancel_post": 421,
+    "cancel_receipt_get": 424,
+    "observed": "Ветвь развилки прошла. После бесплатной отмены Android получил приватную квитанцию, но автоматически открыл главную.",
+    "android_fix": "06bf88cbf813dabed192cd7ffb7d2a86f693ee23",
+    "verification_pending": "Новый APK и обе штатные связки. Прежние 26 проверок не закрывают весь сценарий.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-live/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "8faf10d7784067f914027d97fdb79dd5dccbb5969d9f7bcd9e33620cdbcb0521"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-live/evidence/runs/V52-04-driver-refusal-on-A/shots/FAIL-android.png",
+        "sha256": "049634814c08f996d320e1e92b5cda1eb4a23f2bd78ee4ebb6332991e3aa6b38"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-live/wire.jsonl",
+        "sha256": "7a496a58a790e73fdf8e4a0f03c3357a3c5f5f69e5de15919a3529434bb84e55"
+      }
+    ]
   }
 }
