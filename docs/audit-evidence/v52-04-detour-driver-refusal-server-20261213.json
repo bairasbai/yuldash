@@ -52,5 +52,61 @@
   "limits": [
     "Смена владельца, взаимная блокировка и все варианты банковских обязательств сверены по серверному коду. В PostgreSQL отдельно проверены признак оплаты и отзыв эпохи входа.",
     "Для полевого отката после первой записи отказа требуется версия, читающая новый подтип истории. У совместимой версии отключение флагом сохраняет ранее записанные квитанции."
-  ]
+  ],
+  "android_dialog_hold_local": {
+    "android_candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "backend_candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
+    "pwa_candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "pwa_tree": "80dc2d35ea9af771f3524238eaa1f2b12ed04b9b",
+    "baseline": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "pair": "A, пассажир Android и водитель PWA",
+    "result": "accepted_for_held_get",
+    "checks_passed": 11,
+    "checks_failed": 0,
+    "held_get": 172,
+    "dropped_get": 173,
+    "android_posts_while_held": 0,
+    "confirm_enabled_while_held": false,
+    "back_enabled_while_held": true,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "35d2c8dc5cfa0428342f139c38c9e2e50767218eaeb88d8fff3d2f51b3366d2e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-before-hold.png",
+        "sha256": "bddf9e1aadb2bbbe30fb91cbc2704ad5e6dd18a03d13b49975984cc5fc21db39"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-during-hold.png",
+        "sha256": "d40b0d5d48833ea142164dfc32e5cc4947afb9231d42c87649a948e9110c054e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-during-hold.xml",
+        "sha256": "0f906b8e0751e8ec3bbc86ce47393c3529e9a251449c36ad2299058ab8fbc48e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-e7-hold-a1/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-during-hold.png",
+        "sha256": "216c29268cf785036131cbb879b083e025a3b053a92e9500bf9cfb69c1df73ba"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/wire.jsonl",
+        "sha256": "83d58b8c03a05e85a7a06cb116e6b2aa33c082675ac8160f8239254b97f0cae3"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-refusal-modal-android-artifacts-2/android-exit.log",
+        "sha256": "abc70dd70f77a21d91934519b75a4f2718ccb2072dc7f82c0068402e3ce974d7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-refusal-modal-android-artifacts-2/unit-test-results.json",
+        "sha256": "b30316922630bf23da93902cabfc3df8ade63fa4ed71ba96321a3b5a2a515488"
+      }
+    ],
+    "review": {
+      "model": "gpt-6.3-astra",
+      "date": "2026-12-16",
+      "finding": "Окно остаётся видимым при удержанном GET. Текст и состояние кнопок подтверждены снимком и XML. Проверки допуска сохранены."
+    }
+  }
 }
