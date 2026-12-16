@@ -167,5 +167,26 @@ console.log("✓ Позднее чтение не открывает закры�
   }
   c.unmount();
 }
+// Commit succeeded, but its POST response vanished. The retry is a read, not another cancel.
+for (const lang of ["ru", "ba"]) {
+  const { h, c } = start(base, lang);
+  h.reply = async () => { throw new ApiError(503); };
+  h.read = async () => { throw new Error("readback delayed"); };
+  await c.tree.sheet.onConfirm();
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.gets.length, 1);
+  assert.equal(c.render().sheet.retryRead, true);
+  c.tree.sheet.onClose();
+  assert.equal(c.render().sheet, null);
+  c.tree.open();
+  assert.equal(c.render().sheet.retryRead, true);
+  h.read = async () => paid;
+  await c.tree.sheet.onConfirm();
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.gets.length, 2);
+  assert.deepEqual(h.receipts, [paid]);
+  assert.equal(c.render().sheet, null);
+  c.unmount();
+}
 delete globalThis.__cancel;
 console.log("✓ После смены заказа или сессии и ухода с экрана старое подтверждение недействительно");
