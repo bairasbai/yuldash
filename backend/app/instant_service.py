@@ -17,7 +17,7 @@ import re
 import json
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -183,9 +183,9 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
     радиусом — тем же, до какого matcher реально рассылает офферы (RADII_KM): цену должен
     определять тот, кто действительно может приехать, а не тот, кто помещается в экран.
 
-    С `session` добавляем ещё и класс кузова (`car_class`): на карте метка тогда выглядит
-    как та машина, которая реально приедет, — эконом жёлтый, бизнес серебристый, минивэн
-    крупнее. Это «какая машина», а не «кто за рулём»: анонимность точки не меняется.
+    С `session` это выдача для карты: отсеиваем водителей в активной поездке и с открытым
+    оффером по тем же статусам, что подбор, и добавляем класс кузова. Без `session` сохраняем
+    прежнюю выборку для расчёта цены: видимость точки не пересчитывает подачу.
     """
     r = _redis()
     if r is None:
@@ -207,8 +207,12 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
             continue
         if presence_alive(r, did):
             живые.append((did, dist_km, coord))
-        if len(живые) >= limit:
+        if session is None and len(живые) >= limit:
             break
+    # Отсеиваем занятых до ограничения карты, но не расширяем исходное GEO-окно.
+    if session is not None and живые:
+        busy = busy_driver_ids(session, [did for did, _, _ in живые])
+        живые = [entry for entry in живые if entry[0] not in busy][:limit]
     # Классы кузова — ОДНИМ запросом на весь список: карта опрашивает эту ручку раз в 15 секунд,
     # и поход в базу за каждой машиной превратил бы её в десяток запросов на каждый опрос.
     классы: dict[int, str] = {}
@@ -3194,7 +3198,8 @@ def scheduled_price_cap_rub(shown_rub: int) -> Optional[int]:
     return round_to_10(shown_rub * (1.0 + pct / 100.0))
 
 
-def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
+def activate_scheduled(session: Session, order: InstantOrder, *,
+                       on_started: Optional[Callable[[int], None]] = None) -> InstantOrder:
     """Активация предзаказа «на время»: scheduled → обычный поиск водителя.
     Цену/сурж пересчитываем ЗАНОВО на момент активации (не фиксируем при бронировании —
     честно: рынок мог измениться), затем стандартный matcher (searching → offered|expired).
@@ -3268,7 +3273,9 @@ def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
     # поездки. Ужимаем (только вниз), чтобы потолок кампании не обходился через предзаказ.
     promo_ride.reclamp(session, order)
     order = session.get(InstantOrder, order.id)
-    return start_matching(session, order)
+    # Повторная активация не равна перезапуску: если другой путь уже начал поиск
+    # или закончил его без машины, этот предзаказ нельзя запустить ещё раз.
+    return start_matching(session, order, scheduled_only=True, on_started=on_started)
 
 
 # Из каких статусов поиск можно (пере)запустить: свежесозданный заказ, предзаказ в момент
@@ -3276,7 +3283,9 @@ def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
 _MATCHABLE = (S.created, S.scheduled, S.searching, S.expired)
 
 
-def start_matching(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def start_matching(session: Session, order: InstantOrder, notify: bool = True, *,
+                   scheduled_only: bool = False,
+                   on_started: Optional[Callable[[int], None]] = None) -> InstantOrder:
     """created → searching → (offered | expired). Зовётся при создании заказа и при
     перезапуске поиска из очереди «рядом никого» (там notify=False — см. _expire_no_drivers).
 
@@ -3290,27 +3299,40 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True) -
     раз предлагать заказ ЗА КРУГ». Он копился за всю жизнь заказа, и очередь «подожду машину»
     после 8 суммарных офферов замолкала навсегда — полоска «ищем машину» живая, а сервер уже
     никому не предлагает, даже если свободный водитель стоит в ста метрах."""
+    allowed = (S.scheduled,) if scheduled_only else _MATCHABLE
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status.in_(_MATCHABLE))
+        .where(InstantOrder.id == order.id, InstantOrder.status.in_(allowed))
         .values(status=S.searching, searching_at=utcnow(), search_round=0)
     )
     session.commit()
     order = session.get(InstantOrder, order.id)
     if result.rowcount == 0:
         return order        # заказ успели закрыть/принять — поиск не начинаем
+    if on_started is not None:
+        on_started(order.id)
     return try_offer_next(session, order, notify)
 
 
-def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def _offer_version(order: InstantOrder) -> tuple:
+    return order.current_offer_driver_id, order.offered_at, order.offer_expires_at
+
+
+def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True, *,
+                            expected_offer: Optional[tuple] = None) -> InstantOrder:
     """Оффер отклонён/протух → назад в searching → следующий кандидат.
 
     Условие `status = offered` — то же CAS, что в `start_matching`: без него протухший оффер
     из фоновой пачки воскрешал заказ, который водитель уже принял (заказ отбирался у него
     посреди подачи) или который пассажир уже отменил."""
+    driver, offered_at, expires_at = expected_offer or _offer_version(order)
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status == S.offered)
+        # Пока шёл запрос, тот же заказ могли предложить снова, даже тому же водителю.
+        .where(InstantOrder.id == order.id, InstantOrder.status == S.offered,
+               InstantOrder.current_offer_driver_id == driver,
+               InstantOrder.offered_at == offered_at,
+               InstantOrder.offer_expires_at == expires_at)
         .values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
     )
     session.commit()
@@ -3336,6 +3358,8 @@ def decline_offer(session: Session, order_id: int, driver_id: int, reason: str =
     if order.status != S.offered or order.current_offer_driver_id != driver_id:
         # оффер уже не актуален (принят/протух/отдан другому) — не ошибка
         return order
+    # Запись причины завершает транзакцию. После неё ORM может вернуть уже новую карточку.
+    expected_offer = _offer_version(order)
     if reason:
         # Журнал причин (разбор №2). Пишем ДО перехода, но отдельным try: сорвавшаяся запись
         # статистики не должна мешать водителю отказаться — отказ важнее аналитики.
@@ -3344,7 +3368,7 @@ def decline_offer(session: Session, order_id: int, driver_id: int, reason: str =
             session.commit()
         except Exception:  # noqa: BLE001
             session.rollback()
-    return advance_after_no_accept(session, order)
+    return advance_after_no_accept(session, order, expected_offer=expected_offer)
 
 
 # ============================ Push / приватность ============================
