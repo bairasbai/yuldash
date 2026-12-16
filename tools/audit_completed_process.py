@@ -82,8 +82,12 @@ class Audit:
         assert s.isdigit(),s
         return int(s)
     def snapshot(self,label):
-        self.text(label+'-dump','shell','uiautomator','dump','/data/local/tmp/b02-completed-process.xml',save=True)
-        b=self.call('read-ui','exec-out','cat','/data/local/tmp/b02-completed-process.xml').stdout
+        target='/data/local/tmp/b02-completed-process.xml'
+        # UIAutomator can exit successfully with a null root, leaving the previous XML on disk.
+        result=self.text(label+'-dump','shell','uiautomator','dump',target,save=True)
+        if not any(line.strip().endswith('dumped to: '+target) for line in result.splitlines()):
+            raise UiSnapshotUnavailable('No fresh UI dump')
+        b=self.call('read-ui','exec-out','cat',target).stdout
         (self.folder/(label+'.xml')).write_bytes(b)
         try:return ET.fromstring(b)
         except ET.ParseError as e:raise UiSnapshotUnavailable(b[:300].decode('utf-8',errors='replace')) from e
