@@ -10,6 +10,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.awaitOfflineWriteSnapshotReset02
+import com.yuldash.app.data.SnapshotWiringCleanupGuard
+import com.yuldash.app.data.finishOfflineWriteFixture02
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
 import org.junit.*
@@ -30,21 +33,27 @@ import java.util.concurrent.CopyOnWriteArrayList
 @Config(sdk = [34], application = Application::class, qualifiers = "w360dp-h800dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TripReceiptRateLaterTest {
+    private companion object { val cleanupGuard = SnapshotWiringCleanupGuard() }
     @get:Rule val compose = createComposeRule()
     private val mounted = mutableStateOf(true)
     private lateinit var server: MockWebServer
     private val reads = CopyOnWriteArrayList<String>()
     private val rateBodies = CopyOnWriteArrayList<String>()
-    private var role = "passenger"
-    private var canRate = true
+    @Volatile private var role = "passenger"
+    @Volatile private var canRate = true
 
     @Before fun setup() {
+        cleanupGuard.requireHealthy()
         ApiClient.resetForTest()
-        ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     reads += "${request.method} ${request.path}"
+                    if (request.path == "/trips/42/receipt" || request.path == "/bookings/42/rate") {
+                        val token = ApiClient.currentToken()
+                        if (token.isNullOrBlank() || request.getHeader("Authorization") != "Bearer $token")
+                            return MockResponse().setResponseCode(401).setBody("{}")
+                    }
                     val body = when (request.path) {
                         "/trips/42/receipt" -> """{"booking_id":42,"ride_id":9,"role":"$role","from_city":"Уфа","to_city":"Бирск","depart_at":"2026-10-15T10:00:00Z","seats":1,"amount":300,"pay_method":"cash","paid":false,"driver_name":"Айдар","driver_verified":true,"counterparty_name":"Айдар","my_stars":0,"can_rate":$canRate}"""
                         "/bookings/42/rate" -> { rateBodies += request.body.readUtf8(); """{"ratee_id":7,"rating":4.0,"count":1}""" }
@@ -53,33 +62,56 @@ class TripReceiptRateLaterTest {
                     return MockResponse().setHeader("Content-Type", "application/json").setBody(body)
                 }
             }
-            start()
+            start(java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0)
         }
-        ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
+        ApiClient.testBaseUrl = "http://127.0.0.1:${server.port}"
         ApiClient.testTimeoutMs = 1000
+        ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
+        awaitOfflineWriteSnapshotReset02()
         ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
     }
 
     @After fun cleanup() {
+        if (!::server.isInitialized) return
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
         ApiClient.logout()
-        ApiClient.resetForTest()
-        ApiClient.testTimeoutMs = null
-        server.shutdown()
-    }
-
-    private fun screen(language: AppLanguage = AppLanguage.Ru) {
-        compose.setContent {
-            CompositionLocalProvider(LocalAppLanguage provides language) {
-                if (mounted.value) TripReceiptScreen(bookingId = 42, onBack = {})
+        finishOfflineWriteFixture02(cleanupGuard) {
+            try {
+                awaitOfflineWriteSnapshotReset02()
+            } finally {
+                ApiClient.resetForTest()
+                ApiClient.testTimeoutMs = null
+                server.shutdown()
             }
         }
-        compose.waitUntil(15000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            Snapshot.sendApplyNotifications()
-            compose.onAllNodesWithText("Уфа → Бирск").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun receiptReads() = reads.count { it == "GET /trips/42/receipt" }
+
+    private fun screen(language: AppLanguage = AppLanguage.Ru) {
+        val generation = ApiClient.queueSessionGeneration()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalAppLanguage provides language) {
+                    if (mounted.value) TripReceiptScreen(bookingId = 42, onBack = {})
+                }
+            }
+            compose.waitUntil(15000) {
+                compose.mainClock.advanceTimeBy(100)
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Snapshot.sendApplyNotifications()
+                compose.onAllNodesWithText("Уфа → Бирск").fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError("Квитанция не появилась: GET=${receiptReads()}, " +
+                "role=$role, current=${ApiClient.isCurrentSession(generation)}", failure)
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
+        assertEquals(1, receiptReads())
+        assertTrue(ApiClient.isCurrentSession(generation))
         compose.waitForIdle()
     }
 
