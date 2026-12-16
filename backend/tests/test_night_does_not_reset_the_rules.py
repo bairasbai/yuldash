@@ -101,8 +101,9 @@ def test_свежий_полис_ночью_принимается(client, user_
         s.add(app_row)
         s.commit()
 
-    client.post("/taxi/documents", headers=водитель["auth"],
-                json={"osago_until": "2031-06-01"})
+    response = client.post("/taxi/documents", headers=водитель["auth"],
+                           json={"osago_until": "2031-06-01"})
+    assert response.status_code == 200
 
     with Session(engine) as s:
         снова = s.exec(select(TaxiApplication).where(

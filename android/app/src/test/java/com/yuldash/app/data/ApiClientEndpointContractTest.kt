@@ -356,11 +356,22 @@ class ApiClientEndpointContractTest {
         Ep("getScheduledOrders", "GET", "/instant/scheduled") { ApiClient.getScheduledOrders() },
         Ep("activateScheduledOrder", "POST", "/instant/scheduled/1/activate") { ApiClient.activateScheduledOrder(id = 1) },
         Ep("cancelScheduledOrder", "POST", "/instant/scheduled/1/cancel") { ApiClient.cancelScheduledOrder(id = 1) },
-        Ep("applyTaxi", "POST", "/taxi/apply") { ApiClient.applyTaxi(inn = "x", permitNumber = "x", birthDate = "x", licenseSinceYear = 1, permitPhotoUrl = "x", osagoUrl = "x", selfieUrl = "x", criminalRecordUrl = "x") },
-        Ep("updateTaxiDocuments", "POST", "/taxi/documents") { ApiClient.updateTaxiDocuments() },
+        Ep("applyTaxi", "POST", "/taxi/apply",
+            okBody = """{"id":1,"status":"pending","docs_expired":false,"osago_photo_required":false,"inn":"x","permit_number":"x","birth_date":"x","license_since_year":1,"permit_photo_url":"x","osago_url":"x","selfie_url":"x","criminal_record_url":"x"}""",
+            strictEmptyReason = "пустой ответ не подтверждает заявку") {
+            ApiClient.applyTaxi(inn = "x", permitNumber = "x", birthDate = "x", licenseSinceYear = 1,
+                permitPhotoUrl = "x", osagoUrl = "x", selfieUrl = "x", criminalRecordUrl = "x")
+        },
+        Ep("updateTaxiDocuments", "POST", "/taxi/documents",
+            okBody = """{"id":1,"status":"approved","docs_expired":true,"osago_photo_required":true,"osgop_until":"2030-01-01"}""",
+            strictEmptyReason = "пустой ответ не подтверждает обновление документов") {
+            ApiClient.updateTaxiDocuments(osgopUntil = "2030-01-01")
+        },
         Ep("getPretrip", "GET", "/taxi/pretrip") { ApiClient.getPretrip() },
         Ep("confirmPretrip", "POST", "/taxi/pretrip") { ApiClient.confirmPretrip() },
-        Ep("getMyTaxiApplication", "GET", "/taxi/application") { ApiClient.getMyTaxiApplication() },
+        Ep("getMyTaxiApplication", "GET", "/taxi/application",
+            okBody = """{"id":1,"status":"approved","docs_expired":false,"osago_photo_required":true}""",
+            strictEmptyReason = "состояние допуска должно быть указано явно") { ApiClient.getMyTaxiApplication() },
         Ep("adminTaxiApplications", "GET", "/admin/taxi-applications") { ApiClient.adminTaxiApplications() },
         Ep("adminApproveTaxiApplication", "POST", "/admin/taxi-applications/1/approve") { ApiClient.adminApproveTaxiApplication(id = 1) },
         Ep("adminRejectTaxiApplication", "POST", "/admin/taxi-applications/1/reject") { ApiClient.adminRejectTaxiApplication(id = 1, comment = "x") },

@@ -16,8 +16,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.heightIn
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -52,6 +50,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,7 +62,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.DriverStatusDto
 import com.yuldash.app.data.DriverClassesDto
 import com.yuldash.app.data.DriverClassDto
 import com.yuldash.app.data.TaxiApplicationDto
@@ -81,7 +81,7 @@ private sealed interface TaxiGateUi {
     object LoadError : TaxiGateUi
     data class Form(val prefill: TaxiApplicationDto?) : TaxiGateUi
     data class Pending(val app: TaxiApplicationDto) : TaxiGateUi
-    object Approved : TaxiGateUi
+    data class Approved(val docsExpired: Boolean) : TaxiGateUi
     data class Rejected(val app: TaxiApplicationDto) : TaxiGateUi
 }
 
@@ -122,11 +122,6 @@ internal fun taxiAgeYears(birthIso: String): Int? =
  * «Стать таксистом Юлдаша»: правила → форма → статус заявки.
  * Вход — из кабинета водителя (зона «Такси»). onOpenDriverCabinet — после одобрения ведём в кабинет.
  */
-// ─────────────────────────── Типографика такси-водителя ───────────────────────────
-// Пять ролей и ни одной лишней. Числа совпадают со «Сроками документов» (TaxiDocsScreens.kt) —
-// водитель ходит между этими экранами, и текст не должен «прыгать» в размере.
-// До этого здесь жили одиннадцать разных размеров вперемешку (11, 12, 13, 14, 15, 16, 17, 19,
-// 20, 22), половина без межстрочного интервала — башкирский, который длиннее русского, слипался.
 internal object TaxiType {
     val Hero = 24.sp        // заголовок экрана: один на экран
     val HeroLine = 30.sp
@@ -140,30 +135,49 @@ internal object TaxiType {
     val EmojiHero = 44.sp   // эмодзи в круге на экране статуса
 }
 
-// Документы пережимаем перед отправкой, но БЕРЕЖНЕЕ обычных фото: модератор должен разобрать
-// серию, номер и даты в правах, а после сжатия «как для чата» мелкий шрифт плывёт. При этом
-// снимок с камеры весит 5-6 МБ, и таксист с четырьмя документами отправлял двадцать мегабайт
-// по сельской сети: минуты ожидания, дорогой трафик и потеря всего при обрыве
-// (аудит 2026-08-08, волна 88). 1600 px по длинной стороне и качество 92 — читаемо и в разы легче.
+// Номер и даты на фото документов должны оставаться читаемыми после сжатия.
 private const val DOC_PHOTO_SIDE = 1600
 private const val DOC_PHOTO_QUALITY = 92
 
+internal fun taxiResubmissionNeedsNewOsago(
+    previous: TaxiApplicationDto?, date: String?, photo: String?,
+): Boolean {
+    previous ?: return false
+    val extended = date != null && previous.osagoUntil?.let { date > it } == true
+    return (previous.osagoPhotoRequired || extended) && (photo.isNullOrBlank() || photo == previous.osagoUrl)
+}
+
 @Composable
 internal fun TaxiOnboardingScreen(onBack: () -> Unit, onOpenDriverCabinet: () -> Unit) {
+    val owner by ApiClient.sessionChanges.collectAsState()
+    key(owner) { TaxiOnboardingContent(owner, onBack, onOpenDriverCabinet) }
+}
+
+@Composable
+private fun TaxiOnboardingContent(owner: Long, onBack: () -> Unit, onOpenDriverCabinet: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf(false) }
     var application by remember { mutableStateOf<TaxiApplicationDto?>(null) }
+    var driver by remember { mutableStateOf<DriverStatusDto?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }   // rejected → «Подать снова» открывает форму с предзаполнением
     var reloadKey by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(reloadKey) {
         loading = true; loadError = false
-        ApiClient.getMyTaxiApplication()
+        val result = ApiClient.getMyTaxiApplication(owner)
+        if (!ApiClient.isCurrentSession(owner)) return@LaunchedEffect
+        result
             .onSuccess { application = it }
             .onFailure { e ->
                 // 404 = ещё не подавал → честная пустая форма; остальное — сетевая ошибка с «Повторить».
                 if ((e as? ApiException)?.status == 404) application = null else loadError = true
             }
+        if (!loadError && (application == null || application?.status == "rejected")) {
+            val driverResult = ApiClient.getDriverStatus(owner)
+            if (!ApiClient.isCurrentSession(owner)) return@LaunchedEffect
+            driver = driverResult.getOrNull()
+            loadError = driverResult.isFailure
+        }
         loading = false
     }
 
@@ -173,7 +187,7 @@ internal fun TaxiOnboardingScreen(onBack: () -> Unit, onOpenDriverCabinet: () ->
         loadError -> TaxiGateUi.LoadError
         app == null -> TaxiGateUi.Form(null)
         editing -> TaxiGateUi.Form(app)
-        app.status == "approved" -> TaxiGateUi.Approved
+        app.status == "approved" -> TaxiGateUi.Approved(app.docsExpired)
         app.status == "rejected" -> TaxiGateUi.Rejected(app)
         else -> TaxiGateUi.Pending(app)
     }
@@ -201,10 +215,12 @@ internal fun TaxiOnboardingScreen(onBack: () -> Unit, onOpenDriverCabinet: () ->
                         AppErrorState(onRetry = { reloadKey++ })
                     }
                     is TaxiGateUi.Pending -> TaxiPendingContent(state.app, onRefresh = { reloadKey++ }, onDone = onBack)
-                    TaxiGateUi.Approved -> TaxiApprovedContent(onOpenDriverCabinet)
+                    is TaxiGateUi.Approved -> TaxiApprovedContent(state.docsExpired, onOpenDriverCabinet)
                     is TaxiGateUi.Rejected -> TaxiRejectedContent(state.app, onResubmit = { editing = true }, onDone = onBack)
                     is TaxiGateUi.Form -> TaxiApplyFormContent(
                         prefill = state.prefill,
+                        owner = owner,
+                        driver = driver,
                         onSubmitted = { submitted -> application = submitted; editing = false },
                     )
                 }
@@ -215,28 +231,26 @@ internal fun TaxiOnboardingScreen(onBack: () -> Unit, onOpenDriverCabinet: () ->
 
 // ==================================== ФОРМА + ПРАВИЛА ====================================
 @Composable
-private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (TaxiApplicationDto) -> Unit) {
-    val ctx = LocalContext.current
+private fun TaxiApplyFormContent(
+    prefill: TaxiApplicationDto?, owner: Long, driver: DriverStatusDto?,
+    onSubmitted: (TaxiApplicationDto) -> Unit,
+) {
     val scope = rememberCoroutineScope()
 
     var inn by rememberSaveable { mutableStateOf(prefill?.inn ?: "") }
     var permitNumber by rememberSaveable { mutableStateOf(prefill?.permitNumber ?: "") }
     var licenseYear by rememberSaveable { mutableStateOf(prefill?.licenseSinceYear?.takeIf { it > 0 }?.toString() ?: "") }
     var birthText by rememberSaveable { mutableStateOf(prefill?.birthDate?.takeIf { it.isNotBlank() }?.let { isoToRuDate(it) } ?: "") }
-    var permitPhotoUrl by rememberSaveable { mutableStateOf(prefill?.permitPhotoUrl?.takeIf { it.isNotBlank() }) }
-    var osagoUrl by rememberSaveable { mutableStateOf(prefill?.osagoUrl?.takeIf { it.isNotBlank() }) }
-    // Проверки водителя, Уровень 1: селфи с правами (обязательно, сверка лица) + справка о несудимости (опц.).
-    var selfieUrl by rememberSaveable { mutableStateOf(prefill?.selfieUrl?.takeIf { it.isNotBlank() }) }
-    var criminalUrl by rememberSaveable { mutableStateOf(prefill?.criminalRecordUrl?.takeIf { it.isNotBlank() }) }
-    var uploadingPermit by remember { mutableStateOf(false) }
-    var uploadingOsago by remember { mutableStateOf(false) }
-    var uploadingSelfie by remember { mutableStateOf(false) }
-    var uploadingCriminal by remember { mutableStateOf(false) }
+    val permitPhoto = rememberDriverDocumentPhoto(prefill?.permitPhotoUrl)
+    val osagoPhoto = rememberDriverDocumentPhoto(prefill?.osagoUrl)
+    val selfiePhoto = rememberDriverDocumentPhoto(prefill?.selfieUrl)
+    val criminalPhoto = rememberDriverDocumentPhoto(prefill?.criminalRecordUrl)
     var submitting by remember { mutableStateOf(false) }
     var submitError by remember { mutableStateOf<String?>(null) }
-    // Класс машины больше НЕ выбирается — он считается на сервере из этих ответов
-    // (backend/app/car_class.py). Поле оставлено только для совместимости со старым API.
     val carClass = "economy"
+    val existingCar = prefill != null || driver?.let {
+        listOf(it.carMake, it.carModel, it.carColor, it.carPlate, it.carPhotoUrl).any(String::isNotBlank) || it.seats != 4
+    } == true
     var carColor by rememberSaveable { mutableStateOf("") }
     var carYearText by rememberSaveable { mutableStateOf("") }
     var seatsText by rememberSaveable { mutableStateOf("") }
@@ -250,7 +264,6 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
         carOptionsCsv.split(",").filter { it.isNotBlank() }.toSet()
     }
 
-    // Локальная валидация — до похода на сервер (сервер продублирует).
     val currentYear = remember { java.time.LocalDate.now().year }
     val innDigits = inn.filter(Char::isDigit)
     val innOk = innDigits.length in 10..12
@@ -259,67 +272,22 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
     val birthIso = ruDateToIso(birthText)
     val age = birthIso?.let { taxiAgeYears(it) }
     val ageOk = age != null && age >= 20
-    val photosOk = permitPhotoUrl != null && osagoUrl != null && selfieUrl != null   // селфи обязательно (сверка лица)
-    // Сроки документов (580-ФЗ, аудит 2026-07-26). Раньше документы были ТОЛЬКО картинками:
-    // одобрили в июле — человек возит с просроченным ОСАГО в декабре. Для НОВЫХ заявок даты
-    // обязательны: без них контроль сроков невозможен, а «проверенный водитель» — пустое слово.
     var osagoUntil by rememberSaveable { mutableStateOf(prefill?.osagoUntil) }
     var permitUntil by rememberSaveable { mutableStateOf(prefill?.permitUntil) }
     var inspectionUntil by rememberSaveable { mutableStateOf(prefill?.inspectionUntil) }
+    var osgopUntil by rememberSaveable { mutableStateOf(prefill?.osgopUntil) }
+    val needNewOsago = taxiResubmissionNeedsNewOsago(prefill, osagoUntil, osagoPhoto.url)
+    val photosOk = permitPhoto.url != null && osagoPhoto.url != null && !needNewOsago &&
+        selfiePhoto.url != null && criminalPhoto.ready
     val datesOk = !osagoUntil.isNullOrBlank() && !permitUntil.isNullOrBlank() && !inspectionUntil.isNullOrBlank()
     val canSubmit = innOk && permitNumber.trim().isNotBlank() && yearOk && ageOk && photosOk && datesOk && !submitting
 
-    val uploadFailMsg = appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләп булманы, тағы ҡабатла")
     val submitFailMsg = appText("Не получилось отправить. Проверь сеть и повтори.", "Ебәреп булманы. Селтәрҙе тикшереп ҡабатла.")
 
-    val pickPermit = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            uploadingPermit = true
-            scope.launch {
-                val bytes = decodeToJpeg(ctx, uri, maxSize = DOC_PHOTO_SIDE, quality = DOC_PHOTO_QUALITY)
-                val url = if (bytes != null) ApiClient.uploadPhoto(bytes).getOrNull() else null
-                if (url != null) permitPhotoUrl = url
-                else android.widget.Toast.makeText(ctx, uploadFailMsg, android.widget.Toast.LENGTH_SHORT).show()
-                uploadingPermit = false
-            }
-        }
-    }
-    val pickOsago = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            uploadingOsago = true
-            scope.launch {
-                val bytes = decodeToJpeg(ctx, uri, maxSize = DOC_PHOTO_SIDE, quality = DOC_PHOTO_QUALITY)
-                val url = if (bytes != null) ApiClient.uploadPhoto(bytes).getOrNull() else null
-                if (url != null) osagoUrl = url
-                else android.widget.Toast.makeText(ctx, uploadFailMsg, android.widget.Toast.LENGTH_SHORT).show()
-                uploadingOsago = false
-            }
-        }
-    }
-    val pickSelfie = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            uploadingSelfie = true
-            scope.launch {
-                val bytes = decodeToJpeg(ctx, uri, maxSize = DOC_PHOTO_SIDE, quality = DOC_PHOTO_QUALITY)
-                val url = if (bytes != null) ApiClient.uploadPhoto(bytes).getOrNull() else null
-                if (url != null) selfieUrl = url
-                else android.widget.Toast.makeText(ctx, uploadFailMsg, android.widget.Toast.LENGTH_SHORT).show()
-                uploadingSelfie = false
-            }
-        }
-    }
-    val pickCriminal = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            uploadingCriminal = true
-            scope.launch {
-                val bytes = decodeToJpeg(ctx, uri, maxSize = DOC_PHOTO_SIDE, quality = DOC_PHOTO_QUALITY)
-                val url = if (bytes != null) ApiClient.uploadPhoto(bytes).getOrNull() else null
-                if (url != null) criminalUrl = url
-                else android.widget.Toast.makeText(ctx, uploadFailMsg, android.widget.Toast.LENGTH_SHORT).show()
-                uploadingCriminal = false
-            }
-        }
-    }
+    val pickPermit = rememberDriverDocumentPicker(permitPhoto, owner, DOC_PHOTO_SIDE, DOC_PHOTO_QUALITY)
+    val pickOsago = rememberDriverDocumentPicker(osagoPhoto, owner, DOC_PHOTO_SIDE, DOC_PHOTO_QUALITY)
+    val pickSelfie = rememberDriverDocumentPicker(selfiePhoto, owner, DOC_PHOTO_SIDE, DOC_PHOTO_QUALITY)
+    val pickCriminal = rememberDriverDocumentPicker(criminalPhoto, owner, DOC_PHOTO_SIDE, DOC_PHOTO_QUALITY)
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -468,21 +436,21 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
                 )
             }
         }
-        // Машина. Класс отсюда СЧИТАЕТСЯ — водитель его не выбирает. Раньше выбирал, и любой
-        // мог поставить себе «Комфорт»: пассажир платил за Комфорт, приезжала Гранта.
         item { Text(appText("Твоя машина", "Һинең машинаң"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = TaxiType.Title, lineHeight = TaxiType.TitleLine) }
 
-        // ЦВЕТ — ПЕРВЫМ ВОПРОСОМ. В Башкирии такси может быть только чёрным, белым или жёлтым
-        // (закон РБ № 77-з ст. 15.2), и это отсеивает больше людей, чем всё остальное вместе.
-        // Узнать об этом после заполнения всей анкеты — обидно и неуважительно к чужому времени.
-        item {
+        if (existingCar) item {
+            Text(appText("Цвет и число мест берём из профиля. Данные машины можно изменить там.",
+                "Төҫтө һәм урындар һанын профилдән алабыҙ. Машина мәғлүмәтен шунда үҙгәртеп була."),
+                color = CanonMuted, fontSize = TaxiType.Body, lineHeight = TaxiType.BodyLine)
+        }
+        if (!existingCar) item {
             Text(
                 appText("Какого цвета кузов?", "Кузов ниндәй төҫтә?"),
                 color = CanonText, fontSize = TaxiType.Body, lineHeight = TaxiType.BodyLine,
                 fontWeight = FontWeight.Bold,
             )
         }
-        item {
+        if (!existingCar) item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TaxiColorOptions.forEach { c ->
                     TaxiChoiceChip(
@@ -493,7 +461,7 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
                 }
             }
         }
-        item {
+        if (!existingCar) item {
             AnimatedVisibility(
                 visible = carColor == "other",
                 enter = fadeIn() + expandVertically(),
@@ -533,7 +501,7 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp),
                 )
-                OutlinedTextField(
+                if (!existingCar) OutlinedTextField(
                     value = seatsText,
                     onValueChange = { v -> seatsText = v.filter(Char::isDigit).take(2) },
                     label = { Text(appText("Мест для пассажиров", "Пассажир урыны")) },
@@ -603,9 +571,8 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
             }
         }
         item { Text(appText("Документы (фото)", "Документтар (фото)"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = TaxiType.Title, lineHeight = TaxiType.TitleLine) }
-        item { UploadTile(appText("Фото разрешения на такси", "Такси рөхсәте фотоһы"), permitPhotoUrl != null, uploadingPermit) { pickPermit.launch("image/*") } }
-        item { UploadTile(appText("Фото полиса ОСАГО", "ОСАГО полисы фотоһы"), osagoUrl != null, uploadingOsago) { pickOsago.launch("image/*") } }
-        // Сроки документов: по ним мы напомним заранее и снимем допуск, если срок всё же выйдет.
+        item { UploadTile(appText("Фото разрешения на такси", "Такси рөхсәте фотоһы"), permitPhoto.url != null, permitPhoto.loading, failed = permitPhoto.failed, enabled = !submitting, onClick = pickPermit) }
+        item { UploadTile(appText("Фото полиса ОСАГО", "ОСАГО полисы фотоһы"), osagoPhoto.url != null && !needNewOsago, osagoPhoto.loading, failed = osagoPhoto.failed, enabled = !submitting, onClick = pickOsago) }
         item { Text(appText("Сроки документов", "Документтар ваҡыты"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = TaxiType.Title, lineHeight = TaxiType.TitleLine) }
         item {
             Text(
@@ -620,6 +587,18 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
                 appText("Выбери дату окончания полиса", "Полис бөтә торған датаны һайла"),
                 osagoUntil,
             ) { osagoUntil = it }
+        }
+        if (needNewOsago) item {
+            Text(appText("Прикрепи новое фото полиса ОСАГО.",
+                "ОСАГО полисының яңы фотоһын беркет."),
+                color = CanonWarn, fontSize = TaxiType.Caption, lineHeight = TaxiType.CaptionLine)
+        }
+        item {
+            TaxiDocDateField(
+                appText("ОСГОП до", "ОСГОП ваҡыты"),
+                appText("Выбери дату окончания полиса", "Полис бөтә торған датаны һайла"),
+                osgopUntil,
+            ) { osgopUntil = it }
         }
         item {
             TaxiDocDateField(
@@ -642,7 +621,7 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
                 color = CanonMuted, fontSize = TaxiType.Caption, lineHeight = TaxiType.CaptionLine, modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        item { UploadTile(appText("Селфи с правами в руках", "Ҡулыңда права менән селфи"), selfieUrl != null, uploadingSelfie) { pickSelfie.launch("image/*") } }
+        item { UploadTile(appText("Селфи с правами в руках", "Ҡулыңда права менән селфи"), selfiePhoto.url != null, selfiePhoto.loading, failed = selfiePhoto.failed, enabled = !submitting, onClick = pickSelfie) }
         item {
             Text(
                 appText("Справка о несудимости (Госуслуги) — по желанию, но повышает доверие соседей.",
@@ -650,7 +629,14 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
                 color = CanonMuted, fontSize = TaxiType.Caption, lineHeight = TaxiType.CaptionLine, modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        item { UploadTile(appText("Справка о несудимости (по желанию)", "Судимлек юҡлығы белешмәһе (теләк буйынса)"), criminalUrl != null, uploadingCriminal) { pickCriminal.launch("image/*") } }
+        item { UploadTile(appText("Справка о несудимости (по желанию)", "Судимлек юҡлығы белешмәһе (теләк буйынса)"), criminalPhoto.url != null, criminalPhoto.loading, failed = criminalPhoto.failed, enabled = !submitting, onClick = pickCriminal) }
+        if (criminalPhoto.failed) {
+            item {
+                TextButton(onClick = criminalPhoto::discardFailedReplacement) {
+                    Text(appText("Продолжить без справки", "Белешмәһеҙ дауам итеү"))
+                }
+            }
+        }
         // Ошибка отправки (текст сервера — например «стаж меньше 2 лет»).
         item {
             AnimatedVisibility(visible = submitError != null) {
@@ -669,22 +655,32 @@ private fun TaxiApplyFormContent(prefill: TaxiApplicationDto?, onSubmitted: (Tax
                 onClick = {
                     val iso = birthIso ?: return@AppButton
                     val y = year ?: return@AppButton
+                    val permitUrl = permitPhoto.url ?: return@AppButton
+                    val insuranceUrl = osagoPhoto.url ?: return@AppButton
+                    val faceUrl = selfiePhoto.url ?: return@AppButton
+                    if (!canSubmit || !ApiClient.isCurrentSession(owner)) return@AppButton
+                    val recordUrl = criminalPhoto.url.orEmpty()
                     submitting = true; submitError = null
                     scope.launch {
-                        ApiClient.applyTaxi(
+                        val result = ApiClient.applyTaxi(
                             innDigits, permitNumber.trim(), iso, y,
-                            permitPhotoUrl ?: "", osagoUrl ?: "", selfieUrl ?: "", criminalUrl ?: "", carClass,
+                            permitUrl, insuranceUrl, faceUrl, recordUrl, carClass,
                             osagoUntil = osagoUntil ?: "", permitUntil = permitUntil ?: "",
                             inspectionUntil = inspectionUntil ?: "",
+                            licenseSinceDate = prefill?.licenseSinceDate,
+                            osgopUntil = osgopUntil.orEmpty(),
                             // Характеристики машины: из них сервер считает класс.
                             carYear = carYearText.toIntOrNull(),
-                            seats = seatsText.toIntOrNull(),
-                            carColor = TaxiColorOptions.firstOrNull { it.code == carColor }?.serverValue ?: "",
+                            seats = seatsText.toIntOrNull().takeUnless { existingCar },
+                            carColor = if (existingCar) "" else TaxiColorOptions.firstOrNull { it.code == carColor }?.serverValue.orEmpty(),
                             carAc = carAc, carSedan = carSedan, carLeather = carLeather,
                             carLightSalon = carLightSalon,
                             carOptions = carOptions.toList(),
+                            owner = owner,
+                            previousApplicationId = prefill?.id,
                         )
-                            .onSuccess { onSubmitted(it) }
+                        if (!ApiClient.isCurrentSession(owner)) return@launch
+                        result.onSuccess { onSubmitted(it) }
                             .onFailure { submitError = (it as? ApiException)?.message ?: submitFailMsg }
                         submitting = false
                     }
@@ -814,16 +810,17 @@ private fun TaxiPendingContent(app: TaxiApplicationDto, onRefresh: () -> Unit, o
 }
 
 @Composable
-private fun TaxiApprovedContent(onOpenDriverCabinet: () -> Unit) {
+private fun TaxiApprovedContent(docsExpired: Boolean, onOpenDriverCabinet: () -> Unit) {
     TaxiStatusScaffold(
         emoji = "🎉",
         tint = CanonGreen2,
         tintBg = CanonMint,
-        title = appText("Поздравляем — ты таксист Юлдаша!", "Ҡотлайбыҙ — һин Юлдаш таксисы!"),
-        body = appText(
-            "Документы проверены. Включай «Я на линии» в кабинете водителя — и заказы начнут приходить.",
-            "Документтар тикшерелде. Йөрөтөүсе кабинетында «Мин эштә» тумблерын ҡабыҙ — заказдар килә башлар.",
-        ),
+        title = appText("Заявка таксиста одобрена", "Таксист заявкаһы раҫланды"),
+        body = if (docsExpired) appText(
+            "Такси на паузе. Открой кабинет и обнови документы.",
+            "Такси паузала. Кабинетты ас һәм документтарҙы яңырт.",
+        ) else appText("Допуск к новым заказам можно проверить в кабинете водителя.",
+            "Яңы заказдарға рөхсәтте йөрөтөүсе кабинетында тикшереп була."),
         summary = null,
         primaryLabel = appText("К кабинету такси", "Такси кабинетына"),
         onPrimary = onOpenDriverCabinet,

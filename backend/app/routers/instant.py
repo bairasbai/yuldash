@@ -18,7 +18,7 @@ from ..db import get_session
 from ..errors import herr
 from ..middleware import user_over_limit
 from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, PriceComplaint,
-                      Rating, Settlement, User)
+                      Rating, Settlement, TaxiApplication, User)
 from ..safety_logic import account_paused, ensure_active
 from ..security import current_user, require_telegram_admin
 from ..timeutil import utcnow
@@ -703,6 +703,8 @@ def driver_offer(user: User = Depends(current_user), session: Session = Depends(
     """
     if not taxi_mod.is_approved_taxi_driver(session, user.id):
         return {"offer": None, "blocked": "not_approved"}
+    if pretrip_mod.blocks_line(session, user.id):
+        return {"offer": None, "blocked": "pretrip"}
     if debt_mod.taxi_block_reason(session, user.id) is not None:
         return {"offer": None, "blocked": "debt"}
     if workday_mod.blocking_workday(session, user.id) is not None:
@@ -774,11 +776,13 @@ def add_alternative(order_id: int, body: AlternativeIn, user: User = Depends(cur
 @router.post("/instant/orders/{order_id}/accept")
 def accept(order_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Водитель принимает оффер. Гонка двух accept → второму 409 (row-lock + условный UPDATE)."""
-    existing = session.get(InstantOrder, order_id)
+    # Пока ждали заказ, допуск мог быть отозван. Сначала заказ, затем
+    # водитель, затем проверка — все блокировки живут до записи назначения.
+    existing = session.exec(select(InstantOrder).where(InstantOrder.id == order_id)
+                            .with_for_update().execution_options(populate_existing=True)).first()
     if not existing:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     # Гейты водителя: (a) флаг/город по точке подачи + (b) заявка таксиста + долг.
-    _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng)
     # Анти-дубль назначения: нельзя взять ВТОРОЙ заказ при активном первом. Matcher мог
     # предложить одного водителя двум заказам, пока оба ещё offered (на малом рынке «между
     # своими» вероятно) → accept обоих дал бы двойное назначение, один пассажир брошен.
@@ -786,6 +790,9 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
     # сериализует принятия, не мешая внешним ключам ссылаться на пользователя.
     # transition сохраняет назначение до отправки уведомлений и освобождает этот lock.
     session.exec(select(User).where(User.id == user.id).with_for_update(key_share=True)).first()
+    session.exec(select(TaxiApplication).where(TaxiApplication.user_id == user.id)
+                 .with_for_update().execution_options(populate_existing=True)).first()
+    _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng)
     other_active = session.exec(
         select(InstantOrder.id).where(
             InstantOrder.driver_id == user.id,

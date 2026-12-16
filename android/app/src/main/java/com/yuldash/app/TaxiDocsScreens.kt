@@ -56,6 +56,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,30 +83,9 @@ import com.yuldash.app.data.TaxiApplicationDto
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/*
- * ════════════════════════════════════════════════════════════════════════════
- *  580-ФЗ, честный минимум: сроки документов + готовность к работе
- * ════════════════════════════════════════════════════════════════════════════
- *  Раньше проверка документов была РАЗОВОЙ: одобрили в июле — человек считался годным вечно,
- *  в декабре возил с просроченным ОСАГО, а Юлдаш называл его «проверенным» (аудит 2026-07-26).
- *
- *  Два экрана:
- *   • [TaxiDocumentsScreen] — сроки ОСАГО / разрешения / диагностической карты. Продлил документ →
- *     обновил дату здесь, БЕЗ пере-подачи заявки (иначе человек терял допуск, пока идёт модерация:
- *     наказание за законопослушность).
- *   • [PretripCheckScreen] — подтверждение готовности на сегодня. Честно называем это
- *     самодекларацией, а не медосмотром: медцентра у платформы нет. Смысл в осознанном действии
- *     и в записи, которая остаётся.
- */
-
 // Сколько дней до истечения считаем тревогой (совпадает с docs_warn_days на сервере).
 private const val DOCS_WARN_DAYS = 14
 
-/*
- * ── Сетка ──────────────────────────────────────────────────────────────────
- * Все отступы этих двух экранов берутся ТОЛЬКО отсюда и кратны 4dp — тогда
- * вертикальный ритм ровный, а не «на глаз» (было вперемешку 10/14/18/22dp).
- */
 private val ScreenPad = 16.dp   // боковые поля экрана
 private val CardPad = 20.dp     // внутри крупной карточки-шапки
 private val CardPadLg = 24.dp   // внутри «праздничной» карточки (готовность подтверждена)
@@ -140,28 +121,32 @@ private val CapLead = 17.sp
 
 @Composable
 internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}) {
+    val owner by ApiClient.sessionChanges.collectAsState()
+    key(owner) { TaxiDocumentsContent(owner, onBack, onCarPhoto) }
+}
+
+@Composable
+private fun TaxiDocumentsContent(owner: Long, onBack: () -> Unit, onCarPhoto: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val lang = LocalAppLanguage.current
 
     var app by remember { mutableStateOf<TaxiApplicationDto?>(null) }
-    // Фотоконтроль машины (580-ФЗ). Отдельный запрос: контроль включается своим флагом и
-    // может быть выключен, когда документы уже работают. Молчит — блока просто нет на экране.
     var carPhoto by remember { mutableStateOf<CarPhotoDto?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    var savingOsagoPhoto by remember { mutableStateOf(false) }
     var documentsVersion by remember { mutableIntStateOf(0) }
     var msg by remember { mutableStateOf<String?>(null) }
     var errText by remember { mutableStateOf<String?>(null) }
 
     val savedMsg = appText("Дата сохранена", "Дата һаҡланды")
+    val osagoPhotoSaved = appText("Фото ОСАГО сохранено", "ОСАГО фотоһы һаҡланды")
+    val osagoPhotoError = appText("Не получилось загрузить или сохранить фото ОСАГО. Повтори.", "ОСАГО фотоһын йөкләп йәки һаҡлап булманы. Ҡабатла.")
     val errFallback = appText("Не получилось сохранить. Проверь сеть.", "Һаҡлап булманы. Селтәрҙе тикшер.")
 
-    // «Дата сохранена» висела до ухода с экрана. Через минуту водитель менял ДРУГУЮ дату, а
-    // старая зелёная плашка всё ещё стояла рядом — и читалась как «и эта сохранена тоже».
-    // Успех сам уходит через 3,5 секунды. Ошибку не прячем: по ней человеку надо что-то сделать.
     LaunchedEffect(msg) {
         if (msg != null) {
             delay(3_500)
@@ -173,7 +158,8 @@ internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}
         if (busy) return@LaunchedEffect
         loading = true; error = false
         val requestedVersion = documentsVersion
-        val result = ApiClient.getMyTaxiApplication()
+        val result = ApiClient.getMyTaxiApplication(owner)
+        if (!ApiClient.isCurrentSession(owner)) return@LaunchedEffect
         // Старый снимок GET не должен отменять уже начатое сохранение даты.
         if (requestedVersion == documentsVersion && !busy) result
             .onSuccess { app = it }
@@ -181,26 +167,40 @@ internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}
                 if (it is ApiException && it.status == 404) app = null
                 else error = true
             }
-        // Ошибку этого запроса НЕ показываем: фотоконтроль — дополнение к экрану документов,
-        // и его недоступность не повод рисовать человеку красный экран поверх рабочих сроков.
-        ApiClient.getCarPhoto("taxi").onSuccess { carPhoto = it }
+        ApiClient.getCarPhoto("taxi", owner = owner).onSuccess {
+            if (ApiClient.isCurrentSession(owner)) carPhoto = it
+        }
         loading = false
     }
 
-    fun save(field: String, isoDate: String) {
-        if (busy) return
+    fun saveDocuments(
+        successMessage: String,
+        fallbackError: String,
+        photo: Boolean = false,
+        update: suspend () -> Result<TaxiApplicationDto>,
+    ) {
+        if (busy || !ApiClient.isCurrentSession(owner)) return
         documentsVersion++
-        busy = true; errText = null; msg = null
+        busy = true; savingOsagoPhoto = photo; errText = null; msg = null
         scope.launch {
-            val r = when (field) {
-                "osago" -> ApiClient.updateTaxiDocuments(osagoUntil = isoDate)
-                "osgop" -> ApiClient.updateTaxiDocuments(osgopUntil = isoDate)
-                "permit" -> ApiClient.updateTaxiDocuments(permitUntil = isoDate)
-                else -> ApiClient.updateTaxiDocuments(inspectionUntil = isoDate)
+            try {
+                val result = update()
+                if (!ApiClient.isCurrentSession(owner)) return@launch
+                result.onSuccess { app = it; msg = successMessage; error = false }
+                    .onFailure { errText = (it as? ApiException)?.message ?: fallbackError }
+            } finally {
+                busy = false; savingOsagoPhoto = false
             }
-            r.onSuccess { app = it; msg = savedMsg }
-                .onFailure { errText = (it as? ApiException)?.message ?: errFallback }
-            busy = false
+        }
+    }
+
+    fun save(field: String, isoDate: String) = saveDocuments(savedMsg, errFallback) {
+        val id = app?.id ?: return@saveDocuments Result.failure(IllegalStateException())
+        when (field) {
+            "osago" -> ApiClient.updateTaxiDocuments(osagoUntil = isoDate, owner = owner, applicationId = id)
+            "osgop" -> ApiClient.updateTaxiDocuments(osgopUntil = isoDate, owner = owner, applicationId = id)
+            "permit" -> ApiClient.updateTaxiDocuments(permitUntil = isoDate, owner = owner, applicationId = id)
+            else -> ApiClient.updateTaxiDocuments(inspectionUntil = isoDate, owner = owner, applicationId = id)
         }
     }
 
@@ -208,7 +208,6 @@ internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Документы и сроки", "Документтар һәм ваҡыттар"), onBack) },
     ) { padding ->
-        // Сроки и статус документов подтверждает админ вручную — человек ждёт чужого решения.
         AppPullRefresh(
             refreshing = loading && app != null,
             onRefresh = { if (!busy) reload++ },
@@ -246,9 +245,6 @@ internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}
                     }
                 }
                 else -> {
-                    // Шапка и ответ на действие — одним блоком: плашка «сохранено/не вышло»
-                    // раскрывается прямо под статусом, где взгляд уже находится, и не оставляет
-                    // после себя пустой дыры в ритме списка, когда её нет.
                     item(key = "hero") {
                         Column(Modifier.appearIn(0)) {
                             TaxiDocsHeader(a)
@@ -258,9 +254,6 @@ internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}
                     // Ответ государственного реестра — ВЫШЕ сроков документов: без разрешения
                     // на линию не выйти вообще, и продлевать ОСАГО в этот момент бессмысленно.
                     item(key = "registry") { Box(Modifier.appearIn(1)) { TaxiPermitRegistryBlock(a) } }
-                    // Фотоконтроль машины — рядом с реестром, до сроков: если машину давно не
-                    // показывали, линия встанет так же, как без разрешения, и продлевать ОСАГО
-                    // в этот момент бессмысленно.
                     carPhoto?.takeIf { it.enabled }?.let { контроль ->
                         item(key = "carphoto") {
                             Box(Modifier.appearIn(1)) {
@@ -278,6 +271,13 @@ internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}
                                 iso = a.osagoUntil, busy = busy, lang = lang, ctx = ctx,
                                 onPicked = { save("osago", it) },
                             )
+                        }
+                    }
+                    if (a.osagoPhotoRequired) item(key = "osago-photo") {
+                        TaxiOsagoPhotoAction(busy, savingOsagoPhoto, owner) { uri ->
+                            if (app?.id == a.id && app?.osagoPhotoRequired == true) saveDocuments(osagoPhotoSaved, osagoPhotoError, photo = true) {
+                                uploadTaxiOsagoPhoto(ctx, uri, owner, applicationId = a.id)
+                            }
                         }
                     }
                     item(key = "permit") {
@@ -318,8 +318,8 @@ internal fun TaxiDocumentsScreen(onBack: () -> Unit, onCarPhoto: () -> Unit = {}
                     item(key = "footnote") {
                         FootnoteRow(
                             appText(
-                                "Мы напомним за две недели и ещё раз за три дня. Если срок всё же выйдет — такси встанет на паузу, а попутки продолжат работать. Обновишь дату — допуск вернётся сразу.",
-                                "Ике аҙна алдан һәм тағы өс көн ҡалғас иҫкә төшөрәбеҙ. Ваҡыт үтһә — такси паузаға китә, ә юлдаш сәфәрҙәре эшләй бирә. Датаны яңыртҡас — рөхсәт шунда уҡ ҡайта.",
+                                "Мы напомним за две недели и ещё раз за три дня. Если срок выйдет, такси встанет на паузу. Попутки продолжат работать.",
+                                "Ике аҙна алдан һәм тағы өс көн ҡалғас иҫкә төшөрәбеҙ. Ваҡыт үтһә, такси паузаға китә. Юлдаш сәфәрҙәре эшләй бирә.",
                             )
                         )
                     }
@@ -629,10 +629,7 @@ private fun TaxiDocsHeader(a: TaxiApplicationDto) {
     val left = a.docsDaysLeft
     val expired = a.docsExpired || (left != null && left < 0)
     val soon = !expired && left != null && left <= DOCS_WARN_DAYS
-    // Сроки не заполнены — это тоже «нужно внимание». Раньше сюда падала зелёная галочка,
-    // и картинка спорила с подписью «Укажи сроки документов».
-    val attention = !expired && !soon && a.docsMissing.isNotEmpty()
-    // Цвет статуса анимируем: продлил документ — шапка сама переезжает из красной в зелёную.
+    val attention = a.osagoPhotoRequired || a.docsMissing.isNotEmpty()
     val bg by animateColorAsState(
         when { expired -> CanonDangerBg; soon || attention -> CanonWarnBg; else -> CanonMint },
         tween(CanonMotion.SLOW), label = "docsHeroBg",
@@ -648,12 +645,14 @@ private fun TaxiDocsHeader(a: TaxiApplicationDto) {
     }
     val title = when {
         expired -> appText("Такси на паузе", "Такси паузала")
+        a.osagoPhotoRequired -> appText("Нужно фото ОСАГО", "ОСАГО фотоһы кәрәк")
         soon -> appText("Скоро истекает документ", "Документ ваҡыты бөтә")
         attention -> appText("Укажи сроки документов", "Документ ваҡыттарын күрһәт")
         else -> appText("Документы в порядке", "Документтар тәртиптә")
     }
     val subtitle = when {
-        expired -> appText("Обнови дату — вернём допуск сразу. Попутки работают.", "Датаны яңырт — рөхсәтте шунда уҡ ҡайтарабыҙ. Юлдаш сәфәрҙәре эшләй.")
+        a.osagoPhotoRequired -> appText("Прикрепи фото продлённого полиса.", "Оҙайтылған полис фотоһын беркет.")
+        expired -> appText("Обнови просроченные документы. Попутки работают.", "Ваҡыты үткән документтарҙы яңырт. Юлдаш сәфәрҙәре эшләй.")
         soon && left != null -> appText("Осталось $left дн. — лучше продлить заранее", "$left көн ҡалды — алдан оҙайтҡан яҡшыраҡ")
         attention -> appText("Так мы предупредим заранее, а не по факту", "Шунда алдан иҫкәртәбеҙ, эш үткәс түгел")
         else -> appText("Спасибо, что держишь их актуальными", "Уларҙы яңы килеш тотҡаның өсөн рәхмәт")

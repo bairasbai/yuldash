@@ -9,16 +9,18 @@
 //
 //  Фото грузим через POST /upload/photo (uploadDoc) → защищённый url.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
-import { uploadDoc } from "../api/driver";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { canJoinTaxiLine, confirmSaved, needsNewTaxiPolicy } from "../utils/taxiAdmission";
+import { fetchDriverStatus, uploadDoc } from "../api/driver";
 import {
   fetchTaxiApplication,
   applyTaxi,
   fetchTaxiAvailability,
   type TaxiApplication,
+  type TaxiApplyInput,
 } from "../api/instant";
 import { SubHeader } from "./ConsentsScreen";
 import { LoadingList } from "../components/States";
@@ -26,6 +28,7 @@ import { IconCheck, IconCamera, IconShield, IconWarn, IconCar, IconClock, IconId
 import { useDraftSync, clearDraft } from "../utils/formDraft";
 import { track } from "../analytics";
 
+type DocumentKind = "permit" | "osago" | "selfie" | "criminal";
 type Boot = "loading" | "error" | "gate" | "ready";
 
 /** Ключ черновика анкеты таксиста. */
@@ -37,12 +40,14 @@ function DocSlot({
   hint,
   url,
   uploading,
+  disabled,
   onPick,
 }: {
   title: string;
   hint: string;
   url: string;
   uploading: boolean;
+  disabled: boolean;
   onPick: (f: File) => void;
 }) {
   const { appText } = useLang();
@@ -52,7 +57,7 @@ function DocSlot({
       type="button"
       className={"photo-slot" + (url ? " is-done" : "")}
       onClick={() => ref.current?.click()}
-      disabled={uploading}
+      disabled={disabled || uploading}
     >
       <input
         ref={ref}
@@ -90,6 +95,12 @@ export default function TaxiOnboardingScreen() {
   const [gateMsg, setGateMsg] = useState<{ ru: string; ba: string } | null>(null);
   const [app, setApp] = useState<TaxiApplication | null>(null);
   const [editing, setEditing] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [profileCar, setProfileCar] = useState<{ color: string; seats: number } | null>(null);
+  const generation = useRef(getSessionGeneration()).current;
+  const mounted = useRef(false);
+  const writing = useRef(false);
+  const isCurrent = () => mounted.current && getSessionGeneration() === generation;
 
   // Форма.
   const [inn, setInn] = useState("");
@@ -112,7 +123,13 @@ export default function TaxiOnboardingScreen() {
   const [permitUrl, setPermitUrl] = useState("");
   const [osagoUrl, setOsagoUrl] = useState("");
   const [selfieUrl, setSelfieUrl] = useState("");
-  const [uploading, setUploading] = useState<"" | "permit" | "osago" | "selfie" | "criminal">("");
+  const [uploading, setUploading] = useState<DocumentKind | "">("");
+  const [osagoUntil, setOsagoUntil] = useState("");
+  const [permitUntil, setPermitUntil] = useState("");
+  const [inspectionUntil, setInspectionUntil] = useState("");
+  const [osgopUntil, setOsgopUntil] = useState("");
+  const [draftReview, setDraftReview] = useState("");
+  const [unresolvedUploads, setUnresolvedUploads] = useState<DocumentKind[]>([]);
   // Справка о несудимости — необязательна, но её видит модератор, и с ней
   // заявку одобряют увереннее: соседи доверяют человеку, а не бумаге.
   const [criminalUrl, setCriminalUrl] = useState("");
@@ -125,7 +142,8 @@ export default function TaxiOnboardingScreen() {
   useDraftSync(
     TAXI_DRAFT,
     { inn, permit, birth, licenseYear, carClass, permitUrl, osagoUrl, selfieUrl, criminalUrl,
-      carYear, seats, carColor, carAc, carSedan, carLeather, carLightSalon },
+      carYear, seats, carColor, carAc, carSedan, carLeather, carLightSalon,
+      osagoUntil, permitUntil, inspectionUntil, osgopUntil, draftReview, unresolvedUploads },
     (d) => {
       if (d.inn) setInn(d.inn);
       if (d.permit) setPermit(d.permit);
@@ -143,114 +161,148 @@ export default function TaxiOnboardingScreen() {
       if (d.osagoUrl) setOsagoUrl(d.osagoUrl);
       if (d.selfieUrl) setSelfieUrl(d.selfieUrl);
       if (d.criminalUrl) setCriminalUrl(d.criminalUrl);
+      if (d.osagoUntil) setOsagoUntil(d.osagoUntil);
+      if (d.permitUntil) setPermitUntil(d.permitUntil);
+      if (d.inspectionUntil) setInspectionUntil(d.inspectionUntil);
+      if (d.osgopUntil) setOsgopUntil(d.osgopUntil);
+      if (d.draftReview) setDraftReview(d.draftReview);
+      if (Array.isArray(d.unresolvedUploads)) setUnresolvedUploads(d.unresolvedUploads);
     }
   );
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setBoot("loading");
-    // Сначала гейт города, затем заявка.
-    fetchTaxiAvailability(undefined, undefined, signal)
-      .then((av) => {
-        if (!av.enabled) {
-          setGateMsg(av.message);
-          setBoot("gate");
-          return;
-        }
-        return fetchTaxiApplication(signal)
-          .then((a) => {
-            setApp(a);
-            setBoot("ready");
-          })
-          .catch((e) => {
-            if (e instanceof ApiError && e.status === 404) {
-              setApp(null); // ещё не подавал
-              setBoot("ready");
-            } else throw e;
-          });
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // Гейт-эндпоинта нет на проде → пускаем к форме (мягко).
-        if (e instanceof ApiError && e.status === 404) {
-          fetchTaxiApplication(signal)
-            .then((a) => {
-              setApp(a);
-              setBoot("ready");
-            })
-            .catch(() => {
-              setApp(null);
-              setBoot("ready");
-            });
-        } else setBoot("error");
-      });
-  }, []);
-
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+    mounted.current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && getSessionGeneration() === generation;
+    setBoot("loading");
 
-  async function pick(kind: "permit" | "osago" | "selfie" | "criminal", f: File) {
+    async function load() {
+      try {
+        const application = await fetchTaxiApplication(signal, generation).catch(error => {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+          return null;
+        });
+        if (!current()) return;
+        if (!application) {
+          const availability = await fetchTaxiAvailability(undefined, undefined, signal).catch(error => {
+            if (!(error instanceof ApiError && error.status === 404)) throw error;
+            return null;
+          });
+          if (!current()) return;
+          if (availability && !availability.enabled) {
+            setGateMsg(availability.message);
+            setBoot("gate");
+            return;
+          }
+        }
+        if (!application || application.status === "rejected") {
+          const profile = await fetchDriverStatus(signal, generation);
+          if (!current()) return;
+          const profileHasCar = Boolean(profile.car_make || profile.car_model ||
+            profile.car_color || profile.car_plate || profile.car_photo_url);
+          setProfileCar(profileHasCar ? { color: profile.car_color || "", seats: profile.seats || 0 } : null);
+        }
+        setApp(application);
+        setBoot("ready");
+      } catch {
+        if (current()) setBoot("error");
+      }
+    }
+    void load();
+    return () => {
+      mounted.current = false;
+      controller.abort();
+    };
+  }, [generation, retry]);
+
+  async function pick(kind: DocumentKind, file: File) {
+    if (writing.current || !isCurrent()) return;
+    writing.current = true;
+    const setUrl = { permit: setPermitUrl, osago: setOsagoUrl, selfie: setSelfieUrl, criminal: setCriminalUrl }[kind];
+    if (kind !== "criminal" || criminalUrl) {
+      setUnresolvedUploads(previous => previous.includes(kind) ? previous : [...previous, kind]);
+    }
+    setUrl("");
     setUploading(kind);
     setError(null);
     try {
-      const { url } = await uploadDoc(f);
-      if (kind === "permit") setPermitUrl(url);
-      else if (kind === "osago") setOsagoUrl(url);
-      else if (kind === "criminal") setCriminalUrl(url);
-      else setSelfieUrl(url);
+      const { url } = await uploadDoc(file, undefined, generation);
+      if (!isCurrent()) return;
+      setUrl(url);
+      setUnresolvedUploads(previous => previous.filter(document => document !== kind));
     } catch (e) {
-      setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләргә булманы. Ҡабат ҡара.")
-      );
+      if (isCurrent()) {
+        setError(e instanceof ApiError && e.message ? e.message :
+          appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләп булманы. Ҡабат ҡара."));
+      }
     } finally {
-      setUploading("");
+      writing.current = false;
+      if (isCurrent()) setUploading("");
     }
   }
 
-  const canSubmit =
-    inn.trim().length >= 10 && permit.trim() && birth && licenseYear.trim() && !busy;
+  const needsNewPolicy = needsNewTaxiPolicy(app, osagoUntil);
+  const missingPolicyPhoto = needsNewPolicy && (!osagoUrl || osagoUrl === app?.osago_url);
+  const canSubmit = boot === "ready" && !uploading && !unresolvedUploads.length && !busy &&
+    !missingPolicyPhoto && permitUrl && osagoUrl && selfieUrl && osagoUntil && permitUntil && inspectionUntil &&
+    (!app?.osgop_until || osgopUntil) && inn.trim().length >= 10 && permit.trim() && birth && licenseYear.trim();
 
   async function submit() {
-    if (!canSubmit) return;
+    if (!canSubmit || writing.current || !isCurrent()) return;
+    writing.current = true;
     setBusy(true);
     setError(null);
+    const body: TaxiApplyInput = {
+      inn: inn.trim(),
+      permit_number: permit.trim(),
+      birth_date: birth,
+      license_since_year: Number(licenseYear),
+      license_since_date: Number(licenseYear) === app?.license_since_year ? app.license_since_date : undefined,
+      permit_photo_url: permitUrl,
+      osago_url: osagoUrl,
+      selfie_url: selfieUrl,
+      criminal_record_url: criminalUrl || undefined,
+      osago_until: osagoUntil,
+      permit_until: permitUntil,
+      inspection_until: inspectionUntil,
+      osgop_until: osgopUntil || undefined,
+      car_class: carClass,
+      car_year: carYear.trim() ? Number(carYear) : undefined,
+      seats: !profileCar && seats.trim() ? Number(seats) : undefined,
+      car_color: profileCar ? undefined : carColor.trim() || undefined,
+      car_ac: carAc || undefined,
+      car_sedan: carSedan || undefined,
+      car_leather: carLeather || undefined,
+      car_light_salon: carLightSalon || undefined,
+    };
     try {
-      const a = await applyTaxi({
-        inn: inn.trim(),
-        permit_number: permit.trim(),
-        birth_date: birth,
-        license_since_year: Number(licenseYear),
-        permit_photo_url: permitUrl,
-        osago_url: osagoUrl,
-        selfie_url: selfieUrl,
-        criminal_record_url: criminalUrl || undefined,
-        car_class: carClass,
-        // Характеристики — по ним классификатор откроет Комфорт, Бизнес или Минивэн.
-        // Пустые не шлём: «не указано» и «нет» это разные вещи, и сервер их различает.
-        car_year: carYear.trim() ? Number(carYear) : undefined,
-        seats: seats.trim() ? Number(seats) : undefined,
-        car_color: carColor.trim() || undefined,
-        car_ac: carAc || undefined,
-        car_sedan: carSedan || undefined,
-        car_leather: carLeather || undefined,
-        car_light_salon: carLightSalon || undefined,
-      });
-      track("taxi_apply");
-      setApp(a);
-      setEditing(false);
-      clearDraft(TAXI_DRAFT); // отправлено — черновик больше не нужен
-    } catch (e) {
-      setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось отправить заявку. Попробуй снова.", "Ғаризаны ебәрергә булманы. Ҡабат ҡара.")
+      const saved = await confirmSaved(
+        () => applyTaxi(body, generation),
+        () => fetchTaxiApplication(undefined, generation),
+        value => typeof value.osago_photo_required === "boolean" && (!app || (
+          app.id === value.id && (app.created_at !== value.created_at || value.status !== app.status)
+        )) && value.inn === body.inn && value.permit_number === body.permit_number &&
+          value.birth_date === body.birth_date && value.license_since_year === body.license_since_year &&
+          value.permit_photo_url === body.permit_photo_url && value.osago_url === body.osago_url &&
+          value.selfie_url === body.selfie_url && (value.criminal_record_url || "") === criminalUrl &&
+          value.osago_until === body.osago_until && value.permit_until === body.permit_until &&
+          value.inspection_until === body.inspection_until && (value.osgop_until || "") === osgopUntil,
+        isCurrent,
       );
+      if (!isCurrent()) return;
+      setApp(saved);
+      setEditing(false);
+      clearDraft(TAXI_DRAFT);
+      track("taxi_apply");
+    } catch (e) {
+      if (isCurrent()) {
+        setError(e instanceof ApiError && e.message ? e.message :
+          appText("Не удалось подтвердить отправку. Попробуй снова.", "Ебәреүҙе раҫлап булманы. Ҡабат ҡара."));
+      }
     } finally {
-      setBusy(false);
+      writing.current = false;
+      if (isCurrent()) setBusy(false);
     }
   }
 
@@ -271,7 +323,7 @@ export default function TaxiOnboardingScreen() {
         <div className="state" style={{ paddingTop: 40 }}>
           <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
           <h2>{appText("Не получилось загрузить", "Йөкләргә булманы")}</h2>
-          <button type="button" className="btn-primary" onClick={() => load()}>
+          <button type="button" className="btn-primary" onClick={() => setRetry(value => value + 1)}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
@@ -288,7 +340,7 @@ export default function TaxiOnboardingScreen() {
           <h2>{appText("Такси скоро в твоём городе 🚕", "Такси тиҙҙән ҡалаңда 🚕")}</h2>
           <p>
             {gateMsg
-              ? gateMsg.ru
+              ? appText(gateMsg.ru, gateMsg.ba)
               : appText(
                   "Мы запускаем такси Юлдаша по городам постепенно. Оставайся с нами — скоро откроем и у тебя.",
                   "Юлдаш таксиһын ҡалалар буйынса аҫтабан асабыҙ. Беҙҙең менән ҡал — тиҙҙән һиндә лә асыла."
@@ -310,10 +362,11 @@ export default function TaxiOnboardingScreen() {
         Icon: IconCheck,
         warn: false,
         title: appText("Ты в такси Юлдаша!", "Һин Юлдаш таксиһында!"),
-        body: appText(
-          "Заявка одобрена. Выходи на линию — принимай быстрые заказы рядом.",
-          "Ғариза хупланды. Линияға сыҡ — яҡындағы тиҙ заказдарҙы ал."
-        ),
+        body: app.docs_expired
+          ? appText("Обнови документы, чтобы снова принимать заказы.", "Заказдарҙы ҡабат алыр өсөн документтарҙы яңырт.")
+          : app.osago_photo_required
+            ? appText("Прикрепи фото нового ОСАГО в документах.", "Документтарҙа яңы ОСАГО фотоһын беркет.")
+            : appText("Заявка одобрена. Можно выходить на линию.", "Ғариза хупланды. Линияға сығырға була."),
       },
       pending: {
         Icon: IconClock,
@@ -350,27 +403,48 @@ export default function TaxiOnboardingScreen() {
             </div>
           )}
           {st === "approved" ? (
-            <button type="button" className="btn-primary" onClick={() => navigate("/taxi-drive")}>
-              {appText("Выйти на линию", "Линияға сығыу")}
-            </button>
+            <>
+              {canJoinTaxiLine(app) && (
+                <button type="button" className="btn-primary" onClick={() => navigate("/taxi-drive")}>
+                  {appText("Выйти на линию", "Линияға сығыу")}
+                </button>
+              )}
+              {(app.docs_expired || app.osago_photo_required) && (
+                <button type="button" className={app.docs_expired ? "btn-primary" : "btn-soft"} onClick={() => navigate("/taxi-docs")}>
+                  {appText("Открыть документы", "Документтарҙы асыу")}
+                </button>
+              )}
+            </>
           ) : st === "rejected" ? (
             <button
               type="button"
               className="btn-primary"
               onClick={() => {
-                // Предзаполним форму из отклонённой заявки.
-                setInn(app.inn || "");
-                setPermit(app.permit_number || "");
-                setBirth(app.birth_date || "");
-                setLicenseYear(app.license_since_year ? String(app.license_since_year) : "");
+                const review = String(app.id) + ":" + (app.reviewed_at ?? app.created_at);
+                if (draftReview !== review) {
+                  setInn(app.inn);
+                  setPermit(app.permit_number);
+                  setBirth(app.birth_date);
+                  setLicenseYear(String(app.license_since_year));
+                  setPermitUrl(app.permit_photo_url || "");
+                  setOsagoUrl(app.osago_photo_required ? "" : app.osago_url || "");
+                  setSelfieUrl(app.selfie_url || "");
+                  setCriminalUrl(app.criminal_record_url || "");
+                  setOsagoUntil(app.osago_until || "");
+                  setPermitUntil(app.permit_until || "");
+                  setInspectionUntil(app.inspection_until || "");
+                  setOsgopUntil(app.osgop_until || "");
+                  setUnresolvedUploads([]);
+                  setDraftReview(review);
+                }
                 setEditing(true);
               }}
             >
               {appText("Подать снова", "Ҡабат ебәреү")}
             </button>
           ) : (
-            <button type="button" className="btn-soft" onClick={() => navigate("/driver")}>
-              {appText("В кабинет водителя", "Йөрөтөүсе кабинетына")}
+            <button type="button" className="btn-primary" onClick={() => setRetry(value => value + 1)}>
+              {appText("Обновить статус", "Статусты яңыртыу")}
             </button>
           )}
         </div>
@@ -550,20 +624,28 @@ export default function TaxiOnboardingScreen() {
           <input
             className="field__input"
             inputMode="numeric"
-            value={seats}
+            value={profileCar?.seats ?? seats}
+            readOnly={Boolean(profileCar)}
             onChange={(e) => setSeats(e.target.value.replace(/[^\d]/g, "").slice(0, 2))}
             placeholder="4"
           />
+          {profileCar && <span className="field__hint">
+            {appText("Число мест меняется в профиле водителя.", "Урын һаны йөрөтөүсе профилендә үҙгәртелә.")}
+          </span>}
         </label>
       </div>
       <label className="field">
         <span className="field__label">{appText("Цвет кузова", "Кузов төҫө")}</span>
         <input
           className="field__input"
-          value={carColor}
+          value={profileCar?.color ?? carColor}
+          readOnly={Boolean(profileCar)}
           onChange={(e) => setCarColor(e.target.value.slice(0, 40))}
           placeholder={appText("белый", "аҡ")}
         />
+        {profileCar && <span className="field__hint">
+          {appText("Цвет машины меняется в профиле водителя.", "Машина төҫө йөрөтөүсе профилендә үҙгәртелә.")}
+        </span>}
         <span className="field__hint">
           {appText(
             "В Башкирии такси возят только чёрные, белые и жёлтые машины — это закон республики, не наше правило.",
@@ -571,6 +653,11 @@ export default function TaxiOnboardingScreen() {
           )}
         </span>
       </label>
+      {profileCar && (
+        <button type="button" className="btn-soft" onClick={() => navigate("/verify-driver")}>
+          {appText("Изменить машину в профиле водителя", "Йөрөтөүсе профилендә машинаны үҙгәртеү")}
+        </button>
+      )}
       <div className="chips">
         <button
           type="button"
@@ -613,20 +700,41 @@ export default function TaxiOnboardingScreen() {
         hint={appText("Фото разрешения", "Рөхсәт фотоһы")}
         url={permitUrl}
         uploading={uploading === "permit"}
+        disabled={!!uploading || busy}
         onPick={(f) => pick("permit", f)}
       />
+      <label className="field">
+        <span className="field__label">{appText("Разрешение действует до", "Рөхсәттең ғәмәлдә булыу ваҡыты")}</span>
+        <input className="field__input" type="date" required value={permitUntil} onChange={e => setPermitUntil(e.target.value)} />
+      </label>
       <DocSlot
         title={appText("Полис ОСАГО", "ОСАГО полисы")}
-        hint={appText("Фото полиса", "Полис фотоһы")}
-        url={osagoUrl}
+        hint={needsNewPolicy
+          ? appText("Фото нового полиса", "Яңы полис фотоһы")
+          : appText("Фото полиса", "Полис фотоһы")}
+        url={missingPolicyPhoto ? "" : osagoUrl}
         uploading={uploading === "osago"}
+        disabled={!!uploading || busy}
         onPick={(f) => pick("osago", f)}
       />
+      <label className="field">
+        <span className="field__label">{appText("ОСАГО действует до", "ОСАГО-ның ғәмәлдә булыу ваҡыты")}</span>
+        <input className="field__input" type="date" required value={osagoUntil} onChange={e => setOsagoUntil(e.target.value)} />
+      </label>
+      <label className="field">
+        <span className="field__label">{appText("Диагностическая карта действует до", "Диагностика картаһының ғәмәлдә булыу ваҡыты")}</span>
+        <input className="field__input" type="date" required value={inspectionUntil} onChange={e => setInspectionUntil(e.target.value)} />
+      </label>
+      <label className="field">
+        <span className="field__label">{appText("ОСГОП действует до", "ОСГОП-тың ғәмәлдә булыу ваҡыты")}</span>
+        <input className="field__input" type="date" required={Boolean(app?.osgop_until)} value={osgopUntil} onChange={e => setOsgopUntil(e.target.value)} />
+      </label>
       <DocSlot
         title={appText("Селфи с правами", "Права менән селфи")}
-        hint={appText("Необязательно, но ускорит проверку", "Мотлаҡ түгел, әммә тикшереүҙе тиҙләтә")}
+        hint={appText("Селфи с водительскими правами в руках", "Йөрөтөүсе таныҡлығын ҡулда тотоп селфи")}
         url={selfieUrl}
         uploading={uploading === "selfie"}
+        disabled={!!uploading || busy}
         onPick={(f) => pick("selfie", f)}
       />
       <DocSlot
@@ -637,10 +745,14 @@ export default function TaxiOnboardingScreen() {
         )}
         url={criminalUrl}
         uploading={uploading === "criminal"}
+        disabled={!!uploading || busy}
         onPick={(f) => pick("criminal", f)}
       />
 
-      {error && <div className="auth__error">{error}</div>}
+      {error && <div className="auth__error" role="alert">{error}</div>}
+      {!error && !uploading && unresolvedUploads.length > 0 && <div className="auth__error" role="alert">
+        {appText("Загрузи выбранные фото ещё раз.", "Һайланған фотоларҙы тағы йөклә.")}
+      </div>}
 
       <button type="button" className="btn-primary submit-btn" style={{ marginTop: 14 }} onClick={submit} disabled={!canSubmit}>
         {busy ? (

@@ -14,12 +14,12 @@ import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
 import {
   fetchTaxiApplication,
-  updateTaxiDocuments,
   type TaxiApplication,
 } from "../api/instant";
 import { fetchCarPhoto, type CarPhotoState } from "../api/carphoto";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
+import { TaxiPolicyPhoto, useTaxiDocumentsMutation } from "../components/TaxiPolicyPhoto";
 import { IconCamera, IconCheck, IconChevron, IconClock, IconIdCard, IconInfo, IconShield, IconWarn, IconWheel } from "../components/Icons";
 
 type Status = "loading" | "error" | "none" | "ready";
@@ -83,11 +83,11 @@ export default function TaxiDocumentsScreen() {
   }, [load]);
 
   async function save(key: DocKey) {
-    if (!draft) return;
-    setBusy(true);
+    if (!draft || busy || !app) return;
     setNote("");
     try {
-      const updated = await updateTaxiDocuments({ [key]: draft });
+      const updated = await saveDocuments(app.id, { [key]: draft });
+      if (!updated) return;
       setApp(updated);
       setEditing(null);
       setDraft("");
@@ -98,10 +98,8 @@ export default function TaxiDocumentsScreen() {
       setNote(
         e instanceof ApiError && e.status === 400
           ? e.message
-          : appText("Не получилось сохранить. Проверь сеть.", "Һаҡлап булманы. Селтәрҙе тикшер.")
+          : appText("Не удалось подтвердить сохранение даты. Попробуй ещё раз.", "Датаның һаҡланыуын раҫлап булманы. Ҡабат ҡара.")
       );
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -142,16 +140,19 @@ export default function TaxiDocumentsScreen() {
 
   function headTitle(): string {
     if (expired) return appText("Такси на паузе", "Такси паузала");
+    if (app?.osago_photo_required) return appText("Нужно фото ОСАГО", "ОСАГО фотоһы кәрәк");
     if (soon) return appText("Скоро истекает документ", "Документ ваҡыты бөтә");
     if (attention) return appText("Укажи сроки документов", "Документ ваҡыттарын күрһәт");
     return appText("Документы в порядке", "Документтар тәртиптә");
   }
 
   function headText(): string {
+    if (app?.osago_photo_required)
+      return appText("Прикрепи фото нового полиса и проверь сроки документов.", "Яңы полис фотоһын беркет һәм документтарҙың ваҡытын тикшер.");
     if (expired)
       return appText(
-        "Обнови дату — вернём допуск сразу. Попутки работают.",
-        "Датаны яңырт — рөхсәтте шунда уҡ ҡайтарабыҙ. Юлдаш сәфәрҙәре эшләй."
+        "Проверь сроки документов и укажи актуальные даты.",
+        "Документтарҙың ваҡытын тикшер һәм дөрөҫ даталарҙы күрһәт."
       );
     if (soon && left !== null)
       return appText(
@@ -169,7 +170,8 @@ export default function TaxiDocumentsScreen() {
     );
   }
 
-  const heroTone = expired ? "danger" : soon || attention ? "warn" : "ok";
+  const saveDocuments = useTaxiDocumentsMutation(setBusy);
+  const heroTone = expired ? "danger" : soon || attention || app?.osago_photo_required ? "warn" : "ok";
 
   return (
     <>
@@ -202,6 +204,7 @@ export default function TaxiDocumentsScreen() {
                 <small>{headText()}</small>
               </span>
             </section>
+            <TaxiPolicyPhoto app={app} busy={busy} saveDocuments={saveDocuments} onSaved={setApp} />
             {/* InlineNotice: «Дата сохранена» мятной строкой, ошибка — красной. */}
             {note && (
               <div className={"docs-notice" + (noteOk ? "" : " is-error")} role="status">
@@ -357,8 +360,8 @@ export default function TaxiDocumentsScreen() {
               <IconInfo size={16} />
               <span>
                 {appText(
-                  "Мы напомним за две недели и ещё раз за три дня. Если срок всё же выйдет — такси встанет на паузу, а попутки продолжат работать. Обновишь дату — допуск вернётся сразу.",
-                  "Ике аҙна алдан һәм тағы өс көн ҡалғас иҫкә төшөрәбеҙ. Ваҡыт үтһә — такси паузаға китә, ә юлдаш сәфәрҙәре эшләй бирә. Датаны яңыртҡас — рөхсәт шунда уҡ ҡайта."
+                  "Мы напомним за две недели и ещё раз за три дня. Если срок всё же выйдет — такси встанет на паузу, а попутки продолжат работать. При продлении ОСАГО прикрепи фото нового полиса.",
+                  "Ике аҙна алдан һәм тағы өс көн ҡалғас иҫкә төшөрәбеҙ. Ваҡыт үтһә — такси паузаға китә, ә юлдаш сәфәрҙәре эшләй бирә. ОСАГО-ны оҙайтҡанда, яңы полис фотоһын беркет."
                 )}
               </span>
             </p>

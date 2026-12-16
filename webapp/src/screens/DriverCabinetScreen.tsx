@@ -8,6 +8,7 @@
 //  • Регулярные маршруты (GET/POST/DELETE /driver/schedule)
 //  • Ссылки: Мой заработок, Boost, стать таксистом (заглушка волны 4)
 // ================================================================
+import { confirmSaved, recognizedDriverVerdict } from "../utils/taxiAdmission";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import PriorityCard from "../components/PriorityCard";
@@ -284,6 +285,8 @@ export default function DriverCabinetScreen() {
   }
 
   const [onlineBusy, setOnlineBusy] = useState(false);
+  const [onlineError, setOnlineError] = useState("");
+  const onlineMutation = useRef(false);
 
   // После ответа на бронь или изменения рейса обновляем пассажиров и число мест,
   // не перезагружая кабинет: выбранные, но не отправленные оценки остаются на месте.
@@ -349,16 +352,28 @@ export default function DriverCabinetScreen() {
   useVisibleInterval(10000, loadPending, pending.length > 0 || onboard.length > 0);
 
   async function toggleOnline() {
-    if (!driver || onlineBusy) return;
-    setOnlineBusy(true);
+    const isCurrent = () => generation === getSessionGeneration();
+    if (!driver || onlineMutation.current || !isCurrent()) return;
     const next = !driver.online;
-    setDriver({ ...driver, online: next }); // оптимистично
+    onlineMutation.current = true;
+    setOnlineBusy(true);
+    setOnlineError("");
     try {
-      await setDriverOnline(next);
-    } catch {
-      setDriver({ ...driver, online: !next }); // откат
+      await confirmSaved(
+        () => setDriverOnline(next, generation),
+        () => fetchDriverStatus(undefined, generation),
+        value => value?.online === next,
+        isCurrent,
+      );
+      if (isCurrent()) setDriver(previous => previous && { ...previous, online: next });
+    } catch (error) {
+      if (isCurrent()) {
+        setOnlineError(error instanceof ApiError && error.message ? error.message :
+          appText("Не удалось изменить статус. Попробуй ещё раз.", "Статусты үҙгәртеп булманы. Ҡабат ҡара."));
+      }
     } finally {
-      setOnlineBusy(false);
+      onlineMutation.current = false;
+      if (isCurrent()) setOnlineBusy(false);
     }
   }
 
@@ -432,7 +447,7 @@ export default function DriverCabinetScreen() {
           </div>
           {/* Сайт шлёт точку на весь рейс (Д2) — видно сразу, без прокрутки. */}
           <RideShareNote />
-          <VerifyBanner docs={driver.docs_status} />
+          <VerifyBanner docs={recognizedDriverVerdict(driver)} />
           {user && <DriverPaySettingsCard key={user.id + ":" + generation} userId={user.id} generation={generation}
             recipientRevision={recipientRevision} />}
           {user && <DriverBankRecipientCard key={"bank:" + user.id + ":" + generation} userId={user.id} generation={generation}
@@ -452,6 +467,7 @@ export default function DriverCabinetScreen() {
                 onChange={() => void toggleOnline()}
                 disabled={onlineBusy}
               />
+              {onlineError && <p className="docs-notice is-error" role="alert">{onlineError}</p>}
             </SettingsGroup>
           )}
 

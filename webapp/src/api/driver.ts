@@ -83,13 +83,13 @@ export interface DriverStatus {
   autocheck_data: string;
 }
 
-export function fetchDriverStatus(signal?: AbortSignal): Promise<DriverStatus> {
-  return apiGet<DriverStatus>("/driver/status", { signal });
+export function fetchDriverStatus(signal?: AbortSignal, generation?: string): Promise<DriverStatus> {
+  return apiGet<DriverStatus>("/driver/status", { signal, cache: "no-store", _generation: generation });
 }
 
 /** POST /driver/online {online} → DriverProfile (нам важен online). */
-export function setDriverOnline(online: boolean): Promise<{ online: boolean }> {
-  return apiPost<{ online: boolean }>("/driver/online", { online });
+export function setDriverOnline(online: boolean, generation?: string): Promise<{ online: boolean }> {
+  return apiPost<{ online: boolean }>("/driver/online", { online }, { _generation: generation });
 }
 
 /**
@@ -384,13 +384,20 @@ export function fetchDriverTaxiRides(
 
 // ----------------------------- Проверка водителя (документы) -----------------------------
 /** POST /upload/photo (multipart `file`) → {url} защищённого документа. */
-export function uploadDoc(
+export async function uploadDoc(
   file: File,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  generation?: string,
 ): Promise<{ url: string }> {
   const form = new FormData();
   form.append("file", file);
-  return apiUpload<{ url: string }>("/upload/photo", form, { signal });
+  const photo = await apiUpload<{ url?: unknown } | null>("/upload/photo", form, {
+    signal, _generation: generation,
+  });
+  if (typeof photo?.url !== "string" || !photo.url.trim()) {
+    throw new TypeError("Invalid document upload response");
+  }
+  return { url: photo.url };
 }
 
 /** POST /driver/profile — реальные данные авто (перед отправкой на проверку). */
@@ -403,21 +410,29 @@ export interface DriverProfileInput {
 }
 
 export function setDriverProfile(
-  body: DriverProfileInput
-): Promise<{ car_make: string; car_model: string; seats: number }> {
-  return apiPost<{ car_make: string; car_model: string; seats: number }>(
+  body: DriverProfileInput,
+  generation?: string,
+): Promise<{ car_make: string; car_model: string; car_plate: string; car_color: string; seats: number }> {
+  return apiPost<{ car_make: string; car_model: string; car_plate: string; car_color: string; seats: number }>(
     "/driver/profile",
-    body
+    body,
+    { _generation: generation },
   );
 }
 
-/** POST /driver/verify — отправить фото прав/авто на проверку → DriverProfile.
- * Нам важен только новый docs_status (после — перечитываем /driver/status). */
-export function submitDriverVerify(body: {
+/** POST /driver/verify возвращает актуальный вердикт в DriverProfile. */
+export async function submitDriverVerify(body: {
   license_url: string;
   car_photo_url: string;
-}): Promise<{ docs_status: string }> {
-  return apiPost<{ docs_status: string }>("/driver/verify", body);
+}, generation?: string): Promise<Pick<DriverStatus, "docs_status" | "license_url" | "car_photo_url">> {
+  const result = await apiPost<Pick<DriverStatus, "docs_status" | "license_url" | "car_photo_url">>(
+    "/driver/verify", body, { _generation: generation },
+  );
+  if (!result || !["pending", "verified", "rejected"].includes(result.docs_status) ||
+      result.license_url !== body.license_url || result.car_photo_url !== body.car_photo_url) {
+    throw new TypeError("Invalid driver verification response");
+  }
+  return result;
 }
 
 // ----------------------------- Долг по комиссии за такси -----------------------------

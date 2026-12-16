@@ -101,6 +101,9 @@ class ProfileDeep4ContentTest {
                     onVerifyDriver = onVerifyDriver,
                     onBoost = onBoost,
                     onRequestsFeed = onRequestsFeed,
+                    taxiApplication = approvedCabinetTaxiApplication(),
+                    taxiDriverVerified = true,
+                    taxiAppLoaded = true,
                 )
             }
         }

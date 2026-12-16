@@ -18,11 +18,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
+import { canJoinTaxiLine, confirmSaved } from "../utils/taxiAdmission";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { commissionLabel } from "../utils/commissionLabel";
 import {
   fetchTaxiApplication,
+  fetchTaxiDriverAssignment,
+  type TaxiApplication,
   sendPresence,
   fetchDriverOffer,
   fetchInstantOrder,
@@ -96,6 +99,14 @@ const ACTIVE_KEY = "yuldash.taxi.activeOrder";
 
 /** DriverBlockedStrip: коды приходят с сервера, подписи живут здесь — язык переключается кнопкой. */
 const BLOCKED_COPY: Record<string, { title: [string, string]; detail: [string, string] }> = {
+  pretrip: {
+    title: ["Подтверди готовность к смене", "Сменаға әҙерлегеңде раҫла"],
+    detail: ["Открой предрейсовую проверку", "Рейс алдынан тикшереүҙе ас"],
+  },
+  not_approved: {
+    title: ["Допуск к такси приостановлен", "Таксиға рөхсәт туҡтатылған"],
+    detail: ["Проверь заявку и документы", "Ғаризаны һәм документтарҙы тикшер"],
+  },
   debt: {
     title: ["Линия закрыта из-за долга по комиссии", "Комиссия бурысы арҡаһында линия ябыҡ"],
     detail: ["Оплати в кабинете — вернёшься сразу", "Кабинетта түлә — шунда уҡ ҡайтаһың"],
@@ -197,6 +208,12 @@ export default function InstantDriverTripScreen() {
   const ru = lang !== "ba";
   const navigate = useNavigate();
   const [boot, setBoot] = useState<Boot>("loading");
+  const account = useRef(getAccountSession()).current;
+  const generation = useRef(getSessionGeneration()).current;
+  const [application, setApplication] = useState<TaxiApplication | null>(null);
+  const [lineError, setLineError] = useState("");
+  const lineChanging = useRef(false);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [driver, setDriver] = useState<DriverStatus | null>(null);
   const [onlineBusy, setOnlineBusy] = useState(false);
   // Предрейсовая готовность на сегодня (580-ФЗ). null = сервер о ней не знает → блок скрыт.
@@ -238,44 +255,55 @@ export default function InstantDriverTripScreen() {
     setActive(order);
   }, []);
 
-  // ---------------- Загрузка: заявка таксиста + статус водителя + активная поездка ----------------
-  const load = useCallback((signal?: AbortSignal) => {
-    setBoot("loading");
-    fetchTaxiApplication(signal)
-      .then((app) => {
-        if (app.status !== "approved") {
-          setBoot("need-approval");
-          return;
-        }
-        return fetchDriverStatus(signal).then((st) => {
-          setDriver(st);
-          setBoot("ready");
-          // Восстановление активной поездки (id в localStorage — у водителя нет /mine).
-          const saved = Number(localStorage.getItem(ACTIVE_KEY) || 0);
-          if (saved) {
-            fetchInstantOrder(saved)
-              .then((o) => {
-                if (!canRestoreDriverOrder(activeIdRef.current, saved)) return;
-                if (["accepted", "arriving", "onboard"].includes(o.status)) setCurrentActive(o);
-                else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
-              })
-              .catch(() => clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved));
-          }
-        });
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // 404 = заявка не подана → онбординг; иначе ошибка.
-        if (e instanceof ApiError && e.status === 404) setBoot("need-approval");
-        else setBoot("error");
-      });
-  }, [setCurrentActive]);
-
+  // Восстановление принятой поездки не зависит от допуска к новым заказам.
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && getSessionGeneration() === generation;
+    setBoot("loading");
+
+    async function load() {
+      try {
+        const assigned = await fetchTaxiDriverAssignment(signal, generation).catch(error => {
+          if (error instanceof ApiError && error.status === 404) return undefined;
+          throw error;
+        });
+        if (!current()) return;
+        const saved = assigned === undefined ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
+        if (saved && account) {
+          const order = await fetchInstantOrder(saved, signal, generation).catch(error => {
+            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+            throw error;
+          });
+          if (!current()) return;
+          if (canRestoreDriverOrder(activeIdRef.current, saved)) {
+            if (order?.id === saved && order.driver_id === account.userId &&
+                ["accepted", "arriving", "onboard"].includes(order.status)) {
+              setCurrentActive(order);
+            } else {
+              clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+            }
+          }
+        }
+
+        const [app, status] = await Promise.all([
+          fetchTaxiApplication(signal, generation).catch(error => {
+            if (error instanceof ApiError && error.status === 404) return null;
+            throw error;
+          }),
+          fetchDriverStatus(signal, generation),
+        ]);
+        if (!current()) return;
+        setApplication(app);
+        setDriver(status);
+        setBoot(app || status.online || activeIdRef.current ? "ready" : "need-approval");
+      } catch {
+        if (current()) setBoot("error");
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [account, bootAttempt, generation, setCurrentActive]);
 
   // Готовность на сегодня, смена и зона — отдельными запросами: их отсутствие не должно ломать экран.
   useEffect(() => {
@@ -332,12 +360,12 @@ export default function InstantDriverTripScreen() {
           );
         })
         .catch((e) => {
-          // 403 = гейт → выключаем. Остальные сбои считаем: молчащий heartbeat
-          // означает, что сервер уже не видит машину и не пришлёт заказ.
+          // Отказ в приёме координат не меняет флаг линии. Оставляем водителю
+          // возможность выключить её отдельным запросом.
           if (!alive) return;
           if (e instanceof ApiError && e.status === 403) {
             setPresenceFails(0);
-            setDriver((d) => (d ? { ...d, online: false } : d));
+            setOfferBlocked("not_approved");
           } else {
             setPresenceFails((count) => Math.min(99, count + 1));
           }
@@ -454,16 +482,29 @@ export default function InstantDriverTripScreen() {
   }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function toggleOnline() {
-    if (!driver || onlineBusy) return;
-    setOnlineBusy(true);
+    const isCurrent = () => getSessionGeneration() === generation;
+    if (!driver || lineChanging.current || !isCurrent()) return;
     const next = !driver.online;
-    setDriver({ ...driver, online: next });
+    if (next && !lineAllowed) return;
+    lineChanging.current = true;
+    setOnlineBusy(true);
+    setLineError("");
     try {
-      await setDriverOnline(next);
-    } catch {
-      setDriver({ ...driver, online: !next });
+      await confirmSaved(
+        () => setDriverOnline(next, generation),
+        () => fetchDriverStatus(undefined, generation),
+        value => value?.online === next,
+        isCurrent,
+      );
+      if (isCurrent()) setDriver(previous => previous && { ...previous, online: next });
+    } catch (error) {
+      if (isCurrent()) {
+        setLineError(error instanceof ApiError && error.message ? error.message :
+          appText("Не удалось изменить статус. Попробуй ещё раз.", "Статусты үҙгәртеп булманы. Ҡабат ҡара."));
+      }
     } finally {
-      setOnlineBusy(false);
+      lineChanging.current = false;
+      if (isCurrent()) setOnlineBusy(false);
     }
   }
 
@@ -627,7 +668,10 @@ export default function InstantDriverTripScreen() {
   }
 
   // ---------------- Рендер ----------------
-  if (boot === "loading") {
+  const lineAllowed = canJoinTaxiLine(application) && driver?.verified === true &&
+    ["none", "verified"].includes(driver.docs_status);
+
+  if (boot === "loading" && !active) {
     return (
       <>
         <SubHeader title={appText("Я на линии", "Мин линияла")} onBack={() => navigate(-1)} />
@@ -636,14 +680,14 @@ export default function InstantDriverTripScreen() {
     );
   }
 
-  if (boot === "error") {
+  if (boot === "error" && !active) {
     return (
       <>
         <SubHeader title={appText("Я на линии", "Мин линияла")} onBack={() => navigate(-1)} />
         <div className="state" style={{ paddingTop: 40 }}>
           <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
           <h2>{appText("Не получилось загрузить", "Йөкләргә булманы")}</h2>
-          <button type="button" className="btn-primary" onClick={() => load()}>
+          <button type="button" className="btn-primary" onClick={() => setBootAttempt(value => value + 1)}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
@@ -651,7 +695,7 @@ export default function InstantDriverTripScreen() {
     );
   }
 
-  if (boot === "need-approval") {
+  if (boot === "need-approval" && !active) {
     return (
       <>
         <SubHeader title={appText("Такси Юлдаш", "Юлдаш такси")} onBack={() => navigate(-1)} />
@@ -704,9 +748,11 @@ export default function InstantDriverTripScreen() {
           workday={workday}
           zone={zone}
           connectionLost={presenceFails >= 2}
-          blockedReason={offerBlocked}
+          blockedReason={lineAllowed ? offerBlocked : "not_approved"}
           endedNote={endedNote}
           acceptNote={!offer ? acceptNote : ""}
+          lineError={lineError}
+          onlineBusy={onlineBusy}
           onGoOffline={() => void toggleOnline()}
           declinePanel={
             <DeclineReasonPanel
@@ -717,7 +763,7 @@ export default function InstantDriverTripScreen() {
           }
         />
         {/* Оффер — поверх всего: маршрут первым слоем решения, шторка с деньгами и кнопками. */}
-        {offer && (
+        {offer && lineAllowed && (
           <OfferOverlay
             order={offer}
             accepting={accepting}
@@ -738,6 +784,21 @@ export default function InstantDriverTripScreen() {
       {endedNote && (
         <div className="notice" role="status">
           {endedNote}
+        </div>
+      )}
+
+      {!lineAllowed && (
+        <div className="act-card act-card--warn">
+          <p className="act-card__text">{appText("Допуск к новым заказам пока закрыт.", "Яңы заказдарға рөхсәт әлегә ябыҡ.")}</p>
+          <button type="button" className="btn-soft" onClick={() => navigate(
+            application?.docs_expired ? "/taxi-docs" : application?.status === "approved" ? "/verify-driver" : "/taxi-onboarding"
+          )}>
+            {application?.docs_expired
+              ? appText("Обновить документы", "Документтарҙы яңыртыу")
+              : application?.status === "approved"
+                ? appText("Проверка водителя", "Йөрөтөүсе тикшереүе")
+                : appText("Открыть заявку", "Ғаризаны асыу")}
+          </button>
         </div>
       )}
 
@@ -782,10 +843,11 @@ export default function InstantDriverTripScreen() {
             subtitle={appText("Пассажиры видят, что ты сейчас на линии", "Пассажирҙар һинең линияла икәнеңде күрә")}
             checked={online}
             onChange={() => void toggleOnline()}
-            disabled={onlineBusy || Boolean(workday?.blocked)}
+            disabled={onlineBusy || !lineAllowed || Boolean(workday?.blocked || workday?.week_blocked)}
           />
         </SettingsGroup>
 
+        {lineError && <p role="alert" className="docs-notice is-error">{lineError}</p>}
         {/* Где брать заказы. Без зоны они сыплются отовсюду, и человек читает
             каждый вручную — именно это и выжигает водителей. */}
         <WorkZoneCard />
@@ -801,7 +863,7 @@ export default function InstantDriverTripScreen() {
           <TaxiShiftProgressCard wd={workday} ru={ru} />
         ) : null}
 
-        {!workday?.blocked && !workday?.week_blocked && (
+        {lineAllowed && !workday?.blocked && !workday?.week_blocked && (
           <div className="state tdrive__off">
             <div className="state__icon"><YuMoon size={34} /></div>
             <h2>{appText("Ты не на линии", "Һин линияла түгел")}</h2>
@@ -835,6 +897,8 @@ function DriverWaiting({
   blockedReason,
   endedNote,
   acceptNote,
+  lineError,
+  onlineBusy,
   onGoOffline,
   declinePanel,
 }: {
@@ -849,6 +913,8 @@ function DriverWaiting({
   blockedReason: string | null;
   endedNote: string;
   acceptNote: string;
+  lineError: string;
+  onlineBusy: boolean;
   onGoOffline: () => void;
   declinePanel: React.ReactNode;
 }) {
@@ -960,6 +1026,7 @@ function DriverWaiting({
               <span>{appText("Разреши геолокацию в настройках браузера", "Браузер көйләүҙәрендә геолокацияға рөхсәт бир")}</span>
             </div>
           )}
+          {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
           {(endedNote || acceptNote) && (
             <p className="tdw-note" role="status">
               {acceptNote || endedNote}
@@ -995,7 +1062,7 @@ function DriverWaiting({
         </>
       }
       footer={
-        <button type="button" className="btn-soft tdw__off" onClick={onGoOffline}>
+        <button type="button" className="btn-soft tdw__off" disabled={onlineBusy} onClick={onGoOffline}>
           {appText("Уйти с линии", "Линиянан сығыу")}
         </button>
       }

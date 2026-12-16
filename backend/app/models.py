@@ -392,7 +392,7 @@ class DriverProfile(SQLModel, table=True):
     low_rating_advice_at: Optional[datetime] = None
     # Дедуп напоминания «выдай чек в „Мой налог"» после done такси-заказа (не чаще 1/сутки, B7b-4).
     receipt_reminder_at: Optional[datetime] = None
-    docs_status: str = "none"         # none / pending / verified / rejected
+    docs_status: str = "none"         # none / pending / verified / rejected / car_changed
     license_url: str = ""             # фото водительского удостоверения
     car_photo_url: str = ""           # фото автомобиля
     verify_submitted_at: Optional[datetime] = None

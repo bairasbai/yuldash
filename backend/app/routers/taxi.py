@@ -24,7 +24,7 @@ from ..models import (
 )
 from ..security import current_user, require_telegram_admin
 from ..services import notify_admin_telegram, push_notification
-from ..timeutil import local_date, utcnow
+from ..timeutil import client_dt_to_utc, local_date, local_day_bounds_utc, utcnow
 import logging
 
 from .. import antifraud as af_mod
@@ -35,7 +35,7 @@ from .. import geo as geo_mod
 from .. import instant_service as isv
 from .. import pretrip as pretrip_mod
 from .. import taxi as taxi_mod
-from .drivers import _ensure_owned_doc_url, drop_replaced_doc
+from .drivers import _ensure_owned_doc_url, drop_replaced_doc, policy_photo
 
 log = logging.getLogger("yuldash")
 
@@ -150,21 +150,29 @@ def recalc_classes(dp: DriverProfile) -> None:
 def _apply_car(session: Session, user_id: int, body: "TaxiApplyIn") -> None:
     """Характеристики машины → профиль водителя + пересчёт классов. Профиля нет → создаём
     выключенный (online=False): заявку таксиста подают и до первого выхода на линию."""
-    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)).first()
+    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
+                      .with_for_update().execution_options(populate_existing=True)).first()
     if dp is None:
         dp = DriverProfile(user_id=user_id, online=False)
+    color = body.car_color.strip()
+    known_car = any((dp.car_make, dp.car_model, dp.car_color, dp.car_plate, dp.car_photo_url))
+    if known_car and ((color and color.casefold() != (dp.car_color or "").strip().casefold())
+                      or (body.seats is not None and body.seats != dp.seats)):
+        raise herr(400, "Сначала обнови машину в профиле водителя и отправь её на проверку",
+                   "Башта водитель профилендә машинаны яңырт һәм тикшереүгә ебәр")
     if body.car_year is not None:
         dp.car_year = int(body.car_year)
-    if body.seats is not None:
+    if body.seats is not None and not known_car:
         dp.seats = int(body.seats)
-    if body.car_color:
-        dp.car_color = body.car_color.strip()[:40]
-    dp.car_ac = bool(body.car_ac)
-    dp.car_sedan = bool(body.car_sedan)
-    dp.car_leather = bool(body.car_leather)
-    dp.car_light_salon = bool(body.car_light_salon)
-    dp.car_options = cc.dump_options(body.car_options)
-    dp.car_classes_enabled = cc.dump_classes(body.car_classes_enabled)
+    if color and not known_car:
+        dp.car_color = color
+    for field in ("car_ac", "car_sedan", "car_leather", "car_light_salon"):
+        if field in body.model_fields_set:
+            setattr(dp, field, getattr(body, field))
+    if "car_options" in body.model_fields_set:
+        dp.car_options = cc.dump_options(body.car_options)
+    if "car_classes_enabled" in body.model_fields_set:
+        dp.car_classes_enabled = cc.dump_classes(body.car_classes_enabled)
     recalc_classes(dp)
     session.add(dp)
 
@@ -211,11 +219,7 @@ def _validate_apply(body: TaxiApplyIn) -> None:
     since = license_start_date(body.license_since_date, body.license_since_year)
     if _full_years_since(since, today) < MIN_LICENSE_YEARS:
         raise herr(400, f"Нужен стаж вождения от {MIN_LICENSE_YEARS} лет", f"Руль артында {MIN_LICENSE_YEARS} йыл стаж кәрәк")
-    # Сроки документов: если указаны — только в будущем. Просроченный документ в момент подачи
-    # это не «почти готов», это отказ; лучше сказать сразу, чем одобрить и снять допуск назавтра.
-    _validate_doc_dates(body.osago_until, body.permit_until, body.inspection_until)
-    if body.osgop_until is not None and body.osgop_until <= local_date(utcnow()):
-        raise herr(400, "Срок ОСГОП уже истёк", "ОСГОП ваҡыты үткән инде")
+    _validate_doc_dates(body.osago_until, body.permit_until, body.inspection_until, body.osgop_until)
     # Мест больше восьми — это уже не легковое такси, а автобус: водителю нужна категория D,
     # а службе заказа лицензия на перевозки. Пропустить такого — подставить обоих.
     if body.seats is not None and int(body.seats) > cc.MAX_PASSENGER_SEATS:
@@ -269,7 +273,8 @@ def _doc_dates(app: TaxiApplication) -> dict:
     soonest = min(filled) if filled else None
     return {
         **{k: (v.isoformat() if v else None) for k, v in dates.items()},
-        "docs_expired": bool(getattr(app, "docs_expired", False)),
+        "docs_expired": taxi_mod._docs_expired_now(app),
+        "osago_photo_required": app.docs_photo_due_at is not None,
         # Пропущенные сроки: модератору — сигнал «не одобряй вслепую», водителю — что дозаполнить.
         "docs_missing": [k for k, v in dates.items() if v is None],
         # Сколько дней до ближайшего истечения (None = сроков нет; отрицательное = просрочен).
@@ -307,13 +312,18 @@ def _application_payload(app: TaxiApplication) -> dict:
     }
 
 
+def _locked_application(session: Session, user_id: int):
+    return session.exec(select(TaxiApplication).where(TaxiApplication.user_id == user_id)
+                        .with_for_update().execution_options(populate_existing=True)).first()
+
+
 @router.post("/taxi/apply")
 def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Подать заявку «Стать таксистом». Повторная подача после reject разрешена —
     обновляет ту же заявку (status → pending, комментарий админа очищается).
     Уже approved → 409 (заявка одна на пользователя, менять нечего)."""
+    app = _locked_application(session, user.id)
     _validate_apply(body)
-    app = taxi_mod.my_application(session, user.id)
     if app and app.status == TaxiApplicationStatus.approved:
         raise herr(409, "Заявка уже одобрена — ты в такси Юлдаша", "Заявка раҫланған — һин Юлдаш таксиһында")
     # Была ли заявка УЖЕ на рассмотрении: от этого зависит, новость ли её подача для Александра
@@ -322,7 +332,15 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
     was_pending = bool(app and app.status == TaxiApplicationStatus.pending)
     # Фото — только СВОИ загруженные защищённые документы (анти-подмена чужих URL).
     permit_url = _ensure_owned_doc_url(body.permit_photo_url, user, None) if body.permit_photo_url.strip() else None
-    osago_url = _ensure_owned_doc_url(body.osago_url, user, None) if body.osago_url.strip() else None
+    osago_url = policy_photo(user, body.osago_url, app.osago_url if app else None)
+    if app:
+        # Пропущенное поле при повторной подаче не стирает прежний срок.
+        _validate_doc_dates(body.osago_until or app.osago_until, body.permit_until or app.permit_until,
+                            body.inspection_until or app.inspection_until, body.osgop_until or app.osgop_until)
+    if (app and app.osago_until and body.osago_until and body.osago_until > app.osago_until
+            and osago_url == app.osago_url):
+        raise herr(400, "Для нового срока загрузи новое фото ОСАГО",
+                   "Яңы ваҡыт өсөн ОСАГО-ның яңы фотоһын йөклә")
     selfie_url = _ensure_owned_doc_url(body.selfie_url, user, None) if body.selfie_url.strip() else None
     criminal_url = _ensure_owned_doc_url(body.criminal_record_url, user, None) if body.criminal_record_url.strip() else None
     if app is None:
@@ -332,6 +350,8 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
     prev_docs = [(app.permit_photo_url, permit_url), (app.osago_url, osago_url),
                  (app.selfie_url, selfie_url), (app.criminal_record_url, criminal_url)]
     app.permit_photo_url = permit_url
+    if osago_url and osago_url != app.osago_url:
+        app.docs_photo_due_at = None
     app.osago_url = osago_url
     app.selfie_url = selfie_url
     app.criminal_record_url = criminal_url
@@ -341,13 +361,14 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
     # модератора год и дата могли бы противоречить друг другу).
     app.license_since_year = (body.license_since_date.year if body.license_since_date
                               else body.license_since_year)
-    app.osago_until = body.osago_until
-    app.permit_until = body.permit_until
-    app.inspection_until = body.inspection_until
-    app.osgop_until = body.osgop_until
+    app.osago_until = body.osago_until or app.osago_until
+    app.permit_until = body.permit_until or app.permit_until
+    app.inspection_until = body.inspection_until or app.inspection_until
+    app.osgop_until = body.osgop_until or app.osgop_until
     if body.osgop_url.strip():
         app.osgop_url = _ensure_owned_doc_url(body.osgop_url, user, None)
-    app.docs_expired = False        # свежая заявка с проверенными датами — допуск не снят
+    if app.docs_photo_due_at is None:
+        app.docs_expired = False
     app.docs_warned_at = None
     app.status = TaxiApplicationStatus.pending
     app.comment = None
@@ -403,15 +424,22 @@ def update_taxi_documents(body: TaxiDocsIn, user: User = Depends(current_user),
     повторной подачи заявки, которая сбрасывает статус в pending и оставляет человека без
     работы до следующей модерации. Это наказание за законопослушность (аудит 2026-07-26).
 
-    Допуск возвращается СРАЗУ, как только все заполненные даты снова в будущем: ждать ночного
-    прогона app/doc_check.py, чтобы поехать, водитель не должен. Обратное (снятие допуска)
-    делает только фоновая задача — чтобы случайная опечатка не выбила человека с линии мгновенно.
+    Срок подтверждения полиса не продлевается повторной отправкой дат.
     """
-    app = taxi_mod.my_application(session, user.id)
+    from .. import doc_check
+
+    app = _locked_application(session, user.id)
     if not app:
         raise herr(404, "Заявка не подана", "Заявка бирелмәгән")
     _validate_doc_dates(body.osago_until, body.permit_until, body.inspection_until,
                         body.osgop_until)
+    # Граница местного дня и даты из БД сравниваются в UTC без tzinfo.
+    now = client_dt_to_utc(utcnow(), naive_means="utc")
+    today = local_date(now)
+    old_expiry = app.osago_until
+    renewed_policy = (old_expiry is not None and body.osago_until is not None
+                      and body.osago_until > old_expiry)
+    previous_photo = app.osago_url
     if body.osago_until is not None:
         app.osago_until = body.osago_until
     if body.permit_until is not None:
@@ -422,37 +450,32 @@ def update_taxi_documents(body: TaxiDocsIn, user: User = Depends(current_user),
         app.osgop_until = body.osgop_until
     # Фото — только СВОИ загруженные защищённые документы (анти-подмена чужих URL).
     if body.osago_url is not None and body.osago_url.strip():
-        app.osago_url = _ensure_owned_doc_url(body.osago_url, user, None)
+        app.osago_url = policy_photo(user, body.osago_url, previous_photo)
     if body.permit_photo_url is not None and body.permit_photo_url.strip():
         app.permit_photo_url = _ensure_owned_doc_url(body.permit_photo_url, user, None)
     if body.osgop_url is not None and body.osgop_url.strip():
         app.osgop_url = _ensure_owned_doc_url(body.osgop_url, user, None)
-    today = local_date(utcnow())
-    dates = [d for d in (app.osago_until, app.permit_until, app.inspection_until,
-                         app.osgop_until) if d is not None]
-    if app.docs_expired and dates and all(d >= today for d in dates):
-        app.docs_expired = False
-        app.docs_warned_at = None
-        # Допуск вернулся по СЛОВУ водителя: даты он вписал сам, фото не приложил
-        # (аудит 2026-08-08, волна 170). Возвращать сразу — правильно и решено давно: продлил
-        # полис в обед, вечером работай, ждать модератора ради этого никто не должен.
-        #
-        # Но дальше слово надо подтвердить бумагой. Раньше этого шага не было вовсе: водитель
-        # с кончившимся ОСАГО вписывал «действует до 2030» и ехал дальше — навсегда, потому что
-        # ночной робот смотрит только на даты, а даты теперь в порядке. Случись авария, пассажир
-        # остаётся без выплаты, а водитель узнаёт о своём «полисе» в ГИБДД.
-        #
-        # Отмечаем момент возврата и даём срок принести фото. Не принёс — ночной робот вернёт
-        # снятие (см. doc_check.expire_unconfirmed_docs). Принёс — отметка снимается ниже.
-        if not (app.osago_url or "").strip():
-            app.docs_photo_due_at = utcnow() + timedelta(days=settings.taxi_doc_photo_grace_days)
-            notify_admin_telegram(
-                "📄 Таксист обновил срок документов без фото\n"
-                f"Заявка #{app.id}. Допуск вернули на {settings.taxi_doc_photo_grace_days} дн. — "
-                "нужно проверить документ."
-            )
-    if (app.osago_url or "").strip() and app.docs_photo_due_at is not None:
-        app.docs_photo_due_at = None      # фото пришло — слово подтверждено бумагой
+    fresh_photo = bool(app.osago_url and app.osago_url != previous_photo)
+    if fresh_photo:
+        app.docs_photo_due_at = None
+    # Продление до прохода ночной задачи подчиняется тем же правилам.
+    # Сохранённое фото предыдущего полиса не подтверждает новый срок.
+    # Сохраняем старое правило возврата по датам для анкет без фото.
+    restored_without_photo = (app.docs_expired and not app.osago_url
+                              and not doc_check.overdue_docs(app, today)
+                              and any((body.osago_until, body.permit_until, body.inspection_until, body.osgop_until)))
+    if (renewed_policy or restored_without_photo) and not fresh_photo and app.docs_photo_due_at is None:
+        # Досрочное продление не сокращает уже оплаченный срок действующего полиса.
+        start = max(now, local_day_bounds_utc(old_expiry)[1]) if renewed_policy else now
+        app.docs_photo_due_at = start + timedelta(days=settings.taxi_doc_photo_grace_days)
+        notify_admin_telegram(
+            "📄 Таксист обновил срок ОСАГО без фото\n"
+            f"Заявка #{app.id}. Срок подтверждения — {settings.taxi_doc_photo_grace_days} дн."
+        )
+    if not doc_check.photo_overdue(app, now) and not doc_check.overdue_docs(app, today):
+        if app.docs_expired and any((app.osago_until, app.permit_until, app.inspection_until, app.osgop_until)):
+            app.docs_expired = False
+            app.docs_warned_at = None
     session.add(app)
     session.commit()
     session.refresh(app)

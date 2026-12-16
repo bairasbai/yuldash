@@ -439,6 +439,17 @@ export function sendPresence(lat: number, lng: number): Promise<PresenceResult> 
 }
 
 /** GET /instant/driver/offer — активный оффер для водителя (поллинг-фолбэк к пушу). */
+export async function fetchTaxiDriverAssignment(signal?: AbortSignal, generation?: string): Promise<number | null> {
+  const result = await apiGet<{ order_id?: number | null } | null>("/instant/driver/assignment", {
+    signal, cache: "no-store", _generation: generation,
+  });
+  if (result?.order_id === null) return null;
+  if (typeof result?.order_id === "number" && Number.isSafeInteger(result.order_id) && result.order_id > 0) {
+    return result.order_id;
+  }
+  throw new TypeError("Invalid taxi driver assignment response");
+}
+
 export function fetchDriverOffer(signal?: AbortSignal): Promise<{ offer: InstantOrder | null; blocked?: string | null }> {
   return apiGet<{ offer: InstantOrder | null; blocked?: string | null }>("/instant/driver/offer", { signal });
 }
@@ -498,7 +509,7 @@ export function fetchNearbyDrivers(
 }
 
 // ------------------------------- Онбординг таксиста (580-ФЗ) -------------------------------
-export type TaxiAppStatus = "pending" | "approved" | "rejected" | string;
+export type TaxiAppStatus = "pending" | "approved" | "rejected";
 
 /** GET /taxi/application (заявка таксиста). Не подавал → 404. */
 export interface TaxiApplication {
@@ -512,6 +523,7 @@ export interface TaxiApplication {
   criminal_record_url: string | null;
   birth_date: string; // YYYY-MM-DD
   license_since_year: number;
+  license_since_date?: string | null;
   comment: string | null; // причина отказа
   created_at: string;
   reviewed_at: string | null;
@@ -521,6 +533,7 @@ export interface TaxiApplication {
   inspection_until: string | null;
   /** ОСГОП — страховка пассажиров, обязательна для такси с 2024 года. Старый сервер поле не шлёт. */
   osgop_until?: string | null;
+  osago_photo_required?: boolean;
   docs_expired: boolean; // хоть один срок вышел → допуск снят
   docs_missing: string[]; // какие сроки ещё не заполнены
   docs_days_left: number | null; // до ближайшего истечения; отрицательное = просрочен
@@ -538,10 +551,15 @@ export interface TaxiApplyInput {
   permit_number: string;
   birth_date: string; // YYYY-MM-DD
   license_since_year: number;
+  license_since_date?: string | null;
   permit_photo_url?: string;
   osago_url?: string;
   selfie_url?: string;
   criminal_record_url?: string;
+  osago_until?: string;
+  permit_until?: string;
+  inspection_until?: string;
+  osgop_until?: string;
   /**
    * ⚠️ Устарело: класс машина больше НЕ заявляет, его считает классификатор по
    * характеристикам ниже. Поле оставлено ради старых клиентов, сервер его игнорирует.
@@ -571,12 +589,38 @@ export interface TaxiApplyInput {
   car_classes_enabled?: string[];
 }
 
-export function fetchTaxiApplication(signal?: AbortSignal): Promise<TaxiApplication> {
-  return apiGet<TaxiApplication>("/taxi/application", { signal });
+function readTaxiApplication(value: unknown, requirePhotoFlag = false): TaxiApplication {
+  const app = value as Partial<TaxiApplication> | null;
+  if (!app || !Number.isSafeInteger(app.id) || Number(app.id) < 1 ||
+      (app.status !== "pending" && app.status !== "approved" && app.status !== "rejected") ||
+      typeof app.docs_expired !== "boolean" ||
+      (typeof app.osago_photo_required !== "boolean" &&
+       (requirePhotoFlag || app.osago_photo_required !== undefined)) ||
+      (app.osago_url !== null && typeof app.osago_url !== "string") ||
+      typeof app.created_at !== "string" || typeof app.inn !== "string" ||
+      typeof app.permit_number !== "string" || typeof app.birth_date !== "string" ||
+      !Number.isSafeInteger(app.license_since_year) ||
+      ![app.osago_until, app.permit_until, app.inspection_until].every(isNullableDate) ||
+      (app.osgop_until !== undefined && !isNullableDate(app.osgop_until))) {
+    throw new TypeError("Invalid taxi application response");
+  }
+  return app as TaxiApplication;
 }
 
-export function applyTaxi(body: TaxiApplyInput): Promise<TaxiApplication> {
-  return apiPost<TaxiApplication>("/taxi/apply", body);
+function isNullableDate(value: unknown): boolean {
+  return value === null || (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value));
+}
+
+export async function fetchTaxiApplication(signal?: AbortSignal, generation?: string): Promise<TaxiApplication> {
+  return readTaxiApplication(await apiGet<unknown>("/taxi/application", {
+    signal, cache: "no-store", _generation: generation,
+  }));
+}
+
+export async function applyTaxi(body: TaxiApplyInput, generation?: string): Promise<TaxiApplication> {
+  return readTaxiApplication(await apiPost<unknown>("/taxi/apply", body, {
+    _generation: generation,
+  }), true);
 }
 
 // ------------------------------- Хелперы UI -------------------------------
@@ -797,8 +841,10 @@ export interface TaxiDocsInput {
 }
 
 /** Продлил ОСАГО — сказал системе, не сбрасывая статус заявки в «на проверке». */
-export function updateTaxiDocuments(body: TaxiDocsInput): Promise<TaxiApplication> {
-  return apiPost<TaxiApplication>("/taxi/documents", body);
+export async function updateTaxiDocuments(body: TaxiDocsInput, generation?: string): Promise<TaxiApplication> {
+  return readTaxiApplication(await apiPost<unknown>("/taxi/documents", body, {
+    _generation: generation,
+  }), true);
 }
 
 // ------------------------------- Зона работы таксиста -------------------------------

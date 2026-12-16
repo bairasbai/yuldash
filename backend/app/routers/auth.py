@@ -752,20 +752,24 @@ def _handle_admin_callback(callback: dict):
     from .ads import notify_ad_decision
     with Session(engine) as s:
         if parts[0] == "drv":
-            target = s.get(User, user_id)
+            target = s.exec(select(User).where(User.id == user_id)
+                            .with_for_update(key_share=True)).first()
             if not target:
                 text = f"Пользователь #{user_id} не найден"
             else:
                 dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)).first()
                 if not dp:
                     dp = DriverProfile(user_id=user_id)
-                # Тот же вердикт, что и кнопкой в админке, — через общий хелпер: отказ
-                # гасит подтверждение пола (его давали по этим правам).
-                changed = set_driver_docs_verdict(s, target, dp, approved=approve)
-                s.commit()
-                if changed:   # итог водителю — только записанный вердикт (после commit)
-                    tell_driver_docs_verdict(s, user_id, approved=approve)
-                text = f"{'Одобрен' if approve else 'Отклонён'} водитель #{user_id}: {target.name or target.phone}"
+                if dp.docs_status == "car_changed":
+                    text = "Машина изменилась. Дождись нового фото / Машина үҙгәрҙе. Яңы фотоһын көт"
+                else:
+                    # Тот же вердикт, что и кнопкой в админке, — через общий хелпер: отказ
+                    # гасит подтверждение пола (его давали по этим правам).
+                    changed = set_driver_docs_verdict(s, target, dp, approved=approve)
+                    s.commit()
+                    if changed:   # итог водителю — только записанный вердикт (после commit)
+                        tell_driver_docs_verdict(s, user_id, approved=approve)
+                    text = f"{'Одобрен' if approve else 'Отклонён'} водитель #{user_id}: {target.name or target.phone}"
         elif parts[0] == "ad":
             ad = s.get(Ad, user_id)
             if not ad:
