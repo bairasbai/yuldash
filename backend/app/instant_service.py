@@ -2330,47 +2330,23 @@ def cancel_fee_parts_kop(session: Session, order: InstantOrder, now=None) -> dic
     дорога = int(getattr(order, "pickup_fee_kop", 0) or 0)
     потолок = int(getattr(t, "pickup_max_rub", 0) or 0) * 100 if t is not None else 0
 
-    # Заказ уже закрыт → показываем ФАКТ, а не «сколько было бы прямо сейчас»
-    # (аудит 2026-08-08, волна 205).
-    #
-    # Функция одна на две работы: ДО тапа она отвечает «во сколько обойдётся отмена в эту
-    # секунду» — и обязана считаться на сейчас; в чеке ПОСЛЕ она объясняет уже списанное —
-    # и обязана быть неподвижной. Раньше и там и там считалось на сейчас, а счётчик ожидания
-    # у отменённого заказа никто не останавливает. Получалось:
-    #
-    #   отменил, списали 324 ₽ → через час в чеке 400 ₽ (упёрлось в потолок);
-    #   отменил БЕСПЛАТНО, списали 0 ₽ → в чеке 70 ₽ подачи.
-    #
-    # Последнее хуже всего: человек не заплатил ничего и видит счёт. А расшифровку и завели
-    # затем, чтобы одна сумма не читалась как «нас обобрали».
-    #
-    # Раскладываем по фактам: подача и дорога — числа неподвижные (тариф и километры уже
-    # случились), ожидание — остаток. Ноль списанного даёт нули по всем строкам.
+    # Всё, что видит пассажир до отмены, относится к одной сумме на один момент.
+    # После закрытия не запускаем счётчик заново. При достижении потолка
+    # сначала учитываем подачу, затем дорогу, остаток приходится на ожидание.
     if order.status in TERMINAL:
-        списано = max(int(order.cancel_fee_kop or 0), 0)
-        # Ноль отдельной веткой не обрабатываем: он честно проходит общим путём и даёт
-        # нули по всем строкам. Лишняя ветка выглядела бы защитой, а проверить её нечем —
-        # мутационный проход показал, что она ничего не меняет.
-        подача = min(подача, списано)
-        дорога = min(дорога, списано - подача)
-        return {
-            "base_kop": подача,
-            "pickup_kop": дорога,
-            "waiting_kop": списано - подача - дорога,
-            "total_kop": списано,
-            "capped": потолок > 0 and списано >= потолок,
-            "cap_kop": потолок,
-        }
-
-    ожидание = capped_waiting_kop(order.waiting_fee_kop, order.waiting_started_at, now)
-    итого = подача + дорога + ожидание
-    урезано = потолок > 0 and итого > потолок
+        сумма = max(int(order.cancel_fee_kop or 0), 0)
+    elif order.status in (S.accepted, S.arriving):
+        сумма = passenger_cancel_fee_kop(session, order, now)
+    else:
+        сумма = 0
+    подача = min(подача, сумма)
+    дорога = min(дорога, сумма - подача)
     return {
         "base_kop": подача,
         "pickup_kop": дорога,
-        "waiting_kop": ожидание,
-        "total_kop": min(итого, потолок) if потолок > 0 else итого,
-        "capped": урезано,
+        "waiting_kop": сумма - подача - дорога,
+        "total_kop": сумма,
+        "capped": потолок > 0 and сумма >= потолок,
         "cap_kop": потолок,
     }
 
@@ -2701,7 +2677,8 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     return fresh
 
 
-def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, reason: str = "") -> InstantOrder:
+def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, reason: str = "",
+                 *, max_cancel_fee_kop: int = 0, scheduled_only: bool = False) -> InstantOrder:
     """Отмена заказа пассажиром или водителем. Идемпотентна, под замком.
 
     Деньги (Модель А — только фиксируем, ничего не списываем):
@@ -2712,10 +2689,16 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     — обычная отмена водителем штрафа пассажиру НЕ даёт."""
     order = session.exec(
         select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
+        .execution_options(populate_existing=True)
     ).first()
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     _guard_owns(order, actor, user_id)
+    if scheduled_only and order.status != S.scheduled and not (
+        order.status == S.cancelled and order.cancel_reason == "scheduled_cancel"
+    ):
+        raise herr(409, "Предзаказ уже изменился. Проверь поездку.",
+                   "Алдан заказ үҙгәрҙе. Сәфәрҙе тикшер.")
     # Очередь «подожду машину» держит заказ в `expired` с проставленным `wait_until`: статус
     # терминальный только на словах — фоновый воркер каждые пару минут перезапускает по нему
     # поиск (taxi_worker.retry_waiting_orders). Из-за раннего выхода ниже отмена такого заказа
@@ -2741,6 +2724,10 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
         values["contact_then_cancel"] = True
     if actor == Actor.passenger:
         fee = passenger_cancel_fee_kop(session, order, now)
+        # Отсутствие согласия даёт право только на бесплатную отмену.
+        if fee > max_cancel_fee_kop:
+            raise herr(409, "Цена отмены изменилась. Проверь сумму и подтверди отмену ещё раз.",
+                       "Кире алыу хаҡы үҙгәрҙе. Сумманы тикшер ҙә кире алыуҙы тағы бер тапҡыр раҫла.")
         if fee > 0:
             values["cancel_fee_kop"] = fee
     elif (reason or "").strip() == NO_SHOW_REASON:
@@ -2751,28 +2738,28 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
         values["cancel_fee_kop"] = cancel_fee_with_pickup_kop(session, order, now)
     прежний_статус = order.status
     бросивший = order.driver_id
+    был_принят = order.accepted_at is not None
     result = session.execute(
         update(InstantOrder)
         .where(InstantOrder.id == order_id, InstantOrder.status == order.status)
         .values(**values)
     )
-    session.commit()
     if result.rowcount == 0:
+        session.rollback()
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
     # Поступок водителя фиксируем ОТДЕЛЬНЫМ событием, до всякого переназначения: заказ может
     # уйти дальше и перезаписать свои поля новым водителем, а бросил его этот.
-    if actor == Actor.driver and бросивший and order.accepted_at is not None:
+    if actor == Actor.driver and бросивший and был_принят:
         session.add(DriverCancel(
             driver_id=бросивший, order_id=order_id, at=now,
             no_show=bool(values.get("no_show")), reason=(reason or "")[:200],
         ))
-        session.commit()
     # Водитель бросил принятый заказ — человек не должен начинать всё заново.
     if _reassignable(prev_status=прежний_статус, actor=actor, order=order,
                      no_show=bool(values.get("no_show"))):
-        fresh = _reassign_after_driver_cancel(session, order_id, бросивший)
-        if fresh is not None:
-            return fresh        # заказ снова в поиске: промокод и цена остаются при нём
+        # Никто не должен увидеть промежуточную отмену и считать заказ закрытым.
+        return _reassign_after_driver_cancel(session, order_id, бросивший)
+    session.commit()
     _cleanup_tried(order_id)
     fresh = session.get(InstantOrder, order_id)
     # Поездки не было → скидка по промокоду возвращается пассажиру. Один код даётся на всю жизнь
@@ -2805,7 +2792,7 @@ def _reassignable(prev_status, actor: Actor, order: InstantOrder, no_show: bool)
 
 
 def _reassign_after_driver_cancel(session: Session, order_id: int,
-                                  cancelled_driver_id: int | None) -> InstantOrder | None:
+                                  cancelled_driver_id: int | None) -> InstantOrder:
     """Брошенный заказ возвращается в поиск: те же адреса, та же цена, тот же промокод.
 
     Раньше этого пути не было. Водитель отменял — заказ умирал, пуш бодро спрашивал
@@ -2819,8 +2806,7 @@ def _reassign_after_driver_cancel(session: Session, order_id: int,
     Бросившего добавляем в список «уже предлагали»: круг подбора не должен вернуть заказ
     ему же через минуту. Поэтому `_cleanup_tried` здесь НЕ зовём — наоборот, дополняем.
 
-    Возврат None — заказ за это время успели тронуть (пассажир отменил сам, воркер закрыл);
-    тогда обычный путь отмены отработает как раньше.
+    Отказ, событие водителя и новый поиск публикуем одной транзакцией.
     """
     result = session.execute(
         update(InstantOrder)
@@ -2831,9 +2817,10 @@ def _reassign_after_driver_cancel(session: Session, order_id: int,
                 waiting_started_at=None, current_offer_driver_id=None, offer_expires_at=None,
                 cancel_by="", cancel_reason="", cancelled_at=None, cancel_fee_kop=0)
     )
-    session.commit()
     if result.rowcount == 0:
-        return None
+        session.rollback()
+        raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
+    session.commit()
     order = session.get(InstantOrder, order_id)
     if cancelled_driver_id:
         try:
@@ -3078,12 +3065,14 @@ def _expire_no_drivers(session: Session, order: InstantOrder, notify: bool = Tru
     notify=False — тихий прогон фонового воркера (очередь «рядом никого», taxi_worker):
     пассажир УЖЕ нажал «подождать», он в курсе; повторять ему «рядом никого» каждые
     две минуты — спам, из-за которого выключают уведомления."""
-    session.execute(
+    result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id)
+        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching)
         .values(status=S.expired, expired_at=utcnow(), current_offer_driver_id=None, offer_expires_at=None)
     )
     session.commit()
+    if result.rowcount == 0:
+        return session.get(InstantOrder, order.id, populate_existing=True)
     _cleanup_tried(order.id)
     fresh = session.get(InstantOrder, order.id)
     if notify:
@@ -3157,22 +3146,26 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -
     if not cands:
         return _expire_no_drivers(session, order, notify)
     did = cands[0]
-    try:
-        r.sadd(_tried_key(order.id), did)
-        r.expire(_tried_key(order.id), 3600)
-    except Exception:  # noqa: BLE001
-        pass
     now = utcnow()
-    session.execute(
+    result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id)
+        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching)
         .values(status=S.offered, offered_at=now,
                 current_offer_driver_id=did,
                 offer_expires_at=now + timedelta(seconds=settings.instant_offer_ttl_sec),
                 search_round=order.search_round + 1)
     )
     session.commit()
+    if result.rowcount == 0:
+        return session.get(InstantOrder, order.id, populate_existing=True)
     fresh = session.get(InstantOrder, order.id)
+    if fresh.status != S.offered or fresh.current_offer_driver_id != did:
+        return fresh
+    try:
+        r.sadd(_tried_key(order.id), did)
+        r.expire(_tried_key(order.id), 3600)
+    except Exception:  # noqa: BLE001
+        pass
     _push_offer(session, fresh, did)
     return fresh
 
@@ -3830,6 +3823,8 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
                     round(offer_pickup_km / max(settings.instant_avg_speed_kmh, 1.0) * 60),
                 )
 
+    cancel_parts = cancel_fee_parts_kop(session, order)
+    no_show_at = no_show_available_at(order) if order.status == S.arriving else None
     return {
         "id": order.id,
         "status": order.status.value,
@@ -3939,15 +3934,14 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "cancel_fee_kop": order.cancel_fee_kop,
         # Из чего сложилась бы платная отмена ПРЯМО СЕЙЧАС. Показываем ДО тапа и в чеке
         # после: одна сумма без объяснения читается как «нас обобрали».
-        "cancel_fee_parts": cancel_fee_parts_kop(session, order),
+        "cancel_fee_parts": cancel_parts,
         "no_show": order.no_show,
         "wait_free_min": settings.wait_free_minutes,
         "wait_fee_rub_per_min": settings.wait_fee_rub_per_min,
         # Когда водителю станет доступна кнопка «Пассажир не вышел» (None до «Я на месте»).
-        "no_show_at": (no_show_available_at(order).isoformat() if no_show_available_at(order) else None),
+        "no_show_at": no_show_at.isoformat() if no_show_at else None,
         # Сколько будет стоить отмена пассажиру ПРЯМО СЕЙЧАС (0 = бесплатно) — предупреждаем до тапа.
-        "cancel_fee_now_kop": (passenger_cancel_fee_kop(session, order)
-                               if order.status in (S.accepted, S.arriving) else 0),
+        "cancel_fee_now_kop": cancel_parts["total_kop"] if order.status not in TERMINAL else 0,
         # Пассажир глазами водителя (B7a-4): агрегат анонимен, доступен уже в оффере
         # (телефон/имя — по-прежнему только после accept). None = новичок без оценок.
         "passenger_rating": p_rating,

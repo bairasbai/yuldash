@@ -2925,7 +2925,7 @@ object ApiClient {
     /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
     suspend fun ackDestination(orderId: Int): Result<InstantOrderDto> =
         call("POST", "/instant/orders/$orderId/destination/ack", null, auth = true)
-            .map { it.toInstantOrderDto() }
+            .mapCatching { it.getJSONObject("order").toInstantOrderDto().also { order -> require(order.id == orderId) } }
 
     /** Водитель согласился на крупную смену (межгород / тройная цена). */
     suspend fun acceptDestination(orderId: Int): Result<InstantOrderDto> =
@@ -2937,10 +2937,11 @@ object ApiClient {
      *  Ждали согласия на крупную смену → поездка продолжается по старому адресу.
      *  Иначе поездка ЗАВЕРШАЕТСЯ там, где стоит машина: пассажир платит за проеденное,
      *  водитель получает деньги. Это не отмена — работа сделана. */
-    suspend fun declineDestination(orderId: Int, reason: String = "other"): Result<InstantOrderDto> =
+    suspend fun declineDestination(orderId: Int, reason: String, askedAt: String): Result<InstantOrderDto> =
         call("POST", "/instant/orders/$orderId/destination/decline",
-            JSONObject().put("reason", reason), auth = true)
-            .map { it.toInstantOrderDto() }
+            JSONObject().put("reason", reason).put("asked_at", askedAt), auth = true,
+            retryOnNetwork = false, singleAttemptMutation = true)
+            .mapCatching { it.getJSONObject("order").toInstantOrderDto().also { order -> require(order.id == orderId) } }
 
     /** Что предложить, если в выбранном классе никого нет.
      *
@@ -3109,9 +3110,23 @@ object ApiClient {
             .onSuccess { Analytics.log("instant_passenger_done") }
 
     /** Отмена заказа (пассажир до посадки / водитель после accept). Причина опциональна. */
-    suspend fun instantCancel(id: Int, reason: String = "", expectedGeneration: Long? = null): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/cancel", JSONObject().put("reason", reason), auth = true, expectedGeneration = expectedGeneration).map { it.toInstantOrderDto() }
+    suspend fun instantCancel(
+        id: Int,
+        reason: String = "",
+        expectedGeneration: Long? = null,
+        maxCancelFeeKop: Int? = null, // Водитель отменяет без согласования цены пассажира.
+    ): Result<InstantOrderDto> {
+        val body = JSONObject().put("reason", reason)
+        if (maxCancelFeeKop != null) {
+            if (maxCancelFeeKop < 0) return Result.failure(IllegalArgumentException("max_cancel_fee_kop"))
+            body.put("max_cancel_fee_kop", maxCancelFeeKop)
+        }
+        return call("POST", "/instant/orders/$id/cancel", body, auth = true,
+            expectedGeneration = expectedGeneration, retryOnNetwork = maxCancelFeeKop == null,
+            singleAttemptMutation = maxCancelFeeKop != null)
+            .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_cancel") }
+    }
 
     // ---------- Предзаказ такси «на время» (scheduled) ----------
     /** Создать предзаказ на будущее время: тело как у обычного заказа + scheduledAt (ISO). Статус scheduled. */
@@ -5950,6 +5965,8 @@ data class InstantOrderDto(
     val pendingReason: String = "",
     // Когда спросили водителя — для живого счётчика «ждём N минут».
     val pendingAskedAt: String? = null,
+    val cancelFeeParts: TaxiCancelFeeParts? = null,
+    val hasPendingDestination: Boolean = pendingAskedAt != null || pendingToText.isNotBlank() || pendingPrice > 0,
     // Водитель завершил поездку досрочно и почему: shift_end|out_of_zone|no_fuel|other.
     val earlyFinishReason: String = "",
     // Остановки по пути и признак «сейчас стоим на остановке» (тикает ожидание).
@@ -5992,6 +6009,9 @@ data class InstantOrderDto(
             val конец = com.yuldash.app.parseIsoUtcMillis(до) ?: return true
             return конец > System.currentTimeMillis()
         }
+    // Пустая строка явно завершает поездку. Неполный запрос пассажира так трактовать нельзя.
+    fun destinationDeclineAskedAt(): String? = if (hasPendingDestination) pendingAskedAt else ""
+
     /** Предзаказ «на время», ещё не отправлен в поиск. */
     val isScheduled: Boolean get() = status == "scheduled"
     /** Идёт подбор водителя (машину ещё ищем). */
@@ -6000,7 +6020,7 @@ data class InstantOrderDto(
     val isActive: Boolean get() = status == "accepted" || status == "arriving" || status == "onboard"
 }
 
-private fun JSONObject.toInstantOrderDto() = InstantOrderDto(
+internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     id = optInt("id"),
     status = optString("status"),
     role = optString("role"),
@@ -6049,6 +6069,7 @@ private fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     waitFeeRubPerMin = optInt("wait_fee_rub_per_min", 5),
     noShowAt = if (isNull("no_show_at")) null else optString("no_show_at").ifBlank { null },
     cancelFeeNowKop = optInt("cancel_fee_now_kop"),
+    cancelFeeParts = taxiCancelFeeParts(),
     passengerRating = if (isNull("passenger_rating")) null else optDouble("passenger_rating"),
     passengerTrips = optInt("passenger_trips"),
     driverName = optString("driver_name"),
@@ -6086,7 +6107,8 @@ private fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     pendingToText = optJSONObject("pending_destination")?.optString("to_text") ?: "",
     pendingPrice = optJSONObject("pending_destination")?.optInt("price") ?: 0,
     pendingReason = optJSONObject("pending_destination")?.optString("reason") ?: "",
-    pendingAskedAt = optJSONObject("pending_destination")?.optString("asked_at")?.ifBlank { null },
+    pendingAskedAt = (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null },
+    hasPendingDestination = !isNull("pending_destination"),
     earlyFinishReason = optString("early_finish_reason"),
     stops = optJSONArray("stops")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->

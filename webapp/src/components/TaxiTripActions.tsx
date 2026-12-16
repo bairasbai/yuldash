@@ -18,7 +18,7 @@
 // ================================================================
 import { useEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   changeDestination,
   imComing,
@@ -26,7 +26,7 @@ import {
   setPaymentMethod,
   setWaypoints,
   waitForDriver,
-  cancelInstantOrder,
+  cancelPassengerOrder,
   type DestinationQuote,
   type InstantOrder,
   type PaymentMethod,
@@ -733,6 +733,7 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
   const { appText } = useLang();
   const [busy, setBusy] = useBusy();
   const [note, setNote] = useState("");
+  const [generation] = useState(getSessionGeneration);
   const [waitUntil, setWaitUntil] = useState(order.wait_until);
   const inFlight = useRef(false);
   useEffect(() => { setWaitUntil(order.wait_until); }, [order.wait_until]);
@@ -744,12 +745,22 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
     setBusy(true);
     setNote("");
     try {
-      await cancelInstantOrder(order.id, "changed_mind");
+      const stopped = await cancelPassengerOrder(order.id, "changed_mind", 0, generation);
+      if (generation !== getSessionGeneration()) return;
+      if (stopped.id !== order.id || stopped.role !== "passenger" || stopped.status !== "cancelled") {
+        throw new Error("queue cancellation not confirmed");
+      }
+      if (stopped.cancel_fee_kop > 0 || stopped.no_show) {
+        onWaiting();
+        return;
+      }
       setWaitUntil(null);
       after();
     } catch {
-      setNote(appText("Не получилось остановить поиск. Заказ ещё в очереди — попробуй снова.",
-        "Эҙләүҙе туҡтатып булманы. Заказ әле сиратта — тағы ҡабатла."));
+      if (generation !== getSessionGeneration()) return;
+      onWaiting();
+      setNote(appText("Не удалось подтвердить остановку поиска. Проверь заказ и попробуй снова.",
+        "Эҙләүҙең туҡтағанын раҫлап булманы. Заказды тикшер ҙә тағы ҡабатла."));
     } finally {
       inFlight.current = false;
       setBusy(false);

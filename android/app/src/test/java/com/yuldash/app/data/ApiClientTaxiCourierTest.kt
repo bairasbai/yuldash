@@ -3,7 +3,9 @@ package com.yuldash.app.data
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -187,7 +189,69 @@ class ApiClientTaxiCourierTest {
         assertEquals("cancelled", o.status)
         val recorded = server.takeRequest()
         assertEquals("/instant/orders/21/cancel", recorded.path)
-        assertTrue(recorded.body.readUtf8().contains("долго ждать"))
+        val body = JSONObject(recorded.body.readUtf8())
+        assertEquals("долго ждать", body.getString("reason"))
+        assertFalse(body.has("max_cancel_fee_kop"))
+    }
+
+    @Test
+    fun ackReadsOnlyTheRequestedOrderFromEnvelope() = runBlocking {
+        for (id in listOf(21, 22)) {
+            server.enqueue(json("""{"ok":true,"order":{"id":$id,"status":"onboard","role":"driver"}}"""))
+            val result = ApiClient.ackDestination(21)
+            if (id == 21) assertEquals(id, result.getOrThrow().id) else assertTrue(result.isFailure)
+            assertEquals("/instant/orders/21/destination/ack", server.takeRequest().path)
+        }
+    }
+
+    @Test
+    fun declineNamesThePendingRequestOrExplicitlyEndsTheTrip() = runBlocking {
+        val timestamp = "2026-10-10T10:00:00.123456Z"
+        val order = JSONObject("""{"id":21,"status":"onboard","role":"driver"}""")
+        for (expected in listOf(timestamp, "")) {
+            order.put("pending_destination", if (expected.isEmpty()) JSONObject.NULL else JSONObject().put("asked_at", expected))
+            val response = if (expected.isEmpty()) {
+                """{"ok":true,"finished_early":true,"order":{"id":21,"status":"done","role":"driver","pending_destination":null}}"""
+            } else {
+                """{"ok":true,"kept_old_destination":true,"order":{"id":21,"status":"onboard","role":"driver","pending_destination":null}}"""
+            }
+            server.enqueue(json(response))
+            val askedAt = requireNotNull(order.toInstantOrderDto().destinationDeclineAskedAt())
+            val updated = ApiClient.declineDestination(21, "shift_end", askedAt).getOrThrow()
+            assertEquals(21, updated.id)
+            assertEquals(if (expected.isEmpty()) "done" else "onboard", updated.status)
+            assertFalse(updated.hasPendingDestination)
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/instant/orders/21/destination/decline", request.path)
+            val body = JSONObject(request.body.readUtf8())
+            assertEquals(expected, body.get("asked_at"))
+            assertEquals("shift_end", body.get("reason"))
+        }
+        for (invalid in listOf(JSONObject.NULL, 13, " ")) {
+            order.put("pending_destination", JSONObject().put("asked_at", invalid))
+            assertNull(order.toInstantOrderDto().destinationDeclineAskedAt())
+        }
+    }
+
+    @Test
+    fun passengerCancelSendsExactLimitEvenWhenFreeAndDoesNotReplayConflict() = runBlocking {
+        assertTrue(ApiClient.instantCancel(21, maxCancelFeeKop = -1).isFailure)
+        assertEquals(0, server.requestCount)
+        for (amount in listOf(0, 8450)) {
+            server.enqueue(MockResponse().setResponseCode(409).setBody(
+                """{"detail":{"ru":"Цена отмены выросла.","ba":"Кире алыу хаҡы артты."}}"""
+            ))
+            val result = ApiClient.instantCancel(21, reason = "plans_changed", maxCancelFeeKop = amount)
+            assertEquals(409, (result.exceptionOrNull() as ApiException).status)
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/instant/orders/21/cancel", request.path)
+            val body = JSONObject(request.body.readUtf8())
+            assertEquals(amount, body.get("max_cancel_fee_kop"))
+            assertEquals("plans_changed", body.getString("reason"))
+        }
+        assertEquals(2, server.requestCount)
     }
 
     /** Сервер ответил ошибкой — она обязана доехать статусом, а не превратиться в «пустой список». */

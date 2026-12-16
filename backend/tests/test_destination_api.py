@@ -5,10 +5,10 @@
 меньше, чем ошибиться в рублях.
 """
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import InstantOrder, InstantOrderStatus as S, UserRole
+from app.models import CommissionDebt, InstantOrder, InstantOrderStatus as S, UserRole
 from app.timeutil import utcnow
 from datetime import timedelta
 
@@ -158,7 +158,7 @@ def test_driver_ends_the_ride_early_and_gets_paid(client, user_factory):
     oid = _make_order(pax["id"], drv["id"])
 
     r = client.post(f"/instant/orders/{oid}/destination/decline", headers=drv["auth"],
-                    json={"reason": "shift_end"})
+                    json={"reason": "shift_end", "asked_at": ""})
     assert r.status_code == 200, r.text
     assert r.json()["finished_early"] is True
 
@@ -249,3 +249,53 @@ def test_nothing_to_accept_is_a_clear_error(client, user_factory):
 
     r = client.post(f"/instant/orders/{oid}/destination/accept", headers=drv["auth"])
     assert r.status_code == 409
+
+
+def test_replayed_legacy_decline_does_not_end_original_ride(client, user_factory):
+    """После потери ответа старый клиент повторяет отказ без asked_at."""
+    pax = user_factory("RoutePax")
+    drv = user_factory("RouteDrv", role=UserRole.driver)
+    oid = _make_order(
+        pax["id"], drv["id"], pending_to_lat=52.716, pending_to_lng=58.663,
+        pending_to_text="Сибай", pending_asked_at=utcnow(), pending_reason="zone",
+        pending_price=1200,
+    )
+    url = f"/instant/orders/{oid}"
+    decline = url + "/destination/decline"
+    body = {"reason": "out_of_zone"}
+    first = client.post(decline, headers=drv["auth"], json=body)
+    assert first.status_code == 200, first.text
+    assert first.json()["kept_old_destination"] is True
+
+    replay = client.post(decline, headers=drv["auth"], json=body)
+    assert client.post(decline, headers=drv["auth"]).status_code == 409
+    assert client.post(decline, headers=drv["auth"], json={}).status_code == 409
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.status == S.onboard, "Повтор отказа от нового адреса завершил поездку"
+        assert order.done_at is None and order.price_final is None
+        assert order.pending_to_lat is None and (order.to_lat, order.to_lng) == UFA_NEAR
+        assert not session.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).all()
+    assert replay.status_code == 409
+    assert not replay.json().get("finished_early")
+    for actor in (pax, drv):
+        receipt = client.get(url + "/receipt", headers=actor["auth"])
+        assert receipt.status_code == 409, receipt.text
+
+def test_decline_rejects_changed_proposal_and_explicit_finish_with_open_request(client, user_factory):
+    pax = user_factory("ChangePax")
+    drv = user_factory("ChangeDrv", role=UserRole.driver)
+    asked = utcnow()
+    oid = _make_order(pax["id"], drv["id"], pending_to_lat=52.716, pending_to_lng=58.663,
+                      pending_to_text="Сибай", pending_asked_at=asked, pending_reason="zone",
+                      pending_price=1200)
+    path = f"/instant/orders/{oid}/destination/decline"
+    for version in ("", (asked - timedelta(seconds=1)).isoformat()):
+        assert client.post(path, headers=drv["auth"], json={"asked_at": version}).status_code == 409
+    payload = {"asked_at": asked.isoformat()}
+    assert client.post(path, headers=drv["auth"], json=payload).json()["kept_old_destination"]
+    assert client.post(path, headers=drv["auth"], json=payload).status_code == 409
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.status == S.onboard and order.pending_to_lat is None
+        assert not session.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).all()

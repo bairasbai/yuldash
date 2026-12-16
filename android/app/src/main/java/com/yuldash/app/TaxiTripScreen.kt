@@ -127,7 +127,7 @@ private fun defaultStopFor(status: String): TaxiSheetStop = when (status) {
 @Composable
 internal fun TaxiTripScreen(
     order: InstantOrderDto,
-    onCancel: () -> Unit,
+    onCancel: (InstantOrderDto) -> Unit,
     /** Заказ обновился на сервере — экран выше забирает свежую версию. */
     onOrderUpdated: (InstantOrderDto) -> Unit = {},
     onMinimize: () -> Unit = {},
@@ -155,7 +155,7 @@ internal fun TaxiTripScreen(
 @Composable
 private fun TaxiTripContent(
     order: InstantOrderDto,
-    onCancel: () -> Unit,
+    onCancel: (InstantOrderDto) -> Unit,
     onOrderUpdated: (InstantOrderDto) -> Unit,
     onMinimize: () -> Unit,
     enableLiveTracking: Boolean,
@@ -237,7 +237,7 @@ private fun TaxiTripContent(
     var addingStop by remember { mutableStateOf(false) }
     var showSafety by remember { mutableStateOf(false) }
     var showShare by remember(order.id) { mutableStateOf(false) }
-    var confirmPaidCancel by remember { mutableStateOf(false) }
+    var cancelQuote by remember(order.status == "onboard") { mutableStateOf<InstantOrderDto?>(null) }
 
     val openChat = { commit { NavSignals.openInstantChat.value = target } }
     val callDriver = {
@@ -355,8 +355,8 @@ private fun TaxiTripContent(
                 }
                 TripCancelButton(
                     order = order,
-                    onCancel = { commit { if (currentOrder.status != "onboard") onCancel() } },
-                    onConfirmNeeded = { commit { if (currentOrder.status != "onboard") confirmPaidCancel = true } },
+                    onCancel = { commit { if (currentOrder.status != "onboard") onCancel(order) } },
+                    onConfirmNeeded = { commit { if (currentOrder.status != "onboard") cancelQuote = order } },
                 )
             },
             footer = {
@@ -448,11 +448,18 @@ private fun TaxiTripContent(
             ownerGeneration = generation, isCurrentParent = { isCurrentAction() && showShare }, readShares = readShares,
             operations = shareOperations)
     }
-    if (confirmPaidCancel) {
+    cancelQuote?.let { quote ->
         TripPaidCancelDialog(
-            order = order,
-            onDismiss = { commit { confirmPaidCancel = false } },
-            onConfirm = { commit { if (confirmPaidCancel && currentOrder.status != "onboard") { confirmPaidCancel = false; onCancel() } } },
+            order = quote,
+            onDismiss = { commit { if (cancelQuote === quote) cancelQuote = null } },
+            onConfirm = {
+                commit {
+                    if (cancelQuote === quote && currentOrder.status != "onboard") {
+                        cancelQuote = null
+                        onCancel(quote)
+                    }
+                }
+            },
         )
     }
 }
@@ -1331,12 +1338,11 @@ private fun TripCancelButton(
 }
 
 @Composable
-private fun TripPaidCancelDialog(
+internal fun TripPaidCancelDialog(
     order: InstantOrderDto,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    val fee = formatTaxiKop(order.cancelFeeNowKop)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CanonSurface,
@@ -1345,10 +1351,7 @@ private fun TripPaidCancelDialog(
         },
         text = {
             Text(
-                appText(
-                    "Водитель уже приехал и ждёт. Отмена — $fee (подача), переведи водителю напрямую. Частые платные отмены ставят такси на паузу.",
-                    "Йөрөтөүсе килде инде һәм көтә. Кире алыу — $fee (килеү хаҡы), йөрөтөүсегә туранан күсер. Йыш түләүле кире алыуҙар таксиҙы паузаға ҡуя.",
-                ),
+                taxiCancelWarning(order),
                 style = CanonCaption,
                 color = CanonMuted,
             )

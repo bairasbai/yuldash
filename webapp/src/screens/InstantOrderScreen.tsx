@@ -14,7 +14,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { usePassengerCancellation } from "../components/usePassengerCancellation";
+import { taxiCancellation } from "../utils/taxiCancellation";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
 import {
   fetchTaxiAvailability,
@@ -23,7 +25,6 @@ import {
   createScheduledOrder,
   fetchMyOrders,
   fetchInstantOrder,
-  cancelInstantOrder,
   fetchNearbyDrivers,
   ACTIVE_PASSENGER_STATUSES,
   isUnlocked,
@@ -146,6 +147,12 @@ function passengerOrderIsActive(order: InstantOrder): boolean {
     || (order.status === "expired" && serverMs(order.wait_until) > Date.now());
 }
 
+// Сервер может вернуть тот же заказ в поиск после отказа водителя.
+function canRefreshOrder(order: InstantOrder): boolean {
+  if (order.status === "done") return false;
+  return order.status !== "cancelled" || (order.cancel_by === "driver" && !order.no_show);
+}
+
 export default function InstantOrderScreen() {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
@@ -248,13 +255,28 @@ export default function InstantOrderScreen() {
     boot();
   }, [boot]);
 
+  // Поллинг и ручное обновление могут ответить в обратном порядке.
+  const requested = useRef(0);
+  const applied = useRef(0);
+  const applyRefresh = useCallback((next: InstantOrder, sequence = ++requested.current) => {
+    if (sequence <= applied.current) return;
+    applied.current = sequence;
+    setOrder(current => {
+      if (!current || current.id !== next.id || !canRefreshOrder(current)) return current;
+      if ((next.reassigns ?? 0) < (current.reassigns ?? 0)) return current;
+      return next;
+    });
+  }, []);
+
   // ---------------- Поллинг активного заказа ----------------
+  const pollingId = view === "tracking" && order && canRefreshOrder(order) ? order.id : null;
   useEffect(() => {
-    if (view !== "tracking" || !order) return;
+    if (pollingId == null) return;
     let alive = true;
     const tick = () => {
-      fetchInstantOrder(order.id)
-        .then((o) => alive && setOrder(o))
+      const sequence = ++requested.current;
+      fetchInstantOrder(pollingId)
+        .then((o) => alive && applyRefresh(o, sequence))
         .catch(() => {});
     };
     const iv = window.setInterval(tick, POLL_MS);
@@ -262,7 +284,7 @@ export default function InstantOrderScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [view, order?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pollingId, applyRefresh]);
 
   function backToCompose() {
     setActiveTaxiOrder(null);
@@ -280,10 +302,11 @@ export default function InstantOrderScreen() {
    */
   const refreshOrder = useCallback(() => {
     if (!order) return;
+    const sequence = ++requested.current;
     fetchInstantOrder(order.id)
-      .then(setOrder)
+      .then(o => applyRefresh(o, sequence))
       .catch(() => {});
-  }, [order]);
+  }, [order, applyRefresh]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
   if (view === "compose" && !features.taxi) {
@@ -324,6 +347,7 @@ export default function InstantOrderScreen() {
       <TrackingView
         order={order}
         from={from}
+        onClosed={applyRefresh}
         onCancelled={backToCompose}
         onNewOrder={backToCompose}
         onRefresh={refreshOrder}
@@ -1232,6 +1256,7 @@ function PlacePicker({
 function TrackingView({
   order,
   from,
+  onClosed,
   onCancelled,
   onNewOrder,
   onRefresh,
@@ -1239,6 +1264,7 @@ function TrackingView({
 }: {
   order: InstantOrder;
   from: Point | null;
+  onClosed: (order: InstantOrder) => void;
   onCancelled: () => void;
   onNewOrder: () => void;
   /** Перечитать заказ сразу после действия в поездке (смена адреса, остановки, оплата). */
@@ -1248,7 +1274,7 @@ function TrackingView({
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
-  const [busy, setBusy] = useState(false);
+  const [generation] = useState(getSessionGeneration);
   // «В твоём классе никого нет» — что предложить взамен. null = предлагать нечего.
   const [alts, setAlts] = useState<FallbackOption[] | null>(null);
   const [altBusy, setAltBusy] = useState(false);
@@ -1310,37 +1336,11 @@ function TrackingView({
    * мы не знаем, машины подъезжают долго или адрес был не тот.
    * Платная отмена объясняется прямо тут — счёт постфактум люди не прощают.
    */
-  const [cancelOpen, setCancelOpen] = useState(false);
-  const [cancelReason, setCancelReason] = useState<string | null>(null);
-
-  /** Отмена не прошла из-за связи — уходить с экрана нельзя, заказ живёт. */
-  const [cancelNote, setCancelNote] = useState("");
-
-  async function cancel(reason: string) {
-    if (busy) return;
-    setBusy(true);
-    setCancelNote("");
-    try {
-      await cancelInstantOrder(order.id, reason);
-    } catch (e) {
-      // Сервер ответил (заказ уже завершён/отменён) — выходим, это нормально.
-      // А вот при обрыве связи выходить НЕЛЬЗЯ: раньше экран закрывался, будто
-      // отмена прошла, — водитель ехал, а пассажир был уверен, что отменил.
-      if (e instanceof ApiError && e.status === 0) {
-        setBusy(false);
-        setCancelNote(
-          appText(
-            "Не получилось отменить — нет связи. Заказ ещё активен, попробуй ещё раз.",
-            "Кире алып булманы — бәйләнеш юҡ. Заказ әле әүҙем, тағы ҡабатла."
-          )
-        );
-        return;
-      }
-    }
-    setBusy(false);
-    setCancelOpen(false);
-    onCancelled();
-  }
+  const cancellation = usePassengerCancellation({
+    order, generation, enabled: order.role === "passenger" && (searching || enRoute),
+    appText, onClosed, onCancelled, onRefresh,
+  });
+  const cancelSheet = cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
 
   // --- Поиск машины ---
   if (searching) {
@@ -1387,11 +1387,6 @@ function TrackingView({
                 <span>{appText("Примерная цена", "Яҡынса хаҡ")}</span>
                 <b>{priceLabel(order.price_estimate, ru)}</b>
               </div>
-              {cancelNote && (
-                <div className="notice" role="status">
-                  {cancelNote}
-                </div>
-              )}
             </div>
           }
           extra={
@@ -1437,23 +1432,14 @@ function TrackingView({
               type="button"
               className="btn-soft"
               style={{ width: "100%" }}
-              onClick={() => setCancelOpen(true)}
-              disabled={busy}
+              onClick={cancellation.open}
+              disabled={cancellation.busy}
             >
               {appText("Отменить поиск", "Эҙләүҙе туҡтатыу")}
             </button>
           }
         />
-        {cancelOpen && (
-          <CancelSheet
-            feeRub={0}
-            busy={busy}
-            reason={cancelReason}
-            onPick={setCancelReason}
-            onClose={() => setCancelOpen(false)}
-            onConfirm={() => void cancel(cancelReason ?? "")}
-          />
-        )}
+        {cancelSheet}
       </>
     );
   }
@@ -1496,20 +1482,7 @@ function TrackingView({
 
   // --- Отменён: InstantFinalCard (красный круг, честный текст про плату/страйки, «Новый заказ») ---
   if (s === "cancelled") {
-    const fee = order.cancel_fee_kop ?? 0;
-    const subtitle = order.no_show
-      ? appText(
-          `Водитель ждал ${order.wait_free_min}+ минут, но не дождался. Подача — ${kopExactLabel(fee)}, переведи водителю. Частые такие отмены ставят такси на паузу.`,
-          `Йөрөтөүсе ${order.wait_free_min}+ минут көттө, тик көтөп еткермәне. Килеү хаҡы — ${kopExactLabel(fee)}, йөрөтөүсегә күсер. Йыш улай булһа — такси паузаға китә.`
-        )
-      : fee > 0 && order.cancel_by === "passenger"
-        ? appText(
-            `Отмена была платной: ${kopExactLabel(fee)} (подача) — переведи водителю. Частые платные отмены ставят такси на паузу.`,
-            `Кире алыу түләүле булды: ${kopExactLabel(fee)} (килеү хаҡы) — йөрөтөүсегә күсер. Йыш түләүле кире алыуҙар таксиҙы паузаға ҡуя.`
-          )
-        : order.cancel_by === "driver"
-          ? appText("Водитель отменил. Попробуй заказать снова.", "Йөрөтөүсе баш тартты. Ҡабат заказ ит.")
-          : appText("Ты отменил заказ — бесплатно.", "Һин заказды кире алдың — бушлай.");
+    const { passengerNote, details } = taxiCancellation(order, appText);
     return (
       <>
         <SubHeader title={appText("Заказ отменён", "Заказ кире алынды")} onBack={() => navigate(-1)} />
@@ -1518,7 +1491,8 @@ function TrackingView({
           <h2 className="appear" style={{ "--i": 1 } as React.CSSProperties}>
             {order.no_show ? appText("Поездка не состоялась", "Сәфәр булманы") : appText("Заказ отменён", "Заказ ҡабул ителмәне")}
           </h2>
-          <p className="appear" style={{ "--i": 3 } as React.CSSProperties}>{subtitle}</p>
+          <p className="appear" style={{ "--i": 3 } as React.CSSProperties}>{passengerNote}</p>
+          {details && <p className="ifinal__soft">{details}</p>}
           {/* Телефон/чат уже открывались → мягко напоминаем завершать поездку в приложении. */}
           {order.contact_then_cancel && (
             <p className="ifinal__soft appear" style={{ "--i": 4 } as React.CSSProperties}>
@@ -1677,13 +1651,13 @@ function TrackingView({
           type="button"
           className="btn-ghost"
           style={{ marginTop: 12 }}
-          onClick={() => setCancelOpen(true)}
-          disabled={busy}
+          onClick={cancellation.open}
+          disabled={cancellation.busy}
         >
           {order.cancel_fee_now_kop > 0
             ? appText(
-                `Отменить (${Math.round(order.cancel_fee_now_kop / 100)} ₽)`,
-                `Кире алыу (${Math.round(order.cancel_fee_now_kop / 100)} ₽)`
+                `Отменить (${kopExactLabel(order.cancel_fee_now_kop)})`,
+                `Кире алыу (${kopExactLabel(order.cancel_fee_now_kop)})`
               )
             : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
@@ -1699,16 +1673,7 @@ function TrackingView({
         }
       />
 
-      {cancelOpen && (
-        <CancelSheet
-          feeRub={Math.round(order.cancel_fee_now_kop / 100)}
-          busy={busy}
-          reason={cancelReason}
-          onPick={setCancelReason}
-          onClose={() => setCancelOpen(false)}
-          onConfirm={() => void cancel(cancelReason ?? "")}
-        />
-      )}
+      {cancelSheet}
     </>
   );
 }
@@ -1792,14 +1757,20 @@ const CANCEL_REASONS: Array<{ id: string; ru: string; ba: string }> = [
  * заказ отменён — экран меняется сам. Во время ухода отмена заперта.
  */
 export function CancelSheet({
-  feeRub,
+  retryRead,
+  note,
+  feeKop,
+  details,
   busy,
   reason,
   onPick,
   onClose,
   onConfirm,
 }: {
-  feeRub: number;
+  retryRead?: boolean;
+  note?: string;
+  feeKop: number;
+  details?: string;
   busy: boolean;
   reason: string | null;
   onPick: (id: string) => void;
@@ -1827,15 +1798,16 @@ export function CancelSheet({
         </h2>
 
         {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
-        {feeRub > 0 && (
+        {feeKop > 0 && (
           <p className="sheet__comment">
             {appText(
-              `Отмена сейчас платная: ${feeRub} ₽ за подачу — переведи водителю. Частые платные отмены ставят такси на паузу.`,
-              `Кире алыу хәҙер түләүле: килеү өсөн ${feeRub} ₽ — водителгә күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              `Плата за отмену — ${kopExactLabel(feeKop)}. Переведи водителю напрямую. Частые платные отмены ставят такси на паузу.`,
+              `Кире алыу өсөн түләү — ${kopExactLabel(feeKop)}. Йөрөтөүсегә туранан күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
             )}
           </p>
         )}
 
+        {feeKop > 0 && details && <p className="sheet__comment">{details}</p>}
         <div className="reason-list">
           {CANCEL_REASONS.map((r) => (
             <button
@@ -1856,6 +1828,7 @@ export function CancelSheet({
           )}
         </p>
 
+        {note && <p className="notice" role="alert">{note}</p>}
         <button
           type="button"
           className="btn-danger"
@@ -1864,14 +1837,16 @@ export function CancelSheet({
           }}
           disabled={busy || exit.leaving}
         >
-          {busy
+          {retryRead
+            ? appText("Проверить цену", "Хаҡты тикшереү")
+            : busy
             ? appText("Отменяем…", "Кире алабыҙ…")
-            : feeRub > 0
+            : feeKop > 0
               ? appText("Всё равно отменить", "Барыбер кире алыу")
               : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
         <button type="button" className="btn-ghost sheet__dismiss" onClick={exit.close}>
-          {feeRub > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
+          {feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
         </button>
       </div>
     </div>

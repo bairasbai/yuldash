@@ -47,6 +47,7 @@ class TaxiTripActionBoundaryTest {
     private var holdPath="";private var wrongId=false;private var withdrew=false
     private var payments=0;private var cancels=0;private var minimized=0
     @Volatile private var phase="arriving"
+    @Volatile private var cancelFeeKop = 0
     @Before fun setup() {
         ApiClient.resetForTest();ApiClient.init(ApplicationProvider.getApplicationContext<Context>());ApiClient.saveToken(tokenA)
         LocationPrefs.lastLat=54.735;LocationPrefs.lastLng=55.958;LocationPrefs.sharingEnabled=false
@@ -58,13 +59,17 @@ class TaxiTripActionBoundaryTest {
                 if(path==holdPath) {started.countDown();assertTrue(release.await(35,TimeUnit.SECONDS));returned.countDown()}
                 return when {
                     path=="/instant/availability" -> json("""{"enabled":true}""")
-                    path=="/instant/orders/mine" -> json("""{"items":[${order()}]}""")
+                    path=="/instant/orders/mine" -> json("""{"items":[${orderWithFee()}]}""")
+                    path=="/instant/orders/91/cancel" -> {
+                        cancelFeeKop = 9800
+                        json("""{"detail":{"ru":"Цена отмены выросла.","ba":"Кире алыу хаҡы артты."}}""").setResponseCode(409)
+                    }
                     path=="/instant/orders/91/destination/withdraw" -> {withdrew=true;json("{}")}
                     path=="/instant/orders/91/passenger-done" -> json(order(if(wrongId)92 else 91,"done"))
                     path=="/instant/orders/91/im-coming" -> json("""{"ok":true}""")
                     path.endsWith("/destination") || path.endsWith("/waypoints") -> json("""{"price":300,"old_price":250,"applied":true,"driven_km":1,"rest_km":4}""")
                     path=="/geocode" -> json("""{"items":[{"title":"Новая точка","lat":54.8,"lon":56.1}]}""")
-                    path=="/instant/orders/91" -> json(order(if(wrongId && withdrew)92 else 91))
+                    path=="/instant/orders/91" -> json(orderWithFee(if(wrongId && withdrew)92 else 91))
                     else -> json("""{"items":[],"drivers":[]}""")
                 }
             }
@@ -73,6 +78,7 @@ class TaxiTripActionBoundaryTest {
         shown=mutableStateOf(runBlocking {ApiClient.getInstantOrder(91).getOrThrow()})
     }
     private fun order(id:Int=91,status:String=phase)="""{"id":$id,"status":"$status","role":"passenger","driver_name":"Водитель А","driver_phone":"+70000000001","from_text":"Пункт А","to_text":"Пункт Б","price_estimate":250,"payment_method":"cash","passenger_can_close":true,"pending_destination":${if(withdrew)"null" else """{"to_text":"Прежний вопрос","price":300,"asked_at":"2026-10-10T10:00:00Z"}"""},"stops":[{"lat":54.1,"lng":55.1,"text":"Проехали","done":true},{"lat":54.2,"lng":55.2,"text":"Первая активная"},{"lat":54.3,"lng":55.3,"text":"Вторая активная"}]}"""
+    private fun orderWithFee(id: Int = 91) = JSONObject(order(id)).put("cancel_fee_now_kop", cancelFeeKop).toString()
     private fun json(body:String)=MockResponse().setHeader("Content-Type","application/json").setBody(body)
     private fun clearSignals() {NavSignals.openInstantChat.value=0;NavSignals.openSosForOrder.value=0;NavSignals.activeTaxiTrip.value=0;NavSignals.taxiOrderOnScreen.value=false;NavSignals.taxiTripOnScreen.value=false}
     private fun posts(suffix:String)=records.count {it[0]=="POST" && it[1]=="/instant/orders/91/$suffix"}
@@ -116,6 +122,64 @@ class TaxiTripActionBoundaryTest {
         return compose.onAllNodes(hasText("Изменить адрес") and hasClickAction()).onLast().fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
     }
     @After fun cleanup(){release.countDown();compose.runOnIdle{mounted.value=false};pump(300);clearSignals();LocationPrefs.lastLat=null;LocationPrefs.lastLng=null;LocationPrefs.sharingEnabled=false;ApiClient.resetForTest();ApiClient.testTimeoutMs=null;server.shutdown()}
+
+    @Test fun driverMustChooseAgainAfterAProposalChangesOrDisappears() {
+        val declined = mutableListOf<String>()
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            if (mounted.value) YuldashTheme {
+                DriverDestinationCard(shown.value, {}, {}) { declined += it }
+            }
+        }
+        for (next in listOf("2026-10-10T10:01:00Z", null)) {
+            click("Не смогу")
+            pump()
+            compose.onNodeWithText("Почему не сможешь?").assertExists()
+            compose.runOnIdle {
+                shown.value = shown.value.copy(
+                    pendingAskedAt = next, hasPendingDestination = next != null,
+                    pendingPrice = if (next == null) 0 else 300,
+                    pendingToText = if (next == null) "" else "Прежний вопрос",
+                    destinationChanges = 1, destinationAck = false,
+                )
+            }
+            pump()
+            compose.onNodeWithText("Почему не сможешь?").assertDoesNotExist()
+            compose.onNodeWithText("Не смогу").assertIsEnabled()
+        }
+        assertTrue(declined.isEmpty())
+    }
+
+    @Test fun paidCancellationKeepsOriginalConsentThroughPollingAndReason() {
+        cancelFeeKop = 8450
+        mount(parent = true)
+        click("Отменить · 84,50 ₽")
+        cancelFeeKop = 9100
+        await { compose.onAllNodesWithText("Отменить · 91 ₽").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Плата за отмену — 84,50 ₽", substring = true).assertExists()
+        click("Всё равно отменить")
+        cancelFeeKop = 9500
+        await { compose.onAllNodesWithText("Отменить · 95 ₽").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Плата за отмену — 84,50 ₽", substring = true).assertExists()
+        click("Планы изменились")
+        await { compose.onAllNodesWithText("Отменить · 98 ₽").fetchSemanticsNodes().isNotEmpty() }
+        val body = JSONObject(records.single { it[1] == "/instant/orders/91/cancel" }[3]!!)
+        assertEquals(8450, body.getInt("max_cancel_fee_kop"))
+        assertEquals("plans_changed", body.getString("reason"))
+        compose.onNodeWithText("Почему отменяешь?").assertDoesNotExist()
+    }
+
+    @Test fun freeCancellationStaysFreeWhenPollingStartsShowingAFee() {
+        mount(parent = true)
+        click("Отменить заказ")
+        cancelFeeKop = 7000
+        await { compose.onAllNodesWithText("Отменить · 70 ₽").fetchSemanticsNodes().isNotEmpty() }
+        click("Пропустить")
+        await { compose.onAllNodesWithText("Отменить · 98 ₽").fetchSemanticsNodes().isNotEmpty() }
+        val body = JSONObject(records.single { it[1] == "/instant/orders/91/cancel" }[3]!!)
+        assertEquals(0, body.getInt("max_cancel_fee_kop"))
+        assertEquals("", body.getString("reason"))
+    }
 
     @Test fun currentOwnerRoutesChatDialPaymentAndSos() {
         mount();val actions=routing();compose.runOnIdle {actions.forEach(::dispatch)};pump()

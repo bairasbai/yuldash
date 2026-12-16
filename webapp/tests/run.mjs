@@ -85,6 +85,8 @@ const ALL_SUITES = [
   { test: "session-boundary-test", src: null, out: null, bundle: false },
   { test: "trip-rating-submit-test", src: null, out: null, bundle: false },
   { test: "notification-destinations-test", src: null, out: null, bundle: false },
+  { test: "taxi-cancel-consent-test", src: null, out: null, bundle: false },
+  { test: "taxi-cancellation-test", src: null, out: null, bundle: false },
   { test: "taxi-wait-cancel-test", src: null, out: null, bundle: false },
   { test: "taxi-origin-picker-test", src: null, out: null, bundle: false },
   { test: "ride-booking-path-test", src: null, out: null, bundle: false },

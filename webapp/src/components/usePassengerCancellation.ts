@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState } from "react";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { cancelPassengerOrder, fetchInstantOrder, type InstantOrder } from "../api/instant";
+import { cancelFeeDetails } from "../utils/taxiCancellation";
+
+type Props = {
+  order: InstantOrder;
+  generation: string;
+  enabled: boolean;
+  appText: (ru: string, ba: string) => string;
+  onClosed: (order: InstantOrder) => void;
+  onCancelled: () => void;
+  onRefresh: () => void;
+};
+
+function quote(order: InstantOrder) {
+  const fee = order.status === "accepted" || order.status === "arriving" ? order.cancel_fee_now_kop : 0;
+  return {
+    id: order.id,
+    feeKop: Number.isSafeInteger(fee) && fee > 0 ? fee : 0,
+    cancel_fee_parts: order.cancel_fee_parts && { ...order.cancel_fee_parts },
+  };
+}
+
+export function usePassengerCancellation({
+  order, generation, enabled, appText, onClosed, onCancelled, onRefresh,
+}: Props) {
+  const [shown, setShown] = useState<ReturnType<typeof quote> | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState<"price" | "read" | "cancel" | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const active = useRef<ReturnType<typeof quote> | null>(null);
+
+  function display(next: ReturnType<typeof quote> | null) {
+    active.current = next;
+    setShown(next);
+  }
+
+  useEffect(() => {
+    setShown(null);
+    setBusy(false);
+    return () => {
+      active.current = null;
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [order.id, generation, enabled]);
+
+  function open() {
+    if (!enabled || request.current || generation !== getSessionGeneration()) return;
+    setIssue(null);
+    setReason(null);
+    display(quote(order));
+  }
+
+  async function confirm() {
+    if (!shown || active.current !== shown || request.current || !enabled ||
+        generation !== getSessionGeneration() || shown.id !== order.id) return;
+    const pending = new AbortController();
+    request.current = pending;
+    const current = () => request.current === pending && generation === getSessionGeneration();
+    setBusy(true);
+    try {
+      if (issue !== "read") {
+        try {
+          const stopped = await cancelPassengerOrder(shown.id, reason ?? "", shown.feeKop, generation, pending.signal);
+          if (!current()) return;
+          if (stopped.id !== shown.id || stopped.role !== "passenger" || stopped.status !== "cancelled") {
+            throw new Error("cancellation not confirmed");
+          }
+          display(null);
+          if (stopped.cancel_fee_kop > 0 || stopped.no_show) onClosed(stopped);
+          else onCancelled();
+          return;
+        } catch (error) {
+          if (!current()) return;
+          if (!(error instanceof ApiError && error.status === 409)) {
+            setIssue("cancel");
+            onRefresh();
+            return;
+          }
+        }
+      }
+
+      // После конфликта разрешено только чтение. Новая цена требует отдельного нажатия.
+      if (active.current !== shown) return;
+      const fresh = await fetchInstantOrder(shown.id, pending.signal, generation);
+      if (!current()) return;
+      if (fresh.id !== shown.id || fresh.role !== "passenger") throw new Error("wrong order");
+      if (fresh.status === "cancelled" || fresh.status === "done") {
+        display(null);
+        onClosed(fresh);
+      } else if (active.current !== shown) {
+        onRefresh();
+      } else if (["created", "searching", "offered", "accepted", "arriving"].includes(fresh.status)) {
+        const next = quote(fresh);
+        setIssue(next.feeKop > shown.feeKop ? "price" : "cancel");
+        display(next);
+      } else {
+        display(null);
+        onRefresh();
+      }
+    } catch {
+      if (current()) {
+        // Старое нажатие не должно повторить POST, пока цена не прочитана.
+        if (active.current === shown) display({ ...shown });
+        setIssue("read");
+        onRefresh();
+      }
+    } finally {
+      if (request.current === pending) {
+        request.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  const note = issue === "price"
+    ? appText("Цена отмены выросла. Проверь новую сумму и подтверди отмену ещё раз.",
+        "Кире алыу хаҡы артты. Яңы сумманы тикшер ҙә кире алыуҙы тағы бер тапҡыр раҫла.")
+    : issue === "read"
+      ? appText("Не удалось обновить цену отмены. Проверь цену ещё раз.",
+          "Кире алыу хаҡын яңыртып булманы. Хаҡты тағы тикшер.")
+      : issue === "cancel"
+        ? appText("Не удалось подтвердить отмену. Проверь заказ и попробуй снова.",
+            "Заказды кире алыуҙы раҫлап булманы. Тикшер ҙә тағы ҡабатла.")
+        : "";
+
+  return {
+    busy, open,
+    sheet: shown && enabled && shown.id === order.id && generation === getSessionGeneration() ? {
+      feeKop: shown.feeKop,
+      details: cancelFeeDetails(shown, shown.feeKop, appText),
+      busy, reason, note, retryRead: issue === "read",
+      onPick: setReason,
+      onClose: () => { if (active.current === shown) display(null); },
+      onConfirm: confirm,
+    } : null,
+  };
+}
