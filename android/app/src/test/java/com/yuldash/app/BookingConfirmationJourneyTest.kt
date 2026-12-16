@@ -66,6 +66,9 @@ class BookingConfirmationJourneyTest {
         ApiClient.resetForTest()
         TripPassStore.initStores(MemoryDiskPreferences(), MemoryDiskPreferences())
         Outbox.initStores(MemoryDiskPreferences(), MemoryDiskPreferences())
+        val publicRide = """{"id":7,"from_city":"Пункт А","to_city":"Пункт Б","depart_at":"2030-01-02T10:00:00+03:00",
+            "seats_total":3,"seats_left":3,"price":750,"category":"regular","driver_id":9,
+            "driver_name":"Тестовый водитель","driver_verified":true}""".trimIndent()
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
@@ -80,7 +83,8 @@ class BookingConfirmationJourneyTest {
                     val body = when {
                         path == "/me" && actor != null ->
                             """{"id":$actor,"created_at":"2026-01-01T00:00:00Z","role":"${if (actor == 9) "driver" else "passenger"}"}"""
-                        path == "/rides/near" -> """{"items":[{"id":7,"from_city":"Пункт А","to_city":"Пункт Б","depart_at":"2030-01-02T10:00:00+03:00","seats_total":3,"seats_left":3,"price":750,"category":"regular","driver_id":9,"driver_name":"Тестовый водитель","driver_verified":true}],"count":1}"""
+                        path == "/rides/near" -> """{"items":[$publicRide],"count":1}"""
+                        request.method == "GET" && path == "/rides/7" -> publicRide
                         path in listOf("/requests/near", "/seasonal-events", "/popular-routes", "/rides") -> """{"items":[]}"""
                         request.method == "POST" && path == "/bookings/commands/v1" -> {
                             if (actor != 7) return response(path, "{}", 403)
