@@ -298,5 +298,49 @@
         "sha256": "3014e9af2622791bf7cb09058cd8e25a3b7fdab408e295bcfca165c71197e031"
       }
     ]
+  },
+  "refusal_controls_current": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "independently_reviewed": true,
+    "hold_a": {
+      "passed": 11,
+      "driver_post": 115,
+      "android_get_held": 168,
+      "android_post_count": 0,
+      "result": "При удержанном штатном ответе диалог виден. Подтверждение отключено, «Назад» доступна."
+    },
+    "off": {
+      "passed_a": 7,
+      "passed_b": 7,
+      "read_status": 404,
+      "cache_control": "no-store",
+      "wire_get_a": 108,
+      "wire_get_b": 209,
+      "result": "Действие скрыто, чтение обычного заезда и снимок БД сохранены.",
+      "scope": "Прямой POST при выключенной настройке не входил в этот сценарий."
+    },
+    "visual_a": {
+      "passed": 33,
+      "result": "320 dp/CSS, русский и башкирский, обе темы и увеличенный текст. Доступность Android-кнопок, клавиатурный фокус PWA и чтение квитанции развилки."
+    },
+    "limits": "Визуальный сценарий B требует отдельного повтора. Все данные синтетические.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-hold/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "70e0eabfce5c049ae12db753249cb3d47d40d5da4b58fbda4db2ef52ec70a518"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-off/evidence/runs/V52-04-driver-refusal-off-A/result.json",
+        "sha256": "96af4b58eaa3a89fc57a40653f7dc38e0f788b3f665d2a68f57900ddaf578500"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-off/evidence/runs/V52-04-driver-refusal-off-B/result.json",
+        "sha256": "b15e3739ad2ff03ca34b7c1cf1ac8ef9e2efb60c18b7dbb8e724ab482f262eef"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-vis/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "bb36235a4e31202a3fbcca43e8d763e210e874376dd5228e73ea331ac816a77c"
+      }
+    ]
   }
 }
