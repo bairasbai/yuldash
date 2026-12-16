@@ -33,6 +33,7 @@ import json
 import time
 from contextlib import contextmanager
 from datetime import timedelta
+from itertools import count
 
 import fakeredis
 import pytest
@@ -53,9 +54,16 @@ from boarding_helpers import board
 pytestmark = pytest.mark.timeout(60)
 
 ДОЛГОТА = 58.317
-# Соседние точки — в 11 м друг от друга: анти-телепорт (`TrackGuard`, 200 км/ч) их пропускает.
+# Соседние точки — примерно в 11 м друг от друга.
 ШИРОТА = {1: 52.5911, 2: 52.5912, 3: 52.5913, 4: 52.5914}
 _номер = {"n": 0}
+
+
+@pytest.fixture(autouse=True)
+def часы_замеров(monkeypatch):
+    """Синтетические замеры идут раз в секунду; окна и сторож работают на реальных часах."""
+    часы = count(step=1.0)
+    monkeypatch.setattr(location, "_measurement_clock", часы.__next__)
 
 
 @pytest.fixture

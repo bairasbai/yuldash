@@ -383,7 +383,7 @@ def test_trip_location_quality_rejects_180_kmh_without_suspicion(client, user_fa
     drv, (_,), _, (bid,) = _trip(client, user_factory, "quality-180", ("Сибай",))
     _status(client, drv, bid, "departed")
     elapsed = 0.0
-    monkeypatch.setattr(location, "_monotonic", lambda: elapsed)
+    monkeypatch.setattr(location, "_measurement_clock", lambda: elapsed)
     with client.websocket_connect(f"/ws/trip/{bid}/location") as ws:
         ws.send_json({"type": "auth", "token": drv["token"]})
         ws.send_json({"type": "loc", "lat": SIBAY[0], "lng": SIBAY[1], "seq": 1, "accuracy": 300})

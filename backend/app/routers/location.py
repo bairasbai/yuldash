@@ -47,6 +47,7 @@ PARCEL_LOC_ACTIVE = ("accepted", "in_transit")
 # в столько секунд. Раньше база спрашивалась на каждый кадр (раз в 5–10 с, часами), см. `_Пора`.
 PRE_TRIP_RECHECK_SEC = 30
 _monotonic = time.monotonic   # отдельным именем — чтобы тест мог двигать часы, не трогая asyncio
+_measurement_clock = time.monotonic
 _wall = time.time             # стенные часы закрытия окна остановки — тоже отдельным именем для тестов
 
 # Канал пассажира B (18.10.2026): как часто его сокет сам смотрит, где машина, если водитель открыл
@@ -538,7 +539,7 @@ async def trip_location(websocket: WebSocket, booking_id: int):
                 # Качество измерения не зависит от окна. Счётчик антифрода по-прежнему
                 # работает для открытого окна и для записи водителя в общий ключ рейса.
                 accepted = _is_point(lat, lng) and guard.ok(
-                    float(lat), float(lng), _monotonic(),
+                    float(lat), float(lng), _measurement_clock(),
                     quality_limit_kmh=TRIP_LOCATION_MAX_KMH,
                     valid_measurement=_trip_location_has_valid_accuracy(payload),
                     count_teleports=is_live or write_ride,
