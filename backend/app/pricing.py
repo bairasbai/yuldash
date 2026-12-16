@@ -145,6 +145,8 @@ def route_metrics(
     frm: tuple[float, float],
     to: tuple[float, float],
     client: Any = None,
+    *,
+    use_cache: bool = True,
 ) -> RouteMetrics:
     """Return traffic-aware road metrics, with a deterministic local fallback."""
     fallback = fallback_route(frm, to)
@@ -158,7 +160,7 @@ def route_metrics(
         round(frm[0], 3), round(frm[1], 3),
         round(to[0], 3), round(to[1], 3),
     )
-    if client is None:
+    if client is None and use_cache:
         cached = _cache_get(cache_key)
         if isinstance(cached, RouteMetrics):
             return cached
@@ -184,7 +186,7 @@ def route_metrics(
     except (httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError):
         return fallback
 
-    if client is None:
+    if client is None and use_cache:
         _cache_put(cache_key, metrics, settings.taxi_route_cache_sec)
     return metrics
 

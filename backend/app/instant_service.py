@@ -3250,7 +3250,7 @@ def activate_scheduled(session: Session, order: InstantOrder, *, manual: bool = 
         order.round_trip and est["round_trip"] and settings.taxi_external_pricing_enabled
         and bool((settings.yandex_router_key or "").strip())
         and pricing.route_metrics((order.to_lat, order.to_lng),
-                                  (order.from_lat, order.from_lng)).provider_build_failed
+                                  (order.from_lat, order.from_lng), use_cache=False).provider_build_failed
     )
     if order.round_trip and (not est["round_trip"] or reverse_failed):
         # Оффер обещает маршрут заказа, не маршрут свежего расчёта. Если обратная

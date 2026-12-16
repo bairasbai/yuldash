@@ -39,7 +39,7 @@ def _mark_only_target_due_for_worker(order_id, monkeypatch):
 
 @pytest.mark.usefixtures("fake_redis")
 @pytest.mark.parametrize("via", ["post", "list", "worker"])
-@pytest.mark.parametrize("reverse", ["fail", "timeout", "ok"])
+@pytest.mark.parametrize("reverse", ["fail", "timeout", "ok", "cached-neighbor-fail"])
 def test_round_trip_activation_holds_explicit_failed_reverse(client, user_factory, monkeypatch, via, reverse):
     _assert_disposable_db()
     _fence_network(monkeypatch)
@@ -47,8 +47,15 @@ def test_round_trip_activation_holds_explicit_failed_reverse(client, user_factor
     monkeypatch.setattr(settings, "yandex_router_key", "synthetic-only")
     monkeypatch.setattr(settings, "round_trip_discount_percent", 12)
     monkeypatch.setattr(settings, "instant_intercity_km", 40.0)
-    monkeypatch.setattr(pricing, "_cache_get", lambda *_: None)
-    monkeypatch.setattr(pricing, "_cache_put", lambda *_: None)
+    warm_neighbor = reverse == "cached-neighbor-fail"
+    if warm_neighbor:
+        reverse = "fail"
+    monkeypatch.setattr(settings, "taxi_route_cache_sec", 60)
+    monkeypatch.setattr(pricing, "_cache", {})
+    neighbor = (DEST[0] + 0.0002, DEST[1])
+    if not warm_neighbor:
+        monkeypatch.setattr(pricing, "_cache_get", lambda *_: None)
+        monkeypatch.setattr(pricing, "_cache_put", lambda *_: None)
     monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
     calls = []
 
@@ -70,7 +77,7 @@ def test_round_trip_activation_holds_explicit_failed_reverse(client, user_factor
             if reverse == "timeout":
                 raise httpx.ReadTimeout("synthetic timeout")
         else:
-            assert direction == points(ORIG, DEST)
+            assert direction in (points(ORIG, DEST), points(neighbor, ORIG))
         return Reply({"route": {"legs": [{"status": "OK", "steps": [{"length": 46000, "duration": 2040}]}]}})
 
     monkeypatch.setattr(pricing.httpx, "get", route)
@@ -90,6 +97,10 @@ def test_round_trip_activation_holds_explicit_failed_reverse(client, user_factor
         _mark_only_target_due_for_worker(order["id"], monkeypatch)
     else:
         _mark_due(order["id"])
+    if warm_neighbor:
+        pricing._cache.clear()
+        assert pricing.route_metrics(neighbor, ORIG).source == "yandex"
+        assert calls[-1] == points(neighbor, ORIG)
     calls.clear()
     if reverse != "fail":
         after = _trigger_activation(client, pax, order["id"], via)
