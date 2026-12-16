@@ -175,6 +175,48 @@
       }
     ]
   },
+  "location_quality_gps_b_dec16": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "B",
+    "driver": "Android",
+    "passenger": "PWA",
+    "backend": "SQLite",
+    "checks_passed": 30,
+    "independently_reviewed": true,
+    "driver_departure_wire": 336,
+    "window": {
+      "one_microsecond_before": false,
+      "at_opening": true,
+      "at_expiry": false,
+      "passenger_socket_delivery_line": 10,
+      "browser_frame_reviewed": true
+    },
+    "rejected_jump": {
+      "sample_seq": 4,
+      "ack_line": 16,
+      "accepted": false
+    },
+    "manual_landmark": "Водитель Android открыл чат из подсказки ручного ориентира. Пассажир PWA прочитал отправленное сообщение.",
+    "limits": "Часы подменены только для синтетической брони. Проверена доставка кадра и его получение браузером. Карта и физическое прохождение маршрута требуют отдельной проверки.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/evidence/runs/V52-04-B-v5204-rule7-live-quality-dec16-b5/result.json",
+        "sha256": "5ff83a30de18a840d5f31c286439f89e83336dfc5cc1ab5c4f7e6302a17c4f34"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/evidence/runs/V52-04-B-v5204-rule7-live-quality-dec16-b5/steps.jsonl",
+        "sha256": "bae6de6390c0e688e070fc8f2d4f41986b07746320bc3bc4c7cbca214fed2559"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/rule7-ws.jsonl",
+        "sha256": "98710c0b8ce2251cd198129a957ee6458dc0a77cacf21acc4fb8e7794e520fcf"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/wire.jsonl",
+        "sha256": "bb186637fe368ba492894f57d38460ef2e62d2d0542935f98518280fb3d62078"
+      }
+    ]
+  },
   "location_quality_integrated_pwa_dec16": {
     "candidate": "e10d4c28166bc6df5ac07864cf74ad8d535fc86c",
     "pwa_tree": "d75e7c2ccb99039249ddd78da2c4b8ff96dbac92",
