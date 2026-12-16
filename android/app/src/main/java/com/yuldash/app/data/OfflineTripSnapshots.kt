@@ -168,7 +168,11 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
 
     internal val coldPassport = ColdTripPassportCoordinator(
         diskAccess, { app }, { storageEpoch }, ::repo, { details[it] }, ::proofCurrent, ::changed, jobs,
-        { writes.value = it; changed() }, { owner, booking -> repository?.privateCommandHeld(owner, booking) == true },
+        { writes.value = it; changed() },
+        { owner, booking ->
+            !current(owner) || resetPending ||
+                (cacheEnabled(owner) && repository?.privateCommandHeld(owner, booking) == true)
+        },
     ) { revocation, store -> publish(durableAck = true) { store.revokeCold(revocation) } }
 
     suspend fun saveColdPassport(context: Context, pass: TripPass, retryMigration: Boolean = false,

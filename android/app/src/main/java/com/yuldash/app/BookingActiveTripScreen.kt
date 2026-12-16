@@ -532,6 +532,7 @@ internal fun BookingScreen(
     val timingForm = rememberBookingTiming(
         ride.takeIf { bookingId == null }, recovery?.retry == true,
         verifyRoster = verifyRoster && recovery != null,
+        isCurrent = { currentParent?.invoke() != false },
         onRosterChanged = { recovery?.requireFreshTerms() },
     )
     val timing = timingForm.timing?.takeIf { it.valid }

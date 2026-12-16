@@ -69,12 +69,14 @@ class PublicRideActivityOwnershipTest {
     @Volatile private var rejectPublicCode = 503
     @Volatile private var failPublic42 = false
     @Volatile private var holdPublic42 = false
+    @Volatile private var holdPublic43 = false
     private val publicStarted = CountDownLatch(1)
     private val releasePublic = CountDownLatch(1)
     private var attached = false
 
     @Before fun setup() {
         ApiClient.resetForTest()
+        FeatureFlags.setForTest(FeatureFlags.current.let { it.copy(on = it.on - Feature.RideshareCodriver) })
         ApiClient.init(context)
         ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
         clearSignals()
@@ -94,7 +96,7 @@ class PublicRideActivityOwnershipTest {
                             if (!releaseFirst.await(35, TimeUnit.SECONDS)) return json("{}", 503)
                             firstDispatched.countDown()
                         }
-                        if (holdPublic42 && rideId == 42) {
+                        if ((holdPublic42 && rideId == 42) || (holdPublic43 && rideId == 43)) {
                             publicStarted.countDown()
                             if (!releasePublic.await(35, TimeUnit.SECONDS)) return json("{}",503)
                         }
@@ -251,6 +253,7 @@ class PublicRideActivityOwnershipTest {
     }
 
     @Test fun repeatedSamePublicIntentUsesTheNewDeliveryAndOldHttpCannotReplaceANewerRide() {
+        FeatureFlags.resetForTest()
         lower = create()
         upper = create()
         showUpper.value = true
@@ -263,7 +266,15 @@ class PublicRideActivityOwnershipTest {
         await { model(upper).screen.value == Screen.Booking && model(upper).selectedRide.value?.from == from(42, 2) }
         selected(upper, 42, 2, "upperPublicHost")
         assertEquals(diagnostic(), Screen.Home, model(lower).screen.value)
+        // Two navigation attempts and the current booking form's roster check.
+        await { (rideAttempts[42]?.get() ?: 0) >= 3 }
+        assertEquals(diagnostic(), 3, rideAttempts[42]?.get())
+        holdPublic43 = true
         deliver(upper, 43)
+        await { publicStarted.count == 0L }
+        pump(30)
+        assertEquals(diagnostic(), 3, rideAttempts[42]?.get())
+        releasePublic.countDown()
         await { model(upper).selectedRide.value?.id == "43" }
         selected(upper, 43, 1, "upperPublicHost")
         releaseFirst.countDown()
@@ -272,7 +283,7 @@ class PublicRideActivityOwnershipTest {
         selected(upper, 43, 1, "upperPublicHost")
         assertEquals(diagnostic(), Screen.Home, model(lower).screen.value)
         assertNull(diagnostic(), model(lower).selectedRide.value)
-        assertEquals(diagnostic(), 2, rideAttempts[42]?.get())
+        assertEquals(diagnostic(), 3, rideAttempts[42]?.get())
     }
 
     private fun oldPrivateCannotReplaceNewPublicFailure(code: Int, privateFirst: Boolean) {

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
@@ -12,13 +13,18 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -178,19 +184,35 @@ class FeatureFlagsRefreshTest {
         for ((response, known, ridesOpen) in responses) {
             FeatureFlags.coldStartForTest()
             val before = server.requestCount
-            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-            val first = async { FeatureFlags.refresh(context) }
-            withContext(Dispatchers.IO) { assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null) }
-            server.enqueue(response)
-            val waiting = async(start = CoroutineStart.UNDISPATCHED) { FeatureFlags.refresh(context) }
-
-            withTimeout(3_000) {
-                first.cancelAndJoin()
-                waiting.await()
+            val firstReceived = CompletableDeferred<Unit>()
+            val releaseFirst = CountDownLatch(1)
+            val attempts = AtomicInteger()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (attempts.incrementAndGet() != 1) return response
+                    firstReceived.complete(Unit)
+                    releaseFirst.await(8, TimeUnit.SECONDS)
+                    return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                }
+            }
+            try {
+                val first = async { FeatureFlags.refresh(context) }
+                withTimeout(3_000) { firstReceived.await() }
+                val waiting = async(start = CoroutineStart.UNDISPATCHED) { FeatureFlags.refresh(context) }
+                assertTrue(first.isActive)
+                assertFalse(waiting.isCompleted)
+                withTimeout(3_000) {
+                    first.cancelAndJoin()
+                    waiting.await()
+                }
+                assertTrue(first.isCancelled)
+            } finally {
+                releaseFirst.countDown()
             }
 
-            assertEquals(before + 2, server.requestCount)
+            assertNotNull(server.takeRequest(1, TimeUnit.SECONDS))
             val request = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals(before + 2, server.requestCount)
             assertEquals("/config/features", request.requestUrl!!.encodedPath)
             assertNull(request.getHeader("Authorization"))
             assertEquals(known, FeatureFlags.current.known)

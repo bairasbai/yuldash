@@ -27,6 +27,7 @@ internal data class BookingTimingForm(
 internal fun rememberBookingTiming(
     ride: Ride?,
     exactRetry: Boolean,
+    isCurrent: () -> Boolean,
     verifyRoster: Boolean = false,
     onRosterChanged: () -> Unit = {},
 ): BookingTimingForm {
@@ -35,6 +36,7 @@ internal fun rememberBookingTiming(
     val session = ApiClient.queueSessionGeneration()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val expected = rideId != null && (initial != null || verifyRoster) && !exactRetry
+    val current by rememberUpdatedState(isCurrent)
     val rosterChanged by rememberUpdatedState(onRosterChanged)
     val visibleRoster = ride?.codriver to ride?.codriverCrewVersion
     var timing by remember(rideId, initial, session) { mutableStateOf(initial) }
@@ -45,11 +47,13 @@ internal fun rememberBookingTiming(
     LaunchedEffect(rideId, initial, visibleRoster, session, lifecycle, expected, request) {
         if (!expected || rideId == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!current()) return@repeatOnLifecycle
             status = BookingTimingStatus.Loading
             val started = SystemClock.elapsedRealtime()
             val fresh = ApiClient.getRide(rideId, expectedGeneration = session).getOrNull()
             val roundTripMs = SystemClock.elapsedRealtime() - started
             ApiClient.runIfUnchangedSession(session) {
+                if (!current()) return@runIfUnchangedSession
                 val next = fresh?.bookingTiming
                 if (fresh == null || (fresh.directBookingPolicyV52 && next?.valid != true) ||
                     (fresh.codriver == null) != (fresh.codriverCrewVersion == null)
