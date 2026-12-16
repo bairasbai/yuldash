@@ -224,6 +224,42 @@ def test_track_guard_ws_mirror(fake_redis):
     assert g.ok(52.0028, 58.0, ts + 30)           # честный продолжает ехать как ни в чём не бывало
 
 
+@pytest.mark.parametrize(("speed_kmh", "accepted", "suspicions"), [
+    (150, True, 0),
+    (160, True, 0),
+    (161, False, 0),
+    (180, False, 0),
+    (200, False, 0),
+    (210, False, 1),
+])
+def test_track_guard_trip_quality_speed_boundary(monkeypatch, fake_redis, speed_kmh, accepted, suspicions):
+    monkeypatch.setattr("app.services.haversine_km", lambda lat1, lng1, lat2, lng2: abs(lat2 - lat1))
+    guard = af.TrackGuard(user_id=45)
+    assert guard.ok(0, 0, 0, quality_limit_kmh=160)
+    elapsed_s = 10
+    point = speed_kmh * (elapsed_s / 3600)
+    assert guard.ok(point, 0, elapsed_s, quality_limit_kmh=160) is accepted
+    assert int(fake_redis.get("af:tpc:45") or 0) == suspicions
+
+
+def test_track_guard_trip_quality_short_intervals_and_anchor(monkeypatch, fake_redis):
+    monkeypatch.setattr("app.services.haversine_km", lambda lat1, lng1, lat2, lng2: abs(lat2 - lat1))
+    guard = af.TrackGuard(user_id=45)
+    assert guard.ok(0, 0, 0, quality_limit_kmh=160)
+    assert guard.ok(0, 0, 0, quality_limit_kmh=160)
+    # 25 м за 0 с и 0,5 с глушатся качеством. Антифрод с полом 1 с видит только 90 км/ч.
+    assert not guard.ok(0.025, 0, 0, quality_limit_kmh=160)
+    assert not guard.ok(0.025, 0, 0.5, quality_limit_kmh=160)
+    assert fake_redis.get("af:tpc:45") is None
+    # Если отклонённый кадр сдвинул якорь, возврат на исходную точку тоже был бы отклонён.
+    assert guard.ok(0, 0, 0.6, quality_limit_kmh=160)
+    # 60 м за 0,1 с — телепорт даже с прежним полом 1 с (216 км/ч).
+    for t in (0.7, 0.8, 0.9):
+        assert not guard.ok(0.060, 0, t, quality_limit_kmh=160)
+    assert int(fake_redis.get("af:tpc:45")) == 3
+    assert af.gps_suspects_today(fake_redis) == 1
+
+
 # ============================ B8-6: анти-фишинг чата ============================
 @pytest.mark.parametrize("text", [
     "Продиктуй код из СМС, я водитель поддержки",

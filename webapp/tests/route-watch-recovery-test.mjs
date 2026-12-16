@@ -3,26 +3,27 @@ import { all, bundleComponent, button, checker, langMock, mount, text } from "./
 
 const t = checker();
 const h = globalThis.__watchRecovery = {};
-h.ApiError = class extends Error { constructor(status) { super("network"); this.status = status; } };
+h.ApiError = class extends Error { constructor(status, code) { super("network"); this.status = status; this.code = code; } };
 const owner = { userId: 7, generation: "watch-owner" };
 const route = { from: "Сибай", to: "Уфа", day: null };
-const saved = { id: 7, from_city: route.from, to_city: route.to, direction: "forward", watch_kind: "rides", watch_date: null };
-const matching = await bundleComponent("src/api/routeWatch.ts", {
-  exportName: "matchingRouteWatch", mocks: { "./client": "export class ApiError extends Error {};export const apiCommand=()=>{};" },
-});
-h.matching = matching;
+const saved = { id: 7, from_city: route.from, to_city: route.to, direction: "forward", watch_kind: "rides",
+  watch_date: null, notify_once: true };
+const mockWatchClient = { "./client": "export class ApiError extends Error {};export const apiCommand=()=>{};" };
+const [matching, watchPath] = await Promise.all(["matchingRouteWatch", "routeWatchPath"].map(exportName =>
+  bundleComponent("src/api/routeWatch.ts", { exportName, mocks: mockWatchClient })));
+h.matching = matching; h.watchPath = watchPath;
 const client = `export const ApiError=globalThis.__watchRecovery.ApiError;
   export const getAccountSession=()=>globalThis.__watchRecovery.owner,
     isAccountSession=owner=>owner.userId===globalThis.__watchRecovery.owner.userId&&owner.generation===globalThis.__watchRecovery.owner.generation;`;
 const requests = `const h=globalThis.__watchRecovery;
   export const fetchRouteWatches=async()=>{h.calls.push('GET');return h.read()};
-  export const createRouteWatch=async()=>{h.calls.push('POST');return h.create()};
+  export const createRouteWatch=async(_owner, body)=>{h.calls.push('POST');return h.create(body)};
   export const deleteRouteWatch=async()=>{h.calls.push('DELETE');return h.remove()};
-  export const matchingRouteWatch=(...args)=>h.matching(...args),routeWatchPath=()=>'/route-watches',
+  export const matchingRouteWatch=(...args)=>h.matching(...args),routeWatchPath=route=>h.watchPath(route),
     validWatchPlace=()=>true,watchLocalDay=()=>null,
     routeWatchOutcomeUnknown=e=>!(e instanceof h.ApiError)||e.status===0||e.status>=500;`;
 function reset(rows = []) {
-  h.owner = owner; h.calls = []; h.rows = rows; h.read = async () => h.rows;
+  h.owner = owner; h.authStatus = "authed"; h.navigations = []; h.calls = []; h.rows = rows; h.read = async () => h.rows;
   h.create = async () => { h.rows = [saved]; return saved; };
   h.remove = async () => { h.rows = []; return { ok: true }; };
 }
@@ -34,22 +35,122 @@ async function inner(Wrapper, props) {
 }
 const alert = page => all(page.tree).filter(n => n.props?.role === "alert").map(text).join(" ");
 const fields = page => all(page.tree).filter(n => n.type === "CityField");
+const dateField = page => all(page.tree).find(n => n.type === "input" && n.props.type === "date");
+const repeatField = page => all(page.tree).find(n => n.type === "input" && n.props.type === "checkbox");
 
 for (const lang of ["ru", "ba"]) {
   const labels = lang === "ru" ? {
     follow: "Следить за маршрутом", stop: "Не следить", retry: "Повторить", notConfirmed: "Изменение подписки не подтвердилось.",
     createMissing: "Подписка не появилась.", deleteRemains: "Подписка осталась.",
+    modeUnknown: "Не удалось подтвердить режим уведомлений.", modeConflict: "На этот маршрут уже есть подписка с другим режимом.",
+    used: "Разовая подписка сработала",
+    configure: "Настроить уведомления", notified: "Уже сообщили", removeUsed: "Удалить подписку",
   } : {
     follow: "Маршрутты күҙәтергә", stop: "Күҙәтмәҫкә", retry: "Ҡабатлау", notConfirmed: "Яҙылыуҙың үҙгәреүе раҫланманы.",
     createMissing: "Яҙылыу күренмәне.", deleteRemains: "Яҙылыу ҡалды.",
+    modeUnknown: "Хәбәрҙәр режимын раҫлап булманы.", modeConflict: "Был маршрутҡа башҡа режимда яҙылыу бар.",
+    used: "Бер тапҡырлыҡ яҙылыу эшләне",
+    configure: "Хәбәрҙәрҙе көйләү", notified: "Хәбәр ебәрелде", removeUsed: "Яҙылыуҙы юйыу",
   };
   const mocks = {
     "/i18n/lang": langMock(lang), "/api/client": client, "/api/routeWatch": requests,
-    "react-router-dom": "export const useNavigate=()=>()=>{},useSearchParams=()=>[new URLSearchParams('from=Сибай&to=Уфа')],Link='Link';",
-    "/auth/AuthProvider": "export const useAuth=()=>({status:'authed'});",
+    "react-router-dom": `export const useNavigate=()=>(...args)=>globalThis.__watchRecovery.navigations.push(args),
+      useSearchParams=()=>[new URLSearchParams('from=Сибай&to=Уфа')],Link='Link';`,
+    "/auth/AuthProvider": "export const useAuth=()=>({status:globalThis.__watchRecovery.authStatus});",
   };
   const Inline = await bundleComponent("src/components/WatchRouteButton.tsx", { mocks });
   const Full = await bundleComponent("src/screens/RouteWatchesScreen.tsx", { mocks });
+
+  await t.test(`${lang} inline: a signed-in passenger can open settings for the selected date without subscribing`, async () => {
+    const dated = { from: " Сибай ", to: " Уфа ", day: "2030-05-01" };
+    reset();
+    const undated = await inner(Inline, { route });
+    try { assert.equal(button(undated.tree, labels.configure), undefined); }
+    finally { undated.unmount(); }
+    const page = await inner(Inline, { route: dated });
+    try {
+      assert(button(page.tree, labels.follow));
+      button(page.tree, labels.configure).props.onClick();
+      const [[path]] = h.navigations;
+      const url = new URL(path, "https://fixture.invalid");
+      assert.equal(url.pathname, "/route-watches");
+      assert.deepEqual(Object.fromEntries(url.searchParams), { from: "Сибай", to: "Уфа", date: dated.day });
+      assert.deepEqual(h.calls, ["GET", "GET"]);
+    } finally { page.unmount(); }
+  });
+
+  await t.test(`${lang} inline: guest goes through login and retains the selected date`, async () => {
+    const dated = { ...route, day: "2030-05-01" };
+    reset(); h.authStatus = "guest";
+    const page = mount(Inline, { route: dated });
+    try {
+      await page.settle();
+      assert.equal(button(page.tree, labels.configure), undefined);
+      button(page.tree, labels.follow).props.onClick();
+      assert.deepEqual(h.navigations, [["/login", { state: { from: watchPath(dated) } }]]);
+      assert.deepEqual(h.calls, []);
+    } finally { page.unmount(); }
+  });
+
+  await t.test(`${lang} inline: a consumed watch can be removed without offering to configure it again`, async () => {
+    const dated = { ...route, day: "2030-05-01" };
+    reset([{ ...saved, watch_date: dated.day, last_notified_at: "2030-04-30T10:00:00Z" }]);
+    const page = await inner(Inline, { route: dated });
+    try {
+      assert(text(all(page.tree).find(n => n.props?.role === "status")).includes(labels.notified));
+      assert(button(page.tree, labels.removeUsed));
+      assert.equal(button(page.tree, labels.configure), undefined);
+    } finally { page.unmount(); }
+  });
+
+  await t.test(`${lang} screen: a dated repeat is opt-in and a changed date clears it`, async () => {
+    reset(); const page = await inner(Full, {});
+    try {
+      const day = "2030-05-01";
+      assert.equal(repeatField(page), undefined);
+      dateField(page).props.onChange({ target: { value: day } }); await page.settle();
+      assert.equal(repeatField(page).props.checked, false);
+      repeatField(page).props.onChange({ target: { checked: true } }); await page.settle();
+      assert.equal(repeatField(page).props.checked, true);
+      dateField(page).props.onChange({ target: { value: "2030-05-02" } }); await page.settle();
+      assert.equal(repeatField(page).props.checked, false);
+      dateField(page).props.onChange({ target: { value: "" } }); await page.settle();
+      assert.equal(repeatField(page), undefined);
+      h.create = async (body) => {
+        assert.equal(body.notify_once, true);
+        assert.equal(body.watch_date, null);
+        h.rows = [{ ...saved, last_notified_at: "2030-04-30T19:00:00Z" }];
+        return h.rows[0];
+      };
+      await button(page.tree, labels.follow).props.onClick(); await page.settle();
+      assert(text(page.tree).includes(labels.used));
+      assert.equal(h.calls.filter(c => c === "POST").length, 1);
+      assert(all(page.tree).some(n => n.type === "button" && n.props["aria-label"] === (lang === "ru" ? "Удалить" : "Юйыу")));
+    } finally { page.unmount(); }
+  });
+
+  await t.test(`${lang} screen: recovery cannot confirm another policy; mode conflict keeps the draft`, async () => {
+    reset(); const page = await inner(Full, {});
+    try {
+      const day = "2030-05-01";
+      dateField(page).props.onChange({ target: { value: day } }); await page.settle();
+      repeatField(page).props.onChange({ target: { checked: true } }); await page.settle();
+      h.create = async (body) => {
+        assert.equal(body.notify_once, false);
+        assert.equal(body.watch_date, `${day}T00:00:00`);
+        h.rows = [{ ...saved, watch_date: day }];
+        throw new TypeError("reply lost");
+      };
+      await button(page.tree, labels.follow).props.onClick(); await page.settle();
+      assert(alert(page).includes(labels.modeUnknown));
+      assert.equal(repeatField(page).props.checked, true);
+      h.create = async () => { throw new h.ApiError(409, "watch_mode_conflict"); };
+      await button(page.tree, labels.follow).props.onClick(); await page.settle();
+      assert(alert(page).includes(labels.modeConflict));
+      assert.equal(repeatField(page).props.checked, true);
+      assert.deepEqual(h.calls, ["GET", "POST", "GET", "POST"]);
+    } finally { page.unmount(); }
+  });
 
   await t.test(`${lang} inline: shows saved place names when the search uses different case and spaces`, async () => {
     reset([saved]);

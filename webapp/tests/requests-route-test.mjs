@@ -16,7 +16,7 @@ const mocks = lang => ({ "/features": "export const getFeatures=()=>({rides:true
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__requestRoute.routes.push(a);export const useParams=()=>({id:'22'});`,
   "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,dialogProps:{},close:()=>globalThis.__requestRoute.closed++});`,
   "/utils/requestPassengerAvatar": `export * from ${JSON.stringify(fileURLToPath(new URL("../src/utils/requestPassengerAvatar.ts", import.meta.url)))};`,
-  "/utils/format": `export {dayMonthClock,pluralRu,requestFareLabel,routeCityNames} from ${JSON.stringify(fileURLToPath(new URL("../src/utils/format.ts", import.meta.url)))};export const formatWhen=v=>v??'',priceLabel=v=>String(v);`,
+  "/utils/format": `export {dayMonthClock,pluralRu,rideshareFareLabel,routeCityNames} from ${JSON.stringify(fileURLToPath(new URL("../src/utils/format.ts", import.meta.url)))};export const formatWhen=v=>v??'',priceLabel=v=>String(v);`,
 });
 for (const lang of ["ru", "ba"]) {
   const Feed = await bundleComponent("src/screens/RequestsFeedScreen.tsx", { real: ["/featureRules"], mocks: mocks(lang) });

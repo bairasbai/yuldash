@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import ride_stops, rideshare_detour
+from . import meeting_points, ride_stops, rideshare_detour
 from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, Ride
@@ -13,6 +13,7 @@ from .timeutil import utcnow
 
 
 Decision = Literal["accept", "decline", "withdraw"]
+RefusalDecision = Literal["junction", "cancel_without_penalty"]
 
 
 class OfferTarget(BaseModel):
@@ -44,11 +45,36 @@ class Offer(OfferTarget):
         return {"offer_id": self.offer_id, "revision": self.revision}
 
 
-def _history(booking: Booking) -> list[Offer]:
-    return [Offer.model_validate(item) for item in json.loads(booking.detour_fallback_offers_json or "[]")]
+class DriverRefusal(OfferTarget):
+    subtype: Literal["driver_refusal"] = "driver_refusal"
+    fallback: str | None
+    revision: int
+    offered_at: str
+    terms_key: str
+    base_price_rubles: int
+    decision: RefusalDecision | None = None
+    resolved_at: str | None = None
+    answer_junction_terms_key: str | None = None
+
+    def receipt(self) -> dict:
+        return {
+            "refusal_id": self.offer_id, "revision": self.revision, "kind": self.kind,
+            "junction_stop": self.fallback, "base_price_rubles": self.base_price_rubles,
+            "decision": self.decision,
+        }
 
 
-def _save(booking: Booking, history: list[Offer]) -> None:
+StoredOffer = Offer | DriverRefusal
+
+
+def read_history(booking: Booking) -> list[StoredOffer]:
+    return [
+        (DriverRefusal if item.get("subtype") == "driver_refusal" else Offer).model_validate(item)
+        for item in json.loads(booking.detour_fallback_offers_json or "[]")
+    ]
+
+
+def save_history(booking: Booking, history: list[StoredOffer]) -> None:
     booking.detour_fallback_offers_json = json.dumps(
         [offer.model_dump() for offer in history], ensure_ascii=False,
     )
@@ -87,53 +113,80 @@ def _forbidden():
                 "Был ғәмәл сәфәрҙәге ролең өсөн мөмкин түгел.", code="detour_fallback_actor")
 
 
-def _known_fallback(booking: Booking, ride: Ride, kind: str, agreement: dict) -> str | None:
+def _known_fallback(booking: Booking, ride: Ride, kind: str, agreement: dict,
+                    *, catalog: dict | None = None) -> str | None:
     if agreement.get("fulfilled_at"):
         return None
     fallback = rideshare_detour.fallback_options(booking, ride).get(kind)
-    if not fallback or fallback != agreement["fallback"] or ride_stops.stop_point(ride, fallback) is None:
+    if not fallback or fallback != agreement["fallback"] or ride_stops.stop_point(ride, fallback, entry=catalog) is None:
         return None
     return fallback
 
 
-def _original_fallback(booking: Booking, ride: Ride, target: OfferTarget) -> str | None:
+def _original_fallback(booking: Booking, ride: Ride, target: OfferTarget, *, catalog: dict | None = None) -> str | None:
     agreement = rideshare_detour.agreements(booking).get(target.kind)
     if (not agreement or agreement["proposal_id"] != target.agreement_id
             or agreement["proposal_version"] != target.agreement_version):
         return None
-    return _known_fallback(booking, ride, target.kind, agreement)
+    return _known_fallback(booking, ride, target.kind, agreement, catalog=catalog)
 
 
-def _pending(booking: Booking, ride: Ride, history: list[Offer]) -> Offer | None:
+def pending_offer(booking: Booking, ride: Ride, history: list[StoredOffer], *,
+                  catalog: dict | None = None) -> StoredOffer | None:
     if not history or not _can_change(booking, ride):
         return None
     last = history[-1]
-    return last if last.decision is None and _original_fallback(booking, ride, last) == last.fallback else None
+    if last.decision is not None:
+        return None
+    if isinstance(last, DriverRefusal):
+        term = rideshare_detour.agreements(booking).get(last.kind)
+        return last if (term and not term.get("fulfilled_at") and term["proposal_id"] == last.agreement_id
+                        and term["proposal_version"] == last.agreement_version) else None
+    return last if _original_fallback(booking, ride, last, catalog=catalog) == last.fallback else None
+
+
+def has_pending_offer(booking: Booking, ride: Ride, *, catalog: dict) -> bool:
+    return pending_offer(booking, ride, read_history(booking), catalog=catalog) is not None
+
+
+def restore_original_stop(booking: Booking, kind: rideshare_detour.DetourKind) -> None:
+    for field, value in meeting_points.meeting_point_values(kind, None).items():
+        setattr(booking, field, value)
+    booking.meet_version += 1
+    if kind == "pickup":
+        booking.driver_phase = ""
+        booking.arriving_at = None
+        booking.arrival_verified = False
+        booking.control_call_at = None
+        booking.control_call_epoch += 1
 
 
 def state(booking: Booking, ride: Ride, *, driver: bool) -> dict:
     _require_stage(booking, ride)
-    history = _history(booking)
-    pending = _pending(booking, ride, history)
+    history = read_history(booking)
+    voluntary_history = [offer for offer in history if isinstance(offer, Offer)]
+    active = pending_offer(booking, ride, history)
+    pending = active if isinstance(active, Offer) else None
     targets = []
     if (settings.rideshare_detour_fallback_enabled and rideshare_detour.enabled(booking, ride)
-            and len(history) < settings.meeting_point_max_changes and pending is None):
+            and len(voluntary_history) < settings.meeting_point_max_changes and active is None):
         for kind, term in rideshare_detour.agreements(booking).items():
             fallback = _known_fallback(booking, ride, kind, term)
             if fallback is not None:
                 targets.append({"kind": kind, "agreement_id": term["proposal_id"],
                                 "agreement_version": term["proposal_version"], "fallback": fallback})
-    if not targets and pending is None and not history:
+    if not targets and pending is None and not voluntary_history:
         raise _not_available()
     return {
-        "revision": len(history), "can_propose": driver and bool(targets),
+        "revision": len(voluntary_history), "can_propose": driver and bool(targets),
         "targets": targets if driver else [], "pending": pending,
         "can_accept": not driver and pending is not None and not booking.meet_proposal,
     }
 
 
 def read_receipt(booking: Booking, offer_id: str) -> dict | None:
-    offer = next((item for item in _history(booking) if item.offer_id == offer_id), None)
+    offer = next((item for item in read_history(booking)
+                  if isinstance(item, Offer) and item.offer_id == offer_id), None)
     if offer is None:
         return None
     receipt = offer.receipt()
@@ -145,21 +198,23 @@ def read_receipt(booking: Booking, offer_id: str) -> dict | None:
 def propose(booking: Booking, ride: Ride, actor_id: int, body: NewOffer) -> dict:
     if actor_id != ride.driver_id:
         raise _forbidden()
-    history = _history(booking)
+    history = read_history(booking)
     previous = next((offer for offer in history if offer.offer_id == body.offer_id), None)
     if previous:
-        if not _same_target(previous, body) or previous.revision != body.expected_revision + 1:
+        if (not isinstance(previous, Offer) or not _same_target(previous, body)
+                or previous.revision != body.expected_revision + 1):
             raise _stale()
         return previous.receipt()
     if not (settings.rideshare_detour_fallback_enabled and rideshare_detour.enabled(booking, ride)):
         raise _not_available()
     _require_stage(booking, ride)
-    if len(history) != body.expected_revision:
+    revision = sum(isinstance(offer, Offer) for offer in history)
+    if revision != body.expected_revision:
         raise _stale()
-    if _pending(booking, ride, history) is not None:
+    if pending_offer(booking, ride, history) is not None:
         raise herr(409, "Дождись ответа пассажира или отзови прежнее предложение.",
                    "Юлсының яуабын көт йәки элекке тәҡдимде кире ал.", code="detour_fallback_pending")
-    if len(history) >= settings.meeting_point_max_changes:
+    if revision >= settings.meeting_point_max_changes:
         raise herr(409, "Достигнут предел предложений о смене места.",
                    "Урынды үҙгәртеү тәҡдимдәре сигенә етте.", code="detour_fallback_limit")
     fallback = _original_fallback(booking, ride, body)
@@ -168,7 +223,7 @@ def propose(booking: Booking, ride: Ride, actor_id: int, body: NewOffer) -> dict
     offer = Offer(**body.model_dump(exclude={"expected_revision"}), fallback=fallback,
                   revision=body.expected_revision + 1, offered_at=utcnow().isoformat())
     history.append(offer)
-    _save(booking, history)
+    save_history(booking, history)
     return offer.receipt()
 
 
@@ -176,9 +231,9 @@ def answer(booking: Booking, ride: Ride, actor_id: int, body: AnswerOffer) -> tu
     expected_actor = ride.driver_id if body.decision == "withdraw" else booking.passenger_id
     if actor_id != expected_actor:
         raise _forbidden()
-    history = _history(booking)
+    history = read_history(booking)
     offer = next((item for item in history if item.offer_id == body.offer_id), None)
-    if offer is None or offer.revision != body.revision or not _same_target(offer, body):
+    if not isinstance(offer, Offer) or offer.revision != body.revision or not _same_target(offer, body):
         raise _stale()
     receipt = {**offer.receipt(), "decision": body.decision}
     if offer.decision is not None:
@@ -187,7 +242,7 @@ def answer(booking: Booking, ride: Ride, actor_id: int, body: AnswerOffer) -> tu
         return receipt, False
 
     _require_stage(booking, ride)
-    if _pending(booking, ride, history) is not offer:
+    if pending_offer(booking, ride, history) is not offer:
         raise _stale()
     accepted = body.decision == "accept"
     if accepted:
@@ -201,5 +256,5 @@ def answer(booking: Booking, ride: Ride, actor_id: int, body: AnswerOffer) -> tu
 
     offer.decision = body.decision
     offer.resolved_at = utcnow().isoformat()
-    _save(booking, history)
+    save_history(booking, history)
     return receipt, accepted

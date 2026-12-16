@@ -94,7 +94,7 @@ internal fun YuldashViewModel.endTripScreen(booking: Int?, fallback: () -> Unit)
 }
 
 /** Sharing can be resumed without repeating boarding or another business status change. */
-@Composable internal fun DriverRideShareButton(bookingId: Int, rideId: Int) {
+@Composable internal fun DriverRideShareButton(bookingId: Int, rideId: Int, landmarkNeeded: Boolean = false) {
     val context = LocalContext.current
     val action = rememberDriverGpsAction(bookingId)
     val scope = rememberCoroutineScope()
@@ -125,7 +125,7 @@ internal fun YuldashViewModel.endTripScreen(booking: Int?, fallback: () -> Unit)
     )
     val currentPending by rememberUpdatedState(pending)
     DisposableEffect(action) { onDispose { DriverGpsActions.fail(currentPending) } }
-    DriverRideShareContent(sharing, busy, failed) {
+    DriverRideShareContent(sharing, busy, failed, landmarkNeeded) {
         if (!busy) {
             busy = true; failed = false
             pending = action.begin(bookingId, rideId) // Canonical DTO ride, never the screen's stub Ride.id.
@@ -136,11 +136,13 @@ internal fun YuldashViewModel.endTripScreen(booking: Int?, fallback: () -> Unit)
     }
 }
 
-@Composable internal fun DriverRideShareContent(sharing: Boolean, busy: Boolean, failed: Boolean, onEnable: () -> Unit) {
+@Composable internal fun DriverRideShareContent(sharing: Boolean, busy: Boolean, failed: Boolean, landmarkNeeded: Boolean = false, onEnable: () -> Unit) {
     AnimatedContent(sharing, transitionSpec = { fadeIn(tween(CanonMotion.QUICK)) togetherWith fadeOut(tween(CanonMotion.QUICK)) }, label = "driver-gps-sharing") { active ->
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-            if (active) Text(appText("Машину видят пассажиры рейса", "Машинаны рейс пассажирҙары күрә"), style = CanonCaption, color = CanonMuted)
-            else {
+            if (active) {
+                if (!landmarkNeeded) Text(appText("Передача геопозиции включена", "Геопозицияны тапшырыу ҡабыҙылған"),
+                    style = CanonCaption, color = CanonMuted)
+            } else {
                 Text(appText("Передавай положение машины пассажирам этого рейса, пока везёшь их.",
                     "Юлсыларҙы алып барған саҡта машинаның урынын ошо рейс пассажирҙарына күрһәт."), style = CanonCaption, color = CanonMuted)
                 if (failed) Text(appText("Не получилось включить передачу. Проверь точный геодоступ и сеть, затем повтори.",

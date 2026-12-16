@@ -5,6 +5,7 @@ import os
 import pathlib
 import tempfile
 import time
+from itertools import count
 
 import pytest
 
@@ -99,6 +100,15 @@ def _sqlite_foreign_keys_on(dbapi_connection, _record):
 def client():
     with TestClient(app) as c:   # триггерит lifespan → init_db
         yield c
+
+
+@pytest.fixture
+def spaced_trip_location_measurements(monkeypatch):
+    """Разводит синтетические замеры на 5 с, оставляя часы окна реальными."""
+    from app.routers import location
+
+    clock = count(step=5.0)
+    monkeypatch.setattr(location, "_measurement_clock", clock.__next__)
 
 
 @pytest.fixture

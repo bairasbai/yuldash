@@ -33,6 +33,7 @@ class KeyboardResizeGuardTest {
         "RequestOfferSheet.kt" to "отклик на заявку — в нижней шторке RequestsFeedScreen, своё окно",
         "MeetingPointSheet.kt" to "место встречи — AppModalBottomSheet со своим окном и imePadding; режим Activity на шторку не действует",
         "RideDeparturePicker.kt" to "выбор времени выезда — AlertDialog, своё окно",
+        "AdminDetourFollowup.kt" to "редактор причины задержки — AlertDialog со своим окном; отступ относится к диалогу",
     )
     private val keyboardInset = Regex("""\.imePadding\(\)|WindowInsets\.ime\b""")
     private val resize = Regex("""(?<!fun )ResizeWindowForKeyboard\(\)""")

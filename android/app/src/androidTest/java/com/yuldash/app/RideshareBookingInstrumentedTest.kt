@@ -8,15 +8,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yuldash.app.data.MeetingPointInput
+import com.yuldash.app.data.RideBookingTiming
 import com.yuldash.app.ui.theme.YuldashTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -49,7 +59,7 @@ class RideshareBookingInstrumentedTest {
         var called = false
         var method = ""
         var amount: Int? = null
-        render(onConfirm = { pickedMethod, pickedAmount, _, _, _, _ ->
+        render(onConfirm = { pickedMethod, pickedAmount, _, _, _, _, _ ->
             called = true
             method = pickedMethod
             amount = pickedAmount
@@ -75,6 +85,89 @@ class RideshareBookingInstrumentedTest {
     @Test fun travelerChoiceWorksInRussianDark() = verifyTravelerChoice(AppLanguage.Ru, true)
     @Test fun travelerChoiceWorksInBashkirLight() = verifyTravelerChoice(AppLanguage.Ba, false)
     @Test fun travelerChoiceWorksInBashkirDark() = verifyTravelerChoice(AppLanguage.Ba, true)
+
+    @Test
+    fun newBookingForAnotherKeepsExactPlacesUntilChoosingRouteStops() = withRidesForPreview {
+        val pickupStop = "Тестовая остановка"
+        val ride = previewRide().copy(
+            waypoints = listOf(pickupStop),
+            directBookingPolicyV52 = true,
+            bookingTiming = RideBookingTiming(requiresManual = false, instantEndsAtMs = null, cutoffUtc = null),
+        )
+        val initialPickup = MeetingPointInput(lat = 52.59, lng = 58.32)
+        val initialDropoff = MeetingPointInput(lat = 52.72, lng = 58.67)
+        var pickup by mutableStateOf<MeetingPointInput?>(initialPickup)
+        var dropoff by mutableStateOf<MeetingPointInput?>(initialDropoff)
+        var detour by mutableStateOf(true)
+        var submittedTraveler: String? = null
+        var submittedMode: String? = null
+        composeRule.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    BookingScreen(
+                        ride = ride,
+                        pickupStop = pickupStop, dropoffStop = ride.to,
+                        ads = emptyList(), adStats = emptyMap(),
+                        onBack = {}, onMessage = {}, onAdImpression = {}, onAdClick = {},
+                        initialForAnother = true,
+                        routeDetour = detour, onRouteDetourChange = { detour = it },
+                        meetPickup = pickup, onMeetPickupChange = { pickup = it },
+                        meetDropoff = dropoff, onMeetDropoffChange = { dropoff = it },
+                        onConfirmRide = { _, _, _, _, _, travelerName, mode ->
+                            submittedTraveler = travelerName
+                            submittedMode = mode
+                        },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Детали поездки").assertIsDisplayed()
+        val form = composeRule.onNode(hasScrollToIndexAction())
+        val traveler = hasSetTextAction() and hasText("Имя пассажира")
+        form.performScrollToNode(traveler)
+        composeRule.onNode(traveler).performTextReplacement("Айгөл")
+        val submit = composeRule.onNodeWithText("Отправить заявку")
+        submit.assertIsNotEnabled()
+        val detourToggle = hasText("Нужен заезд с маршрута") and isToggleable()
+        form.performScrollToNode(detourToggle)
+        composeRule.onNode(detourToggle).assertIsNotEnabled()
+        val routeChoice = hasText("Продолжить с остановками по маршруту")
+        form.performScrollToNode(routeChoice)
+        composeRule.onNodeWithText("$pickupStop → ${ride.to}").assertIsDisplayed()
+        composeRule.runOnIdle {
+            assertEquals(initialPickup, pickup)
+            assertEquals(initialDropoff, dropoff)
+            assertTrue(detour)
+            assertNull(submittedTraveler)
+        }
+
+        composeRule.onNode(routeChoice).performClick()
+        composeRule.runOnIdle {
+            assertNull(pickup)
+            assertNull(dropoff)
+            assertFalse(detour)
+        }
+        submit.assertIsEnabled().performClick()
+        composeRule.runOnIdle {
+            assertEquals("Айгөл", submittedTraveler)
+            assertEquals("manual", submittedMode)
+        }
+    }
+
+    private inline fun withRidesForPreview(block: () -> Unit) {
+        val previous = FeatureFlags.current
+        val wasSettled = FeatureFlags.settled.value
+        val automatic = FeatureFlags.automaticRefreshEnabled
+        // This preview runs before the local API starts. The route snapshot is already supplied.
+        FeatureFlags.setForTest(FeatureSet(setOf(Feature.Rides), known = true, fetchedAtMs = 0L))
+        try {
+            block()
+        } finally {
+            if (previous == FeatureSet.UNKNOWN && !wasSettled) FeatureFlags.coldStartForTest(automatic)
+            else FeatureFlags.setForTest(previous, automatic)
+        }
+    }
 
     private fun verifyTravelerChoice(language: AppLanguage, dark: Boolean) {
         val title = if (language == AppLanguage.Ru) "Еду не я" else "Мин бармайым"
@@ -103,7 +196,7 @@ class RideshareBookingInstrumentedTest {
 
     private fun render(
         language: AppLanguage = AppLanguage.Ru,
-        onConfirm: (String, Int?, Boolean, String, String, String?) -> Unit = { _, _, _, _, _, _ -> },
+        onConfirm: (String, Int?, Boolean, String, String, String?, String?) -> Unit = { _, _, _, _, _, _, _ -> },
     ) {
         composeRule.setContent {
             YuldashTheme {

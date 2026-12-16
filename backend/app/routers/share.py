@@ -683,6 +683,8 @@ def _render_html(p: dict, lang: str) -> str:
         f"Үҙебеҙҙекеләр араһында юллашыу. Юлдашта ас.",
     )
     page_url = f"{SITE_BASE}/r/{p['id']}"
+    pwa_origin = str(settings.rideshare_public_pwa_origin).rstrip("/")
+    pwa_ride_url = f"{pwa_origin}/rides/{p['id']}"
     # Deep-link: если приложение стоит — откроет поездку в нём; иначе уйдёт на скачивание APK.
     intent_url = (
         f"intent://yulbash.ru/r/{p['id']}#Intent;scheme=https;"
@@ -707,6 +709,7 @@ def _render_html(p: dict, lang: str) -> str:
     other_lang_label = _t(lang, "Башҡортса", "Русский")
 
     open_app = _t(lang, "Открыть в приложении", "Ҡушымтала асыу")
+    open_web = _t(lang, "Открыть в браузере", "Браузерҙа асыу")
     download = _t(lang, "Скачать Юлдаш", "Юлдашты йөкләү")
     tagline = _t(lang, "Попутки между своими", "Үҙебеҙҙекеләр араһында юллашыу")
     seats_label = _t(lang, "свободно мест", "буш урын")
@@ -801,6 +804,7 @@ def _render_html(p: dict, lang: str) -> str:
 
   <div class="cta">
     <a class="btn btn-primary" href="{e(intent_url)}">{e(open_app)}</a>
+    <a class="btn btn-ghost" href="{e(pwa_ride_url)}" rel="noreferrer">{e(open_web)}</a>
     <a class="btn btn-ghost" href="{APK_URL}">{e(download)}</a>
   </div>
 

@@ -22,15 +22,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yandex.mapkit.geometry.Point
 
-/** Приглашение соседу. `showPrice = false` — цена места ещё неизвестна (детали брони не загрузились):
- *  лучше без цены, чем со стоимостью всей брони вместо цены места. */
-@Composable
-internal fun bookingRideShareText(ride: Ride, showPrice: Boolean = true): String {
-    val price = if (showPrice) " ${ride.price} ₽." else ""
-    return appText(
-        "Еду ${ride.from} → ${ride.to}, ${ride.timeText()}.$price Поехали вместе в Юлдаше 👇\nhttps://yulbash.ru",
-        "${ride.from} → ${ride.to}, ${ride.timeText()}.$price Әйҙә бергә — Юлдашта 👇\nhttps://yulbash.ru",
-    )
+/** Данные публичной карточки проверяет сервер при открытии ссылки. */
+internal fun publicRideShareText(rideId: Int?, language: AppLanguage): String {
+    val webBase = BuildConfig.YULDASH_WEB_BASE_URL.trimEnd('/')
+    val publicId = rideId?.takeIf { it > 0 } ?: return "Юлдаш\n$webBase"
+    val heading = appTextFor(language, "Поездка в Юлдаше", "Юлдашта сәфәр")
+    val languageQuery = if (language == AppLanguage.Ba) "?lang=ba" else ""
+    return "$heading\n$webBase/r/$publicId$languageQuery"
 }
 
 @Composable

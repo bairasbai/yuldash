@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, text, update
 from sqlmodel import Session, select
 
-from .. import rideshare_disruption, rideshare_pilot_route
+from .. import ride_reschedule, rideshare_disruption, rideshare_pilot_route
 from ..config import settings
 from ..request_segments import LIVE_RESPONSE_STATUSES
 from ..db import get_session
@@ -50,6 +50,7 @@ from ..request_traveler import (
     traveler_booking_fields, traveler_confirmation_required, traveler_offer_version, traveler_request_departure,
 )
 from ..idempotency import IdempotencyKey, validate_key
+from ..rideshare_participation import lock_personal_commitments, require_available_for_another_ride, require_codriver_consent
 from .. import ride_seats            # RS-02 А: места по участкам — единая дверь записи
 from ..geo import snapshot_cached
 from ..safety_logic import GENDER_FEMALE, gender_of
@@ -954,7 +955,11 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
         if bound_ride is None:
             raise herr(403, "Предложить можно только свой рейс", "Тик үҙ рейсыңды ғына тәҡдим итеп була")
         section = _bound_section(session, req, user, bound_ride)
-    else:
+        require_codriver_consent(session, bound_ride, req.passenger_id, None)
+    if rideshare_disruption.is_passenger_category(req.category):
+        lock_personal_commitments(session, user.id)
+        require_available_for_another_ride(session, user.id)
+    if bound_ride is None:
         rideshare_disruption.require_publication(session, user.id, req.category, lock=True)
     # current_price = цена НА СТОЛЕ: пока торга не было, это первое предложение водителя.
     resp = RequestResponse(request_id=request_id, driver_id=user.id, price=body.price,
@@ -1214,7 +1219,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
                   profile: Optional[DriverProfile] = None, trips_count: int = 0,
                   accepted_booking_id: int | None = None, hide_segment: bool = False,
                   traveler_ride: Optional[Ride] = None, publication_restricted: bool = False,
-                  pilot: rideshare_pilot_route.PilotRoute | None = None) -> ResponseOut:
+                  pilot: rideshare_pilot_route.PilotCorridors | None = None) -> ResponseOut:
     """Карточка отклика глазами КОНКРЕТНОГО смотрящего: can_counter/can_accept зависят от того,
     чей сейчас ход. Без этого обе стороны видели бы активные кнопки одновременно и жали их
     вслепую — «принять» свою же цену для торга бессмысленно."""
@@ -1518,6 +1523,7 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
                        "Шарттар үҙгәрҙе. Уларҙы тикшер ҙә яңынан раҫла.", code="response_terms_changed")
     bound_ride, section = None, None
     if resp.ride_id is not None:
+        ride_reschedule.lock_sqlite_ride(session, resp.ride_id)
         bound_ride = session.exec(select(Ride).where(Ride.id == resp.ride_id)
                                   .with_for_update().execution_options(populate_existing=True)).first()
         if bound_ride is None:
@@ -1533,6 +1539,14 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
         )).first() is not None:
             raise herr(409, "У пассажира уже есть бронь в этом рейсе. Сначала разберитесь с ней в чате.",
                        "Юлсының был рейста броне бар инде. Тәүҙә уның тураһында чатта килешегеҙ.")
+        require_codriver_consent(session, bound_ride, req.passenger_id, None)
+    if rideshare_disruption.is_passenger_category(req.category):
+        participants = {resp.driver_id}
+        if traveler is None or not traveler.for_another:
+            participants.add(req.passenger_id)
+        for participant in sorted(participants):
+            lock_personal_commitments(session, participant)
+            require_available_for_another_ride(session, participant)
     if bound_ride is None:
         rideshare_disruption.require_publication(
             session, resp.driver_id, req.category, lock=True, disclose=role == "driver",
@@ -1914,7 +1928,7 @@ def match_rides(request_id: int, response: Response, user: User = Depends(curren
             "matched_to_end": sections[r.id][1] == "",
             "segment_price": seg_prices[r.id],   # пассажир видит цену своего участка до брони
         }) for r in rides_out(rides, session)]
-        out.extend(visible_rides(public_rides_payload(page), user, session))
+        out.extend(visible_rides(public_rides_payload(page), user, session, women_only=req.women_only))
         if len(out) >= FEED_MAX:
             scan.apply(response)
             return out[:FEED_MAX]

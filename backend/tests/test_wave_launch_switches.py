@@ -26,7 +26,7 @@ from app.timeutil import utcnow
 from test_api import _ride
 from test_coupons import _future, _make_active_coupon, _register_active_partner
 
-FLAGS = ("parcels_enabled", "ads_enabled", "business_enabled")
+FLAGS = ("parcels_enabled", "ads_enabled", "business_enabled", "rideshare_codriver_enabled")
 
 
 def _off(monkeypatch, *names):
@@ -65,7 +65,7 @@ def test_сводка_публичная_и_только_флаги(client):
     r = client.get("/config/features")
     assert r.status_code == 200
     data = r.json()
-    assert set(data) == {"rides", "taxi", "courier", "parcels", "ads", "business"}
+    assert set(data) == {"rides", "rideshare_codriver", "taxi", "courier", "parcels", "ads", "business"}
     assert all(isinstance(v, bool) for v in data.values()), data
     assert data["rides"] is True
     # Кеш на клиенте и прокси — минута: включение доходит без обновления приложения.
@@ -78,15 +78,19 @@ def test_сводка_повторяет_флаги_сервера(client, monke
     for name in FLAGS + ("taxi_enabled", "courier_enabled"):
         monkeypatch.setattr(settings, name, False, raising=False)
     assert client.get("/config/features").json() == {
-        "rides": True, "taxi": False, "courier": False,
+        "rides": True, "rideshare_codriver": False, "taxi": False, "courier": False,
         "parcels": False, "ads": False, "business": False,
     }
     monkeypatch.setattr(settings, "ads_enabled", True, raising=False)
     monkeypatch.setattr(settings, "courier_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "rideshare_codriver_enabled", True)
     data = client.get("/config/features").json()
     assert data["ads"] is True and data["courier"] is True
     assert data["parcels"] is False and data["business"] is False and data["taxi"] is False
-    assert data["rides"] is True   # попутки не выключаются никогда
+    assert data["rides"] is True and data["rideshare_codriver"] is True
+    monkeypatch.setattr(settings, "rideshare_enabled", False)
+    data = client.get("/config/features").json()
+    assert data["rides"] is False and data["rideshare_codriver"] is False
 
 
 # ---------------------------------------------------------------------------

@@ -225,8 +225,63 @@ assert(all(tree).filter(n=>n.type?.name==="MeetingPointPicker").every(n=>n.props
 assert.equal(h.calls.length,0);
 console.log("PASS GUEST10 stale availability and owner boundary");
 
+// V5.5 §03: choosing stops explicitly is the only way to convert a detour for another traveler.
+{
+  const props = {
+    ride: { ...ride, direct_booking_policy_v52: true }, onClose() {}, initialSelection: guestSelection,
+    initialGuestOptions: { forAnother: true, routeDetour: true },
+  };
+  const nameInput = current => all(all(current).find(n => n.type === "label" &&
+    all(n).some(item => item.type === "span" && item.props.children === "Имя пассажира")))
+    .find(n => n.type === "input");
+  h.reset(); h.authed = true; h.booking = async () => ({ id: 904, status: "pending" });
+  nameInput(render(Sheet, props)).props.onChange({ target: { value: "Тестовый пассажир" } });
+  tree = render(Sheet, props);
+  assert.equal(button(tree).props.disabled, true);
+  await button(tree).props.onClick();
+  assert.equal(h.calls.length, 0);
+  tree = render(Sheet, props);
+  assert.deepEqual(all(tree).filter(n => n.type?.name === "MeetingPointPicker").map(n => n.props.value),
+    [guestSelection.meeting, guestSelection.alighting]);
+
+  const chooseStops = all(tree).find(n => n.type === "button" &&
+    n.props.children === "Продолжить с остановками по маршруту");
+  assert.ok(chooseStops);
+  chooseStops.props.onClick();
+  assert.equal(h.calls.length, 0);
+  tree = render(Sheet, props);
+  assert.equal(nameInput(tree).props.value, "Тестовый пассажир");
+  assert.equal(button(tree).props.disabled, false);
+  await button(tree).props.onClick();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].traveler_name, "Тестовый пассажир");
+  assert.equal(h.calls[0].pickup_stop, guestSelection.pickupStop);
+  assert.equal(h.calls[0].dropoff_stop, guestSelection.dropoffStop);
+  assert.equal(h.calls[0].route_detour, undefined);
+  assert.equal(h.calls[0].meeting, undefined);
+  assert.equal(h.calls[0].alighting, undefined);
+
+  h.reset(); h.authed = true;
+  tree = render(Sheet, { ...props, initialGuestOptions: { routeDetour: true } });
+  assert.equal(button(tree).props.disabled, false);
+  await button(tree).props.onClick();
+  assert.equal(h.calls[0].route_detour, true);
+  assert.equal(h.calls[0].traveler_name, undefined);
+  assert.deepEqual(h.calls[0].meeting, guestSelection.meeting);
+
+  for (const policyEnabled of [true, false]) {
+    h.reset(); h.authed = false;
+    tree = render(Sheet, { ...props, ride: { ...ride, direct_booking_policy_v52: policyEnabled } });
+    assert.equal(button(tree).props.disabled, true);
+    await button(tree).props.onClick();
+    assert.equal(h.routes.length, 0);
+    assert.equal(guestStorage.size, 0);
+  }
+}
+console.log("PASS V5.5 §03 detour for another blocked; explicit stops and own detour remain available");
+
 // A mounted sheet cannot seed B from A's already enriched ride prop.
-h.reset();h.generation="account-A";
+h.reset();h.authed=true;h.generation="account-A";
 tree=render(Sheet,{ride:matchedRide,onClose(){},initialSelection:{...guestSelection,pickupStop:"Акъяр",dropoffStop:"Сибай"}});runEffects();
 assert.equal(byName(tree,"PickupStopChoice").props.picked,"Акъяр");
 assert.equal(byName(tree,"DropoffStopChoice").props.picked,"Сибай");

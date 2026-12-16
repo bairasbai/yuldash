@@ -31,8 +31,10 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 from sqlmodel import Session
 
+from app.config import Settings, settings
 from app.db import engine
 from app.models import Ride, UserRole
 
@@ -114,6 +116,32 @@ def test_обычная_поездка_на_странице_осталась(cl
     assert "Баймак" in ответ.text and "Сибай" in ответ.text, (
         "публичная страница перестала показывать маршрут — делиться нечем"
     )
+
+
+@pytest.mark.parametrize(("lang", "label"), [("ru", "Открыть в браузере"), ("ba", "Браузерҙа асыу")])
+def test_public_ride_opens_in_browser_without_forwarding_request_data(client, user_factory, monkeypatch, lang, label):
+    configured = Settings(_env_file=None, rideshare_public_pwa_origin="http://127.0.0.1:47001/")
+    monkeypatch.setattr(settings, "rideshare_public_pwa_origin", configured.rideshare_public_pwa_origin)
+    driver = user_factory("Водитель тестового рейса", role=UserRole.driver)
+    ride_id = _ride(client, driver)
+    response = client.get(
+        f"/r/{ride_id}", params={"lang": lang, "return": "https://outside.example.test/", "token": "synthetic"},
+        headers={"Host": "outside.example.test"},
+    )
+    assert response.status_code == 200
+    pwa_link = f'href="http://127.0.0.1:47001/rides/{ride_id}" rel="noreferrer">{label}</a>'
+    assert pwa_link in response.text
+    assert "outside.example.test" not in response.text
+    assert "synthetic" not in response.text
+
+
+@pytest.mark.parametrize("origin", [
+    "http://example.test", "https://user@example.test", "https://example.test/path",
+    "https://example.test/?next=1", "https://example.test/#fragment", "javascript:alert(1)",
+])
+def test_public_pwa_origin_requires_a_trusted_base(origin):
+    with pytest.raises(ValidationError, match="rideshare_public_pwa_origin"):
+        Settings(_env_file=None, rideshare_public_pwa_origin=origin)
 
 
 # ---------------------------------------------------------------------------

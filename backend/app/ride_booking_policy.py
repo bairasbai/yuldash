@@ -1,6 +1,6 @@
 """V5.2 timing rules for direct rideshare bookings."""
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 from .config import settings
 from .errors import herr
@@ -23,7 +23,10 @@ PICKUP_TIME_MISSING = (
     "Йөрөтөүсе был туҡталышта ултырыу ваҡытын әле күрһәтмәгән.",
 )
 SEATS_TAKEN = (409, "Свободных мест для этой заявки уже нет.", "Был заявка өсөн буш урындар юҡ инде.")
+MODE_CHANGED = (409, "Условия бронирования изменились. Проверь их и подтверди ещё раз.",
+                "Бронләү шарттары үҙгәрҙе. Уларҙы тикшер ҙә тағы раҫла.")
 FINAL_REFUSALS = {
+    "booking_mode_changed": MODE_CHANGED,
     "manual_booking_ride_departed": RIDE_ALREADY_DEPARTED,
     "manual_booking_window_closed": WINDOW_CLOSED,
     "manual_booking_pickup_required": PICKUP_REQUIRED,
@@ -65,6 +68,35 @@ def needs_manual_confirmation(ride: Ride, now: datetime, *, passenger_needs_revi
         prior_evening = datetime.combine(local_departure.date() - timedelta(days=1), time(22))
         return local_now(now) >= prior_evening
     return False
+
+
+def booking_mode(ride: Ride, now: datetime, *, passenger_needs_review: bool = False) -> str | None:
+    if not uses_v52_policy(ride):
+        return None
+    return "manual" if needs_manual_confirmation(ride, now, passenger_needs_review=passenger_needs_review) else "instant"
+
+
+def public_booking_timing(ride: Ride, now: datetime) -> dict:
+    """Public route-only policy; request options remain private and are checked on POST."""
+    if not uses_v52_policy(ride):
+        return dict(requires_manual_confirmation=None, instant_booking_ends_at=None, booking_server_at=None)
+    local_departure = local_now(ride.depart_at)
+    boundary = None
+    if time(5) <= local_departure.time() < time(8, 30):
+        local_boundary = datetime.combine(local_departure.date() - timedelta(days=1), time(22))
+        boundary = local_boundary - (local_now(now) - now)
+
+    def wire(value: datetime | None) -> str | None:
+        return value.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z") if value is not None else None
+
+    return dict(requires_manual_confirmation=needs_manual_confirmation(ride, now, passenger_needs_review=False),
+                instant_booking_ends_at=wire(boundary), booking_server_at=wire(now))
+
+
+def mode_changed(ride: Ride, now: datetime, *, passenger_needs_review: bool = False):
+    return herr(*MODE_CHANGED, code="booking_mode_changed",
+                booking_mode=booking_mode(ride, now, passenger_needs_review=passenger_needs_review),
+                **public_booking_timing(ride, now))
 
 
 def manual_request_deadline(ride: Ride, pickup_stop: str | None, now: datetime, entry=None) -> datetime:

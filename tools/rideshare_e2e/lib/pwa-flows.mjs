@@ -1,7 +1,8 @@
 // Real-UI PWA flows used by the scenarios. Each step clicks/types like a person; no API shortcuts.
 import { PWA, shot, sleep, log } from "./pwa.mjs";
 
-const exactLabel = (value) => new RegExp("^" + value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$");
+const escapeLabel = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const exactLabel = (value) => new RegExp("^" + escapeLabel(value) + "$");
 
 export const vis = (loc) => loc.filter({ visible: true });
 export async function click(page, loc, what) { await vis(loc).first().waitFor({ timeout: 20000 }); await vis(loc).first().click(); log("pwa.click", { what }); }
@@ -15,11 +16,14 @@ export async function navTab(page, name) {
 }
 
 /** Pick a city/stop from the suggestion list of the N-th field with the given placeholder. */
-export async function pickPlace(page, inputLoc, query, name) {
+export async function pickPlace(page, inputLoc, query, name, district) {
   const input = vis(inputLoc).first();
   await input.click();
   await input.fill(query);
-  const opt = page.locator(".city-field__item").filter({ has: page.locator(".city-field__name", { hasText: exactLabel(name) }) });
+  let opt = page.locator(".city-field__item").filter({ has: page.locator(".city-field__name", { hasText: exactLabel(name) }) });
+  if (district) {
+    opt = opt.filter({ has: page.locator(".city-field__sub", { hasText: new RegExp(escapeLabel(district) + "$") }) });
+  }
   await vis(opt).first().waitFor({ timeout: 15000 });
   await vis(opt).first().click();
   log("pwa.pick", { query, name });
@@ -32,7 +36,7 @@ export function localInput(date) {
   return t.toISOString().slice(0, 16);
 }
 
-export async function publishRide(page, { from, to, pickupChip, departAt, seats, price, stops = [], beforePublish }) {
+export async function publishRide(page, { from, to, pickupChip, departAt, seats, price, stops = [], beforePublish, afterSubmit }) {
   await navTab(page, "Профиль");
   await click(page, page.getByText("Я водитель", { exact: true }), "profile → driver cabinet");
   await page.waitForURL(/\/driver$/);
@@ -41,6 +45,11 @@ export async function publishRide(page, { from, to, pickupChip, departAt, seats,
   await click(page, btn(page, /^Опубликовать маршрут$|^Создать поездку/), "publish entry");
   await page.waitForURL(/create-ride/);
   await sleep(800);
+  const newPublication = page.getByRole("button", { name: "Начать новую публикацию", exact: true });
+  if (await newPublication.isVisible()) {
+    await newPublication.click();
+    await newPublication.waitFor({ state: "hidden" });
+  }
   // A stale draft may bring stop rows of a previous ride (see finding PWA-DRAFT); start clean.
   const stale = await vis(btn(page, /^Убрать$/)).count();
   if (stale) log("pwa.publish.stale_stop_rows", { count: stale });
@@ -64,6 +73,10 @@ export async function publishRide(page, { from, to, pickupChip, departAt, seats,
   await beforePublish?.();
   await shot(page, `${page._tag || "pwa"}-publish-form.png`);
   await click(page, btn(page, /^Опубликовать$/), "publish");
+  if (afterSubmit) {
+    await afterSubmit();
+    return;
+  }
   await page.getByText("Поездка опубликована").first().waitFor({ timeout: 20000 });
   log("pwa.published", { from, to, stops, seats, price });
 }
@@ -74,7 +87,7 @@ export async function dismissInstall(page) {
 }
 
 /** Passenger: search the feed by two stops (sheet pickers), reveal unverified drivers, open the card. */
-export async function searchRide(page, { from, to, routeText, cardText = null }) {
+export async function searchRide(page, { from, to, routeText, cardText = null, districts = [] }) {
   await navTab(page, "Карта");
   await dismissInstall(page);
   // The feed block (with its filters) appears after the first feed load; reload once if it lags.
@@ -82,12 +95,16 @@ export async function searchRide(page, { from, to, routeText, cardText = null })
     log("pwa.search.reload", { reason: "feed filters not rendered in 10s" });
     await page.reload({ waitUntil: "domcontentloaded" }); await sleep(3000); await dismissInstall(page);
   }
-  await click(page, btn(page, /^Откуда/), "from picker");
-  await click(page, page.locator(".sheet button").filter({ hasText: exactLabel(from) }), `from ${from}`);
-  await click(page, btn(page, /^Готово$/), "done");
-  await click(page, btn(page, /^Куда/), "to picker");
-  await click(page, page.locator(".sheet button").filter({ hasText: exactLabel(to) }), `to ${to}`);
-  await click(page, btn(page, /^Готово$/), "done");
+  for (const [chip, place, district] of [[/^Откуда/, from, districts[0]], [/^Куда/, to, districts[1]]]) {
+    await click(page, btn(page, chip), "open route endpoint picker");
+    const offered = page.locator(".sheet button").filter({ hasText: exactLabel(place) });
+    if (await vis(offered).count()) {
+      await click(page, offered, `select ${place}`);
+    } else {
+      await pickPlace(page, page.getByPlaceholder("Начни вводить название"), place, place, district);
+    }
+    await click(page, btn(page, /^Готово$/), "done");
+  }
   await sleep(1200);
   const showAll = vis(btn(page, /^Показать$/));
   if (await showAll.count()) await showAll.first().click();

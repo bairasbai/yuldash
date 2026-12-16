@@ -11,6 +11,8 @@ from app import idempotency
 from app.command_fingerprint import parse_body, wire_fingerprint
 from app.db import engine
 from app.models import Booking, CommandReceipt, Notification, Ride, TripShare, UserRole
+from app.rideshare_detour_cover_models import DetourShortfallCoverConsent
+from app.rideshare_detour_owner_models import DetourOwnerResponse
 from test_command_trip_transitions import _family_share, trip
 
 
@@ -30,9 +32,23 @@ def _action(scope, trip):
         "booking.create": (passenger, "/bookings/commands/v1", ride, {"ride_id": ride, "seats": 1}),
         "booking.confirm": (driver, booking_path + "/confirm", booking, None),
         "booking.cancel": (passenger, booking_path + "/cancel", booking, {"reason": ""}),
+        "booking.detour_shortfall_cancel": (passenger, booking_path + "/cancel-detour-shortfall", booking, {
+            "terms_key": "a" * 64,
+        }),
+        "booking.detour_shortfall_junction": (passenger, booking_path + "/choose-detour-shortfall-junction", booking, {
+            "terms_key": "a" * 64, "side": "pickup",
+        }),
+        "booking.detour_shortfall_cover": (passenger, booking_path + "/accept-detour-shortfall-cover", booking, {
+            "terms_key": "a" * 64, "total_rubles": 10,
+        }),
         "booking.no_show": (driver, booking_path + "/no-show", booking, None),
         "booking.driver_status": (driver, booking_path + "/driver-status", booking, {"status": "arriving"}),
         "booking.trip_status": (passenger, booking_path + "/trip-status", booking, {"status": "arrived"}),
+        "booking.detour_owner_response": (passenger, f"/bookings/{booking}/detour/owner-response/commands/v1", booking, {
+            "kind": "dropoff", "proposal_id": "synthetic-proposal", "proposal_version": 1,
+            "boarding_at": "2030-01-02T09:00:00Z", "outcome": "cannot_verify",
+            "contacted_traveler": False, "expected_owner_response_version": 0, "expected_detour_revision": None,
+        }),
         "booking.card_confirm": (passenger, booking_path + "/card-confirm", booking, {
             "amount_kop": 30_000, "paid_revision": 0, "card_revision": 0,
             "recipient_version": "a" * 32, "driver_consent_at": "2030-01-02T09:00:00Z",
@@ -50,6 +66,8 @@ def _state():
             session.exec(select(Ride.id, Ride.status, Ride.seats_left, Ride.leg_free).order_by(Ride.id)).all(),
             session.exec(select(Booking.id, Booking.status, Booking.driver_phase, Booking.seats).order_by(Booking.id)).all(),
             session.exec(select(Notification.id).order_by(Notification.id)).all(),
+            session.exec(select(DetourOwnerResponse.key_hash).order_by(DetourOwnerResponse.key_hash)).all(),
+            session.exec(select(DetourShortfallCoverConsent.terms_key).order_by(DetourShortfallCoverConsent.terms_key)).all(),
             session.exec(select(CommandReceipt.id, CommandReceipt.state).order_by(CommandReceipt.id)).all(),
         )
 

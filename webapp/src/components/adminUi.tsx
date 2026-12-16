@@ -117,9 +117,11 @@ export function SmallAvatar({ src, name, size = 42, onError }: {
 }
 
 /** NearbyFilterChip: пилюля с иконкой 15 и надписью 12 Bold; активная — CanonGreen2 с белым. */
-export function NearbyChip({ icon, label, active, onClick }: { icon: ReactNode; label: string; active: boolean; onClick: () => void }) {
+export function NearbyChip({ icon, label, active, onClick, disabled }: {
+  icon: ReactNode; label: string; active: boolean; onClick: () => void; disabled?: boolean;
+}) {
   return (
-    <button type="button" aria-pressed={active} className={"fchip" + (active ? " is-on" : "")} onClick={onClick}>
+    <button type="button" aria-pressed={active} className={"fchip" + (active ? " is-on" : "")} onClick={onClick} disabled={disabled}>
       <span className="fchip__icon" aria-hidden>{icon}</span>
       {label}
     </button>

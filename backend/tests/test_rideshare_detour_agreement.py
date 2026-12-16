@@ -63,6 +63,103 @@ def _submission_cutoff(ride_id: int, minutes: int) -> datetime:
         return session.get(Ride, ride_id).depart_at - timedelta(minutes=minutes)
 
 
+@pytest.mark.parametrize(("kind", "stop_name"), [("pickup", "Ургаза"), ("dropoff", "Бурибай")])
+def test_existing_booking_for_another_does_not_allow_a_new_detour_proposal(client, trip, kind, stop_name):
+    driver, passenger, ride_id, bid, _ = trip
+    _confirm(client, driver, bid)
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.traveler_name = "Тестовый пассажир"
+        stop = stop_point(session.get(Ride, ride_id), stop_name)
+        initial = booking.status, booking.meet_proposal, booking.meet_version, booking.meet_changes
+        session.commit()
+
+    result = _propose(client, passenger, bid, {"lat": stop.lat, "lng": stop.lng}, kind=kind, fallback=stop_name)
+    assert result.status_code == 409, result.text
+    assert result.json()["detail"]["code"] == "booking_traveler_detour_unavailable"
+    state = client.get(f"/bookings/{bid}/detour", headers=passenger["auth"])
+    assert state.status_code == 200 and state.json()["request_fallbacks"] == {}
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert (booking.status, booking.meet_proposal, booking.meet_version, booking.meet_changes) == initial
+
+
+@pytest.mark.parametrize(("kind", "stop_name"), [("pickup", "Ургаза"), ("dropoff", "Бурибай")])
+def test_pending_detour_for_another_can_be_retried_but_cannot_be_agreed(client, trip, monkeypatch, kind, stop_name):
+    driver, passenger, rid, bid, _ = trip
+    _confirm(client, driver, bid)
+    with Session(engine) as session:
+        stop = stop_point(session.get(Ride, rid), stop_name)
+        point = {"lat": stop.lat, "lng": stop.lng}
+    options = {"kind": kind, "fallback": stop_name}
+    assert _propose(client, passenger, bid, point, **options).status_code == 200
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.traveler_name = "Тестовый пассажир"
+        original_pending = booking.meet_proposal
+        session.commit()
+
+    duplicate = _propose(client, passenger, bid, point, **options)
+    assert duplicate.status_code == 200 and duplicate.json()["already"] is True
+    replacement = _propose(client, passenger, bid, point, version=1, proposal_id="new-detour", **options)
+    assert replacement.status_code == 409
+    assert replacement.json()["detail"]["code"] == "booking_traveler_detour_unavailable"
+
+    monkeypatch.setattr(settings, "rideshare_detour_address_measurement_enabled", True)
+    monkeypatch.setattr(meeting, "_measure_pending_detour", lambda *_: pytest.fail("Should not measure a forbidden detour"))
+    answer = _agree(client, driver, bid)
+    assert answer.status_code == 409
+    assert answer.json()["detail"]["code"] == "booking_traveler_detour_unavailable"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.meet_proposal == original_pending and booking.meet_version == booking.meet_changes == 1
+        assert not booking.detour_agreements_json
+
+    declined = client.post(f"/bookings/{bid}/meeting-point/answer", headers=driver["auth"], json={
+        "proposal_id": "detour-1", "base_version": 1, "accept": False,
+    })
+    assert declined.status_code == 200 and declined.json()["meeting_proposal"] is None
+
+
+def test_already_agreed_detour_for_another_keeps_the_terms_and_exact_answer(client, trip):
+    driver, passenger, _, bid, point = trip
+    _confirm(client, driver, bid)
+    assert _propose(client, passenger, bid, point).status_code == 200
+    assert _agree(client, driver, bid).status_code == 200
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.traveler_name = "Тестовый пассажир"
+        original_terms = booking.detour_agreements_json
+        session.commit()
+
+    repeated = _agree(client, driver, bid)
+    assert repeated.status_code == 200 and repeated.json()["already"] is True
+    state = client.get(f"/bookings/{bid}/detour", headers=passenger["auth"])
+    assert state.json()["agreements"]["pickup"]["proposal_id"] == "detour-1"
+    assert state.json()["request_fallbacks"] == {}
+    with Session(engine) as session:
+        assert session.get(Booking, bid).detour_agreements_json == original_terms
+
+
+def test_detour_answer_rechecks_passenger_after_measurement(client, trip, monkeypatch):
+    driver, passenger, _, bid, point = trip
+    _confirm(client, driver, bid)
+    assert _propose(client, passenger, bid, point).status_code == 200
+    monkeypatch.setattr(settings, "rideshare_detour_address_measurement_enabled", True)
+
+    def change_booking_while_measuring(session, _ride, booking, _consent):
+        booking.traveler_name = "Тестовый пассажир"
+        session.commit()
+
+    monkeypatch.setattr(meeting, "_measure_pending_detour", change_booking_while_measuring)
+    answer = _agree(client, driver, bid)
+    assert answer.status_code == 409
+    assert answer.json()["detail"]["code"] == "booking_traveler_detour_unavailable"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.meet_proposal and booking.meet_version == 1 and not booking.detour_agreements_json
+
+
 @pytest.mark.parametrize("kind,fallback", [("pickup", "Ургаза"), ("dropoff", "Бурибай")])
 @pytest.mark.parametrize("offset,expected", [(-1, 200), (0, 200), (1, 409)])
 def test_detour_request_deadline_is_inclusive(client, trip, monkeypatch, kind, fallback, offset, expected):

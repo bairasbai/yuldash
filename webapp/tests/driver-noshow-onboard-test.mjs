@@ -5,7 +5,7 @@
 // «в пути» не принимает (409). С 18.10.2026 «Не пришёл» — это DriverNoShow (срок от сервера и вопрос
 // «Точно?»; его проверяет driver-noshow-wait-test.mjs): здесь видно, КОМУ он достаётся и что в него
 // уходит. Исполняем настоящий компонент; заменены только хуки React, язык, сеть, DriverBoarding
-// (driver-marks-boarding-test.mjs) и DriverNoShow.
+// (driver-marks-boarding-test.mjs), DriverNoShow и отдельная карточка отказа от заезда.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
@@ -25,13 +25,16 @@ const modules = {
     export const beginDriverClick=(id,rideId,closing)=>({id,rideId,closing});
     export const finishDriverClick=(ticket,accepted)=>{if(ticket)h.gpsDone.push({ticket,accepted});};
     export const emitDriverAction=()=>{}, onDriverAction=()=>()=>{}, onDriverRideTerminal=()=>()=>{}, installDriverClickHandler=()=>{};`,
-  client: `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} }; globalThis.__drvPax.ApiError=ApiError; export const getSessionGeneration=()=>"fixture"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
+  client: `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} }; globalThis.__drvPax.ApiError=ApiError; export const getSessionGeneration=()=>"fixture";
+    export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
+    export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
   bookings: `const h=globalThis.__drvPax; export const fetchDriverBookings=()=>{h.fetches++;return Promise.resolve(h.rows)}; export const markArriving=id=>{h.arrivings.push(id);return Promise.resolve({ok:true,driver_phase:'arriving'})}; export const rateBooking=()=>Promise.resolve(); export const answerMeetingPoint=async()=>({});`,
   states: `export const LoadingList='loading';`,
   icons: `export const IconProfile='icon'; export const IconStar='icon';`,
   card: `export default 'FileIncidentCard';`,
   boarding: `export default 'DriverBoarding';`,
   noshow: `export default 'DriverNoShow';`,
+  driverDetourRefusal: `export const DriverDetourRefusal=()=>null;`,
   cabinet: `export const SectionHeader='SectionHeader';`,
 };
 
@@ -56,6 +59,7 @@ const result = await build({
           : p.endsWith("/FileIncidentCard") ? "card"
           : p.endsWith("/DriverBoarding") ? "boarding"
           : p.endsWith("/DriverNoShow") ? "noshow"
+          : p.endsWith("/DriverDetourRefusal") ? "driverDetourRefusal"
           : p.endsWith("/cabinetUi") ? "cabinet"
           : null;
         return key ? { path: key, namespace: "mock" } : null;

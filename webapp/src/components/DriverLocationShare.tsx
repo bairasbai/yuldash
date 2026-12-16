@@ -60,7 +60,7 @@ export default function DriverLocationShare({ bookingId, rideId, inTransit }: { 
       </p>
     );
   }
-  const problem = state === "denied" || state === "unavailable" || state === "unsupported";
+  const problem = state === "denied" || state === "unavailable" || state === "unsupported" || state === "poor-quality";
   const text =
     !state || state === "ended"
       ? appText(
@@ -79,14 +79,19 @@ export default function DriverLocationShare({ bookingId, rideId, inTransit }: { 
         )
       : state === "sharing"
         ? appText(
-            "Машину видят пассажиры этого рейса, пока открыта поездка или кабинет водителя.",
-            "Сәфәр йәки йөрөтөүсе кабинеты асыҡ саҡта, был рейстың пассажирҙары машинаңды күрә."
+            "Передача места включена, пока открыта поездка или кабинет водителя.",
+            "Сәфәр йәки йөрөтөүсе кабинеты асыҡ саҡта, урынды ебәреү ҡабыҙылған."
           )
         : state === "reconnecting"
           ? appText(
               "Нет связи с сервером — точка уйдёт, когда связь вернётся.",
               "Сервер менән бәйләнеш юҡ — бәйләнеш ҡайтҡас, урының китер."
             )
+          : state === "poor-quality"
+            ? appText(
+                "Геопозиция неточная. Напиши ориентир в чате.",
+                "Геопозиция теүәл түгел. Ориентирҙы чатта яҙ."
+              )
           : state === "denied"
             ? appText(
                 "Доступ к месту закрыт. Разреши геолокацию для сайта в настройках браузера, затем нажми «Включить передачу места».",

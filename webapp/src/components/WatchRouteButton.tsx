@@ -30,6 +30,7 @@ export default function WatchRouteButton({ route }: { route: WatchRoute }) {
 
 function SignedInWatchButton({ owner, route }: { owner: WatchOwner; route: WatchRoute }) {
   const { appText } = useLang();
+  const navigate = useNavigate();
   const [phase, setPhase] = useState<"loading" | "load-error" | "ready">("loading");
   const [reload, setReload] = useState(0);
   const [watch, setWatch] = useState<RouteWatch>();
@@ -40,6 +41,7 @@ function SignedInWatchButton({ owner, route }: { owner: WatchOwner; route: Watch
   const recovery = useRef<{ removedId?: number; createdId?: number }>();
   const { from, to, day } = route;
   const { generation, userId } = owner;
+  const alreadyNotified = watch?.notify_once === true && !!watch.last_notified_at;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -115,11 +117,24 @@ function SignedInWatchButton({ owner, route }: { owner: WatchOwner; route: Watch
       )}
       {phase === "ready" && (
         <>
-          {watch && <span role="status">{appText("Следим", "Күҙәтәбеҙ")} · {watch.from_city} → {watch.to_city}</span>}
+          {watch && (
+            <span role="status">
+              {alreadyNotified ? appText("Уже сообщили", "Хәбәр ебәрелде") : appText("Следим", "Күҙәтәбеҙ")}
+              {" · "}{watch.from_city} → {watch.to_city}
+            </span>
+          )}
           <button type="button" className="btn-ghost" disabled={busy} onClick={toggle}>
-            {busy ? appText("Сохраняем…", "Һаҡлайбыҙ…") : watch ? appText("Не следить", "Күҙәтмәҫкә") :
-              appText("Следить за маршрутом", "Маршрутты күҙәтергә")}
+            {busy ? appText("Сохраняем…", "Һаҡлайбыҙ…") :
+              alreadyNotified ? appText("Удалить подписку", "Яҙылыуҙы юйыу") :
+                watch ? appText("Не следить", "Күҙәтмәҫкә") : appText("Следить за маршрутом", "Маршрутты күҙәтергә")}
           </button>
+          {day && !watch && (
+            <button type="button" className="btn-ghost" disabled={busy} onClick={() => {
+              if (!mutation.current && isAccountSession(owner)) navigate(routeWatchPath(route));
+            }}>
+              {appText("Настроить уведомления", "Хәбәрҙәрҙе көйләү")}
+            </button>
+          )}
         </>
       )}
       {error && <p role="alert">{error}</p>}

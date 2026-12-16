@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from typing import Literal, Sequence
 
+from sqlalchemy import or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select, update
@@ -14,7 +15,7 @@ from .config import settings
 from .features import delivery_categories_when_open
 from .models import Notification, Ride, RideStatus, RouteWatch, User
 from .rideshare_pilot_route import active_policy
-from .route_watch_models import RouteWatchEvent, RouteWatchNotice
+from .route_watch_models import RouteWatchEvent, RouteWatchNotice, RouteWatchOneShot
 from .timeutil import RIDE_PAST_GRACE_HOURS, local_date, utcnow
 
 
@@ -27,6 +28,9 @@ RIDE_WATCH_KINDS = ("rides", "both")
 class GroupKey:
     kind: Literal["recurrence", "series"]
     value: str
+
+    def digest(self, driver_id: int) -> str:
+        return _key(driver_id, self.kind, self.value)
 
 
 def _key(*parts: str | int) -> str:
@@ -50,7 +54,7 @@ def enqueue_route_watch(
     rows = (ride, *siblings)
     if any(row.id is None or row.driver_id != ride.driver_id for row in rows):
         raise ValueError("All route-watch events must refer to rides of the same driver")
-    group = _key(ride.driver_id, group_key.kind, group_key.value) if group_key is not None else None
+    group = group_key.digest(ride.driver_id) if group_key is not None else None
     now = utcnow()
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     table = RouteWatchEvent.__table__
@@ -107,6 +111,13 @@ def _watches(now: datetime):
     return select(RouteWatch).where(
         RouteWatch.expires_at > now, RouteWatch.watch_kind.in_(RIDE_WATCH_KINDS),
     )
+
+
+def _watches_with_available_delivery(now: datetime):
+    return _watches(now).where(or_(
+        RouteWatch.last_notified_at.is_(None),
+        RouteWatch.id.not_in(select(RouteWatchOneShot.watch_id)),
+    ))
 
 
 def _matching_rides(session: Session, watch: RouteWatch, rides: Sequence[Ride],
@@ -167,7 +178,9 @@ def _announce_watch(bind, group: EventGroup, watch_id: int, now: datetime, entry
             session.execute(update(RouteWatch).where(RouteWatch.id == watch_id).values(
                 last_notified_at=RouteWatch.last_notified_at,
             ))
-        watch = session.exec(_watches(now).where(RouteWatch.id == watch_id).with_for_update()).first()
+        watch = session.exec(
+            _watches_with_available_delivery(now).where(RouteWatch.id == watch_id).with_for_update()
+        ).first()
         if watch is None or (watch.last_notified_at is not None and watch.last_notified_at + NOTICE_INTERVAL > now):
             return None
         rides = _rides(session, [event.ride_id for event in session.exec(group.pending())], now)
@@ -221,7 +234,7 @@ def _reschedule(bind, group: EventGroup, now: datetime, entry: dict) -> None:
             blocked = blocked_user_ids(session, rides[0].driver_id)
             notified = _notified_pairs(session, [ride.id for ride in rides])
             fits = {}
-            for watch in session.exec(_watches(now)):
+            for watch in session.exec(_watches_with_available_delivery(now)):
                 outstanding = [ride for ride in rides if (watch.id, ride.id) not in notified]
                 matched = _matching_rides(session, watch, outstanding, entry, blocked, fits)
                 due = now + RETRY_DELAY
@@ -258,7 +271,7 @@ def dispatch_event(bind, event_id: int, *, now: datetime | None = None) -> list[
             blocked = blocked_user_ids(session, rides[0].driver_id)
             seen = _notified_pairs(session, [ride.id for ride in rides])
             fits = {}
-            for watch in session.exec(_watches(now).order_by(RouteWatch.id)):
+            for watch in session.exec(_watches_with_available_delivery(now).order_by(RouteWatch.id)):
                 eligible = [ride for ride in rides if (watch.id, ride.id) not in seen]
                 if _matching_rides(session, watch, eligible, entry, blocked, fits):
                     watch_ids.append(watch.id)

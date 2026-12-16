@@ -1,0 +1,56 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.3 §3, правило 4",
+  "scope": "Серверный отказ от согласованного заезда и самостоятельная сборка PWA",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "candidate": "d8f287daa31483efdce68cd6755329719f114332",
+  "backend_tree": "924621862bdf490495708e25377500c3867ea7f8",
+  "pwa_tree": "f815bd6a47e54fd1e0b2d7f3cf6a7e38292f7617",
+  "postgres": {
+    "database": "qa_driver_refusal",
+    "migration": "ek_detour_cover_consent",
+    "passed": 114,
+    "skipped": 0,
+    "warnings": 2,
+    "closed_port": 59478,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule4-driver-refusal-pg-2/pytest.log",
+        "sha256": "d28d2e53362a21b251af390cec24c5dbac633ac171b5693a2bc1903aafe55be4"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule4-driver-refusal-pg-2/migrate.log",
+        "sha256": "29f64ade52fb8f71010e848422afa504cb393dc8e6102a702ea494eda2eb739d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule4-driver-refusal-pg-2/processes.log",
+        "sha256": "92589a129f501eba76292fcd0c6d01d2f4678392a4cae32b527e7c0edfb6a373"
+      }
+    ]
+  },
+  "pwa": {
+    "typescript_exit": 0,
+    "vite_exit": 0,
+    "suites": 182,
+    "checks": 3375,
+    "index_sha256": "5a1b701396401a30aa4e59214dc7d3e1c08df13817399900241ba6a0510f7bb2",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule4-driver-refusal-pwa-artifacts-3/build-exit.log",
+        "sha256": "c4faf7a16fe44afb4a27ef943a0f3f42460036e8abb4e45e9050d1f2e03f0832"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule4-driver-refusal-pwa-artifacts-3/check.log",
+        "sha256": "fe2dacc68ed0486ea725beb56ce5342800e6d8d1ed349ba2bfea4947ea3050a8"
+      }
+    ]
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Сервер принят независимо на свежей PostgreSQL. Исправлена первая ошибка чтения PWA. Обе смешанные связки проходят отдельно."
+  },
+  "limits": [
+    "Смена владельца, взаимная блокировка и все варианты банковских обязательств сверены по серверному коду. В PostgreSQL отдельно проверены признак оплаты и отзыв эпохи входа.",
+    "Для полевого отката после первой записи отказа требуется версия, читающая новый подтип истории. У совместимой версии отключение флагом сохраняет ранее записанные квитанции."
+  ]
+}

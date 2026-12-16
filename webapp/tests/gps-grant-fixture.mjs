@@ -35,7 +35,7 @@ export function gpsRig() {
     newId:()=>"synthetic-grant-"+(++r.ids),observePermission(fn){r.permission=fn;return ()=>{if(r.permission===fn)r.permission=null;};},...clock
   });
   r.frames=()=>r.sockets.flatMap(s=>s.sent.filter(frame=>frame.type==="loc"));
-  r.fix=(lat=52.7,lng=58.6)=>r.watches.at(-1)?.ok({coords:{latitude:lat,longitude:lng,heading:null}});
+  r.fix=(lat=52.7,lng=58.6,accuracy=15)=>r.watches.at(-1)?.ok({coords:{latitude:lat,longitude:lng,heading:null,accuracy}});
   r.openSocket=()=>{const socket=r.sockets.at(-1);if(socket){socket.readyState=1;socket.onopen?.({});}return socket;};
   r.advance=async(ms,{wall=ms}={})=>{
     r.elapsed+=ms;r.wall+=wall;

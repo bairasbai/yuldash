@@ -39,7 +39,7 @@ from .chat_receipt_models import ChatMessageReceipt
 from .config import settings
 from .errors import herr
 from .timeutil import utcnow
-from .route_watch_models import RouteWatchEvent, RouteWatchNotice
+from .route_watch_models import RouteWatchEvent, RouteWatchNotice, RouteWatchOneShot
 from .models import (
     Ad, AdEvent, AppReview, AppSetting, AppSettingChange, Block, Booking, BookingStatus,
     ChatMediaUpload, CommandReceipt, CommissionDebt, Consent, Coupon,
@@ -56,6 +56,10 @@ from .models import (
     WaitlistEntry,
     WebPushSubscription,
 )
+from .rideshare_codriver_models import RideCodriverInvitation
+from .rideshare_detour_duty import clear_assignment_for_user
+from .rideshare_detour_owner_models import DetourOwnerResponse
+from .rideshare_participation import active_codriver_commitments
 from .storage import get_storage
 
 # Заказ такси ещё «живой»: он либо ищет машину, либо кто-то уже едет.
@@ -190,6 +194,14 @@ def guard_can_delete(session: Session, user: User) -> None:
                    "и возвращайся к удалению аккаунта.",
                    "Һинең юлдаш сәфәрендә бронең бар. Уны кире ал — йөрөтөүсегә хәбәр китә, "
                    "шунан аккаунтты юйырға ҡайт.")
+
+    recent = utcnow() - timedelta(days=settings.account_delete_stale_days)
+    commitments = active_codriver_commitments().where(RideCodriverInvitation.invitee_id == user.id,
+                                                       Ride.depart_at >= recent)
+    if session.exec(commitments.limit(1)).first() is not None:
+        raise herr(409, "Ты второй водитель в активном рейсе. Заверши рейс вместе с водителем или обратись в поддержку.",
+                   "Һин әүҙем рейста икенсе йөрөтөүсе. Рейсты йөрөтөүсе менән тамамла йәки ярҙамға мөрәжәғәт ит.",
+                   code="codriver_account_active")
 
     my_ride_ids = list(session.exec(select(Ride.id).where(Ride.driver_id == user.id)).all())
     if my_ride_ids:
@@ -609,6 +621,7 @@ def delete_user_account(session: Session, user: User) -> None:
     # generic-инвариант «ноль ссылок на user.id» по-прежнему держится.
     # appeal_text не трогаем: апелляцию подаёт любая из сторон, автор в модели не хранится —
     # это часть решения по спору (как объяснение админа), а не текст конкретной стороны.
+    clear_assignment_for_user(session, uid)
     dele(Incident,
          and_(Incident.reporter_id == uid, Incident.respondent_id.is_(None)),
          and_(Incident.respondent_id == uid, Incident.reporter_id.is_(None)))
@@ -646,6 +659,9 @@ def delete_user_account(session: Session, user: User) -> None:
     dele(RequestResponse, *resp)
     # 3.9 Брони (после всех детей, что на них ссылаются).
     if booking_ids:
+        session.execute(delete(DetourOwnerResponse).where(
+            DetourOwnerResponse.booking_id.in_(booking_ids), DetourOwnerResponse.incident_id.is_(None),
+        ))
         session.execute(delete(Booking).where(Booking.id.in_(booking_ids)))
     # RS-02 А5: освободившиеся места живых броней пассажира на чужих активных рейсах —
     # пересчёт снимка в той же транзакции (до удаления самих рейсов удаляемого водителя на 3.10:
@@ -658,7 +674,10 @@ def delete_user_account(session: Session, user: User) -> None:
                 ride_seats.recompute(session, ride)
     # 3.10 Заявки + поездки.
     session.execute(delete(RideRequest).where(RideRequest.passenger_id == uid))
+    session.execute(update(RideCodriverInvitation).where(RideCodriverInvitation.invitee_id == uid)
+                    .values(invitee_id=None))
     if ride_ids:
+        session.execute(delete(RideCodriverInvitation).where(RideCodriverInvitation.ride_id.in_(ride_ids)))
         session.execute(delete(RouteWatchEvent).where(RouteWatchEvent.ride_id.in_(ride_ids)))
         session.execute(delete(RouteWatchNotice).where(RouteWatchNotice.ride_id.in_(ride_ids)))
     session.execute(delete(Ride).where(Ride.driver_id == uid))
@@ -756,9 +775,9 @@ def delete_user_account(session: Session, user: User) -> None:
     if ticket_ids:
         session.execute(delete(SupportMessage).where(SupportMessage.ticket_id.in_(ticket_ids)))
     session.execute(delete(SupportTicket).where(SupportTicket.user_id == uid))
-    session.execute(delete(RouteWatchNotice).where(RouteWatchNotice.watch_id.in_(
-        select(RouteWatch.id).where(RouteWatch.user_id == uid)
-    )))
+    watch_ids = select(RouteWatch.id).where(RouteWatch.user_id == uid)
+    session.execute(delete(RouteWatchNotice).where(RouteWatchNotice.watch_id.in_(watch_ids)))
+    session.execute(delete(RouteWatchOneShot).where(RouteWatchOneShot.watch_id.in_(watch_ids)))
     session.execute(delete(RouteWatch).where(RouteWatch.user_id == uid))
     session.execute(delete(SavedPlace).where(SavedPlace.user_id == uid))
     session.execute(delete(RecentPlace).where(RecentPlace.user_id == uid))

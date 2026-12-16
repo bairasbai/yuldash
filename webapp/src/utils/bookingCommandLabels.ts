@@ -1,3 +1,13 @@
+import type { DetourKind } from "../api/bookingDetour";
+
+export const BOOKING_TRAVELER_DETOUR_UNAVAILABLE = "booking_traveler_detour_unavailable";
+
+export function shortfallJunctionLabel(appText: (ru: string, ba: string) => string, side?: DetourKind) {
+  if (side === "pickup") return appText("Запасная остановка для посадки", "Ултырыу өсөн запас туҡталыш");
+  if (side === "dropoff") return appText("Запасная остановка для высадки", "Төшөү өсөн запас туҡталыш");
+  return appText("Запасная остановка", "Запас туҡталыш");
+}
+
 export function bookingRefusalMessage(appText: (ru: string, ba: string) => string, code?: string | null): string {
   if (code === "manual_booking_pickup_required") return appText("Выбери место посадки для заявки.", "Заявка өсөн ултырыу урынын һайла.");
   if (code === "manual_booking_pickup_time_missing") return appText("Водитель ещё не указал время посадки на этой остановке.",
@@ -10,7 +20,11 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
     "Был заявка өсөн буш урындар юҡ инде.");
   switch (code) {
     case "price_changed": return appText("Цена поездки изменилась.", "Сәфәр хаҡы үҙгәрҙе.");
+    case "booking_mode_changed":
     case "ride_terms_changed": return appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.");
+    case "codriver_confirmation_required": return appText("Проверь, кто будет за рулём, и подтверди бронь снова.",
+      "Кем йөрөтәсәген тикшер ҙә бронде ҡабат раҫла.");
+    case "codriver_booking_unavailable": return appText("Бронь недоступна.", "Бронь мөмкин түгел.");
     case "ride_boarding_closed": return appText("Водитель закрыл посадку на этот рейс.", "Йөрөтөүсе был рейсҡа ултыртыуҙы япты.");
     case "seats_not_enough": return appText("На этом участке не хватило мест.", "Был участкала урындар етмәне.");
     case "pay_method_not_accepted": return appText("Водитель изменил способы оплаты. Выбери другой или договорись с ним.",
@@ -21,6 +35,8 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
       "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.");
     case "booking_traveler_no_minors": return appText("Водитель не берёт пассажиров младше 18 без взрослого рядом.",
       "Йөрөтөүсе оло кешеһеҙ 18-ҙән кесе юлсыларҙы алмай.");
+    case BOOKING_TRAVELER_DETOUR_UNAVAILABLE: return appText("За другого пока можно забронировать только без заезда.",
+      "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.");
     case "booking_traveler_count_unavailable": return appText("Указать число людей в этой брони пока нельзя.",
       "Был брондә кешеләр һанын әлегә күрһәтеп булмай.");
     case "booking_traveler_conflict": return appText("У тебя уже есть бронь с другими данными пассажира.",

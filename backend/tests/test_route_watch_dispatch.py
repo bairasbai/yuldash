@@ -59,6 +59,33 @@ def _notices(watch_id, ride_ids):
         ).order_by(RouteWatchNotice.ride_id)).all()
 
 
+def test_one_shot_dispatch_stays_consumed_after_a_day_and_revocation_stops_push(client, user_factory):
+    driver = user_factory(role=UserRole.driver)
+    watcher = user_factory()
+    revoked = user_factory()
+    now = utcnow()
+    route = _route(driver["id"])
+    once = client.post("/route-watch", headers=watcher["auth"], json=route).json()
+    removed = client.post("/route-watch", headers=revoked["auth"], json=route).json()
+    legacy = user_factory()
+    legacy_id = _watch(legacy["id"], driver["id"], now)
+    now = utcnow()
+    (first_event,), (first_ride,) = _group(driver["id"], now)
+    first_at = now + timedelta(seconds=1)
+    first = dispatch.dispatch_event(engine, first_event, now=first_at)
+    assert {notice.watch_id for notice in first} == {legacy_id, once["id"], removed["id"]}
+    assert client.delete(f"/route-watch/{removed['id']}", headers=revoked["auth"]).status_code == 200
+    assert {item[0] for item in dispatch.push_items(engine, first, now=first_at)} == {watcher["id"], legacy["id"]}
+
+    later = now + timedelta(hours=25)
+    (later_event,), (later_ride,) = _group(driver["id"], later)
+    assert {notice.watch_id for notice in dispatch.dispatch_event(engine, later_event, now=later)} == {legacy_id}
+    assert [notice.ride_id for notice in _notices(once["id"], [first_ride, later_ride])] == [first_ride]
+    assert not _notices(removed["id"], [first_ride, later_ride])
+    status, = client.get("/route-watch", headers=watcher["auth"]).json()
+    assert status["notify_once"] is True and status["last_notified_at"] is not None
+
+
 def test_regular_publication_keeps_five_events_in_the_same_group(client, user_factory, monkeypatch):
     driver = user_factory(role=UserRole.driver)
     now = utcnow()
@@ -184,10 +211,18 @@ def test_group_preserves_a_late_committed_sibling_until_quota_is_available(clien
 
 
 @pytest.mark.parametrize("same_group", [True, False])
-def test_concurrent_workers_use_one_watch_quota(client, user_factory, monkeypatch, same_group):
+@pytest.mark.parametrize("one_shot", [True, False])
+def test_concurrent_workers_use_one_watch_quota(client, user_factory, monkeypatch, same_group, one_shot):
     driver = user_factory(role=UserRole.driver)
     now = utcnow()
-    watch_id = _watch(user_factory()["id"], driver["id"], now)
+    watcher = user_factory()
+    if one_shot:
+        subscribed = client.post("/route-watch", headers=watcher["auth"], json=_route(driver["id"]))
+        assert subscribed.status_code == 200, subscribed.text
+        assert subscribed.json()["notify_once"] is True
+        watch_id = subscribed.json()["id"]
+    else:
+        watch_id = _watch(watcher["id"], driver["id"], now)
     group = dispatch.GroupKey("series", "race-" + uuid4().hex) if same_group else None
     if same_group:
         events, ride_ids = _group(driver["id"], now, group=group, size=2)

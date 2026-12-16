@@ -8,9 +8,12 @@ from datetime import timedelta
 from threading import Barrier
 
 import app.services as services
-from app.db import engine
+from app.db import engine, get_session
+from app.main import app
 from app.models import DeviceToken, Notification, RouteWatch, WebPushSubscription
-from app.timeutil import utcnow
+from app.timeutil import local_date, local_day_bounds_utc, utcnow
+import pytest
+from sqlalchemy import create_engine, event
 from sqlmodel import Session, select
 
 
@@ -39,6 +42,7 @@ def test_create_list_delete_route_watch(client, user_factory):
     assert r.status_code == 200, r.text
     wid = r.json()["id"]
     assert r.json()["direction"] == "forward"
+    assert r.json()["notify_once"] is True
     assert r.json()["expires_at"] > r.json()["created_at"]
 
     # список — видит свою
@@ -62,6 +66,71 @@ def test_delete_foreign_watch_404(client, user_factory):
     assert client.delete(f"/route-watch/{wid}", headers=stranger["auth"]).status_code == 404
     # владелец видит подписку живой
     assert any(w["id"] == wid for w in client.get("/route-watch", headers=owner["auth"]).json())
+
+
+def test_repeated_ride_alert_requires_a_date_and_cannot_silently_change_mode(client, user_factory):
+    watcher = user_factory()
+    route = {"from_city": "Сибай", "to_city": "Уфа"}
+    headers = watcher["auth"]
+    no_date = client.post("/route-watch", headers=headers, json={**route, "notify_once": False})
+    assert no_date.status_code == 400
+    assert no_date.json()["detail"]["code"] == "watch_repeat_date_required"
+    too_far = local_date(utcnow() + timedelta(days=15))
+    outside = client.post("/route-watch", headers=headers, json={
+        **route, "watch_date": f"{too_far}T00:00:00", "notify_once": False,
+    })
+    assert outside.status_code == 400
+    assert outside.json()["detail"]["code"] == "watch_repeat_date_outside_window"
+    day = local_date(utcnow() + timedelta(days=2))
+    dated = {**route, "watch_date": f"{day}T00:00:00", "direction": "both"}
+    repeat = client.post("/route-watch", headers=headers, json={**dated, "notify_once": False})
+    assert repeat.status_code == 200, repeat.text
+    saved = repeat.json()
+    assert saved["notify_once"] is False
+    assert saved["expires_at"] == local_day_bounds_utc(day)[1].isoformat()
+    assert client.post("/route-watch", headers=headers, json=dated).json() == saved
+    clash = client.post("/route-watch", headers=headers, json={**dated, "notify_once": True})
+    assert clash.status_code == 409
+    assert clash.json()["detail"]["code"] == "watch_mode_conflict"
+    assert client.get("/route-watch", headers=headers).json() == [saved]
+
+
+@pytest.fixture
+def route_watch_without_sqlite_foreign_keys(monkeypatch):
+    if engine.dialect.name != "sqlite":
+        yield
+        return
+    local_engine = create_engine(engine.url, connect_args={"check_same_thread": False})
+
+    @event.listens_for(local_engine, "connect")
+    def disable_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys=OFF")
+
+    def local_session():
+        with Session(local_engine) as session:
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, local_session)
+    try:
+        yield
+    finally:
+        local_engine.dispose()
+
+
+def test_revoking_one_shot_allows_selecting_repeat_for_the_same_date(
+    client, user_factory, route_watch_without_sqlite_foreign_keys,
+):
+    headers = user_factory()["auth"]
+    date = local_date(utcnow() + timedelta(days=2))
+    route = {"from_city": "Сибай", "to_city": "Уфа", "watch_date": f"{date}T00:00:00"}
+    first = client.post("/route-watch", headers=headers, json=route)
+    assert first.status_code == 200, first.text
+    assert first.json()["notify_once"] is True
+    assert client.delete(f"/route-watch/{first.json()['id']}", headers=headers).json() == {"ok": True}
+    second = client.post("/route-watch", headers=headers, json={**route, "notify_once": False})
+    assert second.status_code == 200, second.text
+    assert second.json()["notify_once"] is False
+    assert client.get("/route-watch", headers=headers).json() == [second.json()]
 
 
 def test_duplicate_watch_preserves_the_notification_quota_and_expiry(client, user_factory):

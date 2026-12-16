@@ -33,6 +33,7 @@ internal val incidentTypesParcel = listOf(
 )
 
 internal const val AGREED_DETOUR_INCIDENT_TYPE = "rideshare_agreed_detour"
+internal const val DETOUR_VIOLATION_CONFIRMED = "detour_violation_confirmed"
 private const val DRIVER_DISRUPTION_TYPE = "rideshare_driver_disruption"
 internal const val DRIVER_DISRUPTION_CONFIRMED = "late_disruption_confirmed"
 
@@ -50,9 +51,16 @@ internal fun driverDisruptionResolutionLabel(resolution: String): String = when 
 }
 
 @Composable
+internal fun detourCaseResolutionLabel(resolution: String): String = when (resolution) {
+    DETOUR_VIOLATION_CONFIRMED -> appText("Нарушение подтверждено", "Ҡағиҙә боҙолоуы раҫланды")
+    "dismissed" -> appText("Нарушение не подтвердилось", "Ҡағиҙә боҙолоуы раҫланманы")
+    else -> appText("Решение принято", "Ҡарар ҡабул ителде")
+}
+
+@Composable
 internal fun incidentTypeLabel(key: String): String = when (key) {
     DRIVER_DISRUPTION_TYPE -> appText("Поздняя отмена водителем", "Йөрөтөүсе һуңлап кире алған")
-    AGREED_DETOUR_INCIDENT_TYPE -> appText("Согласованный заезд сорвался", "Килешелгән өҫтәмә инеү өҙөлдө")
+    AGREED_DETOUR_INCIDENT_TYPE -> appText("Проверка согласованного заезда", "Килешелгән өҫтәмә инеүҙе тикшереү")
     else -> (incidentTypesRide + incidentTypesParcel + overbookingIncident).firstOrNull { it.key == key }
         ?.let { appText(it.ru, it.ba) }
         ?: appText("Спор", "Бәхәс")

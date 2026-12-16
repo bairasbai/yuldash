@@ -50,7 +50,8 @@ class HonestPromisesGuardTest {
             .substringBefore("@Composable")
         assertTrue(card.contains("Спроси у пассажира код и сверь с этими цифрами."))
         assertTrue(card.contains("Назови код водителю и сверь номер машины."))
-        val sources = listOf(card, source("RideshareBoarding.kt"), source("BoardingCodeRules.kt"))
+        val sources = listOf(card, source("RideshareBoarding.kt"), source("ConfirmedPassengerControls.kt"),
+            source("BoardingCodeRules.kt"))
         for (text in listOf("Сошлись — сажай", "Это та самая машина", "защищ", "без кода не", "Тап шул машина", "Тап килде — ултырт")) {
             assertTrue("Гарантия по коду посадки: $text", sources.none { it.contains(text, ignoreCase = true) })
         }

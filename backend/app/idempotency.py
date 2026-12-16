@@ -23,7 +23,10 @@ from .meeting_points import booking_public_dto
 from .models import Booking, BookingStatus, CommandReceipt, Ride, RideStatus, User, UserRole
 from .ride_booking_policy import FINAL_REFUSALS as MANUAL_BOOKING_FINAL_REFUSALS
 from .ride_seats import BOARDING_CLOSED
-from .rideshare_detour import ROUTE_LOCKED
+from .rideshare_detour import ROUTE_LOCKED, TRAVELER_DETOUR_UNAVAILABLE, TRAVELER_DETOUR_UNAVAILABLE_CODE
+from .rideshare_participation import (
+    CODRIVER_BOOKING_UNAVAILABLE, CODRIVER_CONFIRMATION_REQUIRED, SCHEDULE_UNCONFIRMED, SCHEDULE_UNCONFIRMED_CODE,
+)
 from .rideshare_pilot_route import ROUTE_REFUSALS
 from .services import is_blocked, ride_out
 from .timeutil import utcnow
@@ -41,10 +44,14 @@ class Scope(str, Enum):
     BOOKING_CREATE = "booking.create"
     BOOKING_CONFIRM = "booking.confirm"
     BOOKING_CANCEL = "booking.cancel"
+    BOOKING_DETOUR_SHORTFALL_CANCEL = "booking.detour_shortfall_cancel"
+    BOOKING_DETOUR_SHORTFALL_JUNCTION = "booking.detour_shortfall_junction"
+    BOOKING_DETOUR_SHORTFALL_COVER = "booking.detour_shortfall_cover"
     BOOKING_NO_SHOW = "booking.no_show"
     BOOKING_DRIVER_STATUS = "booking.driver_status"
     BOOKING_TRIP_STATUS = "booking.trip_status"
     BOOKING_CARD_CONFIRM = "booking.card_confirm"
+    BOOKING_DETOUR_OWNER_RESPONSE = "booking.detour_owner_response"
 
     @property
     def ref_kind(self) -> str:
@@ -193,6 +200,19 @@ def _current(session: Session, owner_id: int, receipt: CommandReceipt) -> dict |
         return None
     if owner_id not in (booking.passenger_id, ride.driver_id) or is_blocked(session, booking.passenger_id, ride.driver_id):
         raise _denied()
+    if receipt.scope == Scope.BOOKING_DETOUR_SHORTFALL_COVER.value:
+        from .rideshare_detour_cover_consent import read_cover_consent
+
+        if booking.passenger_id != owner_id:
+            raise _denied()
+        consent = read_cover_consent(session, booking, owner_id, payload_hash=receipt.payload_hash)
+        return {"accepted": True, "terms_key": consent.terms_key} if consent is not None else None
+    if receipt.scope == Scope.BOOKING_DETOUR_OWNER_RESPONSE.value:
+        from .rideshare_detour_owner_response import read_receipt
+
+        if booking.passenger_id != owner_id:
+            raise _denied()
+        return read_receipt(session, booking, owner_id, receipt.request_key)
     return booking_command_dto(session, booking, ride, owner_id)
 
 
@@ -235,6 +255,8 @@ def _view(session: Session, owner_id: int, receipt: CommandReceipt | None) -> di
         result_code = "idempotency_result_gone"
     view = dict(state=receipt.state, scope=receipt.scope, ref_kind=receipt.ref_kind,
                 ref_id=receipt.ref_id, result_code=result_code, current=current)
+    if receipt.scope in (Scope.BOOKING_DETOUR_SHORTFALL_JUNCTION.value, Scope.BOOKING_DETOUR_SHORTFALL_COVER.value):
+        view.update(target_id=receipt.target_id, payload_hash=receipt.payload_hash)
     if receipt.state == "rejected" and receipt.result_code == "booking_traveler_conflict":
         booking_id = _visible_conflict_booking_id(session, owner_id, receipt)
         if booking_id is not None:
@@ -311,8 +333,12 @@ class BookingTravelerConflict(HTTPException):
 _FINAL_REFUSALS = {
     **MANUAL_BOOKING_FINAL_REFUSALS,
     **ROUTE_REFUSALS,
+    "codriver_booking_unavailable": CODRIVER_BOOKING_UNAVAILABLE,
+    "codriver_confirmation_required": CODRIVER_CONFIRMATION_REQUIRED,
+    SCHEDULE_UNCONFIRMED_CODE: SCHEDULE_UNCONFIRMED,
     "ride_boarding_closed": BOARDING_CLOSED,
     "detour_route_locked": ROUTE_LOCKED,
+    TRAVELER_DETOUR_UNAVAILABLE_CODE: TRAVELER_DETOUR_UNAVAILABLE,
     "pay_method_not_accepted": METHOD_NOT_ACCEPTED,
     "guardian_phone_invalid": GUARDIAN_PHONE_INVALID,
     "booking_traveler_women_only": TRAVELER_WOMEN_ONLY,

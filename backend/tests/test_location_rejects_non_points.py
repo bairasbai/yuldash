@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 from datetime import timedelta
@@ -23,6 +24,15 @@ from test_taxi_polish import _accepted_order
 pytestmark = pytest.mark.timeout(30)
 
 NAN = float("nan")
+LOCATION_CHANNELS = (location.trip_location, location.instant_location, location.parcel_location)
+
+
+def _called_functions(source: str) -> set[str]:
+    return {
+        node.func.id
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
 
 
 @pytest.mark.parametrize("lat,lng", [
@@ -41,9 +51,10 @@ def test_a_point(lat, lng):
 
 def test_every_channel_uses_the_gate():
     """Сторож: все три канала (бронь, такси, посылка) проверяют кадр одним правилом."""
-    src = inspect.getsource(location)
-    assert src.count("if not _is_point(lat, lng):") == 3
-    assert "isinstance(lat, (int, float)) or not isinstance(lng" not in src
+    for channel in LOCATION_CHANNELS:
+        source = inspect.getsource(channel)
+        assert "_is_point" in _called_functions(source), channel.__name__
+        assert "isinstance(lat, (int, float)) or not isinstance(lng" not in source, channel.__name__
 
 
 def test_booking_channel_drops_nan_before_relay(client, user_factory, redis_on):
@@ -68,9 +79,10 @@ def test_taxi_channel_drops_nan_before_relay(client, user_factory, fake_redis):
         with client.websocket_connect(f"/ws/instant/{order['id']}/location") as drv_ws:
             drv_ws.send_text(json.dumps({"type": "auth", "token": d["token"]}))
             drv_ws.send_text(json.dumps({"type": "loc", "lat": NAN, "lng": 58.33, "ts": 1}))
-            drv_ws.send_text(json.dumps({"type": "loc", "lat": 52.61, "lng": 58.33, "ts": 2}))
+            drv_ws.send_text(json.dumps({"type": "loc", "lat": 52.61, "lng": 58.33, "bearing": NAN, "ts": 2}))
             msg = json.loads(pax_ws.receive_text())
     assert msg["ts"] == 2 and msg["lat"] == 52.61, msg
+    assert msg["bearing"] is None, msg
 
 
 def test_parcel_channel_drops_nan_before_relay(client, user_factory):
@@ -83,9 +95,10 @@ def test_parcel_channel_drops_nan_before_relay(client, user_factory):
         with client.websocket_connect(f"/ws/parcel/{pid}/location") as sender_ws:
             sender_ws.send_text(json.dumps({"type": "auth", "token": sender["token"]}))
             courier_ws.send_text(json.dumps({"type": "loc", "lat": 54.05, "lng": float("inf"), "ts": 1}))
-            courier_ws.send_text(json.dumps({"type": "loc", "lat": 54.05, "lng": 55.96, "ts": 2}))
+            courier_ws.send_text(json.dumps({"type": "loc", "lat": 54.05, "lng": 55.96, "bearing": NAN, "ts": 2}))
             msg = json.loads(sender_ws.receive_text())
     assert msg["ts"] == 2 and msg["lng"] == 55.96, msg
+    assert msg["bearing"] is None, msg
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -104,8 +117,8 @@ def test_bearing_is_a_number_or_nothing(value, expected):
 
 def test_every_channel_cleans_the_bearing():
     """Сторож: направление машины чистится в тех же трёх местах, что и координаты."""
-    src = inspect.getsource(location)
-    assert src.count('payload["bearing"] = _bearing(payload.get("bearing"))') == 3
+    for channel in LOCATION_CHANNELS:
+        assert "_bearing" in _called_functions(inspect.getsource(channel)), channel.__name__
 
 
 def test_booking_channel_relays_a_clean_bearing(client, user_factory, redis_on):

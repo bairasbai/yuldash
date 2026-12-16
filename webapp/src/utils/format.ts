@@ -117,8 +117,8 @@ export function rubLabel(kop: number, useGrouping = true): string {
   return `${Math.round((kop || 0) / 100).toLocaleString("ru-RU", { useGrouping })} ₽`;
 }
 
-/** Суммы в заявке попутки сервер передаёт в целых рублях. */
-export function requestFareLabel(rubles: number): string {
+/** Цены попутки сервер передаёт в целых рублях. */
+export function rideshareFareLabel(rubles: number): string {
   return rubLabel(rubles * 100, false);
 }
 

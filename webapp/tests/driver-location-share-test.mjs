@@ -59,11 +59,111 @@ function rig({ geo = true, current = () => true } = {}) {
     onState: (s) => r.states.push(s),
     isCurrent: current,
   });
-  r.fix = (lat, lng, heading = null) => r.watches.at(-1).ok({ coords: { latitude: lat, longitude: lng, heading } });
+  r.fix = (lat, lng, heading = null, accuracy = 15) => r.watches.at(-1).ok({ coords: { latitude: lat, longitude: lng, heading, accuracy } });
   r.open = () => { const s = r.sockets.at(-1); s.readyState = 1; s.onopen?.({}); return s; };
   r.runTimers = () => { for (const tm of r.timers.splice(0)) if (!tm.done) tm.fn(); };
   return r;
 }
+
+const acknowledge = (handler, seq, accepted) =>
+  handler?.({ data: JSON.stringify({ type: "location_quality", seq, accepted }) });
+const locations = (socket) => socket.sent.filter((frame) => frame.type === "loc");
+
+await t.test("299 и 300 м передаются; 301 м отменяет точку и позднее подтверждение, восстановление без движения", () => {
+  const r = rig();
+  r.fix(54.7, 55.9, null, 299);
+  const socket = r.open();
+  const message = socket.onmessage;
+  assert.equal(locations(socket)[0].accuracy, 299);
+  assert.equal(locations(socket)[0].seq, 1);
+  r.now += 3000;
+  r.fix(54.7, 55.9, null, 300);
+  r.fix(54.7, 55.9, null, 301);
+  assert.equal(r.states.at(-1), "poor-quality");
+  acknowledge(message, 1, true);
+  assert.equal(r.states.at(-1), "poor-quality");
+  r.now += 4000;
+  r.runTimers();
+  assert.equal(locations(socket).length, 1);
+  r.fix(54.7, 55.9, null, 300);
+  assert.equal(locations(socket)[1].accuracy, 300);
+  assert.equal(locations(socket)[1].seq, 2);
+  assert.equal(r.states.at(-1), "poor-quality");
+  acknowledge(message, 1, true);
+  assert.equal(r.states.at(-1), "poor-quality");
+  acknowledge(message, 2, true);
+  assert.equal(r.states.at(-1), "sharing");
+});
+
+await t.test("замер восстановления ждёт остаток интервала и подтверждается только в текущей сессии", () => {
+  let current = true;
+  const r = rig({ current: () => current });
+  r.fix(54.7, 55.9);
+  const socket = r.open();
+  r.now += 1000;
+  r.fix(54.7, 55.9, null, 301);
+  r.fix(54.7, 55.9, null, 299);
+  assert.equal(locations(socket).length, 1);
+  assert.equal(r.timers.at(-1).ms, 6000);
+  r.now += 6000;
+  r.runTimers();
+  assert.equal(locations(socket).length, 2);
+  current = false;
+  acknowledge(socket.onmessage, locations(socket)[1].seq, true);
+  assert.equal(r.states.at(-1), "poor-quality");
+});
+
+await t.test("отказ отправленного замера сохраняет более новый замер в очереди", () => {
+  const r = rig();
+  r.fix(54.7, 55.9, null, 299);
+  const socket = r.open();
+  const [first] = locations(socket);
+  r.now += 1000;
+  r.fix(54.7, 55.9, null, 300);
+  assert.equal(locations(socket).length, 1);
+  acknowledge(socket.onmessage, first.seq, false);
+  assert.equal(r.states.at(-1), "poor-quality");
+  r.now += 6000;
+  r.runTimers();
+  const recovery = locations(socket)[1];
+  assert.equal(recovery?.accuracy, 300);
+  assert.equal(recovery.seq, first.seq + 1);
+  assert.equal(r.states.at(-1), "poor-quality");
+  acknowledge(socket.onmessage, recovery.seq, true);
+  assert.equal(r.states.at(-1), "sharing");
+});
+
+await t.test("нет точности или точность вне границ — даже первое соединение не открывается", () => {
+  const r = rig();
+  r.watches[0].ok({ coords: { latitude: 54.7, longitude: 55.9 } });
+  for (const accuracy of [null, NaN, Infinity, -1, "20", 301]) r.fix(54.7, 55.9, null, accuracy);
+  assert.equal(r.sockets.length, 0);
+  assert.equal(r.states.at(-1), "poor-quality");
+  r.fix(54.7, 55.9, null, 0);
+  assert.equal(locations(r.open())[0].accuracy, 0);
+});
+
+await t.test("отказ качества сервера сохраняется после reconnect, старый сокет не подтверждает новую точку", () => {
+  const r = rig();
+  r.fix(54.7, 55.9);
+  const first = r.open();
+  const oldMessage = first.onmessage;
+  acknowledge(oldMessage, locations(first)[0].seq, false);
+  assert.equal(r.states.at(-1), "poor-quality");
+  first.onclose({ code: 1006, reason: "" });
+  r.now += 1000;
+  r.runTimers();
+  const next = r.open();
+  assert.equal(locations(next).length, 0);
+  assert.equal(r.states.at(-1), "poor-quality");
+  r.now += 6000;
+  r.fix(54.7, 55.9);
+  const recovery = locations(next)[0].seq;
+  acknowledge(oldMessage, recovery, true);
+  assert.equal(r.states.at(-1), "poor-quality");
+  acknowledge(next.onmessage, recovery, true);
+  assert.equal(r.states.at(-1), "sharing");
+});
 
 await t.test("в пути = водитель + «Выехал»/«Подъезжаю» или пассажир сел; иначе место не просим", () => {
   const f = S.driverInTransit;
@@ -77,10 +177,13 @@ await t.test("в пути = водитель + «Выехал»/«Подъезж
   assert.equal(f("passenger", "onboard", "departed"), false, "пассажирскую точку сайт не шлёт");
 });
 
-await t.test("канал и кадр — как у Android: /ws/trip/{id}/location, {type:loc,lat,lng,ts,bearing?}", () => {
+await t.test("канал как у Android, кадр содержит точность и номер для ответа о качестве", () => {
   assert.equal(S.tripLocationUrl("wss://yulbash.ru", 42), "wss://yulbash.ru/ws/trip/42/location");
-  assert.deepEqual(JSON.parse(S.locationFrame(54.7, 55.9, 90, 1_700_000_123_456)), { type: "loc", lat: 54.7, lng: 55.9, ts: 1_700_000_123, bearing: 90 });
-  assert.deepEqual(JSON.parse(S.locationFrame(54.7, 55.9, NaN, 1_700_000_000_000)), { type: "loc", lat: 54.7, lng: 55.9, ts: 1_700_000_000 });
+  const fix = { lat: 54.7, lng: 55.9, bearing: 90, accuracy: 15 };
+  assert.deepEqual(JSON.parse(S.locationFrame(fix, 1_700_000_123_456, 1)), { type: "loc", lat: 54.7, lng: 55.9, ts: 1_700_000_123, bearing: 90, accuracy: 15, seq: 1 });
+  assert.deepEqual(JSON.parse(S.locationFrame({ ...fix, bearing: NaN }, 1_700_000_000_000, 2 ** 31 - 1)), {
+    type: "loc", lat: 54.7, lng: 55.9, ts: 1_700_000_000, accuracy: 15, seq: 2 ** 31 - 1,
+  });
   assert.equal(S.SEND_EVERY_MS, 7000, "не чаще раза в 7 с — как TripLocationService.MIN_INTERVAL_MS");
 });
 
@@ -94,7 +197,7 @@ await t.test("спросили место → первая точка → сок
   assert.equal(r.sockets.length, 1);
   const s = r.open();
   assert.deepEqual(s.sent[0], { type: "auth", token: "tok" }, "токен — первым кадром, не в адресе");
-  assert.deepEqual(s.sent[1], { type: "loc", lat: 54.73, lng: 55.95, ts: Math.floor(r.now / 1000), bearing: 45 });
+  assert.deepEqual(s.sent[1], { type: "loc", lat: 54.73, lng: 55.95, ts: Math.floor(r.now / 1000), bearing: 45, accuracy: 15, seq: 1 });
   assert.equal(r.states.at(-1), "sharing");
 });
 
@@ -234,6 +337,10 @@ for (const lang of ["ru", "ba"]) {
     fakeNavigator({ watchPosition: () => 1, clearWatch() {} });
     const h = await shareView(lang, true, "sharing");
     assert.ok(text(h.tree).includes(L("пока открыта поездка или кабинет водителя", "Сәфәр йәки йөрөтөүсе кабинеты асыҡ саҡта")));
+  });
+  await t.test(`${lang}: при плохой точности статус указывает на существующий чат`, async () => {
+    const h = await shareView(lang, true, "poor-quality");
+    assert.ok(text(h.tree).includes(L("Напиши ориентир в чате.", "Ориентирҙы чатта яҙ.")));
   });
   await t.test(`${lang}: доступ закрыт — требуется новое действие водителя после настроек`, async () => {
     fakeNavigator({ watchPosition: () => 1, clearWatch() {} });

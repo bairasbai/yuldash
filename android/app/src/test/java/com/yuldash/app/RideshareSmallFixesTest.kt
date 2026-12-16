@@ -2,6 +2,7 @@ package com.yuldash.app
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -19,6 +20,7 @@ import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.Base64
@@ -44,7 +46,6 @@ class RideshareSmallFixesTest {
 
     @Before fun setup() {
         ApiClient.resetForTest(); ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
-        ApiClient.saveToken(tokenFor(77))
         server = MockWebServer().apply {
             dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse()
@@ -54,6 +55,7 @@ class RideshareSmallFixesTest {
         }
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
         ApiClient.testTimeoutMs = 1000
+        ApiClient.saveToken(tokenFor(77))
     }
 
     @After fun cleanup() { compose.runOnIdle { mounted.value = false }; ApiClient.logout(); ApiClient.resetForTest(); ApiClient.testTimeoutMs = null; server.shutdown() }
@@ -61,12 +63,46 @@ class RideshareSmallFixesTest {
     private fun ride(driverId: Int) = Ride("42", "Уфа", "Сибай", "завтра", driver = "Ринат", car = "Lada", price = 300,
         seats = 2, rating = 5.0, verified = true, boosted = false, driverId = driverId)
 
-    private fun details(driverId: Int) {
-        compose.setContent { if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
-            YuldashTheme { BookingScreen(ride(driverId), null, emptyList(), emptyMap(), {}, {}, {}, {},
-                onConfirmRide = { _, _, _, _, _, _ -> }) }
+    private fun details(driverId: Int, language: AppLanguage = AppLanguage.Ru, bookingId: Int? = null) {
+        compose.setContent { if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides language) {
+            YuldashTheme { BookingScreen(ride(driverId), bookingId, emptyList(), emptyMap(), {}, {}, {}, {},
+                onConfirmRide = { _, _, _, _, _, _, _ -> }) }
         } }
         compose.waitForIdle()
+    }
+
+    private fun sharedText(button: String): String? {
+        val shareControl = hasContentDescription(button)
+        if (!compose.onNode(shareControl).isDisplayed()) {
+            compose.onNode(hasScrollAction()).performScrollToNode(shareControl)
+        }
+        compose.onNode(shareControl).assertIsDisplayed().performClick()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val chooser = Shadows.shadowOf(application).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        @Suppress("DEPRECATION")
+        val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertEquals(Intent.ACTION_SEND, send?.action)
+        assertEquals("text/plain", send?.type)
+        return send?.getStringExtra(Intent.EXTRA_TEXT)
+    }
+
+    @Test fun publicRideDetailsShareTheExactRideWithoutDetailsFromTheCard() {
+        details(driverId = 77)
+        val base = BuildConfig.YULDASH_WEB_BASE_URL.trimEnd('/')
+        assertEquals("Поездка в Юлдаше\n$base/r/42", sharedText("Поделиться"))
+    }
+
+    @Test fun bashkirSharePreservesLanguageOnThePublicCard() {
+        details(driverId = 5, language = AppLanguage.Ba)
+        val base = BuildConfig.YULDASH_WEB_BASE_URL.trimEnd('/')
+        assertEquals("Юлдашта сәфәр\n$base/r/42?lang=ba", sharedText("Бүлешеү"))
+    }
+
+    @Test fun bookingWithoutAcceptedDetailsDoesNotUseItsNumberAsARideId() {
+        details(driverId = 5, bookingId = 42)
+        val base = BuildConfig.YULDASH_WEB_BASE_URL.trimEnd('/')
+        assertEquals("Юлдаш\n$base", sharedText("Поделиться"))
     }
 
     @Test fun driverOnOwnRideSeesWhereBookingsLiveInsteadOfBookAndWrite() {

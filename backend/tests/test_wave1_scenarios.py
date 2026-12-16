@@ -586,6 +586,7 @@ def _договорились(client, user_factory, метка: str, когда:
     return водитель, пассажир, bid
 
 
+@pytest.mark.usefixtures("spaced_trip_location_measurements")
 def test_живая_точка_за_три_дня_до_выезда_ждёт_кнопки_выехал(client, user_factory, gate_seen):
     """Договорились за три дня — это ещё не поездка, а точка водителя — чаще всего его дом.
     Пока поездка не началась (час до выезда, «Выехал»), до пассажира доходит только то, что
@@ -605,6 +606,7 @@ def test_живая_точка_за_двадцать_минут_до_выезд�
         "за двадцать минут до выезда точка водителя ещё не идёт — пассажир не видит, где машина")
 
 
+@pytest.mark.usefixtures("spaced_trip_location_measurements")
 def test_мама_видит_машину_на_карте_только_когда_поехали(client, user_factory, redis_живой, gate_seen):
     """Ссылка близкому: за три дня — «скоро начнётся» и пустая карта; после «Выехал» и первой
     точки водителя — «Машина едет» и машина на карте."""
@@ -1081,15 +1083,16 @@ def test_все_волны_кроме_попуток_выключены_их_д�
     """Состояние прода «как на запуске»: ни одной переменной не задано — значения по умолчанию.
     Берём их из настроек сервера, а не пишем руками, чтобы тест не разошёлся с прод-умолчаниями."""
     from app.config import Settings
-    for флаг in ("taxi_enabled", "courier_enabled", "parcels_enabled", "ads_enabled", "business_enabled"):
+    for флаг in ("taxi_enabled", "courier_enabled", "parcels_enabled", "ads_enabled", "business_enabled",
+                 "rideshare_codriver_enabled"):
         умолчание = Settings.model_fields[флаг].default
         assert умолчание is False, f"{флаг}: по умолчанию включено — на проде откроется без документов"
         monkeypatch.setattr(settings, флаг, умолчание, raising=False)
 
     # Публичная сводка для приложения и сайта: только попутки.
     сводка = client.get("/config/features").json()
-    assert сводка == {"rides": True, "taxi": False, "courier": False, "parcels": False, "ads": False,
-                      "business": False}, сводка
+    assert сводка == {"rides": True, "rideshare_codriver": False, "taxi": False, "courier": False,
+                      "parcels": False, "ads": False, "business": False}, сводка
 
     пассажир = user_factory("ВолныПассажир")
     водитель = user_factory("ВолныВодитель", role=UserRole.driver)

@@ -53,7 +53,6 @@ class FileSizeRatchetTest {
         "TrustScreens.kt" to 769,
         "CouponsScreen.kt" to 866,
         "SavedPlacesScreen.kt" to 679,
-        "AdminIncidentsScreen.kt" to 651,
         "CarPhotoScreen.kt" to 643,
         "MyDataScreen.kt" to 641,
         "WalletScreen.kt" to 618,

@@ -1,0 +1,119 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.3 §3, правило 3",
+  "scope": "Чтение зафиксированной доли в обеих смешанных связках до и после плановой фиксации",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "candidate": "cae836b9c85c793a51bdc887460923fe64c3eb2c",
+  "postgres": {
+    "database": "qa_w1_request_rule2_rule3_share_on_1",
+    "artifact": {
+      "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-on-1/candidate.json",
+      "sha256": "84f9e0652076ae49db77bf6ff1a87fa6d3938e500ff671c2b7f5337d943dc921"
+    }
+  },
+  "allocation": {
+    "baseline_meters": 1700,
+    "with_detour_meters": 2799,
+    "cost_rubles_per_km_in_fixture": 10,
+    "total_rubles": 10,
+    "travellers": [
+      2,
+      1
+    ],
+    "seats": [
+      3,
+      1
+    ],
+    "amounts_rubles": [
+      7,
+      3
+    ]
+  },
+  "journeys": [
+    {
+      "pair": "A",
+      "android_role": "passenger",
+      "pwa_role": "driver",
+      "passed": 54,
+      "failed": 0,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-on-1/evidence/runs/V52-04-rule3-fixed-share-deferred-A/result.json",
+        "sha256": "6c34dde8efaf2a3369a835c4f07f39ccf4cfb7b41aaceaba8495e94214118776"
+      },
+      "seal": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-on-1/rule3-share-transition-A.json",
+        "sha256": "3889936c7e01118c03a864c4ac5ad77cf858ddd3854545db30602c8769114f22"
+      },
+      "wire_before": [
+        66,
+        88
+      ],
+      "wire_after": [
+        99,
+        110
+      ]
+    },
+    {
+      "pair": "B",
+      "android_role": "driver",
+      "pwa_role": "passenger",
+      "passed": 53,
+      "failed": 0,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-on-1/evidence/runs/V52-04-rule3-fixed-share-deferred-B/result.json",
+        "sha256": "a6b9815a21ad866da62102a1594202dae88e1cb7248b1a3290b3ef1518f673a4"
+      },
+      "seal": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-on-1/rule3-share-transition-B.json",
+        "sha256": "582f365cbcc2fbe0d1b5d60707ba649fd9fc0c090e69f583b8205992c4149d94"
+      },
+      "wire_before": [
+        910,
+        921
+      ],
+      "wire_after": [
+        935,
+        956
+      ]
+    }
+  ],
+  "wire": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-on-1/wire.jsonl",
+    "sha256": "f8e05a24e69fe02ad590742257ad92da516d3120529c69bc90e9801b077bd01f"
+  },
+  "off": {
+    "database": "qa_w1_request_rule2_rule3_share_off_1",
+    "pairs": [
+      {
+        "pair": "A",
+        "passed": 19,
+        "wire": [66, 100],
+        "result": {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-off-1/evidence/runs/V52-04-rule3-fixed-share-off-A/result.json",
+          "sha256": "eec32c2c0c15bbf54e773818f6e56f99be19ac7655f094c4af55c41e3991ace1"
+        }
+      },
+      {
+        "pair": "B",
+        "passed": 19,
+        "wire": [181, 197],
+        "result": {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-off-1/evidence/runs/V52-04-rule3-fixed-share-off-B/result.json",
+          "sha256": "927af2a5f0d82388567ba9729d0781a72ea3802567417e8538067a55c2daaaa2"
+        }
+      }
+    ],
+    "wire": {
+      "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-off-1/wire.jsonl",
+      "sha256": "4727122ba5148254e2c3e1e52593b97be6c32f71a0f75464e284031b4ab2bfc9"
+    }
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Функциональные A и B приняты независимо с включённым и выключенным чтением. Узкая визуальная матрица требует повторного прогона."
+  },
+  "limits": [
+    "На обычных экранах обеих связок полная строка видна. На 320 dp предложение установки перекрывает часть снимков PWA. На части снимков Android строку закрывает верхний заголовок либо она за пределами снимка.",
+    "OFF проверен на свежем стенде с уже сохранёнными долями. Переключение функции во время просмотра, возможное снижение до фиксации, изменение расчёта и синтетический возврат проверяются отдельно."
+  ]
+}

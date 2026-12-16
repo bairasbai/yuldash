@@ -9,9 +9,10 @@ globalThis.document ??= { body: {} };
 const h = globalThis.__meetPoint = {
   states: [], refs: [], effects: [], si: 0, ri: 0, calls: [],
   reset() { this.states = []; this.refs = []; this.effects = []; this.si = this.ri = 0; this.calls = [];
-    this.lang = 'ru'; this.lookup = async city => [{id: city === 'Уфа' ? 7 : 8,city,title_ru:'у мечети '+city,title_ba:'мәсет янында '+city}];
+    this.lang = 'ru'; this.accountCurrent = true; this.lookup = async city => [{id: city === 'Уфа' ? 7 : 8,city,title_ru:'у мечети '+city,title_ba:'мәсет янында '+city}];
     this.propose = async () => ({}); this.answer = async () => ({});
-    this.detour = async () => { throw new Error('unexpected detour request'); }; },
+    this.detour = async () => { throw new Error('unexpected detour request'); };
+    this.departurePreparation = async () => null; },
 };
 const modules = {
   react: `const h=globalThis.__meetPoint; export function useState(value){const i=h.si++, states=h.states; if(!(i in states))states[i]=typeof value==='function'?value():value; return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]}; export function useRef(value){const i=h.ri++; return h.refs[i]??=( {current:value} )}; export const useEffect=(fn)=>{h.effects.push(fn)}; export const useCallback=fn=>fn;`,
@@ -28,11 +29,15 @@ const modules = {
     export const answerMeetingPoint=(...args)=>{globalThis.__meetPoint.calls.push(args);return globalThis.__meetPoint.answer(...args)};
     export const fetchDriverBookings=async()=>[]; export const markArriving=async()=>({}); export const markNoShow=async()=>({}); export const rateBooking=async()=>({});`,
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async(id)=>null;`,
-  client: `export class ApiError extends Error {} globalThis.__meetPoint.ApiError=ApiError; export const getSessionGeneration=()=>"same-session";
+  client: `export const ApiError=globalThis.__meetPoint.ApiError??=class extends Error { constructor(status,message,code=""){super(message);this.status=status;this.code=code;} }; export const getSessionGeneration=()=>"same-session";
+    export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
     export const getAccountSession=()=>({generation:getSessionGeneration(),userId:1});
-    export const isAccountSession=()=>true,apiGet=async()=>({});
+    export const isAccountSession=()=>globalThis.__meetPoint.accountCurrent,apiGet=async()=>({});
     export const apiCommand=(...args)=>globalThis.__meetPoint.detour(...args);`,
   ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,
+  ownerAnswer: `export const DetourOwnerAnswer=()=>null;`,
+  shortfallCoverConsent: `export const ShortfallCoverConsent="shortfall-cover-consent";`,
+  departurePreparation: `export const readBookingDeparturePreparation=(...args)=>globalThis.__meetPoint.departurePreparation(...args)`,
   features: `const flags={rides:true,taxi:true,courier:true,parcels:true,ads:true,business:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
   soon: `export default ()=>null;`,
   analytics: `export const track=()=>{};`,
@@ -53,6 +58,9 @@ async function component(path, name = "default") {
     plugins:[{name:"local-ui",setup(b){
       b.onResolve({filter:/.*/}, args=>{
         const p=args.path;
+        if (p.endsWith("/DetourOwnerAnswer")) return {path:"ownerAnswer",namespace:"mock"};
+        if (p.endsWith("/ShortfallCoverConsent")) return {path:"shortfallCoverConsent",namespace:"mock"};
+        if (p.endsWith("/detourDeparturePreparation")) return {path:"departurePreparation",namespace:"mock"};
         const rowKey=args.importer.endsWith('DriverPassengers.tsx')?(p.endsWith('/DriverBoarding')||p.endsWith('/DriverNoShow')||p.endsWith('/FileIncidentCard')?'rowStub':p.endsWith('/cabinetUi')?'cabinetUi':p.endsWith('/Icons')?'rowIcons':p.endsWith('/PickupStopChoice')?'bookingSegment':null):null;
         const key=p.endsWith('/utils/useVisibleInterval')?'visible':p.endsWith('/utils/useDriverStages')?'stageHook':p.endsWith('/DriverStageRecovery')?'stageRecovery':rowKey??(Object.hasOwn(modules,p)?p:p.endsWith('/i18n/lang')?'lang':p.endsWith('/auth/AuthProvider')?'auth':p.endsWith('/api/bookings')?'bookings':p.endsWith('/api/bookingCommands')?'commands':p.endsWith('/api/rides')?'rides':p.endsWith('/api/geo')?'geo':(p.endsWith('/api/client')||(p==='./client'&&args.importer.endsWith('bookingDetour.ts')))?'client':p.endsWith('/booking/OwnBookingsProvider')?'ownBookings':p.endsWith('/features')?'features':p.endsWith('/ComingSoon')?'soon':p.endsWith('/analytics')?'analytics':p.endsWith('/components/States')?'states':p.endsWith('YandexMap')?'ymap':p.endsWith('/components/ScreenHeader')?'header':null);
         return key?{path:key,namespace:'mock'}:null;
@@ -301,6 +309,7 @@ await test('из деталей через редактор пояснения �
 });
 
 const DriverAnswer=await component('src/components/DriverProposalAnswer.tsx','DriverProposalAnswer');
+const PassengerCap=await component('src/components/PassengerDetourCap.tsx','PassengerDetourCap');
 await test('ответ водителя: удержанный запрос не дублируется; ошибка видна и повторяет тот же выбор RU/BA', async () => {
   for (const lang of ['ru','ba']) {
     h.reset();h.lang=lang;let changes=0, reject;
@@ -327,7 +336,7 @@ await test('ответ водителя: удержанный запрос не 
 });
 await test('старое предложение водителю показывает отказ и перечитывает кабинет', async () => {
   h.reset();let changes=0;
-  const stale=new h.ApiError('Место изменилось');stale.code='meeting_point_stale';
+  const stale=new h.ApiError(409,'Место изменилось','meeting_point_stale');
   h.answer=async()=>{throw stale};
   const tree=render(DriverAnswer,{b:{booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup'}},onDone(){changes++}});
   await effects();
@@ -356,6 +365,210 @@ await test('clear и обычное предложение показывают 
 });
 
 const PassengerDetour = await component('src/components/PassengerDetourActions.tsx', 'PassengerDetourActions');
+
+await test('пассажир видит проверенную долю на двух языках и теряет её при новом состоянии', async () => {
+  for (const lang of ['ru', 'ba']) {
+    h.reset(); h.lang = lang;
+    const confirmed_at = '2030-01-02T03:04:05Z';
+    const confirmedAgreements = {
+      pickup: { proposal_id: 'pickup', proposal_version: 2, fallback: 'Alpha', confirmed_at },
+      dropoff: { proposal_id: 'dropoff', proposal_version: 3, fallback: 'Beta', confirmed_at },
+    };
+    let agreements = confirmedAgreements;
+    const fixed = { minimum_status: 'met', split_available: true, maximum_rubles: 74 };
+    let contributions = [
+      { ...fixed, sides: ['pickup'], share_rubles: 0 },
+      { ...fixed, sides: ['dropoff'], share_rubles: 74 },
+    ];
+    let reads = 0;
+    h.detour = async (path, owner, opts) => {
+      assert.equal(path, '/bookings/' + details.booking_id + '/detour');
+      assert.equal(opts.method, 'GET');
+      reads++;
+      return { agreements, fallbacks: {}, contributions };
+    };
+    const props = { details, status: 'confirmed', onChanged() {} };
+    const lines = tree => byName(tree, 'FixedDetourShares').flatMap(node =>
+      node.type(node.props).map(line => textOf(line).replace(/\s+/g, ' ')));
+    render(PassengerDetour, props);
+    const cleanup = await effects();
+    const labels = lang === 'ru' ? ['Доля заезда · Посадка', 'Доля заезда · Высадка'] :
+      ['Өҫтәмә инеү өлөшө · Ултырыу', 'Өҫтәмә инеү өлөшө · Төшөү'];
+    assert.deepEqual(lines(render(PassengerDetour, props)), [labels[0] + ' · 0 ₽', labels[1] + ' · 74 ₽']);
+    assert.equal(reads, 1);
+    assert.equal(h.calls.length, 0);
+
+    contributions = [{ ...fixed, sides: ['dropoff', 'pickup'], share_rubles: 28 }];
+    h.interval(); await flush();
+    const joint = lang === 'ru' ? 'Доля заезда · Обе точки' : 'Өҫтәмә инеү өлөшө · Ике урын';
+    assert.deepEqual(lines(render(PassengerDetour, props)), [joint + ' · 28 ₽']);
+    assert.deepEqual(lines(render(PassengerDetour, { ...props, status: 'onboard' })), []);
+    const changed = { ...details, meeting_version: details.meeting_version + 1 };
+    assert.deepEqual(lines(render(PassengerDetour, { ...props, details: changed })), []);
+    for (const phase of ['departed', 'arriving']) {
+      const inProgress = { ...props, phase };
+      const before = reads;
+      assert.deepEqual(lines(render(PassengerDetour, inProgress)), []);
+      const cleanupPhase = await effects();
+      assert.equal(reads, before + 1);
+      assert.deepEqual(lines(render(PassengerDetour, inProgress)), []);
+      cleanupPhase();
+    }
+
+    render(PassengerDetour, props);
+    contributions = [];
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), []);
+
+    contributions = [{ ...fixed, sides: ['dropoff', 'pickup'], share_rubles: 28 }];
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), [joint + ' · 28 ₽']);
+
+    agreements = { ...agreements, pickup: {} };
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), []);
+    agreements = confirmedAgreements;
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), [joint + ' · 28 ₽']);
+    h.detour = async () => { throw new Error('offline'); };
+    h.interval(); await flush();
+    assert.deepEqual(lines(render(PassengerDetour, props)), []);
+    cleanup();
+  }
+});
+
+await test('при подготовке к раннему выезду показывается выбор по своей брони, после согласия статус перечитан: RU/BA', async () => {
+  for (const lang of ['ru', 'ba']) {
+    h.reset(); h.lang = lang;
+    const previews = [];
+    let pending = true;
+    let unavailable = false;
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cancel_available: pending,
+      shortfall_cover_consent_enabled: pending, shortfall_junction_sides: pending ? ['pickup'] : [] });
+    h.departurePreparation = async (id, owner, signal) => {
+      assert.equal(id, details.booking_id);
+      assert.equal(owner.userId, 1);
+      assert.ok(signal instanceof AbortSignal);
+      if (unavailable) throw new Error("offline");
+      return { preparation_id: 4, choice_pending: pending, shortfalls: [
+        { sides: ['pickup'], confirmed_travelers: 1, minimum_travelers: 2 },
+      ] };
+    };
+    let cancellations = 0;
+    const props = { details, status: 'confirmed', onChanged() {}, onCancelShortfall() { cancellations++; },
+      onShortfallJunction() {}, readJunctionPreview: async (id, signal, side) => {
+        previews.push(side);
+        return { bookingId: id, side, sideExplicit: true, meetingVersion: details.meeting_version, stop: 'Alpha' };
+      } };
+    render(PassengerDetour, props);
+    const cleanup = await effects();
+    const tree = render(PassengerDetour, props);
+    const message = lang === 'ru' ? 'Водитель готовит ранний выезд' : 'Йөрөтөүсе иртә юлға сығырға әҙерләнә';
+    assert.ok(textOf(tree).includes(message));
+    assert.deepEqual(previews, ['pickup']);
+    click(tree, lang === 'ru' ? 'Отменить бронь без штрафа' : 'Бронде штрафһыҙ кире алырға');
+    assert.equal(cancellations, 1);
+    const cover = all(tree).find(node => node.type === 'shortfall-cover-consent');
+    assert.equal(cover.props.advertised, true);
+    unavailable = true;
+    await h.interval();
+    const unverified = render(PassengerDetour, props);
+    assert.ok(textOf(unverified).includes(message));
+    assert.equal(all(unverified).find(node => node.type === 'shortfall-cover-consent').props.disabled, true);
+    assert.ok(all(unverified).some(node => node.props?.role === 'alert'));
+    unavailable = false;
+    pending = false;
+    cover.props.onAccepted();
+    await flush();
+    const settled = render(PassengerDetour, props);
+    assert.ok(!textOf(settled).includes(message));
+    assert.equal(all(settled).find(node => node.type === 'shortfall-cover-consent').props.advertised, false);
+    assert.deepEqual(previews, ['pickup', 'pickup']);
+    cleanup();
+  }
+});
+
+await test('при недоборе посадка и высадка выбираются отдельно по свежим условиям: RU/BA', async () => {
+  for (const lang of ['ru', 'ba']) {
+    h.reset(); h.lang = lang;
+    const reads = [], opened = [];
+    let meetingVersion = details.meeting_version;
+    let sides = ['dropoff', 'pickup'];
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_junction_sides: sides });
+    const props = {
+      details, status: 'confirmed', onChanged() {},
+      onShortfallJunction: terms => opened.push([terms.side, terms.meetingVersion]),
+      readJunctionPreview: async (id, signal, side) => {
+        assert.equal(id, details.booking_id);
+        reads.push(side);
+        return { bookingId: id, side, sideExplicit: true, meetingVersion, stop: side === 'pickup' ? 'Alpha' : 'Beta' };
+      },
+    };
+    const junctionButtons = tree => all(tree).filter(node => node.props?.['data-shortfall-junction-side']);
+    render(PassengerDetour, props); const cleanup = await effects();
+    let tree = render(PassengerDetour, props);
+    const pickupLabel = lang === 'ru' ? 'Запасная остановка для посадки' : 'Ултырыу өсөн запас туҡталыш';
+    const dropoffLabel = lang === 'ru' ? 'Запасная остановка для высадки' : 'Төшөү өсөн запас туҡталыш';
+    assert.deepEqual(reads, ['pickup', 'dropoff']);
+    assert.deepEqual(junctionButtons(tree).map(textOf), [pickupLabel, dropoffLabel]);
+    click(tree, pickupLabel);
+    cleanup();
+
+    sides = ['dropoff'];
+    const nextProps = { ...props, details: { ...details, meeting_version: ++meetingVersion } };
+    assert.equal(junctionButtons(render(PassengerDetour, nextProps)).length, 0);
+    const cleanupNext = await effects();
+    tree = render(PassengerDetour, nextProps);
+    assert.deepEqual(reads, ['pickup', 'dropoff', 'dropoff']);
+    assert.deepEqual(junctionButtons(tree).map(textOf), [dropoffLabel]);
+    click(tree, dropoffLabel);
+    assert.deepEqual(opened, [['pickup', details.meeting_version], ['dropoff', meetingVersion]]);
+    cleanupNext();
+  }
+});
+
+await test('полный вклад требует точный признак и текущую подтверждённую бронь', async () => {
+  for (const [available, phase, status, expected] of [
+    [undefined, undefined, 'confirmed', false],
+    ['true', undefined, 'confirmed', false],
+    [true, 'departed', 'confirmed', false],
+    [true, 'arriving', 'confirmed', false],
+    [true, undefined, 'onboard', false],
+    [true, undefined, 'confirmed', true],
+  ]) {
+    h.reset();
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cover_consent_enabled: available });
+    const props = { details, status, phase, onChanged() {} };
+    render(PassengerDetour, props);
+    const cleanup = await effects();
+    const control = all(render(PassengerDetour, props)).find(node => node.type === 'shortfall-cover-consent');
+    assert.equal(control.props.advertised, expected);
+    assert.equal(control.props.version, details.meeting_version);
+    cleanup();
+  }
+});
+
+await test('отмена при недоборе видна только по строгому true и вызывает штатный диалог: RU/BA', async () => {
+  for (const lang of ['ru', 'ba']) for (const available of [undefined, false, 1, 'true', true]) {
+    h.reset(); h.lang = lang; let opened = 0;
+    h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cancel_available: available });
+    const props = { details, status: 'confirmed', onChanged() {}, onCancelShortfall() { opened++; } };
+    render(PassengerDetour, props); const cleanup = await effects();
+    const tree = render(PassengerDetour, props);
+    const label = lang === 'ru' ? 'Отменить бронь без штрафа' : 'Бронде штрафһыҙ кире алырға';
+    const buttons = all(tree).filter(node => node.type === 'button' && textOf(node) === label);
+    assert.equal(buttons.length, available === true ? 1 : 0);
+    if (available === true) { click(tree, label); assert.equal(opened, 1); }
+    assert.equal(h.calls.length, 0, 'открытие не отправляет команду заезда');
+    cleanup();
+  }
+  h.reset();
+  h.detour = async () => ({ agreements: {}, fallbacks: {}, shortfall_cancel_available: true });
+  const props = { details, status: 'onboard', onChanged() {}, onCancelShortfall() {} };
+  render(PassengerDetour, props); const cleanup = await effects();
+  assert.ok(!textOf(render(PassengerDetour, props)).includes('Отменить бронь без штрафа'));
+  cleanup();
+});
 
 await test('пустой заезд показывает недоступность, обновление и загрузку на двух языках', async () => {
   for (const lang of ['ru','ba']) {
@@ -407,11 +620,16 @@ await test('фоновое чтение не мигает и не блокиру
 await test('404 старого сервера скрывает заезд, ошибка чтения показывает общий текст и повтор', async () => {
   for (const status of [404,503]) {
     h.reset();
-    h.detour=async()=>{throw Object.assign(new h.ApiError('server read detail'),{status})};
+    h.detour=async()=>{throw new h.ApiError(status,'server read detail')};
     const props={details,status:'confirmed',onChanged(){}};
     render(PassengerDetour,props); const cleanup=await effects();
     let tree=render(PassengerDetour,props);
-    if (status===404) assert.equal(tree,null);
+    if (status===404) {
+      assert.equal(textOf(tree).trim(),"");
+      assert.equal(all(tree).filter(node=>node.type==="button").length,0);
+      assert.equal(byName(tree, 'JointDetourCapActions')[0].props.expectedScope, null);
+      assert.equal(all(tree).find(node => node.type === 'shortfall-cover-consent').props.advertised, false);
+    }
     else {
       assert.ok(textOf(tree).includes('Не получилось загрузить заезд'));
       assert.ok(!textOf(tree).includes('server read detail'));
@@ -433,7 +651,7 @@ await test('закрытие потерянной команды очищает 
       ? {agreements:{},fallbacks:{pickup:'Уфа'},request_fallbacks:{pickup:'Уфа'}}
       : {agreements:{pickup:term},fallbacks:{},fulfillable:['pickup'],boarding_at:'2030-01-01T10:00:00'};
     h.detour=async(path,owner,opts)=>{
-      if (opts.method==='POST') {writes++;throw Object.assign(new h.ApiError('Точный ответ сервера'),{status:408})}
+      if (opts.method==='POST') {writes++;throw new h.ApiError(408,'Точный ответ сервера')}
       if (path.endsWith('/details')) {readbacks++;throw new Error('readback offline')}
       return data;
     };
@@ -496,7 +714,7 @@ await test('пассажир видит запасную остановку и �
     }
     assert.ok(path.endsWith('/meeting-point') && opts.oneShot);
     writes.push(opts.body);
-    if (writes.length === 1) throw Object.assign(new h.ApiError('timeout'), {status:408});
+    if (writes.length === 1) throw new h.ApiError(408,'timeout');
     return {};
   };
   render(PassengerDetour,props); const cleanup=await effects();
@@ -522,9 +740,14 @@ await test('башкирское явное согласие водителя и
   for (const accept of [true,false]) {
     h.reset();h.lang='ba';
     const posts=[];
-    h.detour=async(path,owner,opts)=>{posts.push({path,body:JSON.parse(opts.body),once:opts.oneShot});return {};};
+    h.detour=async(path,owner,opts)=>{
+      if(opts.method==='GET') return {agreements:{},fallbacks:{}};
+      posts.push({path,body:JSON.parse(opts.body),once:opts.oneShot});return {};
+    };
     const b={booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup',detour_fallback:'Өфө'}};
-    const tree=render(DriverAnswer,{b,onDone(){}});const cleanup=await effects();
+    const props={b,onDone(){}};
+    render(DriverAnswer,props);const cleanup=await effects();
+    const tree=render(DriverAnswer,props);
     assert.ok(textOf(tree).includes('Запас туҡталыш'));
     assert.ok(textOf(tree).includes('Ултырыу өсөн өҫтәмә инеү'));
     click(tree,accept?'Өҫтәмә инеүҙе раҫлау':'Иҫкене ҡалдырыу');await flush();
@@ -568,12 +791,190 @@ await test('потеря ответа водителю перечитывает 
   };
   const b={booking_id:42,status:'confirmed',meeting_version:3,meeting_proposal:{proposal_id:'p42',kind:'pickup',detour_fallback:'Уфа'}};
   const props={b,onDone(){reloads++}};
-  const tree=render(DriverAnswer,props);const cleanup=await effects();
-  click(tree,'Подтвердить заезд');await flush();
+  render(DriverAnswer,props);const cleanup=await effects();
+  click(render(DriverAnswer,props),'Подтвердить заезд');await flush();
   assert.equal(render(DriverAnswer,props),null);
-  assert.deepEqual(paths,['/bookings/42/meeting-point/answer','/bookings/42/details','/bookings/42/detour']);
+  assert.deepEqual(paths,['/bookings/42/detour','/bookings/42/meeting-point/answer','/bookings/42/details','/bookings/42/detour']);
   assert.equal(reloads,1);
   cleanup();
+});
+
+const paidBooking = {
+  booking_id: 42, status: 'confirmed', meeting_version: 3,
+  meeting_proposal: {proposal_id: 'p42', kind: 'pickup', detour_fallback: 'Уфа'},
+};
+const paidScope = {proposal_id: 'p42', base_version: 3};
+const paidOffer = {
+  offer_id: 'x'.repeat(24), maximum_rubles: 0, proposal_version: 3,
+  expires_at: '2030-01-01T09:00:00.120000', passenger_confirmed: false,
+};
+const paidPath = '/bookings/42/meeting-point/detour-cap';
+const paidReceipt = {
+  offer_id: paidOffer.offer_id, maximum_rubles: paidOffer.maximum_rubles,
+  proposal_version: paidOffer.proposal_version, kind: 'pickup',
+};
+const passengerProps = {
+  bookingId: 42, proposalId: 'p42', version: 3, kind: 'pickup',
+  owner: {generation: 'same-session', userId: 1},
+};
+const absentCap = () => new h.ApiError(409,'unavailable','detour_cap_unavailable');
+const action = (tree,label) => all(tree).find(n => n.type === 'button' && textOf(n) === label);
+
+await test('пассажир восстанавливает нулевую оферту и проверяет квитанцию при двух потерянных ответах', async () => {
+  h.reset();
+  let complete = 0;
+  let offered = false;
+  let accepted = false;
+  const posts = [];
+  h.detour = async (path,owner,opts) => {
+    assert.equal(owner.userId,1);
+    if (path === '/bookings/42/detour') return {cap_mode:'required'};
+    if (path.startsWith(paidPath+'?')) {
+      assert.equal(path,paidPath+'?proposal_id=p42&base_version=3');
+      if (accepted) throw new Error('pending read also lost');
+      if (offered) return paidOffer;
+      throw absentCap();
+    }
+    if (path === paidPath+'/receipts/'+paidOffer.offer_id) return paidReceipt;
+    assert.equal(opts.method,'POST');
+    assert.equal(opts.oneShot,true);
+    posts.push({path, body:JSON.parse(opts.body)});
+    if (path.endsWith('/quote')) offered = true;
+    if (path.endsWith('/accept')) accepted = true;
+    throw new Error('answer lost');
+  };
+  const props = {...passengerProps,onChanged(){ complete++; }};
+  render(PassengerCap,props); const cleanup = await effects();
+  click(render(PassengerCap,props),'Узнать максимум за заезд'); await flush(); await flush();
+  const shown = render(PassengerCap,props);
+  assert.ok(textOf(shown).includes('0 ₽'));
+  click(shown,'Согласиться с максимумом'); await flush(); await flush();
+  assert.equal(render(PassengerCap,props),null);
+  assert.equal(complete,1);
+  assert.deepEqual(posts,[
+    { path:paidPath+'/quote',body:paidScope },
+    { path:paidPath+'/accept',body:{...paidScope,offer_id:paidOffer.offer_id,maximum_rubles:0} },
+  ]);
+  cleanup();
+});
+
+await test('водитель сохраняет исходный максимум при ручном повторе и проверяет точную квитанцию', async () => {
+  h.reset();
+  let saved = 0;
+  const posts = [];
+  h.detour = async (path,owner,opts) => {
+    if (path === '/bookings/42/detour') return {cap_mode:'required'};
+    if (path.startsWith(paidPath+'?')) return {...paidOffer,passenger_confirmed:true};
+    if (path.endsWith('/details')) return {
+      role:'driver',meeting_version:3,meeting_proposal:paidBooking.meeting_proposal,
+    };
+    if (path === paidPath+'/receipts/'+paidOffer.offer_id) {
+      if (posts.length === 2) return paidReceipt;
+      throw new h.ApiError(404,'unavailable','detour_cap_unavailable');
+    }
+    assert.equal(path,'/bookings/42/meeting-point/answer');
+    assert.equal(opts.oneShot,true);
+    posts.push(opts.body);
+    throw new Error('answer lost');
+  };
+  const props={b:paidBooking,onDone(){saved++;}};
+  render(DriverAnswer,props);const cleanup=await effects();
+  const loaded=render(DriverAnswer,props);
+  assert.ok(textOf(loaded).includes('0 ₽'));
+  click(loaded,'Подтвердить заезд');await flush();await flush();
+  assert.equal(saved,0);
+  click(render(DriverAnswer,props),'Повторить');await flush();await flush();
+  assert.equal(saved,1);
+  assert.equal(render(DriverAnswer,props),null);
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  assert.deepEqual(JSON.parse(posts[0]),{...paidScope, accept:true, confirm_detour:true,
+    cap_offer_id:paidOffer.offer_id,cap_maximum_rubles:0});
+  cleanup();
+});
+
+await test('неизвестный режим блокирует согласие, а согласованная сумма исчезает после смены аккаунта', async () => {
+  h.reset();
+  const props={b:paidBooking,onDone(){}};
+  h.detour=async(path)=> {
+    assert.equal(path,'/bookings/42/detour');
+    return {cap_mode:'unexpected'};
+  };
+  render(DriverAnswer,props);const cleanup=await effects();
+  assert.equal(action(render(DriverAnswer,props),'Подтвердить заезд')?.props.disabled,true);
+  assert.equal(action(render(DriverAnswer,props),'Оставить прежнее')?.props.disabled,false);
+  h.detour=async(path)=> path.startsWith(paidPath+'?')
+    ? {...paidOffer,passenger_confirmed:true,maximum_rubles:154} : {cap_mode:'required'};
+  click(render(DriverAnswer,props),'Проверить ещё раз');await flush();await flush();
+  const ready=render(DriverAnswer,props);
+  assert.ok(textOf(ready).includes('154 ₽'));
+  h.accountCurrent=false;
+  click(ready,'Подтвердить заезд');await flush();
+  assert.equal(render(DriverAnswer,props),null);
+  cleanup();
+});
+
+await test('в текущей одиночной оферте условие снижения показывается рядом с максимумом на двух языках', async () => {
+  for (const driver of [false,true]) {
+    for (const lang of ['ru','ba']) {
+      const copy=lang==='ba'
+        ? 'Өҫтәмә инеү сығымдарын бүлешеп булһа, сумма кәмеүе мөмкин.'
+        : 'Сумма может уменьшиться, если расходы на заезд получится разделить.';
+      for (const sample of [
+        {maximum_rubles:154,may_decrease:true,visible:true},
+        {maximum_rubles:154},
+        {maximum_rubles:154,may_decrease:false},
+        {maximum_rubles:154,may_decrease:'true'},
+        {maximum_rubles:0,may_decrease:true},
+      ]) {
+        h.reset(); h.lang=lang;
+        const {visible,...offer}=sample;
+        h.detour=async(path,owner,opts)=> {
+          assert.equal(opts.method,'GET');
+          return path.startsWith(paidPath+'?')
+            ? {...paidOffer,...offer,passenger_confirmed:driver}
+            : {cap_mode:'required'};
+        };
+        const ui=driver?DriverAnswer:PassengerCap;
+        const props=driver?{b:paidBooking,onDone(){}}:{...passengerProps,onChanged(){}};
+        render(ui,props);const cleanup=await effects();
+        const shown=textOf(render(ui,props));
+        assert.ok(shown.includes(sample.maximum_rubles+' ₽'));
+        assert.equal(shown.includes(copy),Boolean(visible));
+        cleanup();
+      }
+    }
+  }
+});
+
+await test('истёкшая оферта выключает согласие в обеих ролях без отправки', async () => {
+  for (const driver of [false,true]) {
+    h.reset();
+    const posts = [];
+    h.detour = async (path,owner,opts) => {
+      if (opts.method === 'POST') { posts.push(path); throw new Error('unexpected write'); }
+      if (path.startsWith(paidPath+'?')) {
+        return {...paidOffer,maximum_rubles:154,may_decrease:true,passenger_confirmed:driver,expires_at:'2000-01-01T00:00:00'};
+      }
+      return {cap_mode:'required'};
+    };
+    const ui = driver ? DriverAnswer : PassengerCap;
+    const props = driver ? {b:paidBooking,onDone(){}} : {...passengerProps,onChanged(){}};
+    render(ui,props); const cleanup = await effects();
+    const tree = render(ui,props);
+    assert.ok(textOf(tree).includes('Действие больше недоступно'));
+    assert.ok(!textOf(tree).includes('Сумма может уменьшиться'));
+    assert.ok(action(tree,'Проверить ещё раз'));
+    if (driver) {
+      const agree = action(tree,'Подтвердить заезд');
+      assert.equal(agree?.props.disabled,true);
+      agree.props.onClick();
+      assert.equal(action(tree,'Оставить прежнее')?.props.disabled,false);
+    } else {
+      assert.equal(action(tree,'Согласиться с максимумом'),undefined);
+    }
+    assert.deepEqual(posts,[]);
+    cleanup();
+  }
 });
 
 if (failures) { console.log(`\nПРОВАЛЕНО: ${failures}`); process.exit(1); }

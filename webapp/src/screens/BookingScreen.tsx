@@ -25,7 +25,7 @@ import { LoadingList, ErrorState } from "../components/States";
 import YandexMap from "../components/YandexMap";
 import { SubHeader } from "./ConsentsScreen";
 import { StatusPill } from "../components/StatusPill";
-import { IconArrow, IconPhone, IconPin, IconCheck, IconLock } from "../components/Icons";
+import { IconArrow, IconPhone, IconPin, IconLock } from "../components/Icons";
 import { formatWhen, priceLabel, payMethodLabel } from "../utils/format";
 import { PartnerAdSlot } from "../components/PartnerAd";
 import { usePassengerCancellation } from "../components/PassengerCancellation";
@@ -33,6 +33,7 @@ import { usePassengerCancellation } from "../components/PassengerCancellation";
 import { useRefreshOwnBookings } from "../booking/OwnBookingsProvider";
 import { bookingLinkPath } from "../utils/bookingLink";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
+import BookingDriverRows from "../components/BookingDriverRows";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
@@ -244,17 +245,7 @@ export default function BookingScreen() {
             key={`${bookingId}:${d.schedule_offer.version}`} id={bookingId} offer={d.schedule_offer}
             onChanged={() => { load(); refreshOwnBookings(); }} />}
           <div className="info-list">
-            <div className="info-row">
-              <span className="info-row__k">{appText("Водитель", "Йөрөтөүсе")}</span>
-              <span className="info-row__v">
-                {d.driver_name}
-                {d.driver_verified && (
-                  <span className="badge badge--mint" style={{ marginLeft: 6 }}>
-                    <IconCheck size={14} /> {appText("Проверен", "Тикшерелгән")}
-                  </span>
-                )}
-              </span>
-            </div>
+            <BookingDriverRows driverName={d.driver_name} driverVerified={d.driver_verified} codriver={d.codriver} />
             {(d.driver_car || driverCarColor) && (
               <div className="info-row">
                 <span className="info-row__k">{appText("Машина", "Машина")}</span>

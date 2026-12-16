@@ -1,0 +1,79 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.5 §03",
+  "scope": "Complete movement with a separate automatically opened legacy detour case",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "backend": "66f9b8d8c9ba450fc85245f141607f4926df678e",
+  "client": "17a116f5afe7d920963b9997207c5073bab55b60",
+  "test_head": "de7136053ebcf1762bf906597bb9e7c77cadc46f",
+  "candidate": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-case-ab-3/candidate.json",
+    "sha256": "a83cbc13f8b68f891fd1d1e3b1a9961ff96353eea94d3bdb4cd475565ea33409"
+  },
+  "reports": [
+    {
+      "pair": "A",
+      "report": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-case-ab-3/evidence/runs/V52-04-mixed-detour-case-A/result.json",
+        "sha256": "5fb9bff418d874202dc4774bf22a7a6195f0012749ad1ed1cd52f7ec1e280117"
+      },
+      "checks": 32,
+      "ride_id": 1,
+      "ordinary_booking_id": 1,
+      "disputed_booking_id": 2,
+      "incident_id": 1
+    },
+    {
+      "pair": "B",
+      "report": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-case-ab-3/evidence/runs/V52-04-mixed-detour-case-B/result.json",
+        "sha256": "92d0339813f075553a58940e4d3492e702c82ca56b324777a40a45e83ececaa9"
+      },
+      "checks": 32,
+      "ride_id": 2,
+      "ordinary_booking_id": 3,
+      "disputed_booking_id": 4,
+      "incident_id": 2
+    }
+  ],
+  "shared_sqlite": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-case-ab-3/corridor.db",
+    "sha256": "22d598b4ff217f675fa6d55277bb8c1bd4403e0bb24587e8b9d9c221f797075b"
+  },
+  "wire": {
+    "path": "test-results/v5204-local-20261213-qa/v5204-case-ab-3/wire.jsonl",
+    "sha256": "15e7ffa964dd8e363e345b201d90a72a62ffb7bef0760995e27cf0a5c068b7a8"
+  },
+  "sqlite_tests": {
+    "passed": 38,
+    "skipped": 8,
+    "report": {
+      "path": "test-results/v5204-local-20261213-qa/split-cascade-exact-sqlite.log",
+      "sha256": "97a704f679fa0e638bda40da3989cdf6c79a9b25365b817dbb8ed8029a60f53e"
+    }
+  },
+  "postgres_tests": {
+    "passed": 225,
+    "skipped": 3,
+    "report": {
+      "path": "test-results/v5204-local-20261213-qa/pg-split-case-2/pytest.log",
+      "sha256": "23722a617c1f61e3a3090aca73f2ea1428807eebc51a9fd3e7f8c3cf6b912f32"
+    }
+  },
+  "movement_ui_wire": [
+    142,
+    413
+  ],
+  "payments": 0,
+  "ledger_entries": 0,
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "accepted locally",
+    "method": "Code, wire, read-only shared SQLite and retained UI evidence"
+  },
+  "limits": [
+    "Russian light-theme compatibility UI",
+    "Synthetic booking marked for another person after a normal agreement",
+    "Owner statements, active duty and field release are outside this acceptance"
+  ]
+}

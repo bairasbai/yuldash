@@ -130,7 +130,7 @@ object ApiClient {
         if (bookingChatReceiptOwner(owner.generation) != owner) return@synchronized null
         secureAuthPrefs?.let(action)
     }
-    internal fun <T> encryptedRideDraft(generation: Long, action: (android.content.SharedPreferences) -> T): T? =
+    internal fun <T> encryptedAccountPreferences(generation: Long, action: (android.content.SharedPreferences) -> T): T? =
         synchronized(sessionLock) {
             secureAuthPrefs?.takeIf { it === prefs && isCurrentSession(generation) }?.let(action)
         }
@@ -864,7 +864,8 @@ object ApiClient {
 
     /** Одна поездка по id — публичная витрина (без ПДн). Для deep-link yulbash.ru/r/{id}. */
     suspend fun getRide(id: Int, expectedGeneration: Long? = null): Result<RideDto> =
-        call("GET", "/rides/$id", null, auth = true, expectedGeneration = expectedGeneration).map { it.toRideDto() }
+        call("GET", "/rides/$id", null, auth = true, expectedGeneration = expectedGeneration, freshRead = true)
+            .map { it.toRideDto() }
 
     /**
      * Ближайшие поездки по маршруту клиента, отсортированы по времени выезда (ранняя — первой).
@@ -1048,10 +1049,12 @@ object ApiClient {
         onPrepared: ((String, String) -> Unit)? = null,
         travelerName: String? = null,
         largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
-        baggageSeats: Int? = null, publishedRoute: List<String>? = null,
+        baggageSeats: Int? = null, publishedRoute: List<String>? = null, expectedBookingMode: String? = null,
+        expectedCodriverVersion: Long? = null,
     ): Result<BookingCreatedDto> = BookingCommandApi.book(rideId,
         bookingPayload(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone,
-            frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName, largeBaggage, routeDetour, boardingAssistance, baggageSeats),
+            frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName,
+            largeBaggage, routeDetour, boardingAssistance, baggageSeats, expectedBookingMode, expectedCodriverVersion),
         expectedGeneration, previousKey, retry, onPrepared, publishedRoute)
 
     internal suspend fun bookingCommandRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null,
@@ -2433,8 +2436,8 @@ object ApiClient {
     suspend fun closeRideBoarding(rideId: Int): Result<Unit> =
         call("POST", "/rides/$rideId/close-boarding", null, auth = true).map { }
 
-    suspend fun recordRideDeparture(rideId: Int): Result<Unit> =
-        call("POST", "/rides/$rideId/depart", null, auth = true).map { }
+    suspend fun recordRideDeparture(rideId: Int, owner: Long): Result<Unit> =
+        authorized("POST", "/rides/$rideId/depart", null, owner).map { }
 
     /** F3: правка своей поездки (null = поле не менять). POST-алиас /edit: HttpURLConnection не умеет PATCH. */
     suspend fun editRide(rideId: Int, price: Int? = null, comment: String? = null, backMaxTwo: Boolean? = null, frontSeatAvailable: Boolean? = null,
@@ -5432,46 +5435,6 @@ object ApiClient {
     // объясняет обоим. Фото-доказательства приватны (/secure/evidence, видят только стороны и админ).
     // Бэкенд был готов давно, но в приложении подсистемы не существовало (аудит 2026-07-26).
 
-    private fun JSONObject.toIncidentDto(): IncidentDto {
-        fun urls(key: String): List<String> =
-            optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
-        return IncidentDto(
-            id = optInt("id"),
-            bookingId = nInt(this, "booking_id"),
-            type = optString("type"),
-            severe = optBoolean("severe"),
-            status = optString("status"),
-            reporterRole = optString("reporter_role"),
-            description = optString("description"),
-            respondentStatement = optString("respondent_statement"),
-            respondedAt = nStr(this, "responded_at"),
-            resolution = optString("resolution"),
-            fault = optString("fault"),
-            resolutionNote = optString("resolution_note"),
-            compensationKop = optInt("compensation_kop"),
-            appealText = optString("appeal_text"),
-            appealStatus = optString("appeal_status"),
-            createdAt = optString("created_at"),
-            updatedAt = optString("updated_at"),
-            resolvedAt = nStr(this, "resolved_at"),
-            myRole = optString("my_role"),
-            otherName = optString("other_name"),
-            evidenceUrls = urls("evidence_urls"),
-            respondentEvidenceUrls = urls("respondent_evidence_urls"),
-            route = nStr(this, "booking_route"),
-            // Только в админ-выдаче (у участников пусто — приватность: телефон второй стороны не отдаём).
-            reporterId = optInt("reporter_id"),
-            reporterName = optString("reporter_name"),
-            reporterPhone = optString("reporter_phone"),
-            respondentId = optInt("respondent_id"),
-            respondentName = optString("respondent_name"),
-            respondentPhone = optString("respondent_phone"),
-            disruptionRevision = nInt(this, "disruption_revision"),
-            disruptionAt = nStr(this, "disruption_at"),
-            disruptionPickupAt = nStr(this, "disruption_pickup_at"),
-        )
-    }
-
     /** Мои споры (и где я заявитель, и где обвинён) — лента «Центра справедливости». */
     suspend fun getMyIncidents(): Result<List<IncidentDto>> =
         call("GET", "/incidents/mine", null, auth = true).map { obj ->
@@ -5480,8 +5443,9 @@ object ApiClient {
         }
 
     /** Один спор (участник или админ). */
-    suspend fun getIncident(id: Int): Result<IncidentDto> =
-        call("GET", "/incidents/$id", null, auth = true).map { it.toIncidentDto() }
+    suspend fun getIncident(id: Int, expectedGeneration: Long? = null): Result<IncidentDto> =
+        call("GET", "/incidents/$id", null, auth = true, expectedGeneration = expectedGeneration,
+            freshRead = expectedGeneration != null).map { it.toIncidentDto() }
 
     /** Открыть спор. Контекст обязателен: бронь попутки ИЛИ такси-заказ — иначе сервер даёт 400
      *  (без привязки к общей поездке спор стал бы каналом харассмента). */
@@ -5515,9 +5479,16 @@ object ApiClient {
     }
 
     /** Апелляция — только на решённый спор и только один раз (сервер даёт 409 иначе). */
-    suspend fun appealIncident(id: Int, text: String): Result<IncidentDto> =
-        call("POST", "/incidents/$id/appeal", JSONObject().put("text", text.take(2000)), auth = true)
-            .map { it.toIncidentDto() }
+    suspend fun appealIncident(
+        id: Int, text: String, expectedDetourRevision: Int? = null, expectedGeneration: Long? = null,
+    ): Result<IncidentDto> {
+        val body = JSONObject().put("text", text.take(2000))
+        if (expectedDetourRevision != null) body.put("expected_detour_revision", expectedDetourRevision)
+        return call(
+            "POST", "/incidents/$id/appeal", body, auth = true, expectedGeneration = expectedGeneration,
+            singleAttemptMutation = expectedDetourRevision != null, retryOnNetwork = expectedDetourRevision == null,
+        ).map { it.toIncidentDto() }
+    }
 
     /** «Мы решили миром» — закрывает спор без последствий. Может только заявитель и только до вердикта. */
     suspend fun withdrawIncident(id: Int): Result<IncidentDto> =
@@ -5560,19 +5531,48 @@ object ApiClient {
         callMultipart("/upload/evidence", bytes, ext, "evidence.$ext", expectedGeneration = expectedGeneration).map { it.optString("url") }
 
     /** Админ: очередь споров. status: open|awaiting_response|under_review|appealed|resolved|closed. */
-    suspend fun adminIncidents(status: String? = null): Result<List<IncidentDto>> =
-        call("GET", "/admin/incidents" + (if (status.isNullOrBlank()) "" else "?status=$status"), null, auth = true)
-            .map { obj ->
-                val arr = obj.optJSONArray("items") ?: JSONArray()
-                (0 until arr.length()).map { arr.getJSONObject(it).toIncidentDto() }
+    internal suspend fun adminIncidents(
+        status: String? = null, queue: DetourDutyQueue? = null, expectedGeneration: Long? = null,
+    ): Result<List<IncidentDto>> {
+        val filter = when {
+            queue != null -> "?detour_queue=${queue.wire}"
+            !status.isNullOrBlank() -> "?status=$status"
+            else -> ""
+        }
+        return call("GET", "/admin/incidents$filter", null, auth = true, expectedGeneration = expectedGeneration,
+            freshRead = expectedGeneration != null).mapCatching { obj ->
+            val arr = obj.getJSONArray("items")
+            (0 until arr.length()).map { arr.getJSONObject(it).toIncidentDto() }
+        }
+    }
+
+    internal suspend fun getDetourDuty(id: Int, session: Long): Result<DetourDutyUpdate> =
+        call("GET", "/admin/incidents/$id/detour-followup", null, auth = true, expectedGeneration = session,
+            freshRead = true).mapCatching { it.detourDutyUpdate(id) }
+
+    internal suspend fun getDetourDutyReserves(id: Int, session: Long): Result<List<DetourDutyReserve>> =
+        call("GET", "/admin/incidents/$id/detour-reserves", null, auth = true, expectedGeneration = session,
+            freshRead = true, arrayResponse = true).mapCatching { obj ->
+            val reserves = obj.getJSONArray("items")
+            (0 until reserves.length()).map { index ->
+                val reserve = reserves.getJSONObject(index)
+                DetourDutyReserve(reserve.getInt("id"), reserve.getString("name"))
             }
+        }
+
+    internal suspend fun updateDetourDuty(
+        id: Int, revision: Int, command: DetourDutyCommand, session: Long,
+    ): Result<DetourDutyUpdate> =
+        call("POST", "/admin/incidents/$id/detour-followup", command.body(revision), auth = true,
+            expectedGeneration = session, singleAttemptMutation = true, retryOnNetwork = false,
+            withoutAuthReplay = true).mapCatching { it.detourDutyUpdate(id) }
 
     /** Админ: решение по спору. Для позднего срыва сервер проверяет версию материалов. */
     suspend fun adminResolveIncident(
         id: Int, resolution: String, fault: String, note: String,
         compensationKop: Int = 0, strike: Boolean = false, suspendDays: Int? = null,
         excludeRating: Boolean = false, shield: Boolean = false,
-        expectedDisruptionRevision: Int? = null,
+        expectedDisruptionRevision: Int? = null, expectedDetourRevision: Int? = null, expectedGeneration: Long? = null,
     ): Result<IncidentDto> {
         val body = JSONObject()
             .put("resolution", resolution).put("fault", fault).put("note", note.take(2000))
@@ -5580,7 +5580,10 @@ object ApiClient {
             .put("exclude_rating", excludeRating).put("shield", shield)
         if (suspendDays != null) body.put("suspend_days", suspendDays)
         if (expectedDisruptionRevision != null) body.put("expected_disruption_revision", expectedDisruptionRevision)
-        return call("POST", "/admin/incidents/$id/resolve", body, auth = true).map { it.toIncidentDto() }
+        if (expectedDetourRevision != null) body.put("expected_detour_revision", expectedDetourRevision)
+        return call("POST", "/admin/incidents/$id/resolve", body, auth = true, expectedGeneration = expectedGeneration,
+            singleAttemptMutation = expectedDetourRevision != null, retryOnNetwork = expectedDetourRevision == null,
+            withoutAuthReplay = expectedDetourRevision != null).map { it.toIncidentDto() }
     }
 
     /** Админ: закрыть посылку вручную (разобрали спор офлайн).

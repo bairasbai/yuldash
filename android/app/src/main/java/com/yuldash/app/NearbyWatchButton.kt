@@ -18,6 +18,7 @@ import com.yuldash.app.data.RouteWatchDto
 import com.yuldash.app.data.createRouteWatch
 import com.yuldash.app.data.deleteRouteWatch
 import com.yuldash.app.data.getRouteWatches
+import com.yuldash.app.data.matchesRequestedNotifyMode
 import com.yuldash.app.data.routeWatchLocalDay
 import com.yuldash.app.data.routeWatchOutcomeUnknown
 import com.yuldash.app.data.routeWatchPlaceKey
@@ -90,13 +91,17 @@ internal fun matchingNearbyWatch(watches: List<RouteWatchDto>, route: NearbyWatc
 
 internal sealed interface RouteWatchChange {
     data class Create(
-        val route: NearbyWatchRoute, val direction: String, val confirmedId: Int? = null,
+        val route: NearbyWatchRoute,
+        val direction: String,
+        val confirmedId: Int? = null,
+        val notifyOnce: Boolean? = null,
     ) : RouteWatchChange
     data class Remove(val id: Int) : RouteWatchChange
 }
 
 internal fun RouteWatchChange.confirmedIn(rows: List<RouteWatchDto>): Boolean = when (this) {
-    is RouteWatchChange.Create -> matchingNearbyWatch(rows, route, direction, confirmedId) != null
+    is RouteWatchChange.Create ->
+        matchingNearbyWatch(rows.filter { it.matchesRequestedNotifyMode(notifyOnce) }, route, direction, confirmedId) != null
     is RouteWatchChange.Remove -> rows.none { it.id == id }
 }
 
@@ -139,7 +144,12 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
         val savedWatch = watch
         if (savedWatch != null && status == "ready") {
             val places = "${savedWatch.fromCity} → ${savedWatch.toCity}"
-            Text(appText("Следим · $places", "Күҙәтәбеҙ · $places"), color = CanonMuted, style = CanonCaption)
+            val summary = if (savedWatch.notifiedOnce) {
+                appText("Уже сообщили · $places", "Хәбәр ебәрелде · $places")
+            } else {
+                appText("Следим · $places", "Күҙәтәбеҙ · $places")
+            }
+            Text(summary, color = CanonMuted, style = CanonCaption)
         }
         if (status == "error") Text(
             appText("Не получилось проверить подписку.", "Яҙылыуҙы тикшереп булманы."),
@@ -151,6 +161,7 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
                 status == "loading" -> appText("Проверяем подписку…", "Яҙылыуҙы тикшерәбеҙ…")
                 status == "error" -> appText("Повторить", "Ҡабатлау")
                 busy -> appText("Сохраняем…", "Һаҡлайбыҙ…")
+                savedWatch?.notifiedOnce == true -> appText("Удалить подписку", "Яҙылыуҙы юйыу")
                 watch != null -> appText("Не следить", "Күҙәтмәҫкә")
                 else -> follow
             },
@@ -193,5 +204,14 @@ internal fun NearbyWatchButton(route: NearbyWatchRoute, owner: Long, accepts: ()
             loading = busy || status == "loading",
             fillWidth = false,
         )
+        if (route.day != null && status == "ready" && savedWatch == null) {
+            AppButton(
+                text = appText("Настроить уведомления", "Хәбәрҙәрҙе көйләү"),
+                onClick = { if (!busy && accepts()) ApiClient.runIfUnchangedSession(owner, onOpen) },
+                enabled = !busy,
+                style = AppButtonStyle.Secondary,
+                fillWidth = false,
+            )
+        }
     }
 }

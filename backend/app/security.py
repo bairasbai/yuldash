@@ -235,7 +235,7 @@ def issue_tokens(session: Session, user_id: int, *, refresh_raw: Optional[str] =
 REFRESH_RECOVERY_SECONDS = 120
 
 
-def lock_refresh_user(session: Session, user_id: int) -> Optional[User]:
+def lock_refresh_user(session: Session, user_id: int, *, no_key_update: bool = False) -> Optional[User]:
     """One lock order for rotation/recovery/logout: User, then RefreshToken.
 
     SQLite ignores FOR UPDATE. A no-op write obtains its writer lock before any
@@ -243,7 +243,7 @@ def lock_refresh_user(session: Session, user_id: int) -> Optional[User]:
     """
     if session.get_bind().dialect.name == 'sqlite':
         session.execute(update(User).where(User.id == user_id).values(last_seen_at=User.last_seen_at))
-    return session.exec(select(User).where(User.id == user_id).with_for_update()
+    return session.exec(select(User).where(User.id == user_id).with_for_update(key_share=no_key_update)
                         .execution_options(populate_existing=True)).first()
 
 
@@ -556,13 +556,20 @@ def gen_referral_code() -> str:
     return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
-def _authenticated_user(cred: HTTPAuthorizationCredentials, session: Session, *, locked=False) -> tuple[User, dict]:
+def _authenticated_user(
+    cred: HTTPAuthorizationCredentials, session: Session, *, locked=False, no_key_update=False,
+) -> tuple[User, dict]:
     try:
         payload = _decode(cred.credentials)
         user_id = int(payload["sub"])
     except (JWTError, KeyError, ValueError):
         raise herr(401, _SESSION_STALE_RU, _SESSION_STALE_BA)
-    user = lock_refresh_user(session, user_id) if locked else session.get(User, user_id)
+    if no_key_update:
+        user = lock_refresh_user(session, user_id, no_key_update=True)
+    elif locked:
+        user = lock_refresh_user(session, user_id)
+    else:
+        user = session.get(User, user_id)
     if not user:
         raise herr(401, "Пользователь не найден", "Ҡулланыусы табылманы")
     if _token_revoked(payload, user) or _session_claim_revoked(payload, user, session):
@@ -589,8 +596,10 @@ def require_telegram_admin(user: User = Depends(current_user)) -> User:
     return user
 
 
-def lock_authenticated_user(cred: HTTPAuthorizationCredentials, session: Session) -> tuple[User, Optional[str]]:
-    user, payload = _authenticated_user(cred, session, locked=True)
+def lock_authenticated_user(
+    cred: HTTPAuthorizationCredentials, session: Session, *, no_key_update: bool = False,
+) -> tuple[User, Optional[str]]:
+    user, payload = _authenticated_user(cred, session, locked=True, no_key_update=no_key_update)
     return user, payload.get("sid")
 
 

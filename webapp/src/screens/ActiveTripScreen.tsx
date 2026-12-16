@@ -29,11 +29,17 @@ import RideshareReplacement from "../components/RideshareReplacement";
 import NotificationRating from "../components/NotificationRating";
 import { useLang } from "../i18n/lang";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
+import BookingDriverRows from "../components/BookingDriverRows";
+import CodriverName from "../components/CodriverName";
 import { MeetingActions } from "../components/MeetingActions";
 import { PassengerDetourActions } from "../components/PassengerDetourActions";
+import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
+import { JointDetourCapActions } from "../components/JointDetourCapActions";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
-import type { DetourKind } from "../api/bookingDetour";
+import { DriverDetourRefusal } from "../components/DriverDetourRefusal";
+import type { RefusalDecision } from "../api/driverDetourRefusal";
+import { detourKinds, type DetourKind } from "../api/bookingDetour";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchBookingDetails,
@@ -439,6 +445,13 @@ export default function ActiveTripScreen() {
     void tickTrip();
   }, [bookingId, sessionGeneration, syncBookingDetails, tickTrip]);
 
+  const onDriverRefusalChanged = useCallback((acceptedKind: DetourKind | undefined, decision: RefusalDecision) => {
+    if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+    if (decision === "cancel_without_penalty") applyCancelledState();
+    refreshOwnBookings();
+    onFallbackChanged(acceptedKind);
+  }, [applyCancelledState, bookingId, onFallbackChanged, refreshOwnBookings, sessionGeneration]);
+
   /**
    * Ответ на «Сел» / «Отменить» водителя — сразу на экран. Это ответ самого действия, а не
    * опроса: «Отменить» возвращает бронь из «в пути» в «подтверждена», а опрос назад по шкале
@@ -777,9 +790,23 @@ export default function ActiveTripScreen() {
     <OfflineCancellationHelp bookingId={bookingId} />
   );
   const passengerCancellation = usePassengerCancellation({
-    bookingId, enabled: details?.role === "passenger",
-    status: st === "confirmed" ? "confirmed" : undefined,
+    bookingId, enabled: details?.role !== "driver",
+    status: details?.role === "passenger" && st === "confirmed" ? "confirmed" : undefined,
     onChanged: result => {
+      if (result?.junctionDetails !== undefined && currentBookingIdRef.current === bookingId &&
+          getSessionGeneration() === sessionGeneration) {
+        detailsRequest.current += 1;
+        fallbackChangeSeq.current += 1;
+        setDriverLoc(null);
+        if (result.junctionDetails) {
+          applyBookingDetails(result.junctionDetails);
+          setStatus("ready");
+        } else {
+          rawDetailsRef.current = null;
+          setDetails(null);
+          setStatus("error");
+        }
+      }
       if (result?.state === "applied" && result.booking?.status === "cancelled") applyCancelledState();
       refreshOwnBookings();
       void tickTrip();
@@ -788,6 +815,16 @@ export default function ActiveTripScreen() {
   });
 
   if (sessionGeneration !== getSessionGeneration()) return null;
+  if (passengerCancellation.junctionProtected ||
+      (passengerCancellation.junctionReadUnverified && (details?.route_detour === true || savedTrip?.status === "held"))) {
+    return (
+      <>
+        <SubHeader title={appText("Поездка", "Сәфәр")} onBack={() => navigate(-1)} />
+        {passengerCancellation.checkingCommands && <LoadingList count={2} />}
+        {passengerCancellation.content}
+      </>
+    );
+  }
   if (status === "loading" || (details && details.booking_id !== bookingId)) {
     return (
       <>
@@ -831,6 +868,9 @@ export default function ActiveTripScreen() {
       driverId={detourScope.driverId} generation={sessionGeneration} options={detourScope.options}
       onRefresh={async signal => (await tickTrip(signal)) === true} />
   );
+  const passengerCrew = details.role === "passenger" && details.codriver?.name?.trim()
+    ? <BookingDriverRows driverName={details.driver_name} codriver={details.codriver} />
+    : null;
   if (inTransitCancel) {
     return (
       <>
@@ -846,6 +886,7 @@ export default function ActiveTripScreen() {
           canRate={details.can_rate === true}
           myStars={details.my_stars ?? 0}
         />
+        {passengerCrew && <div className="info-list">{passengerCrew}</div>}
         {detourReport}
         {passengerStatusCard}
       </>
@@ -955,6 +996,7 @@ export default function ActiveTripScreen() {
 
       {/* Оплата (read-only) + контакт */}
       <div className="info-list">
+        {passengerCrew ?? <CodriverName codriver={details.codriver} />}
         {st !== "cancelled" && details.role === "passenger" && contactUnlocked && details.driver_car && (
           <div className="info-row">
             <span className="info-row__k">{appText("Машина", "Машина")}</span>
@@ -1059,6 +1101,10 @@ export default function ActiveTripScreen() {
         trip?.driver_phase !== "departed" && (!trip || details.role === trip.role) &&
         <DetourFallbackOffer bookingId={bookingId} role={details.role} meetingVersion={details.meeting_version}
           onChanged={onFallbackChanged} />}
+      {(!trip || details.role === trip.role) && <DriverDetourRefusal bookingId={bookingId} role={details.role}
+        canCheckCurrent={details.route_detour === true && st === "confirmed" && details.status === "confirmed" &&
+          trip?.driver_phase !== "departed"}
+        scope={JSON.stringify([st, details.meeting_version, trip?.driver_phase])} onChanged={onDriverRefusalChanged} />}
 
       {/* RS-03 А/Б: своё точное место встречи — пассажир меняет/предлагает и отзывает. */}
       {details.role === "passenger" && trip?.role !== "driver" && <>
@@ -1066,11 +1112,20 @@ export default function ActiveTripScreen() {
           onChanged={syncBookingDetails} />
         {details.route_detour && (st === "confirmed" || st === "onboard") &&
           <PassengerDetourActions key={`detour:${sessionGeneration}:${bookingId}`} details={details} status={st}
-            phase={trip?.driver_phase} onChanged={syncBookingDetails} />}
+            phase={trip?.driver_phase} onChanged={syncBookingDetails}
+            onCancelShortfall={passengerCancellation.openShortfall} onShortfallJunction={passengerCancellation.openJunction}
+            readJunctionPreview={passengerCancellation.readJunctionPreview} cancellationDisabled={passengerCancellation.disabled} />}
+        {details.route_detour && st === "done" && detourKinds.map(kind =>
+          <DetourOwnerAnswer key={kind} bookingId={bookingId} kind={kind} />)}
       </>}
       {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
         <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}
           b={{ ...details, status: st ?? details.status }} onDone={syncBookingDetails} />}
+      {details.role === "driver" && trip?.role !== "passenger" && active &&
+        <JointDetourCapActions key={`driver-joint-cap:${sessionGeneration}:${bookingId}`} bookingId={bookingId}
+          role="driver" revision={JSON.stringify([st, details.meeting_version, trip?.driver_phase])}
+          showFixedShares={st === "confirmed" && !trip?.driver_phase && !(trip?.onboard_at || details.onboard_at)}
+          canCheckCurrent={details.route_detour === true} />}
 
       {details.role === "passenger" && trip?.status === "onboard" && <PassengerBoardingUndo key={bookingId} bookingId={bookingId} terms={trip} onChanged={applyBoarding} />}
 

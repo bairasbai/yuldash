@@ -18,6 +18,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -29,6 +32,36 @@ import kotlinx.coroutines.delay
 import java.io.IOException
 
 private val travelerWhitespace = Regex("[\\p{Z}\\s]+")
+
+@Composable
+internal fun bookingTravelerDetourUnavailable(): String = appText(
+    "За другого пока можно забронировать только без заезда.",
+    "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.",
+)
+
+@Composable
+internal fun BookingTravelerDetourNotice(route: String?, hasExactPlaces: Boolean, enabled: Boolean, onUseRouteStops: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxWidth().appearIn(), color = CanonSurface, shape = CanonCardShape) {
+        Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+            Text(bookingTravelerDetourUnavailable(), style = CanonBody, color = CanonText,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (route == null) {
+                Text(appText("Выбери остановки посадки и высадки.", "Ултырыу һәм төшөү туҡталыштарын һайла."),
+                    style = CanonCaption, color = CanonMuted)
+            } else {
+                Text(route, style = CanonBodyStrong, color = CanonText)
+                if (hasExactPlaces) Text(appText(
+                    "Сохраним выбранные остановки и уберём точки на карте.",
+                    "Һайланған туҡталыштар ҡаласаҡ, карталағы нөктәләрҙе аласаҡбыҙ.",
+                ), style = CanonCaption, color = CanonMuted)
+                AppButton(
+                    text = appText("Продолжить с остановками по маршруту", "Маршруттағы туҡталыштар менән дауам итеү"),
+                    onClick = onUseRouteStops, enabled = enabled, style = AppButtonStyle.Secondary,
+                )
+            }
+        }
+    }
+}
 
 internal fun normalizedBookingTravelerName(raw: String): String? {
     if (raw.codePointCount(0, raw.length) !in 1..120) return null

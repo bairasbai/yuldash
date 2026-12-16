@@ -2,12 +2,12 @@
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
 from .geo import fold, normalize_place
 from .models import Booking, BookingStatus, PickupPoint, Ride, RideCategory, RideStatus
-from .ride_stops import _lookup_place, split_raw
+from .ride_stops import _lookup_place, split_raw, stop_point
 from .rideshare_detour import DetourKind
 from .rideshare_detour_osrm import DetourMeasurementUnavailable, Point
 
@@ -59,6 +59,31 @@ class SharedAddressVisitOrder:
     branch_id: str
     forward: tuple[int, ...]
     reverse: tuple[int, ...]
+    minimum_travelers: int | None = None
+    junction_stop: str | None = None
+
+
+@dataclass(frozen=True)
+class SharedAddressJunctionCandidate:
+    place: str
+    district: str
+    point: Point = field(repr=False)
+
+    def proof_json(self) -> str:
+        return json.dumps(asdict(self), separators=(",", ":"), allow_nan=False)
+
+    def matches_fallback(self, ride: Ride, fallback: str, catalog: dict) -> bool:
+        if _place_key(fallback, catalog) != (self.place, self.district):
+            return False
+        point = stop_point(ride, fallback, entry=catalog)
+        return point is not None and (point.lat, point.lng) == self.point
+
+
+@dataclass(frozen=True)
+class SharedAddressVisitPlan:
+    landmark_ids: tuple[int, ...]
+    minimum_travelers: int | None
+    junction_candidate: SharedAddressJunctionCandidate | None = None
 
 
 @dataclass(frozen=True)
@@ -233,7 +258,13 @@ def select_shared_address_axis(ride: Ride, catalog: dict, axes: tuple[AddressAxi
 def resolve_shared_visit_order(
     ride: Ride, catalog: dict, axis: AddressAxis, passage: tuple[str, str, int],
 ) -> tuple[int, ...]:
-    """Read a configured order only for the matching, current directed passage."""
+    return resolve_shared_visit_plan(ride, catalog, axis, passage).landmark_ids
+
+
+def resolve_shared_visit_plan(
+    ride: Ride, catalog: dict, axis: AddressAxis, passage: tuple[str, str, int],
+) -> SharedAddressVisitPlan:
+    """Read the order, minimum and optional junction candidate for a verified passage."""
     route, points, reverse, slots = _validated_axis(ride, catalog, axis)
     branch_id, fingerprint, directed_split = passage
     if type(directed_split) is not int or not 0 < directed_split < len(points):
@@ -241,7 +272,7 @@ def resolve_shared_visit_order(
     forward_route = route[::-1] if reverse else route
     edge_splits = {edge: split for split, edge in enumerate(zip(forward_route[:-1], forward_route[1:], strict=True), 1)}
     members_by_edge = _shared_members_by_edge(slots)
-    orders: dict[tuple[int, str], SharedAddressVisitOrder] = {}
+    orders: dict[tuple[int, str], tuple[SharedAddressVisitOrder, _PlaceKey | None]] = {}
     for order in axis.shared_visit_orders:
         edge = tuple(_place_key(place, catalog) for place in order.edge)
         split = edge_splits.get(edge)
@@ -254,13 +285,17 @@ def resolve_shared_visit_order(
             for ids in (order.forward, order.reverse)
         )):
             raise _unavailable()
-        orders[key] = order
+        junction = _place_key(order.junction_stop, catalog) if order.junction_stop is not None else None
+        if junction is not None and junction not in edge:
+            raise _unavailable()
+        orders[key] = order, junction
 
     forward_split = len(points) - directed_split if reverse else directed_split
     key = (forward_split, branch_id)
-    order = orders.get(key)
-    if order is None:
+    configured = orders.get(key)
+    if configured is None:
         raise _unavailable()
+    order, junction = configured
     directed_points = points[::-1] if reverse else points
     context = AddressRouteContext(
         directed_points[:directed_split], directed_points[directed_split:],
@@ -269,7 +304,11 @@ def resolve_shared_visit_order(
     expected_passage = context.shared_branch_passage(route)
     if expected_passage is None or expected_passage["route_fingerprint"] != fingerprint:
         raise _unavailable()
-    return order.reverse if reverse else order.forward
+    candidate = None
+    if junction is not None:
+        anchor_index = forward_split - 1 if junction == forward_route[forward_split - 1] else forward_split
+        candidate = SharedAddressJunctionCandidate(*junction, point=points[anchor_index])
+    return SharedAddressVisitPlan(order.reverse if reverse else order.forward, order.minimum_travelers, candidate)
 
 
 def resolve_address_slot(

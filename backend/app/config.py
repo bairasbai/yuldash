@@ -2,7 +2,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Annotated, Self
 
-from pydantic import Field, SecretStr, StrictInt, field_validator, model_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, StrictInt, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_JWT_SECRET = "dev-secret-change-me"
@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     taxi_worker_enabled: bool = True
     rideshare_enabled: bool = False
     rideshare_booking_policy_v52: bool = False
+    rideshare_codriver_enabled: bool = False
+    rideshare_codriver_allowed_routes: set[tuple[str, str]] = Field(default_factory=set)
     rideshare_booking_traveler_count_enabled: bool = False
     rideshare_boarding_assistance_enabled: bool = False
     rideshare_chat_media_retry_enabled: bool = False
@@ -116,19 +118,37 @@ class Settings(BaseSettings):
     rideshare_detour_request_deadline_minutes: int | None = Field(default=None, ge=120, le=180)
     rideshare_detour_route_lock_enabled: bool = False
     rideshare_detour_early_departure_snapshot_enabled: bool = False
+    rideshare_detour_early_departure_preparation_enabled: bool = False
     rideshare_detour_scheduled_observation_enabled: bool = False
     rideshare_detour_scheduled_seal_enabled: bool = False
     rideshare_detour_address_measurement_enabled: bool = False
     rideshare_detour_shared_measurement_enabled: bool = False
+    rideshare_detour_cap_receipts_enabled: bool = False
+    rideshare_detour_cap_http_enabled: bool = False
+    rideshare_detour_joint_cap_enabled: bool = False
+    rideshare_detour_contribution_observation_enabled: bool = False
+    rideshare_detour_contribution_read_enabled: bool = False
+    rideshare_detour_shortfall_cancel_enabled: bool = False
+    rideshare_detour_shortfall_junction_enabled: bool = False
+    rideshare_detour_shortfall_junction_choice_enabled: bool = False
+    rideshare_detour_shortfall_cover_preview_enabled: bool = False
+    rideshare_detour_shortfall_cover_consent_enabled: bool = False
+    rideshare_detour_cap_rate_generation: StrictInt | str | None = None
+    rideshare_detour_cap_rubles_per_km: StrictInt | str | None = None
+    rideshare_detour_cap_quote_seconds: StrictInt | str | None = None
     rideshare_detour_address_axes: str = Field(default="", repr=False)
     # Keep env text for the address policy to validate without failing application startup.
     rideshare_detour_address_limit_seconds: StrictInt | str | None = None
     rideshare_detour_fallback_enabled: bool = False
+    rideshare_detour_driver_refusal_enabled: bool = False
     rideshare_detour_osrm_enabled: bool = False
     rideshare_detour_osrm_url: str = ""
     rideshare_detour_osrm_max_snap_meters: int | None = Field(default=None, gt=0)
     rideshare_pilot_only: bool = False
     rideshare_pilot_stop_order: dict[str, StrictInt] = Field(default_factory=dict)
+    rideshare_pilot_second_enabled: bool = False
+    # Parse separately so a malformed second corridor cannot prevent the first from starting.
+    rideshare_pilot_second_stop_order: str = Field(default="", repr=False)
     rideshare_pilot_detour_seconds: dict[str, Annotated[StrictInt, Field(gt=0)]] = Field(default_factory=dict)
     rideshare_pilot_detour_limit_minutes: int | None = Field(default=None, ge=30, le=40)
     rideshare_edit_stops_enabled: bool = False
@@ -972,6 +992,7 @@ class Settings(BaseSettings):
     # --- Прод-параметры ---
     media_base_url: str = "https://yulbash.ru"   # база для публичных URL медиа (фото/голос)
     public_base_url: str = "https://yulbash.ru"  # база публичных ссылок (live-ссылка /t/{token} в SMS близкому)
+    rideshare_public_pwa_origin: AnyHttpUrl = AnyHttpUrl("https://app.yulbash.ru")
     cors_origins: str = "*"                       # список origin через запятую; в проде сузить
     seed_demo: bool = True                        # демо-поездки в пустой БД (в проде выкл.)
 
@@ -1077,6 +1098,20 @@ class Settings(BaseSettings):
         if any(junctions[ranks[stop]] != 1 for stop in branches):
             raise ValueError("Each pilot detour must share its rank with exactly one non-detour junction")
         return self
+
+    @field_validator("rideshare_pilot_second_enabled", mode="before")
+    @classmethod
+    def _explicit_second_pilot_admission(cls, value: object) -> bool:
+        return value is True or (isinstance(value, str) and value.casefold().strip() in {"true", "1", "yes", "on"})
+
+    @field_validator("rideshare_public_pwa_origin")
+    @classmethod
+    def _public_pwa_origin(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if (value.username is not None or value.password is not None or value.path not in (None, "/")
+                or value.query is not None or value.fragment is not None
+                or (value.scheme != "https" and value.host not in {"localhost", "127.0.0.1", "[::1]"})):
+            raise ValueError("Use an HTTPS PWA origin or an HTTP loopback origin for local checks")
+        return value
 
     @field_validator("chat_receipts_since", mode="before")
     @classmethod
