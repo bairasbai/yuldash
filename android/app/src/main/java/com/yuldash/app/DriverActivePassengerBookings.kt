@@ -108,7 +108,7 @@ internal fun rememberDriverActivePassengerBookings(
                                     } else onRefusalChanged()
                                 },
                             )
-                            refusal()
+                            refusal.content()
                         }
                         AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
                         DriverBoardingControls(

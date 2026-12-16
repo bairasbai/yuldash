@@ -733,7 +733,7 @@ internal fun BookingScreen(
                     }
                 }
                 if (bookingId != null && details?.role == "passenger") item(key = "passenger-trip-status") {
-                    driverRefusal?.invoke()
+                    driverRefusal?.content?.invoke()
                     CancelledPassengerOptions(bookingId, detailsSession, ::isBookingDisplayCurrent, replacement)
                 }
             }
@@ -866,7 +866,7 @@ internal fun BookingScreen(
                 item(key = "booking-meeting-$bookingId") {
                     PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
                         completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
-                    if (!bookingCancelled) driverRefusal?.invoke()
+                    if (!bookingCancelled) driverRefusal?.content?.invoke()
                 }
             }
             if (bookingTraveler != null) item { BookingTravelerText(bookingTraveler) }
@@ -1511,13 +1511,6 @@ internal fun ActiveTripContent(
     }
     val terminalBooking = bookingStatus.takeIf { it == "done" || it == "cancelled" }
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { role == "passenger" && terminalBooking == "cancelled" && !inTransit.keepsScreen(role) }, tripSession, ::isTripSessionCurrent)
-    ActiveTripTerminalCleanup(bookingId, terminalBooking, tripSession, role, inTransit,
-        onPassDropped = {
-            inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
-            tripPass = null
-        },
-        onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true ||
-            (role == "passenger" && detourReport?.keepCancelledScreen == true))
     // offline = последний опрос состояния упал по СЕТИ (не по ответу сервера). Тогда показываем паспорт+плашку.
     var offline by remember(bookingId) { mutableStateOf(false) }
     var serverBack by remember(bookingId) { mutableIntStateOf(0) }   // опрос снова дошёл до сервера → разгрузить очередь
@@ -1777,9 +1770,17 @@ internal fun ActiveTripContent(
             },
         )
     } else null
+    ActiveTripTerminalCleanup(bookingId, terminalBooking, tripSession, role, inTransit,
+        onPassDropped = {
+            inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
+            tripPass = null
+        },
+        onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true ||
+            (role == "passenger" && (detourReport?.keepCancelledScreen == true ||
+                driverRefusal?.keepCancelledScreen == true)))
     val passengerStatusContent: (@Composable () -> Unit)? = if (role == "passenger" && bookingId != null) { {
         if (bookingStatus == "cancelled") {
-            driverRefusal?.invoke()
+            driverRefusal?.content?.invoke()
             CancelledPassengerOptions(bookingId, tripSession, ::isTripSessionCurrent, replacement)
         } else {
             val forAnother = authorityRevision.let { visibleBookingTraveler(currentTripPrivateDetails(bookingId)?.traveler) != null }
@@ -1896,7 +1897,7 @@ internal fun ActiveTripContent(
             passengerStatus = if (bookingStatus == "cancelled" && role == "passenger") { {
                 passengerStatusContent?.invoke()
                 AgreedDetourReportButton(detourReport)
-            } } else driverRefusal.takeIf { bookingStatus == "cancelled" },
+            } } else driverRefusal?.content?.takeIf { bookingStatus == "cancelled" },
             cancellationRecovery = {
                 ActiveTripCancellationRecovery(tripSession, bookingId, { role }, ::isTripSessionCurrent, cancellationWork) {
                     if (isTripDetailsCurrent()) tripDetails.retryUnverified()
@@ -2078,7 +2079,7 @@ internal fun ActiveTripContent(
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 detourUi?.driverCard?.invoke()
-                driverRefusal?.invoke()
+                driverRefusal?.content?.invoke()
             }
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {

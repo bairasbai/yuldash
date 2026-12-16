@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.DriverRefusalApi
 import com.yuldash.app.data.DriverRefusalCommand
 import com.yuldash.app.data.DriverRefusalDecision
@@ -34,6 +35,7 @@ import com.yuldash.app.data.DriverRefusalReceipt
 import com.yuldash.app.data.DriverRefusalState
 import com.yuldash.app.data.DriverRefusalTarget
 import com.yuldash.app.data.FallbackActor
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -41,7 +43,14 @@ import kotlinx.coroutines.launch
 
 private enum class RefusalRecovery { Recorded, Repeat, Changed, Unknown }
 
+private fun Throwable?.isRefusalAccessDenied() = this is ApiException && (status == 401 || status == 403)
+
 private data class RefusalChoice(val target: DriverRefusalTarget, val command: DriverRefusalCommand)
+
+internal class DriverRefusalCard(
+    val content: @Composable () -> Unit,
+    val keepCancelledScreen: Boolean,
+)
 
 @Composable
 internal fun rememberDriverRefusalCard(
@@ -54,7 +63,7 @@ internal fun rememberDriverRefusalCard(
     isCurrent: () -> Boolean,
     canAct: () -> Boolean,
     onOutcome: (DriverRefusalReceipt) -> Unit,
-): @Composable () -> Unit = key(bookingId, generation, actor) {
+): DriverRefusalCard = key(bookingId, generation, actor) {
     val session by ApiClient.sessionChanges.collectAsState()
     val ownerId = ApiClient.myUserId()
     val scope = rememberCoroutineScope()
@@ -69,6 +78,7 @@ internal fun rememberDriverRefusalCard(
 
     var state by remember(bookingId, generation, ownerId, actor) { mutableStateOf<DriverRefusalState?>(null) }
     var saved by remember(bookingId, generation, ownerId, actor) { mutableStateOf<DriverRefusalCommand?>(null) }
+    var savedRead by remember(bookingId, generation, ownerId, actor) { mutableStateOf(false) }
     var receipt by remember(bookingId, generation, ownerId, actor) { mutableStateOf<DriverRefusalReceipt?>(null) }
     var recovery by remember(bookingId, generation, ownerId, actor) { mutableStateOf<RefusalRecovery?>(null) }
     var changedReceipt by remember(bookingId, generation, ownerId, actor) { mutableStateOf<DriverRefusalReceipt?>(null) }
@@ -96,7 +106,16 @@ internal fun rememberDriverRefusalCard(
 
     suspend fun reconcile(command: DriverRefusalCommand): RefusalRecovery {
         var exact = DriverRefusalApi.receipt(bookingId, command.id, generation)
+        val firstReceiptFailure = exact.exceptionOrNull()
         if (!current()) return RefusalRecovery.Unknown
+        if (firstReceiptFailure.isRefusalAccessDenied()) {
+            receipt = null
+            return RefusalRecovery.Changed
+        }
+        if (exact.isSuccess && exact.getOrNull()?.decision != receipt?.decision) {
+            if (command.decision == DriverRefusalDecision.Cancel) recovery = RefusalRecovery.Unknown
+            receipt = null
+        }
         val fresh = preview()
         if (!current()) return RefusalRecovery.Unknown
         val permitted = enabled() && command.permitted(fresh.getOrNull())
@@ -105,6 +124,10 @@ internal fun rememberDriverRefusalCard(
             // The original request can commit after the first read.
             exact = DriverRefusalApi.receipt(bookingId, command.id, generation)
             if (!current()) return RefusalRecovery.Unknown
+            if (exact.exceptionOrNull().isRefusalAccessDenied()) {
+                receipt = null
+                return RefusalRecovery.Changed
+            }
         }
         val found = exact.getOrNull()
         if (found != null) {
@@ -117,6 +140,13 @@ internal fun rememberDriverRefusalCard(
                 return if (command.decision == null || command.decision == found.decision) RefusalRecovery.Recorded
                 else RefusalRecovery.Changed
             }
+        }
+        val transientFailure = firstReceiptFailure is IOException ||
+            firstReceiptFailure is ApiException && firstReceiptFailure.status in 500..599
+        if (transientFailure && command.decision == DriverRefusalDecision.Cancel &&
+            receipt?.let { command.matches(it) && it.decision == DriverRefusalDecision.Cancel } == true
+        ) {
+            return RefusalRecovery.Recorded
         }
         receipt = null
         return when {
@@ -136,6 +166,7 @@ internal fun rememberDriverRefusalCard(
             if (previous.isFailure) {
                 state = null
                 readFailed = enabled() || saved != null
+                savedRead = true
                 return
             }
             val command = previous.getOrNull()
@@ -144,6 +175,7 @@ internal fun rememberDriverRefusalCard(
                 receipt = null
                 recovery = null
             }
+            savedRead = true
             if (command == null) preview() else {
                 val result = reconcile(command)
                 if (current()) recovery = result
@@ -286,7 +318,16 @@ internal fun rememberDriverRefusalCard(
             }
         }
     }
-    content
+    val cancelCommand = saved?.takeIf { it.decision == DriverRefusalDecision.Cancel }
+    val confirmedCancel = cancelCommand != null &&
+        receipt?.let { cancelCommand.matches(it) && it.decision == DriverRefusalDecision.Cancel } == true
+    val unresolvedCancel = cancelCommand != null &&
+        recovery != RefusalRecovery.Recorded && recovery != RefusalRecovery.Changed
+    DriverRefusalCard(
+        content,
+        keepCancelledScreen = actor == FallbackActor.Passenger && current() &&
+            (!savedRead || confirmedCancel || unresolvedCancel),
+    )
 }
 
 @Composable
