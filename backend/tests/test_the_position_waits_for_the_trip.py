@@ -63,6 +63,7 @@ def _первая_услышанная(client, д, отправитель: str, 
             return json.loads(ухо.receive_text())["ts"]
 
 
+@pytest.mark.usefixtures("spaced_trip_location_measurements")
 def test_точка_водителя_до_выезда_не_уходит_пассажиру(client, договорились, gate_seen):
     первая = _первая_услышанная(client, договорились, "водитель", "пассажир", gate_seen)
     assert первая == 2, (
@@ -70,6 +71,7 @@ def test_точка_водителя_до_выезда_не_уходит_пас�
         "а это чаще всего его дом")
 
 
+@pytest.mark.usefixtures("spaced_trip_location_measurements")
 def test_точка_пассажира_до_выезда_не_уходит_водителю(client, договорились, gate_seen):
     первая = _первая_услышанная(client, договорились, "пассажир", "водитель", gate_seen)
     assert первая == 2, "точка пассажирки до поездки дошла до водителя — это её дом, работа, сад"
