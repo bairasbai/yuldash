@@ -79,9 +79,10 @@ def test_taxi_channel_drops_nan_before_relay(client, user_factory, fake_redis):
         with client.websocket_connect(f"/ws/instant/{order['id']}/location") as drv_ws:
             drv_ws.send_text(json.dumps({"type": "auth", "token": d["token"]}))
             drv_ws.send_text(json.dumps({"type": "loc", "lat": NAN, "lng": 58.33, "ts": 1}))
-            drv_ws.send_text(json.dumps({"type": "loc", "lat": 52.61, "lng": 58.33, "ts": 2}))
+            drv_ws.send_text(json.dumps({"type": "loc", "lat": 52.61, "lng": 58.33, "bearing": NAN, "ts": 2}))
             msg = json.loads(pax_ws.receive_text())
     assert msg["ts"] == 2 and msg["lat"] == 52.61, msg
+    assert msg["bearing"] is None, msg
 
 
 def test_parcel_channel_drops_nan_before_relay(client, user_factory):
@@ -94,9 +95,10 @@ def test_parcel_channel_drops_nan_before_relay(client, user_factory):
         with client.websocket_connect(f"/ws/parcel/{pid}/location") as sender_ws:
             sender_ws.send_text(json.dumps({"type": "auth", "token": sender["token"]}))
             courier_ws.send_text(json.dumps({"type": "loc", "lat": 54.05, "lng": float("inf"), "ts": 1}))
-            courier_ws.send_text(json.dumps({"type": "loc", "lat": 54.05, "lng": 55.96, "ts": 2}))
+            courier_ws.send_text(json.dumps({"type": "loc", "lat": 54.05, "lng": 55.96, "bearing": NAN, "ts": 2}))
             msg = json.loads(sender_ws.receive_text())
     assert msg["ts"] == 2 and msg["lng"] == 55.96, msg
+    assert msg["bearing"] is None, msg
 
 
 @pytest.mark.parametrize("value,expected", [
