@@ -260,27 +260,19 @@ class MainActivity : ComponentActivity() {
         // Плавный уход системного сплэша: значок/фон мягко растворяются в интро (без резкого стыка).
         // withEndAction всегда снимает сплэш по завершении — экран не «залипнет».
         splashScreen.setOnExitAnimationListener(systemBars::fadeSplashExit)
-        // Восстановить выбор темы день/ночь (если пользователь переключал тумблером в шапке).
         val prefs = getSharedPreferences("yuldash_theme", MODE_PRIVATE)
         if (prefs.contains("dark_override")) ThemePrefs.darkOverride = prefs.getBoolean("dark_override", false)
         FontScalePrefs.load(this)   // «Крупный шрифт»: восстановить выбранный размер текста (yuldash_prefs)
-        // «Удалить анимации» в спец.возможностях Android — это не каприз: вестибулярные
-        // нарушения, мигрень, укачивание.
-        // ВАЖНО: сами анимации Compose эту настройку уже уважает — конечные досрочно
-        // завершает, бесконечные усыпляет (разбор со ссылками на исходники — в KDoc
-        // CanonMotion.enabled). Наш флаг нужен движению, которое Compose анимацией НЕ считает:
-        // своим таймлайнам на delay(), как ролик заставки (IntroScreen читает этот же флаг).
-        // Заодно он обнуляет ступени шкалы — так поведение остаётся предсказуемым и
-        // проверяемым тестом, не зависящим от версии Compose.
-        // Читаем ОДИН раз при старте: настройку меняют редко и с перезапуском приложения.
+        // Системное отключение анимаций учитываем при старте.
         CanonMotion.enabled = runCatching {
             android.provider.Settings.Global.getFloat(
                 contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
             ) > 0f
         }.getOrDefault(true)
-        // ActivityManager сохраняет исходный intent, даже если extras удалены из нашей копии.
-        // После смерти процесса он не должен перекрыть уже сохранённый экран поездки.
-        // Начальный переход до входа/выбора брони и новые onNewIntent обрабатываем как прежде.
+        launchCurrent = savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
+            intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true && intent.data == null &&
+            !isPrivateNavigationIntent(intent) && !intent.hasExtra("type") && !intent.hasExtra(FcmService.EXTRA_PUSH_TYPE)
+        // Не подменяем восстановленный экран копией исходного Intent.
         val restoredNavigation = if (savedInstanceState != null) {
             ViewModelProvider(this)[YuldashViewModel::class.java]
         } else null
@@ -295,17 +287,12 @@ class MainActivity : ComponentActivity() {
         val hasRestoredBooking = restoredNavigation != null &&
             (restoredNavigation.activeBookingId.value ?: 0) > 0 &&
             restoredNavigation.screen.value !in setOf(Screen.Splash, Screen.Intro, Screen.Onboarding, Screen.Login)
-        // Без маркера нельзя отличить новый показ от исходной копии сохранённой задачи.
-        // Сохраняем любой восстановленный рабочий экран; onNewIntent с известным получателем
-        // остаётся совместимым со старым форматом без маркера.
-        val unidentifiablePrivateRestore = privateIntent && deliveryId == null && restoredNavigation != null &&
-            restoredNavigation.screen.value !in setOf(Screen.Splash, Screen.Intro, Screen.Onboarding, Screen.Login)
-        // Новый показ уведомления не равен копии base Intent из сохранённой задачи.
         if (freshPrivateDelivery) handleNavIntent(intent)
         if (!hasRestoredBooking && !hadSavedPending) {
             if (!freshPrivateDelivery && !unidentifiablePrivateRestore) handleNavIntent(intent, skipBookingIntent = copiedBookingIntent)
             handleDeepLink(intent, restoring = restoredNavigation != null)    // холодный старт по ссылке yulbash.ru/r/{id} (F16)
         }
+        val recoverTaxi = launchCurrent
         setContent {
             YuldashTheme(darkTheme = appIsDark(), systemBars = systemBars) {
                 // Крупный шрифт: множим системный fontScale на выбранный пользователем множитель —
@@ -315,16 +302,29 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalDensity provides Density(density = base.density, fontScale = base.fontScale * scaled)
                 ) {
-                    AppStatusBarProtection { YuldashApp() }
+                    AppStatusBarProtection { YuldashApp(recoverTaxiOnLaunch = recoverTaxi, taxiLaunchStillCurrent = { launchCurrent }) }
                 }
             }
         }
     }
 
-    // Приложение уже открыто (SINGLE_TOP): и такси-оффер, и новая ссылка (WhatsApp/Telegram) ловятся тут.
+    internal var navigationInput = 0L
+        private set
+    private var launchCurrent = false
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            navigationInput++
+            launchCurrent = false
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        navigationInput++
+        launchCurrent = false
         handleNavIntent(intent)   // сигнал оффера такси без пересоздания (B7a-2)
         handleDeepLink(intent)    // deep-link ссылки yulbash.ru/r/{id} (F16)
     }

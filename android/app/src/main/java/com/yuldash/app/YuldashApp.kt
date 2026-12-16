@@ -305,13 +305,13 @@ internal fun endSession(context: android.content.Context, vm: YuldashViewModel) 
 }
 
 @Composable
-internal fun YuldashApp() {
+internal fun YuldashApp(recoverTaxiOnLaunch: Boolean = false, taxiLaunchStillCurrent: () -> Boolean = { true }) {
     // При изменении positional Compose/launcher slots меняем namespace, не угадываем старые ключи.
-    key("yuldash-app-saveable-v1") { YuldashAppContent() }
+    key("yuldash-app-saveable-v1") { YuldashAppContent(recoverTaxiOnLaunch, taxiLaunchStillCurrent) }
 }
 
 @Composable
-private fun YuldashAppContent() {
+private fun YuldashAppContent(recoverTaxiOnLaunch: Boolean, taxiLaunchStillCurrent: () -> Boolean) {
     val context = LocalContext.current
     val prefs = remember {
         context.getSharedPreferences("yuldash_prefs", android.content.Context.MODE_PRIVATE)
@@ -351,13 +351,10 @@ private fun YuldashAppContent() {
     // Роль в брони (водитель / пассажир) — сервису: пульс стоянки шлёт только водитель.
     TripLocationPermissionEffect(activeBookingId, activeTrip.takeIf { tripAuthorized }, vm.language.value, vm.activeDriverBookingId.value.takeIf { tripAuthorized }, navigationSession)
     val voiceMessages = vm.voiceMessages
-    // Экран после сплэша вычисляем один раз; сплэш показывается первым ~1.6с.
     val splashTarget = remember {
         // Правило — в AppStart.kt (тест AppStartScreenTest): карта, интро новичку или вход.
         appStartScreen(prefs.getBoolean(ONBOARDING_COMPLETED, false), ApiClient.isLoggedIn(), BuildConfig.DEBUG)
     }
-    // VM переживает поворот → selectedRide/activeTrip больше НЕ сбрасываются на повороте брони/поездки.
-    // screen/language/startHomeTab переживают и смерть процесса (persistNav в SavedStateHandle, ниже).
     var screen by vm.screen
     var language by vm.language
     // Сохраняем только запрошенный экран, без данных прежнего аккаунта или автодействия.
@@ -410,6 +407,10 @@ private fun YuldashAppContent() {
     // Not inferred from a link's completed flag: only a server status from this login and booking.
     var activeTripTerminalHint by remember(screenStateOwner, navigationSession) { mutableStateOf<ActiveTripTerminalHint?>(null) }
     var instantTripOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("instantTripOrderId", screenStateOwner)) { mutableStateOf(0) }   // «Быстрый заказ»: id заказа для экрана поездки водителя
+    var taxiLaunch by remember { mutableStateOf(if (recoverTaxiOnLaunch) TaxiLaunch.cold(taxiLaunchStillCurrent) else null) }
+    val taxiLaunchPending = taxiLaunch?.let { launch ->
+        rememberTaxiLaunchPending(vm, prefs, launch) { instantTripOrderId = it }
+    } ?: false
     var instantChatOrderId by vm.instantChatOrderId   // ID чата сохраняется вместе с маршрутом.
     var sosOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("sosOrderId", screenStateOwner)) { mutableStateOf(0) }           // SOS с контекстом такси-заказа (B7b-2); 0 = без заказа
     var sosBookingId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("sosBookingId", screenStateOwner)) { mutableStateOf(0) }         // SOS с контекстом попутки; 0 = без поездки
@@ -492,9 +493,6 @@ private fun YuldashAppContent() {
             ApiClient.fireUpdateLanguage(if (language == AppLanguage.Ba) "ba" else "ru")
         }
     }
-    // Android 13+ требует РАНТАЙМ-разрешение на уведомления — без него пуши тихо не показываются
-    // (FCM настроен end-to-end, но без этого запроса доставка на новых телефонах = no-op).
-    // Просим один раз, когда пользователь уже в приложении (не на онбординге/входе).
     // Язык дублируем на диск (AppPrefs): FCM и фоновые сервисы живут вне Compose и берут его оттуда.
     LaunchedEffect(language, languagePersistenceReady) {
         if (!languagePersistenceReady) return@LaunchedEffect
@@ -637,8 +635,8 @@ private fun YuldashAppContent() {
     }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var notifAsked by rememberSaveable(saver = rootNavigationStateSaver<Boolean>("notifAsked")) { mutableStateOf(false) }
-    LaunchedEffect(screen) {
-        if (!notifAsked && (screen == Screen.Home || screen == Screen.DriverCabinet) &&
+    LaunchedEffect(screen, taxiLaunchPending) {
+        if (!taxiLaunchPending && !notifAsked && (screen == Screen.Home || screen == Screen.DriverCabinet) &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -1344,11 +1342,13 @@ private fun YuldashAppContent() {
                             startHomeTab = HomeTab.Profile   // назад из кабинета водителя → профиль
                             screen = Screen.DriverCabinet     // выбрал «Я водитель» → сразу в кабинет (проверка/публикация)
                         } else openHome()
+                        if (guestBooking == null && destination == null && !returnToSosAfterLogin) {
+                            taxiLaunch = TaxiLaunch.afterLogin(vm, generation, context)
+                        }
                     },
                 )
             }
-            // Главный экран — самая большая ветка выбора (154 строки). Вынесена целиком,
-            // чтобы выбор экрана влезал в то, что Android соглашается ускорять (AppNavHome.kt).
+            // HomeRoute вынесен в AppNavHome.kt для оптимизации Android.
             Screen.Home -> HomeRoute(
                 vm = vm,
                 prefs = prefs,

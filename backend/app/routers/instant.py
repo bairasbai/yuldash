@@ -7,9 +7,9 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import update
+from sqlalchemy import case, update
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
@@ -656,13 +656,34 @@ def _order_for_view(session: Session, order_id: int, user: User) -> InstantOrder
 
 
 @router.get("/instant/orders/mine")
-def my_orders(limit: int = 20, user: User = Depends(current_user), session: Session = Depends(get_session)):
-    """Заказы пассажира (свежие сверху) — для экрана статуса/истории."""
-    rows = session.exec(
-        select(InstantOrder).where(InstantOrder.passenger_id == user.id)
-        .order_by(InstantOrder.id.desc()).limit(max(1, min(limit, 100)))
-    ).all()
+def my_orders(limit: int = 20, user: User = Depends(current_user), session: Session = Depends(get_session),
+              active_first: bool = False):
+    """История по убыванию ID. При восстановлении поездка и очередь идут до предзаказов."""
+    query = select(InstantOrder).where(InstantOrder.passenger_id == user.id)
+    if active_first:
+        # Новые предзаказы не должны вытеснить активную поездку за пределы первой страницы.
+        query = query.order_by(case(
+            (InstantOrder.status.in_(isv.LIVE_ORDER_STATUSES), 0),
+            ((InstantOrder.status == S.expired) & (InstantOrder.wait_until > utcnow()), 1),
+            else_=2,
+        ))
+    rows = session.exec(query.order_by(InstantOrder.id.desc()).limit(max(1, min(limit, 100)))).all()
     return [isv.order_payload(session, o, user) for o in rows]
+
+
+@router.get("/instant/driver/assignment")
+def driver_assignment(response: Response, user: User = Depends(current_user),
+                      session: Session = Depends(get_session)) -> dict[str, int | None]:
+    """Номер уже принятого заказа для восстановления поездки, в том числе вне линии."""
+    response.headers["Cache-Control"] = "no-store"
+    order_id = session.exec(
+        select(InstantOrder.id).where(
+            InstantOrder.driver_id == user.id,
+            InstantOrder.status.in_((S.accepted, S.arriving, S.onboard)),
+            InstantOrder.id > 0,
+        ).order_by(InstantOrder.id.desc()).limit(1)
+    ).first()
+    return {"order_id": order_id}
 
 
 @router.get("/instant/driver/offer")

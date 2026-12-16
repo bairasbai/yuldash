@@ -20,6 +20,7 @@ internal object SessionKeys {
     /** Основной ящик настроек: там живёт сама сессия. */
     const val MAIN_PREFS = "yuldash"
     const val BOOKING_SCAM_TIP_OWNER = "booking_scam_tip_owner"
+    const val TAXI_DRIVER_ORDER = "taxi_driver_order"
 
     /** Ключи ОСНОВНОГО ящика, которые выход стирает. Это чужое — оно не должно пережить владельца. */
     val CLEARED_ON_LOGOUT = listOf(
@@ -30,6 +31,7 @@ internal object SessionKeys {
         SNAPSHOT_AUTH_SCOPE, // владелец кеша одного входа; повреждение отключает только необязательный снимок
         "sos_pending_intent", // nonce/hash незавершённого SOS принадлежат этому входу
         BOOKING_SCAM_TIP_OWNER,
+        TAXI_DRIVER_ORDER, // номер заказа водителя для восстановления в текущей сессии
         "user_name",       // имя человека
         "user_role",       // кем он был в приложении
         "push_token",      // иначе устройство прошлого владельца снова зарегистрируется

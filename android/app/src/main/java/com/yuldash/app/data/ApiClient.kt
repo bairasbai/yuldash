@@ -811,6 +811,7 @@ object ApiClient {
         val saved = AuthStorePolicy.writeSession(plain, AuthStorePolicy.Selection(selected, source)) { editor ->
             write(editor)
             editor.remove(SosRetryIntent.PREF_KEY)
+            editor.remove(SessionKeys.TAXI_DRIVER_ORDER)
         }
         if (saved) sosRetryIntent = SosRetryIntent(selected).also { appCtx?.let(com.yuldash.app.SearchHistory::clearForNewSession) }
         return OfflineTripSnapshotHooks.authWriteResult(saved)
@@ -3013,11 +3014,31 @@ object ApiClient {
     }
 
     /** Мои быстрые заказы (свежие сверху) — восстановить активный заказ при возврате на экран. */
-    suspend fun getMyInstantOrders(limit: Int = 5, expectedGeneration: Long? = null): Result<List<InstantOrderDto>> =
-        call("GET", "/instant/orders/mine?limit=$limit", null, auth = true, expectedGeneration = expectedGeneration).map { obj ->
-            val arr = obj.optJSONArray("items") ?: JSONArray()
+    suspend fun getMyInstantOrders(limit: Int = 5, expectedGeneration: Long? = null, activeFirst: Boolean = false): Result<List<InstantOrderDto>> {
+        val path = "/instant/orders/mine?limit=$limit" + if (activeFirst) "&active_first=true" else ""
+        return call("GET", path, null, auth = true, expectedGeneration = expectedGeneration).mapCatching { obj ->
+            val arr = if (activeFirst) obj.getJSONArray("items") else obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { arr.getJSONObject(it).toInstantOrderDto() }
         }
+    }
+
+    internal fun recoverableTaxiDriverOrder(generation: Long): Int? = synchronized(sessionLock) {
+        if (!isCurrentSession(generation)) return@synchronized null
+        prefs?.getString(SessionKeys.TAXI_DRIVER_ORDER, null)?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    internal suspend fun rememberTaxiDriverOrder(generation: Long, id: Int, onlyIfEmpty: Boolean = false): Boolean =
+        withContext(Dispatchers.IO) {
+            synchronized(sessionLock) {
+                if (!isCurrentSession(generation) || id <= 0) return@synchronized false
+                if (onlyIfEmpty && recoverableTaxiDriverOrder(generation) != null) return@synchronized false
+                prefs?.edit()?.putString(SessionKeys.TAXI_DRIVER_ORDER, id.toString())?.commit() == true
+            }
+        }
+
+    internal fun forgetTaxiDriverOrder(generation: Long, id: Int) = synchronized(sessionLock) {
+        if (recoverableTaxiDriverOrder(generation) == id) prefs?.edit()?.remove(SessionKeys.TAXI_DRIVER_ORDER)?.apply()
+    }
 
     /** Детали заказа: пассажир поллит статус (searching→offered→accepted→arriving→onboard→done). */
     suspend fun getInstantOrder(id: Int, expectedGeneration: Long? = null): Result<InstantOrderDto> =
