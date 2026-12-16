@@ -24,6 +24,75 @@
     ],
     "conclusion": "На тестовой оси приняты граница двух ветвей, порядок в обе стороны, одно общее измерение через два согласованных пина и прежняя цена брони."
   },
+  "routes_mixed_dec16": {
+    "candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "independently_reviewed": true,
+    "backend": "SQLite",
+    "scope": "Штатное согласование посадки и высадки в обеих смешанных связках. После второй команды сохранились первая точка, исходная цена и статус брони.",
+    "configured_seconds": [
+      600,
+      1200
+    ],
+    "total_limit_seconds": 1800,
+    "pair_a": {
+      "checks_passed": 18,
+      "passenger": "Android",
+      "driver": "PWA",
+      "price": 510,
+      "pay_amount": 510,
+      "pickup_wire": [
+        245,
+        290
+      ],
+      "dropoff_wire": [
+        347,
+        421
+      ]
+    },
+    "pair_b": {
+      "checks_passed": 19,
+      "passenger": "PWA",
+      "driver": "Android",
+      "price": 520,
+      "pay_amount": 520,
+      "pickup_wire": [
+        218,
+        242
+      ],
+      "dropoff_wire": [
+        319,
+        375
+      ],
+      "browser_details_get_after_pickup": 311
+    },
+    "limits": "Обе базы синтетические. Порядок точек в двух направлениях обратный. Проверка переключения на 40 минут, полевая геометрия и проездность не входят в смешанный прогон. Прежний отчёт A и ошибку старого B объединяет один сетевой журнал.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r3/evidence/runs/V52-04-A-v5204-rule56-dec16-two-clients-r3/result.json",
+        "sha256": "1ab27fa4a3aa22deda6e148d5ddea9d18b1fadeadb773d529faa266fc84df47c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r3/evidence/runs/V52-04-A-v5204-rule56-dec16-two-clients-r3/steps.jsonl",
+        "sha256": "56f5d24b99737f35f0336478caaf058d55571d9e6d9abf91568a27d87f3eacbb"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r3/wire.jsonl",
+        "sha256": "7970a9388f304da28c51278cf7815b8aefefc8566018bdb119b68d465865645c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r4/evidence/runs/V52-04-B-v5204-rule56-dec16-two-clients-r4/result.json",
+        "sha256": "d40c00761251ccc0f9c35dd0c35e77ced1cef7a014ad5472103e93ee46f883bc"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r4/evidence/runs/V52-04-B-v5204-rule56-dec16-two-clients-r4/steps.jsonl",
+        "sha256": "c33f83921a2814ee16715319e10c7193b62897b6462ec584ed1827724bbfbb1d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r4/wire.jsonl",
+        "sha256": "cb41081536e487b07683aa72d8f95e8408e0c02b007f6a8927f5caf50ff3b0c3"
+      }
+    ]
+  },
   "fare_reference": {
     "database": "qa_detour_rule58",
     "passed": 4,
