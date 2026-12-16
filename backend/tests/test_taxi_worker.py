@@ -135,6 +135,69 @@ def test_retry_respects_interval(client, user_factory):
         assert oid not in tw.retry_waiting_orders(s)
 
 
+def test_wait_retry_filters_cooling_orders_before_batch_limit(client, user_factory, monkeypatch, request):
+    now = utcnow()
+    monkeypatch.setattr(tw, "utcnow", lambda: now)
+    monkeypatch.setattr(tw.settings, "order_retry_every_min", 2)
+    owners = [user_factory("WaitingBatchSynthetic")["id"] for _ in range(200)]
+    with Session(engine) as s:
+        s.add_all([
+            M.InstantOrder(passenger_id=owner, status=S.expired,
+                           searching_at=now - timedelta(seconds=30),
+                           wait_until=now + timedelta(seconds=40))
+            for owner in owners
+        ])
+        s.commit()
+    def clean():
+        with Session(engine) as s:
+            for order in s.exec(select(M.InstantOrder).where(M.InstantOrder.passenger_id.in_(owners))).all():
+                order.wait_until = None
+            s.commit()
+
+    request.addfinalizer(clean)
+    rider = user_factory("ReadyWaitSynthetic")
+    ready = _order(rider["id"], status=S.expired, searching_at=now - timedelta(minutes=2),
+                   wait_until=now + timedelta(seconds=50))
+    owners.append(rider["id"])
+    retried = []
+    start_matching = tw.isv.start_matching
+
+    def watch_matching(session, order, notify=True):
+        retried.append((order.id, notify))
+        return start_matching(session, order, notify=notify)
+
+    monkeypatch.setattr(tw.isv, "start_matching", watch_matching)
+    monkeypatch.setattr(tw.isv, "_redis", lambda: None)
+    with Session(engine) as s:
+        assert ready in tw.retry_waiting_orders(s, dry_run=True)
+        assert not retried and not _get(ready).retry_count
+        assert ready in tw.retry_waiting_orders(s)
+        assert ready not in tw.retry_waiting_orders(s)
+        waiting = s.exec(select(M.InstantOrder).where(M.InstantOrder.passenger_id.in_(owners[:-1]))).all()
+        assert len(waiting) == 200 and not any(order.retry_count for order in waiting)
+    assert [x for x in retried if x[0] == ready] == [(ready, False)]
+    assert _get(ready).retry_count == 1
+
+
+@pytest.mark.parametrize(("age", "remaining", "due"), [
+    (None, 60, True), (120, 60, True), (119, 60, False),
+    (121, 0, False), (121, -1, False),
+])
+def test_wait_retry_time_boundary(client, user_factory, monkeypatch, age, remaining, due):
+    now = utcnow()
+    monkeypatch.setattr(tw, "utcnow", lambda: now)
+    monkeypatch.setattr(tw.settings, "order_retry_every_min", 2)
+    pax = user_factory("WaitingBoundary")
+    oid = _order(pax["id"], status=S.expired,
+                 searching_at=None if age is None else now - timedelta(seconds=age),
+                 wait_until=now + timedelta(seconds=remaining))
+    with Session(engine) as s:
+        assert (oid in tw.retry_waiting_orders(s, dry_run=True)) is due
+        assert not s.get(M.InstantOrder, oid).retry_count
+        s.get(M.InstantOrder, oid).wait_until = None
+        s.commit()
+
+
 def test_wait_expires_with_honest_message(client, user_factory):
     """Время вышло, машины так и нет → закрываем честно, а не держим человека в неведении."""
     pax = user_factory("WaitOver")
