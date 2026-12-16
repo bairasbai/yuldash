@@ -221,5 +221,56 @@
         "sha256": "983517c1fd36185e16f425a5de275992432648669cd923b143a1a778de7027ae"
       }
     ]
+  },
+  "refusal_postgres_current_a": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "ordinary_checks": 37,
+    "lost_android_reply_checks": 38,
+    "result": "Пассажир Android и водитель PWA прошли развилку без доплаты и бесплатную отмену. Приватная квитанция осталась доступна, места освободились только у отменённой брони. Исходная цена, pay_amount, соседняя бронь и её доля сохранены. Платежей и проводок нет.",
+    "loss_wire": {
+      "answer_dropped_after_server": 423,
+      "receipt_get": 424
+    },
+    "scope": "Обычный русскоязычный сценарий A. Связка B, визуальный прогон и испытание рабочего выпуска отдельно.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-live-pg3/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "4d50bfb0554ccd83f0bff9916742c6101c1499b15efbf31f08b03740f2ec33bd"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-live-pg3/wire.jsonl",
+        "sha256": "36d7bd6fccb752b6cc0731e8b9d0f82cd97f4c47440be38db6c17692a90e769a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-loss-pg3/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "5998f8dd2e391d461057ef736bb56854e6b9643e6ad6f83f5b1fc6d1c6de3217"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-loss-pg3/wire.jsonl",
+        "sha256": "f70a7961066e003e2561a87087996a0973115cca80015b69fc11321e5742916b"
+      }
+    ]
+  },
+  "server_location_guard_recheck": {
+    "test_commit": "266b97f7e86cd3d3f9133c6eecabf6c257781d97",
+    "preceding_full": {
+      "candidate": "e5787b7155c329f1a234c4f9183f51f6b28a148b",
+      "passed": 8688,
+      "skipped": 569,
+      "failed": 2
+    },
+    "issue": "Два старых сторожа ожидали один текстовый шаблон в трёх обработчиках. Теперь каждый канал проверяется отдельно. В такси и посылке проверяется получение принятой точки с очищенным курсом.",
+    "focused_passed": 46,
+    "scope": "Продуктовые исходники совпадают с 9d80d9cf, независимая приёмка проверки курса завершена. Повтор полного прогона отдельно.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-resume-privacy-full/pytest.log",
+        "sha256": "a6acef76a7e6def33b0b93968c5ac41d34b84ae1306c8631b0199b07e971dc43"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-targeted/pytest.log",
+        "sha256": "b0415576e10da7dcdf539d2478597cd09e8e2bbae225de5d1d01a80182ceaaae"
+      }
+    ]
   }
 }
