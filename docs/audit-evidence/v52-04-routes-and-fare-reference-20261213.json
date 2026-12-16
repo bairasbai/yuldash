@@ -100,6 +100,41 @@
       }
     ]
   },
+  "location_quality_gps_a_dec16": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "A",
+    "driver": "PWA",
+    "passenger": "Android",
+    "backend": "SQLite",
+    "checks_passed": 27,
+    "independently_reviewed": true,
+    "manual_landmark": "При точности 301 м PWA предложила уточнить ориентир в чате и не отправила координаты. Android увидел отправленное в чате сообщение.",
+    "window": {
+      "one_microsecond_before": false,
+      "at_opening": true,
+      "at_expiry": false,
+      "android_socket_delivery_line": 10
+    },
+    "limits": "Часы подменены только для синтетической брони. Проверена доставка кадра в зарегистрированный сокет Android. Отрисовка маркера карты и полевая поездка остаются открытыми.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/evidence/runs/V52-04-A-v5204-rule7-live-quality-dec16-a4/result.json",
+        "sha256": "75d51f903fca0d08e7658b5aba267f107771ac6906885b93a58eb8f5811d8272"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/evidence/runs/V52-04-A-v5204-rule7-live-quality-dec16-a4/steps.jsonl",
+        "sha256": "ee202e2246e82804b52d3dbb3919ff634c46ed0cbbbda79c2099bb1889d917ed"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/rule7-ws.jsonl",
+        "sha256": "9b2af21a2f6ed9535806a52f141af05320ca58f2dd5e2e9029b9939ecc67f268"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/wire.jsonl",
+        "sha256": "e239b481bc4b8d9f380a11115b8d4aa2bab01a2710e4d00dff38c039d6795281"
+      }
+    ]
+  },
   "location_quality_integrated_pwa_dec16": {
     "candidate": "e10d4c28166bc6df5ac07864cf74ad8d535fc86c",
     "pwa_tree": "d75e7c2ccb99039249ddd78da2c4b8ff96dbac92",
