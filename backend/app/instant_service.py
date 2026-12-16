@@ -3275,7 +3275,9 @@ def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
     # поездки. Ужимаем (только вниз), чтобы потолок кампании не обходился через предзаказ.
     promo_ride.reclamp(session, order)
     order = session.get(InstantOrder, order.id)
-    return start_matching(session, order)
+    # Повторная активация не равна перезапуску: если другой путь уже начал поиск
+    # или закончил его без машины, этот предзаказ нельзя запустить ещё раз.
+    return start_matching(session, order, scheduled_only=True)
 
 
 # Из каких статусов поиск можно (пере)запустить: свежесозданный заказ, предзаказ в момент
@@ -3283,7 +3285,8 @@ def activate_scheduled(session: Session, order: InstantOrder) -> InstantOrder:
 _MATCHABLE = (S.created, S.scheduled, S.searching, S.expired)
 
 
-def start_matching(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def start_matching(session: Session, order: InstantOrder, notify: bool = True, *,
+                   scheduled_only: bool = False) -> InstantOrder:
     """created → searching → (offered | expired). Зовётся при создании заказа и при
     перезапуске поиска из очереди «рядом никого» (там notify=False — см. _expire_no_drivers).
 
@@ -3297,9 +3300,10 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True) -
     раз предлагать заказ ЗА КРУГ». Он копился за всю жизнь заказа, и очередь «подожду машину»
     после 8 суммарных офферов замолкала навсегда — полоска «ищем машину» живая, а сервер уже
     никому не предлагает, даже если свободный водитель стоит в ста метрах."""
+    allowed = (S.scheduled,) if scheduled_only else _MATCHABLE
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status.in_(_MATCHABLE))
+        .where(InstantOrder.id == order.id, InstantOrder.status.in_(allowed))
         .values(status=S.searching, searching_at=utcnow(), search_round=0)
     )
     session.commit()
