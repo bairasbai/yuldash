@@ -337,6 +337,34 @@
       }
     ]
   },
+  "voluntary_move_b_current": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "B: водитель Android, пассажир PWA",
+    "postgres": true,
+    "checks_passed": 11,
+    "booking_id": 3,
+    "wire": {
+      "android_offer_post": 215,
+      "pwa_decline_post": 276,
+      "pwa_state_get": 277
+    },
+    "result": "Водитель отправил одно добровольное предложение из кабинета. Пассажир оставил прежнюю точку. Сервер сохранил ответ в той же записи предложения. Бронь, рейс и число записей платежей и проводок сохранились. Запроса на отказ водителя не было.",
+    "scope": "Локальная синтетика. Пассажир прочитал состояние. Отдельное чтение или показ квитанции ответа не проверяли.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vol-b-pg6/evidence/runs/V52-04-driver-refusal-on-B/result.json",
+        "sha256": "deca0ebfefb215ff88364bed11f35443ec73cae033249e3bf9d3095b1022d797"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vol-b-pg6/evidence/runs/V52-04-driver-refusal-on-B/steps.jsonl",
+        "sha256": "e8f7a8694e63bdc5cf7a0aa3096d8d98fc46cc65fd0e83c12e65320e21260ca2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vol-b-pg6/wire.jsonl",
+        "sha256": "64ea69f6373ab8191bf82cf8e93220fc138b8468f04325cc4642867f672f6abf"
+      }
+    ]
+  },
   "server_location_guard_recheck": {
     "test_commit": "266b97f7e86cd3d3f9133c6eecabf6c257781d97",
     "preceding_full": {
