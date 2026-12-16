@@ -56,6 +56,46 @@
     "reference_only_rubles": 357,
     "result": "Приватное чтение зафиксированной доли одинаково у водителя и владельца, чужой получает 403. Нет записей платежей, проводок и банковских операций."
   },
+  "fare_same_booking_a_before_seal": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "A",
+    "scope": "Чтение синтетической подтверждённой брони двумя клиентами до фиксации доли.",
+    "checks_passed": 14,
+    "booking_id": 3,
+    "ride_id": 3,
+    "price": {
+      "pickup": 150,
+      "dropoff": 325,
+      "seats": 3,
+      "travelers": 2,
+      "large_baggage": true,
+      "per_seat": 175,
+      "price": 525,
+      "pay_amount": 525,
+      "paid": false
+    },
+    "wire": {
+      "android_details_get": 63,
+      "pwa_details_get": 88,
+      "android_detour_get": 66,
+      "pwa_detour_get": 92
+    },
+    "limits": "Оба клиента получили пустой список долей до фиксации. Оснастка вызвала скрипт для прежнего тестового порта и остановилась. Визуальный показ, фиксация доли и связка B открыты.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare2/evidence/runs/V52-04-rule18-same-booking-deferred-A/result.json",
+        "sha256": "1a4aa63dbacb318281b6b9067ee986f3a5dc734202f7095591b0df5b4b99dfca"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare2/evidence/runs/V52-04-rule18-same-booking-deferred-A/steps.jsonl",
+        "sha256": "3531a5d8baf5e3df015a289fd50376a79d1838c47810ce5d807c606502c35126"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare2/wire.jsonl",
+        "sha256": "86913e68e9435a4826c267d87e264f1d4882ff4150691a0719f1308b1ec7a6f9"
+      }
+    ]
+  },
   "review": {
     "model": "gpt-6.1-sol",
     "conclusion": "Две отдельные независимые приёмки подтвердили адресный серверный маршрут и справочный целорублёвый расчёт. Старый этап fare тогда завершился ошибкой тестовых данных, успешный этап routes учитывается отдельно."

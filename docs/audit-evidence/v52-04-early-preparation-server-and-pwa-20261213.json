@@ -348,6 +348,28 @@
       }
     ]
   },
+  "early_visual_b_pwa_driver": {
+    "candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "pair": "B",
+    "driver": "PWA",
+    "passenger": "Android",
+    "driver_variants_passed": 4,
+    "passenger_variants_accepted": 0,
+    "width_css": 320,
+    "checks_passed": 13,
+    "scope": "У водителя PWA в двух темах прошли русский и башкирский при крупном шрифте. Строка ожидания была видна целиком.",
+    "limits": "Отчёт всего прогона failed. Матрица пассажира Android открыта.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-dec16-vis-b2/evidence/runs/V52-04-rule2-early-preparation-on-B-cover/result.json",
+        "sha256": "59150fa3ea4b18977639abffbd1ec697cb5f2e882a61301ab553c04399389f2d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-early-dec16-vis-b2/wire.jsonl",
+        "sha256": "2a5de1403febf2c2d19bce827a34a566f6e73c123f8cf3b22e5b50917dc20354"
+      }
+    ]
+  },
   "scheduled_cover_off_direct_default": {
     "candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
     "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
