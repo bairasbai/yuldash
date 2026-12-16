@@ -1986,13 +1986,7 @@ internal fun ActiveTripContent(
         ) {
             driverDecisions?.recovery?.let { recovery -> item(key = "driver-decision-recovery") { recovery() } }
             if (landmarkNeeded) item(key = "trip-location-quality") {
-                Column(Modifier.tripAuthorityDraw(::isTripChatActive)) {
-                    Text(appText("Геопозиция неточная. Уточни ориентир в чате.",
-                        "Геопозиция теүәл түгел. Ориентирҙы чатта аныҡла."), style = CanonCaption, color = CanonMuted)
-                    TextButton(onClick = { if (isTripChatActive()) showChatView(true) }) {
-                        Text(appText("Открыть чат", "Чатты асырға"))
-                    }
-                }
+                TripLocationLandmarkHint(::isTripChatActive) { showChatView(true) }
             }
             if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") {
                 DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0, landmarkNeeded)
