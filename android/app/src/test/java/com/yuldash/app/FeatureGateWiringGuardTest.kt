@@ -127,7 +127,11 @@ class FeatureGateWiringGuardTest {
         )
         assertTrue(
             "фоновая слежка линии (TaxiLineService) может запуститься при выключенном такси",
-            code.contains("val taxiAllowed = taxiOn && (!taxiAppLoaded || taxiApp?.status == \"approved\")"),
+            code.contains("val taxiAllowed = taxiOn && admission.approved") &&
+                code.contains("val taxiApproved = taxiAdmissionConfirmed(taxiAppLoaded, taxiApplication, taxiDriverVerified)") &&
+                code.contains("demandSection = if (taxiAllowed)") &&
+                code.contains("online = online && taxiAllowed") &&
+                code.contains("if (online && taxiAllowed && ApiClient.isCurrentSession(meetingSession))"),
         )
         assertTrue(
             "оба кабинета обязаны знать флаг такси",

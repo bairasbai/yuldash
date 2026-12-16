@@ -16,9 +16,9 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from .config import settings
-from .models import DriverProfile, TaxiApplication, TaxiApplicationStatus, TaxiCity
+from .models import DriverProfile, TaxiApplication, TaxiApplicationStatus, TaxiCity, User
 from .services import CITY_COORDS, haversine_km
-from .timeutil import utcnow
+from .timeutil import local_date, utcnow
 from .workday import local_now
 
 # Сообщения гейта — двуязычно (RU + черновой BA, финал башкирского — за Александром).
@@ -133,6 +133,15 @@ def my_application(session: Session, user_id: int) -> Optional[TaxiApplication]:
     return session.exec(select(TaxiApplication).where(TaxiApplication.user_id == user_id)).first()
 
 
+def _verified_drivers():
+    # Один и тот же набор для линии, опроса, назначения и принятия. При замене
+    # документов прежний бейдж может сохраниться до решения по новой паре.
+    return (select(User.id).outerjoin(DriverProfile, DriverProfile.user_id == User.id)
+            .where(User.verified.is_(True),
+                   (DriverProfile.docs_status.is_(None)
+                    | DriverProfile.docs_status.in_(("none", "verified")))))
+
+
 def is_approved_taxi_driver(session: Session, user_id: int) -> bool:
     """Гейт (b): есть ли одобренная заявка таксиста (580-ФЗ) с ДЕЙСТВУЮЩИМИ документами.
 
@@ -150,6 +159,9 @@ def is_approved_taxi_driver(session: Session, user_id: int) -> bool:
     Считает одна функция `doc_check.overdue_docs` — та же, которой пользуется задача."""
     app = my_application(session, user_id)
     if app is None or app.status != TaxiApplicationStatus.approved:
+        return False
+    # Проверку могли отозвать после выдачи предложения.
+    if not session.exec(_verified_drivers().where(User.id == user_id)).first():
         return False
     # Машина из стоп-списка (решение 30.08). Стоит первым: это самый простой факт из всех —
     # он не про сроки и не про наши очереди, а про то, на чём человек собрался возить людей.
@@ -194,7 +206,8 @@ def approved_taxi_driver_ids(session: Session, driver_ids: list, now=None) -> se
 
     ids = list(driver_ids)
     заявки = {a.user_id: a for a in session.exec(
-        select(TaxiApplication).where(TaxiApplication.user_id.in_(ids))).all()}
+        select(TaxiApplication).where(
+            TaxiApplication.user_id.in_(_verified_drivers().where(User.id.in_(ids))))).all()}
     профили = {p.user_id: p for p in session.exec(
         select(DriverProfile).where(DriverProfile.user_id.in_(ids))).all()}
     без_фото = cp_mod.blocked_user_ids(session, ids, cp_mod.TAXI, now)
@@ -209,7 +222,7 @@ def approved_taxi_driver_ids(session: Session, driver_ids: list, now=None) -> se
         # отвечает «всё в порядке».
         if p is not None and cc.retired_model(p.car_make, p.car_model):
             continue
-        if _docs_expired_now(app):
+        if _docs_expired_now(app, now):
             continue
         if permit_missing(app, now):
             continue
@@ -318,12 +331,12 @@ def permit_missing(app: Optional[TaxiApplication], now=None) -> bool:
     return not bool(app.fgis_permit_ok)
 
 
-def _docs_expired_now(app: TaxiApplication) -> bool:
+def _docs_expired_now(app: TaxiApplication, now=None) -> bool:
     """Флаг ИЛИ факт по датам. Импорт локальный: doc_check тянет модели и конфиг."""
     if getattr(app, "docs_expired", False):
         return True
-    from .doc_check import overdue_docs
-    return bool(overdue_docs(app))
+    from .doc_check import overdue_docs, photo_overdue
+    return photo_overdue(app, now) or bool(overdue_docs(app, local_date(now) if now is not None else None))
 
 
 def taxi_permit_missing(session: Session, user_id: int) -> bool:

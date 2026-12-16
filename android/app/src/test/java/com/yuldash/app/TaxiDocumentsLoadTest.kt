@@ -23,6 +23,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TaxiDocumentsLoadTest {
     @get:Rule val compose = createComposeRule()
+    private val mounted = androidx.compose.runtime.mutableStateOf(true)
     private lateinit var server: MockWebServer
     @Volatile private var code = 404
     private val responses = java.util.concurrent.CopyOnWriteArrayList<Int>()
@@ -39,16 +40,20 @@ class TaxiDocumentsLoadTest {
             start()
         }
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
+        ApiClient.init(androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>())
+        ApiClient.saveToken("local-taxi-documents")
         ApiClient.testTimeoutMs = 1000
     }
     @After fun cleanup() {
+        compose.runOnIdle { mounted.value = false }
+        compose.waitForIdle()
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
     }
     private fun show() {
         compose.setContent {
-            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 TaxiDocumentsScreen(onBack = {})
             }
         }

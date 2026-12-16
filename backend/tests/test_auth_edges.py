@@ -244,7 +244,8 @@ def test_admin_telegram_callback_moderates_driver(monkeypatch, client):
         session.add(driver)
         session.commit()
         session.refresh(driver)
-        session.add(DriverProfile(user_id=driver.id, docs_status="pending"))
+        session.add(DriverProfile(user_id=driver.id, docs_status="pending",
+                                  license_url="/secure/docs/license.jpg", car_photo_url="/secure/docs/car.jpg"))
         session.commit()
         driver_id = driver.id
 

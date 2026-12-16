@@ -475,6 +475,8 @@ def test_gender_never_leaks_to_other_people(client, user_factory):
     # (правило от 2026-08-07). Ветка аудита безопасности об этом требовании не знала —
     # при слиянии 2026-08-12 шаг добавлен, иначе тест проверял бы самодекларацию.
     admin = user_factory("Админ пола", role=UserRole.admin)
+    from test_women_driver import _submit_docs
+    _submit_docs(client, drv)
     mod = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
                       json={"approve": True, "gender_verified": True})
     assert mod.status_code == 200, mod.text

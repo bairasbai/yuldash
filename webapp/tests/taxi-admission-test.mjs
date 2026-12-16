@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+const fixture = () => globalThis.taxiAdmissionFixture;
+const fixtureSource = "const f = () => globalThis.taxiAdmissionFixture;";
+const react = fixtureSource + [
+  "const same = (a, b) => a?.length === b?.length && a?.every((item, i) => Object.is(item, b[i]));",
+  "export const useState = initial => {",
+  "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++;",
+  "  if (!(i in f.slots)) f.slots[i] = typeof initial === 'function' ? initial() : initial;",
+  "  return [f.slots[i], value => {",
+  "    const next = typeof value === 'function' ? value(f.slots[i]) : value;",
+  "    if (!Object.is(next, f.slots[i])) { f.slots[i] = next; f.dirty = true; }",
+  "  }];",
+  "};",
+  "export const useRef = initial => {const f = globalThis.taxiAdmissionFixture; return f.slots[f.cursor++] ??= {current: initial};};",
+  "export const useCallback = (fn, deps) => {",
+  "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++, old = f.slots[i];",
+  "  if (!old || !same(old.deps, deps)) f.slots[i] = {fn, deps};",
+  "  return f.slots[i].fn;",
+  "};",
+  "export const useEffect = (fn, deps) => {",
+  "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++, old = f.slots[i];",
+  "  if (!old || !same(old.deps, deps)) f.effects.push(() => {old?.cleanup?.(); f.slots[i] = {deps, cleanup: fn()};});",
+  "};",
+].join("\n");
+
+const delegates = {
+  "../api/instant": [
+    "fetchTaxiApplication", "fetchTaxiAvailability", "applyTaxi", "updateTaxiDocuments",
+    "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday",
+    "fetchPretrip", "fetchWorkZone", "fetchDemand",
+  ],
+  "../api/driver": ["fetchDriverStatus", "setDriverOnline", "uploadDoc", "setDriverProfile", "submitDriverVerify"],
+};
+
+async function loadScreen(relative) {
+  const entry = fileURLToPath(new URL("../src/" + relative, import.meta.url));
+  const source = await readFile(entry, "utf8");
+  const stubs = Object.fromEntries(
+    [...source.matchAll(/import\s+([\s\S]*?)\s+from\s+"([^"]+)";/g)].map(([, clause, path]) => {
+      const names = (clause.match(/\{([\s\S]*?)\}/)?.[1] ?? "").split(",")
+        .map(name => name.trim()).filter(name => name && !name.startsWith("type "));
+      const exports = names.filter(name => !delegates[path]?.includes(name))
+        .map(name => "export function " + name + "() {return null;}");
+      return [path, ["export default function Stub() {return null;}", ...exports].join("\n")];
+    }),
+  );
+  delete stubs["../utils/taxiAdmission"];
+  delete stubs["../utils/driverActiveOrder"];
+  const runtime = {
+    ...stubs,
+    react,
+    "react/jsx-runtime": "export const Fragment='fragment'; export const jsx=(type, props)=>({type,props}); export const jsxs=jsx;",
+    "react-router-dom": fixtureSource + "export const useNavigate = () => path => f().navigation.push(path);",
+    "../auth/AuthProvider": fixtureSource + "export const useAuth = () => ({user: {id: f().userId}});",
+    "../i18n/lang": fixtureSource + "export const useLang = () => ({lang: f().language, appText: (ru, ba) => f().language === 'ru' ? ru : ba});",
+    "../api/client": fixtureSource +
+      "export const getSessionGeneration = () => f().generation;" +
+      "export const getAccountSession = () => ({generation: f().generation, userId: f().userId});" +
+      "export class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}" +
+      "globalThis.taxiAdmissionApiError = ApiError;",
+  };
+  for (const [path, names] of Object.entries(delegates)) {
+    runtime[path] = fixtureSource + (stubs[path] ?? "") + "\n" + names
+      .map(name => "export const " + name + " = (...args) => f()." + name + "(...args);").join("\n");
+  }
+  const result = await build({
+    entryPoints: [entry], bundle: true, write: false, platform: "node", format: "esm", jsx: "automatic",
+    plugins: [{
+      name: "taxi-admission-fixture",
+      setup(builder) {
+        builder.onResolve({ filter: /.*/ }, args => Object.hasOwn(runtime, args.path)
+          ? { path: args.path, namespace: "fixture" } : undefined);
+        builder.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({
+          contents: runtime[args.path], loader: "js",
+        }));
+      },
+    }],
+  });
+  return import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text).toString("base64"));
+}
+
+const { default: TaxiOnboarding } = await loadScreen("screens/TaxiOnboardingScreen.tsx");
+const { default: TaxiDrive } = await loadScreen("screens/InstantDriverTripScreen.tsx");
+const { default: VerifyDriver } = await loadScreen("screens/VerifyDriverScreen.tsx");
+const { useTaxiDocumentsMutation } = await loadScreen("components/TaxiPolicyPhoto.tsx");
+const application = {
+  id: 31, status: "rejected", inn: "1234567890", permit_number: "123", birth_date: "1980-01-01",
+  license_since_year: 2001, license_since_date: "2001-01-01", permit_photo_url: "/permit",
+  osago_url: "/old-policy", selfie_url: "/selfie", created_at: "2026-11-01T08:00:00",
+  reviewed_at: "2026-11-02T08:00:00", osago_until: "2027-01-01", permit_until: "2027-01-01",
+  inspection_until: "2027-01-01", osgop_until: "2026-01-01", osago_photo_required: false,
+  docs_expired: false,
+};
+const driver = {
+  online: false, verified: false, docs_status: "none", car_make: "Lada", car_model: "Vesta",
+  car_plate: "А123АА", car_color: "белый", seats: 4, license_url: "/license", car_photo_url: "",
+};
+const kids = node => [node?.props?.children].flat(Infinity);
+const find = (node, predicate) => node && typeof node === "object"
+  ? predicate(node) ? node : kids(node).map(child => find(child, predicate)).find(Boolean)
+  : undefined;
+const text = node => typeof node === "string" ? node : kids(node).filter(child => child != null).map(text).join(" ");
+const button = label => find(fixture().tree, node => node.type === "button" && text(node).trim().includes(label));
+const component = name => find(fixture().tree, node => node.type?.name === name);
+
+async function settle(Screen) {
+  const f = fixture();
+  for (let i = 0; i < 40; i++) {
+    if (f.dirty) {
+      f.cursor = 0;
+      f.effects = [];
+      f.dirty = false;
+      f.tree = Screen();
+      for (const effect of f.effects) effect();
+    }
+    await Promise.resolve();
+  }
+  assert.equal(f.dirty, false, "screen settles after mocked I/O");
+}
+
+let total = 0;
+let failed = 0;
+async function check(name, test) {
+  total++;
+  const f = globalThis.taxiAdmissionFixture = {
+    slots: [], dirty: true, language: "ru", generation: "original", userId: 5, navigation: [],
+    fetchTaxiApplication: async () => ({ ...application }),
+    fetchTaxiAvailability: async () => ({ enabled: false, reason: "city_off" }),
+    fetchDriverStatus: async () => ({ ...driver }),
+    fetchTaxiDriverAssignment: async () => null,
+    fetchPretrip: async () => null, fetchWorkday: async () => null, fetchWorkZone: async () => null,
+    fetchDriverOffer: async () => ({ offer: null, blocked: "not_approved" }),
+    fetchDemand: async () => ({ zones: [] }),
+    uploadDoc: async () => ({ url: "/new-photo" }),
+  };
+  globalThis.window = { setInterval: () => 1, clearInterval: () => {} };
+  globalThis.localStorage = { getItem: () => null, removeItem: () => {} };
+  try {
+    await test(f);
+    console.log("PASS " + name);
+  } catch (error) {
+    failed++;
+    console.error("FAIL " + name + "\n" + error.stack);
+  }
+}
+
+await check("своя отклонённая заявка открывается без координат, ОСГОП можно исправить и подать снова", async f => {
+  let availabilityCalls = 0;
+  f.fetchTaxiAvailability = async () => { availabilityCalls++; return { enabled: false, reason: "city_off" }; };
+  await settle(TaxiOnboarding);
+  assert.equal(availabilityCalls, 0);
+  button("Подать снова").props.onClick();
+  await settle(TaxiOnboarding);
+  const osgop = find(f.tree, node => node.type === "input" && node.props.value === application.osgop_until);
+  osgop.props.onChange({ target: { value: "2027-06-01" } });
+  await settle(TaxiOnboarding);
+  let sent;
+  f.applyTaxi = async (body, generation) => {
+    sent = { body, generation };
+    return { ...application, ...body, status: "pending", created_at: "2026-12-16T19:00:00" };
+  };
+  await button("Отправить заявку").props.onClick();
+  await settle(TaxiOnboarding);
+  assert.equal(sent.generation, "original");
+  assert.equal(sent.body.osgop_until, "2027-06-01");
+  assert.equal(sent.body.osago_url, "/old-policy");
+  assert.equal(sent.body.car_color, undefined);
+  assert.match(text(f.tree), /Заявка на проверке/);
+});
+
+await check("продление в отклонённой заявке требует нового фото ОСАГО", async f => {
+  f.fetchTaxiApplication = async () => ({ ...application, osago_until: "2026-11-01" });
+  await settle(TaxiOnboarding);
+  button("Подать снова").props.onClick();
+  await settle(TaxiOnboarding);
+  const date = find(f.tree, node => node.type === "input" && node.props.value === "2026-11-01");
+  date.props.onChange({ target: { value: "2028-01-01" } });
+  await settle(TaxiOnboarding);
+  assert.equal(button("Отправить заявку").props.disabled, true);
+  const photo = find(f.tree, node => node.type?.name === "DocSlot" && node.props.title === "Полис ОСАГО");
+  photo.props.onPick({});
+  await settle(TaxiOnboarding);
+  assert.equal(button("Отправить заявку").props.disabled, false);
+});
+
+await check("отозванный допуск не скрывает назначенный сервером заказ", async f => {
+  f.fetchTaxiDriverAssignment = async () => 91;
+  f.fetchInstantOrder = async () => ({ id: 91, driver_id: 5, status: "onboard" });
+  await settle(TaxiDrive);
+  assert.equal(component("DriverTrip").props.order.id, 91);
+});
+
+await check("отозванный допуск оставляет уход с линии, ошибка видна", async f => {
+  f.fetchDriverStatus = async () => ({ ...driver, online: true });
+  const calls = [];
+  f.setDriverOnline = async online => { calls.push(online); throw new Error("disconnected"); };
+  await settle(TaxiDrive);
+  component("DriverWaiting").props.onGoOffline();
+  await settle(TaxiDrive);
+  assert.deepEqual(calls, [false]);
+  assert.match(component("DriverWaiting").props.lineError, /Не удалось/);
+});
+
+await check("документы с истёкшим сроком блокируют вход, фото в льготный срок само по себе не блокирует", async f => {
+  f.fetchDriverStatus = async () => ({ ...driver, verified: true, docs_status: "verified" });
+  f.fetchTaxiApplication = async () => ({ ...application, status: "approved", docs_expired: true, osago_photo_required: true });
+  await settle(TaxiDrive);
+  assert.equal(component("SettingSwitchRow").props.disabled, true);
+  assert.ok(button("Обновить документы"));
+  f.slots = [];
+  f.dirty = true;
+  f.fetchTaxiApplication = async () => ({ ...application, status: "approved", osago_photo_required: true });
+  await settle(TaxiDrive);
+  assert.equal(component("SettingSwitchRow").props.disabled, false);
+});
+
+await check("потеря ответа после сохранения фото сверяется с заявкой без повторной загрузки", async f => {
+  const order = [];
+  f.uploadDoc = async () => { order.push("upload"); return { url: "/new-policy" }; };
+  f.updateTaxiDocuments = async () => { order.push("save"); throw new Error("response lost"); };
+  f.fetchTaxiApplication = async () => { order.push("read"); return { ...application, osago_url: "/new-policy" }; };
+  const Screen = () => useTaxiDocumentsMutation(() => {});
+  await settle(Screen);
+  const result = await f.tree(31, {}, {});
+  assert.deepEqual(order, ["upload", "save", "read"]);
+  assert.equal(result.osago_url, "/new-policy");
+});
+
+await check("после восстановления связи фото сверяется без второй загрузки или записи", async f => {
+  const calls = [];
+  f.uploadDoc = async () => { calls.push("upload"); return { url: "/new-policy" }; };
+  f.updateTaxiDocuments = async () => { calls.push("save"); throw new Error("response lost"); };
+  f.fetchTaxiApplication = async () => { calls.push("read"); throw new Error("offline"); };
+  const Screen = () => useTaxiDocumentsMutation(() => {});
+  await settle(Screen);
+  const file = {};
+  await assert.rejects(f.tree(31, {}, file), /response lost/);
+  f.fetchTaxiApplication = async () => {
+    calls.push("read");
+    return { ...application, osago_url: "/new-policy" };
+  };
+  assert.equal((await f.tree(31, {}, file)).osago_url, "/new-policy");
+  assert.deepEqual(calls, ["upload", "save", "read", "read"]);
+});
+
+for (const status of [403, 404, 409]) {
+  await check("после отказа " + status + " водитель может выбрать другое фото", async f => {
+    let uploads = 0;
+    const writes = [];
+    f.uploadDoc = async () => ({ url: "/photo-" + ++uploads });
+    f.updateTaxiDocuments = async body => {
+      writes.push(body.osago_url);
+      if (writes.length === 1) throw new globalThis.taxiAdmissionApiError(status, "Отказ");
+      return { ...application, osago_url: body.osago_url };
+    };
+    f.fetchTaxiApplication = async () => ({ ...application, osago_photo_required: true });
+    const Screen = () => useTaxiDocumentsMutation(() => {});
+    await settle(Screen);
+    const chosenFile = {};
+    await assert.rejects(f.tree(31, {}, chosenFile), error => error.status === status);
+    assert.equal((await f.tree(31, {}, chosenFile)).osago_url, "/photo-2");
+    assert.deepEqual(writes, ["/photo-1", "/photo-2"]);
+  });
+}
+
+await check("чужое параллельное обновление не подтверждает сохранение выбранного фото", async f => {
+  let writes = 0;
+  f.uploadDoc = async () => ({ url: "/attempted-photo" });
+  f.updateTaxiDocuments = async () => { writes++; throw new Error("response lost"); };
+  f.fetchTaxiApplication = async () => { throw new Error("offline"); };
+  const Screen = () => useTaxiDocumentsMutation(() => {});
+  const original = {};
+  await settle(Screen);
+  await assert.rejects(f.tree(31, {}, original), /response lost/);
+  f.fetchTaxiApplication = async () => ({ ...application, osago_url: "/other-photo" });
+  await assert.rejects(f.tree(31, {}, original), error => error.status === 409);
+  assert.equal(writes, 1);
+});
+
+await check("смена сессии при загрузке фото не запускает сохранение под другой учёткой", async f => {
+  let writes = 0;
+  f.uploadDoc = async () => { f.generation = "new"; return { url: "/new-policy" }; };
+  f.updateTaxiDocuments = async () => { writes++; };
+  const Screen = () => useTaxiDocumentsMutation(() => {});
+  await settle(Screen);
+  assert.equal(await f.tree(31, {}, {}), null);
+  assert.equal(writes, 0);
+});
+
+await check("старый вердикт без бейджа требует новое фото машины, подписи доступны по-башкирски", async f => {
+  f.language = "ba";
+  f.fetchDriverStatus = async () => ({ ...driver, docs_status: "verified" });
+  await settle(VerifyDriver);
+  assert.doesNotMatch(text(f.tree), /Һин тикшерелгән йөрөтөүсе/);
+  assert.match(text(f.tree), /машинаның яңы фотоһын/);
+  const photo = find(f.tree, node => node.type?.name === "PhotoSlot" && node.props.url === "");
+  photo.props.onPick({});
+  await settle(VerifyDriver);
+  const submit = find(f.tree, node => node.type === "button" && typeof node.props.disabled === "boolean");
+  assert.equal(submit.props.disabled, false);
+});
+
+console.log(String(total - failed) + "/" + String(total) + " checks passed");
+process.exitCode = failed ? 1 : 0;

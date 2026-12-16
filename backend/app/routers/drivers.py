@@ -1,5 +1,6 @@
 """Водитель: онлайн-статус, профиль авто, загрузка фото документов (приватно),
 отправка на проверку, статус проверки, выдача защищённых документов, модерация админом."""
+import hashlib
 import json
 import os
 from urllib.parse import urlparse
@@ -22,7 +23,7 @@ from ..driver_pay_settings import DIRECT_METHODS, decode_methods
 from ..logs import admin_action
 from ..account import _safe_unlink_media
 from ..errors import herr
-from ..models import Booking, BookingStatus, DriverPaySettings, DriverProfile, Rating, Ride, User, UserRole
+from ..models import Booking, BookingStatus, DriverPaySettings, DriverProfile, Rating, Ride, TaxiApplication, User, UserRole
 from ..rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, bank_switches
 from ..rideshare_bank_models import RideshareBankRecipient
 from ..rideshare_bank_recipient import recipient_matches_scope
@@ -30,7 +31,7 @@ from ..rideshare_bank_runtime import configure_rideshare_test_checkout
 from ..security import bearer, current_user, lock_authenticated_user, require_telegram_admin
 from ..services import (
     DOC_DIR, clear_driver_docs, enforce_upload_quota, notify_admin_telegram, push_notification, read_upload,
-    revoke_verification_on_car_change, secure_docs_url, set_driver_docs_verdict,
+    driver_docs_complete, revoke_verification_on_car_change, secure_docs_url, set_driver_docs_verdict,
     set_user_gender, tell_driver_docs_verdict, short_name, user_rating,
 )
 from ..storage import get_storage
@@ -213,7 +214,7 @@ def drop_replaced_doc(old_url: str, new_url: str) -> None:
     ссылка не изменилась (обычный случай — человек прислал ту же) или старой не было.
     """
     old, new = (old_url or "").strip(), (new_url or "").strip()
-    if not old or old == new:
+    if not old or _doc_name_from_url(old).casefold() == _doc_name_from_url(new).casefold():
         return
     name = os.path.basename(urlparse(old).path)
     if not name or name in (".", ".."):
@@ -299,13 +300,40 @@ def set_driver_gender(body: GenderIn, user: User = Depends(current_user), sessio
     return dp
 
 
+def _policy_tag(nonce: str, previous: str) -> str:
+    # Отпечаток привязан к разовому имени загрузки. Ни путь, ни постоянный
+    # идентификатор предыдущего полиса в URL других документов не попадают.
+    name = _doc_name_from_url(previous).casefold()
+    return hashlib.sha256(f"{nonce}:{name}".encode()).hexdigest()[:32]
+
+
+def policy_photo(user: User, supplied: str, current: str | None) -> str | None:
+    """Под блокировкой заявки принимаем только загрузку для её текущей версии."""
+    if not supplied.strip():
+        return current
+    name = _doc_name_from_url(_ensure_owned_doc_url(supplied, user, None))
+    if current:
+        if name.casefold() == _doc_name_from_url(current).casefold():
+            return current
+        stem, _, ext = name.rpartition(".")
+        nonce = stem.partition("_")[2].partition("_")[0]
+        if not ext or stem != f"{user.id}_{nonce}_{_policy_tag(nonce, current)}":
+            raise herr(409, "Полис изменился. Загрузи новое фото ОСАГО",
+                       "Полис үҙгәрҙе. ОСАГО-ның яңы фотоһын йөклә")
+    return secure_docs_url(name)
+
+
 @router.post("/upload/photo")
 async def upload_photo(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Загрузка фото документа/авто (multipart `file` ИЛИ base64 — обратная совместимость со
     старым клиентом) → приватная папка → защищённый URL (только админ/владелец)."""
     enforce_upload_quota(session, user.id)
     data, ext = await read_upload(request, settings.image_ext_set, "jpg", "фото", sniff_image=True)
-    name = f"{user.id}_{uuid.uuid4().hex}.{ext}"
+    previous = session.exec(select(TaxiApplication.osago_url).where(
+        TaxiApplication.user_id == user.id)).first()
+    nonce = uuid.uuid4().hex
+    tag = f"_{_policy_tag(nonce, previous)}" if previous else ""
+    name = f"{user.id}_{nonce}{tag}.{ext}"
     # синхронный save() в async-хендлере → threadpool, чтобы заливка/зависший S3 не морозил event-loop.
     await run_in_threadpool(get_storage().save, f"docs/{name}", data)
     return {"url": secure_docs_url(name)}
@@ -339,12 +367,15 @@ class DriverProfileIn(BaseModel):
 
 
 def _get_or_create_profile(session: Session, user_id: int) -> DriverProfile:
-    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)).first()
+    # Те же порядок и блокировка пользователя, что при принятии заказа.
+    session.exec(select(User).where(User.id == user_id).with_for_update(key_share=True)
+                 .execution_options(populate_existing=True)).first()
+    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
+                      .with_for_update().execution_options(populate_existing=True)).first()
     if not dp:
         dp = DriverProfile(user_id=user_id)
         session.add(dp)
-        session.commit()
-        session.refresh(dp)
+        session.flush()
     return dp
 
 
@@ -378,17 +409,23 @@ def set_driver_profile(body: DriverProfileIn, user: User = Depends(current_user)
     dp.seats = body.seats
     стало = (dp.car_make, dp.car_model, dp.car_color, dp.car_plate)
     машина_сменилась = any(было) and было != стало
-    if машина_сменилась and revoke_verification_on_car_change(session, user, dp):
+    if машина_сменилась and dp.car_photo_url:
+        # Снимаем также ещё не рассмотренную пару с модерации. Старый файл
+        # остаётся у владельца до замены, но для новой машины не подходит.
+        dp.docs_status = "car_changed"
+    notify_change = машина_сменилась and revoke_verification_on_car_change(session, user, dp)
+    driver_id = user.id
+    session.add(dp)
+    session.commit()
+    if notify_change:
         push_notification(
-            session, user.id, "driver",
+            session, driver_id, "driver",
             "Машина изменилась — нужна проверка", "Машина үҙгәрҙе — тикшереү кәрәк",
             "Бейдж «Проверен» снят: попутчики сверяют машину по этим данным. "
             "Отправь документы на проверку — вернём.",
             "«Тикшерелгән» билдәһе алынды: юлдаштар машинаны ошо мәғлүмәт буйынса тикшерә. "
             "Документтарҙы тикшереүгә ебәр — кире ҡайтарабыҙ.",
         )
-    session.add(dp)
-    session.commit()
     session.refresh(dp)
     return dp
 
@@ -484,8 +521,8 @@ def delete_driver_docs(user: User = Depends(current_user), session: Session = De
     На проверке — не даём: админ разбирает заявку, и вынимать из-под него документы
     посреди разбора нечестно к обоим. Сначала дождись ответа.
     """
-    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user.id)).first()
-    if not dp or not (dp.license_url or dp.car_photo_url):
+    dp = _get_or_create_profile(session, user.id)
+    if not (dp.license_url or dp.car_photo_url):
         raise herr(404, "Документов нет", "Документтар юҡ")
     if dp.online:
         raise herr(409, "Сначала уйди с линии", "Башта линиянан сыҡ")
@@ -511,6 +548,10 @@ def submit_driver_verify(body: DriverVerifyIn, user: User = Depends(current_user
     prev_status, prev_sent_at = dp.docs_status, dp.verify_submitted_at
     dp.license_url = _ensure_owned_doc_url(body.license_url, user, dp)
     dp.car_photo_url = _ensure_owned_doc_url(body.car_photo_url, user, dp)
+    if (prev_status == "car_changed" and
+            _doc_name_from_url(prev_car).casefold() == _doc_name_from_url(dp.car_photo_url).casefold()):
+        raise herr(400, "Машина изменилась. Добавь её новое фото",
+                   "Машина үҙгәрҙе. Яңы фотоһын өҫтә")
     dp.docs_status = "pending"
     # Пол подтверждали по ФОТО ПРАВ, а прежнее фото ниже стирается насовсем. Прислали другие
     # права — подтверждение висит на документе, которого больше нет: гасим, модератор сверит
@@ -555,7 +596,7 @@ def submit_driver_verify(body: DriverVerifyIn, user: User = Depends(current_user
 def driver_status(user: User = Depends(current_user), session: Session = Depends(get_session)):
     dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user.id)).first()
     return {
-        "docs_status": dp.docs_status if dp else "none",
+        "docs_status": dp.docs_status if dp and dp.docs_status != "car_changed" else "none",
         "verified": user.verified,
         "car_make": dp.car_make if dp else "",
         "car_model": dp.car_model if dp else "",
@@ -563,7 +604,7 @@ def driver_status(user: User = Depends(current_user), session: Session = Depends
         "car_plate": dp.car_plate if dp else "",
         "seats": dp.seats if dp else 4,
         "license_url": dp.license_url if dp else "",
-        "car_photo_url": dp.car_photo_url if dp else "",
+        "car_photo_url": dp.car_photo_url if dp and dp.docs_status != "car_changed" else "",
         "online": dp.online if dp else False,
         "gender": user.gender or "",   # виден только самому себе; источник — User.gender
         # Подтверждён ли пол модератором. Без этого поля кабинет водителя обещал женщине
@@ -753,6 +794,10 @@ def moderate_driver(user_id: int, body: ModerateIn, user: User = Depends(require
     if not target:
         raise herr(404, "Пользователь не найден", "Ҡулланыусы табылманы")
     dp = _get_or_create_profile(session, user_id)
+    if dp.docs_status == "car_changed":
+        raise herr(409, "Дождись нового фото машины", "Машинаның яңы фотоһын көт")
+    if (body.approve or body.gender_verified) and not driver_docs_complete(dp):
+        raise herr(409, "Дождись фото прав и машины", "Права һәм машина фотоһын көт")
     # Вердикт по документам — общим хелпером: отказ там же гасит подтверждение пола
     # (подтверждали его по этим самым правам).
     changed = set_driver_docs_verdict(session, target, dp, approved=bool(body.approve))

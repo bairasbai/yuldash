@@ -1824,34 +1824,40 @@ object ApiClient {
 
     // ---------- Проверка водителя ----------
     /** Загрузить фото (документ/авто) через multipart → публичный URL. */
-    suspend fun uploadPhoto(bytes: ByteArray, ext: String = "jpg"): Result<String> =
-        callMultipart("/upload/photo", bytes, ext, "photo.$ext").map { it.optString("url") }
+    suspend fun uploadPhoto(bytes: ByteArray, ext: String = "jpg", owner: Long = queueSessionGeneration()): Result<String> =
+        callMultipart("/upload/photo", bytes, ext, "photo.$ext", expectedGeneration = owner).map { it.optString("url") }
 
     /** Сохранить реальные данные авто водителя. */
-    suspend fun setDriverProfile(make: String, model: String, color: String, plate: String, seats: Int): Result<Unit> =
+    suspend fun setDriverProfile(make: String, model: String, color: String, plate: String, seats: Int, owner: Long = queueSessionGeneration()): Result<Unit> =
         call(
             "POST", "/driver/profile",
             JSONObject().put("car_make", make).put("car_model", model).put("car_color", color).put("car_plate", plate).put("seats", seats),
-            auth = true,
+            auth = true, expectedGeneration = owner, retryOnNetwork = false,
         ).map { }
 
-    /** Отправить документы на проверку (URL фото прав + авто) → статус pending. */
-    suspend fun submitDriverVerify(licenseUrl: String, carPhotoUrl: String): Result<Unit> =
+    /** Отправить документы на проверку (URL фото прав + авто) → фактический вердикт сервера. */
+    suspend fun submitDriverVerify(licenseUrl: String, carPhotoUrl: String, owner: Long = queueSessionGeneration()): Result<DriverStatusDto> =
         call(
             "POST", "/driver/verify",
             JSONObject().put("license_url", licenseUrl).put("car_photo_url", carPhotoUrl),
-            auth = true,
-        ).map { }
+            auth = true, expectedGeneration = owner, retryOnNetwork = false,
+        ).mapCatching { o ->
+            val status = o.getString("docs_status")
+            check(status in setOf("pending", "rejected", "verified"))
+            parseDriverStatusDto(o).copy(verified = status == "verified")
+        }
 
     /** Текущий статус проверки водителя. */
-    suspend fun getDriverStatus(): Result<DriverStatusDto> =
-        call("GET", "/driver/status", null, auth = true).map { o ->
+    suspend fun getDriverStatus(owner: Long = queueSessionGeneration()): Result<DriverStatusDto> =
+        call("GET", "/driver/status", null, auth = true, expectedGeneration = owner).mapCatching { o ->
+            require(o.opt("online") is Boolean && o.opt("verified") is Boolean && o.opt("docs_status") is String)
             parseDriverStatusDto(o)
         }
 
     /** Водитель: я на линии (доступен сейчас) / не на линии. */
-    suspend fun setOnline(online: Boolean): Result<Unit> =
-        call("POST", "/driver/online", JSONObject().put("online", online), auth = true).map { }
+    suspend fun setOnline(online: Boolean, owner: Long = queueSessionGeneration()): Result<Unit> =
+        call("POST", "/driver/online", JSONObject().put("online", online), auth = true, expectedGeneration = owner)
+            .mapCatching { require(it.opt("online") == online) }
 
     /** F9: водитель по желанию (opt-in) указывает пол ("" снять / "female" / "male").
      *  Наружу раскрывается только сигнал «женщина за рулём» (driverIsWoman). */
@@ -3238,6 +3244,8 @@ object ApiClient {
         carAc: Boolean = false, carSedan: Boolean = false, carLeather: Boolean = false,
         carLightSalon: Boolean = false,
         carOptions: List<String> = emptyList(), carClassesEnabled: List<String> = emptyList(),
+        licenseSinceDate: String? = null,
+        owner: Long = queueSessionGeneration(), previousApplicationId: Int? = null,
     ): Result<TaxiApplicationDto> {
         val body = JSONObject()
             .put("inn", inn).put("permit_number", permitNumber)
@@ -3245,6 +3253,9 @@ object ApiClient {
             .put("permit_photo_url", permitPhotoUrl).put("osago_url", osagoUrl)
             .put("selfie_url", selfieUrl).put("criminal_record_url", criminalRecordUrl)
             .put("car_class", carClass)   // §6: заявленный класс, админ подтверждает при approve
+        if (licenseSinceDate?.substringBefore("-")?.toIntOrNull() == licenseSinceYear) {
+            body.put("license_since_date", licenseSinceDate)
+        }
         if (osagoUntil.isNotBlank()) body.put("osago_until", osagoUntil)
         if (permitUntil.isNotBlank()) body.put("permit_until", permitUntil)
         if (inspectionUntil.isNotBlank()) body.put("inspection_until", inspectionUntil)
@@ -3262,16 +3273,26 @@ object ApiClient {
         body.put("car_light_salon", carLightSalon)
         if (carOptions.isNotEmpty()) body.put("car_options", JSONArray(carOptions))
         if (carClassesEnabled.isNotEmpty()) body.put("car_classes_enabled", JSONArray(carClassesEnabled))
-        return call("POST", "/taxi/apply", body, auth = true)
-            .map { it.toTaxiApplicationDto() }.onSuccess { Analytics.log("taxi_apply") }
+        val sent = call("POST", "/taxi/apply", body, auth = true, expectedGeneration = owner,
+            retryOnNetwork = false, singleAttemptMutation = true)
+            .mapCatching { it.toOwnTaxiApplicationDto() }
+        return confirmTaxiApplicationWrite(sent, { getMyTaxiApplication(owner) }) { saved ->
+            (previousApplicationId == null || saved.id == previousApplicationId) &&
+                saved.status != "rejected" && saved.inn == inn && saved.permitNumber == permitNumber &&
+                saved.birthDate == birthDate && saved.licenseSinceYear == licenseSinceYear &&
+                saved.permitPhotoUrl == permitPhotoUrl && saved.osagoUrl == osagoUrl &&
+                saved.selfieUrl == selfieUrl && saved.criminalRecordUrl == criminalRecordUrl &&
+                saved.osagoUntil.orEmpty() == osagoUntil && saved.permitUntil.orEmpty() == permitUntil &&
+                saved.inspectionUntil.orEmpty() == inspectionUntil && saved.osgopUntil.orEmpty() == osgopUntil
+        }.onSuccess { Analytics.log("taxi_apply") }
     }
 
-    /** Обновить сроки документов БЕЗ пере-подачи заявки (продлил ОСАГО — не теряй допуск).
-     *  Пустая строка = поле не трогаем. Все даты снова в будущем → допуск возвращается сразу. */
+    /** Обновить сроки и фото документов. Пустая строка оставляет поле без изменений. */
     suspend fun updateTaxiDocuments(
         osagoUntil: String = "", permitUntil: String = "", inspectionUntil: String = "",
         osgopUntil: String = "",
         osagoUrl: String = "", permitPhotoUrl: String = "",
+        owner: Long = queueSessionGeneration(), applicationId: Int? = null,
     ): Result<TaxiApplicationDto> {
         val body = JSONObject()
         if (osagoUntil.isNotBlank()) body.put("osago_until", osagoUntil)
@@ -3282,7 +3303,18 @@ object ApiClient {
         if (osgopUntil.isNotBlank()) body.put("osgop_until", osgopUntil)
         if (osagoUrl.isNotBlank()) body.put("osago_url", osagoUrl)
         if (permitPhotoUrl.isNotBlank()) body.put("permit_photo_url", permitPhotoUrl)
-        return call("POST", "/taxi/documents", body, auth = true).map { it.toTaxiApplicationDto() }
+        val sent = call("POST", "/taxi/documents", body, auth = true, expectedGeneration = owner,
+            retryOnNetwork = false, singleAttemptMutation = true)
+            .mapCatching { it.toOwnTaxiApplicationDto() }
+        return confirmTaxiApplicationWrite(sent, { getMyTaxiApplication(owner) }) { saved ->
+            (applicationId == null || saved.id == applicationId) &&
+                (osagoUntil.isBlank() || saved.osagoUntil == osagoUntil) &&
+                (permitUntil.isBlank() || saved.permitUntil == permitUntil) &&
+                (inspectionUntil.isBlank() || saved.inspectionUntil == inspectionUntil) &&
+                (osgopUntil.isBlank() || saved.osgopUntil == osgopUntil) &&
+                (osagoUrl.isBlank() || saved.osagoUrl == osagoUrl) &&
+                (permitPhotoUrl.isBlank() || saved.permitPhotoUrl == permitPhotoUrl)
+        }
     }
 
     /** Предрейсовое подтверждение на сегодня (580-ФЗ, честный минимум): подтверждал ли уже. */
@@ -3319,8 +3351,8 @@ object ApiClient {
      * Что снять и до какого числа. Такси — четыре стороны кузова и салон, курьер — две
      * стороны и багажник. `enabled=false` → контроль выключен на сервере, экран не нужен.
      */
-    suspend fun getCarPhoto(mode: String = "taxi"): Result<CarPhotoDto> =
-        call("GET", "/carphoto?mode=$mode", null, auth = true).map { it.toCarPhotoDto() }
+    suspend fun getCarPhoto(mode: String = "taxi", owner: Long = queueSessionGeneration()): Result<CarPhotoDto> =
+        call("GET", "/carphoto?mode=$mode", null, auth = true, expectedGeneration = owner).map { it.toCarPhotoDto() }
 
     /**
      * Прислать ОДИН кадр. Ответ приходит сразу: подошёл или что переснять — человек в этот
@@ -3344,8 +3376,9 @@ object ApiClient {
             .map { it.toCarPhotoDto() }
 
     /** Моя заявка таксиста. Не подавал → failure с ApiException(404) — экран трактует как «нет заявки». */
-    suspend fun getMyTaxiApplication(): Result<TaxiApplicationDto> =
-        call("GET", "/taxi/application", null, auth = true).map { it.toTaxiApplicationDto() }
+    suspend fun getMyTaxiApplication(owner: Long = queueSessionGeneration()): Result<TaxiApplicationDto> =
+        call("GET", "/taxi/application", null, auth = true, expectedGeneration = owner, freshRead = true)
+            .mapCatching { it.toOwnTaxiApplicationDto() }
 
     /** Админ: заявки таксистов. status: pending | approved | rejected | all. */
     suspend fun adminTaxiApplications(status: String = "pending"): Result<List<TaxiApplicationDto>> =
@@ -6085,74 +6118,6 @@ data class AdminWaitlistDto(
     val passengers: Int,
     val drivers: Int,
     val items: List<WaitlistEntryDto>,
-)
-
-/** Заявка «Стать таксистом» (580-ФЗ). В админ-списке дополнительно приходят user_id/name/phone. */
-data class TaxiApplicationDto(
-    val id: Int,
-    val status: String,          // pending | approved | rejected
-    val inn: String,
-    val permitNumber: String,
-    val permitPhotoUrl: String,
-    val osagoUrl: String,
-    val selfieUrl: String,           // селфи с правами в руках (сверка лица) — Уровень 1
-    val criminalRecordUrl: String,   // справка о несудимости (опц.)
-    val birthDate: String,       // YYYY-MM-DD
-    val licenseSinceYear: Int,
-    // Сроки документов (580-ФЗ). null = не указан. Значения по умолчанию — на случай старого сервера.
-    val osagoUntil: String? = null,
-    val permitUntil: String? = null,
-    val inspectionUntil: String? = null,   // диагностическая карта (техосмотр)
-    // ОСГОП — страховка ответственности перевозчика, обязательна с 01.09.2024. Была в базе,
-    // но не доезжала до экрана: не показывалась и никогда не истекала (аудит 30.08).
-    val osgopUntil: String? = null,
-    val docsExpired: Boolean = false,      // допуск к такси снят до обновления документа
-    val docsMissing: List<String> = emptyList(),   // какие сроки не заполнены (модератору и водителю)
-    val docsDaysLeft: Int? = null,         // дней до ближайшего истечения (отрицательное = просрочен)
-    // Что ответил государственный реестр (580-ФЗ). Три состояния, и различать их обязательно:
-    // проверяли и подтвердили; проверяли и разрешения нет; не спрашивали или реестр молчал —
-    // тогда не показываем ничего, человек не виноват в нашем таймауте.
-    val permitRegistryChecked: Boolean = false,
-    val permitRegistryOk: Boolean = false,
-    val permitRegistryUntil: String? = null,
-    val comment: String,         // комментарий админа при отклонении
-    val createdAt: String,
-    val reviewedAt: String?,
-    // Только в списке админа (в личной заявке пустые):
-    val userId: Int = 0,
-    val name: String = "",
-    val phone: String = "",
-    val invitedBy: String? = null,   // «кто пригласил» (доверие между своими) — только в админ-списке
-)
-
-private fun JSONObject.toTaxiApplicationDto() = TaxiApplicationDto(
-    id = optInt("id"),
-    status = optString("status"),
-    inn = optString("inn"),
-    permitNumber = optString("permit_number"),
-    permitPhotoUrl = optString("permit_photo_url"),
-    osagoUrl = optString("osago_url"),
-    selfieUrl = optString("selfie_url"),
-    criminalRecordUrl = optString("criminal_record_url"),
-    birthDate = optString("birth_date"),
-    licenseSinceYear = optInt("license_since_year"),
-    osagoUntil = if (isNull("osago_until")) null else optString("osago_until").ifBlank { null },
-    permitUntil = if (isNull("permit_until")) null else optString("permit_until").ifBlank { null },
-    inspectionUntil = if (isNull("inspection_until")) null else optString("inspection_until").ifBlank { null },
-    osgopUntil = if (isNull("osgop_until")) null else optString("osgop_until").ifBlank { null },
-    docsExpired = optBoolean("docs_expired"),
-    docsMissing = optJSONArray("docs_missing")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(),
-    docsDaysLeft = if (isNull("docs_days_left")) null else optInt("docs_days_left"),
-    permitRegistryChecked = optBoolean("permit_registry_checked"),
-    permitRegistryOk = optBoolean("permit_registry_ok"),
-    permitRegistryUntil = optString("permit_registry_until").ifBlank { null },
-    comment = optString("comment"),
-    createdAt = optString("created_at"),
-    reviewedAt = if (isNull("reviewed_at")) null else optString("reviewed_at").ifBlank { null },
-    userId = optInt("user_id"),
-    name = optString("name"),
-    phone = optString("phone"),
-    invitedBy = if (isNull("invited_by")) null else optString("invited_by").ifBlank { null },
 )
 
 /** Один кадр фотоконтроля: что снять, подсказка и что уже прислано. */

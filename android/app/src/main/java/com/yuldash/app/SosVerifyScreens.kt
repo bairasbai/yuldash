@@ -161,6 +161,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -233,6 +235,7 @@ import com.yandex.mapkit.map.MapObjectTapListener
 import com.yandex.mapkit.mapview.MapView
 import com.yandex.runtime.image.ImageProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.DriverStatusDto
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.MessageDto
 import com.yuldash.app.data.GeocoderClient
@@ -683,6 +686,12 @@ internal fun RowScope.SosDirectCallChip(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VerifyDriverScreen(onBack: () -> Unit, onSelectTab: (HomeTab) -> Unit) {
+    val owner by ApiClient.sessionChanges.collectAsState()
+    key(owner) { VerifyDriverScreenContent(owner, onSelectTab) }
+}
+
+@Composable
+private fun VerifyDriverScreenContent(owner: Long, onSelectTab: (HomeTab) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var make by remember { mutableStateOf("") }
@@ -690,103 +699,67 @@ internal fun VerifyDriverScreen(onBack: () -> Unit, onSelectTab: (HomeTab) -> Un
     var carColor by remember { mutableStateOf("") }
     var plate by remember { mutableStateOf("") }
     var seats by remember { mutableStateOf("4") }
-    var licenseUrl by remember { mutableStateOf<String?>(null) }
-    var carPhotoUrl by remember { mutableStateOf<String?>(null) }
-    var uploadingLicense by remember { mutableStateOf(false) }
-    var uploadingCar by remember { mutableStateOf(false) }
-    var docsStatus by remember { mutableStateOf("none") }
-    var verified by remember { mutableStateOf(false) }
+    val license = remember { DriverDocumentPhoto(null) }
+    val carPhoto = remember { DriverDocumentPhoto(null) }
+    var status by remember { mutableStateOf<DriverStatusDto?>(null) }
     var submitting by remember { mutableStateOf(false) }
-    // Результат авто-проверки прав (OCR) — чтобы показать водителю причину, а не только админу.
-    var autocheckResult by remember { mutableStateOf("") }
-    var autocheckData by remember { mutableStateOf("") }
-    // Тихие сбои сети → показываем понятную ошибку, а не молчим / не врём про «отправлено».
     var submitError by remember { mutableStateOf(false) }
-    var uploadError by remember { mutableStateOf(false) }
-
-    // Строки для Toast (вне Composable-контекста лямбд) — считаем заранее.
-    val tUploadFail = appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләп булманы, тағы ҡабатла")
-    val tSubmitFail = appText("Не получилось отправить. Проверь сеть и повтори", "Ебәреп булманы. Сетте тикшереп ҡабатла")
-    val tStatusFail = appText("Не удалось загрузить твой статус водителя. Проверь сеть.", "Йөрөтөүсе статусыңды йөкләп булманы. Сетте тикшер.")
-
-    // При сетевом сбое честно предупреждаем (не молчим и не показываем пустую форму как
-    // «документы не отправлены», если статус на сервере другой).
-    //
-    // Раньше единственным сигналом был Toast: он живёт пару секунд и исчезает, а повторить
-    // предлагалось «переоткрытием экрана» — то есть человек должен был сам догадаться выйти
-    // и зайти. Теперь сбой держится на экране строкой с кнопкой «Повторить».
     var statusFailed by remember { mutableStateOf(false) }
     var statusLoading by remember { mutableStateOf(true) }
     var statusRetry by remember { mutableIntStateOf(0) }
+    val submitFail = appText("Не получилось отправить. Проверь сеть и повтори", "Ебәреп булманы. Сетте тикшереп ҡабатла")
+
     LaunchedEffect(statusRetry) {
-        statusLoading = true
-        ApiClient.getDriverStatus()
-            .onSuccess { s ->
-                docsStatus = s.docsStatus
-                verified = s.verified
-                autocheckResult = s.autocheckResult
-                autocheckData = s.autocheckData
-                if (s.carMake.isNotBlank()) make = s.carMake
-                if (s.carModel.isNotBlank()) model = s.carModel
-                if (s.carColor.isNotBlank()) carColor = s.carColor
-                if (s.carPlate.isNotBlank()) plate = s.carPlate
-                if (s.seats > 0) seats = s.seats.toString()
-                if (s.licenseUrl.isNotBlank()) licenseUrl = s.licenseUrl
-                if (s.carPhotoUrl.isNotBlank()) carPhotoUrl = s.carPhotoUrl
-                statusFailed = false
+        val request = statusRetry
+        val result = ApiClient.getDriverStatus(owner)
+        if (request != statusRetry || !ApiClient.isCurrentSession(owner)) return@LaunchedEffect
+        result.onSuccess { saved ->
+            if (status == null) {
+                make = saved.carMake
+                model = saved.carModel
+                carColor = saved.carColor
+                plate = saved.carPlate
+                if (saved.seats > 0) seats = saved.seats.toString()
+                license.seed(saved.licenseUrl)
+                carPhoto.seed(saved.carPhotoUrl)
             }
-            // 401 (не вошёл) — норм, показываем чистую форму. Иначе сеть упала → предупреждаем.
-            .onFailure { e ->
-                if ((e as? com.yuldash.app.data.ApiException)?.status != 401) {
-                    Toast.makeText(context, serverSaid(e, tStatusFail), Toast.LENGTH_LONG).show()
-                    statusFailed = true
-                }
-            }
+            status = saved
+        }
+        statusFailed = result.isFailure
         statusLoading = false
     }
-    val pickLicense = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            uploadingLicense = true
-            uploadError = false
-            scope.launch {
-                val bytes = decodeToJpeg(context, uri)   // пережимаем: слабая сеть, дорогой трафик (волна 88)
-                val url = if (bytes != null) ApiClient.uploadPhoto(bytes).getOrNull() else null
-                if (url != null) licenseUrl = url
-                else { uploadError = true; Toast.makeText(context, tUploadFail, Toast.LENGTH_SHORT).show() }  // не молчим при сбое загрузки
-                uploadingLicense = false
-            }
-        }
-    }
-    val pickCar = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            uploadingCar = true
-            uploadError = false
-            scope.launch {
-                val bytes = decodeToJpeg(context, uri)   // пережимаем: слабая сеть, дорогой трафик (волна 88)
-                val url = if (bytes != null) ApiClient.uploadPhoto(bytes).getOrNull() else null
-                if (url != null) carPhotoUrl = url
-                else { uploadError = true; Toast.makeText(context, tUploadFail, Toast.LENGTH_SHORT).show() }
-                uploadingCar = false
-            }
-        }
-    }
-    val canSubmit = licenseUrl != null && carPhotoUrl != null && !submitting
+    val pickLicense = rememberDriverDocumentPicker(license, owner)
+    val pickCar = rememberDriverDocumentPicker(carPhoto, owner)
+    val currentCar = status?.let { listOf(it.carMake, it.carModel, it.carColor, it.carPlate) }
+    val editedCar = listOf(make.trim(), model.trim(), carColor.trim(), plate.trim())
+    val carChanged = currentCar != null && currentCar != editedCar
+    val eligibleCarPhoto = driverVerificationPhoto(carPhoto.url, status?.carPhotoUrl, carChanged)
+    val canSubmit = license.url != null && eligibleCarPhoto != null && !submitting && !statusLoading && !statusFailed
 
     fun submit() {
+        val licenseUrl = license.url ?: return
+        val carPhotoUrl = eligibleCarPhoto ?: return
+        val current = status ?: return
+        if (!canSubmit || !ApiClient.isCurrentSession(owner)) return
+        val seatCount = seats.toIntOrNull() ?: 4
         submitting = true
         submitError = false
         scope.launch {
-            // Профиль и отправка на проверку — обе должны пройти. Любой сбой → честная ошибка, не «pending».
-            val profileOk = ApiClient.setDriverProfile(make.trim(), model.trim(), carColor.trim(), plate.trim(), seats.toIntOrNull() ?: 4).isSuccess
-            val submitOk = profileOk && ApiClient.submitDriverVerify(licenseUrl ?: "", carPhotoUrl ?: "").isSuccess
-            if (submitOk) {
-                docsStatus = "pending"
-                autocheckResult = ""  // прошлый отказ больше не актуален
-                autocheckData = ""
-            } else {
-                submitError = true
-                Toast.makeText(context, tSubmitFail, Toast.LENGTH_SHORT).show()
-            }
+            val profile = ApiClient.setDriverProfile(editedCar[0], editedCar[1], editedCar[2], editedCar[3], seatCount, owner)
+            if (!ApiClient.isCurrentSession(owner)) return@launch
+            val result = profile.fold(onSuccess = {
+                if (carChanged) status = current.copy(
+                    carMake = editedCar[0], carModel = editedCar[1], carColor = editedCar[2], carPlate = editedCar[3],
+                    carPhotoUrl = "", verified = false, docsStatus = "none",
+                )
+                ApiClient.submitDriverVerify(licenseUrl, carPhotoUrl, owner)
+            }, onFailure = { Result.failure(it) })
+            if (!ApiClient.isCurrentSession(owner)) return@launch
+            result.onSuccess { status = it; statusFailed = false }
+                .onFailure {
+                    submitError = true
+                    Toast.makeText(context, serverSaid(it, submitFail), Toast.LENGTH_LONG).show()
+                }
             submitting = false
         }
     }
@@ -797,32 +770,40 @@ internal fun VerifyDriverScreen(onBack: () -> Unit, onSelectTab: (HomeTab) -> Un
         carColor = carColor, onColorChange = { carColor = it },
         plate = plate, onPlateChange = { plate = it },
         seats = seats, onSeatsChange = { seats = it.filter(Char::isDigit) },
-        licenseUrl = licenseUrl,
-        carPhotoUrl = carPhotoUrl,
-        uploadingLicense = uploadingLicense,
-        uploadingCar = uploadingCar,
-        docsStatus = docsStatus,
-        verified = verified,
+        licenseUrl = license.url,
+        carPhotoUrl = eligibleCarPhoto,
+        uploadingLicense = license.loading,
+        uploadingCar = carPhoto.loading,
+        licenseUploadFailed = license.failed,
+        carUploadFailed = carPhoto.failed,
+        docsStatus = status?.docsStatus.orEmpty(),
+        verified = status?.verified == true,
         submitting = submitting,
         submitError = submitError,
         statusFailed = statusFailed,
-        onRetryStatus = { statusRetry++ },
-        // Одобряет документы админ, вручную. Человек отправил фото и ждёт — теперь проверить
-        // «не одобрили ли уже» можно жестом, а не выходом с экрана и заходом обратно.
-        refreshing = statusLoading && docsStatus != "none",
-        autocheckResult = autocheckResult,
-        autocheckData = autocheckData,
+        statusKnown = status != null,
+        onRetryStatus = {
+            if (!statusLoading && !submitting) {
+                statusFailed = false
+                statusLoading = true
+                statusRetry++
+            }
+        },
+        refreshing = statusLoading && status != null,
+        autocheckResult = status?.autocheckResult.orEmpty(),
+        autocheckData = status?.autocheckData.orEmpty(),
         canSubmit = canSubmit,
-        onPickLicense = { pickLicense.launch("image/*") },
-        onPickCar = { pickCar.launch("image/*") },
+        needsNewCarPhoto = carChanged && eligibleCarPhoto == null,
+        onPickLicense = pickLicense,
+        onPickCar = pickCar,
         onSubmit = { submit() },
         onSelectTab = onSelectTab,
     )
 }
 
-// Чистая презентация экрана «Проверка водителя»: без сети/пикеров/эффектов — только примитивы и колбэки.
-// Обёртка `VerifyDriverScreen` держит загрузку статуса, выбор фото и отправку, а рисует этот Content.
-// Бесконечных анимаций нет → тестируется целиком на JVM (Robolectric).
+internal fun driverVerificationPhoto(current: String?, saved: String?, carChanged: Boolean) =
+    current?.takeUnless { carChanged && it == saved }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VerifyDriverContent(
@@ -841,11 +822,15 @@ internal fun VerifyDriverContent(
     submitError: Boolean,
     // Дефолты: экран вызывают и из тестов, и из превью — там сбоя статуса нет.
     statusFailed: Boolean = false,
+    statusKnown: Boolean = !statusFailed,
+    licenseUploadFailed: Boolean = false,
+    carUploadFailed: Boolean = false,
     onRetryStatus: () -> Unit = {},
     refreshing: Boolean = false,
     autocheckResult: String,
     autocheckData: String,
     canSubmit: Boolean,
+    needsNewCarPhoto: Boolean = false,
     onPickLicense: () -> Unit,
     onPickCar: () -> Unit,
     onSubmit: () -> Unit,
@@ -855,6 +840,10 @@ internal fun VerifyDriverContent(
         containerColor = CanonBg,
         bottomBar = { YuldashBottomBar(selectedTab = HomeTab.Profile, onSelect = onSelectTab) }
     ) { padding ->
+        if (!statusKnown && !statusFailed) {
+            AppLoading(modifier = Modifier.padding(padding).fillMaxSize())
+            return@Scaffold
+        }
         // Статус проверки меняет админ — человеку остаётся только ждать. Жест сверху вниз
         // спрашивает сервер заново; тот же путь, что и у кнопки «Повторить» при сбое.
         AppPullRefresh(
@@ -898,6 +887,7 @@ internal fun VerifyDriverContent(
                 Text(appText("Проверка водителя", "Йөрөтөүсене тикшереү"), color = CanonGreen, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
                 Text(appText("Пройди проверку — так пассажиры будут доверять", "Пассажирҙар ышанһын өсөн тикшереүҙе үт"), color = CanonMuted, fontSize = 16.sp, lineHeight = 23.sp)
             }
+            if (!statusKnown) return@LazyColumn
             item {
                 when {
                     verified -> StatusBanner(Icons.Default.Verified, appText("Профиль подтверждён", "Профиль раҫланды"), appText("Тебе доверяют — значок «Проверен» виден пассажирам.", "Һеҙгә ышаналар — «Тикшерелгән» билдәһе күренә."), CanonMint, CanonGreen2)
@@ -910,6 +900,11 @@ internal fun VerifyDriverContent(
             item { DriverReasonBanner(docsStatus, autocheckResult, autocheckData) }
             if (submitError) {
                 item { SubmitErrorBanner() }
+            }
+            if (needsNewCarPhoto) item {
+                Text(appText("Для изменённой машины нужно новое фото.",
+                    "Үҙгәртелгән машина өсөн яңы фото кәрәк."),
+                    color = CanonWarn, style = CanonCaption)
             }
             item { Text(appText("Данные автомобиля", "Машина мәғлүмәте"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
             item {
@@ -928,8 +923,8 @@ internal fun VerifyDriverContent(
                 OutlinedTextField(value = seats, onValueChange = onSeatsChange, label = { Text(appText("Количество мест", "Урындар һаны")) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), singleLine = true)
             }
             item { Text(appText("Документы (фото)", "Документтар (фото)"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-            item { UploadTile(appText("Фото водительских прав", "Йөрөтөүсе танытмаһы фотоһы"), licenseUrl != null, uploadingLicense, onPickLicense) }
-            item { UploadTile(appText("Фото автомобиля", "Машина фотоһы"), carPhotoUrl != null, uploadingCar, onPickCar) }
+            item { UploadTile(appText("Фото водительских прав", "Йөрөтөүсе танытмаһы фотоһы"), licenseUrl != null, uploadingLicense, failed = licenseUploadFailed, enabled = !submitting, onClick = onPickLicense) }
+            item { UploadTile(appText("Фото автомобиля", "Машина фотоһы"), carPhotoUrl != null, uploadingCar, failed = carUploadFailed, enabled = !submitting, onClick = onPickCar) }
             item {
                 Button(
                     onClick = onSubmit,
@@ -1058,12 +1053,12 @@ internal fun SubmitErrorBanner() {
 }
 
 @Composable
-internal fun UploadTile(title: String, done: Boolean, loading: Boolean, onClick: () -> Unit) {
+internal fun UploadTile(title: String, done: Boolean, loading: Boolean, failed: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     Surface(
         color = CanonSurface,
         shape = CanonItemShape,
         border = BorderStroke(1.dp, if (done) CanonGreen2 else CanonBorder),
-        modifier = Modifier.fillMaxWidth().bounceClick(onClick)
+        modifier = Modifier.fillMaxWidth().then(if (enabled && !loading) Modifier.bounceClick(onClick) else Modifier)
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(color = CanonMint, shape = RoundedCornerShape(14.dp)) {
@@ -1073,7 +1068,12 @@ internal fun UploadTile(title: String, done: Boolean, loading: Boolean, onClick:
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Text(
-                    if (loading) appText("Загрузка…", "Йөкләнә…") else if (done) appText("Загружено", "Йөкләнде") else appText("Нажми, чтобы выбрать фото", "Фото һайлау өсөн баҫ"),
+                    when {
+                        loading -> appText("Загрузка…", "Йөкләнә…")
+                        failed -> appText("Фото не загрузилось. Выбери его снова", "Фото йөкләнмәне. Уны ҡабат һайла")
+                        done -> appText("Загружено", "Йөкләнде")
+                        else -> appText("Нажми, чтобы выбрать фото", "Фото һайлау өсөн баҫ")
+                    },
                     color = if (done) CanonGreen2 else CanonMuted, fontSize = 14.sp
                 )
             }

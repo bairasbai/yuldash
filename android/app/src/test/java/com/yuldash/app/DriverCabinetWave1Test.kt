@@ -99,6 +99,7 @@ class DriverCabinetWave1Test {
                     onBoost = {},
                     onRequestsFeed = {},
                     taxiApplication = taxiApplication,
+                    taxiDriverVerified = taxiApplication?.status == "approved",
                     taxiAppLoaded = taxiAppLoaded,
                     taxiOn = taxiOn,
                     onOpenTrip = onOpenTrip,
@@ -266,8 +267,15 @@ class DriverCabinetWave1Test {
     // ── Кабинет водителя при выключенном такси ──
 
     @Test
+    fun unknownTaxiStatusCannotOpenLine() {
+        driver(taxiOn = true, taxiAppLoaded = false)
+        composeRule.onNodeWithText("Я на линии").assertDoesNotExist()
+        composeRule.onNodeWithText("Стать таксистом Юлдаша").assertDoesNotExist()
+    }
+
+    @Test
     fun `такси включено — линия и поездки такси на месте`() {
-        driver(taxiOn = true)
+        driver(taxiOn = true, taxiAppLoaded = true, taxiApplication = approvedApplication())
         composeRule.onNodeWithText("Я на линии").assertIsDisplayed()
         scrollTo("Кошелёк")
         assertTrue(present("Мои поездки такси"))

@@ -31,7 +31,8 @@ def _admin(user_factory):
 def _pending_driver(user_factory):
     drv = user_factory("Verdict Driver", role=UserRole.driver)
     with Session(engine) as s:
-        s.add(DriverProfile(user_id=drv["id"], docs_status="pending"))
+        s.add(DriverProfile(user_id=drv["id"], docs_status="pending",
+                            license_url="/secure/docs/license.jpg", car_photo_url="/secure/docs/car.jpg"))
         s.commit()
     return drv
 

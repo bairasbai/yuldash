@@ -362,6 +362,11 @@ def set_user_gender(session: Session, user: User, gender: str) -> None:
         session.add(prof)
 
 
+def driver_docs_complete(profile: DriverProfile) -> bool:
+    """Проверяем текущую пару фото под блокировкой, в том числе после удаления владельцем."""
+    return bool(profile.license_url and profile.car_photo_url)
+
+
 def set_driver_docs_verdict(session: Session, user: User, profile: DriverProfile, approved: bool) -> bool:
     """ЕДИНСТВЕННОЕ место, где выносится вердикт по документам водителя.
 

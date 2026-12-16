@@ -466,6 +466,7 @@ class SosVerifyDeepContentTest {
         verified: Boolean = false,
         submitting: Boolean = false,
         submitError: Boolean = false,
+        statusKnown: Boolean = true,
         autocheckResult: String = "",
         autocheckData: String = "",
         canSubmit: Boolean = false,
@@ -491,6 +492,7 @@ class SosVerifyDeepContentTest {
                     verified = verified,
                     submitting = submitting,
                     submitError = submitError,
+                    statusKnown = statusKnown,
                     autocheckResult = autocheckResult,
                     autocheckData = autocheckData,
                     canSubmit = canSubmit,
@@ -501,6 +503,13 @@ class SosVerifyDeepContentTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun verifyDriver_initialLoadingDoesNotExposeForm() {
+        setVerify(statusKnown = false)
+        composeRule.onNodeWithText("Проверка не пройдена").assertDoesNotExist()
+        composeRule.onNodeWithText("Данные автомобиля").assertDoesNotExist()
     }
 
     // ---------------- VerifyDriverContent: заголовок + статус-баннеры (4 ветки) ----------------
@@ -656,6 +665,7 @@ class SosVerifyDeepContentTest {
                 onSelectTab = {},
             )
         }
+        composeRule.onNodeWithText("Данные автомобиля").assertDoesNotExist()
         composeRule.onNodeWithText("Не удалось загрузить твой статус. Проверь связь.").assertExists()
         composeRule.onNodeWithText("Повторить").performClick()
         assertTrue(retried)

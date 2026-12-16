@@ -1400,23 +1400,21 @@ internal fun DriverCabinetScreen(
     val meetingAnswerFailed = appText("Не получилось отправить ответ. Повтори попытку.", "Яуапты ебәреп булманы. Ҡабатлап ҡара.")
     var driverBookings by remember(meetingSession) { mutableStateOf<List<com.yuldash.app.data.DriverBookingDto>>(emptyList()) }
     var driverRating by remember { mutableStateOf<Double?>(null) }
-    var online by remember { mutableStateOf(false) }
-    var onlineLoaded by remember { mutableStateOf(false) }   // статус пришёл с сервера → можно синкать фоновый сервис
+    val admission = remember(meetingSession) { CabinetAdmission() }
+    var admissionRetry by remember(meetingSession) { mutableIntStateOf(0) }
+    val online = admission.online
+    val taxiAllowed = taxiOn && admission.approved
+    val currentTaxiOn by androidx.compose.runtime.rememberUpdatedState(taxiOn)
     var debt by remember { mutableStateOf<com.yuldash.app.data.DriverDebtDto?>(null) }
     // Заявка «Я оплатил» в работе: гасит кнопку, пока сервер не ответил.
     var debtPaying by remember { mutableStateOf(false) }
-    // Гейт такси (580-ФЗ): без одобренной заявки тумблер «Я на линии» заменяется CTA «Стать таксистом».
-    var taxiApp by remember { mutableStateOf<com.yuldash.app.data.TaxiApplicationDto?>(null) }
     // Готовность на сегодня (580-ФЗ). Без неё на линию не пускают, а в кабинете это была
     // просто строка в списке настроек — ни одного сигнала, что она обязательна
     // (аудит сценариев 30.08). Теперь кабинет знает и предупреждает заранее.
     var pretripNeeded by remember { mutableStateOf(false) }
-    var taxiAppLoaded by remember { mutableStateOf(false) }
     // Зона работы таксиста (география, волна 2): чип у тумблера + шторка выбора.
     var zone by remember { mutableStateOf<com.yuldash.app.data.InstantZoneDto?>(null) }
     var showZoneSheet by remember { mutableStateOf(false) }
-    // Смена такси (волна 2, §8 Отдых): прогресс к 8-часовому лимиту / блок отдыха.
-    var workday by remember { mutableStateOf<com.yuldash.app.data.TaxiWorkdayDto?>(null) }
     // Ограничения качества (§9): пауза такси по жалобам — карточка «Мои ограничения».
     var restrictions by remember { mutableStateOf<com.yuldash.app.data.RestrictionsDto?>(null) }
     suspend fun reloadDebt() {
@@ -1492,34 +1490,30 @@ internal fun DriverCabinetScreen(
         ridesLoading = false
         loadDriverBookings()
         ApiClient.me().onSuccess { o -> driverRating = if (o.isNull("rating")) null else o.optDouble("rating") }
-        ApiClient.getDriverStatus().onSuccess {
-            online = it.online; onlineLoaded = true
-            isWomanDriver = it.gender == "female"; womanVerified = it.genderVerified
-            tipsSbp = it.tipsSbp
-        }
         ApiClient.getInstantZone().onSuccess { zone = it }
         ApiClient.getPretrip().onSuccess { pretripNeeded = it.required && !it.confirmed }
-        ApiClient.getMyTaxiApplication()
-            .onSuccess { taxiApp = it; taxiAppLoaded = true }
-            .onFailure { e ->
-                // 404 = заявки нет (показываем CTA). Сетевая ошибка → статус неизвестен,
-                // оставляем тумблер как раньше (сервер всё равно гейтит presence/accept).
-                if ((e as? com.yuldash.app.data.ApiException)?.status == 404) { taxiApp = null; taxiAppLoaded = true }
-            }
         reloadDebt()
         loadArchive()
         refreshing = false
     }
-    // Прогресс смены живёт, пока водитель «на линии»: presence капает время на сервере —
-    // мягко переопрашиваем сводку раз в минуту (вне линии хватает разовой загрузки выше).
-    LaunchedEffect(online) {
-        if (!ApiClient.isLoggedIn()) return@LaunchedEffect
-        ApiClient.getTaxiWorkday().onSuccess { workday = it }
-        while (online) {
-            kotlinx.coroutines.delay(60_000)
-            ApiClient.getTaxiWorkday().onSuccess { workday = it }
+    LaunchedEffect(admission, admissionRetry, bookingsReload, ridesReload) {
+        val ticket = admission.begin()
+        if (!ApiClient.isCurrentSession(meetingSession)) { admission.guest(); return@LaunchedEffect }
+        val revision = admission.statusRevision()
+        val driver = ApiClient.getDriverStatus(meetingSession)
+        if (!ApiClient.isCurrentSession(meetingSession) || !kotlinx.coroutines.currentCoroutineContext().isActive) return@LaunchedEffect
+        driver.onSuccess {
+            admission.observeOnline(revision, it.online)
+            isWomanDriver = it.gender == "female"; womanVerified = it.genderVerified
+            tipsSbp = it.tipsSbp
+        }
+        val result = ApiClient.getMyTaxiApplication(meetingSession)
+        if (ApiClient.isCurrentSession(meetingSession) && kotlinx.coroutines.currentCoroutineContext().isActive) {
+            admission.finish(ticket, result, statusKnown = driver.isSuccess,
+                driverVerified = driver.getOrNull()?.taxiDriverCheckCurrent() == true)
         }
     }
+    val workday = rememberCabinetWorkday(meetingSession, admission, online, taxiAllowed)
     val debtPaidMsg = appText("Спасибо! Ждём подтверждения — можно возить такси.", "Рәхмәт! Раҫлауҙы көтәбеҙ — такси йөрөтөргә мөмкин.")
     val debtPaidErrMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val thanksMsg = appText("Спасибо за оценку", "Баһа өсөн рәхмәт")
@@ -1540,38 +1534,26 @@ internal fun DriverCabinetScreen(
         "Геолокацияны ҡабыҙ — унһыҙ заказ килмәй, һине картала ла күренмәйһең.")
     val taxiCityOffMsg = appText("Такси в твоём городе пока не запущено. Сообщим, как только откроем.",
         "Ҡалаңда такси әле эшләмәй. Асылыу менән хәбәр итербеҙ.")
-    fun goOnlineConfirmed() {
-        val prev = online
-        online = true; onlineLoaded = true
+    fun canJoinLine() = currentTaxiOn && admission.approved && ApiClient.isCurrentSession(meetingSession)
+    fun changeLine(requested: Boolean) {
         rateScope.launch {
-            // D2: если такси в этой точке выключено (глобально/город) — не выходим, объясняем.
-            val lat = LocationPrefs.lastLat; val lng = LocationPrefs.lastLng
-            if (lat != null && lng != null) {
-                val av = ApiClient.getTaxiAvailability(lat, lng).getOrNull()
-                if (av != null && !av.enabled) {
-                    online = prev
-                    Toast.makeText(ctx, taxiCityOffMsg, Toast.LENGTH_LONG).show()
-                    return@launch
-                }
-            }
-            ApiClient.setOnline(true).onFailure {
-                online = prev
-                Toast.makeText(ctx, serverSaid(it, onlineErrMsg), Toast.LENGTH_LONG).show()
-            }
-        }
-        if (zone?.workZone == null) showZoneSheet = true
-    }
-    fun goOffline() {
-        val prev = online
-        online = false
-        onlineLoaded = true
-        rateScope.launch {
-            ApiClient.setOnline(false).onFailure {
-                online = prev
-                Toast.makeText(ctx, serverSaid(it, onlineErrMsg), Toast.LENGTH_LONG).show()
-            }
+            admission.changeLine(
+                requested,
+                maySend = { if (requested) canJoinLine() else ApiClient.isCurrentSession(meetingSession) },
+                cityEnabled = {
+                    val lat = LocationPrefs.lastLat; val lng = LocationPrefs.lastLng
+                    val available = if (lat != null && lng != null) ApiClient.getTaxiAvailability(lat, lng).getOrNull() else null
+                    if (canJoinLine() && available?.enabled == false) Toast.makeText(ctx, taxiCityOffMsg, Toast.LENGTH_LONG).show()
+                    available?.enabled != false
+                },
+                send = { ApiClient.setOnline(it, owner = meetingSession) },
+                onConfirmed = { if (requested && zone?.workZone == null) showZoneSheet = true },
+                onFailure = { Toast.makeText(ctx, serverSaid(it, onlineErrMsg), Toast.LENGTH_LONG).show() },
+            )
         }
     }
+    fun goOnlineConfirmed() = changeLine(true)
+    fun goOffline() = changeLine(false)
     // Отдельный текст под «Примерное» (Android 12+): общий «включи геолокацию» тут врал бы —
     // геолокация-то включена, не хватает именно точности.
     val geoCoarseMsg = appText(
@@ -1725,6 +1707,7 @@ internal fun DriverCabinetScreen(
                     goOffline()
                     return@onToggleOnline
                 }
+                if (!canJoinLine()) return@onToggleOnline
                 // D1: линия без ТОЧНОЙ геолокации = водитель невидим и молча без заказов.
                 // Раньше сюда пускало и «примерное» (COARSE), а фоновый сервис требует точную и
                 // тихо выключался: тумблер горел, плашка обещала заказы, presence протухал через
@@ -1816,8 +1799,13 @@ internal fun DriverCabinetScreen(
                 driverRides = driverRides.map { if (it.id == updated.id) updated else it }
                 ridesReload++
             },
-            taxiApplication = taxiApp,
-            taxiAppLoaded = taxiAppLoaded,
+            taxiApplication = admission.application,
+            taxiDriverVerified = admission.driverVerified,
+            taxiOnlineStatusUnknown = !admission.onlineKnown && ApiClient.isCurrentSession(meetingSession),
+            taxiAppLoaded = admission.loaded,
+            taxiLoadFailed = admission.failed,
+            changingLine = admission.changing,
+            onRetryAdmission = { admissionRetry++ },
             onTaxiOnboarding = onTaxiOnboarding,
             zone = zone,
             onZoneClick = { showZoneSheet = true },
@@ -1825,7 +1813,7 @@ internal fun DriverCabinetScreen(
             restrictions = restrictions,
             scheduleSection = { DriverScheduleSection() },
             // Спрос рядом — только одобренному таксисту; читает online как State (реагирует на тумблер).
-            demandSection = if (taxiOn && (!taxiAppLoaded || taxiApp?.status == "approved")) {
+            demandSection = if (taxiAllowed) {
                 { Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
                     PrioritySection()
                     DriverDemandSection(online = online)
@@ -1851,8 +1839,6 @@ internal fun DriverCabinetScreen(
         )
     }
     // Пока водитель «на линии» — presence-heartbeat + опрос входящего оффера; оффер рисуется поверх.
-    // Гейт (580-ФЗ): точно знаем, что заявки-approved нет → зря сервер не дёргаем (там всё равно 403).
-    val taxiAllowed = taxiOn && (!taxiAppLoaded || taxiApp?.status == "approved")
     InstantDriverOnlineController(
         online = online && taxiAllowed,
         workday = workday,
@@ -1860,14 +1846,11 @@ internal fun DriverCabinetScreen(
         onGoOffline = { goOffline() },
         onOpenTrip = onInstantTrip,
     )
-    // Фоновый режим линии (B7a-1): экран погас/приложение свёрнуто → TaxiLineService держит
-    // presence (~15с) и ловит офферы (~5с). Синкаем ТОЛЬКО после ответа сервера (onlineLoaded),
-    // чтобы не глушить живой сервис из-за ещё не загрузившегося статуса. Тумблер выключен /
-    // такси не одобрено → стоп; блок долгом/8ч/выходом сервис ловит сам (presence 401/403/409).
     val appLang = LocalAppLanguage.current
-    LaunchedEffect(online, onlineLoaded, taxiAllowed, appLang) {
-        if (!onlineLoaded) return@LaunchedEffect
-        if (online && taxiAllowed && ApiClient.isLoggedIn()) TaxiLineService.start(ctx, appLang)
+    LaunchedEffect(admission, taxiOn, online, admission.onlineKnown, taxiAllowed, admission.failed, admission.loaded, appLang) {
+        // Не сбрасываем работающую смену во время чтения. При отказе прекращаем фоновый поиск.
+        if (admission.preserveServiceWhileLoading(taxiOn, ApiClient.isCurrentSession(meetingSession))) return@LaunchedEffect
+        if (online && taxiAllowed && ApiClient.isCurrentSession(meetingSession)) TaxiLineService.start(ctx, appLang)
         else TaxiLineService.stop(ctx)
     }
     // Выключение «женщина за рулём» = стереть пол везде. Пользовательница нажимала тумблер
@@ -1967,8 +1950,8 @@ private fun DriverBlockersCard(
             }
             if (документыПросрочены) {
                 DriverBlockerRow(
-                    appText("Срок документа истёк — впиши новую дату, допуск вернётся сразу",
-                            "Документ ваҡыты үткән — яңы датаны яҙ, рөхсәт шунда уҡ ҡайта"),
+                    appText("Обнови просроченный документ и проверь статус допуска",
+                            "Ваҡыты үткән документты яңырт һәм рөхсәт статусын тикшер"),
                     appText("Открыть документы", "Документтарҙы асыу"),
                     onTaxiDocs,
                 )
@@ -2978,7 +2961,12 @@ internal fun DriverCabinetContent(
     debtPaying: Boolean = false,
     // Гейт такси (580-ФЗ): taxiAppLoaded=true и заявка не approved → вместо тумблера CTA «Стать таксистом».
     taxiApplication: com.yuldash.app.data.TaxiApplicationDto? = null,
+    taxiDriverVerified: Boolean = false,
+    taxiOnlineStatusUnknown: Boolean = false,
     taxiAppLoaded: Boolean = false,
+    taxiLoadFailed: Boolean = false,
+    changingLine: Boolean = false,
+    onRetryAdmission: () -> Unit = {},
     onTaxiOnboarding: () -> Unit = {},
     // Зона работы таксиста (география, волна 2): чип «Где вожу» под тумблером «Я на линии».
     zone: com.yuldash.app.data.InstantZoneDto? = null,
@@ -3071,8 +3059,13 @@ internal fun DriverCabinetContent(
             )
         }
         // Гейт такси (580-ФЗ): «на линию» может выйти только одобренный таксист.
-        // Пока статус заявки не загружен — тумблер как раньше (сервер всё равно гейтит).
-        val taxiApproved = !taxiAppLoaded || taxiApplication?.status == "approved"
+        val taxiApproved = taxiAdmissionConfirmed(taxiAppLoaded, taxiApplication, taxiDriverVerified)
+        if (!taxiAppLoaded || (online && (!taxiApproved || !taxiOn))) item {
+            val mayBeOnline = online || taxiOnlineStatusUnknown
+            CabinetAdmissionNotice(taxiAppLoaded, taxiLoadFailed, mayBeOnline, changingLine, onRetryAdmission) {
+                onToggleOnline(false)
+            }
+        }
         if (taxiOn || !taxiApproved) item {   // такси выключено: тумблера нет, а анкета таксиста открыта — набор идёт и до запуска
             if (taxiOn && taxiApproved) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3082,6 +3075,7 @@ internal fun DriverCabinetContent(
                             appText("Я на линии", "Мин эштә"),
                             appText("Пассажиры видят, что ты сейчас на линии", "Пассажирҙар һинең линияла икәнеңде күрә"),
                             online,
+                            enabled = !changingLine,
                             onCheckedChange = onToggleOnline,
                         )
                     }
@@ -3091,8 +3085,15 @@ internal fun DriverCabinetContent(
                     // Зона работы (география, волна 2): «🏙 Мой город / 🛣 Межгород / 🌍 Соседний регион».
                     DriverZoneChip(zone = zone, onClick = onZoneClick)
                 }
-            } else {
+            } else if (taxiAppLoaded && taxiApplication?.status != "approved") {
                 TaxiOnboardingCta(taxiApplication, onTaxiOnboarding)
+            } else if (taxiOn && taxiAppLoaded && !taxiDriverVerified) {
+                DriverBlockerRow(
+                    appText("Для новых заказов нужна действующая проверка водителя",
+                        "Яңы заказдар өсөн йөрөтөүсенең ғәмәлдәге тикшереүе кәрәк"),
+                    appText("Открыть проверку", "Тикшереүҙе асыу"),
+                    onVerifyDriver,
+                )
             }
         }
         // «Спрос рядом» — где сейчас чаще ищут попутку (подсказка водителю, куда ехать). Анонимно.

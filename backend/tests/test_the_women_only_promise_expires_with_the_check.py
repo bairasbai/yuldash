@@ -43,6 +43,8 @@ def _подтверждённая_женщина(client, user_factory, метк�
     """Женщина за рулём, чей пол модератор сверил с фото прав."""
     водитель = user_factory(метка, role=UserRole.driver)
     админ = user_factory(f"{метка}Модератор", role=UserRole.admin)
+    from test_women_driver import _submit_docs
+    _submit_docs(client, водитель)
     client.post("/driver/gender", headers=водитель["auth"], json={"gender": "female"})
     ответ = client.post(f"/admin/drivers/{водитель['id']}/moderate", headers=админ["auth"],
                         json={"approve": True, "gender_verified": True})

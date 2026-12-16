@@ -3,6 +3,7 @@ package com.yuldash.app.data
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,7 +178,7 @@ class ApiClientAccountTest {
 
     @Test
     fun setOnline_true_sendsOnlineFlagToDriverOnline() = runBlocking {
-        server.enqueue(json("{}"))
+        server.enqueue(json("""{"online":true}"""))
         val res = ApiClient.setOnline(true)
         assertTrue(res.isSuccess)
         val recorded = server.takeRequest()
@@ -188,7 +189,7 @@ class ApiClientAccountTest {
 
     @Test
     fun setOnline_false_sendsOfflineFlag() = runBlocking {
-        server.enqueue(json("{}"))
+        server.enqueue(json("""{"online":false}"""))
         ApiClient.setOnline(false).getOrThrow()
         val recorded = server.takeRequest()
         assertEquals("/driver/online", recorded.path)
@@ -199,9 +200,12 @@ class ApiClientAccountTest {
 
     @Test
     fun submitDriverVerify_sendsDocumentUrlsToDriverVerify() = runBlocking {
-        server.enqueue(json("{}"))
+        server.enqueue(json("""{"docs_status":"verified","autocheck_result":"pass","autocheck_data":"{}"}"""))
         val res = ApiClient.submitDriverVerify(licenseUrl = "lic://u1", carPhotoUrl = "car://u2")
-        assertTrue(res.isSuccess)
+        val verdict = res.getOrThrow()
+        assertEquals("verified", verdict.docsStatus)
+        assertTrue(verdict.verified)
+        assertEquals("pass", verdict.autocheckResult)
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
         assertEquals("/driver/verify", recorded.path)
@@ -209,6 +213,57 @@ class ApiClientAccountTest {
         val sentBody = recorded.body.readUtf8().replace("\\", "")
         assertTrue(sentBody.contains("\"license_url\":\"lic://u1\""))
         assertTrue(sentBody.contains("\"car_photo_url\":\"car://u2\""))
+    }
+
+    @Test
+    fun submitDriverVerify_preservesRejectionAndRejectsMissingStatus() = runBlocking {
+        server.enqueue(json("""{"docs_status":"rejected","autocheck_result":"reject","autocheck_data":"{}"}"""))
+        val rejected = ApiClient.submitDriverVerify("license", "car").getOrThrow()
+        assertEquals("rejected", rejected.docsStatus)
+        assertEquals("reject", rejected.autocheckResult)
+        assertTrue(!rejected.verified)
+
+        server.enqueue(json("{}"))
+        assertTrue(ApiClient.submitDriverVerify("license", "car").isFailure)
+    }
+
+    @Test
+    fun taxiDocuments_recoversLostResponseByReadingTheSavedPhoto() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(json("""{"id":5,"status":"approved","docs_expired":true,"osago_photo_required":false,"osago_url":"/secure/docs/new.jpg","osgop_until":"2030-01-01"}"""))
+        val saved = ApiClient.updateTaxiDocuments(
+            osagoUrl = "/secure/docs/new.jpg", applicationId = 5,
+        ).getOrThrow()
+        assertEquals("/secure/docs/new.jpg", saved.osagoUrl)
+        assertEquals("2030-01-01", saved.osgopUntil)
+        assertTrue(saved.docsExpired)
+        assertEquals("POST", server.takeRequest().method)
+        val read = server.takeRequest()
+        assertEquals("GET", read.method)
+        assertEquals("/taxi/application", read.path)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun taxiDocuments_requiresMatchingReceiptAndKeepsServerRejection() = runBlocking {
+        server.enqueue(json("{}"))
+        assertTrue(ApiClient.updateTaxiDocuments(osgopUntil = "2030-01-01").isFailure)
+        server.enqueue(json("""{"id":5,"status":"approved","docs_expired":false,"osago_photo_required":false,"osgop_until":"2029-01-01"}"""))
+        assertTrue(ApiClient.updateTaxiDocuments(osgopUntil = "2030-01-01", applicationId = 5).isFailure)
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"detail":"denied"}"""))
+        val denied = ApiClient.updateTaxiDocuments(osgopUntil = "2030-01-01")
+        assertEquals(400, (denied.exceptionOrNull() as? ApiException)?.status)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun documentChainsWithAnOldSessionCannotSendARequest() = runBlocking {
+        val owner = ApiClient.queueSessionGeneration()
+        ApiClient.logout()
+        assertTrue(ApiClient.uploadPhoto(byteArrayOf(1), owner = owner).isFailure)
+        assertTrue(ApiClient.updateTaxiDocuments(osagoUrl = "/secure/docs/a.jpg", owner = owner).isFailure)
+        assertTrue(ApiClient.submitDriverVerify("license", "car", owner).isFailure)
+        assertEquals(0, server.requestCount)
     }
 
     // ---------- requestCallback («перезвоните мне») ----------

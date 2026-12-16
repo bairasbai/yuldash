@@ -262,14 +262,9 @@ class ApiClientBookingsTest {
     }
 
     @Test
-    fun getDriverStatus_defaultsWhenFieldsMissing() = runBlocking {
-        // Пустой объект → docs_status="none" (дефолт), seats=4 (дефолт), verified=false.
+    fun getDriverStatus_requiresExplicitVerificationAndOnlineStatus() = runBlocking {
         server.enqueue(json("{}"))
-        val s = ApiClient.getDriverStatus().getOrThrow()
-        assertEquals("none", s.docsStatus)
-        assertEquals(4, s.seats)
-        assertFalse(s.verified)
-        assertFalse(s.online)
+        assertTrue(ApiClient.getDriverStatus().isFailure)
     }
 
     // ---------- Реклама / тарифы (cachedGet — тест первого вызова) ----------

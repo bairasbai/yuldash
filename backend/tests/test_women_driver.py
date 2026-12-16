@@ -21,6 +21,8 @@ from app.models import UserRole
 
 def _confirm_gender(client, admin, drv):
     """Модератор сверил пол с фото прав — без этого шага бейдж не появится."""
+    if not client.get("/driver/status", headers=drv["auth"]).json()["car_photo_url"]:
+        _submit_docs(client, drv)
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
                     json={"approve": True, "gender_verified": True})
     assert r.status_code == 200, r.text

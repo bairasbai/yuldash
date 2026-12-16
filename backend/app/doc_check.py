@@ -30,6 +30,7 @@
 import sys
 from datetime import date as date_type, timedelta
 
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from .config import settings
@@ -112,6 +113,28 @@ def _warned_today(app: TaxiApplication, now) -> bool:
     return bool(app.docs_warned_at and (now - app.docs_warned_at) < timedelta(hours=20))
 
 
+def photo_overdue(app: TaxiApplication, now=None) -> bool:
+    """Прошедший срок остаётся основанием для паузы до загрузки нового полиса."""
+    due = getattr(app, "docs_photo_due_at", None)
+    return due is not None and due <= (now or utcnow())
+
+
+def _current_applications(session: Session, dry_run: bool, *conditions):
+    # Задача коммитит по одной заявке. Сначала отбираем только кандидатов,
+    # затем повторяем условия под блокировкой каждой строки, не всех водителей.
+    filters = (TaxiApplication.status == TaxiApplicationStatus.approved, *conditions)
+    query = select(TaxiApplication).where(*filters)
+    if dry_run:
+        yield from session.exec(query)
+        return
+    ids = session.exec(select(TaxiApplication.id).where(*filters)).all()
+    for app_id in ids:
+        current = query.where(TaxiApplication.id == app_id).with_for_update()
+        app = session.exec(current.execution_options(populate_existing=True)).first()
+        if app is not None:
+            yield app
+
+
 def expire_unconfirmed_docs(session: Session, dry_run: bool = False) -> list:
     """Слово не подтвердили бумагой — снимаем допуск обратно (волна 170).
 
@@ -124,21 +147,17 @@ def expire_unconfirmed_docs(session: Session, dry_run: bool = False) -> list:
     Возврат: id заявок, которых коснулись.
     """
     now = utcnow()
-    apps = session.exec(
-        select(TaxiApplication).where(
-            TaxiApplication.status == TaxiApplicationStatus.approved,
-            TaxiApplication.docs_expired == False,          # noqa: E712 — SQL IS FALSE
-            TaxiApplication.docs_photo_due_at.is_not(None),
-            TaxiApplication.docs_photo_due_at <= now,
-        )
-    ).all()
+    apps = _current_applications(
+        session, dry_run,
+        TaxiApplication.docs_expired.is_(False),
+        TaxiApplication.docs_photo_due_at <= now,
+    )
     touched = []
     for app in apps:
         touched.append(app.id)
         if dry_run:
             continue
         app.docs_expired = True
-        app.docs_photo_due_at = None
         session.add(app)
         dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == app.user_id)).first()
         if dp and dp.online:
@@ -159,12 +178,11 @@ def expire_unconfirmed_docs(session: Session, dry_run: bool = False) -> list:
 def expire_overdue(session: Session, dry_run: bool = False) -> list:
     """Срок прошёл → снять допуск к такси и с линии. Возврат: id заявок."""
     today = local_date(utcnow())   # местный день (волна 80)
-    apps = session.exec(
-        select(TaxiApplication).where(
-            TaxiApplication.status == TaxiApplicationStatus.approved,
-            TaxiApplication.docs_expired == False,      # noqa: E712 — SQL IS FALSE
-        )
-    ).all()
+    apps = _current_applications(
+        session, dry_run,
+        TaxiApplication.docs_expired.is_(False),
+        or_(*(getattr(TaxiApplication, name) < today for name in _DOC_NAMES)),
+    )
     touched = []
     for app in apps:
         overdue = overdue_docs(app, today)      # то же решение, что у гейта (волна 66)
@@ -189,9 +207,9 @@ def expire_overdue(session: Session, dry_run: bool = False) -> list:
         _push(
             session, app.user_id,
             "Такси на паузе: документы просрочены", "Такси паузала: документтар ваҡыты үткән",
-            f"Истёк срок: {names_ru}. Обнови документ в профиле — допуск вернётся сам, сразу. "
+            f"Истёк срок: {names_ru}. Обнови документы в профиле. Для ОСАГО приложи новое фото. "
             f"Попутки работают как обычно.",
-            f"Ваҡыты үткән: {names_ba}. Документты профилдә яңырт — рөхсәт үҙе, шунда уҡ ҡайта. "
+            f"Ваҡыты үткән: {names_ba}. Документтарҙы профилдә яңырт. ОСАГО өсөн яңы фото беркет. "
             f"Юлдаш сәфәрҙәре ғәҙәттәгесә эшләй.",
         )
     return touched
@@ -200,18 +218,19 @@ def expire_overdue(session: Session, dry_run: bool = False) -> list:
 def restore_renewed(session: Session, dry_run: bool = False) -> list:
     """Документы обновлены (все даты снова в будущем) → вернуть допуск. Возврат: id заявок."""
     today = local_date(utcnow())   # местный день (волна 80)
-    apps = session.exec(
-        select(TaxiApplication).where(
-            TaxiApplication.status == TaxiApplicationStatus.approved,
-            TaxiApplication.docs_expired == True,       # noqa: E712 — SQL IS TRUE
-        )
-    ).all()
+    apps = _current_applications(
+        session, dry_run,
+        TaxiApplication.docs_expired.is_(True),
+        or_(TaxiApplication.docs_photo_due_at.is_(None), TaxiApplication.docs_photo_due_at > utcnow()),
+        *(or_(getattr(TaxiApplication, key).is_(None), getattr(TaxiApplication, key) >= today)
+          for key in _DOC_NAMES),
+    )
     touched = []
     for app in apps:
         dates = _dates(app)
         # Ни одной просроченной даты. Пустые поля не блокируют возврат: их отсутствие
         # само по себе допуск не снимало (см. модуль-docstring, п.4).
-        if any(d < today for d in dates.values()):
+        if photo_overdue(app) or any(d < today for d in dates.values()):
             continue
         touched.append(app.id)
         if dry_run:

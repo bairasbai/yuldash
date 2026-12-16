@@ -3,12 +3,13 @@
 //  Правила + данные авто + загрузка фото прав/авто
 //  (POST /upload/photo multipart `file` → защищённый url) →
 //  отправка на проверку (POST /driver/verify {license_url, car_photo_url}).
-//  Статус проверки (pending/verified/rejected) — из GET /driver/status.
+//  Начальный статус из GET /driver/status, после отправки — из ответа POST.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { confirmSaved, recognizedDriverVerdict } from "../utils/taxiAdmission";
 import {
   fetchDriverStatus,
   uploadDoc,
@@ -28,12 +29,14 @@ function PhotoSlot({
   hint,
   url,
   uploading,
+  disabled,
   onPick,
 }: {
   title: string;
   hint: string;
   url: string;
   uploading: boolean;
+  disabled: boolean;
   onPick: (f: File) => void;
 }) {
   const { appText } = useLang();
@@ -43,7 +46,7 @@ function PhotoSlot({
       type="button"
       className={"photo-slot" + (url ? " is-done" : "")}
       onClick={() => ref.current?.click()}
-      disabled={uploading}
+      disabled={uploading || disabled}
     >
       <input
         ref={ref}
@@ -76,9 +79,14 @@ function PhotoSlot({
 export default function VerifyDriverScreen() {
   const { appText } = useLang();
   const navigate = useNavigate();
+  const generation = useRef(getSessionGeneration()).current;
+  const mounted = useRef(false);
+  const writing = useRef(false);
+  const isCurrent = () => mounted.current && getSessionGeneration() === generation;
 
   const [status, setStatus] = useState<Status>("loading");
   const [driver, setDriver] = useState<DriverStatus | null>(null);
+  const [retry, setRetry] = useState(0);
 
   const [licenseUrl, setLicenseUrl] = useState("");
   const [carPhotoUrl, setCarPhotoUrl] = useState("");
@@ -88,97 +96,139 @@ export default function VerifyDriverScreen() {
   const [carMake, setCarMake] = useState("");
   const [carModel, setCarModel] = useState("");
   const [carPlate, setCarPlate] = useState("");
+  const [carColor, setCarColor] = useState("");
+  const [seats, setSeats] = useState("4");
+  const [editingCar, setEditingCar] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [submitted, setSubmitted] = useState(false);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    mounted.current = true;
+    const current = () => !signal.aborted && getSessionGeneration() === generation;
     setStatus("loading");
-    fetchDriverStatus(signal)
+    fetchDriverStatus(signal, generation)
       .then((st) => {
+        if (!current()) return;
+        if (!["none", "pending", "verified", "rejected"].includes(st?.docs_status) || typeof st.verified !== "boolean") {
+          throw new TypeError("Invalid driver status");
+        }
         setDriver(st);
+        setFreshCar("");
+        setError(null);
         setLicenseUrl(st.license_url || "");
         setCarPhotoUrl(st.car_photo_url || "");
         setCarMake(st.car_make || "");
         setCarModel(st.car_model || "");
         setCarPlate(st.car_plate || "");
+        setCarColor(st.car_color || "");
+        setSeats(String(st.seats || 4));
         setStatus("ready");
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+        if (!current() || e?.name === "AbortError") return;
         setStatus("error");
       });
-  }, []);
+    return () => {
+      mounted.current = false;
+      controller.abort();
+    };
+  }, [generation, retry]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const [freshCar, setFreshCar] = useState("");
+  const car = {
+    car_make: carMake.trim(), car_model: carModel.trim(), car_plate: carPlate.trim(),
+    car_color: carColor.trim(), seats: Number(seats),
+  };
+  const carKey = JSON.stringify(car);
+  type CarProfile = Pick<DriverStatus, "car_make" | "car_model" | "car_plate" | "car_color" | "seats">;
+  const carIdentityMatches = (value: CarProfile) =>
+    car.car_make === (value.car_make || "") && car.car_model === (value.car_model || "") &&
+    car.car_plate === (value.car_plate || "") && car.car_color === (value.car_color || "");
+  const carMatches = (value: CarProfile) => carIdentityMatches(value) && car.seats === value.seats;
+  const carChanged = Boolean(driver && !carMatches(driver));
+  const carNeedsPhoto = (editingCar || !driver?.car_photo_url || !carIdentityMatches(driver) ||
+    (driver.docs_status === "verified" && !driver.verified)) && freshCar !== carKey;
 
-  async function pickLicense(f: File) {
-    setUploadingLic(true);
+  async function pick(kind: "license" | "car", file: File) {
+    if (writing.current || !isCurrent()) return;
+    writing.current = true;
+    const setUploading = kind === "license" ? setUploadingLic : setUploadingCar;
+    const setUrl = kind === "license" ? setLicenseUrl : setCarPhotoUrl;
+    setUploading(true);
+    setUrl("");
+    if (kind === "car") setFreshCar("");
     setError(null);
     try {
-      const { url } = await uploadDoc(f);
-      setLicenseUrl(url);
+      const { url } = await uploadDoc(file, undefined, generation);
+      if (!isCurrent()) return;
+      setUrl(url);
+      if (kind === "car") setFreshCar(carKey);
     } catch (e) {
-      setError(uploadErr(e));
+      if (isCurrent()) {
+        setError(e instanceof ApiError && e.message ? e.message :
+          appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләп булманы. Ҡабат ҡара."));
+      }
     } finally {
-      setUploadingLic(false);
+      writing.current = false;
+      if (isCurrent()) setUploading(false);
     }
-  }
-  async function pickCar(f: File) {
-    setUploadingCar(true);
-    setError(null);
-    try {
-      const { url } = await uploadDoc(f);
-      setCarPhotoUrl(url);
-    } catch (e) {
-      setError(uploadErr(e));
-    } finally {
-      setUploadingCar(false);
-    }
-  }
-  function uploadErr(e: unknown): string {
-    return e instanceof ApiError && e.message
-      ? e.message
-      : appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләргә булманы. Ҡабат ҡара."); // DRAFT
   }
 
-  const canSubmit = !!licenseUrl && !!carPhotoUrl && !busy;
+  const needsReplacement = driver?.docs_status === "rejected" &&
+    driver.license_url === licenseUrl && driver.car_photo_url === carPhotoUrl;
+  const canSubmit = status === "ready" && !!licenseUrl && !!carPhotoUrl && !carNeedsPhoto && !needsReplacement &&
+    Number.isInteger(car.seats) && car.seats >= 1 && car.seats <= 8 &&
+    !busy && !uploadingLic && !uploadingCar;
 
   async function submit() {
-    if (!canSubmit) return;
+    if (!canSubmit || !driver || writing.current || !isCurrent()) return;
+    writing.current = true;
     setBusy(true);
     setError(null);
+    const read = () => fetchDriverStatus(undefined, generation);
     try {
-      // Сначала сохраняем данные авто (если заполнены) — админ увидит их в заявке.
-      if (carMake || carModel || carPlate) {
-        await setDriverProfile({
-          car_make: carMake.trim(),
-          car_model: carModel.trim(),
-          car_plate: carPlate.trim(),
-        }).catch(() => undefined); // не критично для проверки
+      if (carChanged) {
+        await confirmSaved(
+          () => setDriverProfile(car, generation),
+          read,
+          value => !!value && carMatches(value),
+          isCurrent,
+        );
       }
-      await submitDriverVerify({ license_url: licenseUrl, car_photo_url: carPhotoUrl });
-      setSubmitted(true);
-    } catch (e) {
-      setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось отправить. Попробуй снова.", "Ебәрергә булманы. Ҡабат ҡара.") // DRAFT
+      const body = { license_url: licenseUrl, car_photo_url: carPhotoUrl };
+      const refreshed = await confirmSaved(
+        async () => {
+          await submitDriverVerify(body, generation);
+          return read();
+        },
+        read,
+        value => !!value && carMatches(value) &&
+          ["pending", "verified", "rejected"].includes(value.docs_status) &&
+          typeof value.verified === "boolean" &&
+          value.license_url === body.license_url && value.car_photo_url === body.car_photo_url,
+        isCurrent,
       );
+      if (isCurrent()) {
+        setDriver(refreshed);
+        setEditingCar(false);
+      }
+    } catch (e) {
+      if (isCurrent()) {
+        setError(e instanceof ApiError && e.message ? e.message :
+          appText("Не удалось подтвердить отправку. Попробуй снова.", "Ебәреүҙе раҫлап булманы. Ҡабат ҡара."));
+      }
     } finally {
-      setBusy(false);
+      writing.current = false;
+      if (isCurrent()) setBusy(false);
     }
   }
 
-  // Уже проверен или только что отправлено — показываем статус.
-  const docs = submitted ? "pending" : driver?.docs_status;
+  const docs = driver ? recognizedDriverVerdict(driver) : undefined;
 
-  if (status === "ready" && (docs === "verified" || docs === "pending")) {
+  if (!editingCar && status === "ready" && (docs === "verified" || docs === "pending")) {
     const verified = docs === "verified";
     return (
       <>
@@ -204,6 +254,15 @@ export default function VerifyDriverScreen() {
           <button type="button" className="btn-primary" onClick={() => navigate("/driver")}>
             {appText("В кабинет водителя", "Йөрөтөүсе кабинетына")}
           </button>
+          {verified && <button type="button" className="btn-soft" onClick={() => {
+            setFreshCar("");
+            setEditingCar(true);
+          }}>
+            {appText("Изменить машину", "Машинаны үҙгәртеү")}
+          </button>}
+          {!verified && <button type="button" className="btn-soft" onClick={() => setRetry(value => value + 1)}>
+            {appText("Обновить статус", "Статусты яңыртыу")}
+          </button>}
         </div>
       </>
     );
@@ -212,7 +271,8 @@ export default function VerifyDriverScreen() {
   return (
     <>
       <SubHeader
-        title={appText("Стать водителем", "Йөрөтөүсе булыу")}
+        title={editingCar ? appText("Изменить машину", "Машинаны үҙгәртеү") :
+          appText("Стать водителем", "Йөрөтөүсе булыу")}
         subtitle={appText("Проверка — это доверие «между своими»", "Тикшереү — был «үҙебеҙ араһында» ышаныс")}
         onBack={() => navigate(-1)}
       />
@@ -223,7 +283,7 @@ export default function VerifyDriverScreen() {
         <div className="state" style={{ paddingTop: 28 }}>
           <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
           <h2>{appText("Не получилось загрузить", "Йөкләргә булманы")}</h2>
-          <button type="button" className="btn-primary" onClick={() => load()}>
+          <button type="button" className="btn-primary" onClick={() => setRetry(value => value + 1)}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
@@ -268,21 +328,6 @@ export default function VerifyDriverScreen() {
           </div>
 
           {/* Загрузка фото */}
-          <PhotoSlot
-            title={appText("Водительские права", "Водитель праваһы")}
-            hint={appText("Нажми, чтобы выбрать фото", "Фото һайлар өсөн баҫ")}
-            url={licenseUrl}
-            uploading={uploadingLic}
-            onPick={pickLicense}
-          />
-          <PhotoSlot
-            title={appText("Фото автомобиля", "Автомобиль фотоһы")}
-            hint={appText("Машина целиком, виден госномер", "Машина тулыһынса, номер күренә")}
-            url={carPhotoUrl}
-            uploading={uploadingCar}
-            onPick={pickCar}
-          />
-
           {/* Данные авто (необязательно, но помогает проверке) */}
           <h2 className="section-title">{appText("Об автомобиле", "Автомобиль тураһында")}</h2>
           <div className="field-row">
@@ -303,7 +348,40 @@ export default function VerifyDriverScreen() {
               placeholder="А123ВС 102" autoComplete="off" />
           </label>
 
-          {error && <div className="auth__error">{error}</div>}
+          <div className="field-row">
+            <label className="field">
+              <span className="field__label">{appText("Цвет кузова", "Кузов төҫө")}</span>
+              <input className="field__input" value={carColor} onChange={e => setCarColor(e.target.value)}
+                maxLength={40} autoComplete="off" />
+            </label>
+            <label className="field">
+              <span className="field__label">{appText("Мест для пассажиров", "Юлаусы урыны")}</span>
+              <input className="field__input" value={seats} type="number" min={1} max={8}
+                onChange={e => setSeats(e.target.value)} />
+            </label>
+          </div>
+
+          <PhotoSlot
+            title={appText("Водительские права", "Водитель праваһы")}
+            hint={appText("Нажми, чтобы выбрать фото", "Фото һайлар өсөн баҫ")}
+            url={licenseUrl}
+            uploading={uploadingLic}
+            disabled={busy}
+            onPick={file => pick("license", file)}
+          />
+          <PhotoSlot
+            title={appText("Фото автомобиля", "Автомобиль фотоһы")}
+            hint={appText("Машина целиком, виден госномер", "Машина тулыһынса, номер күренә")}
+            url={carNeedsPhoto ? "" : carPhotoUrl}
+            uploading={uploadingCar}
+            disabled={busy}
+            onPick={file => pick("car", file)}
+          />
+          {carNeedsPhoto && (
+            <p className="verify-hint">{appText("Прикрепи свежее фото этой машины.", "Ошо машинаның яңы фотоһын беркет.")}</p>
+          )}
+
+          {error && <div className="auth__error" role="alert">{error}</div>}
 
           <button type="button" className="btn-primary submit-btn" onClick={submit} disabled={!canSubmit}>
             {busy ? (
