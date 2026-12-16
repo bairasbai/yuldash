@@ -1459,7 +1459,7 @@ internal fun groupPoints(points: List<Point>, cell: Double): List<Pair<Point, In
  * бюджета скелетон мог висеть больше минуты. Лучше через 12 секунд честно сказать «не получилось,
  * повторить», чем держать человека в вечной загрузке.
  */
-private const val BOOT_BUDGET_MS = 12_000L
+internal const val BOOT_BUDGET_MS = 12_000L
 
 /**
  * «Быстрый заказ» пассажира. Один экран с внутренней машиной состояний по статусу заказа:
@@ -1638,7 +1638,7 @@ private fun InstantOrderContent(
                 // Доступность: сеть упала → решает общий флаг (taxiOffByFlag); сервер всё равно гейтит.
                 val availabilityJob = async { ApiClient.getTaxiAvailability(lat, lng) }
                 // А вот список заказов важен: не загрузился — НЕ роняем в пикер молча, вдруг есть живой заказ.
-                val ordersJob = async { ApiClient.getMyInstantOrders(limit = 5, expectedGeneration = generation) }
+                val ordersJob = async { ApiClient.getMyInstantOrders(limit = 5, expectedGeneration = generation, activeFirst = true) }
                 availabilityJob.await().onSuccess { fresh ->
                     ApiClient.runIfCurrentSession(generation) {
                         if (TaxiNavigationState.isScreenOwner(generation, publisher)) availability = fresh
