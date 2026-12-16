@@ -52,5 +52,409 @@
   "limits": [
     "Смена владельца, взаимная блокировка и все варианты банковских обязательств сверены по серверному коду. В PostgreSQL отдельно проверены признак оплаты и отзыв эпохи входа.",
     "Для полевого отката после первой записи отказа требуется версия, читающая новый подтип истории. У совместимой версии отключение флагом сохраняет ранее записанные квитанции."
-  ]
+  ],
+  "android_dialog_hold_local": {
+    "android_candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "backend_candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
+    "pwa_candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "pwa_tree": "80dc2d35ea9af771f3524238eaa1f2b12ed04b9b",
+    "baseline": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "pair": "A, пассажир Android и водитель PWA",
+    "result": "accepted_for_held_get",
+    "checks_passed": 11,
+    "checks_failed": 0,
+    "held_get": 172,
+    "dropped_get": 173,
+    "android_posts_while_held": 0,
+    "confirm_enabled_while_held": false,
+    "back_enabled_while_held": true,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "35d2c8dc5cfa0428342f139c38c9e2e50767218eaeb88d8fff3d2f51b3366d2e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-before-hold.png",
+        "sha256": "bddf9e1aadb2bbbe30fb91cbc2704ad5e6dd18a03d13b49975984cc5fc21db39"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-during-hold.png",
+        "sha256": "d40b0d5d48833ea142164dfc32e5cc4947afb9231d42c87649a948e9110c054e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-during-hold.xml",
+        "sha256": "0f906b8e0751e8ec3bbc86ce47393c3529e9a251449c36ad2299058ab8fbc48e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-e7-hold-a1/evidence/runs/V52-04-driver-refusal-on-A/shots/rule4-dialog-during-hold.png",
+        "sha256": "216c29268cf785036131cbb879b083e025a3b053a92e9500bf9cfb69c1df73ba"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-hold/wire.jsonl",
+        "sha256": "83d58b8c03a05e85a7a06cb116e6b2aa33c082675ac8160f8239254b97f0cae3"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-refusal-modal-android-artifacts-2/android-exit.log",
+        "sha256": "abc70dd70f77a21d91934519b75a4f2718ccb2072dc7f82c0068402e3ce974d7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-refusal-modal-android-artifacts-2/unit-test-results.json",
+        "sha256": "b30316922630bf23da93902cabfc3df8ade63fa4ed71ba96321a3b5a2a515488"
+      }
+    ],
+    "review": {
+      "model": "gpt-6.3-astra",
+      "date": "2026-12-16",
+      "finding": "Окно остаётся видимым при удержанном GET. Текст и состояние кнопок подтверждены снимком и XML. Проверки допуска сохранены."
+    }
+  },
+  "android_cancellation_local_partial": {
+    "tested": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "result": "partial_then_failed",
+    "pair": "A, пассажир Android и водитель PWA",
+    "checks_passed": 26,
+    "junction_post": 219,
+    "cancel_post": 421,
+    "cancel_receipt_get": 424,
+    "observed": "Ветвь развилки прошла. После бесплатной отмены Android получил приватную квитанцию, но автоматически открыл главную.",
+    "android_fix": "06bf88cbf813dabed192cd7ffb7d2a86f693ee23",
+    "verification_pending": "Новый APK и обе штатные связки. Прежние 26 проверок не закрывают весь сценарий.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-live/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "8faf10d7784067f914027d97fdb79dd5dccbb5969d9f7bcd9e33620cdbcb0521"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-live/evidence/runs/V52-04-driver-refusal-on-A/shots/FAIL-android.png",
+        "sha256": "049634814c08f996d320e1e92b5cda1eb4a23f2bd78ee4ebb6332991e3aa6b38"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-live/wire.jsonl",
+        "sha256": "7a496a58a790e73fdf8e4a0f03c3357a3c5f5f69e5de15919a3529434bb84e55"
+      }
+    ]
+  },
+  "disabled_driver_refusal_mixed": {
+    "result": "accepted_for_disabled_read_and_client_action",
+    "backend_and_android": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "pwa": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "checks_a": 7,
+    "checks_b": 7,
+    "disabled_get_a": 103,
+    "disabled_get_b": 209,
+    "regular_detour_gets": [
+      71,
+      87,
+      180,
+      202
+    ],
+    "review": "gpt-6.3-astra, независимо приняты обе смешанные связки, приватный GET 404 и скрытие русского действия.",
+    "limits": "Сравнивались выбранные поля броней, поездки и счётчики payment/ledgerentry. Прямой POST, темы и башкирская матрица в этом прогоне открыты.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/evidence/runs/V52-04-driver-refusal-off-A/result.json",
+        "sha256": "d272b89b1c152cf47b62a7a79ebd135570486cb747983536e8023648fe4a1cfe"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/evidence/runs/V52-04-driver-refusal-off-B/result.json",
+        "sha256": "8e17502546e6edb2f1626049b14817fc6a1fc5e3d6aac90fe5e400aee32d6d2b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/wire.jsonl",
+        "sha256": "30b1841e55389f273ce8eeed126373cc5482d735995d57bcc1967b7ea817d1b5"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/candidate.json",
+        "sha256": "3629828880543c130bd90e4c23730ad77be50ddc95100319c7f47a2e6ab9949a"
+      }
+    ]
+  },
+  "resumed_candidate_preflight": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "android_layout_extraction": "9ce08d933d0f7b9ffd6332593bc2b9490079c2b3",
+    "pwa_suites": 183,
+    "pwa_checks": 3397,
+    "pwa_build": "TypeScript, все наборы и Vite завершились с кодом 0",
+    "backend_targeted_checks": 110,
+    "backend_targeted_scope": "Семейная геолокация, геолокация для каждого пассажира, антифрод. Отдельные часы измерения, шаг синтетической фикстуры 1 с. Таймаут-марки узкого прогона не были активны.",
+    "android": {
+      "suites": 78,
+      "checks": 398,
+      "failures": 0,
+      "skipped": 0,
+      "builds": [
+        "debug",
+        "androidTest compilation",
+        "unsigned release",
+        "loopback"
+      ],
+      "artifact": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-android-artifacts-2/android-exit.log",
+      "sha256": "b72b83d30a13a886acb53ef522537d3591a04a3463311bedb9d85974b51ba444"
+    },
+    "backend_spaced_test_samples": {
+      "test_commit": "e5787b7155c329f1a234c4f9183f51f6b28a148b",
+      "app_changed": false,
+      "checks": 7,
+      "seconds": 5.74,
+      "warnings": 1,
+      "collected": 9259,
+      "completed_before_stall": 2591,
+      "review": "Независимо принят дифф фикстуры. Подмена часов ограничена семью явно указанными тестами.",
+      "artifact": "test-results/v5204-local-20261213-qa/v5204-resume-privacy-seven/pytest.log",
+      "sha256": "541bb4e27815fd93c951bcdac0ee0d2aa45fc7ce26b5a1bd642a3d2a2aec1d8c",
+      "collection_artifact": "test-results/v5204-local-20261213-qa/v5204-resume-backend-collect-diagnostic/collect.log",
+      "collection_sha256": "07f0dab53eccdd3e248491c692f805966bcc3b81cbd4c5184a4db42e70041ef7"
+    },
+    "limits": "Полный серверный набор и совместные проверки текущего кандидата остаются открыты.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts-2/build-exit.log",
+        "sha256": "1ad72d8a168395591fec7c2df5b4bec964ac8756be58926b2312d1b00927a6e7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts-2/check.log",
+        "sha256": "f784bfd3d4fe8fb5e3eb0b575537a012c9171b3d35a67db7b5a36296993d0c59"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/backend-quality-family-clock-dec16/pytest.log",
+        "sha256": "983517c1fd36185e16f425a5de275992432648669cd923b143a1a778de7027ae"
+      }
+    ]
+  },
+  "refusal_postgres_current_a": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "ordinary_checks": 37,
+    "lost_android_reply_checks": 38,
+    "result": "Пассажир Android и водитель PWA прошли развилку без доплаты и бесплатную отмену. Приватная квитанция осталась доступна, места освободились только у отменённой брони. Исходная цена, pay_amount, соседняя бронь и её доля сохранены. Платежей и проводок нет.",
+    "loss_wire": {
+      "answer_dropped_after_server": 423,
+      "receipt_get": 424
+    },
+    "scope": "Обычный русскоязычный сценарий A. Связка B, визуальный прогон и испытание рабочего выпуска отдельно.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-live-pg3/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "4d50bfb0554ccd83f0bff9916742c6101c1499b15efbf31f08b03740f2ec33bd"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-live-pg3/wire.jsonl",
+        "sha256": "36d7bd6fccb752b6cc0731e8b9d0f82cd97f4c47440be38db6c17692a90e769a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-loss-pg3/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "5998f8dd2e391d461057ef736bb56854e6b9643e6ad6f83f5b1fc6d1c6de3217"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-loss-pg3/wire.jsonl",
+        "sha256": "f70a7961066e003e2561a87087996a0973115cca80015b69fc11321e5742916b"
+      }
+    ]
+  },
+  "refusal_visual_b_current": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "checks_passed": 31,
+    "independently_reviewed": true,
+    "android_driver": {
+      "width_dp": 320,
+      "font_scale": 1.35,
+      "measured_buttons": 4
+    },
+    "pwa_passenger": {
+      "width_css": 320,
+      "visible_targets": 8,
+      "focus_restored": 4
+    },
+    "languages": [
+      "ru",
+      "ba"
+    ],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "wire": {
+      "driver_refusal": 887,
+      "junction_answer_dropped_after_server": 1079,
+      "junction_receipt_get": 1081,
+      "private_receipt_reads": [
+        1093,
+        1094,
+        1095,
+        1097
+      ]
+    },
+    "result": "Каждый блок замеров прошёл без отправки действия отказа. Между блоками водитель Android подтвердил отказ. После замеров пассажир PWA один раз выбрал развилку и при потере ответа прочитал ту же приватную квитанцию. Цена, места и соседняя доля сохранились. Оплат и проводок нет.",
+    "scope": "В сравнении видимости есть оба решения пассажира. Выполнение в этом прогоне проверено для развилки.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vis-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/result.json",
+        "sha256": "b46b157cb3a08103a5618018b128367923c95686b7d87e90b58758b146b83c91"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vis-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/steps.jsonl",
+        "sha256": "835d20093580254df2a40927b2bd6034584d6f9070f1570b99f7f251a4cf35ff"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vis-b-pg4/wire.jsonl",
+        "sha256": "ce3d0b8e71799635316a641cc9c051c8fd99aabed365943e753f172efee43c3d"
+      }
+    ]
+  },
+  "refusal_postgres_current_b": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "checks_passed": 28,
+    "result": "Два решения при отказе и восстановление чтения независимо подтверждены на PostgreSQL. Результат всего сценария отмечен как failed из-за дополнительного шага добровольного переноса.",
+    "limits": "В добровольном шаге тест открыл «Моя поездка». Кнопка предложения находится в карточке пассажира в кабинете водителя. Этот шаг в протоколе не принят.",
+    "wire": {
+      "reload_after_failure": {
+        "pwa": 138,
+        "android": 155
+      },
+      "junction": {
+        "driver_post": 205,
+        "answer_dropped_after_server": 241,
+        "receipt_get": 243
+      },
+      "cancel_without_penalty": {
+        "driver_post": 330,
+        "answer_post": 372,
+        "receipt_get": 375
+      }
+    },
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/result.json",
+        "sha256": "858eb05a091f5d7f237d00af47efcffca0c1088c0cd6fcc891b2096faaf704bf"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/steps.jsonl",
+        "sha256": "d69ecb39cf3195190c9aa4a959cf935c7eb88ad003995b9542b6ada3f5827503"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-b-pg4/wire.jsonl",
+        "sha256": "e1dc4f640b8b13b3e34ec1e1d097163222f7b24d8810f03271a25503d76e569f"
+      }
+    ]
+  },
+  "voluntary_move_b_current": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "B: водитель Android, пассажир PWA",
+    "postgres": true,
+    "checks_passed": 11,
+    "booking_id": 3,
+    "wire": {
+      "android_offer_post": 215,
+      "pwa_decline_post": 276,
+      "pwa_state_get": 277
+    },
+    "result": "Водитель отправил одно добровольное предложение из кабинета. Пассажир оставил прежнюю точку. Сервер сохранил ответ в той же записи предложения. Бронь, рейс и число записей платежей и проводок сохранились. Запроса на отказ водителя не было.",
+    "scope": "Локальная синтетика. Пассажир прочитал состояние. Отдельное чтение или показ квитанции ответа не проверяли.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vol-b-pg6/evidence/runs/V52-04-driver-refusal-on-B/result.json",
+        "sha256": "deca0ebfefb215ff88364bed11f35443ec73cae033249e3bf9d3095b1022d797"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vol-b-pg6/evidence/runs/V52-04-driver-refusal-on-B/steps.jsonl",
+        "sha256": "e8f7a8694e63bdc5cf7a0aa3096d8d98fc46cc65fd0e83c12e65320e21260ca2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-vol-b-pg6/wire.jsonl",
+        "sha256": "64ea69f6373ab8191bf82cf8e93220fc138b8468f04325cc4642867f672f6abf"
+      }
+    ]
+  },
+  "server_location_guard_recheck": {
+    "test_commit": "266b97f7e86cd3d3f9133c6eecabf6c257781d97",
+    "preceding_full": {
+      "candidate": "e5787b7155c329f1a234c4f9183f51f6b28a148b",
+      "passed": 8688,
+      "skipped": 569,
+      "failed": 2
+    },
+    "issue": "Два старых сторожа ожидали один текстовый шаблон в трёх обработчиках. Теперь каждый канал проверяется отдельно. В такси и посылке проверяется получение принятой точки с очищенным курсом.",
+    "focused_passed": 46,
+    "scope": "Продуктовые исходники совпадают с 9d80d9cf, независимая приёмка проверки курса завершена. Повтор полного прогона отдельно.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-resume-privacy-full/pytest.log",
+        "sha256": "a6acef76a7e6def33b0b93968c5ac41d34b84ae1306c8631b0199b07e971dc43"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-targeted/pytest.log",
+        "sha256": "b0415576e10da7dcdf539d2478597cd09e8e2bbae225de5d1d01a80182ceaaae"
+      }
+    ]
+  },
+  "full_sqlite_after_location_guard_recheck": {
+    "test_candidate": "266b97f7e86cd3d3f9133c6eecabf6c257781d97",
+    "app_candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "app_tree_difference": false,
+    "passed": 8690,
+    "skipped": 569,
+    "failed": 0,
+    "seconds": 1567.78,
+    "exit_code": 0,
+    "targeted_passed": 46,
+    "scope": "Полный SQLite после изменения только тестов. PostgreSQL и оба клиента проверяются отдельными прогонами.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-full/pytest.log",
+        "sha256": "200d8a9adfbfabf2cfa7e6a504d571dd6b858162dc7d23083e59072436424c22"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-targeted/pytest.log",
+        "sha256": "b0415576e10da7dcdf539d2478597cd09e8e2bbae225de5d1d01a80182ceaaae"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-queue.log",
+        "sha256": "3014e9af2622791bf7cb09058cd8e25a3b7fdab408e295bcfca165c71197e031"
+      }
+    ]
+  },
+  "refusal_controls_current": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "independently_reviewed": true,
+    "hold_a": {
+      "passed": 11,
+      "driver_post": 115,
+      "android_get_held": 168,
+      "android_post_count": 0,
+      "result": "При удержанном штатном ответе диалог виден. Подтверждение отключено, «Назад» доступна."
+    },
+    "off": {
+      "passed_a": 7,
+      "passed_b": 7,
+      "read_status": 404,
+      "cache_control": "no-store",
+      "wire_get_a": 108,
+      "wire_get_b": 209,
+      "result": "Действие скрыто, чтение обычного заезда и снимок БД сохранены.",
+      "scope": "Прямой POST при выключенной настройке не входил в этот сценарий."
+    },
+    "visual_a": {
+      "passed": 33,
+      "result": "320 dp/CSS, русский и башкирский, обе темы и увеличенный текст. Доступность Android-кнопок, клавиатурный фокус PWA и чтение квитанции развилки."
+    },
+    "limits": "Матрица B зафиксирована отдельным протоколом. Все данные синтетические.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-hold/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "70e0eabfce5c049ae12db753249cb3d47d40d5da4b58fbda4db2ef52ec70a518"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-off/evidence/runs/V52-04-driver-refusal-off-A/result.json",
+        "sha256": "96af4b58eaa3a89fc57a40653f7dc38e0f788b3f665d2a68f57900ddaf578500"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-off/evidence/runs/V52-04-driver-refusal-off-B/result.json",
+        "sha256": "b15e3739ad2ff03ca34b7c1cf1ac8ef9e2efb60c18b7dbb8e724ab482f262eef"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-final-vis/evidence/runs/V52-04-driver-refusal-on-A/result.json",
+        "sha256": "bb36235a4e31202a3fbcca43e8d763e210e874376dd5228e73ea331ac816a77c"
+      }
+    ]
+  }
 }

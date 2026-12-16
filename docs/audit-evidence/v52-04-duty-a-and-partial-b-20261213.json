@@ -1,0 +1,141 @@
+{
+  "requirement": "V52-04",
+  "scope": "Дежурный при разборе согласованного заезда. Приёмка A и частичный прогон B.",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "candidate": "c48d1eba4b2c7ccb6a145c3b6e153c99d413824d",
+  "a": {
+    "result": "passed",
+    "checks": 103,
+    "failed": 0,
+    "completed_steps": 12,
+    "reviewed_png": 11,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/evidence/runs/V52-04-mixed-detour-duty-A/result.json",
+        "sha256": "c784aa4285e6135a5981b22e9a657df990dc157d2dfccf0f7f8c8a96d0d316be"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/evidence/runs/V52-04-mixed-detour-duty-A/steps.jsonl",
+        "sha256": "85c54602b82d6e4698f23b8a5c52bbeb0b3a17c6d0b4022071c5514a037efba8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/evidence/runs/V52-04-mixed-detour-duty-A/shots/android-editor-ba-dark-schedule.png",
+        "sha256": "f5f4facf091237cb2df3eded04b4fd204547c8e69ef1442141a07549ce26b9fa"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/evidence/runs/V52-04-mixed-detour-duty-A/shots/pwa-d1-pwa-participant-ba-dark-public-duty.png",
+        "sha256": "1c3337834de648f32733ba032d4e6be6d35c923044fbad3f897a309a1af373e4"
+      }
+    ]
+  },
+  "b": {
+    "result": "failed",
+    "checks": 26,
+    "failed": 1,
+    "finding": "Предложение установки перекрывает действие при первом замере PWA RU/light. Размер и читаемость текста прошли, клик по центру не достигал кнопки.",
+    "browser_claim_http": 200,
+    "browser_claim_wire_sequence": 1064,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/evidence/runs/V52-04-mixed-detour-duty-B/result.json",
+        "sha256": "2557a0f2aca3ed7cd61f9577e8d32f28023320acc792c0034039dca09bd77915"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/evidence/runs/V52-04-mixed-detour-duty-B/shots/FAIL-pwa-1.png",
+        "sha256": "39c5e56c76eda2cc483c4cb1cb9b7ad871e474db115891e58917bea2946d55c9"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/wire.jsonl",
+        "sha256": "0eae37c6b048203133eb958ea232d9f30bb582134e4236cbce70e6739e645f6e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-4/candidate.json",
+        "sha256": "cfcf8fc7fc739f1eafb1c040b5fc1bb75fab3ca526005a253a471a2283a0d273"
+      }
+    ]
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Подтверждена A: реальные команды захвата, назначения и принятия резерва, читаемые формы в обеих темах и языках, обычная бронь без изменений. B вернулась с доказанным перекрытием элементом установки до проверки назначения и передачи."
+  },
+  "limits": [
+    "Повтор B закрывает предложение установки обычной кнопкой. Прежняя проверка попадания касания сохраняется.",
+    "Полный TalkBack, физические телефоны, связь и полевой регламент проходят отдельно."
+  ],
+  "b_repeat": {
+    "result": "failed",
+    "checks_passed": 52,
+    "pwa_editor_variants": 4,
+    "stored_revision": 2,
+    "lost_response_wire_sequence": 351,
+    "blocked_read_wire_sequence": 352,
+    "finding": "Проверены четыре PWA-формы. После потери ответа сервер сохранил назначение один раз. Таймаут селектора не позволил закончить проверку черновика. Снимок показывает причину, дату и отключённое сохранение.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-5/evidence/runs/V52-04-mixed-detour-duty-B/result.json",
+        "sha256": "3c4255cbe7bce51ecfeddecd009e905b8882f5a2ab3e6d29cbe6af527f6f4338"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-5/evidence/runs/V52-04-mixed-detour-duty-B/shots/FAIL-pwa-1.png",
+        "sha256": "fabfa3811cb047f7e6dec22ff3ae1c92c940daa8923f4a594bb44c5b7a5d3041"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-5/wire.jsonl",
+        "sha256": "c45a83d7ef96df9f08d8ed3c32d437427ed05bb3cb459a96e229bc90ec2011c6"
+      }
+    ]
+  },
+  "retained_draft_and_recovery_b": {
+    "review": "Подтверждены журнал 276/322/327, единственная запись назначения с rev=2, черновик, явное чтение 325 и ручной повтор без второго напоминания. Два участника получили по одному уведомлению. Передача Android-резерву остановилась на поиске select.",
+    "candidate": "c48d1eba4b2c7ccb6a145c3b6e153c99d413824d",
+    "passed_checks": 57,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/evidence/runs/V52-04-mixed-detour-duty-B/result.json",
+        "sha256": "5e2e6740d4523b42287b1e3540e8d93d1ca556bb05876926f2854dcb740c544e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/evidence/runs/V52-04-mixed-detour-duty-B/shots/FAIL-pwa-1.png",
+        "sha256": "3dade3510332b742475e1353cc2959a06eed1dea6fa48fb64896a41ea39a7850"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/wire.jsonl",
+        "sha256": "bda23a0da336979c6cc2f6031f292e17398a99f10abc59d4e5849a34cb279955"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-7/candidate.json",
+        "sha256": "f9c608dc0bde7929630dc320eff356216b8fa3d43f7c767f065953e468a16282"
+      }
+    ],
+    "state": "partial_B"
+  },
+  "complete_b": {
+    "candidate": "c48d1eba4b2c7ccb6a145c3b6e153c99d413824d",
+    "pair": "основной дежурный PWA, резерв Android",
+    "passed": 107,
+    "failures": 0,
+    "independently_reviewed": true,
+    "wire": {
+      "claim": 291,
+      "schedule_reply_lost_after_write": 337,
+      "explicit_review_read": 340,
+      "explicit_replay": 342,
+      "handoff_offer": 344,
+      "handoff_android_accept": 348,
+      "ordinary_receipt_reread": 691
+    },
+    "result": "Одна передача с переходом на ревизию 4 только после согласия резерва. Срок и причина сверки сохранены. Повтор потерянного ответа не дал второй записи и напоминания. Прежняя квитанция сохранена, платежей и проводок нет.",
+    "visual": "Русский и башкирский в светлой и тёмной темах. Редактор основного дежурного в PWA и карточки участников в обоих клиентах. Android 320 dp и масштаб 1,35.",
+    "separate_field_checks": "Физические телефоны, доставка уведомлений, полный TalkBack, рабочие люди и часы поддержки.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-9/evidence/runs/V52-04-mixed-detour-duty-B/result.json",
+        "sha256": "1c980c520fae2882e048d75739c2a941924fd4036452c11773ec0002ecdee931"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-9/wire.jsonl",
+        "sha256": "58b9b60ab932f7ba39e7af0ebee2ec6f9ab77a152b21d1196900ac15a5a45678"
+      }
+    ]
+  }
+}
