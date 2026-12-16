@@ -2922,6 +2922,21 @@ def _verified_female_driver(u, p) -> bool:
     return is_verified_female_driver(u, p)
 
 
+def offer_requirements_match(order: InstantOrder, driver: User, profile: DriverProfile | None,
+                             categories: set | None = None) -> bool:
+    """При показе и принятии предложения действуют те же условия, что и при подборе."""
+    if not profile:
+        return False
+    available = cc.available_or_legacy(profile.car_classes_available, profile.car_class)
+    if not any(cc.driver_takes(category, available, profile.car_classes_enabled)
+               for category in (categories or order_categories(order))):
+        return False
+    if not cc.covers_options(profile.car_options, order.options):
+        return False
+    # Пол заявлен в User, а результат сверки с документами хранится в профиле.
+    return not order.women_only or _verified_female_driver(driver, profile)
+
+
 def eligible(session: Session, ids: list, order: InstantOrder) -> list:
     """Фильтр кандидатов: онлайн + верифицирован + не занят + не в блоке пассажира +
     не сам пассажир + зона работы + класс машины + опции салона.
@@ -2983,19 +2998,7 @@ def eligible(session: Session, ids: list, order: InstantOrder) -> list:
             continue          # допуск к такси (580-ФЗ): тот же гейт, что на выходе на линию
         if not _zone_ok(session, p, area_a, area_b):
             continue
-        avail = cc.available_or_legacy(getattr(p, "car_classes_available", ""), p.car_class)
-        if not any(cc.driver_takes(cat, avail, getattr(p, "car_classes_enabled", ""))
-                   for cat in wanted_cats):
-            continue          # машина не того класса — или водитель этот класс не берёт
-        if not cc.covers_options(getattr(p, "car_options", ""), getattr(order, "options", "")):
-            continue          # нет детского кресла/места под коляску — заказ не предлагаем
-        # Выбор «только женщина за рулём» — жёсткий, подмены быть не может. Здесь сошлись две
-        # ветки, и обе половины нужны: пол читаем у ЧЕЛОВЕКА (`u.gender`), потому что он
-        # переехал на User и старое поле профиля больше не пишется; но требуем ещё и
-        # ПОДТВЕРЖДЕНИЕ модератором по фото прав — до 2026-08-07 водитель ставил пол себе сам,
-        # и мужчина получал женские заказы, просто отметив галочку. Ночной заказ женщины
-        # в райцентре — последнее место, где можно верить на слово.
-        if getattr(order, "women_only", False) and not _verified_female_driver(u, p):
+        if not offer_requirements_match(order, u, p, wanted_cats):
             continue
         if driver_pause_until(session, did) is not None:
             continue          # бросал принятые заказы — пауза офферов (разбор №2)

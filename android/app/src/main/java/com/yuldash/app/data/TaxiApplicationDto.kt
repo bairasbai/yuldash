@@ -41,6 +41,36 @@ data class TaxiApplicationDto(
     val name: String = "",
     val phone: String = "",
     val invitedBy: String? = null,   // «кто пригласил» (доверие между своими) — только в админ-списке
+    val vehicle: AdminTaxiVehicleDto? = null,
+    val reviewVersion: String? = null,
+)
+
+data class AdminTaxiVehicleDto(
+    val make: String,
+    val model: String,
+    val color: String,
+    val year: Int?,
+    val seats: Int,
+    val ac: Boolean,
+    val sedan: Boolean,
+    val leather: Boolean,
+    val lightSalon: Boolean,
+    val classes: List<String>,
+)
+
+private fun JSONObject.toAdminTaxiVehicleDto() = AdminTaxiVehicleDto(
+    make = optNullableString("make").orEmpty(),
+    model = optNullableString("model").orEmpty(),
+    color = optNullableString("color").orEmpty(),
+    year = if (isNull("year")) null else optInt("year"),
+    seats = optInt("seats"),
+    ac = optBoolean("ac"),
+    sedan = optBoolean("sedan"),
+    leather = optBoolean("leather"),
+    lightSalon = optBoolean("light_salon"),
+    classes = optJSONArray("classes")?.let { a ->
+        (0 until a.length()).mapNotNull { a.opt(it) as? String }
+    }.orEmpty(),
 )
 
 internal fun JSONObject.toTaxiApplicationDto() = TaxiApplicationDto(
@@ -73,6 +103,8 @@ internal fun JSONObject.toTaxiApplicationDto() = TaxiApplicationDto(
     name = optString("name"),
     phone = optString("phone"),
     invitedBy = if (isNull("invited_by")) null else optString("invited_by").ifBlank { null },
+    vehicle = optJSONObject("vehicle")?.toAdminTaxiVehicleDto(),
+    reviewVersion = optNullableString("review_version"),
 )
 
 internal fun JSONObject.toOwnTaxiApplicationDto(): TaxiApplicationDto {

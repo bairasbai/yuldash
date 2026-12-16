@@ -3381,17 +3381,17 @@ object ApiClient {
             .mapCatching { it.toOwnTaxiApplicationDto() }
 
     /** Админ: заявки таксистов. status: pending | approved | rejected | all. */
-    suspend fun adminTaxiApplications(status: String = "pending"): Result<List<TaxiApplicationDto>> =
-        call("GET", "/admin/taxi-applications?status=$status", null, auth = true).map { obj ->
+    suspend fun adminTaxiApplications(status: String = "pending", owner: Long = queueSessionGeneration()): Result<List<TaxiApplicationDto>> =
+        call("GET", "/admin/taxi-applications?status=$status", null, auth = true, expectedGeneration = owner, freshRead = true).mapCatching { obj ->
             val arr = obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { arr.getJSONObject(it).toTaxiApplicationDto() }
         }
 
-    suspend fun adminApproveTaxiApplication(id: Int): Result<Unit> =
-        call("POST", "/admin/taxi-applications/$id/approve", JSONObject(), auth = true).map { }
+    suspend fun adminApproveTaxiApplication(id: Int, reviewVersion: String? = null, owner: Long = queueSessionGeneration()): Result<Unit> =
+        call("POST", "/admin/taxi-applications/$id/approve", JSONObject().put("review_version", reviewVersion), auth = true, expectedGeneration = owner).map { }
 
-    suspend fun adminRejectTaxiApplication(id: Int, comment: String): Result<Unit> =
-        call("POST", "/admin/taxi-applications/$id/reject", JSONObject().put("comment", comment), auth = true).map { }
+    suspend fun adminRejectTaxiApplication(id: Int, comment: String, reviewVersion: String? = null, owner: Long = queueSessionGeneration()): Result<Unit> =
+        call("POST", "/admin/taxi-applications/$id/reject", JSONObject().put("comment", comment).put("review_version", reviewVersion), auth = true, expectedGeneration = owner).map { }
 
     /** Админ: города, где включено такси. */
     suspend fun adminTaxiCities(): Result<List<TaxiCityDto>> =

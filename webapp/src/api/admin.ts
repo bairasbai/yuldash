@@ -324,6 +324,19 @@ export function archiveAd(id: string): Promise<{ ok: boolean }> {
 }
 
 // ----------------------------- 9. Заявки таксистов + города -----------------------------
+interface TaxiReviewVehicle {
+  make: string;
+  model: string;
+  color: string;
+  year: number | null;
+  seats: number;
+  ac: boolean;
+  sedan: boolean;
+  leather: boolean;
+  light_salon: boolean;
+  classes: string[];
+}
+
 export interface TaxiApplication {
   id: number;
   status: string; // pending | approved | rejected
@@ -342,6 +355,8 @@ export interface TaxiApplication {
   name: string;
   phone: string;
   car_class: string; // economy | comfort (заявленный)
+  vehicle?: TaxiReviewVehicle | null;
+  review_version?: string;
   invited_by: string | null; // кто пригласил (доверие «между своими»)
 }
 
@@ -358,13 +373,13 @@ export function fetchTaxiApplications(status: string, signal?: AbortSignal): Pro
 }
 
 /** POST /admin/taxi-applications/{id}/approve — одобрить (опц. финальный класс машины). */
-export function approveTaxiApp(id: number, carClass?: "economy" | "comfort"): Promise<{ id: number; status: string }> {
-  return apiPost(`/admin/taxi-applications/${id}/approve`, carClass ? { car_class: carClass } : {});
+export function approveTaxiApp(id: number, carClass?: "economy" | "comfort", reviewVersion?: string): Promise<{ id: number; status: string }> {
+  return apiPost(`/admin/taxi-applications/${id}/approve`, { car_class: carClass, review_version: reviewVersion });
 }
 
 /** POST /admin/taxi-applications/{id}/reject — отклонить с комментарием. */
-export function rejectTaxiApp(id: number, comment: string): Promise<{ id: number; status: string }> {
-  return apiPost(`/admin/taxi-applications/${id}/reject`, { comment });
+export function rejectTaxiApp(id: number, comment: string, reviewVersion?: string): Promise<{ id: number; status: string }> {
+  return apiPost(`/admin/taxi-applications/${id}/reject`, { comment, review_version: reviewVersion });
 }
 
 /** GET /admin/taxi-cities — города, где включено такси. */
