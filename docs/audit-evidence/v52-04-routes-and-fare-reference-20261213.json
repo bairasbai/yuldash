@@ -82,5 +82,32 @@
         "sha256": "46b2438afec49f6ed1b04ba845a50bf6c8d583c1f7cd96f5d3ac2cdc7c08b7bc"
       }
     ]
+  },
+  "location_quality_integrated_pwa_dec16": {
+    "candidate": "e10d4c28166bc6df5ac07864cf74ad8d535fc86c",
+    "pwa_tree": "d75e7c2ccb99039249ddd78da2c4b8ff96dbac92",
+    "check_suites": 183,
+    "checks": 3397,
+    "source_manifest_files": 825,
+    "review": "gpt-6.3-astra, контрольные суммы index и всех рабочих исходников совпали.",
+    "limits": "Подтверждены проверка TypeScript, наборы и сборка Vite. Прогон браузера и окна геопозиции ведётся отдельно.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/build-exit.log",
+        "sha256": "f3ba59b6a3846fd65096f903a11a9e64c79f84fe587d7fa7cbfa133aaa2f5fb8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/check.log",
+        "sha256": "f784bfd3d4fe8fb5e3eb0b575537a012c9171b3d35a67db7b5a36296993d0c59"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/source-files.sha256",
+        "sha256": "79d7bd988db8d9895ea00731949c8786e89cab14f814890aece05b1a27b47f1a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/dist/index.html",
+        "sha256": "779d04e715a16ec477a33d8a2833516e3124b6909fce740e16f0512c4f0dac88"
+      }
+    ]
   }
 }

@@ -134,5 +134,40 @@
         "sha256": "7a496a58a790e73fdf8e4a0f03c3357a3c5f5f69e5de15919a3529434bb84e55"
       }
     ]
+  },
+  "disabled_driver_refusal_mixed": {
+    "result": "accepted_for_disabled_read_and_client_action",
+    "backend_and_android": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "pwa": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "checks_a": 7,
+    "checks_b": 7,
+    "disabled_get_a": 103,
+    "disabled_get_b": 209,
+    "regular_detour_gets": [
+      71,
+      87,
+      180,
+      202
+    ],
+    "review": "gpt-6.3-astra, независимо приняты обе смешанные связки, приватный GET 404 и скрытие русского действия.",
+    "limits": "Сравнивались выбранные поля броней, поездки и счётчики payment/ledgerentry. Прямой POST, темы и башкирская матрица в этом прогоне открыты.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/evidence/runs/V52-04-driver-refusal-off-A/result.json",
+        "sha256": "d272b89b1c152cf47b62a7a79ebd135570486cb747983536e8023648fe4a1cfe"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/evidence/runs/V52-04-driver-refusal-off-B/result.json",
+        "sha256": "8e17502546e6edb2f1626049b14817fc6a1fc5e3d6aac90fe5e400aee32d6d2b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/wire.jsonl",
+        "sha256": "30b1841e55389f273ce8eeed126373cc5482d735995d57bcc1967b7ea817d1b5"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-dec16-off/candidate.json",
+        "sha256": "3629828880543c130bd90e4c23730ad77be50ddc95100319c7f47a2e6ab9949a"
+      }
+    ]
   }
 }
