@@ -1,5 +1,8 @@
 package com.yuldash.app
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import com.yuldash.app.data.InstantOrderDto
 
@@ -52,4 +55,36 @@ internal fun taxiCancelReceipt(order: InstantOrderDto): String {
         "Йыш улай булһа — такси паузаға китә.",
     )
     return lines.filter { it.isNotEmpty() }.joinToString("\n")
+}
+
+@Composable
+internal fun TripPaidCancelDialog(
+    order: InstantOrderDto,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CanonSurface,
+        title = {
+            Text(appText("Отмена сейчас платная", "Хәҙер кире алыу түләүле"), style = CanonHeading, color = CanonText)
+        },
+        text = {
+            Text(
+                taxiCancelWarning(order),
+                style = CanonCaption,
+                color = CanonMuted,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(appText("Всё равно отменить", "Барыбер кире алыу"), style = CanonButton, color = CanonRed)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(appText("Я выхожу", "Мин сығам"), style = CanonButton, color = CanonGreen2)
+            }
+        },
+    )
 }

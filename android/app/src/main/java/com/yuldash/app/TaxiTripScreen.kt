@@ -1337,38 +1337,6 @@ private fun TripCancelButton(
     }
 }
 
-@Composable
-internal fun TripPaidCancelDialog(
-    order: InstantOrderDto,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CanonSurface,
-        title = {
-            Text(appText("Отмена сейчас платная", "Хәҙер кире алыу түләүле"), style = CanonHeading, color = CanonText)
-        },
-        text = {
-            Text(
-                taxiCancelWarning(order),
-                style = CanonCaption,
-                color = CanonMuted,
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(appText("Всё равно отменить", "Барыбер кире алыу"), style = CanonButton, color = CanonRed)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(appText("Я выхожу", "Мин сығам"), style = CanonButton, color = CanonGreen2)
-            }
-        },
-    )
-}
-
 /** SOS поверх карты. Всегда на виду и всегда в одном месте — его ищут не глазами, а рукой. */
 @Composable
 private fun TripSosButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
