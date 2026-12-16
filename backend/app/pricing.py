@@ -13,7 +13,7 @@ precision and external API load.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Lock
 from time import monotonic
 from typing import Any, Optional
@@ -32,6 +32,7 @@ class RouteMetrics:
     traffic_type: str = "unknown"     # realtime | forecast | disabled | unknown
     traffic_k: float = 1.0             # display-only: duration vs configured free-flow speed
     has_tolls: bool = False
+    provider_build_failed: bool = False  # явный FAIL в ответе, а не сбой запроса
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,10 @@ def fallback_route(frm: tuple[float, float], to: tuple[float, float]) -> RouteMe
     )
 
 
+class _RouteBuildFailed(ValueError):
+    pass
+
+
 def _parse_route_payload(payload: dict[str, Any]) -> RouteMetrics:
     route = payload.get("route")
     if not isinstance(route, dict):
@@ -100,6 +105,8 @@ def _parse_route_payload(payload: dict[str, Any]) -> RouteMetrics:
     distance_m = 0.0
     duration_sec = 0.0
     for leg in legs:
+        if isinstance(leg, dict) and leg.get("status") == "FAIL":
+            raise _RouteBuildFailed("provider could not build route")
         if not isinstance(leg, dict) or leg.get("status") != "OK":
             raise ValueError("route leg failed")
         steps = leg.get("steps")
@@ -138,6 +145,8 @@ def route_metrics(
     frm: tuple[float, float],
     to: tuple[float, float],
     client: Any = None,
+    *,
+    use_cache: bool = True,
 ) -> RouteMetrics:
     """Return traffic-aware road metrics, with a deterministic local fallback."""
     fallback = fallback_route(frm, to)
@@ -151,7 +160,7 @@ def route_metrics(
         round(frm[0], 3), round(frm[1], 3),
         round(to[0], 3), round(to[1], 3),
     )
-    if client is None:
+    if client is None and use_cache:
         cached = _cache_get(cache_key)
         if isinstance(cached, RouteMetrics):
             return cached
@@ -172,10 +181,12 @@ def route_metrics(
         )
         response.raise_for_status()
         metrics = _parse_route_payload(response.json())
+    except _RouteBuildFailed:
+        return replace(fallback, provider_build_failed=True)
     except (httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError):
         return fallback
 
-    if client is None:
+    if client is None and use_cache:
         _cache_put(cache_key, metrics, settings.taxi_route_cache_sec)
     return metrics
 
