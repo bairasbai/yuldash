@@ -18,6 +18,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -47,8 +48,9 @@ class FeatureFlagsRefreshTest {
     @Before fun setUp() {
         ApiClient.resetForTest(); ApiClient.init(context)
         context.getSharedPreferences(FeatureFlags.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        server = MockWebServer().apply { start() }
-        ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        server = MockWebServer().apply { start(loopback, 0) }
+        ApiClient.testBaseUrl = "http://${loopback.hostAddress}:${server.port}"
         ApiClient.testTimeoutMs = 5_000
         FeatureFlags.coldStartForTest()
     }
@@ -63,7 +65,7 @@ class FeatureFlagsRefreshTest {
         MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
 
     @Test fun `каждая проверка флагов открывает новое соединение`() = runBlocking {
-        val url = server.url("/config/features").toString()
+        val url = "${ApiClient.testBaseUrl}/config/features"
         server.enqueue(json("""{"rides":true}"""))
         server.enqueue(json("""{"rides":false}"""))
 
@@ -211,7 +213,9 @@ class FeatureFlagsRefreshTest {
             }
 
             assertNotNull(server.takeRequest(1, TimeUnit.SECONDS))
-            val request = server.takeRequest(1, TimeUnit.SECONDS)!!
+            val request = server.takeRequest(1, TimeUnit.SECONDS) ?: throw AssertionError(
+                "Ожидающий читатель не отправил GET /config/features: запросов=${server.requestCount - before}",
+            )
             assertEquals(before + 2, server.requestCount)
             assertEquals("/config/features", request.requestUrl!!.encodedPath)
             assertNull(request.getHeader("Authorization"))
