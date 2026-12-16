@@ -1,12 +1,15 @@
 package com.yuldash.app
 
-import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
@@ -71,30 +74,49 @@ internal suspend fun readColdTaxi(generation: Long, owner: Int, embeddedTaxi: Bo
     return ColdTaxiRead(ColdTaxiDestination(Screen.InstantOrder, order.id))
 }
 
-/** Живёт только в этом окне. После входа отсчитываем касания и навигацию заново. */
-internal class TaxiLaunch private constructor(
-    val generation: Long, val screen: Screen, val tab: HomeTab, val revision: Long,
-    val untouched: () -> Boolean,
-) {
-    companion object {
-        fun cold(untouched: () -> Boolean) =
-            TaxiLaunch(ApiClient.queueSessionGeneration(), Screen.Home, HomeTab.Map, 0L, untouched)
+/** Только в памяти текущей задачи Android. Смену конфигурации переживает, смерть процесса — нет. */
+internal class TaxiRecovery : ViewModel() {
+    private var coldRequested = false
+    var pending by mutableStateOf<TaxiLaunch?>(null)
+        private set
 
-        fun afterLogin(vm: YuldashViewModel, generation: Long, context: Context): TaxiLaunch? {
-            val screen = vm.screen.value
-            if (screen != Screen.Home && screen != Screen.DriverCabinet) return null
-            val activity = context.findActivity() as? MainActivity
-            val input = activity?.navigationInput
-            return TaxiLaunch(generation, screen, vm.startHomeTab.value, vm.privateNavigationRevision) {
-                activity?.navigationInput == input
-            }
-        }
+    fun requestCold() { coldRequested = true }
+
+    fun sessionReady(prefs: SharedPreferences) {
+        if (!coldRequested) return
+        coldRequested = false
+        pending = TaxiLaunch(ApiClient.queueSessionGeneration(), Screen.Home, HomeTab.Map, 0L, prefs)
+    }
+
+    fun afterLogin(vm: YuldashViewModel, generation: Long, prefs: SharedPreferences) {
+        coldRequested = false
+        val screen = vm.screen.value
+        pending = if (screen == Screen.Home || screen == Screen.DriverCabinet) {
+            TaxiLaunch(generation, screen, vm.startHomeTab.value, vm.privateNavigationRevision, prefs)
+        } else null
+    }
+
+    fun cancel() {
+        coldRequested = false
+        pending = null
+    }
+
+    fun finish(launch: TaxiLaunch) {
+        if (pending === launch) pending = null
     }
 }
 
-internal fun YuldashViewModel.canRestoreTaxi(launch: TaxiLaunch, owner: Int): Boolean =
-    owner > 0 && ApiClient.isCurrentSession(launch.generation) && ApiClient.myUserId() == owner &&
-        launch.untouched() && screen.value == launch.screen && startHomeTab.value == launch.tab &&
+internal class TaxiLaunch(
+    val generation: Long, val screen: Screen, val tab: HomeTab, val revision: Long,
+    prefs: SharedPreferences,
+) {
+    val owner = ApiClient.myUserId() ?: 0
+    val mode = prefs.getString("mode_last", null)
+}
+
+internal fun YuldashViewModel.canRestoreTaxi(launch: TaxiLaunch, recovery: TaxiRecovery): Boolean =
+    recovery.pending === launch && launch.owner > 0 && ApiClient.isCurrentSession(launch.generation) &&
+        ApiClient.myUserId() == launch.owner && screen.value == launch.screen && startHomeTab.value == launch.tab &&
         privateNavigationRevision == launch.revision && activeBookingId.value == null &&
         pendingScreenNavigation.value == null && pendingBookingNavigation.value == null &&
         pendingPublicRideNavigation.value == null
@@ -103,55 +125,60 @@ internal fun YuldashViewModel.canRestoreTaxi(launch: TaxiLaunch, owner: Int): Bo
 internal fun rememberTaxiLaunchPending(
     vm: YuldashViewModel,
     prefs: SharedPreferences,
-    launch: TaxiLaunch,
+    recovery: TaxiRecovery,
     onDriverOrder: (Int) -> Unit,
-): Boolean = key(launch) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    produceState(initialValue = true) {
-        val generation = launch.generation
-        val owner = ApiClient.myUserId() ?: 0
-        val mode = prefs.getString("mode_last", null)
-        val network = Channel<Unit>(Channel.CONFLATED)
-        val listener = NetworkMonitor.Listener { network.trySend(Unit) }
-        try {
-            snapshotFlow { vm.screen.value }.first { it != Screen.Splash }
-            fun current() = isActive && vm.canRestoreTaxi(launch, owner) &&
-                prefs.getString("mode_last", null) == mode
-            if (!current()) return@produceState
-            NetworkMonitor.subscribe(listener)
-            var retried = false
-            while (current()) {
-                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
-                if (!current()) break
-                val result = readColdTaxi(generation, owner, launch.screen == Screen.Home && mode == "taxi")
-                if (!current()) break
-                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
-                val target = result.destination
-                if (target != null) {
-                    if (target.discovered) {
-                        ApiClient.rememberTaxiDriverOrder(generation, target.orderId, onlyIfEmpty = true)
-                    }
-                    ApiClient.runIfCurrentSession(generation) {
-                        if (!current()) return@runIfCurrentSession
-                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@runIfCurrentSession
-                        if (target.screen == Screen.InstantDriverTrip) {
-                            val saved = ApiClient.recoverableTaxiDriverOrder(generation)
-                            if (saved != target.orderId && (saved != null || !target.discovered)) return@runIfCurrentSession
-                            onDriverOrder(target.orderId)
+): Boolean {
+    val launch = recovery.pending ?: return false
+    return key(launch) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        produceState(initialValue = true) {
+            val generation = launch.generation
+            val owner = launch.owner
+            val mode = launch.mode
+            val network = Channel<Unit>(Channel.CONFLATED)
+            val listener = NetworkMonitor.Listener { network.trySend(Unit) }
+            try {
+                snapshotFlow { vm.screen.value }.first { it != Screen.Splash }
+                fun current() = isActive && vm.canRestoreTaxi(launch, recovery) &&
+                    prefs.getString("mode_last", null) == mode
+                if (!current()) return@produceState
+                NetworkMonitor.subscribe(listener)
+                var retried = false
+                while (current()) {
+                    lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+                    if (!current()) break
+                    val result = readColdTaxi(generation, owner, launch.screen == Screen.Home && mode == "taxi")
+                    if (!current()) break
+                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
+                    val target = result.destination
+                    if (target != null) {
+                        if (target.discovered) {
+                            ApiClient.rememberTaxiDriverOrder(generation, target.orderId, onlyIfEmpty = true)
                         }
-                        vm.screen.value = target.screen
+                        ApiClient.runIfCurrentSession(generation) {
+                            if (!current()) return@runIfCurrentSession
+                            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@runIfCurrentSession
+                            if (target.screen == Screen.InstantDriverTrip) {
+                                val saved = ApiClient.recoverableTaxiDriverOrder(generation)
+                                if (saved != target.orderId && (saved != null || !target.discovered)) return@runIfCurrentSession
+                                onDriverOrder(target.orderId)
+                            }
+                            vm.screen.value = target.screen
+                        }
                     }
+                    if (!result.retry) break
+                    // Сервер может вернуться без смены сети. После быстрого повтора отпускаем диалог.
+                    if (retried) value = false
+                    withTimeoutOrNull(if (retried) 30_000L else 3_000L) { network.receive() }
+                    retried = true
                 }
-                if (!result.retry) break
-                // Сервер может вернуться без смены сети. После быстрого повтора отпускаем диалог.
-                if (retried) value = false
-                withTimeoutOrNull(if (retried) 30_000L else 3_000L) { network.receive() }
-                retried = true
+            } finally {
+                // При пересоздании окна coroutine отменена, новая композиция продолжит эту же попытку.
+                if (isActive) recovery.finish(launch)
+                value = false
+                NetworkMonitor.unsubscribe(listener)
+                network.close()
             }
-        } finally {
-            value = false
-            NetworkMonitor.unsubscribe(listener)
-            network.close()
-        }
-    }.value
+        }.value
+    }
 }

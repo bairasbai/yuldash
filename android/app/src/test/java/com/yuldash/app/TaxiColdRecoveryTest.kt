@@ -81,14 +81,21 @@ class TaxiColdRecoveryTest {
         server.shutdown()
     }
 
+    private val prefs get() = context.getSharedPreferences("yuldash_prefs", 0)
+    private fun coldRecovery() = TaxiRecovery().apply {
+        requestCold()
+        sessionReady(prefs)
+    }
+
     private fun coldLaunch(target: Screen) {
+        val recovery = coldRecovery()
         lateinit var vm: YuldashViewModel
         compose.setContent {
             vm = viewModel()
             // Проверяем переход корня из Splash без Bundle. Карта SDK здесь не нужна.
             if (mounted.value && vm.screen.value != target) {
                 CompositionLocalProvider(LocalPoolingNativeMapEnabled provides false) {
-                    YuldashTheme { YuldashApp(recoverTaxiOnLaunch = true) }
+                    YuldashTheme { YuldashApp(recovery) }
                 }
             }
         }
@@ -102,13 +109,12 @@ class TaxiColdRecoveryTest {
         mine = "[$passenger]"
         val vm = YuldashViewModel(SavedStateHandle())
         vm.screen.value = Screen.Home
-        val prefs = context.getSharedPreferences("yuldash_prefs", 0)
         val frames = CopyOnWriteArrayList<Pair<Screen, Boolean>>()
-        val launch = TaxiLaunch.cold { true }
+        val recovery = coldRecovery()
         try {
             compose.setContent {
                 if (mounted.value) {
-                    val pending = rememberTaxiLaunchPending(vm, prefs, launch) { error("unexpected driver") }
+                    val pending = rememberTaxiLaunchPending(vm, prefs, recovery) { error("unexpected driver") }
                     val screen = vm.screen.value
                     androidx.compose.runtime.SideEffect { frames.add(screen to pending) }
                 }
@@ -180,12 +186,11 @@ class TaxiColdRecoveryTest {
             vm.startHomeTab.value = HomeTab.Profile
             vm.screen.value = Screen.DriverCabinet
         }
-        val prefs = context.getSharedPreferences("yuldash_prefs", 0)
-        val launch = requireNotNull(TaxiLaunch.afterLogin(vm, generation, context))
+        val recovery = TaxiRecovery().apply { afterLogin(vm, generation, prefs) }
         assignment = """{"order_id":71}"""
         val opened = CopyOnWriteArrayList<Int>()
         compose.setContent {
-            if (mounted.value) rememberTaxiLaunchPending(vm, prefs, launch) { opened.add(it) }
+            if (mounted.value) rememberTaxiLaunchPending(vm, prefs, recovery) { opened.add(it) }
         }
         compose.waitUntil(15_000) { vm.screen.value == Screen.InstantDriverTrip }
         assertEquals(listOf(71), opened.toList())
@@ -238,32 +243,120 @@ class TaxiColdRecoveryTest {
         assertTrue(readColdTaxi(generation, 11, false).retry)
     }
 
+    @Test fun changingWindowAfterFailureKeepsOnlyTheUnfinishedAttempt() {
+        val vm = YuldashViewModel(SavedStateHandle())
+        vm.screen.value = Screen.Home
+        val recovery = coldRecovery()
+        val attempt = requireNotNull(recovery.pending)
+        val opened = CopyOnWriteArrayList<Int>()
+        assignmentStatus = 503
+        compose.setContent {
+            if (mounted.value) rememberTaxiLaunchPending(vm, prefs, recovery) { opened.add(it) }
+        }
+        compose.waitUntil(15_000) { calls.any { "/mine" in it } }
+        compose.runOnIdle { mounted.value = false }
+        compose.waitForIdle()
+        assertSame(attempt, recovery.pending)
+        assignmentStatus = 200
+        assignment = """{"order_id":71}"""
+        compose.runOnIdle {
+            recovery.sessionReady(prefs)
+            mounted.value = true
+        }
+        compose.waitUntil(15_000) { vm.screen.value == Screen.InstantDriverTrip }
+        assertEquals(listOf(71), opened.toList())
+        assertNull(recovery.pending)
+        recovery.sessionReady(prefs)
+        assertNull(recovery.pending)
+    }
+
+    @Test fun oldPassengerResponseCannotOpenAfterAccountChange() {
+        val vm = YuldashViewModel(SavedStateHandle())
+        vm.screen.value = Screen.Home
+        val recovery = coldRecovery()
+        val gate = CountDownLatch(1)
+        holdMine = gate
+        mine = "[$passenger]"
+        try {
+            compose.setContent {
+                if (mounted.value) rememberTaxiLaunchPending(vm, prefs, recovery) { error("unexpected driver") }
+            }
+            compose.waitUntil(15_000) { calls.any { "/mine" in it } }
+            compose.runOnIdle { ApiClient.saveToken("header.eyJzdWIiOiIxMiJ9.signature") }
+            gate.countDown()
+            compose.waitUntil(15_000) { recovery.pending == null }
+            assertEquals(Screen.Home, vm.screen.value)
+            assertEquals(12, ApiClient.myUserId())
+        } finally { gate.countDown() }
+    }
+
+    @Test fun changeOfModeBetweenWindowsDoesNotResumeOldLookup() {
+        val vm = YuldashViewModel(SavedStateHandle())
+        vm.screen.value = Screen.Home
+        val recovery = coldRecovery()
+        prefs.edit().putString("mode_last", "taxi").commit()
+        compose.setContent {
+            if (mounted.value) rememberTaxiLaunchPending(vm, prefs, recovery) { error("unexpected driver") }
+        }
+        compose.waitUntil(10_000) { recovery.pending == null }
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun newInputCancelsEvenBeforeSessionReadyAndDoesNotResumeAfterRecreation() {
+        val recovery = TaxiRecovery()
+        recovery.requestCold()
+        recovery.cancel()
+        recovery.sessionReady(prefs)
+        assertNull(recovery.pending)
+        assertNull(TaxiRecovery().pending)
+    }
+
+    @Test fun lateCompletionCannotClearOrOpenAnotherAccountsAttempt() {
+        val vm = YuldashViewModel(SavedStateHandle())
+        vm.screen.value = Screen.Home
+        val recovery = coldRecovery()
+        val first = requireNotNull(recovery.pending)
+        ApiClient.saveToken("header.eyJzdWIiOiIxMiJ9.signature")
+        recovery.afterLogin(vm, generation, prefs)
+        val second = requireNotNull(recovery.pending)
+        recovery.finish(first)
+        assertSame(second, recovery.pending)
+        assertFalse(vm.canRestoreTaxi(first, recovery))
+        assertTrue(vm.canRestoreTaxi(second, recovery))
+        assertEquals(12, second.owner)
+    }
+
     @Test fun explicitNavigationAndTouchTakePriority() {
         val vm = YuldashViewModel(SavedStateHandle())
         vm.screen.value = Screen.Sos
-        assertNull(TaxiLaunch.afterLogin(vm, generation, context))
+        val recovery = TaxiRecovery()
+        recovery.afterLogin(vm, generation, prefs)
+        assertNull(recovery.pending)
         vm.screen.value = Screen.Home
-        var untouched = true
-        val launch = TaxiLaunch.cold { untouched }
-        assertTrue(vm.canRestoreTaxi(launch, 11))
-        untouched = false
-        assertFalse(vm.canRestoreTaxi(launch, 11))
-        val login = requireNotNull(TaxiLaunch.afterLogin(vm, generation, context))
+        recovery.requestCold()
+        recovery.sessionReady(prefs)
+        val launch = requireNotNull(recovery.pending)
+        assertTrue(vm.canRestoreTaxi(launch, recovery))
+        recovery.cancel()
+        assertFalse(vm.canRestoreTaxi(launch, recovery))
+        recovery.afterLogin(vm, generation, prefs)
+        val login = requireNotNull(recovery.pending)
         vm.requestPublicRide(30)
-        assertFalse(vm.canRestoreTaxi(login, 11))
+        assertFalse(vm.canRestoreTaxi(login, recovery))
     }
 
     @Test fun laterNavigationAndSessionChangeInvalidatePendingLaunch() {
         val vm = YuldashViewModel(SavedStateHandle())
         vm.screen.value = Screen.Home
-        val launch = TaxiLaunch.cold { true }
-        assertTrue(vm.canRestoreTaxi(launch, 11))
+        val recovery = coldRecovery()
+        val launch = requireNotNull(recovery.pending)
+        assertTrue(vm.canRestoreTaxi(launch, recovery))
         vm.navigateLocally { vm.startHomeTab.value = HomeTab.Profile }
         vm.startHomeTab.value = HomeTab.Map
-        assertFalse(vm.canRestoreTaxi(launch, 11))
+        assertFalse(vm.canRestoreTaxi(launch, recovery))
         ApiClient.saveToken("header.eyJzdWIiOiIxMiJ9.signature")
         val other = YuldashViewModel(SavedStateHandle())
         other.screen.value = Screen.Home
-        assertFalse(other.canRestoreTaxi(launch, 11))
+        assertFalse(other.canRestoreTaxi(launch, recovery))
     }
 }

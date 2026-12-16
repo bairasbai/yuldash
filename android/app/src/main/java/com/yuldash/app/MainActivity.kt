@@ -269,9 +269,9 @@ class MainActivity : ComponentActivity() {
                 contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
             ) > 0f
         }.getOrDefault(true)
-        launchCurrent = savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
+        if (savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
             intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true && intent.data == null &&
-            !isPrivateNavigationIntent(intent) && !intent.hasExtra("type") && !intent.hasExtra(FcmService.EXTRA_PUSH_TYPE)
+            !isPrivateNavigationIntent(intent) && !intent.hasExtra("type") && !intent.hasExtra(FcmService.EXTRA_PUSH_TYPE)) taxiRecovery.requestCold()
         // Не подменяем восстановленный экран копией исходного Intent.
         val restoredNavigation = if (savedInstanceState != null) {
             ViewModelProvider(this)[YuldashViewModel::class.java]
@@ -287,12 +287,15 @@ class MainActivity : ComponentActivity() {
         val hasRestoredBooking = restoredNavigation != null &&
             (restoredNavigation.activeBookingId.value ?: 0) > 0 &&
             restoredNavigation.screen.value !in setOf(Screen.Splash, Screen.Intro, Screen.Onboarding, Screen.Login)
+        // Без маркера не переоткрываем старый Intent поверх восстановленного экрана.
+        val unidentifiablePrivateRestore = privateIntent && deliveryId == null && restoredNavigation != null &&
+            restoredNavigation.screen.value !in setOf(Screen.Splash, Screen.Intro, Screen.Onboarding, Screen.Login)
         if (freshPrivateDelivery) handleNavIntent(intent)
         if (!hasRestoredBooking && !hadSavedPending) {
             if (!freshPrivateDelivery && !unidentifiablePrivateRestore) handleNavIntent(intent, skipBookingIntent = copiedBookingIntent)
             handleDeepLink(intent, restoring = restoredNavigation != null)    // холодный старт по ссылке yulbash.ru/r/{id} (F16)
         }
-        val recoverTaxi = launchCurrent
+        taxiRecovery.sessionReady(getSharedPreferences("yuldash_prefs", MODE_PRIVATE))
         setContent {
             YuldashTheme(darkTheme = appIsDark(), systemBars = systemBars) {
                 // Крупный шрифт: множим системный fontScale на выбранный пользователем множитель —
@@ -302,20 +305,17 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalDensity provides Density(density = base.density, fontScale = base.fontScale * scaled)
                 ) {
-                    AppStatusBarProtection { YuldashApp(recoverTaxiOnLaunch = recoverTaxi, taxiLaunchStillCurrent = { launchCurrent }) }
+                    AppStatusBarProtection { YuldashApp(taxiRecovery) }
                 }
             }
         }
     }
 
-    internal var navigationInput = 0L
-        private set
-    private var launchCurrent = false
+    private val taxiRecovery by lazy { ViewModelProvider(this)[TaxiRecovery::class.java] }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-            navigationInput++
-            launchCurrent = false
+            taxiRecovery.cancel()
         }
         return super.dispatchTouchEvent(event)
     }
@@ -323,8 +323,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        navigationInput++
-        launchCurrent = false
+        taxiRecovery.cancel()
         handleNavIntent(intent)   // сигнал оффера такси без пересоздания (B7a-2)
         handleDeepLink(intent)    // deep-link ссылки yulbash.ru/r/{id} (F16)
     }

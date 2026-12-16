@@ -305,13 +305,13 @@ internal fun endSession(context: android.content.Context, vm: YuldashViewModel) 
 }
 
 @Composable
-internal fun YuldashApp(recoverTaxiOnLaunch: Boolean = false, taxiLaunchStillCurrent: () -> Boolean = { true }) {
+internal fun YuldashApp(taxiRecovery: TaxiRecovery = viewModel()) {
     // При изменении positional Compose/launcher slots меняем namespace, не угадываем старые ключи.
-    key("yuldash-app-saveable-v1") { YuldashAppContent(recoverTaxiOnLaunch, taxiLaunchStillCurrent) }
+    key("yuldash-app-saveable-v1") { YuldashAppContent(taxiRecovery) }
 }
 
 @Composable
-private fun YuldashAppContent(recoverTaxiOnLaunch: Boolean, taxiLaunchStillCurrent: () -> Boolean) {
+private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     val context = LocalContext.current
     val prefs = remember {
         context.getSharedPreferences("yuldash_prefs", android.content.Context.MODE_PRIVATE)
@@ -407,10 +407,7 @@ private fun YuldashAppContent(recoverTaxiOnLaunch: Boolean, taxiLaunchStillCurre
     // Not inferred from a link's completed flag: only a server status from this login and booking.
     var activeTripTerminalHint by remember(screenStateOwner, navigationSession) { mutableStateOf<ActiveTripTerminalHint?>(null) }
     var instantTripOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("instantTripOrderId", screenStateOwner)) { mutableStateOf(0) }   // «Быстрый заказ»: id заказа для экрана поездки водителя
-    var taxiLaunch by remember { mutableStateOf(if (recoverTaxiOnLaunch) TaxiLaunch.cold(taxiLaunchStillCurrent) else null) }
-    val taxiLaunchPending = taxiLaunch?.let { launch ->
-        rememberTaxiLaunchPending(vm, prefs, launch) { instantTripOrderId = it }
-    } ?: false
+    val taxiLaunchPending = rememberTaxiLaunchPending(vm, prefs, taxiRecovery) { instantTripOrderId = it }
     var instantChatOrderId by vm.instantChatOrderId   // ID чата сохраняется вместе с маршрутом.
     var sosOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("sosOrderId", screenStateOwner)) { mutableStateOf(0) }           // SOS с контекстом такси-заказа (B7b-2); 0 = без заказа
     var sosBookingId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("sosBookingId", screenStateOwner)) { mutableStateOf(0) }         // SOS с контекстом попутки; 0 = без поездки
@@ -1343,7 +1340,7 @@ private fun YuldashAppContent(recoverTaxiOnLaunch: Boolean, taxiLaunchStillCurre
                             screen = Screen.DriverCabinet     // выбрал «Я водитель» → сразу в кабинет (проверка/публикация)
                         } else openHome()
                         if (guestBooking == null && destination == null && !returnToSosAfterLogin) {
-                            taxiLaunch = TaxiLaunch.afterLogin(vm, generation, context)
+                            taxiRecovery.afterLogin(vm, generation, prefs)
                         }
                     },
                 )
