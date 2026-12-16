@@ -20,8 +20,46 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { ROOT, bundleComponent, button, checker, langMock, mount } from "./shallow-harness.mjs";
+import { gpsRig, settle } from "./gps-grant-fixture.mjs";
 
 const t = checker();
+const quality = (handler, seq, accepted) =>
+  handler?.({ data: JSON.stringify({ type: "location_quality", seq, accepted }) });
+
+await t.test("смена несущей брони и отзыв геодоступа исключают старое подтверждение и старый замер", async () => {
+  const r = gpsRig();
+  const closeFirst = r.share.open(101);
+  const closeNext = r.share.open(102);
+  await r.click();
+  r.fix();
+  const first = r.openSocket();
+  const oldMessage = first.onmessage;
+  const oldWatch = r.watches.at(-1);
+  r.fix(52.7, 58.6, 301);
+  assert.equal(r.share.snapshot().state, "poor-quality");
+  r.rows[0].status = "done";
+  r.share.terminal(101);
+  await settle();
+  assert.ok(first.closed);
+  assert.equal(r.share.snapshot().bookingId, 102);
+  oldWatch.ok({ coords: { latitude: 52.7, longitude: 58.6, accuracy: 15 } });
+  assert.equal(r.sockets.length, 1);
+  r.fix();
+  const next = r.openSocket();
+  const seq = next.sent.find((frame) => frame.type === "loc").seq;
+  assert.equal(seq, first.sent.find((frame) => frame.type === "loc").seq);
+  quality(oldMessage, seq, false);
+  assert.equal(r.share.snapshot().state, "sharing");
+  const currentMessage = next.onmessage;
+  r.permission();
+  quality(currentMessage, seq, false);
+  assert.equal(r.share.snapshot().state, "denied");
+  assert.ok(next.closed);
+  assert.equal(r.activeWatches().length, 0);
+  closeFirst();
+  closeNext();
+});
+
 const lib = await build({ entryPoints: [ROOT + "src/utils/tripLocationShare.ts"], bundle: true, write: false, format: "esm", platform: "node", logLevel: "silent" });
 const S = await import("data:text/javascript;base64," + Buffer.from(lib.outputFiles[0].text).toString("base64"));
 
@@ -49,7 +87,7 @@ function rig({ token = "tok", current = () => true, refresh, online = false } = 
     ...(refresh ? { refreshToken: (k) => (r.refreshed.push(k), refresh(k)) } : {}),
     ...(online ? { subscribeOnline: (fn) => (r.onlineFns.push(fn), () => { r.onlineFns = r.onlineFns.filter((f) => f !== fn); }) } : {}),
   });
-  r.fix = (lat, lng) => r.watches.at(-1).ok({ coords: { latitude: lat, longitude: lng, heading: null } });
+  r.fix = (lat, lng) => r.watches.at(-1).ok({ coords: { latitude: lat, longitude: lng, heading: null, accuracy: 15 } });
   r.open = () => { const s = r.sockets.at(-1); s.readyState = 1; s.onopen?.({}); return s; };
   r.runTimers = () => { for (const tm of r.timers.splice(0)) if (!tm.done) tm.fn(); };
   r.pending = () => r.timers.filter((x) => !x.done);
