@@ -207,6 +207,160 @@
       }
     ]
   },
+  "fare_same_booking_final_profile_recheck": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "independently_reviewed": true,
+    "postgres": true,
+    "segment": {
+      "from_stop_rubles": 150,
+      "to_stop_rubles": 325,
+      "paid_seats": 3,
+      "price_rubles": 525
+    },
+    "fixed_pickup_share_rubles": 7,
+    "adjacent_pickup_share_rubles": 3,
+    "scopes": {
+      "A": {
+        "run_status": "passed",
+        "checks_passed": 42,
+        "checks_failed": 0,
+        "booking_id": 3,
+        "roles": {
+          "android": "passenger",
+          "browser": "driver"
+        },
+        "android_matrix_profiles": [
+          "share-android-ba-dark",
+          "share-android-ba-light"
+        ],
+        "pwa_matrix_profiles": [],
+        "artifacts": [
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-A/result.json",
+            "sha256": "c8ef9fd665099e5e3428760847361fa51d4c0e2a7526d86b7983bc1cdb6e6209"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-A/steps.jsonl",
+            "sha256": "20953b7ef27abd27fa9bba133c6cc7cfba66c1004b71e44236d9eb80d780c23a"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-A.json",
+            "sha256": "8f1d0dfe0aae1ffa34f358f4fde832eb89d1f02e5bc986ac7a4c9957b03bea39"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-A-replay.json",
+            "sha256": "e9646de5de336699a3929d77d27cafd9f1b6c2a33d38aae3f84acddfbaa39374"
+          }
+        ]
+      },
+      "B": {
+        "run_status": "failed",
+        "checks_passed": 52,
+        "checks_failed": 0,
+        "booking_id": 5,
+        "roles": {
+          "android": "driver",
+          "browser": "passenger"
+        },
+        "android_matrix_profiles": [
+          "share-android-ru-light",
+          "share-android-ru-dark",
+          "share-android-ba-dark",
+          "share-android-ba-light"
+        ],
+        "pwa_matrix_profiles": [
+          "share-pwa-ru-light",
+          "share-pwa-ru-dark",
+          "share-pwa-ba-dark"
+        ],
+        "artifacts": [
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-B/result.json",
+            "sha256": "9fb064f77007bce112b7cdf00d5c79cd83ce5343ec07ef3fcfaf3ae29c608582"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-B/steps.jsonl",
+            "sha256": "784381dbb6572c2efccbc11eb0739dc9b58e9b83b0c4af3ed2409bd3a09b7972"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-B.json",
+            "sha256": "a49c3b3c72b288ccc3a82b933d2db642dc1721ac74f3c81634c7682117efeee2"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-B-replay.json",
+            "sha256": "636a9c97e782cb1694a2fa94ff50806ce037deafd0e204f22c1c0c8ea2f77c2d"
+          }
+        ],
+        "failure": "Перед замером светлой башкирской темы PWA тест остановился на ожидании русской строки языка. Четыре Android и три PWA профиля проверены, полный отчёт этого прогона failed."
+      }
+    },
+    "pwa_b_bashkir_light_diagnostic": {
+      "run_status": "failed",
+      "checks_passed": 37,
+      "scope": "Две башкирские темы PWA и переход между ними подтверждены. После замеров тест не дождался русского языка при восстановлении одноразового профиля.",
+      "artifacts": [
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare6/evidence/runs/V52-04-rule18-same-booking-deferred-B/result.json",
+          "sha256": "40192172beb3ef029600ab794ef6abe7213d2608bd979e78cf688355ebbbd1bb"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare6/evidence/runs/V52-04-rule18-same-booking-deferred-B/steps.jsonl",
+          "sha256": "583251e7d22c75c4d7f6572ba3ea4a5e430e9392386f107ceba0f09eacb7fd7a"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare6/wire.jsonl",
+          "sha256": "499d513c8bcbd982c281fb58e04a7323f5d48427e7f2c9f512cb846de1977779"
+        }
+      ]
+    },
+    "pwa_b_bashkir_light_recheck": {
+      "run_status": "failed",
+      "checks_passed": 34,
+      "checks_failed": 0,
+      "booking_id": 5,
+      "scope": "Последний повтор показал цену и долю в тёмной башкирской теме. Перед светлой темой ожидание строки «Язык» снова истекло. Утверждений с отрицательным результатом нет.",
+      "confirmed_profile": "share-pwa-ba-dark",
+      "artifacts": [
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare7/evidence/runs/V52-04-rule18-same-booking-deferred-B/result.json",
+          "sha256": "85d51ec9a88ffb9a432c5de1f4c88d5e96ef6f8ff016359db5449c142b23082e"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare7/evidence/runs/V52-04-rule18-same-booking-deferred-B/steps.jsonl",
+          "sha256": "5c026b8755e52bc8d58f2e9c1e8d9f23e175552f456ee4549826286fd18a8e23"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare7/wire.jsonl",
+          "sha256": "b86923712760230af928a0e9e571bad3bb9c1a8cd380412ef53691531bdfb0f1"
+        }
+      ]
+    },
+    "pairing_b_end_to_end_accepted": false,
+    "result": "В обеих связках два клиента отдельно показали исходную цену участка и зафиксированную долю одной брони. Точный повтор сохранил распределение 7 и 3 ₽. При недоборе фиксированная доля не показывалась. В A итоговая сверка подтвердила сохранение цены, мест и платёжного учёта. В B такой этап после замеров остался открытым.",
+    "matrix": "Ширина 320 dp/CSS и увеличенный текст. В A отдельно проверили две башкирские темы Android. В более раннем прогоне прошли четыре профиля PWA и две русские темы Android. В B все профили Android и три PWA прошли в основном прогоне. В адресном повторе на новой копии той же фикстуры PWA прошла переход из тёмной башкирской темы в светлую, затем показала обе суммы. В текущем повторе уникальность строки Android сверили в двух устойчивых замерах.",
+    "limits": "Синтетическая подтверждённая бронь создана фикстурой через segment_price. Итоговое согласование цены до посадки и оплата относятся к отдельным сценариям. Цельный B остался без приёмки из-за нестабильного ожидания строки языка PWA в тестовой оснастке. Возврат PWA с башкирского на русский и итоговая сверка после матрицы B остаются открытыми.",
+    "shared_wire": {
+      "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/wire.jsonl",
+      "sha256": "d3a6fe733934dabcd6a02768584d2c8c10e22c24fd27eff3abe2df91e09f3fde"
+    },
+    "formal_release_chain": {
+      "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+      "manifest_target": "a1394d58328c9b22b6edc240028f1b7dc98d0143",
+      "baseline": "132e3c262c313ee53195fbab3d44a03ebd657b88",
+      "exit_code": 1,
+      "blockers": {
+        "implementation": 7,
+        "execution": 7,
+        "acceptance": 7,
+        "target": 1
+      },
+      "scope": "Штатный манифест W1-E2E относится к другому коммиту. Общая приёмка выпуска остаётся открытой.",
+      "artifact": {
+        "path": "test-results/v5204-local-20261213-qa/traceability-rideshare-location-quality-dec16.json",
+        "sha256": "8006f64cabd677197d7ed7fd2ab3c408a9ba54dc33b402a6a8ca064b7632ca29"
+      }
+    }
+  },
   "review": {
     "model": "gpt-6.1-sol",
     "conclusion": "Две отдельные независимые приёмки подтвердили адресный серверный маршрут и справочный целорублёвый расчёт. Старый этап fare тогда завершился ошибкой тестовых данных, успешный этап routes учитывается отдельно."
