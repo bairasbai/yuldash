@@ -10,16 +10,37 @@ from test_instant import _driver_online, _heartbeat, fake_redis  # noqa: F401
 from test_instant_scheduled import DEST, ORIG, _assert_held, _mark_due, _schedule, _trigger_activation
 from app import taxi_worker
 from app.db import engine
-from sqlmodel import Session
+from sqlalchemy import func
+from sqlmodel import Session, select
+from app.models import InstantOrder, InstantOrderStatus
 import httpx
 from test_taxi_fixed_route_api_journey import _assert_disposable_db, _fence_network
 
 def points(frm, to):
     return f"{frm[0]:.6f},{frm[1]:.6f}|{to[0]:.6f},{to[1]:.6f}"
 
+def _mark_only_target_due_for_worker(order_id, monkeypatch):
+    # The session-wide CI database can contain due orders from other tests.
+    # Move only this synthetic row before them and run the real worker at that cutoff.
+    with Session(engine) as session:
+        earliest_other = session.exec(
+            select(func.min(InstantOrder.scheduled_at)).where(
+                InstantOrder.id != order_id, InstantOrder.status == InstantOrderStatus.scheduled,
+            )
+        ).one()
+        cutoff = min(utcnow(), earliest_other or utcnow()) - timedelta(seconds=1)
+        target = session.get(InstantOrder, order_id)
+        target.scheduled_at = cutoff
+        session.commit()
+    monkeypatch.setattr(taxi_worker, "utcnow", lambda: cutoff)
+    with Session(engine) as session:
+        assert taxi_worker.activate_due_scheduled(session, dry_run=True) == [order_id]
+
+
+@pytest.mark.usefixtures("fake_redis")
 @pytest.mark.parametrize("via", ["post", "list", "worker"])
 @pytest.mark.parametrize("reverse", ["fail", "timeout", "ok"])
-def test_round_trip_activation_holds_explicit_failed_reverse(client, user_factory, monkeypatch, fake_redis, via, reverse):
+def test_round_trip_activation_holds_explicit_failed_reverse(client, user_factory, monkeypatch, via, reverse):
     _assert_disposable_db()
     _fence_network(monkeypatch)
     monkeypatch.setattr(settings, "taxi_external_pricing_enabled", True)
@@ -65,7 +86,10 @@ def test_round_trip_activation_holds_explicit_failed_reverse(client, user_factor
     response = _schedule(client, pax, utcnow() + timedelta(hours=1), round_trip=True, return_wait_min=120)
     assert response.status_code == 200, response.text
     order = response.json()
-    _mark_due(order["id"])
+    if via == "worker":
+        _mark_only_target_due_for_worker(order["id"], monkeypatch)
+    else:
+        _mark_due(order["id"])
     calls.clear()
     if reverse != "fail":
         after = _trigger_activation(client, pax, order["id"], via)
