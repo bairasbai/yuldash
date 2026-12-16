@@ -169,5 +169,29 @@
         "sha256": "3629828880543c130bd90e4c23730ad77be50ddc95100319c7f47a2e6ab9949a"
       }
     ]
+  },
+  "resumed_candidate_preflight": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "android_layout_extraction": "9ce08d933d0f7b9ffd6332593bc2b9490079c2b3",
+    "pwa_suites": 183,
+    "pwa_checks": 3397,
+    "pwa_build": "TypeScript, все наборы и Vite завершились с кодом 0",
+    "backend_targeted_checks": 110,
+    "backend_targeted_scope": "Семейная геолокация, геолокация для каждого пассажира, антифрод. Отдельные часы измерения, шаг синтетической фикстуры 1 с. Таймаут-марки узкого прогона не были активны.",
+    "limits": "Независимо принят серверный дифф часов. Полный серверный набор, повтор Android и совместные проверки текущего кандидата ведутся отдельно.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts-2/build-exit.log",
+        "sha256": "1ad72d8a168395591fec7c2df5b4bec964ac8756be58926b2312d1b00927a6e7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts-2/check.log",
+        "sha256": "f784bfd3d4fe8fb5e3eb0b575537a012c9171b3d35a67db7b5a36296993d0c59"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/backend-quality-family-clock-dec16/pytest.log",
+        "sha256": "983517c1fd36185e16f425a5de275992432648669cd923b143a1a778de7027ae"
+      }
+    ]
   }
 }

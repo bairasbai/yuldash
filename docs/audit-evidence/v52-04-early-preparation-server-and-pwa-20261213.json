@@ -352,7 +352,7 @@
     "candidate": "86e855772fe99dc3c5779179f7bbf2144b245033",
     "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
     "result": "Один адресный тест SQLite получил 404 с кодом отключённой команды и Cache-Control no-store.",
-    "limit": "Прямой смешанный запрос владельца конкретной PostgreSQL-брони и проверка её состояния остаются отдельным прогоном.",
+    "limit": "Этот протокол относится к SQLite. Смешанный PostgreSQL-прогон записан отдельно в scheduled_cover_off_postgres_mixed.",
     "artifacts": [
       {
         "path": "test-results/v5204-local-20261213-qa/v5204-cover-off-dec16-server/exit.log",
@@ -361,6 +361,32 @@
       {
         "path": "test-results/v5204-local-20261213-qa/v5204-cover-off-dec16-server/pytest.log",
         "sha256": "006813221f37d2c32f7710f8d7f9020455a6546c52653e276b6421ae85b93538"
+      }
+    ]
+  },
+  "scheduled_cover_off_postgres_mixed": {
+    "candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "checks_a": 11,
+    "checks_b": 11,
+    "owner_post_wire_a": 105,
+    "owner_post_wire_b": 212,
+    "http_status": 404,
+    "cache_control": "no-store",
+    "reason": "detour_shortfall_cover_consent_off",
+    "result": "В обеих смешанных связках действие скрыто, обычное чтение доступно. Прямой POST тестового владельца дошёл до PostgreSQL-стенда. Квитанция не появилась, выбранные поля броней и финансовые счётчики не изменились.",
+    "review": "Независимо принято gpt-6.3-astra. Запрос на выключенную команду отправил сценарий с правами владельца.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-cover-dec16-off/evidence/runs/V52-04-rule2-cover-consent-off-A/result.json",
+        "sha256": "062cb9179f78de9e732242a087fc5d9787cb0669a90930a38d492aeb917a8fe4"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-cover-dec16-off/evidence/runs/V52-04-rule2-cover-consent-off-B/result.json",
+        "sha256": "953d32784967d648b3eccd7a33d80fc7ebc99b35495e6a5fd349409c3eae2669"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-cover-dec16-off/wire.jsonl",
+        "sha256": "2163901745a4569b082f6bda256be2a8674d238e48b6ec6db5cab4a575913d9c"
       }
     ]
   }
