@@ -13,6 +13,8 @@ import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.SnapshotWiringCleanupGuard
+import com.yuldash.app.data.finishOfflineWriteFixture02
 import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.PassengerTripStage
@@ -40,6 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BookingConfirmationJourneyTest {
+    private companion object { val cleanupGuard = SnapshotWiringCleanupGuard() }
     @get:Rule val compose = createComposeRule()
     private val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
     private val stage = mutableStateOf(0)
@@ -56,6 +59,7 @@ class BookingConfirmationJourneyTest {
     @Volatile private var status = "pending"
 
     @Before fun setup() {
+        cleanupGuard.requireHealthy()
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("yuldash_prefs", Context.MODE_PRIVATE).edit().clear()
             .putString("mode_last", "pooling").putBoolean("mode_hint_shown", true).commit()
@@ -138,15 +142,18 @@ class BookingConfirmationJourneyTest {
     }
 
     @After fun cleanup() {
+        if (!::server.isInitialized) return
         compose.runOnIdle { stage.value = -1 }
         owner.viewModelStore.clear()
-        try {
-            ApiClient.logout()
-            awaitOfflineWriteSnapshotReset02()
-        } finally {
-            ApiClient.resetForTest()
-            ApiClient.testTimeoutMs = null
-            server.shutdown()
+        ApiClient.logout()
+        finishOfflineWriteFixture02(cleanupGuard) {
+            try {
+                awaitOfflineWriteSnapshotReset02()
+            } finally {
+                ApiClient.resetForTest()
+                ApiClient.testTimeoutMs = null
+                server.shutdown()
+            }
         }
     }
 
@@ -387,10 +394,16 @@ class BookingConfirmationJourneyTest {
         conflictBooking = true
         mount()
         choosePublicRide()
-        compose.onNodeWithText("Забронировать место").performClick()
+        // Во время восстановления команды надпись уже видна, но отправка ещё запрещена.
+        submitSelectedRide()
+        waitForText("Бронь найдена")
+        assertEquals(1, bookingBodies.size)
+        assertTrue("/bookings/commands/v1:409" in responseLedger)
+        assertTrue(requests.any { it.first == "GET /command-intents/${bookingKeys.single()}" })
+        assertTrue(requests.any { it.first == "GET /bookings/42/details" })
         awaitInList("Открыть бронь")
         compose.runOnIdle { assertNull(vm.activeBookingId.value) }
-        compose.onNodeWithText("Открыть бронь").performClick()
+        compose.onNodeWithText("Открыть бронь").assertIsDisplayed().assertIsEnabled().performClick()
         compose.waitUntil(15000) { settle(); vm.activeBookingId.value == 42 }
         assertEquals(1, bookingBodies.size)
     }
