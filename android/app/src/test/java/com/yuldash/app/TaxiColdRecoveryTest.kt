@@ -250,12 +250,19 @@ class TaxiColdRecoveryTest {
         val attempt = requireNotNull(recovery.pending)
         val opened = CopyOnWriteArrayList<Int>()
         assignmentStatus = 503
+        val windows = CopyOnWriteArrayList<Boolean>()
         compose.setContent {
-            if (mounted.value) rememberTaxiLaunchPending(vm, prefs, recovery) { opened.add(it) }
+            if (mounted.value) {
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    windows.add(true)
+                    onDispose { windows.add(false) }
+                }
+                rememberTaxiLaunchPending(vm, prefs, recovery) { opened.add(it) }
+            }
         }
         compose.waitUntil(15_000) { calls.any { "/mine" in it } }
         compose.runOnIdle { mounted.value = false }
-        compose.waitForIdle()
+        compose.waitUntil(10_000) { windows.lastOrNull() == false }
         assertSame(attempt, recovery.pending)
         assignmentStatus = 200
         assignment = """{"order_id":71}"""
@@ -263,7 +270,9 @@ class TaxiColdRecoveryTest {
             recovery.sessionReady(prefs)
             mounted.value = true
         }
-        compose.waitUntil(15_000) { vm.screen.value == Screen.InstantDriverTrip }
+        compose.waitUntil(10_000) { windows.size == 3 }
+        compose.waitUntil(15_000) { recovery.pending == null }
+        assertEquals("После пересоздания: $calls", Screen.InstantDriverTrip, vm.screen.value)
         assertEquals(listOf(71), opened.toList())
         assertNull(recovery.pending)
         recovery.sessionReady(prefs)
