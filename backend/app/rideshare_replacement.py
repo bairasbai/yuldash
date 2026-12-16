@@ -1,6 +1,6 @@
 """Read-only alternatives based on the booking as it was before the cancellation."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import HTTPException
@@ -16,7 +16,7 @@ from .geo import settlements_snapshot, snapshot_cached
 from .models import Booking, BookingStatus, Ride, RideCategory, RideStatus, User
 from .ride_stops import parse_stops
 from .safety_logic import is_female
-from .timeutil import RIDE_PAST_GRACE_HOURS
+from .timeutil import RIDE_PAST_GRACE_HOURS, local_date, local_day_bounds_utc
 from .visibility import visible_rides
 from .rideshare_pilot_route import active_policy
 
@@ -36,6 +36,7 @@ class OriginalSegment(BaseModel):
     large_baggage: bool
     for_other: bool
     minor: bool
+    same_day_as: date | None = None
 
 
 class Candidate(BaseModel):
@@ -73,16 +74,20 @@ def _original_point(endpoint: str, stop: str | None, stops: list[str], entry: di
     return stop if stop and stop_search.exact_place(stop, [stop], entry) else None
 
 
-def capture(booking: Booking, ride: Ride, now: datetime) -> str | None:
+def capture(booking: Booking, ride: Ride, now: datetime, *, same_day_only: bool = False) -> str | None:
     """Call under Ride → Booking locks, before writing the cancellation."""
     if not settings.rideshare_replacement_enabled or booking.status != BookingStatus.confirmed or not passenger_ride(ride):
         return None
     entry = snapshot_cached()
     pickup_at = agreed_pickup(ride, booking, entry)
-    if pickup_at is not None and not timedelta() <= pickup_at - now <= LATE_WINDOW:
-        return None
-    if pickup_at is None and ride.depart_at is not None and ride.depart_at > now + LATE_WINDOW and not ride_reschedule.pending(booking):
-        return None
+    if same_day_only and pickup_at is not None:
+        if pickup_at < now:
+            return None
+    else:
+        if pickup_at is not None and not timedelta() <= pickup_at - now <= LATE_WINDOW:
+            return None
+        if pickup_at is None and ride.depart_at is not None and ride.depart_at > now + LATE_WINDOW and not ride_reschedule.pending(booking):
+            return None
     stops = parse_stops(ride, entry)
     return OriginalSegment(
         from_city=None if booking.route_detour else _original_point(ride.from_city, booking.pickup_stop, stops, entry),
@@ -90,6 +95,7 @@ def capture(booking: Booking, ride: Ride, now: datetime) -> str | None:
         pickup_at=pickup_at, seats=booking.seats, category=ride.category, women_only=ride.women_only,
         front_seat=booking.front_seat, large_baggage=booking.large_baggage,
         for_other=bool(booking.traveler_name), minor=booking.minor_passenger,
+        same_day_as=local_date(pickup_at) if same_day_only else None,
     ).model_dump_json()
 
 
@@ -107,6 +113,8 @@ def _candidate(ride: Ride, segment: OriginalSegment, start: list[str], end: list
         ride, ride.depart_at, pickup_stop, ride_timetable.boarding_minutes(ride, entry), entry,
     )
     if pickup_at is None or pickup_at <= now:
+        return None
+    if segment.same_day_as is not None and local_date(pickup_at) != segment.same_day_as:
         return None
     needs_review = segment.large_baggage or segment.minor or segment.for_other
     if ride_booking_policy.uses_v52_policy(ride) and ride_booking_policy.needs_manual_confirmation(
@@ -144,6 +152,11 @@ def _alternatives(session: Session, booking: Booking, segment: OriginalSegment, 
         Ride.id != booking.ride_id, Ride.driver_id != user.id, Ride.id.not_in(already_booked),
         Ride.category.not_in((RideCategory.parcel, RideCategory.cargo)), ride_seats.any_free_sql(segment.seats),
     )
+    if segment.same_day_as is not None:
+        first, last = local_day_bounds_utc(segment.same_day_as)
+        if now >= last:
+            return []
+        query = query.where(Ride.depart_at >= first - timedelta(hours=RIDE_PAST_GRACE_HOURS), Ride.depart_at < last)
     if segment.category == RideCategory.hospital:
         query = query.where(Ride.category == RideCategory.hospital)
     if segment.women_only:

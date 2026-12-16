@@ -21,6 +21,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.LocationSocket
 import com.yuldash.app.data.TripLocationBus
 import kotlinx.coroutines.launch
@@ -49,18 +50,36 @@ class TripLocationService : Service() {
     private val watchdog = Handler(Looper.getMainLooper())   // сторож: сам глушит сервис, если YuldashApp упал и не позвал stop()
     private val autoStop = Runnable { stopSelf() }
     private var foregroundStarted = false
+    private var locationScope: TripLocationBus.Scope? = null
+    private var driverTicketId: String? = null
+    private var quality = TripLocationQuality()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) { stopTracking(); stopSelf(); return START_NOT_STICKY }
         val bookingId = intent.getIntExtra(EXTRA_BOOKING, -1)
+        val driver = intent.getBooleanExtra(EXTRA_DRIVER, false)
+        val session = intent.getLongExtra(EXTRA_SESSION, ApiClient.queueSessionGeneration())
+        // An already-queued start from another account cannot bind this booking to its replacement.
+        if (session != ApiClient.queueSessionGeneration()) {
+            if (locationScope?.session?.let(ApiClient::isCurrentSession) != true) { stopTracking(); stopSelf() }
+            return START_NOT_STICKY
+        }
         intent.getStringExtra(EXTRA_LANG)?.let { currentLang = runCatching { AppLanguage.valueOf(it) }.getOrDefault(AppLanguage.Ru) }
-        isDriver = intent.getBooleanExtra(EXTRA_DRIVER, false)
-        if (bookingId <= 0 || !hasPrecise() || (isDriver && DriverGpsActions.current()?.carrier != bookingId)) {
-            if (isDriver && !hasPrecise()) DriverGpsActions.permission(false)
+        val grant = if (driver) DriverGpsActions.current() else null
+        if (bookingId <= 0 || !hasPrecise() || (driver && grant?.carrier != bookingId)) {
+            if (driver && !hasPrecise()) DriverGpsActions.permission(false)
             stopTracking(); stopSelf(); return START_NOT_STICKY
         }
+        val nextScope = TripLocationBus.Scope(bookingId, session, driver)
+        if (locationScope != nextScope || driverTicketId != grant?.ticket?.id) {
+            if (locationScope?.session != session || driverTicketId != grant?.ticket?.id) closedBookings.clear()
+            stopTracking()
+            locationScope = nextScope
+            driverTicketId = grant?.ticket?.id
+        }
+        isDriver = driver
         ServiceCompat.startForeground(
             this, NOTIF_ID, buildNotification(),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
@@ -84,13 +103,17 @@ class TripLocationService : Service() {
         }
         // Смена брони (поездка A кончилась, тут же началась B) при переиспользовании живого сервиса:
         // пересоздаём канал. Иначе мой GPS продолжил бы литься в WS-канал СТАРОЙ брони A (приватность + не та поездка).
-        if (currentBookingId != bookingId) {
+        if (socket == null || currentBookingId != bookingId) {
             socket?.close()
             currentBookingId = bookingId
             val generation = ++socketGeneration
             socket = LocationSocket(
                 bookingId,
-                onPeer = { TripLocationBus.peer = it },
+                onPeer = { peer ->
+                    watchdog.post {
+                        if (socketGeneration == generation && canPublish(nextScope, grant?.ticket?.id)) TripLocationBus.peer = peer
+                    }
+                },
                 // Канал (пере)подключился — следующая точка GPS уходит сразу (≤ 3 с), а не ждёт остаток паузы:
                 // после обрыва связи стоящая машина иначе молчала бы до 45 с.
                 onConnected = { connected ->
@@ -106,18 +129,31 @@ class TripLocationService : Service() {
                     watchdog.post {
                         if (socketGeneration == generation) {
                             // Не ждём onDestroy: отказ уже окончательный, GPS и восстановление больше не нужны.
-                            if (isDriver) { closedBookings += currentBookingId; DriverGpsActions.grant.pauseCarrier(currentBookingId); pauseDriverChannel(); resolveDriverCarrier() }
-                            else { stopTracking(); stopSelf() }
+                            if (isDriver) {
+                                closedBookings += currentBookingId
+                                pauseDriverChannel(clearWarning = true)
+                                resolveDriverCarrier()
+                            } else { stopTracking(); stopSelf() }
                         }
                     }
                 },
-                mayPublish = { hasPrecise() && (!isDriver || DriverGpsActions.allowed(this, bookingId)) },
+                mayPublish = { canPublish(nextScope, grant?.ticket?.id) },
+                ownerSession = session,
+                onQuality = { seq, accepted, connection ->
+                    watchdog.post {
+                        if (socketGeneration == generation && socket?.isCurrentQualityConnection(connection) == true &&
+                            quality.acknowledge(seq)) {
+                            if (!accepted) pacer.reset()
+                            showLandmarkNeeded(!accepted)
+                        }
+                    }
+                },
             ).also { it.connect() }
         }
-        if (listener == null) startLocationUpdates()   // GPS-слушатель один на сервис (шлёт в текущий socket)
+        if (listener == null) startLocationUpdates()   // Слушатель привязан к владельцу и брони.
         TripLocationBus.driverBookingClosed = if (isDriver) ({ id ->
             closedBookings += id
-            if (currentBookingId == id) pauseDriverChannel()
+            if (currentBookingId == id) pauseDriverChannel(clearWarning = true)
             resolveDriverCarrier()
         }) else null
         watchdog.removeCallbacks(autoStop)
@@ -149,7 +185,21 @@ class TripLocationService : Service() {
     private val driverRefresh = object : Runnable {
         override fun run() { resolveDriverCarrier(); watchdog.postDelayed(this, DRIVER_REFRESH_MS) }
     }
-    private fun pauseDriverChannel() {
+    private fun canPublish(owner: TripLocationBus.Scope, ticketId: String?): Boolean =
+        ApiClient.isCurrentSession(owner.session) && hasPrecise() &&
+            (!owner.driver || (ticketId == DriverGpsActions.current()?.ticket?.id && DriverGpsActions.allowed(this, owner.bookingId)))
+
+    private fun showLandmarkNeeded(needed: Boolean) {
+        val next = locationScope.takeIf { needed }
+        if (TripLocationBus.landmarkNeededFor != next) {
+            TripLocationBus.landmarkNeededFor = next
+            updateNotification()
+        }
+    }
+
+    private fun pauseDriverChannel(clearWarning: Boolean = false) {
+        quality.invalidate()
+        if (clearWarning) showLandmarkNeeded(false)
         DriverGpsActions.grant.pauseCarrier(currentBookingId)
         socketGeneration++; socket?.close(); socket = null
         listener?.let { runCatching { lm?.removeUpdates(it) } }; listener = null; lm = null
@@ -183,15 +233,17 @@ class TripLocationService : Service() {
                 if (!DriverGpsActions.grant.transfer(DriverGpsActions.owner(), lease.rideId, carrier,
                         pick.carrierTtlSec?.let { requestedAt + it * 1000L } ?: Long.MAX_VALUE, now, System.currentTimeMillis())) return@launch
                 if (reconnect) {
-                    currentBookingId = -1
                     onStartCommand(Intent(this@TripLocationService, TripLocationService::class.java)
-                        .putExtra(EXTRA_BOOKING, carrier).putExtra(EXTRA_DRIVER, true).putExtra(EXTRA_LANG, currentLang.name), 0, 0)
+                        .putExtra(EXTRA_BOOKING, carrier).putExtra(EXTRA_DRIVER, true).putExtra(EXTRA_LANG, currentLang.name)
+                        .putExtra(EXTRA_SESSION, lease.ticket.owner.session), 0, 0)
                 }
             } finally { resolving = false }
         }
     }
 
     private fun startLocationUpdates() {
+        val owner = locationScope ?: return
+        val ticketId = driverTicketId
         if (isDriver && !DriverGpsActions.allowed(this, currentBookingId)) return
         if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED) return
@@ -199,16 +251,29 @@ class TripLocationService : Service() {
         lm = manager
         val l = object : LocationListener {
             override fun onLocationChanged(loc: Location) {
+                if (listener !== this) return
                 // Гео отозвали посреди поездки — точку не шлём и сервис не держим (тот же гейт, что на старте).
                 if (ContextCompat.checkSelfPermission(this@TripLocationService, android.Manifest.permission.ACCESS_FINE_LOCATION)
                     != PackageManager.PERMISSION_GRANTED) { DriverGpsActions.permission(false); stopTracking(); stopSelf(); return }
-                if (isDriver && !DriverGpsActions.allowed(this@TripLocationService, currentBookingId)) { pauseDriverChannel(); return }
+                if (!ApiClient.isCurrentSession(owner.session)) { stopTracking(); stopSelf(); return }
+                if (!canPublish(owner, ticketId)) { pauseDriverChannel(clearWarning = true); return }
+                val accuracy = loc.accuracy.toDouble().takeIf { loc.hasAccuracy() }
+                if (!TripLocationQuality.validMeasurement(loc.latitude, loc.longitude, accuracy)) {
+                    quality.invalidate()
+                    pacer.reset()
+                    showLandmarkNeeded(true)
+                    return
+                }
                 // Монотонные часы: перевод времени на телефоне назад не замораживает отправку на час.
                 val now = SystemClock.elapsedRealtime()
                 if (!pacer.due(now, loc.latitude, loc.longitude)) return
-                val bearing = if (loc.hasBearing()) loc.bearing.toDouble() else null
+                val bearing = loc.bearing.toDouble().takeIf { loc.hasBearing() && it.isFinite() }
+                val seq = quality.nextSequence() ?: return
                 // Отмечаем только ушедшую точку: канал переподключался — следующая точка повторит сразу.
-                if (socket?.sendLoc(loc.latitude, loc.longitude, bearing) == true) pacer.sent(now, loc.latitude, loc.longitude)
+                if (socket?.sendLoc(loc.latitude, loc.longitude, bearing, accuracy, seq) == true) {
+                    quality.sent(seq)
+                    pacer.sent(now, loc.latitude, loc.longitude)
+                }
             }
             override fun onProviderEnabled(p: String) {}
             override fun onProviderDisabled(p: String) {}
@@ -245,10 +310,12 @@ class TripLocationService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle(appTextFor(currentLang, "Юлдаш — поездка идёт", "Юлдаш — сәфәр бара"))
             // Уведомление в шторке — тоже голос Юлдаша: на «ты», как везде.
-            .setContentText(if (isDriver) {
-                if (TripLocationBus.rideShareActive) appTextFor(currentLang, "Показываем машину пассажирам рейса", "Машинаны рейс пассажирҙарына күрһәтәбеҙ")
+            .setContentText(if (locationScope != null && TripLocationBus.landmarkNeededFor == locationScope) {
+                appTextFor(currentLang, "Геопозиция неточная. Уточни ориентир.", "Геопозиция теүәл түгел. Ориентирҙы аныҡла.")
+            } else if (isDriver) {
+                if (TripLocationBus.rideShareActive) appTextFor(currentLang, "Передача геопозиции включена", "Геопозицияны тапшырыу ҡабыҙылған")
                 else appTextFor(currentLang, "Передача приостановлена — проверяем поездку", "Урынды күрһәтеү туҡтатылды — сәфәрҙе тикшерәбеҙ")
-            } else appTextFor(currentLang, "Показываем твою позицию попутчику", "Урыныңды юлдашыңа күрһәтәбеҙ"))
+            } else appTextFor(currentLang, "Передача геопозиции включена", "Геопозицияны тапшырыу ҡабыҙылған"))
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setOngoing(true)
             .setContentIntent(open)
@@ -268,6 +335,10 @@ class TripLocationService : Service() {
         socket?.close()
         socket = null
         currentBookingId = -1
+        locationScope = null
+        driverTicketId = null
+        quality = TripLocationQuality()
+        TripLocationBus.landmarkNeededFor = null
         TripLocationBus.peer = null
         TripLocationBus.bookingId = null
     }
@@ -281,6 +352,7 @@ class TripLocationService : Service() {
     companion object {
         const val EXTRA_BOOKING = "booking_id"
         const val EXTRA_LANG = "lang"
+        private const val EXTRA_SESSION = "owner_session"
         const val EXTRA_DRIVER = "is_driver"   // я водитель в этой брони (нет — значит пассажир)
         private const val CHANNEL = "trip_location"
         private const val NOTIF_ID = 4711
@@ -300,6 +372,7 @@ class TripLocationService : Service() {
             val i = Intent(ctx, TripLocationService::class.java)
                 .putExtra(EXTRA_BOOKING, bookingId)
                 .putExtra(EXTRA_LANG, lang.name)
+                .putExtra(EXTRA_SESSION, ApiClient.queueSessionGeneration())
                 .putExtra(EXTRA_DRIVER, isDriver)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
         }
@@ -307,6 +380,34 @@ class TripLocationService : Service() {
         fun stop(ctx: Context) {
             ctx.stopService(Intent(ctx, TripLocationService::class.java))
         }
+    }
+}
+
+/** Сопоставляет ответы с новыми отправленными измерениями внутри одной области GPS. */
+internal class TripLocationQuality {
+    private var lastSent = 0
+    private var awaitingReply = false
+
+    fun nextSequence(): Int? = if (lastSent < Int.MAX_VALUE) lastSent + 1 else null
+
+    fun sent(seq: Int) {
+        lastSent = seq
+        awaitingReply = true
+    }
+
+    fun invalidate() { awaitingReply = false }
+
+    fun acknowledge(seq: Int): Boolean {
+        if (!awaitingReply || seq != lastSent) return false
+        invalidate()
+        return true
+    }
+
+    companion object {
+        private const val MAX_ACCURACY_METERS = 300.0
+
+        fun validMeasurement(lat: Double, lng: Double, accuracy: Double?): Boolean =
+            lat in -90.0..90.0 && lng in -180.0..180.0 && accuracy != null && accuracy in 0.0..MAX_ACCURACY_METERS
     }
 }
 

@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BoardingResult
 import com.yuldash.app.data.DriverBookingDto
+import com.yuldash.app.data.DriverRefusalDecision
+import com.yuldash.app.data.FallbackActor
+import com.yuldash.app.data.JointCapActor
 import com.yuldash.app.data.boardingUndoSecondsAt
 import kotlinx.coroutines.CoroutineScope
 
@@ -30,6 +33,7 @@ internal fun rememberDriverActivePassengerBookings(
     boardingScope: CoroutineScope?,
     onBoardingResult: ((Int, BoardingResult) -> Unit)?,
     onFallbackPointChanged: ((FallbackCardScope, String) -> Unit)?,
+    onRefusalChanged: () -> Unit,
     meetingAnswers: DriverMeetingAnswerState?,
     onAnswerMeeting: (Int, String, Int, Boolean) -> Unit,
     bookingDecisionBlocked: (Int) -> Boolean,
@@ -43,8 +47,12 @@ internal fun rememberDriverActivePassengerBookings(
         driverFallbackScopes(driverBookings, driverRides, ownerId, boardingOwner)
     } else emptyMap()
     val latestFallbackScopes by rememberUpdatedState(fallbackScopes)
-    SideEffect { fallbackCards.keys.retainAll(fallbackScopes.values.toSet()) }
     val ridingBookings = driverBookings.filter { it.status == "confirmed" || it.status == "onboard" }
+    val latestRidingBookings by rememberUpdatedState(ridingBookings)
+    SideEffect {
+        fallbackCards.keys.retainAll(fallbackScopes.values.toSet())
+        meetingAnswers?.retainCaps(ridingBookings, boardingOwner)
+    }
 
     return {
         if (ridingBookings.isNotEmpty()) {
@@ -65,7 +73,15 @@ internal fun rememberDriverActivePassengerBookings(
                 ) {
                     Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                         PassengerRow(b)
-                        DriverMeetingAnswerRow(b, meetingAnswers, onAnswerMeeting)
+                        DriverMeetingAnswerRow(b, meetingAnswers, boardingOwner, onAnswerMeeting)
+                        val jointCap = rememberJointDetourCapCard(
+                            b.bookingId, boardingOwner, JointCapActor.Driver, authorized = ownerId != null,
+                            revision = b.meetingVersion,
+                            showFixedContributions = b.status == "confirmed" && b.boardingUndo.onboardAt == null &&
+                                driverRides.none { ride -> ride.id == b.rideId.toString() && ride.hasDeparted },
+                            isCurrent = { latestRidingBookings.any { it.bookingId == b.bookingId && it.rideId == b.rideId } },
+                        )
+                        jointCap()
                         fallbackScopes[b.bookingId]?.let { authority ->
                             key(authority) {
                                 val fallback = rememberFallbackCard(
@@ -76,6 +92,23 @@ internal fun rememberDriverActivePassengerBookings(
                                 )
                                 fallback()
                             }
+                        }
+                        if (ownerId != null && b.routeDetour) {
+                            val refusal = rememberDriverRefusalCard(
+                                b.bookingId, boardingOwner, FallbackActor.Driver, authorized = true,
+                                actionsAllowed = b.bookingId in fallbackScopes, revision = b.meetingVersion,
+                                isCurrent = {
+                                    latestRidingBookings.any { it.bookingId == b.bookingId && it.rideId == b.rideId }
+                                },
+                                canAct = { latestFallbackScopes[b.bookingId]?.meetingVersion == b.meetingVersion },
+                                onOutcome = { receipt ->
+                                    val authority = latestFallbackScopes[b.bookingId]
+                                    if (receipt.decision == DriverRefusalDecision.Junction && authority != null) {
+                                        onFallbackPointChanged?.invoke(authority, receipt.kind)
+                                    } else onRefusalChanged()
+                                },
+                            )
+                            refusal.content()
                         }
                         AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
                         DriverBoardingControls(

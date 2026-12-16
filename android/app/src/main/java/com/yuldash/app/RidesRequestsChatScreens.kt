@@ -607,6 +607,7 @@ internal fun MyTripCard(
                     }
                     DetailMeta(Icons.Default.Schedule, ride.timeText())
                     if (showBookingSegment) BookingSegmentNote(pickupStop, dropoffStop, rideHasStops, ride.from, ride.to)
+                    RideCodriverName(ride.codriver)
                 DetailMeta(Icons.Default.Person, "${seatsText(ride.seats)} · ${ride.price} ₽")
                 }
             }
@@ -748,7 +749,7 @@ internal fun NearbyRideCard(dto: com.yuldash.app.data.RideDto, soonest: Boolean,
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Text("${dto.price} ₽", color = CanonGreen2, style = CanonHeading)
+                Text(nearbyRidePriceLabel(dto.price, dto.segmentPrice), color = CanonGreen2, style = CanonHeading)
                 Spacer(Modifier.weight(1f))
                 Button(
                     onClick = onOpen,
@@ -997,6 +998,7 @@ internal fun RideCard(
             // F8: бейджи доверия водителя (проверен · N поездок · с нами с …). Скрыт «Проверен» в чипе,
             // т.к. галочка уже есть рядом с именем выше — тут показываем «стаж» и «поездки».
             DriverTrustBadges(verified = false, trips = ride.driverTrips, since = ride.driverSince)
+            RideCodriverName(ride.codriver)
             if (compact) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1699,11 +1701,12 @@ private fun FullRideCard(
                         Spacer(Modifier.width(4.dp))
                         Text(seatsText(ride.seats), color = CanonMuted, fontSize = 14.sp)
                         Text(" · ", color = CanonMuted, fontSize = 14.sp)
-                        Text("${ride.price} ₽", color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(nearbyRidePriceLabel(ride.price, ride.segmentPrice), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
             }
             RidePrefChips(ride)
+            RideCodriverName(ride.codriver)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically

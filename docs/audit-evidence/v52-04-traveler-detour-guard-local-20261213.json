@@ -1,0 +1,198 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.5 §03",
+  "scope": "Prohibit a new detour when booking for someone else until separate acceptance of previously agreed obligations.",
+  "refs": {
+    "main": "132e3c262c313ee53195fbab3d44a03ebd657b88",
+    "previous_v5202": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+    "previous_accepted_v5203": "366b86b5d26d9abad7634909171aa205b335fd10",
+    "product": "17a116f5afe7d920963b9997207c5073bab55b60",
+    "device_test_only": "de7136053ebcf1762bf906597bb9e7c77cadc46f"
+  },
+  "versions": {
+    "android_loopback": {
+      "path": "test-results/v5204-local-20261213-qa/android-artifacts/app-debug.apk",
+      "sha256": "3bfb6d948835ed3df2285b641ca98d768b4317fba402db70efa04b86b2e8630f"
+    },
+    "pwa_loopback": {
+      "path": "test-results/v5204-local-20261213-qa/pwa-artifacts/dist",
+      "tree_sha256": "c84128c7db3a668c19dc89609719f98d8afe5c99334687577196e436cabd5328",
+      "index": {
+        "path": "test-results/v5204-local-20261213-qa/pwa-artifacts/dist/index.html",
+        "sha256": "5c19e76671972716ee10aa106dc2afaf8efa565c6092e2d5e8dd5f9ee4ddfba7"
+      }
+    },
+    "old_android": {
+      "path": "test-results/v5201-local-20261212-audit/older-android-proof/app-debug-2e63d5226.apk",
+      "sha256": "5a922fabd7a19a4119aaa9b793c794d420ac8289c984f199ee751a770c5b808a"
+    }
+  },
+  "runs": {
+    "mixed_a": {
+      "checks": 18,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-mixed-ab-2/evidence/runs/V52-04-mixed-traveler-detour-A/result.json",
+        "sha256": "965f78355a4706d36ba0e99de732b1d95274201ce46bcd10ed810735f8af1fdb"
+      },
+      "create_sequence": 106,
+      "confirm_sequence": 133
+    },
+    "mixed_b": {
+      "checks": 18,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-mixed-ab-2/evidence/runs/V52-04-mixed-traveler-detour-B/result.json",
+        "sha256": "95587cff8f413e7296debbf41004aa5a78284db3c992c563ff9a7d61dd9d6700"
+      },
+      "create_sequence": 280,
+      "confirm_sequence": 323
+    },
+    "mixed_shared": {
+      "run_id": "a6b0e3b10a234898a36a889387965315",
+      "sqlite": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-mixed-ab-2/corridor.db",
+        "sha256": "d0a29b8922c03808ce4efe305ebbbf9fdc29423bb4a60da569adb6d6f843f6a6"
+      },
+      "wire": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-mixed-ab-2/wire.jsonl",
+        "sha256": "b937700e76a30e7cd51002fa2688aa6827cc2af1598ddd8fd2518a6dd419f361"
+      }
+    },
+    "legacy": {
+      "checks": 12,
+      "denial_sequence": 96,
+      "denial": "booking_traveler_detour_unavailable",
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-legacy-1/evidence/runs/V52-04-legacy-traveler-detour/result.json",
+        "sha256": "6f20bf38baf1f61ee50c9a08771076e2440e2190f29dcd24cbf087e854b75001"
+      },
+      "sqlite": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-legacy-1/corridor.db",
+        "sha256": "bf2aaa16ce19fdebead1a78b1916522e350531a9b36cb689972c39f7f0516931"
+      },
+      "wire": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-legacy-1/wire.jsonl",
+        "sha256": "84c6296523c77e5fb600c2d6d00cbd24fd22ba9f64ed0e6353d6b0f98f6e21e9"
+      }
+    },
+    "guest": {
+      "checks": 13,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-guest-1/evidence/runs/V52-04-pwa-guest-traveler-detour/result.json",
+        "sha256": "02908bddac4a8c3674e413794bc60c803d6870b3648f62c5d138a22e9842fc3a"
+      },
+      "wire": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-guest-1/wire.jsonl",
+        "sha256": "785b079d206dead1f477ba911fe0abb3de4c519de6ab27d335235fda46c3c832"
+      }
+    },
+    "compose": {
+      "tests": 1,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-device-2/instrumented.log",
+        "sha256": "948e7059d763baf4d10f4bad39745afb55e6a9d2372bd0ba2034c6418f862be9"
+      },
+      "apk": {
+        "path": "test-results/v5204-local-20261213-qa/android-instrumented-final/app-debug-androidTest.apk",
+        "sha256": "705ca44dd429e8ad334e77f92c3996933553b6fa7239f4890e46807903e11dee"
+      }
+    },
+    "layout": {
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-layout-3/evidence/runs/V52-04-traveler-detour-layout-A/result.json",
+        "sha256": "ff35e081e9c7a82458b17a59e42b16b0017f28670e2aa9549cf27318109dda5e"
+      },
+      "checks": 68,
+      "matrix": [
+        "ru light",
+        "ru dark",
+        "ba light",
+        "ba dark"
+      ],
+      "clients": [
+        "Android",
+        "PWA"
+      ],
+      "pwa_width_css_px": 320
+    },
+    "talkback": {
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-focus-3/evidence/runs/V52-04-traveler-detour-talkback-A/result.json",
+        "sha256": "6cdd51bd8ab97adfae15f263487f772668e4c72d17b8bcfd2d3e1494efa23cb6"
+      },
+      "checks": 24,
+      "raw": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-focus-3/talkback-route-stop-automation.log",
+        "sha256": "f162de8ad5ad879fd0ec1313e0418f4cb8d9b994aa47dfcd132c7b191aa726b8"
+      },
+      "system_state": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-focus-3/talkback-system-state.json",
+        "sha256": "d40fb06c47135e0b0bc6faa9ed17282f3cef38b3916d6c655780c358e6ac6b48"
+      },
+      "screenshot": {
+        "path": "test-results/v5204-local-20261213-qa/v5204-focus-3/evidence/runs/V52-04-traveler-detour-talkback-A/shots/android-talkback-route-stop-choice.png",
+        "sha256": "24eb218564323f0283a0e72181d7b4ec2ebbfd7e09edaf854b91afdd3ad6e6b8"
+      },
+      "helper": {
+        "path": "test-results/v5204-local-20261213-qa/route-stop-focus-helper-proof/YuldashRouteStopFocusQa-debug.apk",
+        "sha256": "a2ef2914448b0a78566700e4a849980eea021d4932a7c727412394c9111ac477"
+      },
+      "action_ids": [
+        "16",
+        "64"
+      ],
+      "reader_version": "15.0.0.639625893",
+      "method": "actual accessibility focus on enabled actionable node, with TalkBack and touch exploration active, no action click, no audio or gesture claim"
+    }
+  },
+  "builds": {
+    "backend_sqlite": {
+      "passed": 8409,
+      "skipped": 313,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/full-sqlite.log",
+        "sha256": "db2cf30344cffb0129e8e2f9cd29b9788320d54c31ead6772bd1089ed2f7c318"
+      }
+    },
+    "backend_pg": {
+      "passed": 202,
+      "skipped": 3,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/pg-guard-final-2/pytest.log",
+        "sha256": "5e198f2002d981fb4ca5c5a5f39924f38acdb52ac5059695415281126d9e749d"
+      }
+    },
+    "android": {
+      "tests": 181,
+      "unit_suites": 50,
+      "guard_suites": 45,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/android-artifacts/android-exit.log",
+        "sha256": "5027638a36a1224f0dc4715f890f5353618d2c697eb46b5f052d9191848eca40"
+      }
+    },
+    "pwa": {
+      "checks": 3317,
+      "suites": 176,
+      "result": {
+        "path": "test-results/v5204-local-20261213-qa/pwa-artifacts/pwa-exit.log",
+        "sha256": "0ce249489e3496d0cfce3166fe8003ba47022abd68b3251cebb18adaeafb3ab5"
+      }
+    }
+  },
+  "field": [
+    "Confirmed roads and landmarks",
+    "Real connectivity, GPS and authorized contact with the traveler",
+    "Duty hours, real primary and reserve contacts",
+    "CI for the integrated release candidate and separate authorization for any real payment settings"
+  ],
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "scope": "new traveler detour prohibition only",
+    "candidate": "17a116f5afe7d920963b9997207c5073bab55b60",
+    "device_test": "de7136053ebcf1762bf906597bb9e7c77cadc46f",
+    "checked_files": 24,
+    "conclusion": "accepted locally",
+    "notes": "Preserved agreements checked by code and targeted tests. TalkBack speech, gestures, field readiness and later case workflows were outside this result."
+  }
+}

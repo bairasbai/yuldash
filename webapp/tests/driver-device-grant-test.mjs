@@ -123,7 +123,7 @@ await t.test("authoritative terminal раньше ответа обычного 
  await r.share.finishClick(ticket,true);nothing(r);assert.equal(r.share.snapshot().ride,false);assert.equal(r.fetches,0);r.share.stop();
 });
 
-for(const lang of ["ru","ba"])await t.test(`${lang}: реальная кнопка enable доступна после cold onboard; pending/slow/status0 не пишут «машину видят»`,async()=>{
+for(const lang of ["ru","ba"])await t.test(`${lang}: после cold onboard статус включённой передачи появляется только после явного разрешения`,async()=>{
  const r=gpsRig();r.posts=[];r.rows=[row(101,"onboard",{driver_phase:""}),row(102)];globalThis.__enableView=r;
  const View=await bundleComponent("src/components/DriverLocationShare.tsx",{mocks:{
   "/i18n/lang":langMock(lang),"/api/client":`export const getSessionGeneration=()=>globalThis.__enableView.session;`,
@@ -135,11 +135,13 @@ for(const lang of ["ru","ba"])await t.test(`${lang}: реальная кнопк
  const h=mount(View,{bookingId:101,rideId:7,inTransit:true});h.render();await h.settle();nothing(r);
  const label=lang==="ru"?"Включить передачу места":"Урынды ебәреүҙе ҡабыҙырға";
  const paused=lang==="ru"?"Передача места пока приостановлена":"Урынды ебәреү әлегә туҡтатылған";
- const live=lang==="ru"?"Машину видят":"машинаңды күрә";
+ const live=lang==="ru"?"Передача места включена":"урынды ебәреү ҡабыҙылған";
  const gate=deferred();r.gate=gate.promise;const click=button(h.tree,label).props.onClick;click();click();await h.settle();
  assert.equal(r.ids,1);assert.equal(r.fetches,1);nothing(r);assert.equal(button(h.tree,label).props.disabled,true);
  assert.ok(text(h.tree).includes(paused));assert.ok(!text(h.tree).includes(live));
- gate.resolve();await h.settle();await settle();r.gate=null;r.fix();r.openSocket();await h.settle();assert.ok(text(h.tree).includes(live));
+ gate.resolve();await h.settle();await settle();r.gate=null;r.fix();r.openSocket();await h.settle();
+ assert.equal(r.frames().length,1,"разрешённая точка отправляется даже на сервер без ответа о качестве");
+ assert.ok(text(h.tree).includes(live));
  const delayed=deferred();r.gate=delayed.promise;r.rows=[row(101,"done"),row(102)];const switching=r.share.action(101,true);await h.settle();
  assert.equal(r.activeWatches().length,0);assert.ok(text(h.tree).includes(paused));assert.ok(!text(h.tree).includes(live));
  r.error={status:0};delayed.resolve();await switching;await h.settle();assert.ok(text(h.tree).includes(paused));assert.ok(!text(h.tree).includes(live));
@@ -229,6 +231,7 @@ for(const remains of [true,false])await t.test(`настоящий ActiveTrip: �
   export const apiGet=async path=>{const f=globalThis.__finishGrant;if(path.endsWith("/details"))return {booking_id:42,ride_id:7,role:"driver",status:f.status,from_city:"Сибай",to_city:"Уфа",depart_at:"2030-01-01T10:00:00",seats:1,price:700,driver_name:"Водитель",passenger_name:"Айгуль",pay_method:"cash"};
    if(path.endsWith("/role"))return {role:"driver",status:f.status,driver_phase:"departed"};if(path.endsWith("/boarding-code"))return {code:"1234"};throw new Error("synthetic absent "+path);};`;
  const View=await bundleComponent("src/screens/ActiveTripScreen.tsx",{real:["/api/bookings","/utils/boardingUndo","/utils/tripLocationShare","/utils/tripDetailsSync.js","/utils/inTransitCancel"],mocks:{
+  "/components/PassengerCancellation":`export const usePassengerCancellation=()=>({junctionProtected:false,junctionReadUnverified:false});`,
   "/utils/useDriverStages":`export const useDriverStages=()=>({ready:true,busy:false,pending:[],advance:async(id,status)=>{
       const f=globalThis.__finishGrant;f.order.push("HTTP");f.phases.push([id,status]);f.status="done";
       return {state:"applied",trip:{role:"driver",status:"done",driver_phase:""},appliedStage:status};
@@ -326,7 +329,7 @@ async function wholeRideTerminalRig(){
  r.off=r.W.subscribeRideShare(s=>{r.snapshot=s;});
  r.active=()=>r.watches.filter(w=>!w.cleared);r.openSockets=()=>r.sockets.filter(s=>!s.closed);
  r.frames=()=>r.sockets.flatMap(s=>s.sent.filter(f=>f.type==="loc"));r.sent=()=>r.sockets.flatMap(s=>s.sent);
- r.fix=()=>r.watches.at(-1)?.ok({coords:{latitude:52.7,longitude:58.6,heading:null}});
+ r.fix=()=>r.watches.at(-1)?.ok({coords:{latitude:52.7,longitude:58.6,heading:null,accuracy:15}});
  r.openSocket=()=>{const s=r.sockets.at(-1);if(s){s.readyState=1;s.onopen?.({});}return s;};
  r.advance=ms=>{r.elapsed+=ms;r.wall+=ms;};
  r.activate=async(rideId=7,bookingId=101)=>{

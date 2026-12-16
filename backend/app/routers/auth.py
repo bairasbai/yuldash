@@ -15,6 +15,7 @@ from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
 from ..account import delete_user_account, guard_can_delete
+from ..rideshare_detour_duty import clear_assignment_for_user
 from ..antifraud import (MESSAGE_FLAG_CONTACT, guard_device_not_banned, moderate_open_text,
                          normalize_device_id, phone_looks_recycled, release_phone,
                          remember_login_device, notify_login_device, notify_phone_release)
@@ -321,6 +322,8 @@ def _complete_login(session: Session, user: User, device_id: str, *,
     user = lock_refresh_user(session, user.id)
     event = _sync_telegram_admin(user, *telegram_proof) if telegram_proof else None
     if event is not None:
+        if event[0] == "role.revoke":
+            clear_assignment_for_user(session, user.id)
         user.auth_epoch += 1
         cutoff = utcnow()
         user.tokens_valid_from = max(user.tokens_valid_from or cutoff, cutoff)

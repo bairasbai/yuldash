@@ -39,6 +39,13 @@ class SegmentPriceTest {
     }
 
     @Test
+    fun `в поиске цена выбранного участка заменяет полную, включая ноль`() {
+        assertEquals("250 ₽", nearbyRidePriceLabel(600, 250))
+        assertEquals("0 ₽", nearbyRidePriceLabel(600, 0))
+        assertEquals("600 ₽", nearbyRidePriceLabel(600, null))
+    }
+
+    @Test
     fun `незнакомые и пустые концы — края маршрута`() {
         val r = ride()
         assertEquals(500, segmentPriceRub(r, null, null))

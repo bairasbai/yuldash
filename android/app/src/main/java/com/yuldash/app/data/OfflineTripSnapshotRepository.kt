@@ -5,6 +5,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 /** Disk methods report confirmed commits. A false result may have changed dirty memory. */
@@ -32,6 +33,7 @@ internal class OfflineTripSnapshotRepository(
     private val writer = Mutex()
     private val quarantined = mutableSetOf<String>()
     private val observedOrders = mutableMapOf<String, Long>()
+    private val privateCommandHolds = ConcurrentHashMap<String, String>()
     private fun current(owner: SnapshotOwner) = owner.valid && activeOwner.get() == owner
     fun ticket(): SnapshotTicket? = authority.ticket()
     private fun valid(ticket: SnapshotTicket) = current(ticket.owner) && authority.current(ticket)
@@ -396,6 +398,49 @@ internal class OfflineTripSnapshotRepository(
         }.getOrElse { quarantined += owner.namespace; changed(); SnapshotPersistence.DURABLY_BLOCKED }
     }
 
+    fun privateCommandHeld(owner: SnapshotOwner, bookingId: Int): Boolean {
+        if (!current(owner) || bookingId <= 0) return true
+        return TripPrivateCommandKind.entries.any { kind ->
+            val key = owner.barrier(kind.barrier, bookingId)
+            key in privateCommandHolds.keys || runCatching { disk.barrier(key) != null }.getOrDefault(true)
+        }
+    }
+
+    suspend fun setPrivateCommandHold(
+        ticket: SnapshotTicket, bookingId: Int, commandKey: String, held: Boolean,
+        kind: TripPrivateCommandKind = TripPrivateCommandKind.ShortfallCancellation,
+    ): Boolean {
+        if (!valid(ticket) || bookingId <= 0) return false
+        val owner = ticket.owner
+        val key = owner.barrier(kind.barrier, bookingId)
+        val marker = "blocked:" + snapshotHash(commandKey)
+        if (held) {
+            val previous = privateCommandHolds.putIfAbsent(key, marker)
+            if (previous != null && previous != marker) return false
+            // Hide a warm passport and invalidate any older snapshot writer before waiting for disk.
+            authority.invalidate(ticket, bookingId)
+            changed()
+        }
+        return writer.withLock {
+            if (!valid(ticket)) return@withLock false
+            runCatching {
+                val stored = disk.barrier(key)
+                val pending = privateCommandHolds[key]
+                if ((stored != null && stored != marker) || (pending != null && pending != marker)) return@withLock false
+                if (held) return@withLock disk.setBarrier(key, marker) && valid(ticket)
+                if (stored == null && pending == null) return@withLock true
+
+                // Clearing the command guard must not restore an old passport. A fresh read can save a new one.
+                authority.invalidate(ticket, bookingId)
+                if (!disk.setBarrier(owner.barrier("cold-booking", bookingId), "blocked") || !valid(ticket) ||
+                    !disk.setBarrier(key, null) || !valid(ticket)) return@withLock false
+                privateCommandHolds.remove(key, marker)
+                changed()
+                true
+            }.getOrDefault(false)
+        }
+    }
+
     suspend fun loadCold(
         owner: SnapshotOwner,
         bookingId: Int,
@@ -403,7 +448,8 @@ internal class OfflineTripSnapshotRepository(
         restore: SnapshotColdRestoreTicket,
     ): ColdTripPassport? = writer.withLock {
         if (!current(owner) || owner.namespace in quarantined || bookingId <= 0 ||
-            restore.ticket.owner != owner || restore.bookingId != bookingId) return@withLock null
+            restore.ticket.owner != owner || restore.bookingId != bookingId ||
+            privateCommandHeld(owner, bookingId)) return@withLock null
         runCatching {
             val doc = root(owner)
             if (deny(owner, bookingId, null, doc) || disk.barrier(owner.barrier("cold-scope", 0)) != null ||
@@ -518,5 +564,10 @@ internal class OfflineTripSnapshotRepository(
             if (removed) SnapshotPersistence.COMMITTED else if (blocked) SnapshotPersistence.DURABLY_BLOCKED else SnapshotPersistence.NOT_DURABLE
         }
     }
-    suspend fun purge() = writer.withLock { disk.purgeExcept(activeOwner.get()?.namespace); changed() }
+    suspend fun purge() = writer.withLock {
+        val namespace = activeOwner.get()?.namespace
+        privateCommandHolds.keys.removeIf { namespace == null || !it.startsWith("$namespace:") }
+        disk.purgeExcept(namespace)
+        changed()
+    }
 }

@@ -34,6 +34,7 @@ class LocationSocket(
     private val refreshToken: suspend (String, Long) -> Result<Unit> = { token, owner -> ApiClient.tryRefresh(token, owner) },
     private val mayPublish: () -> Boolean = { true },
     private val ownerSession: Long = ApiClient.queueSessionGeneration(),
+    private val onQuality: (seq: Int, accepted: Boolean, connection: Long) -> Unit = { _, _, _ -> },
 ) {
     data class Peer(val role: String, val lat: Double, val lng: Double, val bearing: Double?, val ts: Long)
 
@@ -46,6 +47,7 @@ class LocationSocket(
     @Volatile private var rejectedToken: String? = null   // ключ, который сервер отверг: с ним не подключаемся
     @Volatile private var authed = false         // кадр {type:auth} ушёл — только теперь можно слать точки
     @Volatile private var authedAt = 0L
+    private var lastQualitySeq = 0
     // Чья это поездка: канал живёт в сессии, в которой его открыли (как ChatSocket.ownerSession).
 
     // Сеть вернулась → мгновенный реконнект (не ждём backoff-таймер). Держим как поле:
@@ -87,6 +89,7 @@ class LocationSocket(
         if (token == rejectedToken) return
         val connection = ++generation
         authed = false
+        lastQualitySeq = 0
         ws?.close(4999, "replaced")   // закрываем старый сокет перед новым (гонка reconnect↔connect → двойной GPS-канал); 4999 = терминал, без churn
         val url = "${ApiClient.wsBase()}/ws/trip/$bookingId/location"   // токен НЕ в URL — первым сообщением
         ws = socketFactory.newWebSocket(
@@ -120,6 +123,10 @@ class LocationSocket(
                                         ts = o.optLong("ts"),
                                     )
                                 )
+                            } else if (o.optString("type") == "location_quality" && isCurrentQualityConnection(connection)) {
+                                val seq = o.opt("seq") as? Int ?: return
+                                val accepted = o.opt("accepted") as? Boolean ?: return
+                                if (seq > 0 && seq == lastQualitySeq) onQuality(seq, accepted, connection)
                             }
                         }
                     }
@@ -127,7 +134,10 @@ class LocationSocket(
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     // Отвечаем на серверный graceful-close (деплой/рестарт) → onClosed гарантированно придёт
                     // и отработает реконнект. Без этого handshake не завершается до TCP-таймаута — стрим тихо умирает.
-                    webSocket.close(code, null)
+                    synchronized(this@LocationSocket) {
+                        if (generation == connection) authed = false
+                        webSocket.close(code, null)
+                    }
                 }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     synchronized(this@LocationSocket) {
@@ -223,20 +233,28 @@ class LocationSocket(
         onTerminated()
     }
 
-    /** Отправить свою позицию другому участнику. true — ушло. */
     @Synchronized
-    fun sendLoc(lat: Double, lng: Double, bearing: Double? = null): Boolean {
+    internal fun isCurrentQualityConnection(connection: Long): Boolean =
+        !closed && authed && generation == connection && ApiClient.isCurrentSession(ownerSession) && mayPublish()
+
+    /** Поставить свою позицию в очередь сокета. */
+    @Synchronized
+    fun sendLoc(lat: Double, lng: Double, bearing: Double? = null, accuracy: Double? = null, seq: Int? = null): Boolean {
         if (!mayPublish()) { terminate(); return false }
         // До кадра входа точку не шлём: OkHttp отправил бы её раньше {type:auth}, сервер принял бы её
         // за попытку входа и закрыл канал «Invalid token» (приёмка PR158). Как `authed` на сайте.
         if (!authed) return false
         // Вышли или сменили аккаунт, а канал ещё открыт — точку не шлём, канал гасим (как ChatSocket).
         if (!ApiClient.isCurrentSession(ownerSession)) { terminate(); return false }
+        if ((accuracy == null) != (seq == null) || (seq != null && (seq <= lastQualitySeq || seq <= 0)) ||
+            (accuracy != null && (!accuracy.isFinite() || accuracy < 0.0))) return false
         val now = System.currentTimeMillis()
         val o = JSONObject().put("type", "loc").put("lat", lat).put("lng", lng)
             .put("ts", now / 1000)
         if (bearing != null) o.put("bearing", bearing)
+        if (accuracy != null && seq != null) o.put("accuracy", accuracy).put("seq", seq)
         val sent = ws?.send(o.toString()) ?: false
+        if (sent && seq != null) lastQualitySeq = seq
         // Соединение пережило проверку ключа и шлёт дальше — лестница отказов в ключе с нуля (как на сайте).
         if (sent && now - authedAt >= KEY_SURVIVED_MS) tokenAttempt = 0
         return sent

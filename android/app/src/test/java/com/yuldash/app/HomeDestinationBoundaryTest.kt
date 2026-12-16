@@ -56,6 +56,7 @@ class HomeDestinationBoundaryTest {
     @Volatile private var heldBooking=false
     @Before fun setup() {
         ApiClient.resetForTest();ApiClient.init(context);ApiClient.saveToken(tokenA);clear()
+        FeatureFlags.setForTest(FeatureFlags.current.let { it.copy(on = it.on - Feature.RideshareCodriver) })
         context.getSharedPreferences("yuldash_prefs",0).edit().clear().putBoolean("onboarding_completed",false)
             .putString("mode_last","pooling").putBoolean("mode_hint_shown",true).commit()
         server=MockWebServer().apply {

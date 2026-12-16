@@ -130,6 +130,7 @@ export interface RideMatch {
   matched_from_start: boolean;
   matched_dropoff_stop?: string | null;
   matched_to_end?: boolean;
+  exactSegment?: boolean;
 }
 
 /** Keep the server's hint when the unfiltered details request has no match metadata. */
@@ -145,9 +146,20 @@ export function restampRideMatch(state: unknown, owner: string): unknown {
   return match && typeof match === "object" ? { ...(state as object), rideMatch: { ...match, owner } } : state;
 }
 
+/** A planned return can only restore the same published segment. */
+export function staleExactRideMatch(ride: Ride, state: unknown, owner: string): boolean {
+  const match = (state as { rideMatch?: RideMatch } | null)?.rideMatch;
+  if (!match?.exactSegment || match.rideId !== ride.id || match.owner !== owner) return false;
+  const pickup = match.matched_stop;
+  const dropoff = match.matched_dropoff_stop ?? null;
+  return !segmentReady(ride, pickup, dropoff) ||
+    match.matched_from_start !== (pickup === ride.from_city) || match.matched_to_end !== (dropoff === ride.to_city);
+}
+
 export function preserveRideMatch(ride: Ride, state: unknown, owner: string): Ride {
   const match = (state as { rideMatch?: RideMatch } | null)?.rideMatch;
   if (match?.rideId !== ride.id || typeof match.owner !== "string" || match.owner !== owner) return ride;
+  if (staleExactRideMatch(ride, state, owner)) return withoutRideMatch(ride);
   return { ...ride, matched_stop: typeof match.matched_stop === "string" ? match.matched_stop : null, matched_from_start: match.matched_from_start === true,
     matched_dropoff_stop: typeof match.matched_dropoff_stop === "string" ? match.matched_dropoff_stop : null, matched_to_end: match.matched_to_end === true };
 }

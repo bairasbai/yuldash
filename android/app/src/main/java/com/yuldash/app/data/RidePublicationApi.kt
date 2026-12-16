@@ -367,7 +367,7 @@ private fun <T> accessRidePublicationDraft(
     generation: Long,
     action: RidePublicationDraftStore.(RidePublicationDraftStore.Owner) -> T,
 ): Result<T> = runCatching {
-    ApiClient.encryptedRideDraft(generation) { prefs ->
+    ApiClient.encryptedAccountPreferences(generation) { prefs ->
         val scope = checkNotNull(prefs.getString(SNAPSHOT_AUTH_SCOPE, null))
         val owner = RidePublicationDraftStore.Owner(ApiClient.apiBase(), checkNotNull(ApiClient.myUserId()), scope)
         val store = RidePublicationDraftStore(

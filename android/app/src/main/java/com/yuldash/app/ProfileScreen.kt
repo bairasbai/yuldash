@@ -1384,7 +1384,8 @@ internal fun DriverCabinetScreen(
     onReturnRide: ((com.yuldash.app.data.RideReturnTemplate) -> Unit)? = null,
     onReviewRidePublication: () -> Unit = onCreateRide,
 ) {
-    val taxiOn = rememberFeatures().isOn(Feature.Taxi)   // запуск волнами: такси выключено → без линии, панели и поездок такси
+    val features = rememberFeatures()
+    val taxiOn = features.isOn(Feature.Taxi)   // запуск волнами: такси выключено → без линии, панели и поездок такси
     // Реальные опубликованные поездки водителя с сервера (раньше фильтровали демо-список по имени → всегда пусто).
     var driverRides by remember { mutableStateOf<List<Ride>>(emptyList()) }
     // Отличаем «маршрутов нет» от «сеть упала»: иначе при обрыве водитель видит ложное «нет маршрутов».
@@ -1393,6 +1394,7 @@ internal fun DriverCabinetScreen(
     val ctx = LocalContext.current
     val rateScope = rememberCoroutineScope()
     val meetingSession by ApiClient.sessionChanges.collectAsState()
+    val departureOwner = meetingSession
     val returnRide = if (onReturnRide != null) rememberRideReturnActions(onReturnRide) else null
     val meetingAnswers = remember(meetingSession) { DriverMeetingAnswerState { meetingSession == ApiClient.queueSessionGeneration() } }
     val meetingAnswerFailed = appText("Не получилось отправить ответ. Повтори попытку.", "Яуапты ебәреп булманы. Ҡабатлап ҡара.")
@@ -1627,6 +1629,7 @@ internal fun DriverCabinetScreen(
             driverBookings = driverBookings,
             boardingScope = rateScope,
             boardingOwner = meetingSession,
+            codriverEnabled = features.isOn(Feature.RideshareCodriver),
             onFallbackPointChanged = { authority, kind ->
                 if (authority.currentAccount()) {
                     // Close the previous private point while the canonical booking is reloaded.
@@ -1635,6 +1638,7 @@ internal fun DriverCabinetScreen(
                     bookingsReload++
                 }
             },
+            onRefusalChanged = { if (ApiClient.isCurrentSession(meetingSession)) bookingsReload++ },
             driverPaySettings = {
                 Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                     var recipientRevision by remember(meetingSession) { mutableIntStateOf(0) }
@@ -1783,7 +1787,10 @@ internal fun DriverCabinetScreen(
                         .onFailure { Toast.makeText(ctx, serverSaid(it, rideActionFailMsg), Toast.LENGTH_LONG).show() }
                 }
             },
-            onDepartRide = { rideId -> ApiClient.recordRideDeparture(rideId).onSuccess { ridesReload++ } },
+            onDepartRide = { rideId ->
+                ApiClient.recordRideDeparture(rideId, departureOwner)
+                    .onSuccess { if (ApiClient.isCurrentSession(departureOwner)) ridesReload++ }
+            },
             onEditRide = { rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes, newBookingsOnly ->
                 rateScope.launch {
                     ApiClient.editRide(rideId, price, comment, backMaxTwo, frontSeatAvailable, stopPrices, termsVersion, stopBoardingMinutes, newBookingsOnly)
@@ -2926,8 +2933,10 @@ internal fun DriverCabinetContent(
     driverBookings: List<com.yuldash.app.data.DriverBookingDto>,
     boardingScope: CoroutineScope? = null,
     boardingOwner: Long = ApiClient.queueSessionGeneration(),
+    codriverEnabled: Boolean = false,
     onBoardingResult: ((Int, BoardingResult) -> Unit)? = null,
     onFallbackPointChanged: ((FallbackCardScope, String) -> Unit)? = null,
+    onRefusalChanged: () -> Unit = {},
     ratingText: String,
     onToggleOnline: (Boolean) -> Unit,
     // (bookingId, звёзды, обратный вызов «ушло/не ушло») — карточка должна знать исход,
@@ -3000,7 +3009,7 @@ internal fun DriverCabinetContent(
     val ridesDone = archive.count { it.status == "done" }
     val passengersServed = archive.filter { it.status == "done" }.sumOf { it.seatsBooked ?: (it.seatsTotal - it.seatsLeft).coerceAtLeast(0) }
     val activePassengerBookings = rememberDriverActivePassengerBookings(
-        driverBookings, driverRides, boardingOwner, boardingScope, onBoardingResult, onFallbackPointChanged,
+        driverBookings, driverRides, boardingOwner, boardingScope, onBoardingResult, onFallbackPointChanged, onRefusalChanged,
         meetingAnswers, onAnswerMeeting, bookingDecisionBlocked, driverStageDecisions, onOpenTrip = onOpenTrip,
     )
     // F1: подтверждение отмены — отмена каскадно снимает брони пассажиров, случайный тап недопустим.
@@ -3178,10 +3187,13 @@ internal fun DriverCabinetContent(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CabinetMetric(appText("Мои маршруты", "Минең маршруттар"), driverRides.size.toString(), Modifier.weight(1f))
-                CabinetMetric(appText("Свободно", "Буш"), driverRides.sumOf { it.seats }.toString(), Modifier.weight(1f))
-                CabinetMetric(appText("Рейтинг", "Рейтинг"), ratingText, Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CabinetMetric(appText("Мои маршруты", "Минең маршруттар"), driverRides.size.toString(), Modifier.weight(1f))
+                    CabinetMetric(appText("Свободно", "Буш"), driverRides.sumOf { it.seats }.toString(), Modifier.weight(1f))
+                    CabinetMetric(appText("Рейтинг", "Рейтинг"), ratingText, Modifier.weight(1f))
+                }
+                DriverCodriverInboxAction(boardingOwner, codriverEnabled)
             }
         }
         // Маршруты на экране прежние, а обновить их не вышло. Раньше сбой замечали только при
@@ -3228,6 +3240,7 @@ internal fun DriverCabinetContent(
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
                     RideBoardingActions(ride, onDepartRide)
+                    DriverCodriverAction(ride, boardingOwner, codriverEnabled, onRetryRides)
                     RideLegsLoad(ride)
                     DriverRideCabinetActions(
                         ride,

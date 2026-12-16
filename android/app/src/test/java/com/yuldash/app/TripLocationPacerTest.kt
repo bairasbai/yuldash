@@ -19,6 +19,30 @@ import java.io.File
  */
 class TripLocationPacerTest {
 
+    @Test fun invalidMeasurementInvalidatesOldRepliesAndAllowsStationaryRecovery() {
+        val quality = TripLocationQuality()
+        val pacer = TripLocationPacer(heartbeatMs = TripLocationService.NO_HEARTBEAT_MS)
+        assertTrue(TripLocationQuality.validMeasurement(54.0, 56.0, 300.0))
+        for (bad in listOf(null, Double.NaN, Double.POSITIVE_INFINITY, -0.1, 300.01)) {
+            assertFalse(TripLocationQuality.validMeasurement(54.0, 56.0, bad))
+        }
+        assertFalse(TripLocationQuality.validMeasurement(Double.NaN, 56.0, 3.0))
+        assertFalse(TripLocationQuality.validMeasurement(54.0, 181.0, 3.0))
+        assertEquals(1, quality.nextSequence())
+        quality.sent(1)
+        pacer.sent(0, 54.0, 56.0)
+        assertFalse(pacer.due(1, 54.0, 56.0))
+        quality.invalidate()
+        pacer.reset()
+        assertFalse(quality.acknowledge(1))
+        assertFalse(quality.acknowledge(2))
+        assertTrue(pacer.due(1, 54.0, 56.0))
+        assertEquals(2, quality.nextSequence())
+        quality.sent(2)
+        assertTrue(quality.acknowledge(2))
+        assertFalse(quality.acknowledge(2))
+    }
+
     private val fixMs = TripLocationService.FIX_INTERVAL_MS
     private val minMs = TripLocationService.MIN_INTERVAL_MS
     private val beatMs = TripLocationService.HEARTBEAT_MS

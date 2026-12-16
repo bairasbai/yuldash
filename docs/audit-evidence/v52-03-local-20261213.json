@@ -1,0 +1,343 @@
+{
+  "requirement": "V52-03",
+  "scope": "Local V5.5 evidence for price, booking cutoff and the co-driver workflow.",
+  "baseline": "fdabd438d2700a958aecf3938c751825f4b2ab0d",
+  "candidate_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+  "previous_v5202_branch": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+  "artifacts": {
+    "android_debug_apk": "test-results/v5203-local-20261213-qa/booking-mode-artifacts/app-debug-loopback.apk",
+    "android_sha256": "95d7ea1b152fee208d8b39a652029792fb1fe27e2a38b803603af1a329e32fd3",
+    "pwa_dist": "test-results/v5203-local-20261213-qa/booking-mode-artifacts/pwa-dist",
+    "pwa_sha256": "4a6ef8a65e13fa1adaf9ba8677e75cbe3a2488a5f0e63f57acd3f95246bb3c9e"
+  },
+  "scope_of_data": "Two separate loopback-only stands with fresh synthetic SQLite. Android and PWA share the same API and SQLite inside each scenario. Cutoff clock supplied by the running QA server. Actual emulator UTC offset +0500. Russian, light theme.",
+  "fixture_before_cutoff_utc": "2026-12-13T16:30:00Z",
+  "cutoff_utc": "2026-12-13T17:00:00Z",
+  "explicit_manual_at_utc": "2026-12-13T17:01:00Z",
+  "departure_utc": "2026-12-14T01:10:00Z",
+  "manual_deadline_utc": "2026-12-13T19:01:00Z",
+  "scenarios": [
+    {
+      "pair": "PWA driver and Android passenger",
+      "route": [
+        "Сибай",
+        "Кусеево (Баймакский р-н)"
+      ],
+      "pickup": "Сибай",
+      "dropoff": "Мукасово 2-е (Баймакский р-н)",
+      "full_price_rub": 650,
+      "segment_price_rub": 260,
+      "pay_amount_rub": 260,
+      "seats_total": 3,
+      "seats_after_pending": 3,
+      "seats_after_confirmation": 2,
+      "bookings": 1,
+      "run_id": "dcaf0ea355754bdc8331d1c72e749822",
+      "source_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+      "checks_passed": 13,
+      "raw_runner_result": "failed only while opening further details from the confirmed list because the runner omitted the district in the exact title lookup",
+      "independent_review": "Product flow accepted. The screenshot captured by the failed lookup independently shows the confirmed booking, chosen stops, 260 ₽ and local departure 06:10. Opening active details from the list was not completed.",
+      "result": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/evidence/runs/V52-03-booking-cutoff-A/result.json",
+      "result_sha256": "6e254754f51eb5779ba28956195427a59d9f6bb4e735d72324c77b2ae542cb8b",
+      "confirmed_image": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/evidence/runs/V52-03-booking-cutoff-A/shots/FAIL-android.png",
+      "confirmed_image_sha256": "a5b6a3a0436433bc5d532ee27af18f6b407728a148287a8fb1bb3a62d8b3b8e8",
+      "sqlite": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/corridor.db",
+      "sqlite_sha256": "8c2bb11c48ed7b25ed04f93ff1249c84b3cf71174c3afaa4ccecdfcc06cdf4b1",
+      "wire": "test-results/v5203-local-20261213-qa/mixed-cutoff-5/wire.jsonl",
+      "wire_sha256": "af341a2353420127f1d9d898d6e97dbf0be8c06d0663c2caec390b611e8d6204",
+      "wire_events": {
+        "android_stale_409": 94,
+        "android_create_200": 98,
+        "browser_confirm_200": 124
+      }
+    },
+    {
+      "pair": "Android driver and PWA passenger",
+      "route": [
+        "Кусеево (Баймакский р-н)",
+        "Сибай"
+      ],
+      "pickup": "Кусеево (Баймакский р-н)",
+      "dropoff": "Ахмерово (Баймакский р-н)",
+      "full_price_rub": 660,
+      "segment_price_rub": 270,
+      "pay_amount_rub": 270,
+      "seats_total": 3,
+      "seats_after_pending": 3,
+      "seats_after_confirmation": 2,
+      "bookings": 1,
+      "run_id": "0d09ad2ad83c4c1f8d4f85f7c4168984",
+      "source_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+      "checks_passed": 13,
+      "raw_runner_result": "passed",
+      "independent_review": "Product flow and runner accepted. The PWA trip screenshot shows the confirmed segment and departure time. The selected price is verified in the booking form and SQLite.",
+      "result": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/evidence/runs/V52-03-booking-cutoff-B/result.json",
+      "result_sha256": "99684350a941dd859042e5f7601c6ef5f36306313c3c38cee9f977287e5762c2",
+      "confirmed_image": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/evidence/runs/V52-03-booking-cutoff-B/shots/pwa-p1-passenger-confirmed.png",
+      "confirmed_image_sha256": "903fd08de91488ee52431104c126d54f47c5a8a0c4290e157f3cd58a1044eeed",
+      "sqlite": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/corridor.db",
+      "sqlite_sha256": "02a358a0681327fe7a7dc0e79d17fb079a321b904859eb43afa272113508cadb",
+      "wire": "test-results/v5203-local-20261213-qa/mixed-cutoff-7-b/wire.jsonl",
+      "wire_sha256": "10683de60908c409a30faca312d5ba2a8dbf543b82282dbdb1ba8329eba5650f",
+      "wire_events": {
+        "browser_stale_409": 110,
+        "browser_create_200": 115,
+        "android_confirm_200": 150
+      }
+    }
+  ],
+  "addressed_verification": {
+    "first_substage": {
+      "source_sha": "3a50251ce",
+      "android_green": 29,
+      "android_counts": [
+        20,
+        7,
+        2
+      ],
+      "pwa_counts": [
+        16,
+        67
+      ],
+      "sqlite_green": 24,
+      "sqlite_skipped": 2
+    },
+    "mode_substage": {
+      "source_sha": "b8a66115c",
+      "android_green": 36,
+      "android_counts": [
+        20,
+        10,
+        6
+      ],
+      "sqlite_green": 61,
+      "sqlite_skipped": 10,
+      "postgres_green": 78,
+      "postgres_identity": "qa_v5203_booking at 127.0.0.1:59441",
+      "postgres_log": "test-results/v5203-local-20261213-qa/booking-boundary-pg/pytest.log",
+      "postgres_log_sha256": "0b5e8d8b809dee338fdc7d75f2c51f13a8d6ca66a0e3f2ff8b8259125feb4541",
+      "postgres_stopped_and_removed": true
+    },
+    "codriver_api": {
+      "source_sha": "b543ec10d",
+      "sqlite_green": 66,
+      "sqlite_skipped": 9,
+      "sqlite_log": "test-results/v5203-local-20261213-qa/codriver-invitations-2-sqlite.log",
+      "sqlite_log_sha256": "07a41eda8ca10e9940cf741f635720f889ff55a8cc6feaecc064a304e9904aae",
+      "postgres_green": 78,
+      "postgres_identity": "qa_v5203_codriver_invites at 127.0.0.1:59448",
+      "postgres_log": "test-results/v5203-local-20261213-qa/codriver-invitations-pg/pytest.log",
+      "postgres_log_sha256": "2931641857756b83fe6d618615e2981feac53baa36542a9c447347407fe43caa",
+      "postgres_stopped_and_removed": true
+    },
+    "codriver_visibility": {
+      "source": "b543ec10d + server visibility diff recorded alongside this evidence",
+      "sqlite_green": 99,
+      "sqlite_skipped": 4,
+      "sqlite_log": "test-results/v5203-local-20261213-qa/codriver-views-final-sqlite.log",
+      "sqlite_log_sha256": "cd613917e3de6f677d663c9ea2638d678eb0a5d17fac73a7e697bdce66f1d894",
+      "postgres_green": 103,
+      "postgres_identity": "qa_v5203_codriver_viewsfinal at 127.0.0.1:59450",
+      "postgres_log": "test-results/v5203-local-20261213-qa/codriver-views-final-pg/pytest.log",
+      "postgres_log_sha256": "e66807d0eb16eb3c5722f556660b2e0d5c3a7c97e5fddb0d95a152ebfba02493",
+      "postgres_stopped_and_removed": true
+    },
+    "full_pwa": {
+      "source_sha": "6e5c4d258293ba65591cb8b0f16cba7ac1207d84",
+      "suites": 176,
+      "checks": 3312,
+      "check_log": "test-results/v5203-local-20261213-qa/booking-boundary-pwa-final-check.log",
+      "check_log_sha256": "f07f8cf441c101756512cec46266da9f3530bfdaddd9b4fc39f0a71eb29f47b1",
+      "build_log": "test-results/v5203-local-20261213-qa/booking-boundary-pwa-final-build.log",
+      "build_log_sha256": "d563efc0e5aef3c13f1cc0ce30d047155ab415dafac0b388504fa200f214219c"
+    },
+    "codriver_runtime": {
+      "status": "locally accepted on synthetic data",
+      "product_sha": "ad16f80007f0a6a0e9abb68801659dfba65839ee",
+      "validation_sha": "8c2e1faa56251c75d5277e78820bc468be60d050",
+      "android_tree_sha": "0cdcd2d206a721785b42a399e2a13804c48d9177",
+      "refs": {
+        "main": "132e3c262c313ee53195fbab3d44a03ebd657b88",
+        "v52_02": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+        "time_local": "2026-12-13T08:26:36+03:00",
+        "log": "v55-remote-ref-recheck.log"
+      },
+      "artifacts": {
+        "android_loopback_apk_sha256": "be7ef13c0dbf5f8ee46a7eeaa3648e450ac9c618958d6f58f409a5c10dd205bf",
+        "old_android_source_sha": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+        "old_android_apk_sha256": "5a922fabd7a19a4119aaa9b793c794d420ac8289c984f199ee751a770c5b808a",
+        "pwa_tree_sha256": "00c3370bab30170811651568d94d2275b42c5aacabbb9012f8b6806763ecb726",
+        "pwa_index_sha256": "94d938f8e5757163478e2f4ca173756b3a3641ba1f4ed53b8ac40b97a59f3596",
+        "pwa_reproducibility_report": "test-results/v5203-local-20261213-qa/mixed-codriver-pwa-layout-fix-build/build-reproducibility.log"
+      },
+      "mixed": [
+        {
+          "head": "ad16f80007f0a6a0e9abb68801659dfba65839ee",
+          "passenger": "Android",
+          "primary_driver": "PWA",
+          "result": "test-results/v5203-local-20261213-qa/mixed-codriver-final-a/evidence/runs/V52-03-mixed-codriver-A/result.json",
+          "result_sha256": "bc8583492a96986c750078573f9d12e6b524b87050fdb0ca5d7bf7b00ccd963d",
+          "checks_passed": 21,
+          "exit": 0,
+          "confirmed_bookings": 1,
+          "expected_and_pay_amount_rub": 510,
+          "seats_before": 3,
+          "seats_after": 2,
+          "payments": 0,
+          "android_visible_crew_frames": 4,
+          "android_width_dp": 320,
+          "android_font_scale": 1.35
+        },
+        {
+          "head": "8c2e1faa56251c75d5277e78820bc468be60d050",
+          "passenger": "PWA",
+          "primary_driver": "Android",
+          "result": "test-results/v5203-local-20261213-qa/mixed-codriver-final-b2/evidence/runs/V52-03-mixed-codriver-B/result.json",
+          "result_sha256": "aa7b29530315de0bf47962d533afbbe1874da1cdc11a2782f27a2e6951a1d764",
+          "sqlite_sha256": "ae3e02f852d3e304e6ada0ae6e9458dca041d4be8fd1945f77903db08284adb6",
+          "checks_passed": 17,
+          "exit": 0,
+          "confirmed_bookings": 1,
+          "expected_and_pay_amount_rub": 520,
+          "seats_before": 3,
+          "seats_after": 2,
+          "payments": 0,
+          "android_reopened_bookings_wire_sequence": 182,
+          "android_confirm_wire_sequence": 201
+        }
+      ],
+      "pwa_confirmation": {
+        "result": "test-results/v5203-local-20261213-qa/mixed-codriver-pwa-layout-5/evidence/runs/V52-03-mixed-codriver-pwa-layout/result.json",
+        "result_sha256": "69e3a354ff2992cb78415d85a675a08b478266cd4d0ee31b2fa44f7b54cfe3b1",
+        "checks_passed": 18,
+        "exit": 0,
+        "visible_frames": 8,
+        "viewport_width_css_px": 320,
+        "font": "xlarge",
+        "languages": [
+          "ru",
+          "ba"
+        ],
+        "themes": [
+          "light",
+          "dark"
+        ],
+        "source_b2_unchanged": true
+      },
+      "pwa_recovery_and_prebooking": {
+        "result": "test-results/v5203-local-20261213-qa/mixed-codriver-pwa-layout-6/evidence/runs/V52-03-pwa-inbox-recovery/result.json",
+        "result_sha256": "30d1f57f9ae920c3ea865d88e6bdd1f2e15089c1dc35c7d12cb2750f95f45ac4",
+        "checks_passed": 23,
+        "exit": 0,
+        "measured_error_opacity": 1,
+        "contrast_light": 4.685,
+        "contrast_dark": 4.701,
+        "retry_wire_sequences": [
+          61,
+          90,
+          120,
+          149
+        ],
+        "prebooking_viewport_css_px": [
+          390,
+          844
+        ],
+        "source_b2_unchanged": true
+      },
+      "older_android_and_closed_delivery": {
+        "result": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f2/evidence/runs/V52-03-mixed-codriver-extra/result.json",
+        "result_sha256": "3e2107e7bbb8fe3e1ec747ab544a0c7fdf5bd405006e372faf0a7f2414e84c91",
+        "sqlite_sha256": "3c9f18d709d237b46ad95947873075fe593a1b6c66ed3ac20b03bb2270163093",
+        "overall_exit": 1,
+        "passed_checks": 30,
+        "accepted_evidence": [
+          "Actual older Android 2e63d5226 received 409 without reserving a seat",
+          "Native and PWA inbox show empty then error then working retry",
+          "Cargo creates and accepts returned bilingual 403; no mutation",
+          "Guest PWA link and current Android Courier tab show placeholders"
+        ],
+        "excluded_failed_checks": [
+          "Legacy helper before target focus",
+          "PWA prebooking frame in this run"
+        ]
+      },
+      "verification": {
+        "server_sqlite": {
+          "passed": 8408,
+          "skipped": 302,
+          "exit": 0,
+          "log": "test-results/v5203-local-20261213-qa/codriver-full-server-sqlite-final.log",
+          "log_sha256": "a4c545e314ebe7925c7d3ad3926e8160d70f025666571e6d849d12156c02c2b8"
+        },
+        "server_postgresql": {
+          "passed": 113,
+          "skipped": 9,
+          "exit": 0,
+          "log": "test-results/v5203-local-20261213-qa/codriver-final-pg/pytest.log",
+          "synthetic_db": "qa_v5203_codriver_final",
+          "loopback_port": 59472,
+          "stopped": true
+        },
+        "sqlite_enabled_races": {
+          "passed": 5,
+          "log": "test-results/v5203-local-20261213-qa/codriver-enabled-sqlite-races-repeat.log"
+        },
+        "android": {
+          "unit_passed": 196,
+          "unit_failed": 0,
+          "unit_skipped": 0,
+          "r8_and_instrumented_compile_log": "test-results/v5203-local-20261213-qa/codriver-android-r8-and-unit-final.log",
+          "loopback_apk_log": "test-results/v5203-local-20261213-qa/codriver-android-loopback-final.log"
+        },
+        "pwa": {
+          "suites": 176,
+          "checks": 3316,
+          "exit": 0,
+          "log": "test-results/v5203-local-20261213-qa/mixed-codriver-pwa-layout-fix-build/check-verdict.log"
+        },
+        "source_scan": {
+          "files": 109,
+          "hits": 0,
+          "log": "test-results/v5203-local-20261213-qa/codriver-final-secrets-exact.log"
+        },
+        "alembic_head": "ec_ride_codriver_invitations",
+        "full_rideshare_trace": {
+          "current_manifest_accepted": false,
+          "exit": 1,
+          "log": "test-results/v5203-local-20261213-qa/codriver-rideshare-trace-current.json"
+        }
+      },
+      "talkback_focus": {
+        "source_sha": "6c187687eab946918a328d96ba80f672d609e20e",
+        "apk_sha256": "be7ef13c0dbf5f8ee46a7eeaa3648e450ac9c618958d6f58f409a5c10dd205bf",
+        "helper_apk_sha256": "57226afa7e41c1469c2bb2c59b7ee94dc65ef511eb5edffbcdd6401cd8359c07",
+        "helper_apk": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/focus-helper-proof/YuldashCrewFocusQa-debug.apk",
+        "reader": "TalkBack 15.0.0.639625893, enabled by Android Settings on an isolated AVD",
+        "result": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/evidence/runs/V52-03-mixed-codriver-extra/result.json",
+        "result_sha256": "b8a9aeaada6663dfdb2e58b8e6961d4a65af4ff0e50a127c0ffa75de2aea3d10",
+        "checks_passed": 17,
+        "exit": 0,
+        "screen": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/evidence/runs/V52-03-mixed-codriver-extra/shots/current-android-talkback-roster-focus.png",
+        "screen_sha256": "303ec59a9253f2d23b2105cd9b641bf86b5abdfc4e111fd1ecfc10fb3d6eb7f3",
+        "instrumentation_log": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/talkback-crew-automation.log",
+        "instrumentation_log_sha256": "2d337c4e91d63ccb48ff9bda4680f208ebe18951ee01565c5d4733ab86dd2442",
+        "talkback_system_state": "test-results/v5203-local-20261213-qa/mixed-codriver-extra-f10/reader-settings-exploration.json",
+        "talkback_system_state_sha256": "6f0e7eb2df8c23e1f046d7e707be8e5ce6c0f98a7e57631eb1a1d41e044ba88e",
+        "avd_provenance_sha256": "9e19cbc211b4bb608d8536ab63cd632fe66f0d3118d96a15d2a484569697bf4a",
+        "synthetic_sqlite_sha256": "b23efab5a626eec8ece197e2a7da2d1e1cbce8b47883e88546e80b14571e8159",
+        "observed": "With touch exploration enabled and TalkBack bound, the platform accepted an accessibility focus action and reported focus on the exact visible second-driver label. The green TalkBack outline matches the label bounds. One crew invitation stayed accepted, all three seats stayed free, and no booking was created.",
+        "method": "Platform accessibility action via a separate self-targeted Android instrumentation APK; Russian light profile, before booking",
+        "limit": "This result verifies accessibility focus. Speech output and TalkBack gesture navigation were not measured."
+      },
+      "field_status": "separate from local verification; no release was made",
+      "independent_local_acceptance": {
+        "model": "gpt-6.1-sol",
+        "reviewer": "v5203_closing_review",
+        "result": "accepted",
+        "reviewed": "22:00 cutoff and segment fare, both mixed-client crew flows, old APK, closed parcel direction, UI profiles and recovery, SQLite and PostgreSQL, exact TalkBack label with visible green focus",
+        "remaining_outside_this_package": "Candidate CI, live phones, connection/GPS/notifications, physical handoff and operating configuration are release prerequisites. The full Rideshare trace remains open."
+      },
+      "current_open_checks": []
+    }
+  }
+}

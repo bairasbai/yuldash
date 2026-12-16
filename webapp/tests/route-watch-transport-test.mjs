@@ -56,6 +56,7 @@ await t.test("an unreadable list cannot confirm absence or an unrelated row", as
     [{ ...legacy, watch_date: "" }], [{ ...legacy, watch_date: "unreadable" }],
     [{ ...legacy, watch_date: "2030-02-30" }], [{ ...legacy, watch_date: "2030-02-30T19:00:00" }],
     [{ ...legacy, watch_date: "2030-02-28T24:00:00" }],
+    [{ ...legacy, notify_once: null }], [{ ...legacy, notify_once: "false" }],
   ];
   for (const body of malformed) {
     returnResponse(body);
@@ -97,6 +98,24 @@ await t.test("POST must confirm the same route, kind, direction and local day", 
     returnResponse({ ...row, ...mismatch }, "POST");
     await assert.rejects(api.createRouteWatch(owner, form), (error) =>
       error instanceof TypeError && api.routeWatchOutcomeUnknown(error));
+  }
+});
+
+await t.test("explicit notification mode must match the POST response and read-back", async () => {
+  const form = { from_city: legacy.from_city, to_city: legacy.to_city, watch_date: "2030-05-01", notify_once: false };
+  const row = { ...legacy, watch_date: form.watch_date, notify_once: false };
+  const query = { from: form.from_city, to: form.to_city, day: form.watch_date, notifyOnce: false };
+  returnResponse(row, "POST");
+  assert.equal((await api.createRouteWatch(owner, form)).notify_once, false);
+  for (const mismatch of [true, undefined]) {
+    const wrong = { ...row, id: row.id - 1, notify_once: mismatch };
+    returnResponse(wrong, "POST");
+    await assert.rejects(api.createRouteWatch(owner, form), (error) =>
+      error instanceof TypeError && api.routeWatchOutcomeUnknown(error));
+    returnResponse([wrong, row]);
+    const readBack = await api.fetchRouteWatches(owner);
+    assert.equal(api.matchingRouteWatch(readBack, query)?.id, row.id);
+    assert.equal(api.matchingRouteWatch(readBack, query, "forward", wrong.id), undefined);
   }
 });
 

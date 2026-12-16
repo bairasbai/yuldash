@@ -30,6 +30,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from sqlalchemy import inspect, text
 from sqlmodel import SQLModel, create_engine
 
 import app.models  # noqa: F401 — импорт регистрирует все таблицы в metadata
@@ -69,8 +70,6 @@ def test_миграции_накатываются_на_чистую_базу(fr
     _upgrade_and_diff(fresh_db_url)   # битая миграция → исключение прямо здесь
 
     with create_engine(fresh_db_url).connect() as conn:
-        from sqlalchemy import inspect
-
         tables = inspect(conn).get_table_names()
     assert len(tables) > 40, f"после миграций в базе всего {len(tables)} таблиц — что-то не накатилось"
 
@@ -84,6 +83,32 @@ def test_голова_миграций_одна(fresh_db_url):
         f"у миграций {len(heads)} головы: {heads}. Сведи их merge-ревизией, иначе выкат упадёт "
         "на 'Multiple head revisions are present'."
     )
+
+
+@pytest.mark.parametrize("previous_head", ["ee_detour_review_followup", "ei_detour_junction_transition"])
+def test_detour_rules_and_review_upgrade_from_either_head(fresh_db_url, monkeypatch, previous_head):
+    monkeypatch.setenv("DATABASE_URL", fresh_db_url)
+    config = _config(fresh_db_url)
+    command.upgrade(config, previous_head)
+
+    engine = create_engine(fresh_db_url)
+    try:
+        with engine.begin() as conn:
+            assert MigrationContext.configure(conn).get_current_heads() == (previous_head,)
+            conn.execute(text("UPDATE detourschedulercursor SET after_ride_id = 123 WHERE stage = 'observe'"))
+
+        command.upgrade(config, "ej_detour_rules_and_review")
+        with engine.connect() as conn:
+            inspection = inspect(conn)
+            assert MigrationContext.configure(conn).get_current_heads() == ("ej_detour_rules_and_review",)
+            assert inspection.has_table("detourreviewfollowup")
+            assert inspection.has_table("detourcontributionobservation")
+            assert "detour_junction_transition_json" in {c["name"] for c in inspection.get_columns("booking")}
+            assert dict(conn.execute(text("SELECT stage, after_ride_id FROM detourschedulercursor")).all()) == {
+                "seal": 0, "observe": 123, "price": 0,
+            }
+    finally:
+        engine.dispose()
 
 
 def test_в_моделях_нет_полей_которых_нет_в_базе(fresh_db_url):

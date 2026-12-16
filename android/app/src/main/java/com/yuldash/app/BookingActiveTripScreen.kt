@@ -284,10 +284,12 @@ import com.yuldash.app.data.RequestDto
 import com.yuldash.app.data.NotifDto
 import com.yuldash.app.data.AdDto
 import com.yuldash.app.data.TripPassStore
+import com.yuldash.app.data.FallbackActor
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.Outbox
 import com.yuldash.app.ui.theme.YuldashTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
@@ -319,8 +321,8 @@ internal fun BookingScreen(
     dropoffStop: String? = ride?.let(::initialDropoffStop), onDropoffStopChange: (String) -> Unit = {},
     selectedSeats: Int = 1, onSeatsChange: (Int) -> Unit = {}, bookingBusy: Boolean = false,
     // RS-03 А: точное место встречи/высадки по желанию (состояние — наверху, экран рисует).
-    meetPickup: MeetingPointInput? = null, onMeetPickupChange: (MeetingPointInput) -> Unit = {},
-    meetDropoff: MeetingPointInput? = null, onMeetDropoffChange: (MeetingPointInput) -> Unit = {},
+    meetPickup: MeetingPointInput? = null, onMeetPickupChange: (MeetingPointInput?) -> Unit = {},
+    meetDropoff: MeetingPointInput? = null, onMeetDropoffChange: (MeetingPointInput?) -> Unit = {},
     recovery: BookingRecoveryState? = null, onOpenRecoveredBooking: (com.yuldash.app.data.BookingCreatedDto) -> Unit = {},
     onRefreshBookingTerms: (() -> Unit)? = null,
     initialMinor: Boolean = false,
@@ -335,7 +337,7 @@ internal fun BookingScreen(
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
     onOpenDetourIncident: (Int) -> Unit = {},
     onConfirmRide: (payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
-        travelerName: String?) -> Unit
+        travelerName: String?, expectedBookingMode: String?) -> Unit
 ) {
     // Бронировать нечего: экран открылся без поездки. Демо-поездку вместо настоящей
     // не подставляем — молча возвращаемся назад.
@@ -446,6 +448,7 @@ internal fun BookingScreen(
             to = it.toCity.ifBlank { ride.to },
             time = formatDepart(it.departAt.ifBlank { ride.time }),
             driver = it.driverName.ifBlank { ride.driver },
+            codriver = it.codriver,
             car = it.driverCar.ifBlank { ride.car },
             price = if (it.price > 0) it.price else ride.price,
             seats = it.seats,
@@ -478,7 +481,7 @@ internal fun BookingScreen(
         details?.driverPlate?.takeIf { it.isNotBlank() }?.let(::add)
     }.joinToString(" · ")
     val shareTitle = appText("Позвать соседа", "Күршене саҡырырға")
-    val shareText = bookingRideShareText(displayRide.copy(price = details?.takeIf { it.seats > 1 && it.price > 0 }?.let { it.price / it.seats } ?: displayRide.price), showPrice = bookingId == null || details != null)   // соседу — цена места, не всей брони
+    val shareLanguage = LocalAppLanguage.current
     // Свежие детали знают статус лучше, чем список, из которого открыли бронь.
     val normalizedBookingStatus = (details?.status?.takeIf { it.isNotBlank() } ?: bookingStatus).trim().lowercase()
     val bookingPending = bookingId != null && normalizedBookingStatus == "pending"
@@ -520,10 +523,26 @@ internal fun BookingScreen(
     val segmentSeats = bookableSeats(displayRide, pickupStop, dropoffStop)
     val canCreateBooking = bookingId == null && !displayRide.boardingClosed && segmentSeats > 0
     val canRepeatOriginal = bookingId == null && recovery?.preparedRetry != null
+    val forAnotherDetourBlocked = bookingId == null && !canRepeatOriginal && forAnother && routeDetour
     val requiredContactsReady = onGuestBooking != null || !minorPassenger ||
         (guardianName.isNotBlank() && guardianPhone.isNotBlank())
     val travelerReady = !forAnother || (!ride.womenOnly &&
         (onGuestBooking != null || normalizedBookingTravelerName(travelerName) != null))
+    val verifyRoster = rememberFeatures().isOn(Feature.RideshareCodriver) || ride.codriver != null
+    val timingForm = rememberBookingTiming(
+        ride.takeIf { bookingId == null }, recovery?.retry == true,
+        verifyRoster = verifyRoster && recovery != null,
+        isCurrent = { currentParent?.invoke() != false },
+        onRosterChanged = { recovery?.requireFreshTerms() },
+    )
+    val timing = timingForm.timing?.takeIf { it.valid }
+    val personalReview = ride.directBookingPolicyV52 && (largeBaggage || routeDetour || boardingAssistance || minorPassenger || forAnother)
+    var bookingMode by remember(timing, personalReview) { mutableStateOf(timing?.mode(personalReview)) }
+    LaunchedEffect(timing, personalReview) {
+        val endsAt = timing?.instantEndsAtMs ?: return@LaunchedEffect
+        delay((endsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        bookingMode = timing.mode(personalReview)
+    }
     val primaryLabel = when {
         bookingId == null && recovery?.knownBooking?.status?.let { it != "cancelled" } == true -> appText("Бронь найдена", "Бронь табылды")
         canRepeatOriginal -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
@@ -532,6 +551,8 @@ internal fun BookingScreen(
         bookingId == null && recovery?.needsOriginalBody == true ->
             appText("Сначала проверь запрос", "Тәүҙә һорауҙы тикшер")
         bookingId == null && recovery?.retry == true -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
+        bookingId == null && bookingMode == "manual" -> if (onGuestBooking != null) appText("Войти", "Инеү")
+            else appText("Отправить заявку", "Заявка ебәреү")
         bookingId == null && recovery?.outcome?.booking?.status == "cancelled" -> appText("Забронировать снова", "Яңынан бронларға")
         bookingId == null -> bookSeatsLabel(selectedSeats)
         bookingPending -> appText("Отменить бронь", "Бронде кире алыу")
@@ -540,7 +561,8 @@ internal fun BookingScreen(
         else -> appText("Ждём водителя", "Йөрөтөүсене көтәбеҙ")
     }
     val primaryEnabled = if (bookingId == null) !bookingBusy && recovery?.canSubmit != false &&
-        (canRepeatOriginal || (canCreateBooking && requiredContactsReady && travelerReady &&
+        (canRepeatOriginal || (canCreateBooking && timingForm.status == BookingTimingStatus.Ready &&
+            requiredContactsReady && travelerReady && !forAnotherDetourBlocked &&
             (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
             (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
             canBookSeats(segmentSeats, selectedSeats, bookingBusy) && segmentReady(ride, pickupStop, dropoffStop)))
@@ -591,7 +613,30 @@ internal fun BookingScreen(
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { bookingCancelled && details?.role == "passenger" }, detailsSession, ::isBookingDisplayCurrent)
     val detourUi = rememberPassengerDetourUi(bookingId, detailsSession, {
         currentOwnBookingDetails(currentBookingParentDetails(bookingId?.let { OfflineTripSnapshots.projection(it)?.details }, bookingId, ride))
-    }, ::isBookingDisplayCurrent) { detailsReload++ }
+    }, ::isBookingDisplayCurrent, onOpenIncident = onOpenDetourIncident,
+        showFixedContributions = !displayRide.hasDeparted) { detailsReload++ }
+    fun currentPassengerRefusalDetails() = bookingId?.let(OfflineTripSnapshots::projection)?.details?.takeIf {
+        isBookingDisplayCurrent() && it.role == "passenger" && it.routeDetour && it.status == "confirmed" &&
+            it.boardingUndo.onboardAt == null && ride.matchesPrivateBookingRide(it.bookingId, it.rideId)
+    }
+    val refusalDetails = currentPassengerRefusalDetails()
+    val driverRefusal = if (bookingId != null && details?.role == "passenger") {
+        rememberDriverRefusalCard(
+            bookingId, detailsSession, FallbackActor.Passenger, authorized = true,
+            actionsAllowed = refusalDetails != null, revision = refusalDetails?.meetingVersion,
+            isCurrent = ::isBookingDisplayCurrent,
+            canAct = { currentPassengerRefusalDetails()?.meetingVersion == refusalDetails?.meetingVersion &&
+                refusalDetails != null },
+            onOutcome = {
+                if (!bookingCancelled && bookingOwner != null && isBookingDisplayCurrent()) {
+                    bookingScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        OfflineTripSnapshots.privateChanged(bookingOwner, bookingId)
+                        if (isBookingDisplayCurrent()) detailsReload++
+                    }
+                }
+            },
+        )
+    } else null
     Scaffold(
         containerColor = CanonBg,
         topBar = { ScreenTopBar(appText("Детали поездки", "Сәфәр тураһында"), onBack) },
@@ -616,6 +661,13 @@ internal fun BookingScreen(
                     onMessage = onMessage,
                     onPrimary = {
                         if (bookingBusy || (bookingId == null && (!primaryEnabled || (!canRepeatOriginal && rideCategoryClosed(ride.category))))) return@BookingDecisionBar
+                        if (bookingId == null && recovery?.retry != true) {
+                            val currentMode = timing?.mode(personalReview)
+                            if (currentMode != bookingMode) {
+                                bookingMode = currentMode
+                                return@BookingDecisionBar
+                            }
+                        }
                         when {
                             bookingPending -> if (passengerCancellation != null) passengerCancellation.open()
                                 else showCancelConfirmation = true
@@ -628,6 +680,7 @@ internal fun BookingScreen(
                                 guardianName.trim(),
                                 guardianPhone.trim(),
                                 normalizedBookingTravelerName(travelerName).takeIf { forAnother },
+                                bookingMode,
                             )
                         }
                     },
@@ -681,6 +734,7 @@ internal fun BookingScreen(
                     }
                 }
                 if (bookingId != null && details?.role == "passenger") item(key = "passenger-trip-status") {
+                    driverRefusal?.content?.invoke()
                     CancelledPassengerOptions(bookingId, detailsSession, ::isBookingDisplayCurrent, replacement)
                 }
             }
@@ -742,9 +796,32 @@ internal fun BookingScreen(
                     },
                 )
             }
+            displayRide.codriver?.let { codriver ->
+                item(key = "codriver-name") {
+                    Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+                        RideCodriverName(codriver)
+                        if (bookingId == null && recovery?.retry != true && onGuestBooking == null) {
+                            Text(
+                                appText("Подтверждая бронь, ты соглашаешься с указанными водителями.",
+                                    "Бронде раҫлап, күрһәтелгән йөрөтөүселәргә ризалашаһың."),
+                                style = CanonBody,
+                                color = CanonMutedStrong,
+                            )
+                        }
+                    }
+                }
+            }
             item {
                 BookingRouteDecisionCard(displayRide, bookingId != null, distanceText, routeFromPoint, routeToPoint, contactUnlocked,
-                    onShare = { shareRide(context, shareText, shareTitle) }, pending = bookingId != null && details == null)
+                    onShare = {
+                        if (isBookingDisplayCurrent()) {
+                            // До загрузки деталей ride.id может быть номером брони из списка «Мои поездки».
+                            val publicRideId = if (bookingId == null) ride.id.toIntOrNull()
+                                else currentBookingParentDetails(rawDetails, bookingId, ride)
+                                    ?.takeIf { it.status in setOf("pending", "confirmed", "onboard") }?.rideId
+                            shareRide(context, publicRideShareText(publicRideId, shareLanguage), shareTitle)
+                        }
+                    }, pending = bookingId != null && details == null)
             }
             routeAd?.let { ad ->
                 item {
@@ -790,6 +867,7 @@ internal fun BookingScreen(
                 item(key = "booking-meeting-$bookingId") {
                     PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
                         completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
+                    if (!bookingCancelled) driverRefusal?.content?.invoke()
                 }
             }
             if (bookingTraveler != null) item { BookingTravelerText(bookingTraveler) }
@@ -835,8 +913,22 @@ internal fun BookingScreen(
             }
             if (!canRepeatOriginal) bookingSeatAndTermsItems(ride, bookingId, details, frontSeat, onFrontSeatChange, canCreateBooking, onGuestBooking != null)
             if (bookingId == null && !canRepeatOriginal) {
+                when (timingForm.status) {
+                    BookingTimingStatus.Loading -> item {
+                        Text(appText("Проверяем условия поездки…", "Сәфәр шарттарын тикшерәбеҙ…"),
+                            style = CanonCaption, color = CanonMuted)
+                    }
+                    BookingTimingStatus.Error -> item {
+                        TextButton(onClick = timingForm.refresh) {
+                            Text(appText("Проверить ещё раз", "Тағы бер тикшерергә"))
+                        }
+                    }
+                    BookingTimingStatus.Ready -> Unit
+                }
                 if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
-                    ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy)
+                    ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy,
+                        showManualNotice = !boardingAssistance && !forAnotherDetourBlocked && (bookingMode == "manual" || personalReview),
+                        detourChangeEnabled = !bookingBusy && !forAnotherDetourBlocked)
                 }
                 if (!forAnother && (displayRide.travelerCountAvailable || baggageSeats > 0) && recovery?.retry != true) item {
                     BookingCompositionPicker(selectedSeats, baggageSeats, largeBaggage,
@@ -852,6 +944,17 @@ internal fun BookingScreen(
                             forAnother = it
                             if (!it) travelerName = ""
                         }, onName = { travelerName = it })
+                }
+                if (forAnotherDetourBlocked) item(key = "booking-traveler-detour") {
+                    val route = if (segmentReady(displayRide, pickupStop, dropoffStop)) "$pickupStop → $dropoffStop" else null
+                    val hasExactPlaces = listOfNotNull(meetPickup, meetDropoff).any { !it.isEmpty && !it.clear }
+                    BookingTravelerDetourNotice(route, hasExactPlaces, !bookingBusy) {
+                        if (isBookingDisplayCurrent() && !bookingBusy) {
+                            onMeetPickupChange(null)
+                            onMeetDropoffChange(null)
+                            onRouteDetourChange(false)
+                        }
+                    }
                 }
                 item {
                     if (!ride.noMinors) {
@@ -1033,56 +1136,6 @@ private fun BookingDriverHeroCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BookingMeetingCard(
-    contactUnlocked: Boolean,
-    bookingExists: Boolean,
-    exactPickup: String,
-    pickupLat: Double?,
-    pickupLng: Double?,
-    isCurrent: () -> Boolean,
-) {
-    val context = LocalContext.current
-    AppCard {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TripInfoRow(
-                if (contactUnlocked) Icons.Default.LocationOn else Icons.Default.Lock,
-                appText("Место встречи", "Осрашыу урыны"),
-                when {
-                    contactUnlocked && exactPickup.isNotBlank() -> exactPickup
-                    contactUnlocked -> appText("Уточни точку в чате", "Нөктәне чатта асыҡла")
-                    bookingExists -> appText("Откроется после подтверждения водителем", "Йөрөтөүсе раҫлағас асыла")
-                    else -> appText("Откроется после подтверждения поездки", "Сәфәр раҫланғас асыла")
-                },
-            )
-            if (!contactUnlocked) {
-                Text(
-                    appText(
-                        "Номер и точная геолокация скрыты до взаимного согласия.",
-                        "Номер һәм теүәл геолокация ике яҡ ризалығына тиклем йәшерелгән.",
-                    ),
-                    color = CanonMuted,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-            }
-            if (pickupLat != null && pickupLng != null) {
-                val meet = appText("Место встречи", "Осрашыу урыны")
-                AppButton(
-                    text = appText("Открыть точку на карте", "Нөктәне картала асыу"),
-                    onClick = {
-                        if (!isCurrent()) return@AppButton
-                        val uri = Uri.parse("geo:$pickupLat,$pickupLng?q=$pickupLat,$pickupLng(" + Uri.encode(meet) + ")")
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                    },
-                    style = AppButtonStyle.Secondary,
-                    icon = Icons.Default.Map,
-                )
             }
         }
     }
@@ -1389,6 +1442,8 @@ internal fun ActiveTripContent(
     isCurrentParent: (() -> Boolean)?,
     isCurrentReceiptParent: (() -> Boolean)?,
     detourReport: AgreedDetourReportState? = null,
+    onOpenDetourIncident: ((Int) -> Unit)? = null,
+    cancellationWork: TripCancellationWork? = null,
 ) {
     ResizeWindowForKeyboard()
     val context = LocalContext.current
@@ -1457,13 +1512,6 @@ internal fun ActiveTripContent(
     }
     val terminalBooking = bookingStatus.takeIf { it == "done" || it == "cancelled" }
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { role == "passenger" && terminalBooking == "cancelled" && !inTransit.keepsScreen(role) }, tripSession, ::isTripSessionCurrent)
-    ActiveTripTerminalCleanup(bookingId, terminalBooking, tripSession, role, inTransit,
-        onPassDropped = {
-            inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
-            tripPass = null
-        },
-        onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true ||
-            (role == "passenger" && detourReport?.keepCancelledScreen == true))
     // offline = последний опрос состояния упал по СЕТИ (не по ответу сервера). Тогда показываем паспорт+плашку.
     var offline by remember(bookingId) { mutableStateOf(false) }
     var serverBack by remember(bookingId) { mutableIntStateOf(0) }   // опрос снова дошёл до сервера → разгрузить очередь
@@ -1609,23 +1657,10 @@ internal fun ActiveTripContent(
         chat.loadInitialHistory(id, requestedHistoryTick)
     }
     ActiveTripDetailsRefresh(tripDetails, ::isTripDetailsCurrent, ::loadTripDetails)
-    val contactCancelMsg = appText(
-        "Договорились ехать? Заверши поездку в приложении — так работает защита и SOS 💚",
-        "Барырға һөйләштегеҙме? Сәфәрҙе ҡушымтала тамамла — шулай яҡлау һәм SOS эшләй 💚",
+    val passengerTripCancellation = rememberActiveTripPassengerCancellation(
+        tripSession, bookingId, role, bookingStatus, ::isTripSessionCurrent,
+        onStatus = { acceptBookingStatus(it) }, onRetry = tripDetails::retry, work = cancellationWork,
     )
-    val cancelOkMsg = appText("Поездка отменена", "Сәфәр кире алынды")
-    val passengerTripCancellation = if (bookingId != null && role == "passenger") {
-        rememberPassengerCancellation(tripSession, bookingId,
-            "confirmed".takeIf { activeTripShowsCancel(role, hasBooking = true, bookingStatus = bookingStatus) },
-            isCurrent = ::isTripSessionCurrent) { result ->
-            val status = result?.bookingStatus
-            if (status != null) acceptBookingStatus(status)
-            if (status == "cancelled") {
-                val message = if (result?.contactThenCancel == true) contactCancelMsg else cancelOkMsg
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            } else if (status != "done") tripDetails.retry()
-        }
-    } else null
 
     // Начальный код и его повтор — один независимый запрос, без истории/деталей/изменений поездки.
     val privateDetailsReady = authorityRevision.let { currentTripPrivateDetails(bookingId)?.role in setOf("driver", "passenger") }
@@ -1709,9 +1744,46 @@ internal fun ActiveTripContent(
     val stageBlocked = role == "driver" && bookingId?.let { driverDecisions?.blocked?.invoke(it) } == true
     val liveTripAccess = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::allowsLive) == true }
     RevealPendingDriverDecision(activeTripListState, bookingId, driverDecisions?.hasPending == true && !showChat && liveTripAccess)
+    fun currentTripRefusalDetails() = currentTripPrivateDetails(bookingId)?.takeIf {
+        !showChat && isTripChatActive() && driverPhase.isBlank() && it.role == role && it.routeDetour &&
+            it.status == "confirmed" && it.boardingUndo.onboardAt == null
+    }
+    val refusalDetails = authorityRevision.let { currentTripRefusalDetails() }
+    val refusalActor = when (role) {
+        "driver" -> FallbackActor.Driver
+        "passenger" -> FallbackActor.Passenger
+        else -> null
+    }
+    val driverRefusal = if (bookingId != null && refusalActor != null) {
+        rememberDriverRefusalCard(
+            bookingId, tripSession, refusalActor, authorized = !showChat,
+            actionsAllowed = refusalDetails != null, revision = refusalDetails?.meetingVersion,
+            isCurrent = { !showChat && isTripSessionCurrent() },
+            canAct = { currentTripRefusalDetails()?.meetingVersion == refusalDetails?.meetingVersion &&
+                refusalDetails != null },
+            onOutcome = {
+                if (tripOwner != null && isTripDetailsCurrent()) {
+                    voiceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        OfflineTripSnapshots.privateChanged(tripOwner, bookingId)
+                        if (isTripDetailsCurrent()) loadTripDetails()
+                    }
+                }
+            },
+        )
+    } else null
+    ActiveTripTerminalCleanup(bookingId, terminalBooking, tripSession, role, inTransit,
+        onPassDropped = {
+            inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
+            tripPass = null
+        },
+        onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true ||
+            (role == "passenger" && (detourReport?.keepCancelledScreen == true ||
+                driverRefusal?.keepCancelledScreen == true)))
     val passengerStatusContent: (@Composable () -> Unit)? = if (role == "passenger" && bookingId != null) { {
-        if (bookingStatus == "cancelled") CancelledPassengerOptions(bookingId, tripSession, ::isTripSessionCurrent, replacement)
-        else {
+        if (bookingStatus == "cancelled") {
+            driverRefusal?.content?.invoke()
+            CancelledPassengerOptions(bookingId, tripSession, ::isTripSessionCurrent, replacement)
+        } else {
             val forAnother = authorityRevision.let { visibleBookingTraveler(currentTripPrivateDetails(bookingId)?.traveler) != null }
             PassengerTripStatusRecoveryCard(bookingId, tripSession, bookingStatus, forAnother, ::isTripSessionCurrent,
                 canSubmit = { role == "passenger" && bookingStatus == "onboard" && isTripChatActive() },
@@ -1826,7 +1898,12 @@ internal fun ActiveTripContent(
             passengerStatus = if (bookingStatus == "cancelled" && role == "passenger") { {
                 passengerStatusContent?.invoke()
                 AgreedDetourReportButton(detourReport)
-            } } else null)
+            } } else driverRefusal?.content?.takeIf { bookingStatus == "cancelled" },
+            cancellationRecovery = {
+                ActiveTripCancellationRecovery(tripSession, bookingId, { role }, ::isTripSessionCurrent, cancellationWork) {
+                    if (isTripDetailsCurrent()) tripDetails.retryUnverified()
+                }
+            })
         return
     }
 
@@ -1856,8 +1933,16 @@ internal fun ActiveTripContent(
     val tripContacts = (currentTripPrivateDetails(bookingId)?.let(::passengerContacts) ?: tripPass?.takeIf(OfflineTripSnapshots::matchesPass)?.contacts()).takeIf {
         terminalBooking == null && role != "driver" && (bookingStatus.isBlank() || bookingStatus in CONTACT_STATUSES)
     }
-    val detourUi = rememberPassengerDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
-        { !showChat && isTripChatActive() }) { voiceScope.launch { loadTripDetails() } }
+    val detourUi = rememberActiveTripDetourUi(bookingId, tripSession, { currentTripPrivateDetails(bookingId) },
+        { !showChat && isTripChatActive() },
+        onOpenIncident = onOpenDetourIncident,
+        onShortfallCancel = passengerTripCancellation?.takeUnless { it.blocked }?.openShortfall,
+        onShortfallJunction = passengerTripCancellation?.takeUnless { it.blocked }?.openJunction,
+        rideHasDeparted = ride?.hasDeparted == true,
+    ) { voiceScope.launch { loadTripDetails() } }
+    val landmarkNeeded = bookingId != null && role in setOf("driver", "passenger") &&
+        bookingStatus in CONTACT_STATUSES && isTripChatActive() && com.yuldash.app.data.TripLocationBus.landmarkNeededFor ==
+        com.yuldash.app.data.TripLocationBus.Scope(bookingId, tripSession, role == "driver")
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->
@@ -1901,7 +1986,12 @@ internal fun ActiveTripContent(
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             driverDecisions?.recovery?.let { recovery -> item(key = "driver-decision-recovery") { recovery() } }
-            if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") { DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0) }
+            if (landmarkNeeded) item(key = "trip-location-quality") {
+                TripLocationLandmarkHint(::isTripChatActive) { showChatView(true) }
+            }
+            if (role == "driver" && bookingId != null && bookingStatus in setOf("confirmed", "onboard")) item(key = "driver-gps-share") {
+                DriverRideShareButton(bookingId, pickupDetails?.rideId ?: 0, landmarkNeeded)
+            }
             if (passengerStatusContent != null) item(key = "passenger-trip-status") { passengerStatusContent() }
             if (role == "passenger" && detourReport?.options?.isNotEmpty() == true) {
                 item(key = "live-detour-report") { AgreedDetourReportButton(detourReport) }
@@ -1964,6 +2054,11 @@ internal fun ActiveTripContent(
                     toPoint = activeToPoint,
                     liveBookingId = bookingId,
                     modifier = Modifier.appearIn(0),
+                    codriver = when {
+                        terminalBooking != null -> null
+                        pickupDetails != null -> pickupDetails?.codriver
+                        else -> heroRide?.codriver
+                    },
                 )
             }
             // Пассажир до посадки: номер водителя и точка встречи. Без сети они в паспорте ниже.
@@ -1991,7 +2086,9 @@ internal fun ActiveTripContent(
             }
             item(key = "trip-meeting-points") {
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
-                    completionScope = voiceScope, detourActions = detourUi?.card) { voiceScope.launch { loadTripDetails() } }
+                    completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
+                detourUi?.driverCard?.invoke()
+                driverRefusal?.content?.invoke()
             }
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {
@@ -2449,6 +2546,7 @@ internal fun ActiveTripOptionBHero(
     boardingCodeLoadFailed: Boolean = false,
     onRetryBoardingCode: () -> Unit = {},
     boardingCodeAvailable: Boolean = true,
+    codriver: com.yuldash.app.data.RideshareCodriverDto? = null,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ActiveTripDriverCard(
@@ -2462,6 +2560,7 @@ internal fun ActiveTripOptionBHero(
             phoneUnlocked = phoneUnlocked,
             onCall = onCall,
         )
+        RideCodriverName(codriver)
         // Села — код больше не нужен: карточка плавно уходит, а не висит над «В пути».
         AnimatedVisibility(
             visible = boardingCodeAvailable && showBoardingCode(passengerStatus, bookingStatus),
@@ -3121,106 +3220,6 @@ internal fun GuestBookingReviewDialog(review: GuestBookingReview, onReview: () -
             TextButton(onClick = onBack) { Text(appText("Найти другую поездку", "Башҡа сәфәр табыу")) }
         },
     )
-}
-
-/**
- * Тихая подсказка, когда салон опустел: попутчики вышли, человек остался один на один
- * с водителем.
- *
- * Откуда взялось: история на 849 голосов (r/india) — приставания начались ровно после высадки
- * второй пассажирки. Женщина доплатила сверху и промолчала, лишь бы доехать без конфликта.
- * SOS в такой момент не жмут: он ощущается как «поднять шум из-за слов».
- *
- * Поэтому здесь НЕТ тревоги: спокойный факт и одно действие. Ни пуша, ни звука, ни красного
- * цвета — иначе подсказка сама становится источником страха. Водителю она не видна и
- * обвинением не является: поделиться поездкой — обычная вещь, а не сигнал недоверия.
- */
-@Composable
-internal fun AlonePassengerHint(
-    onShare: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(modifier = modifier.fillMaxWidth(), color = CanonMint, shape = CanonCardShape) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Person, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    appText("Попутчики вышли — пассажир остался с водителем",
-                        "Юлдаштар төштө — юлсы йөрөтөүсе менән ҡалды"),
-                    color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                )
-                Text(
-                    appText("Можно отправить близкому ссылку на поездку.",
-                        "Яҡыныңа сәфәр һылтанмаһын ебәрергә була."),
-                    color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            FilledTonalButton(onClick = onShare, shape = RoundedCornerShape(14.dp)) {
-                Text(appText("Отправить", "Ебәрергә"), fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-/** Строка «Поделиться поездкой с близким» — открывает шит выбора контакта. */
-@Composable
-internal fun ShareTripRow(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonItemShape, elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)) {
-        Row(
-            modifier.fillMaxWidth().clickable { onClick() }.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(color = CanonMint, shape = CircleShape) {
-                Icon(Icons.Default.Person, contentDescription = null, tint = CanonGreen2, modifier = Modifier.padding(8.dp).size(22.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(appText("Поделиться поездкой с близким", "Сәфәрҙе яҡының менән уртаҡлашыу"), fontWeight = FontWeight.Bold)
-                Text(appText("Близкий будет видеть статус поездки", "Яҡының сәфәр хәлен күреп торор"), color = CanonMuted, fontSize = 14.sp)
-            }
-            Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = CanonMuted)
-        }
-    }
-}
-
-/** Список активных live-ссылок поездки с кнопкой «Отозвать» (приватность B7c). */
-@Composable
-internal fun ActiveSharesList(
-    shares: List<Pair<com.yuldash.app.data.TripShareDto, String>>,
-    enabled: Boolean = true,
-    onRevoke: (com.yuldash.app.data.TripShareDto) -> Unit,
-) {
-    if (shares.isEmpty()) return
-    Spacer(Modifier.height(12.dp))
-    Text(
-        appText("Активные ссылки", "Әүҙем һылтанмалар"),
-        color = CanonMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-    )
-    Spacer(Modifier.height(4.dp))
-    shares.forEach { (share, name) ->
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Person, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(name, color = CanonText, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            TextButton(
-                onClick = { onRevoke(share) },
-                enabled = enabled,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Icon(Icons.Default.Close, contentDescription = appText("Отозвать ссылку", "Һылтанманы кире алыу"), tint = CanonRed, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(appText("Отозвать", "Кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            }
-        }
-    }
 }
 
 /**

@@ -39,6 +39,7 @@ ALLOWED_WITHOUT = {
     "/instant/orders/mine": "свои заказы такси",
     "/instant/scheduled": "свои предзаказы",
     "/driver/rides": "поездки самого водителя",
+    "/driver/rides/{ride_id}/series": "даты своей серии: доступ проверяется по владельцу рейса",
     "/driver/bookings": "брони на СВОИ поездки — вторая сторона сделки",
     "/responses/mine": "свои отклики",
     "/incidents/mine": "свои разборы",
@@ -59,7 +60,7 @@ ALLOWED_WITHOUT = {
     "/me/export": "выгрузка своих данных: человек читает про себя, чужого в файле нет",
 }
 
-PRIVATE_SELF_EXCEPTIONS = ("/me", "/me/data")
+PRIVATE_SELF_EXCEPTIONS = ("/me", "/me/data", "/driver/rides/{ride_id}/series")
 
 
 def _handlers() -> list[tuple[str, str, str]]:
@@ -112,7 +113,7 @@ def test_правило_видимости_живёт_в_одном_месте()
 
 
 def test_приватные_исключения_требуют_авторизацию():
-    """Исключение допустимо только пока /me и /me/data действительно читают самого себя."""
+    """Приватные чтения текущего пользователя требуют авторизации."""
     handlers = {path: body for _fname, path, body in _handlers()}
     for path in PRIVATE_SELF_EXCEPTIONS:
         assert path in handlers, f"приватная ручка {path} исчезла, обнови сторож осознанно"

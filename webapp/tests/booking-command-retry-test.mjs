@@ -8,7 +8,7 @@ import { IDBFactory } from "fake-indexeddb";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const compiled = await build({
   stdin: {
-    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession} from './src/api/client';export * from './src/api/bookingCommands';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';",
+    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession} from './src/api/client';export * from './src/api/bookingCommands';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';export {answerCodriver} from './src/api/codriver';",
     resolveDir: root, loader: "ts",
   },
   bundle: true, write: false, format: "esm", platform: "node",
@@ -112,6 +112,7 @@ assert.equal(await api.readBookingCommand(ownerA(), body.ride_id), undefined);
 console.log("PASS old server receives no booking or name");
 
 await restore();
+const oldOtherTravelerDetour = { ...forAnother, route_detour: true };
 let travelerKey;
 let originalTravelerBody;
 let oldInstance = true;
@@ -123,20 +124,21 @@ globalThis.fetch = async (url, opts) => {
     originalTravelerBody ??= opts.body;
     assert.equal(opts.headers["Idempotency-Key"], travelerKey);
     assert.equal(opts.body, originalTravelerBody);
-    assert.deepEqual(JSON.parse(opts.body), forAnother);
+    assert.deepEqual(JSON.parse(opts.body), oldOtherTravelerDetour);
     return oldInstance ? reply({ detail: "old instance" }, 404) : reply(booking);
   }
   assert.fail("unexpected path for another passenger: " + path);
 };
-await assert.rejects(api.createBooking(forAnother, signal(), ownerA()), problem("unsupported"));
+await assert.rejects(api.createBooking(oldOtherTravelerDetour, signal(), ownerA()), problem("unsupported"));
 const travelerSaved = await restarted.readBookingCommand(ownerA(), body.ride_id);
 assert.equal(travelerSaved.key, travelerKey);
 assert.equal(travelerSaved.forAnother, true);
 assert.doesNotMatch(JSON.stringify(travelerSaved), /Ҡунаҡ Һынау|traveler_name/);
 await assert.rejects(restarted.createBooking(body, signal(), ownerA(), travelerSaved, true), error => error.kind === "changed");
 oldInstance = false;
-assert.equal((await api.createBooking(forAnother, signal(), ownerA(), travelerSaved, true)).id, booking.id);
-console.log("PASS mixed deployment keeps the same key and dedicated address");
+await assert.rejects(restarted.createBooking(forAnother, signal(), ownerA(), travelerSaved, true), error => error.kind === "changed");
+assert.equal((await api.createBooking(oldOtherTravelerDetour, signal(), ownerA(), travelerSaved, true)).id, booking.id);
+console.log("PASS mixed deployment keeps the same key and exact original detour request on the dedicated address");
 
 await restore();
 let conflictKey;
@@ -272,6 +274,62 @@ globalThis.fetch = async () => { assert.fail("a legacy record cannot guess an ol
 await assert.rejects(api.createBooking({ ...legacyBody, expected_terms_version: 2 }, signal(), ownerA(), legacy, true),
   problem("changed"));
 console.log("PASS replay keeps the exact original terms after seat changes and rejects edited bookings");
+
+for (const originalMode of ["instant", undefined]) {
+  await restore();
+  const requests = [];
+  const route = ["1-е Туркменево", "Сибай"];
+  const intent = { ride_id: body.ride_id, seats: 1, pickup_stop: route[0], dropoff_stop: route[1],
+    ...(originalMode && { expected_booking_mode: originalMode }) };
+  globalThis.fetch = async (url, options) => {
+    requests.push({ path: new URL(url).pathname, body: options.body, key: options.headers["Idempotency-Key"] });
+    if (requests.length === 1) throw new TypeError("connection closed before forwarding");
+    return reply(booking);
+  };
+  await assert.rejects(api.createBooking(intent, signal(), ownerA(), undefined, false, undefined, route), problem("unknown"));
+  const persisted = await restarted.readBookingCommand(ownerA(), body.ride_id);
+  assert.equal(persisted.expectedMode, originalMode);
+  assert.equal(persisted.publicSelection, undefined);
+  await restarted.createBooking({ ...intent, expected_booking_mode: "manual" }, signal(), ownerA(), persisted, true);
+  assert.deepEqual(requests[1], requests[0]);
+}
+console.log("PASS cold replay of a numbered stop keeps the original booking mode and key");
+
+for (const crewVersion of [0, undefined]) {
+  for (const route of [publicRoute, undefined]) {
+    await restore();
+    const sent = [];
+    const input = { ...publicSegment, ...(crewVersion !== undefined && { expected_codriver_version: crewVersion }) };
+    globalThis.fetch = async (url, options) => {
+      assert.equal(new URL(url).pathname, "/bookings/commands/v1");
+      sent.push({ body: options.body, key: options.headers["Idempotency-Key"] });
+      if (sent.length === 1) throw new TypeError("response interrupted");
+      return reply(booking);
+    };
+    await assert.rejects(api.createBooking(input, signal(), ownerA(), undefined, false, undefined, route), problem("unknown"));
+    const saved = await restarted.readBookingCommand(ownerA(), body.ride_id);
+    assert.equal(saved.expectedCodriverVersion, crewVersion);
+    const recovered = await restarted.restorePublicBookingInput(saved);
+    assert.deepEqual(recovered, route ? input : undefined);
+    if (route) assert.equal(await restarted.restorePublicBookingInput({ ...saved, expectedCodriverVersion: 3 }), undefined);
+    await restarted.createBooking({ ...(recovered ?? input), expected_codriver_version: 4 }, signal(), ownerA(), saved, true);
+    assert.equal(sent[1].key, sent[0].key);
+    assert.deepEqual(JSON.parse(sent[1].body), JSON.parse(sent[0].body));
+    if (crewVersion !== undefined) assert.equal(sent[1].body, sent[0].body);
+  }
+}
+console.log("PASS public and uncached booking retries keep the original co-driver version or its absence");
+
+await restore();
+const invitationId = crypto.randomUUID();
+globalThis.fetch = async (url, options) => {
+  assert.equal(new URL(url).pathname, `/rideshare/codriver/invitations/${invitationId}/answer`);
+  assert.equal(options.method, "POST");
+  assert.deepEqual(JSON.parse(options.body), { accept: true, expected_terms_version: 0 });
+  return reply({ invitation_id: invitationId.replace(/-/g, ""), status: "accepted" });
+};
+await api.answerCodriver(invitationId, true, 0, ownerA(), signal());
+console.log("PASS invitation answer sends the terms version shown to the co-driver");
 
 await restore();
 let releasePost;

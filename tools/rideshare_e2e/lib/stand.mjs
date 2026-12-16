@@ -62,8 +62,11 @@ export async function pwaClient(acc, opts = {}) {
 }
 
 /** Make sure the Android app is logged in as `acc`: greeting on home names the user. */
-export async function androidAs(acc) {
-  await AF.ensureApp();
+export async function androidAs(acc, { beforeSignIn } = {}) {
+  const launched = await AF.ensureApp();
+  if (launched) {
+    await A.waitFor(/^(Пропустить|Войти в Юлдаш|Войти через Telegram|Карта|Профиль)$/, { timeout: 25000 });
+  }
   await sleep(1500);
   let nodes = A.dump();
   // A fresh device has two optional screens before the first sign-in.
@@ -71,6 +74,12 @@ export async function androidAs(acc) {
     await A.tapText("Пропустить", { what: "first-run Android screen" });
     await sleep(900);
     nodes = A.dump();
+  }
+  await beforeSignIn?.();
+  if (A.find(nodes, "Войти в Юлдаш")) {
+    await A.scrollTo("Войти через Telegram");
+    await AF.login(acc);
+    return;
   }
   if (A.find(nodes, "Войти через Telegram")) { await AF.login(acc); return; }
   await AF.goHome();

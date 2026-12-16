@@ -7,6 +7,7 @@ from sqlmodel import Session
 
 from .config import Settings
 from .models import Ride
+from .rideshare_detour_contribution_freeze import freeze_group_contribution_under_ride_lock
 from .rideshare_detour_measurement import read_address_measurement_policy
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
 from .rideshare_detour_observation import (
@@ -58,4 +59,6 @@ def seal_observed_detour_group_under_ride_lock(
         planned_depart_at=observation.planned_depart_at, cutoff_at=observation.cutoff_at,
         captured_at=captured_at, reason="scheduled",
     )
-    return store_detour_group_snapshot(session, snapshot, observation.members)
+    sealed = store_detour_group_snapshot(session, snapshot, observation.members)
+    freeze_group_contribution_under_ride_lock(session, sealed, config=config)
+    return sealed

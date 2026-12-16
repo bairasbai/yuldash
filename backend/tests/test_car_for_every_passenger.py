@@ -292,6 +292,139 @@ def test_her_block_in_transit_with_only_the_ride_point(client, user_factory, red
     assert _app_feed(b, bota["id"]) is None, "в её приложение — нет"
 
 
+@pytest.mark.parametrize("window", ["open", "closed", "record-only"])
+def test_trip_location_quality_before_cache_and_forwarding(client, user_factory, redis_on, monkeypatch, window):
+    stop = "Бурибай" if window == "closed" else "Сибай"
+    drv, (pax,), ride, (bid,) = _trip(client, user_factory, f"quality-{window}", (stop,))
+    if window == "record-only":
+        _status(client, drv, bid, "boarded")
+        with Session(engine) as s:
+            s.add(Block(user_id=pax["id"], blocked_user_id=drv["id"], created_at=utcnow() + timedelta(seconds=1)))
+            s.commit()
+    if window == "open":
+        _status(client, drv, bid, "departed")
+
+    forwarded = []
+    original_broadcast = location.manager.broadcast
+
+    async def record_broadcast(key, payload):
+        if key == -bid * 2 - 1:
+            forwarded.append(payload)
+        await original_broadcast(key, payload)
+
+    monkeypatch.setattr(location.manager, "broadcast", record_broadcast)
+    ride_key = f"livepos:ride_driver:{ride['id']}"
+    book_key = f"livepos:booking:{bid}"
+
+    with client.websocket_connect(f"/ws/trip/{bid}/location") as ws:
+        ws.send_json({"type": "auth", "token": drv["token"]})
+
+        def send(seq, accepted, point=SIBAY, **extra):
+            ws.send_json({"type": "loc", "lat": point[0], "lng": point[1], "seq": seq, **extra})
+            assert ws.receive_json() == {"type": "location_quality", "seq": seq, "accepted": accepted}
+
+        send(1, False, ON_ROAD, accuracy=301)
+        assert not redis_on.exists(ride_key, book_key)
+        assert forwarded == []
+        send(2, True, accuracy=299)
+        send(3, True, accuracy=300)
+        assert redis_on.exists(ride_key)
+        assert bool(redis_on.exists(book_key)) is (window != "closed")
+        keys = [key for key in (ride_key, book_key) if redis_on.exists(key)]
+        for key in keys:
+            redis_on.pexpire(key, 30_000)
+        cached = {key: redis_on.get(key) for key in keys}
+        for seq, accuracy in enumerate((301, None, True, -1, "299", float("nan"), float("inf")), start=4):
+            send(seq, False, accuracy=accuracy)
+        counter = f"af:tpc:{drv['id']}"
+        assert redis_on.get(counter) is None
+        # Плохая точность не скрывает скачок от прежнего антифрода на путях записи.
+        send(11, False, ON_ROAD, accuracy=301)
+        assert int(redis_on.get(counter)) == 1
+        # Валидная точность, но прыжок от той же последней принятой точки.
+        send(12, False, ON_ROAD, accuracy=0)
+        assert int(redis_on.get(counter)) == 2
+        assert cached == {key: redis_on.get(key) for key in keys}
+        assert all(0 < redis_on.pttl(key) <= 30_000 for key in keys)
+        assert len(forwarded) == (2 if window == "open" else 0)
+        assert all("seq" not in frame and "accuracy" not in frame for frame in forwarded)
+        if window == "record-only":
+            assert -2 * bid not in location.manager.active_connections
+
+        # Старый формат проходит, некорректный seq лишь отключает ответ.
+        for extra in ({}, {"seq": True}, {"seq": 0}, {"seq": 2**31}, {"seq": 1.0}):
+            ws.send_json({"type": "loc", "lat": SIBAY[0], "lng": SIBAY[1], **extra})
+        send(2**31 - 1, True, accuracy=0)
+        assert len(forwarded) == (8 if window == "open" else 0)
+
+    with client.websocket_connect(f"/ws/trip/{bid}/location") as ws:
+        ws.send_json({"type": "auth", "token": drv["token"]})
+        ws.send_json({"type": "loc", "lat": ON_ROAD[0], "lng": ON_ROAD[1], "seq": 1, "accuracy": 300})
+        assert ws.receive_json() == {"type": "location_quality", "seq": 1, "accepted": True}
+
+
+@pytest.mark.parametrize("driver", [False, True], ids=["closed-passenger", "driver-before-ride"])
+def test_trip_location_quality_outside_old_antifraud_scope(client, user_factory, redis_on, driver):
+    depart_in = timedelta(hours=3) if driver else timedelta(minutes=20)
+    drv, (pax,), _, (bid,) = _trip(
+        client, user_factory, "quality-no-count", ("Бурибай",), depart_in=depart_in,
+    )
+    user = drv if driver else pax
+    with client.websocket_connect(f"/ws/trip/{bid}/location") as ws:
+        ws.send_json({"type": "auth", "token": user["token"]})
+        for seq, point, accepted in ((1, SIBAY, True), (2, ON_ROAD, False), (3, SIBAY, True)):
+            ws.send_json({"type": "loc", "lat": point[0], "lng": point[1], "seq": seq, "accuracy": 300})
+            assert ws.receive_json() == {"type": "location_quality", "seq": seq, "accepted": accepted}
+    assert redis_on.get(f"af:tpc:{user['id']}") is None
+    assert redis_on.keys("livepos:*") == []
+
+
+def test_trip_location_quality_rejects_180_kmh_without_suspicion(client, user_factory, redis_on, monkeypatch):
+    drv, (_,), _, (bid,) = _trip(client, user_factory, "quality-180", ("Сибай",))
+    _status(client, drv, bid, "departed")
+    elapsed = 0.0
+    monkeypatch.setattr(location, "_measurement_clock", lambda: elapsed)
+    with client.websocket_connect(f"/ws/trip/{bid}/location") as ws:
+        ws.send_json({"type": "auth", "token": drv["token"]})
+        ws.send_json({"type": "loc", "lat": SIBAY[0], "lng": SIBAY[1], "seq": 1, "accuracy": 300})
+        assert ws.receive_json() == {"type": "location_quality", "seq": 1, "accepted": True}
+        previous = redis_on.get(f"livepos:booking:{bid}")
+        assert previous is not None
+        elapsed = location.haversine_km(*SIBAY, *ON_ROAD) * 3600 / 180
+        ws.send_json({"type": "loc", "lat": ON_ROAD[0], "lng": ON_ROAD[1], "seq": 2, "accuracy": 300})
+        assert ws.receive_json() == {"type": "location_quality", "seq": 2, "accepted": False}
+        assert redis_on.get(f"livepos:booking:{bid}") == previous
+        assert redis_on.get(f"af:tpc:{drv['id']}") is None
+
+
+def test_trip_location_quality_only_replies_to_sender(client, user_factory, redis_on):
+    drv, (pax,), _, (bid,) = _trip(client, user_factory, "quality-peer", ("Сибай",))
+    _status(client, drv, bid, "departed")
+    url = f"/ws/trip/{bid}/location"
+    with client.websocket_connect(url) as receiver:
+        receiver.send_json({"type": "auth", "token": drv["token"]})
+        receiver.send_json({"type": "loc", "lat": SIBAY[0], "lng": SIBAY[1], "seq": 1})
+        assert receiver.receive_json() == {"type": "location_quality", "seq": 1, "accepted": True}
+        with client.websocket_connect(url) as sender:
+            sender.send_json({"type": "auth", "token": pax["token"]})
+            sender.send_json({"type": "loc", "lat": ON_ROAD[0], "lng": ON_ROAD[1], "seq": 2, "accuracy": 301})
+            assert sender.receive_json() == {"type": "location_quality", "seq": 2, "accepted": False}
+            sender.send_json({"type": "loc", "lat": SIBAY[0], "lng": SIBAY[1], "seq": 3, "accuracy": 300})
+            assert sender.receive_json() == {"type": "location_quality", "seq": 3, "accepted": True}
+            assert receiver.receive_json() == {
+                "type": "loc", "role": "passenger", "lat": SIBAY[0], "lng": SIBAY[1],
+                "bearing": None, "ts": None,
+            }
+
+    stranger = user_factory("Quality outsider")
+    with client.websocket_connect(url) as ws:
+        ws.send_json({"type": "auth", "token": stranger["token"]})
+        ws.send_json({"type": "loc", "lat": SIBAY[0], "lng": SIBAY[1], "seq": 1})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 1008
+
+
 # ── Порядок выбора точки (находка 4) ──
 
 def test_a_booking_point_beats_a_fresher_ride_point(client, user_factory, redis_on):

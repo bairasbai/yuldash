@@ -28,6 +28,10 @@ from ..visibility import LIVE_GEO_LEAD_HOURS, pre_boarding_until, trip_is_live
 
 router = APIRouter(tags=["location"])
 
+TRIP_LOCATION_MAX_KMH = 160.0
+TRIP_LOCATION_MAX_ACCURACY_M = 300
+LOCATION_MAX_SEQ = 2**31 - 1
+
 # Namespace ключей ConnectionManager для такси-трека (B7a-3): не пересекается ни с чатом
 # (booking_id > 0), ни с трек-каналами брони (-bid*2 / -bid*2-1 — малые по модулю),
 # ни с MAP_FEED_KEY (=2_000_000_000).
@@ -43,6 +47,7 @@ PARCEL_LOC_ACTIVE = ("accepted", "in_transit")
 # в столько секунд. Раньше база спрашивалась на каждый кадр (раз в 5–10 с, часами), см. `_Пора`.
 PRE_TRIP_RECHECK_SEC = 30
 _monotonic = time.monotonic   # отдельным именем — чтобы тест мог двигать часы, не трогая asyncio
+_measurement_clock = time.monotonic
 _wall = time.time             # стенные часы закрытия окна остановки — тоже отдельным именем для тестов
 
 # Канал пассажира B (18.10.2026): как часто его сокет сам смотрит, где машина, если водитель открыл
@@ -408,6 +413,13 @@ class _Пора:
         return self._да
 
 
+def _trip_location_has_valid_accuracy(payload: dict) -> bool:
+    if "accuracy" not in payload:
+        return True
+    accuracy = payload["accuracy"]
+    return type(accuracy) in (int, float) and 0 <= accuracy <= TRIP_LOCATION_MAX_ACCURACY_M
+
+
 @router.websocket("/ws/trip/{booking_id}/location")
 async def trip_location(websocket: WebSocket, booking_id: int):
     """Токен — первым сообщением {"type":"auth","token":...} (как в чате; query-string не берём).
@@ -495,12 +507,9 @@ async def trip_location(websocket: WebSocket, booking_id: int):
                 payload = json.loads(data)
             except (json.JSONDecodeError, ValueError):
                 continue   # битый кадр — игнор, соединение не роняем
-            if payload.get("type") == "loc":
+            if isinstance(payload, dict) and payload.get("type") == "loc":
                 lat = payload.get("lat")
                 lng = payload.get("lng")
-                if not _is_point(lat, lng):
-                    continue
-                payload["bearing"] = _bearing(payload.get("bearing"))   # дальше — только число 0..360 или None
                 # Перепроверка ~раз в ~2 мин: токен не отозван/не заблокирован И поездка ещё активна.
                 # Иначе стрим лил бы гео в завершённую/отменённую бронь или у заблокированного — утечка.
                 msgs += 1
@@ -519,42 +528,43 @@ async def trip_location(websocket: WebSocket, booking_id: int):
                 # для ссылки близкому не пишем (`trip_is_live`). Канал не рвём — экран поездки можно
                 # открыть заранее, и точки пойдут сами, как только станет пора. База при этом
                 # спрашивается не на каждый кадр, а раз в `PRE_TRIP_RECHECK_SEC` или по толчку «Выехал».
-                if not пора.наступила():
-                    if пора.кончилась:
-                        await websocket.close(code=1008, reason=пора.причина)
-                        break
-                    # Окно ЭТОЙ брони закрыто (пассажирка дальше по маршруту), а рейс уже идёт:
-                    # точку водителя кладём только в ключ рейса. Его читают проверка «Подъезжаю» по
-                    # другим броням (A1) и — с 24.10.2026 — `driver_point_for_booking`, только по
-                    # правилам ДРУГОЙ брони (её окно, блокировки, срок до посадки). Пассажирке этой
-                    # брони по каналу не пересылаем, в кэш этой брони не пишем.
-                    if role == "driver" and _рейс_идёт(depart_at) and guard.ok(float(lat), float(lng)):
-                        ride_driver_set(ride_id, lat, lng, payload.get("bearing"))
-                    continue
+                is_live = пора.наступила()
+                if пора.кончилась:
+                    await websocket.close(code=1008, reason=пора.причина)
+                    break
                 if пора.только_запись:
-                    # Блокировка «в пути» (`_пишем_без_пересылки`): водитель больше не принимает точку
-                    # пассажирки — снимаем его с приёма на первом же кадре после блокировки.
                     manager.disconnect(recv_key, websocket)
-                # Анти-телепорт (B8-3): скорость > 200 км/ч от прошлой точки → кадр игнорируем
-                # (счётчик подозрительности копится), соединение честного юзера не рвём.
-                if not guard.ok(float(lat), float(lng)):
-                    continue
-                if role == "driver":
-                    # Live-ссылка близкому (B7c): последняя позиция машины → Redis (TTL ~2 мин),
-                    # публичный /t/{token}/state.json читает её. В БД/лог координаты НЕ пишем.
-                    livepos_set("booking", booking_id, lat, lng, payload.get("bearing"))
-                    if _рейс_идёт(depart_at):
-                        ride_driver_set(ride_id, lat, lng, payload.get("bearing"))   # «Подъезжаю» (A1) и другие брони рейса
-                if пора.только_запись:
-                    continue   # записали для ссылки близким и SOS — по каналу никому из двоих не пересылаем
-                await manager.broadcast(send_key, {   # в inbox ДРУГОГО участника (не себе)
-                    "type": "loc",
-                    "role": role,
-                    "lat": lat,
-                    "lng": lng,
-                    "bearing": payload.get("bearing"),
-                    "ts": payload.get("ts"),
-                })
+
+                write_ride = role == "driver" and _рейс_идёт(depart_at)
+                # Качество измерения не зависит от окна. Счётчик антифрода по-прежнему
+                # работает для открытого окна и для записи водителя в общий ключ рейса.
+                accepted = _is_point(lat, lng) and guard.ok(
+                    float(lat), float(lng), _measurement_clock(),
+                    quality_limit_kmh=TRIP_LOCATION_MAX_KMH,
+                    valid_measurement=_trip_location_has_valid_accuracy(payload),
+                    count_teleports=is_live or write_ride,
+                )
+                if accepted:
+                    bearing = _bearing(payload.get("bearing"))
+                    if role == "driver":
+                        if is_live:
+                            livepos_set("booking", booking_id, lat, lng, bearing)
+                        # У закрытой брони пишем только в общий ключ рейса для других броней.
+                        if write_ride:
+                            ride_driver_set(ride_id, lat, lng, bearing)
+                    if is_live and not пора.только_запись:
+                        await manager.broadcast(send_key, {
+                            "type": "loc",
+                            "role": role,
+                            "lat": lat,
+                            "lng": lng,
+                            "bearing": bearing,
+                            "ts": payload.get("ts"),
+                        })
+                # Ответ отправителю описывает только качество точки.
+                seq = payload.get("seq")
+                if type(seq) is int and 1 <= seq <= LOCATION_MAX_SEQ:
+                    await websocket.send_json({"type": "location_quality", "seq": seq, "accepted": accepted})
     except WebSocketDisconnect:
         pass
     finally:

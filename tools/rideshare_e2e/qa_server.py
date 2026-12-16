@@ -79,6 +79,26 @@ else:
     pg_name = None
 
 
+PILOT_ORDER = {
+    "Сибай": 0,
+    "Мукасово 1-е (Баймакский р-н)": 1,
+    "Мукасово 2-е (Баймакский р-н)": 1,
+    "Ахмерово (Баймакский р-н)": 2,
+    "1-е Туркменево (Баймакский р-н)": 3,
+    "2-е Туркменево (Баймакский р-н)": 3,
+    "Большебасаево (Баймакский р-н)": 4,
+    "Исянбетово (Баймакский р-н)": 4,
+    "Кусеево (Баймакский р-н)": 5,
+}
+pilot_route_order = os.environ.get("RSACC_PILOT_ROUTE_ORDER") == "1"
+if pilot_route_order:
+    # Synthetic positions. Named branches use their junction's rank.
+    settings.rideshare_pilot_only = True
+    settings.rideshare_pilot_stop_order = PILOT_ORDER
+    if settings.rideshare_pilot_second_enabled:
+        raise RuntimeError("The first-corridor stand requires the second corridor to be disabled")
+
+
 def verify_postgres(connection):
     name, address, port_number = connection.execute(text(
         "SELECT current_database(), host(inet_server_addr()), inet_server_port()"
@@ -161,6 +181,8 @@ def qa_stand():
     return {
         "run_id": run_id, "database": str(database), "sms": "mock",
         **({"postgres_database": pg_name} if pg_name else {}),
+        **({"pilot_stop_order": PILOT_ORDER, "pilot_second_enabled": settings.rideshare_pilot_second_enabled}
+           if pilot_route_order else {}),
         "external": "blocked", "telegram_mock": bool(telegram_secret), "bank_mock": bool(bank_control_key),
     }
 

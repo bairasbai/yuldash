@@ -9,6 +9,7 @@ internal fun com.yuldash.app.data.RideDto.toUiRide(): Ride = Ride(
     departAtIso = departAt, stopBoardingMinutes = stopBoardingMinutes,
     hasDeparted = hasDeparted, boardingClosed = boardingClosed, seatReview = seatReview,
     directBookingPolicyV52 = directBookingPolicyV52,
+    bookingTiming = bookingTiming,
     boardingAssistanceAvailable = boardingAssistanceAvailable,
     travelerCountAvailable = travelerCountAvailable,
     canCloseDetourRequests = canCloseDetourRequests,
@@ -17,6 +18,10 @@ internal fun com.yuldash.app.data.RideDto.toUiRide(): Ride = Ride(
     canEditStops = canEditStops,
     canPriceNewBookingsOnly = canPriceNewBookingsOnly,
     canReschedule = canReschedule,
+    seriesManaged = seriesManaged,
+    hasBookings = hasBookings,
+    codriver = codriver,
+    codriverCrewVersion = codriverCrewVersion,
     driverId = driverId,
     driver = driverName,   // пусто оставляем; двуязычный дефолт «Водитель»/«Йөрөтөүсе» — на слое отрисовки через appText
     driverAvatar = driverAvatar,

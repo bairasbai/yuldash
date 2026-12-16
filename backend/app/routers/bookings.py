@@ -27,12 +27,23 @@ from ..driver_pay_settings import methods_for_driver, passenger_ride, require_dr
 from ..errors import herr
 from ..features import guard_delivery_ride, guard_rideshare
 from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
-from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT, cancel_reason_text
+from ..cancel_reason_text import (
+    DETOUR_DRIVER_REFUSAL_CANCEL_REASON, DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON, cancel_reason_text,
+)
+from ..rideshare_detour_shortfall_cancel import (
+    SHORTFALL_FINAL_REFUSALS, read_terms_under_locks, replay_shortfall_refusal, shortfall_cancel_refusal,
+)
 from ..geo import snapshot_cached
 from ..ride_stops import VILLAGE_KINDS, canonical_stop, is_end, is_start, parse_stops, pickup_of, ride_has_stops_raw
+from ..rideshare_participation import (
+    lock_personal_commitments, require_available_for_another_ride, require_codriver_consent,
+    require_existing_codriver_clearance,
+)
+from ..rideshare_codriver_views import private_crew_cards
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
 from ..security import current_user, gen_otp, normalize_guardian_phone
+from ..schemas import CodriverPublicOut
 from ..logs import log
 from ..visibility import (LIVE_GEO_LEAD_HOURS, PROBLEM_REPORT_WINDOW, booking_contacts_open, cancelled_in_transit,
                           completed_booking_contacts_deadline, transit_cancel_car_open)
@@ -352,6 +363,8 @@ class BookIn(BaseModel):
     # RS-02 Б: цена ЗА МЕСТО на своём участке, которую клиент видел. Не сошлась с текущей —
     # 409 price_changed. Старый клиент без неё — бронь по актуальной цене участка под замком.
     expected_price: Optional[int] = None
+    expected_booking_mode: Optional[Literal["instant", "manual"]] = None
+    expected_codriver_version: StrictInt | None = Field(default=None, ge=0)
     # RS-03 А: точное место встречи/высадки по желанию (точка на карте, ориентир, пояснение).
     # Не прислали — как раньше (место = остановка/начало/конец). Проверка — до списания мест.
     meeting: Optional[meeting_points.MeetingIn] = None
@@ -464,6 +477,8 @@ def _front_seat_is_taken(session: Session, ride_id: int) -> bool:
 
 class BookingDetailsOut(BaseModel):
     booking_id: int
+    codriver: CodriverPublicOut | None = None
+    codriver_crew_version: int | None = None
     traveler_count: int | None = None
     baggage_seats: int | None = None
     ride_id: int
@@ -694,6 +709,11 @@ def book(body: BookIn, user: User = Depends(current_user), session: Session = De
     return idempotency.execute(session, user.id, command, lambda: _book(body, user, session, keyed=True))
 
 
+def _needs_review(body: BookIn) -> bool:
+    return bool(body.large_baggage or body.route_detour or body.minor_passenger or
+                body.traveler_name is not None or isinstance(body, AssistedBookIn))
+
+
 def _booking_result(session, booking, ride, user_id, keyed):
     if keyed:
         return idempotency.booking_applied(session, booking, ride, user_id)
@@ -727,6 +747,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     if body.seats < 1:
         raise herr(400, "Количество мест должно быть больше 0", "Урын һаны 0-дан күберәк булырға тейеш")
     # FOR UPDATE: блокируем строку поездки на время транзакции → нет овербукинга при гонке.
+    lock_roster = settings.rideshare_codriver_enabled
+    if lock_roster:
+        ride_reschedule.lock_sqlite_ride(session, body.ride_id)
     ride = session.exec(select(Ride).where(Ride.id == body.ride_id).with_for_update()
                         .execution_options(populate_existing=True)).first()
     if not ride or ride.status != RideStatus.active:
@@ -784,6 +807,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         guard_rideshare(ride.category)
         rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
         ride_seats.require_open_boarding(ride)
+        if body.route_detour:
+            rideshare_detour.require_new_passenger_detour(body.traveler_name)
     if keyed and existing is None:
         guard_delivery_ride(ride.category)
     if existing is None:
@@ -807,6 +832,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
                                              stop_name=dropoff_stop or "", user_id=user.id, entry=entry,
                                              skip_moderation=keyed)
     if not keyed and (body.meeting is not None or body.alighting is not None):
+        if lock_roster:
+            ride_reschedule.lock_sqlite_ride(session, body.ride_id)
         ride = session.exec(select(Ride).where(Ride.id == body.ride_id)
                             .with_for_update().execution_options(populate_existing=True)).first()
         if not ride or ride.status != RideStatus.active:
@@ -836,9 +863,12 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight)
         return _booking_result(session, repeat, ride, user.id, keyed)
     if body.route_detour:
+        # В старом запросе модерация могла освободить замок и изменить найденную бронь.
+        rideshare_detour.require_new_passenger_detour(body.traveler_name)
         rideshare_detour.require_requests_open(ride)
     guard_rideshare(ride.category)
     ride_seats.require_open_boarding(ride)
+    require_codriver_consent(session, ride, user.id, body.expected_codriver_version)
     if not keyed:
         guard_delivery_ride(ride.category)
         _require_current_booking_terms(ride, body.expected_terms_version)
@@ -851,12 +881,19 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         raise herr(409, "Просьба о помощи при посадке пока недоступна.",
                    "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.", code="booking_boarding_assistance_unavailable")
     booking_time = utcnow()
-    passenger_needs_review = (body.large_baggage or body.route_detour or body.minor_passenger or
-                              body.traveler_name is not None or boarding_assistance)
+    passenger_needs_review = _needs_review(body)
+    if (body.expected_booking_mode is not None and
+            body.expected_booking_mode != ride_booking_policy.booking_mode(
+                ride, booking_time, passenger_needs_review=passenger_needs_review)):
+        raise ride_booking_policy.mode_changed(ride, booking_time, passenger_needs_review=passenger_needs_review)
     requires_manual = policy_enabled and ride_booking_policy.needs_manual_confirmation(
         ride, booking_time, passenger_needs_review=passenger_needs_review,
     )
     manual_until = ride_booking_policy.manual_request_deadline(ride, pickup_stop, booking_time, entry) if requires_manual else None
+    personal_reservation = manual_until is None and body.traveler_name is None
+    if personal_reservation:
+        lock_personal_commitments(session, user.id)
+        require_available_for_another_ride(session, user.id)
     instant = policy_enabled and not requires_manual
     # RS-02 Б: цена за место на СВОЁМ участке, которую человек видел перед бронью, — сверяем
     # с актуальной под тем же замком, до любого списания мест.
@@ -967,6 +1004,12 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if body.minor_passenger:
             booking_constraints.append(Ride.no_minors.is_(False))
     while True:
+        if body.expected_booking_mode is not None:
+            mode_checked_at = utcnow()
+            if body.expected_booking_mode != ride_booking_policy.booking_mode(
+                ride, mode_checked_at, passenger_needs_review=passenger_needs_review,
+            ):
+                raise ride_booking_policy.mode_changed(ride, mode_checked_at, passenger_needs_review=passenger_needs_review)
         require_driver_method(session, ride, pay_method)
         no_other_booking = ~select(Booking.id).where(
             Booking.ride_id == body.ride_id, Booking.passenger_id == user.id,
@@ -981,6 +1024,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
             break
         if not keyed:
             session.rollback()
+            if lock_roster:
+                ride_reschedule.lock_sqlite_ride(session, body.ride_id)
         # SQLite не держит FOR UPDATE: другой запрос того же пассажира мог уже
         # записать бронь между чтением existing и UPDATE. Проверяем после отката,
         # не создавая вторую бронь и уведомление. Условие UPDATE проверяется под
@@ -1007,6 +1052,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         if requires_manual and ride.actual_departed_at is not None:
             raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
         _guard_other_traveler(ride, body)
+        require_codriver_consent(session, ride, user.id, body.expected_codriver_version)
+        if personal_reservation:
+            lock_personal_commitments(session, user.id)
+            require_available_for_another_ride(session, user.id)
         if body.expected_terms_version is not None or body.traveler_name is not None:
             # The client approved this contract. The prepared booking belongs to the same version.
             _require_current_booking_terms(ride, checked_version)
@@ -1205,8 +1254,12 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # пауза). Живую бронь не считаем вовсе — её детали опрашивают по ходу поездки, лишние запросы ни к чему.
     rateable = booking_rating_open(booking, ride, user.id)
     my_rating = _my_rating_of(session, booking.id, user.id) if rateable else None
+    show_crew = booking.status != BookingStatus.cancelled or transit_cancel_car_open(booking)
+    crew_fields = private_crew_cards(session, [ride.id]).get(ride.id, {}) if show_crew else {}
     return {
         "booking_id": booking.id,
+        "codriver": crew_fields.get("codriver"),
+        "codriver_crew_version": crew_fields.get("codriver_crew_version"),
         "ride_id": ride.id,
         "role": "driver" if ride.driver_id == user.id else "passenger",
         "status": booking.status.value if hasattr(booking.status, "value") else booking.status,
@@ -1580,9 +1633,9 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     если он забывал нажать «Завершить», бронь висела активной, а места поездки не освобождались)."""
     get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
     booking, ride = get_booking(session, booking_id, user)
-    if body.status == "arriving" and not keyed and ride.driver_id == user.id:
-        # The fallback acceptance clears arrival evidence for the former pickup.
-        # Both paths must read the pickup and record their changes under Ride → Booking.
+    if body.status in ("arriving", "departed") and not keyed and ride.driver_id == user.id:
+        # Fallback and shortfall cancellation may change the pickup or close the booking.
+        # Read the current booking under the same locks before advancing the phase.
         ride_reschedule.lock_sqlite_ride(session, ride.id)
         booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
@@ -1608,7 +1661,9 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         if booking.status == BookingStatus.pending and not ride_seats.holds_seat(booking):
             raise herr(409, "Сначала подтверди заявку.", "Тәүҙә заявканы раҫла.",
                        code="manual_booking_not_confirmed")
-        rideshare_detour.require_completion(booking)
+        review_unanswered = rideshare_detour_cases.can_review_at_completion(booking, ride)
+        if not review_unanswered:
+            rideshare_detour.require_completion(booking)
         # Только начавшаяся поездка, иначе поддельное завершение рисовало бы бейдж доверия.
         if ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
@@ -1616,12 +1671,17 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
                        code="trip_not_started" if keyed else None)
         # Решение принимает БД, а не прочитанный выше ORM-объект: другой запрос уже мог
         # завершить или отменить бронь. Побочные действия выполняет только выигравший переход.
+        now = utcnow()
         moved = session.execute(update(Booking).where(
             Booking.id == booking.id,
             Booking.status.notin_((BookingStatus.done, BookingStatus.cancelled)),
             Booking.schedule_offer_state.is_distinct_from("pending"),
-        ).values(status=BookingStatus.done, done_at=utcnow(), driver_phase="",
+        ).values(status=BookingStatus.done, done_at=now, driver_phase="",
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
+        case_notices = []
+        if moved and review_unanswered:
+            session.refresh(booking)
+            case_notices = rideshare_detour_cases.stage_completion_cases(session, booking, ride, now)
         if not keyed:
             session.commit()
         session.refresh(booking)
@@ -1631,11 +1691,14 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
                     return idempotency.booking_applied(session, booking, ride, user.id)
                 return {"ok": True, "status": "done"}
             raise herr(409, "Поездка не активна", "Сәфәр актив түгел", code="trip_inactive" if keyed else None)
+        def after_commit():
+            for notice in case_notices:
+                send_recorded_notification(session, notice)
+            _notify_driver_done(session, booking, ride)
+
         if keyed:
-            return idempotency.booking_applied(
-                session, booking, ride, user.id, after_commit=lambda: _notify_driver_done(session, booking, ride),
-            )
-        _notify_driver_done(session, booking, ride)
+            return idempotency.booking_applied(session, booking, ride, user.id, after_commit=after_commit)
+        after_commit()
         return {"ok": True, "status": "done"}
     # «выехал/подъезжает» бессмысленны на мёртвой броне — иначе push «Водитель выехал» по отменённой/завершённой.
     if booking.status in (BookingStatus.cancelled, BookingStatus.done):
@@ -2172,6 +2235,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         raise herr(403, "Недоступно", "Мөмкин түгел")
     if ride.actual_departed_at is not None:
         raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
+    require_existing_codriver_clearance(session, ride, booking.passenger_id)
     now = utcnow()
     manual_until = booking.manual_request_expires_at
     predicates = [
@@ -2183,6 +2247,12 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     if manual_until is not None:
         if now >= manual_until or ride.status != RideStatus.active:
             raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
+        if booking.traveler_name is None:
+            lock_personal_commitments(session, booking.passenger_id)
+            require_available_for_another_ride(session, booking.passenger_id)
+            now = utcnow()
+            if now >= manual_until:
+                raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
         if booking.front_seat and (not ride.front_seat_available or _front_seat_is_taken(session, ride.id)):
             raise herr(409, *FRONT_SEAT_TAKEN, code="front_seat_taken")
         if not ride_seats.take(
@@ -2301,6 +2371,40 @@ def preview_booking_cancel(booking_id: int, user: User = Depends(current_user), 
     return _cancel_preview(booking, ride, user.id, utcnow())
 
 
+class DetourShortfallCancelIn(BaseModel):
+    terms_key: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
+@router.get("/bookings/{booking_id}/detour/shortfall/cancel-preview")
+def preview_detour_shortfall_cancel(
+    booking_id: int, response: Response, user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
+    terms_key = read_terms_under_locks(session, ride, booking, user.id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"terms_key": terms_key, "consequence": "no_penalty"}
+
+
+@router.post("/bookings/{booking_id}/commands/v1/cancel-detour-shortfall",
+             response_model=meeting_points.BookingPublicOut, dependencies=[Depends(idempotency.require_wire_command)])
+def cancel_detour_shortfall(
+    booking_id: int, body: DetourShortfallCancelIn, background: BackgroundTasks, response: Response,
+    user: User = Depends(current_user), session: Session = Depends(get_session),
+    keyed_body: idempotency.KeyedBody = None,
+):
+    command = keyed_body.command(idempotency.Scope.BOOKING_DETOUR_SHORTFALL_CANCEL, booking_id, body)
+    response.headers["Cache-Control"] = "no-store"
+    return idempotency.execute(
+        session, user.id, command,
+        lambda: _cancel_booking(
+            booking_id, None, user, session, attempts=3, background=background, keyed=True,
+            detour_shortfall_key=body.terms_key,
+        ),
+        final_refusals=SHORTFALL_FINAL_REFUSALS, rejected_response=replay_shortfall_refusal,
+    )
+
+
 @router.post("/bookings/{booking_id}/commands/v1/cancel", response_model=meeting_points.BookingPublicOut,
              dependencies=[Depends(idempotency.require_wire_command)])
 @router.post("/bookings/{booking_id}/cancel", response_model=meeting_points.BookingPublicOut)
@@ -2325,13 +2429,16 @@ def cancel_booking(booking_id: int, background: BackgroundTasks, body: Optional[
 
 
 def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, session: Session, *, attempts: int,
-                    background: Optional[BackgroundTasks] = None, keyed: bool = False):
+                    background: Optional[BackgroundTasks] = None, keyed: bool = False,
+                    detour_shortfall_key: str | None = None, detour_driver_refusal: bool = False):
     """Отмена поездки пассажиром или водителем. Места возвращаются в поездку.
     B8-8 («увод мимо приложения»): отмена ПОСЛЕ открытия контакта (бронь подтверждена —
     телефон виден — или в чате уже переписывались) помечается contact_then_cancel —
     только сигнал в админ-пульс, честных не наказываем."""
     get_booking = lock_booking_and_ride_for_user if keyed else booking_and_ride_for_user
     booking, ride = get_booking(session, booking_id, user)
+    if detour_shortfall_key is not None and detour_shortfall_key != read_terms_under_locks(session, ride, booking, user.id):
+        raise shortfall_cancel_refusal(409, "detour_shortfall_cancel_changed")
     emergency = body.detour_emergency if body is not None else None
     if emergency is not None:
         rideshare_detour.require_emergency_driver(user.id == ride.driver_id)
@@ -2407,6 +2514,10 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         причина_код = emergency_reason or (_reason if _reason != "driver_declined" else ("other" if not declined else None))
         if ride_reschedule.pending(booking) and user.id == booking.passenger_id:
             причина_код = ride_reschedule.EXPIRED if schedule_state == "expired" else ride_reschedule.DECLINED
+        if detour_shortfall_key is not None:
+            причина_код = DETOUR_SHORTFALL_CANCEL_REASON
+        if detour_driver_refusal:
+            причина_код = DETOUR_DRIVER_REFUSAL_CANCEL_REASON
         replacement = (rideshare_replacement.capture(booking, ride, when)
                        if user.id == ride.driver_id and _raw_reason != "no_show" else None)
         changed = session.execute(update(Booking).where(
@@ -2414,7 +2525,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             Booking.schedule_offer_version.is_not_distinct_from(booking.schedule_offer_version),
             Booking.schedule_offer_state.is_not_distinct_from(booking.schedule_offer_state),
         ).values(
-            status=BookingStatus.cancelled, cancelled_at=when, contact_then_cancel=contact_opened,
+            status=BookingStatus.cancelled, cancelled_at=when,
+            contact_then_cancel=contact_opened and not detour_driver_refusal,
             cancel_reason="driver_declined" if declined else причина_код,
             decline_reason=причина_код if declined else None,
             schedule_offer_state=schedule_state,
@@ -2435,7 +2547,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             if attempts <= 1:
                 raise herr(409, "Бронь уже изменилась — обнови экран", "Бронь үҙгәргән инде — экранды яңырт")
             return _cancel_booking(booking_id, body, user, session, attempts=attempts - 1,
-                                   background=background, keyed=keyed)
+                                   background=background, keyed=keyed, detour_shortfall_key=detour_shortfall_key,
+                                   detour_driver_refusal=detour_driver_refusal)
         disruption_notice = (rideshare_disruption.record(session, booking, ride, when)
                              if driver and emergency_reason is None else None)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;

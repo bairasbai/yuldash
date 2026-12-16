@@ -53,6 +53,7 @@ def features_state() -> dict:
     Флаги берутся из настроек, без городов (такси по городам уточняет /instant/availability)."""
     return {
         "rides": bool(settings.rideshare_enabled),
+        "rideshare_codriver": bool(settings.rideshare_enabled and settings.rideshare_codriver_enabled),
         "taxi": bool(settings.taxi_enabled),
         "courier": bool(settings.courier_enabled),
         "parcels": bool(settings.parcels_enabled),

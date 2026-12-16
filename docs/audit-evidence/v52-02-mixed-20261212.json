@@ -1,0 +1,104 @@
+{
+  "commit": "6f8a43ea0772b2616d7eb2bc68a93c9c44190689",
+  "baseline_plan": "132e3c262c313ee53195fbab3d44a03ebd657b88",
+  "run_id": "ee402210286a4864ad7ad57cf84dd263",
+  "condition": "V52-02 V5.5 §04.1 and §08 selected date/save/readback",
+  "real_api": "127.0.0.1:47000",
+  "backend": "one isolated SQLite database for both pairs",
+  "android": {
+    "apk_sha256": {
+      "com.yuldash.app": "c11b469f163a21addcbe357d11558f467c9d81f0f196cf37d8675967d3a3f3a3",
+      "com.yuldash.app.test": "315230d8b173da46ae77eaa5560ea8ea789ed5e9aacb77d2ee9758a96f20a928"
+    },
+    "mode": "production Compose components in test Activity; real API, no mock HTTP",
+    "instrumentation": "1 PASS for passenger A and 1 PASS for driver B"
+  },
+  "pwa": {
+    "passenger_b": {
+      "ride_id": 3,
+      "local_day": "2026-12-22",
+      "pickup": "00:15",
+      "dropoff": "01:00",
+      "timing": "fits",
+      "checks": [
+        {
+          "deadline": "00:10",
+          "status": "no_offer"
+        },
+        {
+          "deadline": "02:00",
+          "status": "available"
+        }
+      ],
+      "detail_path": "/rides/3"
+    },
+    "mode": "built app in separate Chromium browser contexts",
+    "index_sha256": "5a30951484730ac5b8816e4e2c67340a204ac9e4eee925a5ea7c35185f5b85e1",
+    "driver_a": {
+      "chosen_id": 1,
+      "unchanged_id": 2,
+      "previous": "2026-12-14T23:45",
+      "rescheduled": "2026-12-15T00:15",
+      "series_dates_visible": true,
+      "companion_has_bookings": true,
+      "companion_terms_unchanged": true,
+      "response_status": 200
+    }
+  },
+  "database_checks": {
+    "A": {
+      "driver": "pwa",
+      "passenger": "android",
+      "changed_id": 1,
+      "before_departure_utc": "2026-12-14T18:45:00",
+      "after_departure_ufa": "2026-12-14T22:15:00+03:00",
+      "changed_terms_version": [
+        0,
+        1
+      ],
+      "untouched_id": 2,
+      "untouched_departure_utc": "2026-12-18T18:45:00",
+      "untouched_terms_version": 1,
+      "untouched_booking_id": 1,
+      "untouched_booking_status": "confirmed",
+      "published_ride_count": 2,
+      "passenger_return_requests_after_write": 2
+    },
+    "B": {
+      "driver": "android",
+      "passenger": "pwa",
+      "changed_id": 3,
+      "before_departure_utc": "2026-12-21T18:45:00",
+      "after_departure_ufa": "2026-12-21T22:15:00+03:00",
+      "changed_terms_version": [
+        0,
+        1
+      ],
+      "untouched_id": 4,
+      "untouched_departure_utc": "2026-12-25T18:45:00",
+      "untouched_terms_version": 1,
+      "untouched_booking_id": 2,
+      "untouched_booking_status": "confirmed",
+      "published_ride_count": 2,
+      "passenger_return_requests_after_write": 2
+    }
+  },
+  "test_sources": [
+    {
+      "file": "check-pwa.cjs",
+      "sha256": "f0ca2df5a01023229a6513f9b0ccb988937a19394416c6056f66cb89be119ea0"
+    },
+    {
+      "file": "run-stand.py",
+      "sha256": "9cf8ff473d1906ba373d5c9a3d5073691ffb0cce620235c435735b7a7193dc16"
+    },
+    {
+      "file": "V5202MixedLiveInstrumentedTest.kt",
+      "sha256": "d8bdfbb5fbd46896f1aee91f7d30f0cd8e8728ace0c2b1f7593013e337e7379e"
+    },
+    {
+      "file": "verify-db.py",
+      "sha256": "56ea8a5bda9bbd95edcf4c71139de2ec1a4c454166a6dc57f6998bbc887eb0a0"
+    }
+  ]
+}

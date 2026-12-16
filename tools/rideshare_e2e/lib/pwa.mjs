@@ -85,6 +85,29 @@ export async function hasText(page, text) {
   return (await page.getByText(text).filter({ visible: true }).count()) > 0;
 }
 
+/** Finish local SMS sign-in on the current page, preserving its return state. */
+export async function pwaSmsLoginFromScreen(page, { firstName, phone }) {
+  const sms = page.getByRole("button", { name: /Войти по номеру телефона|Телефон номеры аша инеү/ });
+  await sms.click({ timeout: 12000 });
+  await page.getByRole("textbox", { name: /Номер телефона|Телефон номеры/ }).fill(phone);
+  const [reply] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.url() === process.env.VITE_API_BASE.replace(/\/+$/, "") + "/auth/request-code" &&
+      response.request().method() === "POST"
+    ),
+    page.getByRole("button", { name: /Получить код|Код алыу/ }).click(),
+  ]);
+  const code = (await reply.json()).dev_code;
+  if (reply.status() !== 200 || typeof code !== "string" || !/^\d{6}$/.test(code)) {
+    throw new Error("The local mock SMS did not issue a code");
+  }
+  const name = page.getByRole("textbox", { name: /^(Имя|Исем)$/ });
+  if (await name.isVisible()) await name.fill(firstName);
+  await page.getByRole("textbox", { name: /Код из SMS|SMS коды/ }).fill(code);
+  await page.getByRole("button", { name: /^(Войти|Инеү)$/ }).click();
+  await page.waitForURL((url) => !/login|onboarding|intro/.test(String(url)), { timeout: 30000 });
+}
+
 /** Real first-run path through onboarding and into the selected local login method. */
 export async function pwaLogin(page, { role = "passenger", telegramId, firstName, phone, lang = "ru", method = "telegram" }) {
   if (method !== "sms" && method !== "telegram") throw new Error("Unknown local PWA login method");
@@ -108,27 +131,9 @@ export async function pwaLogin(page, { role = "passenger", telegramId, firstName
     await page.goto(PWA + "/login", { waitUntil: "domcontentloaded" });   // intro already seen as a guest
   }
   await page.waitForURL(/login/, { timeout: 20000 });
-  const sms = page.getByRole("button", { name: /Войти по номеру телефона|Телефон номеры аша инеү/ });
   const telegram = page.getByRole("button", { name: /Telegram/ }).filter({ visible: true }).first();
   if (method === "sms") {
-    await sms.waitFor({ timeout: 12000 });
-    await sms.click();
-    await page.getByRole("textbox", { name: /Номер телефона|Телефон номеры/ }).fill(phone);
-    const requestCode = page.waitForResponse((response) =>
-      response.url() === process.env.VITE_API_BASE.replace(/\/+$/, "") + "/auth/request-code" &&
-      response.request().method() === "POST",
-    );
-    await page.getByRole("button", { name: /Получить код|Код алыу/ }).click();
-    const reply = await requestCode;
-    const code = (await reply.json()).dev_code;
-    if (reply.status() !== 200 || typeof code !== "string" || !/^\d{6}$/.test(code)) {
-      throw new Error("The local mock SMS did not issue a code");
-    }
-    const name = page.getByRole("textbox", { name: /^(Имя|Исем)$/ });
-    if (await name.isVisible()) await name.fill(firstName);
-    await page.getByRole("textbox", { name: /Код из SMS|SMS коды/ }).fill(code);
-    await page.getByRole("button", { name: /^(Войти|Инеү)$/ }).click();
-    await page.waitForURL((url) => !/login|onboarding|intro/.test(String(url)), { timeout: 30000 });
+    await pwaSmsLoginFromScreen(page, { firstName, phone });
     log("pwa.login", { role, url: page.url() });
     return;
   }

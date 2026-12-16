@@ -1,0 +1,65 @@
+{
+  "requirement": "V52-04",
+  "rule": 2,
+  "plan": "V5.5 §03, V5.2 §12.12 В",
+  "scope": "Серверная проверка действий при доказанном недоборе и запрета нового согласия за другого",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "backend": "c8ef1002e22ce81aa98299746cf837e1b904e39c",
+  "backend_tree": "08c54c6620d564ce6240bf65cd1da2274d3be646",
+  "postgres": {
+    "passed": 1276,
+    "skipped": 17,
+    "migration_head": "ej_detour_rules_and_review",
+    "report": {
+      "path": "test-results/v5204-local-20261213-qa/duty-rule2-integrated-pg-2/pytest.log",
+      "sha256": "c423d70d9dd1825089a8e412b750fb7a9db1ac05b70b5b453710983e74247485"
+    },
+    "exit": {
+      "path": "test-results/v5204-local-20261213-qa/duty-rule2-integrated-pg-2/pytest-exit.log",
+      "sha256": "116ec9c781c360096363fcd6fb659338a04d4962155cc6f3ee157ae478e08313"
+    },
+    "migration": {
+      "path": "test-results/v5204-local-20261213-qa/duty-rule2-integrated-pg-2/migration.err",
+      "sha256": "4bdc55fced0854a6794af452d56f14afb634cc95a3f51816302f463b863efb35"
+    },
+    "cleanup": {
+      "path": "test-results/v5204-local-20261213-qa/duty-rule2-integrated-pg-2/processes.log",
+      "sha256": "37bde28806fd809ec9cd0a29dc25d03e74dd190e0476fef358b7b7405bb6ba0c"
+    }
+  },
+  "regressions_before_fix": [
+    {
+      "backend": "e0c98a409de81bfe4baa3304e3b8177df17c2060",
+      "failed": 2,
+      "http_actual": 409,
+      "http_expected": 200,
+      "scope": "Предпросмотр посадки и высадки",
+      "report": {
+        "path": "test-results/v5204-local-20261213-qa/duty-rule2-dual-red-pg-4/pytest.log",
+        "sha256": "bcc6c9a4daba944434668cf4012eb414fc1f9bf1778b578c1250ea06bd20402a"
+      }
+    },
+    {
+      "backend": "62c99857d7929f8dce20b9dab145e32afc353cf0",
+      "failed": 4,
+      "passed": 1,
+      "http_actual": 200,
+      "http_expected": 409,
+      "scope": "Новая оферта за другого и контрольный повтор старой квитанции",
+      "report": {
+        "path": "test-results/v5204-local-20261213-qa/duty-rule2-book-for-other-red-pg-1/pytest.log",
+        "sha256": "e5559a7d443924d7b2ad2e7aa56b2ea7631170837d4151f8a31bffb0f3d44624"
+      }
+    }
+  ],
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Серверное доказательство на PostgreSQL принято",
+    "method": "Код, точные красные и зелёные протоколы, миграции и проверка происхождения"
+  },
+  "limits": [
+    "Подмена OSRM",
+    "Места, цены, платежи и учёт проверены на синтетических данных",
+    "Полный SQLite, смешанные клиенты и поле проходят отдельно"
+  ]
+}

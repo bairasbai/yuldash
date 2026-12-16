@@ -7,6 +7,14 @@ from sqlmodel import SQLModel, Field
 
 from . import chat_receipt_models  # noqa: F401 — registers per-message chat receipts
 from . import rideshare_bank_models  # noqa: F401 — registers the separate banking tables in SQLModel metadata
+from . import rideshare_codriver_models  # noqa: F401 — registers private co-driver invitations
+from . import rideshare_detour_cap_models  # noqa: F401 — registers accepted detour caps
+from . import rideshare_detour_contribution_models  # noqa: F401 — registers the private contribution evidence
+from . import rideshare_detour_cover_models  # noqa: F401 — registers private shortfall consents
+from . import rideshare_detour_preparation_models  # noqa: F401 — registers early departure preparations
+from . import rideshare_detour_duty_models  # noqa: F401 — registers detour review assignments
+from . import rideshare_detour_joint_cap_models  # noqa: F401 — registers pending and accepted joint detour caps
+from . import rideshare_detour_owner_models  # noqa: F401 — registers detour owner statements
 from . import rideshare_detour_snapshot_models  # noqa: F401 — registers the private detour snapshots
 from . import route_watch_models  # noqa: F401 — registers the route-watch queue and notice tables
 from .timeutil import utcnow
@@ -736,6 +744,8 @@ class Booking(SQLModel, table=True):
     detour_agreements_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     # Частная история выбора запасного варианта заезда. Координаты и пояснения остаются в полях встречи.
     detour_fallback_offers_json: str = Field(
+        default="", exclude=True, sa_column=Column(Text, nullable=False, server_default=""))
+    detour_junction_transition_json: str = Field(
         default="", exclude=True, sa_column=Column(Text, nullable=False, server_default=""))
     meet_changes: int = 0              # прямые смены + новые предложения; потолок config.meeting_point_max_changes
     # Когда поездку закрыл человек: «Завершить» водителя, «Завершил» пассажира, «Завершить рейс».

@@ -10,9 +10,10 @@ import pytest
 from sqlmodel import Session, select
 
 from app.command_fingerprint import parse_body, wire_fingerprint
+from app.config import settings
 from app.db import engine
 from app.idempotency import Scope, fingerprint
-from app.models import Booking, BookingStatus, CommandReceipt, Ride, SosEvent, User, UserRole
+from app.models import Booking, BookingStatus, CommandReceipt, Payment, Ride, SosEvent, User, UserRole
 from app.routers import bookings as bookings_api
 from app.routers import family, location, safety
 from app.routers.bookings import BookIn
@@ -50,6 +51,58 @@ def bookings_and_seats(ride_id):
     with Session(engine) as session:
         rows = session.exec(select(Booking).where(Booking.ride_id == ride_id)).all()
         return len(rows), session.get(Ride, ride_id).seats_left
+
+
+@pytest.mark.parametrize(("path", "extra"), [
+    ("/bookings", {}),
+    ("/bookings/commands/v1", {}),
+    (COMMAND, {}),
+    ("/bookings/with-boarding-assistance/commands/v1", {"boarding_assistance": True}),
+])
+def test_new_booking_for_another_with_detour_leaves_no_booking_or_payment(client, scene, monkeypatch, path, extra):
+    _, owner, _, ride_id = scene
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", True)
+    key = "cmd1_" + uuid4().hex if path.endswith("/commands/v1") else None
+    fields = {"traveler_name": TRAVELER, "route_detour": True, **extra}
+    result = post(client, owner, ride_id, path, key, **fields)
+    assert result.status_code == 409, result.text
+    detail = result.json()["detail"]
+    assert detail["code"] == "booking_traveler_detour_unavailable"
+    assert detail["ru"] and detail["ba"] and TRAVELER not in result.text
+    assert post(client, owner, ride_id, path, key, **fields).json() == result.json()
+    assert bookings_and_seats(ride_id) == (0, 3)
+    with Session(engine) as session:
+        assert session.exec(select(Payment.id).where(Payment.user_id == owner["id"])).first() is None
+        if key is not None:
+            receipt = session.exec(select(CommandReceipt).where(CommandReceipt.request_key == key)).one()
+            assert (receipt.state, receipt.result_code, receipt.ref_id) == ("rejected", detail["code"], None)
+
+
+@pytest.mark.parametrize("path", ["/bookings", COMMAND])
+def test_saved_booking_for_another_with_detour_replays_after_guard(client, scene, monkeypatch, path):
+    _, owner, _, ride_id = scene
+    key = "cmd1_" + uuid4().hex if path == COMMAND else None
+    fields = {"traveler_name": TRAVELER, "route_detour": True}
+    with monkeypatch.context() as old_version:
+        old_version.setattr(bookings_api.rideshare_detour, "require_new_passenger_detour", lambda *_: None)
+        first = post(client, owner, ride_id, path, key, **fields)
+    assert first.status_code == 200, first.text
+    before = bookings_and_seats(ride_id)
+    assert before[0] == 1
+
+    replay = post(client, owner, ride_id, path, key, **fields)
+    assert replay.status_code == 200 and replay.json()["id"] == first.json()["id"]
+    assert TRAVELER not in replay.text
+    assert bookings_and_seats(ride_id) == before
+    if key is not None:
+        receipt = client.get(f"/command-intents/{key}", headers=owner["auth"])
+        assert receipt.json()["state"] == "applied" and receipt.json()["current"]["id"] == first.json()["id"]
+        changed = post(client, owner, ride_id, path, key, traveler_name="Другой пассажир", route_detour=True)
+        assert changed.status_code == 409 and changed.json()["detail"]["code"] == "idempotency_key_reused"
+        known = post(client, owner, ride_id, path, "cmd1_" + uuid4().hex, **fields)
+        assert known.status_code == 200 and known.json()["id"] == first.json()["id"]
+        assert bookings_and_seats(ride_id) == before
 
 
 def details(client, booking_id, user):

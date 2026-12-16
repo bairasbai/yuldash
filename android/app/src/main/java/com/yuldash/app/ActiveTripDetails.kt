@@ -37,7 +37,8 @@ internal fun knownTerminalTripHint(bookingId: Int?, status: String, role: String
 /** Без ответа сервера и сохранённого паспорта активную поездку ещё нельзя утверждать. */
 @Composable
 internal fun ActiveTripUnverifiedScreen(loading: Boolean, failure: Throwable?, onRetry: () -> Unit, onBack: () -> Unit,
-    cancelled: Boolean = false, passengerStatus: (@Composable () -> Unit)? = null) {
+    cancelled: Boolean = false, passengerStatus: (@Composable () -> Unit)? = null,
+    cancellationRecovery: (@Composable () -> Unit)? = null) {
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Моя поездка", "Минең сәфәр"), onBack) }) { insets ->
         Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(CanonSpace.lg)) {
             if (cancelled) AppCard {
@@ -47,6 +48,7 @@ internal fun ActiveTripUnverifiedScreen(loading: Boolean, failure: Throwable?, o
                 }
             }
             else ActiveTripDetailsNotice(loading = loading, failure = failure, onRetry = onRetry)
+            cancellationRecovery?.invoke()
             passengerStatus?.invoke()
         }
     }

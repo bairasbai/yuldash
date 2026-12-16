@@ -171,6 +171,50 @@ class LocationSocketLifecycleTest {
     }
 
     @Test
+    fun qualityFramesAndRepliesAreBoundToTheAuthenticatedConnection() {
+        socket.close()
+        val replies = mutableListOf<Triple<Int, Boolean, Long>>()
+        socket = LocationSocket(42, {}, socketFactory = factory, onQuality = { seq, accepted, connection ->
+            replies += Triple(seq, accepted, connection)
+        })
+        socket.connect()
+        val old = factory.latest
+        old.open()
+        assertTrue(socket.sendLoc(54.0, 56.0))
+        val legacy = JSONObject(old.sent.last())
+        assertFalse(legacy.has("accuracy"))
+        assertFalse(legacy.has("seq"))
+        assertFalse(socket.sendLoc(54.0, 56.0, accuracy = 8.0, seq = 0))
+        assertFalse(socket.sendLoc(54.0, 56.0, accuracy = 8.0))
+        assertTrue(socket.sendLoc(54.0, 56.0, accuracy = 8.0, seq = 1))
+        val point = JSONObject(old.sent.last())
+        assertEquals(8.0, point.getDouble("accuracy"), 0.0)
+        assertEquals(1, point.getInt("seq"))
+        fun reply(ws: ControlledSocket, seq: String, accepted: String) =
+            ws.listener.onMessage(ws, """{"type":"location_quality","seq":$seq,"accepted":$accepted}""")
+        reply(old, "2", "true")
+        reply(old, "1", "\"true\"")
+        reply(old, "1.0", "true")
+        assertTrue(replies.isEmpty())
+        reply(old, "1", "false")
+        val connection = replies.single().third
+        assertTrue(socket.isCurrentQualityConnection(connection))
+        networkReturned()
+        val replacement = factory.latest.also { it.open() }
+        assertFalse(socket.isCurrentQualityConnection(connection))
+        reply(old, "1", "true")
+        assertTrue(socket.sendLoc(54.0, 56.0, accuracy = 300.0, seq = Int.MAX_VALUE))
+        reply(replacement, "1", "true")
+        reply(replacement, Int.MAX_VALUE.toString(), "true")
+        assertEquals(listOf(1 to false, Int.MAX_VALUE to true), replies.map { it.first to it.second })
+        val newConnection = replies.last().third
+        ApiClient.saveToken("another-account")
+        assertFalse(socket.isCurrentQualityConnection(newConnection))
+        reply(replacement, Int.MAX_VALUE.toString(), "false")
+        assertEquals(2, replies.size)
+    }
+
+    @Test
     fun keyGoneWhileWaitingForAFreshOneStopsTheOwner() {
         val key = AtomicReference<String?>("old")
         tokenSocket(key) { Result.failure(IOException("offline")) }

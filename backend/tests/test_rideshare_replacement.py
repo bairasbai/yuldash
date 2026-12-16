@@ -11,6 +11,7 @@ from app.db import engine
 from app.models import Block, Booking, BookingStatus, Notification, Ride, RideCategory, UserRole
 from app.rideshare_replacement import OriginalSegment
 from app.routers import bookings, rides
+from app.timeutil import local_date, local_day_bounds_utc
 from test_ride_reschedule import propose
 
 
@@ -115,6 +116,38 @@ def test_unrelated_cancellations_keep_the_standard_flow(client, user_factory, cl
     cancel(client, actor, bid, rid, reason="no_show" if case == "no_show" else "not_going")
     assert persisted(bid) is None
     assert get_replacement(client, passenger, bid) == {"state": "unavailable", "seats": 0, "items": []}
+
+
+def test_cancelling_a_booked_series_date_looks_for_replacement_only_on_that_day(client, user_factory, clock, monkeypatch):
+    monkeypatch.setattr(rides, "_ride_coordinates", lambda *_: {})
+    driver = user_factory("Водитель серии", role=UserRole.driver)
+    substitute = user_factory("Водитель альтернативы серии", role=UserRole.driver)
+    passenger = user_factory("Пассажир выбранной даты")
+    route = ("Кумертау", "Исянгулово")
+    first = clock[0] + timedelta(days=2)
+    next_day = first + timedelta(days=1)
+    published = client.post(
+        "/rides/series", headers={**driver["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex},
+        json={
+            "ride": {"from_city": route[0], "to_city": route[1], "seats_total": 3, "price": 500},
+            "departures": [first.replace(tzinfo=timezone.utc).isoformat(), next_day.replace(tzinfo=timezone.utc).isoformat()],
+        },
+    )
+    assert published.status_code == 200, published.text
+    chosen, other = [item["ride_id"] for item in published.json()["items"]]
+    booking = reserved(passenger, chosen, clock[0])
+    other_booking = reserved(user_factory("Пассажир другой даты"), other, clock[0])
+    matching = publish(substitute, first + timedelta(hours=1), route)
+    publish(substitute, next_day + timedelta(hours=1), route)
+    cancel(client, driver, booking, chosen, whole=True, keyed=True)
+    target_day = local_date(first)
+    assert OriginalSegment.model_validate_json(persisted(booking)).same_day_as == target_day
+    assert [item["ride_id"] for item in get_replacement(client, passenger, booking)["items"]] == [matching]
+    with Session(engine) as session:
+        assert session.get(Booking, booking).status == BookingStatus.cancelled
+        assert session.get(Booking, other_booking).status == BookingStatus.confirmed
+    clock[0] = local_day_bounds_utc(target_day)[1]
+    assert get_replacement(client, passenger, booking) == {"state": "ready", "seats": 2, "items": []}
 
 
 def test_open_schedule_offer_keeps_old_stop_time_and_cancellation_snapshot(client, user_factory, clock, monkeypatch):

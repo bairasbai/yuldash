@@ -68,7 +68,7 @@ import java.time.format.DateTimeFormatter
 
 /**
  * F13 «Мои подписки» — подписка на маршрут «карауль поездку» (retention-двигатель).
- * Форма подписки (откуда/куда + туда-обратно) + список активных подписок с удалением.
+ * Форма подписки и список сохранённых подписок с удалением.
  * Все состояния: загрузка / ошибка+повтор / пусто / список. Двуязычно.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,6 +90,7 @@ internal fun RouteWatchesScreen(
     var from by rememberSaveable(owner, route, prefillFrom) { mutableStateOf(route?.from ?: prefillFrom) }
     var to by rememberSaveable(owner, route, prefillTo) { mutableStateOf(route?.to ?: prefillTo) }
     var day by rememberSaveable(owner, route) { mutableStateOf(route?.day) }
+    var repeatNotices by rememberSaveable(owner, route) { mutableStateOf(false) }
     var bothWays by rememberSaveable(owner) { mutableStateOf(false) }
     var submitting by remember(owner) { mutableStateOf(false) }
     var deletingId by remember(owner) { mutableStateOf<Int?>(null) }
@@ -106,14 +107,19 @@ internal fun RouteWatchesScreen(
     val failMsg = appText("Не получилось. Проверь сеть и повтори", "Булманы. Сетте тикшереп ҡабатла")
     val removedMsg = appText("Подписка удалена", "Яҙылыу юйылды")
     val createNotConfirmed = appText("Подписка не появилась. Попробуй ещё раз.", "Яҙылыу күренмәне. Тағы бер тапҡыр ҡара.")
+    val modeConflict = appText(
+        "У маршрута уже есть подписка с другим режимом. Удали её, чтобы выбрать новый.",
+        "Был маршрутҡа башҡа режимда яҙылғанһың. Яңы режим һайлар өсөн яҙылыуҙы юй.",
+    )
     val deleteNotConfirmed = appText("Подписка осталась. Попробуй удалить её ещё раз.", "Яҙылыу ҡалды. Уны тағы бер тапҡыр юйып ҡара.")
 
     fun canChange() = current() && !loading && !error && !submitting && deletingId == null && pending == null
 
     fun finishCreate(change: RouteWatchChange.Create) {
         val editing = NearbyWatchRoute(from.trim(), to.trim(), day)
-        if (editing == change.route && bothWays == (change.direction == "both")) {
+        if (editing == change.route && bothWays == (change.direction == "both") && repeatNotices == (change.notifyOnce == false)) {
             from = ""; to = ""; day = null; bothWays = false
+            repeatNotices = false
         }
         Toast.makeText(ctx, savedMsg, Toast.LENGTH_SHORT).show()
     }
@@ -134,8 +140,12 @@ internal fun RouteWatchesScreen(
                     when (val change = pending) {
                         null -> Unit
                         is RouteWatchChange.Create -> {
-                            if (change.confirmedIn(rows)) finishCreate(change)
-                            else createError = createNotConfirmed
+                            if (change.confirmedIn(rows)) {
+                                finishCreate(change)
+                            } else {
+                                val matchingRoute = matchingNearbyWatch(rows, change.route, change.direction, change.confirmedId)
+                                createError = if (matchingRoute?.notifyOnce == null) createNotConfirmed else modeConflict
+                            }
                         }
                         is RouteWatchChange.Remove -> {
                             if (change.confirmedIn(rows)) Toast.makeText(ctx, removedMsg, Toast.LENGTH_SHORT).show()
@@ -201,8 +211,8 @@ internal fun RouteWatchesScreen(
             item {
                 Text(
                     appText(
-                        "Следи за нужным маршрутом. Сообщения появятся в разделе «Уведомления».",
-                        "Кәрәкле маршрутты күҙәт. Хәбәрҙәр «Хәбәрҙәр» бүлегендә күренәсәк."
+                        "По умолчанию пришлём одно уведомление, когда появится подходящая поездка.",
+                        "Ғәҙәттә, тура килгән сәфәр сыҡҡас, бер хәбәр ебәрербеҙ."
                     ),
                     color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp
                 )
@@ -224,8 +234,24 @@ internal fun RouteWatchesScreen(
                         day?.let { selected ->
                             val label = selected.split('-').asReversed().joinToString(".")
                             Text(appText("Дата поездки · $label", "Сәфәр көнө · $label"), color = CanonMuted, style = CanonCaption)
-                            AppButton(appText("Следить на все дни", "Бөтә көндәрҙе күҙәтеү"), { day = null },
+                            AppButton(appText("Следить на все дни", "Бөтә көндәрҙе күҙәтеү"), {
+                                day = null
+                                repeatNotices = false
+                            },
                                 enabled = !submitting, style = AppButtonStyle.Secondary, fillWidth = false)
+                            val repeatLabel = appText("Повторные уведомления", "Ҡабат хәбәрҙәр")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(repeatLabel, color = CanonText, style = CanonBody, modifier = Modifier.weight(1f))
+                                Switch(
+                                    checked = repeatNotices,
+                                    onCheckedChange = { repeatNotices = it },
+                                    modifier = Modifier.semantics { contentDescription = repeatLabel },
+                                    enabled = canChange(),
+                                )
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = CanonMuted, modifier = Modifier.size(20.dp))
@@ -252,7 +278,10 @@ internal fun RouteWatchesScreen(
                                     return@AppButton
                                 }
                                 val direction = if (bothWays) "both" else "forward"
-                                val change = RouteWatchChange.Create(NearbyWatchRoute(f, t, day), direction)
+                                val change = RouteWatchChange.Create(
+                                    NearbyWatchRoute(f, t, day), direction,
+                                    notifyOnce = day == null || !repeatNotices,
+                                )
                                 submitting = true
                                 createError = null
                                 failedDeleteId = null
@@ -262,8 +291,12 @@ internal fun RouteWatchesScreen(
                                 loading = false
                                 scope.launch {
                                     if (!current()) return@launch
-                                    val result = ApiClient.createRouteWatch(f, t, direction,
-                                        watchDate = change.route.day?.let { "${it}T00:00:00" }, expectedGeneration = owner)
+                                    val result = ApiClient.createRouteWatch(
+                                        f, t, direction,
+                                        watchDate = change.route.day?.let { "${it}T00:00:00" },
+                                        expectedGeneration = owner,
+                                        notifyOnce = change.notifyOnce,
+                                    )
                                     if (!current()) return@launch
                                     submitting = false
                                     result
@@ -276,7 +309,11 @@ internal fun RouteWatchesScreen(
                                                 pending = change
                                                 reload()
                                             } else {
-                                                createError = serverSaid(it, failMsg)
+                                                createError = if ((it as? ApiException)?.detailCode == "watch_mode_conflict") {
+                                                    modeConflict
+                                                } else {
+                                                    serverSaid(it, failMsg)
+                                                }
                                             }
                                         }
                                 }
@@ -289,9 +326,9 @@ internal fun RouteWatchesScreen(
                     }
                 }
             }
-            // --- Список активных подписок ---
+            // --- Список подписок ---
             item {
-                Text(appText("Активные подписки", "Әүҙем яҙылыуҙар"), color = CanonGreen, fontWeight = FontWeight.Bold, fontSize = 19.sp, modifier = Modifier.padding(top = 4.dp))
+                Text(appText("Подписки", "Яҙылыуҙар"), color = CanonGreen, fontWeight = FontWeight.Bold, fontSize = 19.sp, modifier = Modifier.padding(top = 4.dp))
             }
             failedDeleteId?.let { id ->
                 item {
@@ -356,6 +393,13 @@ private fun RouteWatchRow(watch: RouteWatchDto, deleting: Boolean, enabled: Bool
                     val day = Instant.ofEpochMilli(millis).atZone(routeWatchZone).format(routeWatchDayFormat)
                     Text(day, color = CanonMuted, style = CanonCaption)
                 }
+                val mode = when {
+                    watch.notifiedOnce -> appText("Уже сообщили", "Хәбәр ебәрелде")
+                    watch.notifyOnce == true -> appText("Одно уведомление", "Бер хәбәр")
+                    watch.notifyOnce == false -> appText("Повторные уведомления", "Ҡабат хәбәрҙәр")
+                    else -> null
+                }
+                mode?.let { Text(it, color = CanonMuted, style = CanonCaption) }
                 val last = watch.lastNotifiedAt?.let(::formatDepart) ?: appText("Пока не было", "Әлегә булманы")
                 Text(appText("Последнее сообщение · $last", "Һуңғы хәбәр · $last"), color = CanonMuted, style = CanonCaption)
             }

@@ -10,9 +10,9 @@ export const BOOKING_COMMAND_SCOPE = "booking.create";
 export const BOOKING_RETRY_WINDOW = 24 * 60 * 60 * 1000;
 
 const publicBookingFields = new Set([
-  "ride_id", "pickup_stop", "dropoff_stop", "seats", "expected_price", "expected_terms_version",
+  "ride_id", "pickup_stop", "dropoff_stop", "seats", "expected_price", "expected_terms_version", "expected_booking_mode",
   "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour", "boarding_assistance",
-  "traveler_count", "baggage_seats",
+  "traveler_count", "baggage_seats", "expected_codriver_version",
 ]);
 
 function optionalUnsignedInteger(value: number | undefined): boolean {
@@ -24,7 +24,7 @@ function publicBookingSelection(body: CreateBookingInput): PublicBookingSelectio
   const { pickup_stop: pickup, dropoff_stop: dropoff, seats, expected_price: price,
     pay_method: payMethod, pay_amount: payAmount, front_seat: frontSeat,
     large_baggage: largeBaggage, route_detour: routeDetour, boarding_assistance: boardingAssistance,
-    traveler_count: travelerCount, baggage_seats: baggageSeats } = body;
+    traveler_count: travelerCount, baggage_seats: baggageSeats, expected_booking_mode: expectedMode } = body;
   const place = (value: unknown) => {
     if (typeof value !== "string" || value.length > 120 || !/\p{L}/u.test(value)) return false;
     // Numbered settlement names are already checked against the public route before storage.
@@ -34,7 +34,8 @@ function publicBookingSelection(body: CreateBookingInput): PublicBookingSelectio
   if (!pickup || !dropoff || pickup === dropoff || !place(pickup) || !place(dropoff) ||
       seats === undefined || !Number.isSafeInteger(seats) || seats < 1 || seats > 8 ||
       !optionalUnsignedInteger(price) || !optionalUnsignedInteger(payAmount) ||
-      !optionalUnsignedInteger(body.expected_terms_version) ||
+      !optionalUnsignedInteger(body.expected_terms_version) || !optionalUnsignedInteger(body.expected_codriver_version) ||
+      (expectedMode !== undefined && expectedMode !== "instant" && expectedMode !== "manual") ||
       (payMethod !== undefined && !["cash", "sbp", "negotiate"].includes(payMethod)) ||
       (boardingAssistance !== undefined && boardingAssistance !== true) ||
       ((travelerCount !== undefined || baggageSeats !== undefined) &&
@@ -64,6 +65,8 @@ export async function restorePublicBookingInput(command: BookingCommand): Promis
     ride_id: command.rideId, seats: selection.seats, pay_method: selection.payMethod, pay_amount: selection.payAmount,
     front_seat: selection.frontSeat, pickup_stop: selection.pickup, dropoff_stop: selection.dropoff,
     expected_price: selection.price, expected_terms_version: command.expectedTermsVersion ?? undefined,
+    ...(command.expectedMode !== undefined && { expected_booking_mode: command.expectedMode }),
+    ...(command.expectedCodriverVersion !== undefined && { expected_codriver_version: command.expectedCodriverVersion }),
     ...(selection.largeBaggage !== undefined && { large_baggage: selection.largeBaggage }),
     ...(selection.routeDetour !== undefined && { route_detour: selection.routeDetour }),
     ...(selection.boardingAssistance === true && { boarding_assistance: true }),
@@ -152,11 +155,21 @@ export async function createBooking(
     if (retry && (!current || current.key !== prior?.key || current.state !== "unknown")) {
       throw new BookingCommandProblem("unknown", current);
     }
-    // The ride's public version can move when this very request reserves a seat.
-    preparedInput = current?.expectedTermsVersion === undefined ? body
-      : { ...body, expected_terms_version: current.expectedTermsVersion ?? undefined };
+    // Keep the version and mode that belonged to the original user action.
+    preparedInput = current ? {
+      ...body,
+      expected_terms_version: current.expectedTermsVersion === undefined
+        ? body.expected_terms_version : current.expectedTermsVersion ?? undefined,
+    } : body;
+    if (current) {
+      if (current.expectedMode === undefined) delete preparedInput.expected_booking_mode;
+      else preparedInput.expected_booking_mode = current.expectedMode;
+      if (current.expectedCodriverVersion === undefined) delete preparedInput.expected_codriver_version;
+      else preparedInput.expected_codriver_version = current.expectedCodriverVersion;
+    }
     // Cold recovery rebuilds public fields independently. Use stable bytes for this new protocol.
-    const snapshot = await commandFingerprint(BOOKING_COMMAND_SCOPE, body.ride_id, preparedInput, withTravelerCount);
+    const snapshot = await commandFingerprint(BOOKING_COMMAND_SCOPE, body.ride_id, preparedInput,
+      withTravelerCount || preparedInput.expected_codriver_version !== undefined);
     if (snapshot.wireBody === undefined) throw new Error("Missing booking body");
     wireBody = snapshot.wireBody;
     if (current) {
@@ -174,7 +187,8 @@ export async function createBooking(
         ? selection : undefined;
       const reservation = await reserveBookingCommand(owner, body.ride_id, snapshot.payloadHash,
         prior && prior.state !== "unknown" ? prior.key : undefined, body.expected_terms_version ?? null,
-        forAnother, publicSelection, boardingAssistance, withTravelerCount);
+        forAnother, publicSelection, boardingAssistance, withTravelerCount, preparedInput.expected_booking_mode,
+        preparedInput.expected_codriver_version);
       if (reservation.status === "full") throw new BookingCommandProblem("full");
       if (reservation.status === "existing") throw new BookingCommandProblem("unknown", reservation.command);
       command = reservation.command;

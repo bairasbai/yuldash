@@ -221,7 +221,7 @@ const Card = (
     [/\/InviteDriverCallout$/, `export default "InviteDriverCallout";`],
     [/\/Icons$/, `export const IconBolt = "Icon", IconBox = "Icon", IconCar = "Icon", IconClock = "Icon", IconHospital = "Icon", IconIdCard = "Icon", IconPin = "Icon", IconShield = "Icon", IconStar = "Icon";`],
     [/\/BrandIcons$/, `export const YuRoute = "Icon", YuWomenOnly = "Icon";`],
-    [/\/utils\/format$/, `export const pluralRu = (n, one) => one;`],
+    [/\/utils\/format$/, `export const pluralRu = (n, one) => one; export const rideshareFareLabel = (rubles) => rubles + " ₽";`],
     [/\/utils\/serverTime$/, `export const serverDate = () => new Date("2030-01-01T08:00:00");`],
   ])
 ).default;

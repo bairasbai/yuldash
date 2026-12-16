@@ -100,7 +100,8 @@ internal class BookingRecoveryState(val generation: Long) {
     }
 
     private fun requireFreshTerms(code: String?) {
-        if (code in setOf("price_changed", "ride_terms_changed", "seats_not_enough", "booking_traveler_women_only",
+        if (code in setOf("price_changed", "ride_terms_changed", "booking_mode_changed", "codriver_confirmation_required",
+            "codriver_booking_unavailable", "seats_not_enough", "booking_traveler_women_only",
             "booking_traveler_no_minors", "pay_method_not_accepted", "ride_boarding_closed", BOOKING_COMPOSITION_UNAVAILABLE)) requireFreshTerms()
     }
 
@@ -300,7 +301,10 @@ private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? 
     CommandIntent.Problem.Closed -> appText("Запрос закрыт. Бронь по нему не создана.", "Һорау ябылды. Уның буйынса бронь яһалманы.")
     CommandIntent.Problem.Rejected -> when (code) {
         "price_changed" -> appText("Цена поездки изменилась.", "Сәфәр хаҡы үҙгәрҙе.")
-        "ride_terms_changed" -> appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.")
+        "ride_terms_changed", "booking_mode_changed" -> appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.")
+        "codriver_confirmation_required" -> appText("Проверь, кто будет за рулём, и подтверди бронь снова.",
+            "Кем йөрөтәсәген тикшер ҙә бронде ҡабат раҫла.")
+        "codriver_booking_unavailable" -> appText("Бронь сейчас недоступна.", "Бронь әлегә мөмкин түгел.")
         "pay_method_not_accepted" -> appText("Водитель изменил способы оплаты. Выбери другой или договорись с ним.",
             "Йөрөтөүсе түләү ысулдарын үҙгәртте. Икенсеһен һайла йәки уның менән килеш.")
         "ride_boarding_closed" -> appText("Водитель закрыл посадку на этот рейс.", "Йөрөтөүсе был рейсҡа ултыртыуҙы япты.")
@@ -311,6 +315,7 @@ private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? 
             "Һинең юлсы мәғлүмәттәре икенсе булған бронең бар.")
         "booking_traveler_women_only" -> appText("В поездку «Только женщины» можно бронировать место только для себя.",
             "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.")
+        "booking_traveler_detour_unavailable" -> bookingTravelerDetourUnavailable()
         "booking_traveler_no_minors" -> appText("Водитель не берёт пассажиров младше 18 без взрослого рядом.",
             "Йөрөтөүсе оло кешеһеҙ 18-ҙән кесе юлсыларҙы алмай.")
         else -> appText("Сервер отклонил запрос на бронь.", "Сервер бронлау һорауын кире ҡаҡты.")

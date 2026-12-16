@@ -12,6 +12,7 @@
 живут дальше. Иначе нарушитель одним тапом уничтожал доказательства против себя.
 """
 from datetime import date, timedelta
+from uuid import uuid4
 
 from cryptography.fernet import Fernet
 from sqlalchemy import text as satext
@@ -26,6 +27,11 @@ from app.rideshare_bank_models import (
     RideshareBankApproval, RideshareBankCheckout, RideshareBankOperation, RideshareBankRecipientSetup,
 )
 from app.rideshare_bank_recipient import BankRecipientScope, save_bank_recipient
+from app.rideshare_codriver_models import RideCodriverInvitation
+from app.rideshare_detour_cases import INCIDENT_TYPE as DETOUR_REVIEW, DetourEvidence
+from app.rideshare_detour_cover_models import DetourShortfallCoverConsent
+from app.rideshare_detour_duty_models import DetourReviewFollowup
+from app.rideshare_detour_owner_models import DetourOwnerResponse
 from app.timeutil import utcnow
 
 
@@ -194,6 +200,24 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
                                  status="resolved", resolved_by=uid)
         s.add(foreign_inc); s.commit(); s.refresh(foreign_inc)
         foreign_inc_id = foreign_inc.id
+        detour_context = DetourEvidence(
+            kind="pickup", proposal_version=1, agreed_at=utcnow(), departed_at=utcnow(),
+            boarded_at=None, cancelled_at=None, completed_at=None, passenger_confirmed_at=None,
+            driver_reported_emergency=None,
+        ).model_dump_json()
+        detour_review = M.Incident(reporter_id=oid, respondent_id=other2.id, type=DETOUR_REVIEW,
+                                   detour_context_json=detour_context, status="under_review")
+        detour_report = M.Incident(reporter_id=uid, respondent_id=oid, type=DETOUR_REVIEW,
+                                   detour_context_json=detour_context, status="under_review")
+        s.add_all([detour_review, detour_report])
+        s.flush()
+        detour_review_id = detour_review.id
+        s.add(DetourReviewFollowup(incident_id=detour_review_id, responsible_id=uid, handoff_to_id=other2.id,
+                                  accepted_at=utcnow(), handoff_offered_at=utcnow()))
+        s.add(DetourOwnerResponse(key_hash=uuid4().hex, incident_id=detour_report.id, owner_id=uid,
+                                  kind="pickup", proposal_version=1, boarding_at=utcnow(), version=1,
+                                  outcome="cannot_verify", effect="under_review", contact_claimed=False,
+                                  responded_at=utcnow()))
         # --- G1: трекинг-ссылка МОЕЙ посылки (contact_id=NULL → ловится только по parcel_id) ---
         s.add(M.TripShare(parcel_id=parcel.id, token="del-parcel-share-token-123456"))
         s.commit()
@@ -267,7 +291,21 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
         # Я как пассажир в ЧУЖОЙ поездке: своя бронь + заявка + отклик на чужую заявку.
         other_ride = M.Ride(driver_id=oid, from_city="C", to_city="D", depart_at=utcnow())
         s.add(other_ride); s.commit(); s.refresh(other_ride)
-        s.add(M.Booking(ride_id=other_ride.id, passenger_id=uid, seats=1, price=100))
+        owned_invitation_id, received_invitation_id = uuid4().hex, uuid4().hex
+        invitation_expiry = utcnow() + timedelta(hours=2)
+        s.add_all([
+            RideCodriverInvitation(id=owned_invitation_id, ride_id=ride.id, invitee_id=oid,
+                                   expires_at=invitation_expiry),
+            RideCodriverInvitation(id=received_invitation_id, ride_id=other_ride.id, invitee_id=uid,
+                                   expires_at=invitation_expiry),
+        ])
+        other_booking = M.Booking(ride_id=other_ride.id, passenger_id=uid, seats=1, price=100)
+        s.add(other_booking)
+        s.flush()
+        s.add(DetourShortfallCoverConsent(
+            booking_id=other_booking.id, owner_id=uid, terms_key="a" * 64, payload_hash="b" * 64,
+            sides="pickup", total_rubles=10, maximum_rubles=20, accepted_at=utcnow(),
+        ))
         my_req = M.RideRequest(passenger_id=uid, from_city="A", to_city="B", seats=1)
         other_req = M.RideRequest(passenger_id=oid, from_city="A", to_city="B", seats=1)
         s.add(my_req); s.add(other_req); s.commit(); s.refresh(other_req)
@@ -313,6 +351,11 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
     with Session(engine) as s:
         assert s.get(User, uid) is None                 # аккаунт удалён
         assert s.get(User, oid) is not None             # чужой пользователь цел
+        retained = s.get(DetourReviewFollowup, detour_review_id)
+        assert retained is not None and retained.responsible_id is None and retained.handoff_to_id is None
+        assert s.get(RideCodriverInvitation, owned_invitation_id) is None
+        foreign_invitation = s.get(RideCodriverInvitation, received_invitation_id)
+        assert foreign_invitation is not None and foreign_invitation.invitee_id is None
         setting = s.get(M.AppSetting, "qa.account_deletion")
         change = s.exec(select(M.AppSettingChange).where(M.AppSettingChange.key == "qa.account_deletion")).one()
         assert (setting.value, setting.updated_by) == (False, None)

@@ -7,6 +7,12 @@ from sqlmodel import Field, SQLModel
 from .timeutil import utcnow
 
 
+class RouteWatchOneShot(SQLModel, table=True):
+    """The presence of a row makes a ride subscription one-shot."""
+
+    watch_id: int = Field(primary_key=True, foreign_key="routewatch.id", ondelete="CASCADE")
+
+
 class RouteWatchEvent(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     ride_id: int = Field(foreign_key="ride.id", ondelete="CASCADE")

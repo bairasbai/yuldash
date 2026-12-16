@@ -1,0 +1,512 @@
+{
+  "requirement": "V52-04",
+  "plan": "V5.3 §3, правила 5–6 и 8",
+  "evidence_checkout": "C:/Users/Bayra/Yuldash/.worktrees/v55-corridor-run-20261212",
+  "candidate": "fb9eee28c5d5920e6e17bff4fbb96e277b0da55c",
+  "backend_tree": "45ceebc3acf2f9daf7d65f4b3896638424fcf80c",
+  "routes": {
+    "database": "qa_detour_rule58",
+    "passed": 8,
+    "warnings": 1,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-1/routes.log",
+        "sha256": "888f9ada596ec65e9492386970a77057f93030d9228e2494224b62c8ae881d87"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-1/migrate.log",
+        "sha256": "31f9b3ab8b13690122fc43056906694d6b32c11179064ddc77676858d784a99f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-1/processes.log",
+        "sha256": "839fd356b6365c17e035661eccbc4bf75aa1f9bc1d4e1ef5745646b00c2220d0"
+      }
+    ],
+    "conclusion": "На тестовой оси приняты граница двух ветвей, порядок в обе стороны, одно общее измерение через два согласованных пина и прежняя цена брони."
+  },
+  "routes_mixed_dec16": {
+    "candidate": "e7aa265998ec9e6fde9cc54ea342692e429c79d0",
+    "independently_reviewed": true,
+    "backend": "SQLite",
+    "scope": "Штатное согласование посадки и высадки в обеих смешанных связках. После второй команды сохранились первая точка, исходная цена и статус брони.",
+    "configured_seconds": [
+      600,
+      1200
+    ],
+    "total_limit_seconds": 1800,
+    "pair_a": {
+      "checks_passed": 18,
+      "passenger": "Android",
+      "driver": "PWA",
+      "price": 510,
+      "pay_amount": 510,
+      "pickup_wire": [
+        245,
+        290
+      ],
+      "dropoff_wire": [
+        347,
+        421
+      ]
+    },
+    "pair_b": {
+      "checks_passed": 19,
+      "passenger": "PWA",
+      "driver": "Android",
+      "price": 520,
+      "pay_amount": 520,
+      "pickup_wire": [
+        218,
+        242
+      ],
+      "dropoff_wire": [
+        319,
+        375
+      ],
+      "browser_details_get_after_pickup": 311
+    },
+    "limits": "Обе базы синтетические. Порядок точек в двух направлениях обратный. Проверка переключения на 40 минут, полевая геометрия и проездность не входят в смешанный прогон. Прежний отчёт A и ошибку старого B объединяет один сетевой журнал.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r3/evidence/runs/V52-04-A-v5204-rule56-dec16-two-clients-r3/result.json",
+        "sha256": "1ab27fa4a3aa22deda6e148d5ddea9d18b1fadeadb773d529faa266fc84df47c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r3/evidence/runs/V52-04-A-v5204-rule56-dec16-two-clients-r3/steps.jsonl",
+        "sha256": "56f5d24b99737f35f0336478caaf058d55571d9e6d9abf91568a27d87f3eacbb"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r3/wire.jsonl",
+        "sha256": "7970a9388f304da28c51278cf7815b8aefefc8566018bdb119b68d465865645c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r4/evidence/runs/V52-04-B-v5204-rule56-dec16-two-clients-r4/result.json",
+        "sha256": "d40c00761251ccc0f9c35dd0c35e77ced1cef7a014ad5472103e93ee46f883bc"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r4/evidence/runs/V52-04-B-v5204-rule56-dec16-two-clients-r4/steps.jsonl",
+        "sha256": "c33f83921a2814ee16715319e10c7193b62897b6462ec584ed1827724bbfbb1d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule56-dec16-two-clients-r4/wire.jsonl",
+        "sha256": "cb41081536e487b07683aa72d8f95e8408e0c02b007f6a8927f5caf50ff3b0c3"
+      }
+    ]
+  },
+  "fare_reference": {
+    "database": "qa_detour_rule58",
+    "passed": 4,
+    "warnings": 1,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/fare.log",
+        "sha256": "1630fd1a1e54abcf45293d69398dcdd58678aa6d53d0c7491c8620c7819ddd80"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/fare-junit.xml",
+        "sha256": "86c48908097d9af2bb5656f7e469b99bc80ed9655ea4e3d4932e4b50de3d7089"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/processes.log",
+        "sha256": "75326f581f832ab85afa39140ee2716823776e4e9e20cca98e5904d690a19a2f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule58-integrated-pg-3/verified.log",
+        "sha256": "4b4be3a9d05302b0261929571a4f4d228b12a4d31334c4670f21882387390b22"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule8-synthetic-segment-share.py",
+        "sha256": "b3cc77fce4c146a92ece843af6ce382a566d18b6adf77d00320ab24cbe31fb37"
+      }
+    ],
+    "source_segment_rubles": 350,
+    "segment_calculation": "(325 − 150) × 2 = 350 ₽ по штатному API брони от выбранной развилки",
+    "distinct_share_scenario": "На отдельной группе 3 человека и одно багажное место. Для одной брони две стороны в одном проходе дают одну долю 7 ₽, сосед получает 3 ₽.",
+    "reference_only_rubles": 357,
+    "result": "Приватное чтение зафиксированной доли одинаково у водителя и владельца, чужой получает 403. Нет записей платежей, проводок и банковских операций."
+  },
+  "fare_same_booking_a_before_seal": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "A",
+    "scope": "Чтение синтетической подтверждённой брони двумя клиентами до фиксации доли.",
+    "checks_passed": 14,
+    "booking_id": 3,
+    "ride_id": 3,
+    "price": {
+      "pickup": 150,
+      "dropoff": 325,
+      "seats": 3,
+      "travelers": 2,
+      "large_baggage": true,
+      "per_seat": 175,
+      "price": 525,
+      "pay_amount": 525,
+      "paid": false
+    },
+    "wire": {
+      "android_details_get": 63,
+      "pwa_details_get": 88,
+      "android_detour_get": 66,
+      "pwa_detour_get": 92
+    },
+    "limits": "Оба клиента получили пустой список долей до фиксации. Оснастка вызвала скрипт для прежнего тестового порта и остановилась. Визуальный показ, фиксация доли и связка B открыты.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare2/evidence/runs/V52-04-rule18-same-booking-deferred-A/result.json",
+        "sha256": "1a4aa63dbacb318281b6b9067ee986f3a5dc734202f7095591b0df5b4b99dfca"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare2/evidence/runs/V52-04-rule18-same-booking-deferred-A/steps.jsonl",
+        "sha256": "3531a5d8baf5e3df015a289fd50376a79d1838c47810ce5d807c606502c35126"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare2/wire.jsonl",
+        "sha256": "86913e68e9435a4826c267d87e264f1d4882ff4150691a0719f1308b1ec7a6f9"
+      }
+    ]
+  },
+  "fare_same_booking_a_after_seal": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "independently_reviewed": true,
+    "pair": "A",
+    "booking_id": 3,
+    "checks_passed": 51,
+    "segment_rubles": 525,
+    "fixed_pickup_share_rubles": 7,
+    "sum_control_rubles": 532,
+    "scopes": {
+      "pwa_profiles_passed": 4,
+      "android_russian_profiles_passed": 2
+    },
+    "wire": {
+      "pwa_updated_without_reopen": 106,
+      "android_fixed_contribution_get": 121
+    },
+    "result": "После фиксации PWA и Android показали исходную цену и долю как отдельные поля. Точный повтор сохранил распределение. У соседа осталась доля 3 ₽. Сценарий недостаточного состава обеим сторонам не показал зафиксированную долю.",
+    "limits": "Результат полного прогона failed на проверке строки в Android BA dark после замеров геометрии. Кадр в момент ошибки отсутствует. Android BA light и B не исполнялись.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/evidence/runs/V52-04-rule18-same-booking-deferred-A/result.json",
+        "sha256": "9c5902a324e27799263335e921906b4ecc5c87a3414db3fe4a6e569c9d6f6096"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/evidence/runs/V52-04-rule18-same-booking-deferred-A/steps.jsonl",
+        "sha256": "1a23a3173943f72d2b5ebbe395bcc367362f8f4e3ab337332b638e30d4b4ac6b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/wire.jsonl",
+        "sha256": "20f02f4e7b99b8ffeac5b2f0c653bca8e140ed81476b4197044d992f411745db"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/rule3-share-transition-A.json",
+        "sha256": "053d9f2d5db5bebb8cc4eea445752ddc5702942555353488f0a51647760df300"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/rule3-share-transition-A-replay.json",
+        "sha256": "c9789370dcbadc3dea676f6a5ca8111b9282f61f8b1cd523066abbc88a934996"
+      }
+    ]
+  },
+  "fare_same_booking_final_profile_recheck": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "independently_reviewed": true,
+    "postgres": true,
+    "segment": {
+      "from_stop_rubles": 150,
+      "to_stop_rubles": 325,
+      "paid_seats": 3,
+      "price_rubles": 525
+    },
+    "fixed_pickup_share_rubles": 7,
+    "adjacent_pickup_share_rubles": 3,
+    "scopes": {
+      "A": {
+        "run_status": "passed",
+        "checks_passed": 42,
+        "checks_failed": 0,
+        "booking_id": 3,
+        "roles": {
+          "android": "passenger",
+          "browser": "driver"
+        },
+        "android_matrix_profiles": [
+          "share-android-ba-dark",
+          "share-android-ba-light"
+        ],
+        "pwa_matrix_profiles": [],
+        "artifacts": [
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-A/result.json",
+            "sha256": "c8ef9fd665099e5e3428760847361fa51d4c0e2a7526d86b7983bc1cdb6e6209"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-A/steps.jsonl",
+            "sha256": "20953b7ef27abd27fa9bba133c6cc7cfba66c1004b71e44236d9eb80d780c23a"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-A.json",
+            "sha256": "8f1d0dfe0aae1ffa34f358f4fde832eb89d1f02e5bc986ac7a4c9957b03bea39"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-A-replay.json",
+            "sha256": "e9646de5de336699a3929d77d27cafd9f1b6c2a33d38aae3f84acddfbaa39374"
+          }
+        ]
+      },
+      "B": {
+        "run_status": "failed",
+        "checks_passed": 52,
+        "checks_failed": 0,
+        "booking_id": 5,
+        "roles": {
+          "android": "driver",
+          "browser": "passenger"
+        },
+        "android_matrix_profiles": [
+          "share-android-ru-light",
+          "share-android-ru-dark",
+          "share-android-ba-dark",
+          "share-android-ba-light"
+        ],
+        "pwa_matrix_profiles": [
+          "share-pwa-ru-light",
+          "share-pwa-ru-dark",
+          "share-pwa-ba-dark"
+        ],
+        "artifacts": [
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-B/result.json",
+            "sha256": "9fb064f77007bce112b7cdf00d5c79cd83ce5343ec07ef3fcfaf3ae29c608582"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/evidence/runs/V52-04-rule18-same-booking-deferred-B/steps.jsonl",
+            "sha256": "784381dbb6572c2efccbc11eb0739dc9b58e9b83b0c4af3ed2409bd3a09b7972"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-B.json",
+            "sha256": "a49c3b3c72b288ccc3a82b933d2db642dc1721ac74f3c81634c7682117efeee2"
+          },
+          {
+            "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/rule3-share-transition-B-replay.json",
+            "sha256": "636a9c97e782cb1694a2fa94ff50806ce037deafd0e204f22c1c0c8ea2f77c2d"
+          }
+        ],
+        "failure": "Перед замером светлой башкирской темы PWA тест остановился на ожидании русской строки языка. Четыре Android и три PWA профиля проверены, полный отчёт этого прогона failed."
+      }
+    },
+    "pwa_b_bashkir_light_diagnostic": {
+      "run_status": "failed",
+      "checks_passed": 37,
+      "scope": "Две башкирские темы PWA и переход между ними подтверждены. После замеров тест не дождался русского языка при восстановлении одноразового профиля.",
+      "artifacts": [
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare6/evidence/runs/V52-04-rule18-same-booking-deferred-B/result.json",
+          "sha256": "40192172beb3ef029600ab794ef6abe7213d2608bd979e78cf688355ebbbd1bb"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare6/evidence/runs/V52-04-rule18-same-booking-deferred-B/steps.jsonl",
+          "sha256": "583251e7d22c75c4d7f6572ba3ea4a5e430e9392386f107ceba0f09eacb7fd7a"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare6/wire.jsonl",
+          "sha256": "499d513c8bcbd982c281fb58e04a7323f5d48427e7f2c9f512cb846de1977779"
+        }
+      ]
+    },
+    "pwa_b_bashkir_light_recheck": {
+      "run_status": "failed",
+      "checks_passed": 34,
+      "checks_failed": 0,
+      "booking_id": 5,
+      "scope": "Последний повтор показал цену и долю в тёмной башкирской теме. Перед светлой темой ожидание строки «Язык» снова истекло. Утверждений с отрицательным результатом нет.",
+      "confirmed_profile": "share-pwa-ba-dark",
+      "artifacts": [
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare7/evidence/runs/V52-04-rule18-same-booking-deferred-B/result.json",
+          "sha256": "85d51ec9a88ffb9a432c5de1f4c88d5e96ef6f8ff016359db5449c142b23082e"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare7/evidence/runs/V52-04-rule18-same-booking-deferred-B/steps.jsonl",
+          "sha256": "5c026b8755e52bc8d58f2e9c1e8d9f23e175552f456ee4549826286fd18a8e23"
+        },
+        {
+          "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare7/wire.jsonl",
+          "sha256": "b86923712760230af928a0e9e571bad3bb9c1a8cd380412ef53691531bdfb0f1"
+        }
+      ]
+    },
+    "pairing_b_end_to_end_accepted": false,
+    "result": "В обеих связках два клиента отдельно показали исходную цену участка и зафиксированную долю одной брони. Точный повтор сохранил распределение 7 и 3 ₽. При недоборе фиксированная доля не показывалась. В A итоговая сверка подтвердила сохранение цены, мест и платёжного учёта. В B такой этап после замеров остался открытым.",
+    "matrix": "Ширина 320 dp/CSS и увеличенный текст. В A отдельно проверили две башкирские темы Android. В более раннем прогоне прошли четыре профиля PWA и две русские темы Android. В B все профили Android и три PWA прошли в основном прогоне. В адресном повторе на новой копии той же фикстуры PWA прошла переход из тёмной башкирской темы в светлую, затем показала обе суммы. В текущем повторе уникальность строки Android сверили в двух устойчивых замерах.",
+    "limits": "Синтетическая подтверждённая бронь создана фикстурой через segment_price. Итоговое согласование цены до посадки и оплата относятся к отдельным сценариям. Цельный B остался без приёмки из-за нестабильного ожидания строки языка PWA в тестовой оснастке. Возврат PWA с башкирского на русский и итоговая сверка после матрицы B остаются открытыми.",
+    "shared_wire": {
+      "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare5/wire.jsonl",
+      "sha256": "d3a6fe733934dabcd6a02768584d2c8c10e22c24fd27eff3abe2df91e09f3fde"
+    },
+    "formal_release_chain": {
+      "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+      "manifest_target": "a1394d58328c9b22b6edc240028f1b7dc98d0143",
+      "baseline": "132e3c262c313ee53195fbab3d44a03ebd657b88",
+      "exit_code": 1,
+      "blockers": {
+        "implementation": 7,
+        "execution": 7,
+        "acceptance": 7,
+        "target": 1
+      },
+      "scope": "Штатный манифест W1-E2E относится к другому коммиту. Общая приёмка выпуска остаётся открытой.",
+      "artifact": {
+        "path": "test-results/v5204-local-20261213-qa/traceability-rideshare-location-quality-dec16.json",
+        "sha256": "8006f64cabd677197d7ed7fd2ab3c408a9ba54dc33b402a6a8ca064b7632ca29"
+      }
+    }
+  },
+  "review": {
+    "model": "gpt-6.1-sol",
+    "conclusion": "Две отдельные независимые приёмки подтвердили адресный серверный маршрут и справочный целорублёвый расчёт. Старый этап fare тогда завершился ошибкой тестовых данных, успешный этап routes учитывается отдельно."
+  },
+  "limits": [
+    "Оба направления и общие пины проверены на синтетике с подменой OSRM. Две реальные ветви, рабочая геометрия и общий итог в клиентах остаются отдельной проверкой.",
+    "357 ₽ получены из двух разных тестовых сцен. Продуктовая итоговая цена до посадки, её принятие и применение к оплате остаются открытыми."
+  ],
+  "location_quality_backend_dec16": {
+    "requirement": "V52-04, правило 7 и V5.3 §4",
+    "baseline": "86e855772fe99dc3c5779179f7bbf2144b245033",
+    "backend_fix": "4d53ffc9f04f6038ac148dcfb09e79b6a186c91d",
+    "baseline_probe": "Синтетический скачок 180 км/ч принят, хотя порог качества 160 км/ч.",
+    "backend_tests_passed": 88,
+    "backend_review": "Серверный шаг независимо принят. Качество применяется только к WS Попутки и сохраняет прежний порог счётчика 200 км/ч в его прежней области.",
+    "limits": "Реальные карты, поле и приёмка новых клиентов остаются отдельными проверками. Проверка ссылки близким и соседней брони опирается на состояние кэшей.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/rule7-speed-boundary-dec16.log",
+        "sha256": "bb343e026e2789a836a9e3081136613feed1c115dc76a5b8df30b7836daece6a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/backend-quality-review-dec16/pytest.log",
+        "sha256": "46b2438afec49f6ed1b04ba845a50bf6c8d583c1f7cd96f5d3ac2cdc7c08b7bc"
+      }
+    ]
+  },
+  "location_quality_initial_browser_dec16": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "A",
+    "checks_passed": 18,
+    "confirmed": "Пассажир Android отправил заявку с ориентиром, водитель PWA согласовал заезд. При точности 301 м PWA показала ручной ориентир и не отправила координаты.",
+    "limits": "Сценарий остановился после отправки сообщения и возврата из чата. Для возобновления передачи места нужно повторное явное действие пользователя. Полный сценарий, вторая связка и полевая проверка остаются открытыми.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-r3/evidence/runs/V52-04-A-v5204-rule7-live-quality-dec16-r3/result.json",
+        "sha256": "80db8722c07aa934faf2f1d2be051fd0c7499b4485113126d868640f3154d8ab"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-r3/rule7-ws.jsonl",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ]
+  },
+  "location_quality_gps_a_dec16": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "A",
+    "driver": "PWA",
+    "passenger": "Android",
+    "backend": "SQLite",
+    "checks_passed": 27,
+    "independently_reviewed": true,
+    "manual_landmark": "При точности 301 м PWA предложила уточнить ориентир в чате и не отправила координаты. Android увидел отправленное в чате сообщение.",
+    "window": {
+      "one_microsecond_before": false,
+      "at_opening": true,
+      "at_expiry": false,
+      "android_socket_delivery_line": 10
+    },
+    "limits": "Часы подменены только для синтетической брони. Проверена доставка кадра в зарегистрированный сокет Android. Отрисовка маркера карты и полевая поездка остаются открытыми.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/evidence/runs/V52-04-A-v5204-rule7-live-quality-dec16-a4/result.json",
+        "sha256": "75d51f903fca0d08e7658b5aba267f107771ac6906885b93a58eb8f5811d8272"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/evidence/runs/V52-04-A-v5204-rule7-live-quality-dec16-a4/steps.jsonl",
+        "sha256": "ee202e2246e82804b52d3dbb3919ff634c46ed0cbbbda79c2099bb1889d917ed"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/rule7-ws.jsonl",
+        "sha256": "9b2af21a2f6ed9535806a52f141af05320ca58f2dd5e2e9029b9939ecc67f268"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-a4/wire.jsonl",
+        "sha256": "e239b481bc4b8d9f380a11115b8d4aa2bab01a2710e4d00dff38c039d6795281"
+      }
+    ]
+  },
+  "location_quality_gps_b_dec16": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "B",
+    "driver": "Android",
+    "passenger": "PWA",
+    "backend": "SQLite",
+    "checks_passed": 30,
+    "independently_reviewed": true,
+    "driver_departure_wire": 336,
+    "window": {
+      "one_microsecond_before": false,
+      "at_opening": true,
+      "at_expiry": false,
+      "passenger_socket_delivery_line": 10,
+      "browser_frame_reviewed": true
+    },
+    "rejected_jump": {
+      "sample_seq": 4,
+      "ack_line": 16,
+      "accepted": false
+    },
+    "manual_landmark": "Водитель Android открыл чат из подсказки ручного ориентира. Пассажир PWA прочитал отправленное сообщение.",
+    "limits": "Часы подменены только для синтетической брони. Проверена доставка кадра и его получение браузером. Карта и физическое прохождение маршрута требуют отдельной проверки.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/evidence/runs/V52-04-B-v5204-rule7-live-quality-dec16-b5/result.json",
+        "sha256": "5ff83a30de18a840d5f31c286439f89e83336dfc5cc1ab5c4f7e6302a17c4f34"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/evidence/runs/V52-04-B-v5204-rule7-live-quality-dec16-b5/steps.jsonl",
+        "sha256": "bae6de6390c0e688e070fc8f2d4f41986b07746320bc3bc4c7cbca214fed2559"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/rule7-ws.jsonl",
+        "sha256": "98710c0b8ce2251cd198129a957ee6458dc0a77cacf21acc4fb8e7794e520fcf"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-b5/wire.jsonl",
+        "sha256": "bb186637fe368ba492894f57d38460ef2e62d2d0542935f98518280fb3d62078"
+      }
+    ]
+  },
+  "location_quality_integrated_pwa_dec16": {
+    "candidate": "e10d4c28166bc6df5ac07864cf74ad8d535fc86c",
+    "pwa_tree": "d75e7c2ccb99039249ddd78da2c4b8ff96dbac92",
+    "check_suites": 183,
+    "checks": 3397,
+    "source_manifest_files": 825,
+    "review": "gpt-6.3-astra, контрольные суммы index и всех рабочих исходников совпали.",
+    "limits": "Подтверждены проверка TypeScript, наборы и сборка Vite. Прогон браузера и окна геопозиции ведётся отдельно.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/build-exit.log",
+        "sha256": "f3ba59b6a3846fd65096f903a11a9e64c79f84fe587d7fa7cbfa133aaa2f5fb8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/check.log",
+        "sha256": "f784bfd3d4fe8fb5e3eb0b575537a012c9171b3d35a67db7b5a36296993d0c59"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/source-files.sha256",
+        "sha256": "79d7bd988db8d9895ea00731949c8786e89cab14f814890aece05b1a27b47f1a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts/dist/index.html",
+        "sha256": "779d04e715a16ec477a33d8a2833516e3124b6909fce740e16f0512c4f0dac88"
+      }
+    ]
+  }
+}

@@ -9,7 +9,7 @@ import RideSheet from "../components/RideSheet";
 import { BookingCommandRecovery } from "../components/BookingCommandRecovery";
 import ScreenHeader from "../components/ScreenHeader";
 import { ErrorState, LoadingList } from "../components/States";
-import { preserveRideMatch, segmentReady } from "../utils/pickupStops";
+import { preserveRideMatch, segmentReady, staleExactRideMatch } from "../utils/pickupStops";
 import { consumeGuestBookingDraft, clearRestoredGuestBookingDraft, type GuestBookingSelection } from "../utils/guestBookingDraft";
 
 /** Прямая ссылка сохраняет выбор поездки; гостевой выбор переносится один раз после входа. */
@@ -108,6 +108,9 @@ export default function RideDetailScreen() {
     {(!currentRoute || status === "loading") && <LoadingList count={1} />}
     {currentRoute && status === "error" && <ErrorState onRetry={() => load()} />}
     {currentRoute && status === "gone" && <p role="status" className="sheet__note">{appText("Поездка недоступна", "Сәфәрҙе асып булмай")}</p>}
+    {currentRoute && status === "ready" && ride && staleExactRideMatch(ride, location.state, ownerGeneration) &&
+      <p role="status" className="notice">{appText("Маршрут после поиска изменился. Снова проверь остановки.",
+        "Эҙләгәндән һуң маршрут үҙгәрҙе. Туҡталыштарҙы яңынан тикшер.")}</p>}
     {currentRoute && status === "ready" && ride && (available
       ? <RideSheet key={ownerGeneration + ":" + ride.id} ride={ride} onClose={close}
           initialSeats={restoredSelection?.seats ?? currentReplacement?.seats}
