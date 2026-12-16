@@ -12,6 +12,7 @@
 //  release-2026-07 → до этого 404/405 → «Такси скоро».
 // ================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
@@ -25,7 +26,6 @@ import {
   createScheduledOrder,
   fetchMyOrders,
   fetchInstantOrder,
-  fetchNearbyDrivers,
   ACTIVE_PASSENGER_STATUSES,
   isUnlocked,
   fetchAlternatives,
@@ -33,7 +33,6 @@ import {
   type InstantOrder,
   type EstimateResult,
   type TaxiCategory,
-  type NearbyDriver,
   type FallbackOption,
   type PaymentMethod,
 } from "../api/instant";
@@ -169,6 +168,7 @@ export default function InstantOrderScreen() {
   const [to, setTo] = useState<Point | null>(null);
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
+  const [ownerGeneration] = useState(getSessionGeneration);
 
   // Как в Android: во время поиска и самой поездки нижние вкладки уходят, чтобы
   // случайный тап не выбросил человека из критического сценария.
@@ -259,6 +259,7 @@ export default function InstantOrderScreen() {
   const requested = useRef(0);
   const applied = useRef(0);
   const applyRefresh = useCallback((next: InstantOrder, sequence = ++requested.current) => {
+    if (next?.role !== "passenger" || getSessionGeneration() !== ownerGeneration) return;
     if (sequence <= applied.current) return;
     applied.current = sequence;
     setOrder(current => {
@@ -266,7 +267,7 @@ export default function InstantOrderScreen() {
       if ((next.reassigns ?? 0) < (current.reassigns ?? 0)) return current;
       return next;
     });
-  }, []);
+  }, [ownerGeneration]);
 
   // ---------------- Поллинг активного заказа ----------------
   const pollingId = view === "tracking" && order && canRefreshOrder(order) ? order.id : null;
@@ -275,7 +276,7 @@ export default function InstantOrderScreen() {
     let alive = true;
     const tick = () => {
       const sequence = ++requested.current;
-      fetchInstantOrder(pollingId)
+      fetchInstantOrder(pollingId, undefined, ownerGeneration)
         .then((o) => alive && applyRefresh(o, sequence))
         .catch(() => {});
     };
@@ -284,7 +285,7 @@ export default function InstantOrderScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [pollingId, applyRefresh]);
+  }, [pollingId, applyRefresh, ownerGeneration]);
 
   function backToCompose() {
     setActiveTaxiOrder(null);
@@ -303,10 +304,10 @@ export default function InstantOrderScreen() {
   const refreshOrder = useCallback(() => {
     if (!order) return;
     const sequence = ++requested.current;
-    fetchInstantOrder(order.id)
+    fetchInstantOrder(order.id, undefined, ownerGeneration)
       .then(o => applyRefresh(o, sequence))
       .catch(() => {});
-  }, [order, applyRefresh]);
+  }, [order, applyRefresh, ownerGeneration]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
   if (view === "compose" && !features.taxi) {
@@ -431,19 +432,7 @@ function ComposeView({
    */
   const [payMethod, setPayMethod] = useState<PaymentMethod>(() => rememberedPayMethod());
   const [error, setError] = useState<string | null>(null);
-  const [nearby, setNearby] = useState<NearbyDriver[]>([]);
-
-  // Анонимные машинки рядом (для «живой» карты).
-  useEffect(() => {
-    if (!from) return;
-    let alive = true;
-    fetchNearbyDrivers(from.lat, from.lng)
-      .then((r) => alive && setNearby(r.drivers))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [from?.lat, from?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+  const nearby = useTaxiNearbyMap(from?.lat, from?.lng);
 
   // Оценка, как только есть обе точки (и при смене класса).
   useEffect(() => {
@@ -1364,12 +1353,7 @@ function TrackingView({
           }
           body={
             <div className="taxi-search">
-              <p>
-                {appText(
-                  "Подбираем ближайшего водителя. Обычно это меньше минуты.",
-                  "Иң яҡын йөрөтөүсене табабыҙ. Ғәҙәттә бер минуттан кәм."
-                )}
-              </p>
+              <p>{appText("Подбираем водителя", "Йөрөтөүсе эҙләйбеҙ")}</p>
               <div className="taxi-search__bar" aria-hidden><span /></div>
               {/* Заказ вернулся в поиск после того, как назначенный водитель отменил. Без этой
                   строки человек видит просто «ищем машину» там, где минуту назад к нему ехала
@@ -1794,39 +1778,43 @@ export function CancelSheet({
         onAnimationEnd={exit.onAnimationEnd}
       >
         <h2 className="sheet__title" id={exit.titleId}>
-          {appText("Почему отменяешь?", "Ниңә кире алаһың?")}
+          {retryRead
+            ? appText("Отмена пока не подтверждена", "Кире алыу әлегә раҫланманы")
+            : appText("Почему отменяешь?", "Ниңә кире алаһың?")}
         </h2>
 
-        {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
-        {feeKop > 0 && (
+        {!retryRead && <>
+          {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
+          {feeKop > 0 && (
+            <p className="sheet__comment">
+              {appText(
+                `Плата за отмену — ${kopExactLabel(feeKop)}. Переведи водителю напрямую. Частые платные отмены ставят такси на паузу.`,
+                `Кире алыу өсөн түләү — ${kopExactLabel(feeKop)}. Йөрөтөүсегә туранан күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              )}
+            </p>
+          )}
+
+          {feeKop > 0 && details && <p className="sheet__comment">{details}</p>}
+          <div className="reason-list">
+            {CANCEL_REASONS.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className={"reason-chip" + (reason === r.id ? " is-active" : "")}
+                onClick={() => onPick(r.id)}
+              >
+                {ru ? r.ru : r.ba}
+              </button>
+            ))}
+          </div>
+
           <p className="sheet__comment">
             {appText(
-              `Плата за отмену — ${kopExactLabel(feeKop)}. Переведи водителю напрямую. Частые платные отмены ставят такси на паузу.`,
-              `Кире алыу өсөн түләү — ${kopExactLabel(feeKop)}. Йөрөтөүсегә туранан күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              "Ответ не обязателен. Он нужен нам, чтобы машины подъезжали быстрее.",
+              "Яуап мотлаҡ түгел. Ул машиналар тиҙерәк килһен өсөн кәрәк."
             )}
           </p>
-        )}
-
-        {feeKop > 0 && details && <p className="sheet__comment">{details}</p>}
-        <div className="reason-list">
-          {CANCEL_REASONS.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              className={"reason-chip" + (reason === r.id ? " is-active" : "")}
-              onClick={() => onPick(r.id)}
-            >
-              {ru ? r.ru : r.ba}
-            </button>
-          ))}
-        </div>
-
-        <p className="sheet__comment">
-          {appText(
-            "Ответ не обязателен. Он нужен нам, чтобы машины подъезжали быстрее.",
-            "Яуап мотлаҡ түгел. Ул машиналар тиҙерәк килһен өсөн кәрәк."
-          )}
-        </p>
+        </>}
 
         {note && <p className="notice" role="alert">{note}</p>}
         <button
@@ -1838,7 +1826,9 @@ export function CancelSheet({
           disabled={busy || exit.leaving}
         >
           {retryRead
-            ? appText("Проверить цену", "Хаҡты тикшереү")
+            ? busy
+              ? appText("Проверяем заказ…", "Заказды тикшерәбеҙ…")
+              : appText("Проверить заказ", "Заказды тикшереү")
             : busy
             ? appText("Отменяем…", "Кире алабыҙ…")
             : feeKop > 0
@@ -1846,7 +1836,8 @@ export function CancelSheet({
               : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
         <button type="button" className="btn-ghost sheet__dismiss" onClick={exit.close}>
-          {feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
+          {retryRead ? appText("Закрыть", "Ябыу")
+            : feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
         </button>
       </div>
     </div>

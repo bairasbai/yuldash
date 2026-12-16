@@ -189,9 +189,18 @@ await check("продление в отклонённой заявке треб�
 
 await check("отозванный допуск не скрывает назначенный сервером заказ", async f => {
   f.fetchTaxiDriverAssignment = async () => 91;
-  f.fetchInstantOrder = async () => ({ id: 91, driver_id: 5, status: "onboard" });
+  f.fetchInstantOrder = async () => ({ id: 91, role: "driver", driver_id: 5, status: "onboard" });
   await settle(TaxiDrive);
   assert.equal(component("DriverTrip").props.order.id, 91);
+});
+
+await check("чужая роль не открывает поездку и не разрешает новые заказы", async f => {
+  f.fetchTaxiDriverAssignment = async () => 91;
+  f.fetchInstantOrder = async () => ({ id: 91, role: "passenger", driver_id: 5, status: "onboard" });
+  await settle(TaxiDrive);
+  assert.ok(!component("DriverTrip"));
+  assert.ok(!component("DriverWaiting"));
+  assert.match(text(f.tree), /Повторить/);
 });
 
 await check("отозванный допуск оставляет уход с линии, ошибка видна", async f => {

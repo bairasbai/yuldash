@@ -143,7 +143,7 @@ internal fun TaxiSearchingScreen(
         },
         body = {
             Text(
-                searchStatusText(watchedSec),
+                appText("Подбираем водителя", "Йөрөтөүсе эҙләйбеҙ"),
                 style = CanonBody,
                 color = CanonMuted,
             )
@@ -325,22 +325,6 @@ private fun nearbyCarsWordRu(count: Int): String {
         n10 in 2..4 -> "машины"
         else -> "машин"
     }
-}
-
-@Composable
-private fun searchStatusText(watchedSec: Long): String = when {
-    watchedSec < 25L -> appText(
-        "Подбираем ближайшего водителя",
-        "Яҡындағы йөрөтөүсене эҙләйбеҙ",
-    )
-    watchedSec < 70L -> appText(
-        "Свободных машин рядом мало — продолжаем поиск",
-        "Яҡында буш машина аҙ — эҙләүҙе дауам итәбеҙ",
-    )
-    else -> appText(
-        "Ищем дольше обычного — сразу сообщим, когда водитель примет заказ",
-        "Ғәҙәттәгенән оҙағыраҡ эҙләйбеҙ — йөрөтөүсе заказды алғас, шунда уҡ хәбәр итәбеҙ",
-    )
 }
 
 @Composable

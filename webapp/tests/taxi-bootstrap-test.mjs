@@ -19,7 +19,7 @@ mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(t
 mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:globalThis.__taxiBoot.appText});`;
 mocks['../features']=`export const useFeatures=()=>({taxi:globalThis.__taxiBoot.taxi!==false,ready:true});`;
 mocks['react-router-dom']=`export const useNavigate=()=>()=>{};`;
-mocks['../api/client']=`export const getSessionGeneration=()=>'owner';export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
+mocks['../api/client']=`export const getSessionGeneration=()=>globalThis.__taxiBoot.owner??'owner';export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
 mocks['../api/instant']+=`
 export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCalls++;return h.orders();};
 export const fetchTaxiAvailability=()=>{const h=globalThis.__taxiBoot;h.availabilityCalls++;return h.availability();};`;
@@ -57,6 +57,21 @@ await check('late refresh cannot replace the paid cancellation receipt', async h
   await settle(h);
   assert.deepEqual(screen(h,'TrackingView').props.order,receipt);
 });
+await check('late cancellation reads cannot cross passenger role, order or session', async h=>{
+  const order={id:42,status:'arriving',role:'passenger'};
+  h.orders=async()=>[order];
+  await start(h);
+  const tracking=()=>screen(h,'TrackingView').props;
+  for(const change of [{role:'driver'},{id:43},{owner:'new'}]){
+    h.pending=deferred();
+    tracking().onRefresh();
+    if(change.owner)h.owner=change.owner;
+    h.pending.resolve({...order,status:'cancelled',...change});
+    await settle(h);
+    assert.deepEqual(tracking().order,order);
+  }
+});
+
 await check('driver cancellation keeps polling for reassignment and rejects late reads', async h=>{
   const order={id:42,status:'arriving',role:'passenger',reassigns:0};
   h.orders=async()=>[order];

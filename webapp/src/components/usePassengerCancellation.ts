@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { getSessionGeneration } from "../api/client";
 import { cancelPassengerOrder, fetchInstantOrder, type InstantOrder } from "../api/instant";
 import { cancelFeeDetails } from "../utils/taxiCancellation";
 
@@ -30,6 +30,7 @@ export function usePassengerCancellation({
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<"price" | "read" | "cancel" | null>(null);
   const request = useRef<AbortController | null>(null);
+  const needsReadback = useRef(false);
   const active = useRef<ReturnType<typeof quote> | null>(null);
 
   function display(next: ReturnType<typeof quote> | null) {
@@ -42,6 +43,7 @@ export function usePassengerCancellation({
     setBusy(false);
     return () => {
       active.current = null;
+      needsReadback.current = false;
       request.current?.abort();
       request.current = null;
     };
@@ -49,7 +51,7 @@ export function usePassengerCancellation({
 
   function open() {
     if (!enabled || request.current || generation !== getSessionGeneration()) return;
-    setIssue(null);
+    setIssue(needsReadback.current ? "read" : null);
     setReason(null);
     display(quote(order));
   }
@@ -62,32 +64,31 @@ export function usePassengerCancellation({
     const current = () => request.current === pending && generation === getSessionGeneration();
     setBusy(true);
     try {
-      if (issue !== "read") {
+      if (!needsReadback.current) {
+        needsReadback.current = true;
         try {
           const stopped = await cancelPassengerOrder(shown.id, reason ?? "", shown.feeKop, generation, pending.signal);
           if (!current()) return;
           if (stopped.id !== shown.id || stopped.role !== "passenger" || stopped.status !== "cancelled") {
             throw new Error("cancellation not confirmed");
           }
+          needsReadback.current = false;
           display(null);
           if (stopped.cancel_fee_kop > 0 || stopped.no_show) onClosed(stopped);
           else onCancelled();
           return;
-        } catch (error) {
+        } catch {
           if (!current()) return;
-          if (!(error instanceof ApiError && error.status === 409)) {
-            setIssue("cancel");
-            onRefresh();
-            return;
-          }
         }
       }
 
-      // После конфликта разрешено только чтение. Новая цена требует отдельного нажатия.
+      // Неясный результат POST сверяем чтением. Новая попытка требует отдельного нажатия.
       if (active.current !== shown) return;
+      setIssue("read");
       const fresh = await fetchInstantOrder(shown.id, pending.signal, generation);
       if (!current()) return;
       if (fresh.id !== shown.id || fresh.role !== "passenger") throw new Error("wrong order");
+      needsReadback.current = false;
       if (fresh.status === "cancelled" || fresh.status === "done") {
         display(null);
         onClosed(fresh);
@@ -103,7 +104,7 @@ export function usePassengerCancellation({
       }
     } catch {
       if (current()) {
-        // Старое нажатие не должно повторить POST, пока цена не прочитана.
+        // Старое нажатие не должно повторить POST, пока исход отмены не сверён.
         if (active.current === shown) display({ ...shown });
         setIssue("read");
         onRefresh();
@@ -120,8 +121,8 @@ export function usePassengerCancellation({
     ? appText("Цена отмены выросла. Проверь новую сумму и подтверди отмену ещё раз.",
         "Кире алыу хаҡы артты. Яңы сумманы тикшер ҙә кире алыуҙы тағы бер тапҡыр раҫла.")
     : issue === "read"
-      ? appText("Не удалось обновить цену отмены. Проверь цену ещё раз.",
-          "Кире алыу хаҡын яңыртып булманы. Хаҡты тағы тикшер.")
+      ? appText("Не удалось проверить заказ. Попробуй ещё раз.",
+          "Заказды тикшереп булманы. Тағы бер тапҡыр һынап ҡара.")
       : issue === "cancel"
         ? appText("Не удалось подтвердить отмену. Проверь заказ и попробуй снова.",
             "Заказды кире алыуҙы раҫлап булманы. Тикшер ҙә тағы ҡабатла.")
@@ -132,7 +133,7 @@ export function usePassengerCancellation({
     sheet: shown && enabled && shown.id === order.id && generation === getSessionGeneration() ? {
       feeKop: shown.feeKop,
       details: cancelFeeDetails(shown, shown.feeKop, appText),
-      busy, reason, note, retryRead: issue === "read",
+      busy, reason, note: issue === "read" && busy ? "" : note, retryRead: issue === "read",
       onPick: setReason,
       onClose: () => { if (active.current === shown) display(null); },
       onConfirm: confirm,

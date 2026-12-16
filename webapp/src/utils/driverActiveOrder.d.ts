@@ -12,3 +12,9 @@ export function clearStoredDriverOrder(
   key: string,
   orderId: number
 ): boolean;
+
+export function driverOrderState(
+  order: import("../api/instant").InstantOrder,
+  expectedId: number,
+  driverId: number
+): "active" | "released" | "unknown";

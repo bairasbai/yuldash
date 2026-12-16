@@ -166,6 +166,7 @@ import com.yuldash.app.data.InstantOrderDto
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -2365,28 +2366,24 @@ private fun InstantDestinationPicker(
         estimating = false
     }
 
-    // «Честные машины рядом»: реальные машины на линии у точки А (presence), раз в 15с.
-    // Отвечают на вопрос «когда за мной приедут» — и до выбора адреса Б, и после него.
-    //
-    // Раньше опрос выключался, как только выбран адрес Б, а список обнулялся. Ноль машин
-    // при выбранном маршруте попадал в ветку «рядом машин нет — поищем дальше», и человек
-    // читал это ровно над кнопкой «Вызвать»: машина стоит в минуте езды, а приложение
-    // отговаривает заказывать. На самом деле это было не «машин нет», а «я перестал
-    // спрашивать» — разницу видно только из кода. На карте машины по-прежнему прячутся
-    // при выбранном маршруте (см. блок отрисовки), там их место занимает сам маршрут.
-    var nearbyDrivers by remember { mutableStateOf<List<com.yuldash.app.data.NearbyDriverDto>>(emptyList()) }
-    // Пришёл ли хоть один УСПЕШНЫЙ ответ. Без этого «машин рядом нет» и «ещё не спросили»
-    // выглядят одинаково — пустым местом, и мы молча врём человеку, что рядом пусто.
-    var nearbyLoaded by remember { mutableStateOf(false) }
-    // Пока экран перед глазами — переспрашиваем, какие машины рядом. Свернул приложение →
-    // опрос засыпает: искать машины для человека, который сейчас не выбирает поездку, незачем.
-    RepeatWhileVisible(effFrom) {
-        val f = effFrom ?: return@RepeatWhileVisible
+    // Машины и ETA относятся только к текущей точке А. Ответ нужен и после выбора Б,
+    // хотя маркеры на карте в этот момент скрыты и уступают место маршруту.
+    val pickupLat = effFrom?.latitude
+    val pickupLng = effFrom?.longitude
+    var nearbySnapshot by remember(pickupLat, pickupLng) {
+        mutableStateOf<List<com.yuldash.app.data.NearbyDriverDto>?>(null)
+    }
+    val nearbyDrivers = nearbySnapshot.orEmpty()
+    val nearbyLoaded = nearbySnapshot != null // null — неизвестно, пустой список — проверено
+    RepeatWhileVisible(pickupLat, pickupLng) {
+        if (pickupLat == null || pickupLng == null) return@RepeatWhileVisible
+        nearbySnapshot = null
         var fails = 0
         while (isActive) {
-            ApiClient.getNearbyDrivers(f.latitude, f.longitude)
-                .onSuccess { nearbyDrivers = it; nearbyLoaded = true; fails = 0 }
-                .onFailure { fails = (fails + 1).coerceAtMost(4) }
+            val drivers = ApiClient.getNearbyDrivers(pickupLat, pickupLng).getOrNull()
+            ensureActive()
+            nearbySnapshot = drivers
+            fails = if (drivers == null) (fails + 1).coerceAtMost(4) else 0
             // В подвале и в дороге сеть пропадает надолго. Раньше экран всё равно стучался
             // каждые 15 секунд — впустую жёг батарею и квоту. Теперь после сбоя пауза растёт
             // 15с → 30 → 60 → 120 → 4 мин, а первый же успешный ответ возвращает обычные 15с.

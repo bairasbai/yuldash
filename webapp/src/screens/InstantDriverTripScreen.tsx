@@ -81,6 +81,7 @@ import { serverMs } from "../utils/serverTime";
 import { track } from "../analytics";
 import {
   canRestoreDriverOrder,
+  driverOrderState,
   clearStoredDriverOrder,
   isCurrentDriverOrderPoll,
   isReleasedDriverOrderStatus,
@@ -270,18 +271,22 @@ export default function InstantDriverTripScreen() {
         });
         if (!current()) return;
         const saved = assigned === undefined ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
-        if (saved && account) {
-          const order = await fetchInstantOrder(saved, signal, generation).catch(error => {
-            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+        if (saved) {
+          if (!account) throw new Error("Missing driver session");
+          const unavailable = Symbol("unavailable");
+          const order = await fetchInstantOrder(saved, signal, generation).catch<typeof unavailable>(error => {
+            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return unavailable;
             throw error;
           });
           if (!current()) return;
           if (canRestoreDriverOrder(activeIdRef.current, saved)) {
-            if (order?.id === saved && order.driver_id === account.userId &&
-                ["accepted", "arriving", "onboard"].includes(order.status)) {
-              setCurrentActive(order);
-            } else {
+            if (order === unavailable) {
               clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+            } else {
+              const state = driverOrderState(order, saved, account.userId);
+              if (state === "unknown") throw new Error("Invalid driver assignment");
+              if (state === "active") setCurrentActive(order);
+              else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
             }
           }
         }
@@ -445,9 +450,12 @@ export default function InstantDriverTripScreen() {
     let alive = true;
     const orderId = active.id;
     const iv = window.setInterval(() => {
-      fetchInstantOrder(orderId)
+      if (!account || getSessionGeneration() !== generation) return;
+      fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
-          if (!alive || !isCurrentDriverOrderPoll(activeIdRef.current, orderId)) return;
+          if (!alive || getSessionGeneration() !== generation ||
+              !isCurrentDriverOrderPoll(activeIdRef.current, orderId) ||
+              driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
             setTripNote("");
@@ -588,11 +596,12 @@ export default function InstantDriverTripScreen() {
    * следующий круг поллинга подтянет её сам.
    */
   function refreshActive() {
-    if (!active) return;
+    if (!active || !account || getSessionGeneration() !== generation) return;
     const orderId = active.id;
-    fetchInstantOrder(orderId)
+    fetchInstantOrder(orderId, undefined, generation)
       .then((o) => {
-        if (isCurrentDriverOrderPoll(activeIdRef.current, orderId)) setCurrentActive(o);
+        if (getSessionGeneration() === generation && isCurrentDriverOrderPoll(activeIdRef.current, orderId) &&
+            driverOrderState(o, orderId, account.userId) !== "unknown") setCurrentActive(o);
       })
       .catch(() => {});
   }
