@@ -14,6 +14,21 @@ class TaxiCancelFeeTest {
             "cancel_fee_parts":{"base_kop":7000,"pickup_kop":1050,"waiting_kop":1400,"total_kop":9450}}"""
     )
 
+    @Test fun copiedOrderReevaluatesTheDestinationBeforeAllowingEarlyFinish() {
+        val idle = payload().toInstantOrderDto()
+        assertEquals("", idle.destinationDeclineAskedAt())
+        val partial = idle.copy(pendingToText = "Новый адрес")
+        assertEquals(true, partial.hasPendingDestination)
+        assertNull(partial.destinationDeclineAskedAt())
+        assertNull(partial.copy(pendingAskedAt = " ").destinationDeclineAskedAt())
+        val offered = partial.copy(pendingAskedAt = "offer-version")
+        assertEquals("offer-version", offered.destinationDeclineAskedAt())
+        val cleared = offered.copy(pendingToText = "", pendingAskedAt = null)
+        assertFalse(cleared.hasPendingDestination)
+        assertEquals("", cleared.destinationDeclineAskedAt())
+        assertNull(payload().put("pending_destination", JSONObject()).toInstantOrderDto().destinationDeclineAskedAt())
+    }
+
     @Test fun liveAndRecordedAmountsAreSeparate() {
         val json = payload()
         val parts = TaxiCancelFeeParts(7000, 1050, 1400, 9450)

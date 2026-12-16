@@ -138,7 +138,7 @@ class TaxiTripActionBoundaryTest {
             compose.onNodeWithText("Почему не сможешь?").assertExists()
             compose.runOnIdle {
                 shown.value = shown.value.copy(
-                    pendingAskedAt = next, hasPendingDestination = next != null,
+                    pendingAskedAt = next,
                     pendingPrice = if (next == null) 0 else 300,
                     pendingToText = if (next == null) "" else "Прежний вопрос",
                     destinationChanges = 1, destinationAck = false,

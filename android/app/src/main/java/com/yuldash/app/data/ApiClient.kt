@@ -5966,7 +5966,7 @@ data class InstantOrderDto(
     // Когда спросили водителя — для живого счётчика «ждём N минут».
     val pendingAskedAt: String? = null,
     val cancelFeeParts: TaxiCancelFeeParts? = null,
-    val hasPendingDestination: Boolean = pendingAskedAt != null || pendingToText.isNotBlank() || pendingPrice > 0,
+    private val pendingWithoutVersion: Boolean = false,
     // Водитель завершил поездку досрочно и почему: shift_end|out_of_zone|no_fuel|other.
     val earlyFinishReason: String = "",
     // Остановки по пути и признак «сейчас стоим на остановке» (тикает ожидание).
@@ -6009,9 +6009,9 @@ data class InstantOrderDto(
             val конец = com.yuldash.app.parseIsoUtcMillis(до) ?: return true
             return конец > System.currentTimeMillis()
         }
+    val hasPendingDestination: Boolean get() = pendingWithoutVersion || pendingAskedAt != null || pendingToText.isNotBlank() || pendingPrice > 0
     // Пустая строка явно завершает поездку. Неполный запрос пассажира так трактовать нельзя.
-    fun destinationDeclineAskedAt(): String? = if (hasPendingDestination) pendingAskedAt else ""
-
+    fun destinationDeclineAskedAt(): String? = if (hasPendingDestination) pendingAskedAt?.ifBlank { null } else ""
     /** Предзаказ «на время», ещё не отправлен в поиск. */
     val isScheduled: Boolean get() = status == "scheduled"
     /** Идёт подбор водителя (машину ещё ищем). */

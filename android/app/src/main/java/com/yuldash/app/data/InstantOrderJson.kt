@@ -2,6 +2,9 @@ package com.yuldash.app.data
 
 import org.json.JSONObject
 
+private fun JSONObject.pendingVersion() =
+    (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null }
+
 internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     id = optInt("id"),
     status = optString("status"),
@@ -89,8 +92,8 @@ internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     pendingToText = optJSONObject("pending_destination")?.optString("to_text") ?: "",
     pendingPrice = optJSONObject("pending_destination")?.optInt("price") ?: 0,
     pendingReason = optJSONObject("pending_destination")?.optString("reason") ?: "",
-    pendingAskedAt = (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null },
-    hasPendingDestination = !isNull("pending_destination"),
+    pendingAskedAt = pendingVersion(),
+    pendingWithoutVersion = !isNull("pending_destination") && pendingVersion() == null,
     earlyFinishReason = optString("early_finish_reason"),
     stops = optJSONArray("stops")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
