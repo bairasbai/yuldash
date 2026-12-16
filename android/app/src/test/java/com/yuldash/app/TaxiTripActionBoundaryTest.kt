@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.toInstantOrderDto
 import com.yuldash.app.ui.theme.YuldashTheme
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.*
@@ -148,6 +149,33 @@ class TaxiTripActionBoundaryTest {
             compose.onNodeWithText("Не смогу").assertIsEnabled()
         }
         assertTrue(declined.isEmpty())
+    }
+
+    @Test fun receiptUsesFinalFeeInBothLanguagesAndNeverRequestsZero() {
+        val paid = JSONObject(order()).put("status", "cancelled").put("no_show", true)
+            .put("cancel_fee_kop", 9450).put("cancel_fee_now_kop", 0)
+            .put("cancel_fee_parts", JSONObject(
+                """{"base_kop":7000,"pickup_kop":1050,"waiting_kop":1400,"total_kop":9450}"""
+            )).toInstantOrderDto()
+        val current = mutableStateOf(paid)
+        val language = mutableStateOf(AppLanguage.Ru)
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalAppLanguage provides language.value) {
+                androidx.compose.material3.Text(taxiCancelReceipt(current.value))
+            }
+        }
+        fun checkLine(line: String) = compose.onNodeWithText(line, substring = true).assertExists()
+        checkLine("Переведи водителю 94,50 ₽")
+        checkLine("Дальняя подача · 10,50 ₽")
+        checkLine("Ожидание · 14 ₽")
+        compose.runOnIdle { language.value = AppLanguage.Ba }
+        checkLine("Көтөү · 14 ₽")
+        compose.runOnIdle { current.value = paid.copy(cancelFeeKop = 0) }
+        checkLine("Кире алыу бушлай.")
+        compose.onNodeWithText("күсер", substring = true).assertDoesNotExist()
+        compose.runOnIdle { language.value = AppLanguage.Ru }
+        checkLine("Платы за отмену нет.")
+        compose.onNodeWithText("Переведи", substring = true).assertDoesNotExist()
     }
 
     @Test fun paidCancellationKeepsOriginalConsentThroughPollingAndReason() {

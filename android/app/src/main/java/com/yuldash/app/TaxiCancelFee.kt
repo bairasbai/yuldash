@@ -27,3 +27,29 @@ internal fun taxiCancelWarning(order: InstantOrderDto, short: Boolean = false): 
     )
     return listOf(summary, details, warning).filter { it.isNotEmpty() }.joinToString("\n")
 }
+
+@Composable
+internal fun taxiCancelReceipt(order: InstantOrderDto): String {
+    val lines = mutableListOf<String>()
+    if (order.noShow) lines += appText(
+        "Водитель ждал ${order.waitFreeMin}+ минут, но не дождался.",
+        "Йөрөтөүсе ${order.waitFreeMin}+ минут көттө, тик көтөп еткермәне.",
+    )
+    val amount = order.cancelFeeKop
+    if (amount > 0) {
+        val fee = formatTaxiKop(amount)
+        lines += appText("Переведи водителю $fee за отмену.", "Кире алыу өсөн йөрөтөүсегә $fee күсер.")
+        lines += taxiCancelFeeDetails(order, amount)
+    } else if (order.noShow) {
+        lines += appText("Платы за отмену нет.", "Кире алыу бушлай.")
+    } else if (order.cancelBy == "driver") {
+        lines += appText("Водитель отменил. Попробуй заказать снова.", "Йөрөтөүсе баш тартты. Ҡабат заказ ит.")
+    } else {
+        lines += appText("Ты отменил заказ — бесплатно.", "Һин заказды кире алдың — бушлай.")
+    }
+    if (order.noShow || amount > 0) lines += appText(
+        "Частые такие отмены ставят такси на паузу.",
+        "Йыш улай булһа — такси паузаға китә.",
+    )
+    return lines.filter { it.isNotEmpty() }.joinToString("\n")
+}
