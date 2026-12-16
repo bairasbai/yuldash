@@ -188,5 +188,23 @@ for (const lang of ["ru", "ba"]) {
   assert.equal(c.render().sheet, null);
   c.unmount();
 }
+// The lookup may hang after the POST was already forwarded.
+for (const lang of ["ru", "ba"]) {
+  const { h, c } = start(base, lang);
+  let release;
+  h.reply = async () => { throw new ApiError(503); };
+  h.read = () => new Promise(resolve => { release = resolve; });
+  const pending = c.tree.sheet.onConfirm();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.render().sheet.retryRead, true);
+  assert.equal(c.tree.sheet.busy, true);
+  assert.equal(h.posts.length, 1);
+  release(raised);
+  await pending;
+  assert.equal(c.render().sheet.retryRead, false);
+  assert.equal(c.tree.sheet.feeKop, 1245);
+  assert.equal(h.posts.length, 1);
+  c.unmount();
+}
 delete globalThis.__cancel;
 console.log("✓ После смены заказа или сессии и ухода с экрана старое подтверждение недействительно");

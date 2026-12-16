@@ -84,6 +84,7 @@ export function usePassengerCancellation({
 
       // Неясный результат POST сверяем чтением. Новая попытка требует отдельного нажатия.
       if (active.current !== shown) return;
+      setIssue("read");
       const fresh = await fetchInstantOrder(shown.id, pending.signal, generation);
       if (!current()) return;
       if (fresh.id !== shown.id || fresh.role !== "passenger") throw new Error("wrong order");
@@ -103,7 +104,7 @@ export function usePassengerCancellation({
       }
     } catch {
       if (current()) {
-        // Старое нажатие не должно повторить POST, пока цена не прочитана.
+        // Старое нажатие не должно повторить POST, пока исход отмены не сверён.
         if (active.current === shown) display({ ...shown });
         setIssue("read");
         onRefresh();
@@ -120,8 +121,8 @@ export function usePassengerCancellation({
     ? appText("Цена отмены выросла. Проверь новую сумму и подтверди отмену ещё раз.",
         "Кире алыу хаҡы артты. Яңы сумманы тикшер ҙә кире алыуҙы тағы бер тапҡыр раҫла.")
     : issue === "read"
-      ? appText("Не удалось обновить цену отмены. Проверь цену ещё раз.",
-          "Кире алыу хаҡын яңыртып булманы. Хаҡты тағы тикшер.")
+      ? appText("Не удалось проверить заказ. Попробуй ещё раз.",
+          "Заказды тикшереп булманы. Тағы бер тапҡыр һынап ҡара.")
       : issue === "cancel"
         ? appText("Не удалось подтвердить отмену. Проверь заказ и попробуй снова.",
             "Заказды кире алыуҙы раҫлап булманы. Тикшер ҙә тағы ҡабатла.")
@@ -132,7 +133,7 @@ export function usePassengerCancellation({
     sheet: shown && enabled && shown.id === order.id && generation === getSessionGeneration() ? {
       feeKop: shown.feeKop,
       details: cancelFeeDetails(shown, shown.feeKop, appText),
-      busy, reason, note, retryRead: issue === "read",
+      busy, reason, note: issue === "read" && busy ? "" : note, retryRead: issue === "read",
       onPick: setReason,
       onClose: () => { if (active.current === shown) display(null); },
       onConfirm: confirm,
