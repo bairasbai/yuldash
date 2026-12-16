@@ -3,12 +3,17 @@ package com.yuldash.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.DriverStatusDto
 import com.yuldash.app.data.TaxiApplicationDto
+import com.yuldash.app.data.TaxiWorkdayDto
+import kotlinx.coroutines.isActive
 
 internal fun taxiAdmissionConfirmed(loaded: Boolean, application: TaxiApplicationDto?, driverVerified: Boolean) =
     loaded && driverVerified && application?.status == "approved" && !application.docsExpired
@@ -109,6 +114,28 @@ internal class CabinetAdmission {
         lineRevision++
         changing = false
     }
+}
+
+/** Вне линии загружаем один раз, на линии обновляем раз в минуту. */
+@Composable
+internal fun rememberCabinetWorkday(
+    meetingSession: Long,
+    admission: CabinetAdmission,
+    online: Boolean,
+    taxiAllowed: Boolean,
+): TaxiWorkdayDto? {
+    var workday by remember(meetingSession) { mutableStateOf<TaxiWorkdayDto?>(null) }
+    LaunchedEffect(admission, online, taxiAllowed) {
+        if (!taxiAllowed || !ApiClient.isCurrentSession(meetingSession)) return@LaunchedEffect
+        do {
+            ApiClient.getTaxiWorkday().onSuccess {
+                if (isActive && admission.approved && ApiClient.isCurrentSession(meetingSession)) workday = it
+            }
+            if (!online) break
+            kotlinx.coroutines.delay(60_000)
+        } while (isActive && admission.approved && ApiClient.isCurrentSession(meetingSession))
+    }
+    return workday
 }
 
 @Composable

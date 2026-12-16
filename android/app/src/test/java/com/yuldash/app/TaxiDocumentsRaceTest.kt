@@ -23,12 +23,13 @@ import java.util.concurrent.atomic.AtomicInteger
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TaxiDocumentsRaceTest {
     @get:Rule val compose = createComposeRule()
+    private val mounted = androidx.compose.runtime.mutableStateOf(true)
     private lateinit var server: MockWebServer
     private val reads = AtomicInteger()
     private val photos = AtomicInteger()
     private val release = CountDownLatch(1)
     @Volatile private var refreshCode = 200
-    private fun body(date: String) = """{"id":1,"status":"approved","osago_until":"$date"}"""
+    private fun body(date: String) = """{"id":1,"status":"approved","osago_until":"$date","docs_expired":false,"osago_photo_required":false}"""
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -51,10 +52,14 @@ class TaxiDocumentsRaceTest {
             start()
         }
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
+        ApiClient.init(androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>())
+        ApiClient.saveToken("local-taxi-documents")
         ApiClient.testTimeoutMs = 25000
     }
     @After fun cleanup() {
         release.countDown()
+        compose.runOnIdle { mounted.value = false }
+        compose.waitForIdle()
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
@@ -76,7 +81,7 @@ class TaxiDocumentsRaceTest {
     }
     private fun verifyLateRefresh() {
         compose.setContent {
-            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 TaxiDocumentsScreen(onBack = {})
             }
         }

@@ -293,7 +293,7 @@ def test_new_exact_agreement_invalidates_prior_offer_without_changing_the_new_po
     assert _term(bid, "pickup")["proposal_id"] == "new-detour"
     fresh = _proposal(bid, offer_id="fresh-choice", expected_revision=1)
     _require_response(_propose_fallback(client, driver, bid, fresh))
-    monkeypatch.setattr(rideshare_detour_fallback.ride_stops, "stop_point", lambda *_: None)
+    monkeypatch.setattr(rideshare_detour_fallback.ride_stops, "stop_point", lambda *_, entry=None: None)
     _require_response(_answer(client, passenger, bid, _decision(fresh)), 409)
     assert _term(bid, "pickup")["proposal_id"] == "new-detour"
 

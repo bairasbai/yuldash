@@ -19,6 +19,11 @@ export interface RideSeatReview {
   confirmed: boolean;
 }
 
+export interface CodriverSummary {
+  name: string;
+  verified: boolean;
+}
+
 export interface Ride {
   driver_pay_methods?: DriverPayMethod[];
   card_payment?: false;
@@ -62,6 +67,8 @@ export interface Ride {
   boosted?: boolean;
   status?: "active" | "done" | "cancelled" | string; // есть в /driver/rides (RideOut)
   driver_name: string;
+  codriver?: CodriverSummary | null;
+  codriver_crew_version?: number | null;
   driver_rating: number;
   driver_rating_count?: number;
   driver_verified: boolean;
@@ -86,6 +93,8 @@ export interface Ride {
   seats_by_leg?: number[];
   seats_on_segment?: number | null;
   seats_booked?: number | null;
+  series_managed?: boolean;
+  has_bookings?: boolean;
   can_edit_stop_timetable?: boolean | null;
   can_edit_stops?: boolean | null;
   can_price_new_bookings_only?: boolean | null;
@@ -98,6 +107,11 @@ export interface Ride {
   boarding_closed?: boolean;
   seat_review?: RideSeatReview | null;
   direct_booking_policy_v52?: boolean;
+  requires_manual_confirmation?: boolean | null;
+  instant_booking_ends_at?: string | null;
+  booking_server_at?: string | null;
+  /** Monotonic timestamp captured before the fresh detail request. */
+  bookingClockStartMs?: number;
   boarding_assistance_available?: boolean;
   traveler_count_available?: boolean;
   segment_price?: number | null;
@@ -144,7 +158,9 @@ export function fetchRides(signal?: AbortSignal, q?: RidesQuery): Promise<Ride[]
  * по нему сервер решает, показывать ли «только для своих» и заблокированного водителя.
  */
 export function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
-  return apiGet<Ride>(`/rides/${id}`, { signal, cache: "no-store" });
+  const bookingClockStartMs = performance.now();
+  return apiGet<Ride>(`/rides/${id}`, { signal, cache: "no-store" }).then(ride =>
+    typeof ride.requires_manual_confirmation === "boolean" ? { ...ride, bookingClockStartMs } : ride);
 }
 
 // ================================================================
@@ -205,8 +221,8 @@ export function closeRideBoarding(id: number): Promise<Ride> {
   return apiPost<Ride>(`/rides/${id}/close-boarding`);
 }
 
-export function recordRideDeparture(id: number): Promise<{ id: number; actual_departed_at: string }> {
-  return apiPost(`/rides/${id}/depart`);
+export function recordRideDeparture(id: number, owner: TripPassOwner, signal: AbortSignal) {
+  return apiCommand<{ id: number; actual_departed_at: string }>(`/rides/${id}/depart`, owner, { method: "POST", signal, oneShot: true });
 }
 
 /**

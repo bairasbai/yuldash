@@ -163,14 +163,19 @@ def pilot_order(monkeypatch):
     return origin, stop, spur, farther_spur, destination
 
 
-def test_pilot_order_checks_publication_in_both_directions(client, user_factory, pilot_order):
-    origin, stop, spur, farther_spur, destination = pilot_order
+@pytest.mark.parametrize(("before", "after"), [
+    ("Мукасово 2-е (Баймакский р-н)", "Ахмерово (Баймакский р-н)"),
+    ("2-е Туркменево (Баймакский р-н)", "Исянбетово (Баймакский р-н)"),
+    ("1-е Туркменево (Баймакский р-н)", "Большебасаево (Баймакский р-н)"),
+])
+def test_pilot_order_checks_publication_in_both_directions(client, user_factory, pilot_order, before, after):
+    origin, _, _, _, destination = pilot_order
     driver = user_factory("Водитель полигона", role=UserRole.driver)
     depart = (utcnow() + timedelta(days=36)).replace(hour=8, tzinfo=timezone.utc)
 
     for reverse in (False, True):
         start, end = (destination, origin) if reverse else (origin, destination)
-        waypoints = [farther_spur, spur, stop] if reverse else [stop, spur, farther_spur]
+        waypoints = [after, before] if reverse else [before, after]
         request = {
             "from_city": start, "to_city": end, "depart_at": depart.isoformat(),
             "seats_total": 2, "price": 0, "waypoints": " | ".join(reversed(waypoints)),
@@ -187,7 +192,7 @@ def test_pilot_order_checks_publication_in_both_directions(client, user_factory,
         assert template.status_code == 200, template.text
         assert template.json()["waypoints"] == " | ".join(reversed(waypoints))
 
-        pickup, dropoff = (farther_spur, spur) if reverse else (spur, farther_spur)
+        pickup, dropoff = waypoints
         query = {"from_city": pickup, "to_city": dropoff, "date": local_date(depart).isoformat()}
         found = client.get("/rides", params=query)
         assert found.status_code == 200, found.text
@@ -198,9 +203,50 @@ def test_pilot_order_checks_publication_in_both_directions(client, user_factory,
         passenger = user_factory("Пассажир ответвления")
         reversed_section = _book(client, passenger, accepted["id"], pickup_stop=dropoff, dropoff_stop=pickup)
         assert reversed_section.status_code == 400, reversed_section.text
+        reversed_results = client.get("/rides", params={**query, "from_city": dropoff, "to_city": pickup})
+        assert reversed_results.status_code == 200, reversed_results.text
+        reverse_items = reversed_results.json()
+        assert accepted["id"] not in {
+            item["id"] for item in (reverse_items["items"] if isinstance(reverse_items, dict) else reverse_items)
+        }
         booking = _book(client, passenger, accepted["id"], pickup_stop=pickup, dropoff_stop=dropoff)
         assert booking.status_code == 200, booking.text
         assert (booking.json()["pickup_stop"], booking.json()["dropoff_stop"]) == (pickup, dropoff)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_versioned_pilot_publication_rejects_backtracking_then_accepts_corrected_order(
+    client, user_factory, monkeypatch, pilot_order, reverse,
+):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "rideshare_pilot_only", True)
+    origin, _, branch, farther_branch, destination = pilot_order
+    start, end = (destination, origin) if reverse else (origin, destination)
+    waypoints = [farther_branch, branch] if reverse else [branch, farther_branch]
+    driver = user_factory("Водитель первого коридора", role=UserRole.driver)
+    path = "/rides/commands/v1"
+    body = {"from_city": start, "to_city": end, "depart_at": _when(), "seats_total": 2, "price": 0}
+    headers = {**driver["auth"], "Idempotency-Key": "cmd1_" + uuid4().hex}
+    for _ in range(2):
+        rejected = client.post(path, headers=headers, json={**body, "waypoints": " | ".join(reversed(waypoints))})
+        if rejected.status_code == 200:
+            _MY_RIDES.append(rejected.json()["id"])
+        assert rejected.status_code == 400, rejected.text
+        assert rejected.json()["detail"]["code"] == "pilot_route_backtracking"
+    with Session(engine) as session:
+        assert session.exec(select(Ride.id).where(Ride.driver_id == driver["id"])).first() is None
+
+    headers["Idempotency-Key"] = "cmd1_" + uuid4().hex
+    corrected = {**body, "waypoints": " | ".join(waypoints)}
+    accepted = client.post(path, headers=headers, json=corrected)
+    assert accepted.status_code == 200, accepted.text
+    ride_id = accepted.json()["id"]
+    _MY_RIDES.append(ride_id)
+    replay = client.post(path, headers=headers, json=corrected)
+    assert replay.status_code == 200 and replay.json()["id"] == ride_id, replay.text
+    with Session(engine) as session:
+        assert session.exec(select(Ride.id).where(Ride.driver_id == driver["id"])).all() == [ride_id]
 
 
 @pytest.mark.parametrize(("invalid_stop", "code"), [

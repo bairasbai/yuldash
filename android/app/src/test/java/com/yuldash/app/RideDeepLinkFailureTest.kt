@@ -56,6 +56,7 @@ class RideDeepLinkFailureTest {
         context.getSharedPreferences("yuldash_prefs", Context.MODE_PRIVATE)
             .edit().putBoolean("onboarding_completed", false).commit()
         ApiClient.resetForTest()
+        FeatureFlags.setForTest(FeatureFlags.current.let { it.copy(on = it.on - Feature.RideshareCodriver) })
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {

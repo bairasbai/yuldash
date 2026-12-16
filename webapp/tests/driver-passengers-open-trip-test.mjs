@@ -197,7 +197,7 @@ const CABINET_DRIVER = `import { ApiError } from "../api/client";
     globalThis.__cabRides=globalThis.__cabRides.map(r=>r.id===id?{...r,status}:r);
     globalThis.__cabRows=globalThis.__cabRows.map(r=>r.ride_id!==id?r:{...r,status:status==="done"&&r.status==="pending"?"cancelled":status});return {};};
   export const cancelRide=async id=>change("drop",id,"cancelled");export const completeRide=async id=>change("finish",id,"done");`;
-const CABINET_CLIENT = `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"cabinet"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`;
+const CABINET_CLIENT = `export const API_BASE="https://api.example.test"; export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"cabinet"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`;
 const cabSettle = async h => { globalThis.__sh = h.state; await h.settle(); };
 const pendingCard = (tree, id) => all(tree).find(n => n.key === id && n.props.className === "act-card");
 const rideCard = (tree, id) => all(tree).find(n => n.key === id && n.props.className === "driver-ride");
@@ -214,7 +214,7 @@ async function openCabinet(lang, action = "confirm", secondPending = false, fixt
   globalThis.__cabRideReads = 0; globalThis.__cabHoldRides = false; globalThis.__cabRidesFail = false; globalThis.__cabRideLoads = [];
   const mocks = { "/utils/useDriverStages": `export const useDriverStages=()=>({ready:true,busy:false,pending:[]});`, "/i18n/lang": langMock(lang), "/api/bookings": CABINET_BOOKINGS, "/api/client": CABINET_CLIENT };
   const Cabinet = await bundleComponent("src/screens/DriverCabinetScreen.tsx", { real: ["/utils/format", "/utils/rideCancelWarning", "/utils/useDriverBookingDecisions"], mocks: {
-    "/utils/bookingCommandStore": `export const bookingCommandOwner=(user,generation)=>({userId:user.id,generation});export const readDriverDecisions=async()=>[];export const isCurrentBookingOwner=()=>true;`,
+    "/utils/bookingCommandStore": `export const bookingCommandOwner=(user,generation)=>({userId:user.id,generation});export const readDriverDecisions=async()=>[];export const isCurrentBookingOwner=()=>true;export const isPassengerBookingDecision=action => ["passenger_cancel", "passenger_cancel_shortfall", "passenger_shortfall_junction"].includes(action);`,
     "/api/bookingDecisions": `import { confirmBooking, cancelBooking } from "../api/bookings";
       export class BookingDecisionProblem extends Error {}
       export const checkDriverDecision=async()=>({state:"unseen"});export const repeatDriverDecision=checkDriverDecision;
@@ -250,6 +250,40 @@ await t.test("кабинет водителя передаёт «Открыть 
   assert.deepEqual(globalThis.__cabRoutes, ["/trip/77"]);
   h.close();
 });
+
+for (const [lang, label, heading, suffix] of [
+  ["ru", "Поделиться", "Поездка в Юлдаше", ""],
+  ["ba", "Бүлешеү", "Юлдашта сәфәр", "?lang=ba"],
+]) {
+  await t.test(`${lang}: кабинет отправляет публичную ссылку выбранного рейса в меню и буфер`, async () => {
+    const h = await openCabinet(lang);
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const previousWindow = globalThis.window;
+    const shared = [];
+    const copied = [];
+    const navigator = { share: async (data) => shared.push(data), clipboard: { writeText: async (value) => copied.push(value) } };
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: navigator });
+    globalThis.window = { setTimeout: () => 0 };
+    try {
+      const action = button(rideCard(h.parent.tree, 7), label);
+      assert.ok(action);
+      const text = `${heading}\nhttps://api.example.test/r/7${suffix}`;
+      action.props.onClick();
+      await Promise.resolve();
+      assert.deepEqual(shared, [{ title: "Юлдаш", text }]);
+      assert.deepEqual(copied, []);
+      delete navigator.share;
+      action.props.onClick();
+      await Promise.resolve();
+      assert.deepEqual(copied, [text]);
+    } finally {
+      h.close();
+      globalThis.window = previousWindow;
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete globalThis.navigator;
+    }
+  });
+}
 
 // Четыре забронированных места за весь рейс не означают четыре человека
 // одновременно в трёхместной машине: три едут до Ургазы, один садится после неё.

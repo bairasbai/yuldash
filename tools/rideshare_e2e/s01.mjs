@@ -1,5 +1,8 @@
 // W1-E2E-01 and W1-E2E-02 — each trip through both real clients.
 // Pair A: Android passenger + PWA driver.  Pair B: Android driver + PWA passenger.
+// V52-01: A|B <tag> pilot pilot-route-order outbound|inbound, with RSACC_PILOT_ROUTE_ORDER=1 on the stand.
+// V52-02: same pilot stand with RIDESHARE_PUBLIC_PWA_ORIGIN set to the loopback PWA.
+// node s01.mjs A|B <tag> pilot public-guest-booking
 // node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|client-layout-request|client-layout-recovery-*|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
@@ -8,11 +11,16 @@ import { agreePickupDetour, detourLayoutLabels, fulfillPickupDetour, requestDeto
 import { tryAgreedFallback } from "./lib/detour-fallback-flow.mjs";
 import { driverNoShow } from "./lib/no-show-flow.mjs";
 import { verifyGuestLink } from "./lib/guest-trip-flow.mjs";
+import { publicGuestBookingAndroidFlow } from "./lib/public-guest-booking-android.mjs";
+import { publicGuestBookingFlow } from "./lib/public-guest-booking-flow.mjs";
 import { checkReceiptAccountSwitch } from "./lib/receipt-account-privacy.mjs";
 import { checkDriverCabinetWindow, checkDriverReceiptWindow } from "./lib/receipt-contact-window.mjs";
 import { enterAndroidMeetingNotes, enterPwaMeetingNotes, verifyMeetingContactBoundary } from "./lib/meeting-contact-privacy.mjs";
 import { verifyAndroidDetourLayout, verifyAndroidLayoutPhase, verifyAndroidPublicationLayout, verifyAndroidRecoveryLayout } from "./lib/android-layout-matrix.mjs";
 import { verifyPwaDetourLayout, verifyPwaLayoutPhase, verifyPwaRecoveryLayout } from "./lib/pwa-layout-matrix.mjs";
+import { api } from "./lib/common.mjs";
+import { openProfile } from "./lib/pwa.mjs";
+import { checkPilotCorridorStand, pilotCorridorRoute, verifyPilotAndroidApi, verifyPilotPublicationRefusals } from "./lib/pilot-corridor-flow.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
@@ -40,6 +48,11 @@ const tripLayout = mode === "client-layout" || mode === "client-layout-request";
 const publicationLayout = mode === "client-layout-publication";
 const layoutProbe = tripLayout || layoutRecovery || publicationLayout;
 const detourConsent = mode === "detour-consent";
+const pilotRouteOrder = mode === "pilot-route-order";
+const pilotDirection = pilotRouteOrder ? process.argv[6] ?? (pair === "A" ? "outbound" : "inbound") : undefined;
+const corridorRoute = pilotRouteOrder ? pilotCorridorRoute(pair, pilotDirection) : undefined;
+const publicGuestBooking = mode === "public-guest-booking";
+const androidGuest = publicGuestBooking && pair === "A";
 const detourFallback = detourConsent && process.env.RSACC_DETOUR_FALLBACK === "1";
 const fallbackProfiles = detourFallback && process.env.RSACC_DETOUR_FALLBACK_LAYOUT === "matrix"
   ? ["ru", "ba"].flatMap(lang => ["light", "dark"].map(theme => ({ lang, theme })))
@@ -58,30 +71,33 @@ if ((layoutRecovery || publicationLayout || detourLayout) && (!["ru", "ba"].incl
 const detourProfiles = process.env.RSACC_DETOUR_LAYOUT === "matrix"
   ? ["ru", "ba"].flatMap(lang => ["light", "dark"].map(theme => ({ lang, theme })))
   : [layoutProfile];
-if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent) && process.argv[4] !== "pilot") {
+if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent || pilotRouteOrder || publicGuestBooking) && process.argv[4] !== "pilot") {
   throw new Error("The requested probe requires the isolated pilot");
 }
-const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent ? undefined : mode;
+const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent || pilotRouteOrder || publicGuestBooking ? undefined : mode;
 const passportStages = {
   "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
 };
 if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
   throw new Error("The cold-passport probe requires pair A on the isolated pilot");
 }
-const requirement = detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
+const requirement = publicGuestBooking ? "V52-02" : pilotRouteOrder ? "V52-01" : detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
   privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
-const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }), ...(detourFallback && { detourFallback: true }), ...(fallbackProfiles && { fallbackAppearances: fallbackProfiles }) });
-const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0);
+const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(corridorRoute && { direction: pilotDirection, route: corridorRoute }), ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent || publicGuestBooking) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }), ...(detourFallback && { detourFallback: true }), ...(fallbackProfiles && { fallbackAppearances: fallbackProfiles }) });
+const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0) + Number(pilotDirection === "inbound");
 const pilot = process.argv[4] === "pilot";
-const pilotStops = ["Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)"];
-const R = pilot
+const mukasovo = "Мукасово 1-е (Баймакский р-н)";
+const mukasovoBranch = "Мукасово 2-е (Баймакский р-н)";
+const pilotStops = [mukasovo, "1-е Туркменево (Баймакский р-н)"];
+const R = corridorRoute ?? (pilot
   ? pair === "A"
     ? { from: "Сибай", to: "Кусеево", stops: pilotStops }
     : { from: "Кусеево", to: "Сибай", stops: [...pilotStops].reverse() }
-  : { from: "Уфа", to: "Мелеуз", stops: ["Стерлитамак", "Салават"], pickupChip: "Автовокзал Южный" };
+  : { from: "Уфа", to: "Мелеуз", stops: ["Стерлитамак", "Салават"], pickupChip: "Автовокзал Южный" });
 const [pickup, dropoff] = R.stops;
 // The route filters show the catalog labels, while booking stores the exact stop strings.
 const [fromChoice, toChoice] = R.stops.map((stop) => pilot ? stop.split("(")[0].trim() : stop);
+const searchDistricts = pilotRouteOrder ? R.stops.map(stop => stop.match(/\(([^)]+)\)$/)?.[1]) : [];
 const section = `${pickup} → ${dropoff}`;
 const MSG1 = `Здравствуйте! Встречаемся на остановке ${pickup}, рейс за ${PRICE} ₽`;
 const MSG2 = (pair === "A" ? "Вижу вас, подъезжаю через пять минут" : "Хорошо, жду вас у входа") + `, рейс за ${PRICE} ₽`;
@@ -174,17 +190,47 @@ async function verifyRecoveredRequestRestart({ b, page, route, passengerName, be
 
 await runScenario(sc, async () => {
   await standHealthy(sc);
+  let beforeSignIn;
+  if (pilotRouteOrder) {
+    sc.check(sc.facts.provenance_start.apk_matches_build, "the emulator has the candidate APK installed");
+    checkPilotCorridorStand(sc, await api("/__qa/stand"));
+    const features = await api("/config/features");
+    sc.check(features.status === 200 && features.json?.rides === true &&
+      features.json?.taxi === false && features.json?.courier === false,
+    "the test stand opens Rideshare and leaves Taxi and Courier closed");
+    const androidWireOffset = await wireFrom();
+    A.forceStop();
+    beforeSignIn = () => verifyPilotAndroidApi(sc, androidWireOffset);
+  }
+  if (publicGuestBooking) {
+    const stand = await api("/__qa/stand");
+    const ranks = stand.json?.pilot_stop_order;
+    sc.check(stand.status === 200 && stand.json?.external === "blocked" && ranks &&
+      Number.isInteger(ranks[mukasovo]) && ranks[mukasovoBranch] === ranks[mukasovo] &&
+      ranks["Сибай"] < ranks[mukasovo] && ranks[mukasovo] < ranks[pilotStops[1]] &&
+      ranks[pilotStops[1]] < ranks["Кусеево (Баймакский р-н)"],
+    "the isolated stand enforces the pilot order with the Mukasovo branch");
+  }
   const driverAcc = pair === "A" ? ACC.pwaDriver : ACC.andDriver;
   const passAcc = pair === "A" ? ACC.andPassenger : ACC.pwaPassenger;
-  pwa = await pwaClient(pair === "A" ? ACC.pwaDriver : ACC.pwaPassenger);
+  pwa = publicGuestBooking && !androidGuest
+    ? await openProfile("public-guest-booking", { fresh: true })
+    : await pwaClient(pair === "A" ? ACC.pwaDriver : ACC.pwaPassenger);
   const page = pwa.page;
   sc.pages = [page];
-  await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver));
+  if (!androidGuest) await sc.step("android account", () => androidAs(pair === "A" ? ACC.andPassenger : ACC.andDriver, { beforeSignIn }));
   const deviceZone = pair === "B" ? A.sh("getprop persist.sys.timezone", { quiet: true }).trim() : undefined;
   if (pair === "B" && !deviceZone) throw new Error("Android time zone not set");
-  const nextDeparture = ufaClock(20, deviceZone);
+  const nextDeparture = ufaClock(pilotRouteOrder ? 90 : 20, deviceZone);
   const depart = detourConsent && nextDeparture.hh === 23 && nextDeparture.mm >= 40 ? ufaClock(65, deviceZone) : nextDeparture;
   const setTimetable = detourConsent ? () => setDetourTimetable(pair, page, R.stops, depart.date) : undefined;
+  const storedPlace = (name) => pilot && !publicationLayout && name === "Кусеево" ? "Кусеево (Баймакский р-н)" : name;
+
+  let previousRideId;
+  if (pilotRouteOrder) {
+    previousRideId = lastRideOf(driverAcc)?.id ?? 0;
+    await verifyPilotPublicationRefusals(sc, { pair, page, route: R, depart, driver: driverAcc, price: PRICE });
+  }
 
   // 1. Publication
   await sc.step("publish ride with two stops", async () => {
@@ -201,8 +247,11 @@ await runScenario(sc, async () => {
     }
   });
   const ride = lastRideOf(driverAcc);
+  if (pilotRouteOrder) {
+    const published = q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ? AND id > ?", userIdOf(driverAcc), previousRideId);
+    sc.check(published.n === 1 && ride?.id > previousRideId, "the corrected publication created exactly one new ride");
+  }
   sc.facts.ride_id = ride.id;
-  const storedPlace = (name) => pilot && !publicationLayout && name === "Кусеево" ? "Кусеево (Баймакский р-н)" : name;
   const route = `${storedPlace(R.from)} → ${storedPlace(R.to)}`;
   sc.check(ride.from_city === storedPlace(R.from) && ride.to_city === storedPlace(R.to),
     "the correct endpoints and direction are stored", { expected: route, stored: [ride.from_city, ride.to_city] });
@@ -219,6 +268,11 @@ await runScenario(sc, async () => {
     sc.check(q1("SELECT COUNT(*) n FROM ride WHERE driver_id = ?", userIdOf(driverAcc)).n === 1,
       "the driver published exactly one ride");
     return;
+  }
+
+  if (publicGuestBooking) {
+    const bookAsGuest = androidGuest ? publicGuestBookingAndroidFlow : publicGuestBookingFlow;
+    return bookAsGuest(sc, { page, ride, route, pickup, dropoff, booker: passAcc });
   }
 
   const pid = userIdOf(passAcc);
@@ -264,7 +318,9 @@ await runScenario(sc, async () => {
         const note = await A.scrollTo(/^Телефон откроется после подтверждения/).catch(() => null);
         sc.check(!!note, "Android: «phone opens after confirmation» note on ride details");
       } else {
-        const seg = await P.searchRide(page, { from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽` });
+        const seg = await P.searchRide(page, {
+          from: fromChoice, to: toChoice, routeText: route, cardText: `${PRICE} ₽`, districts: searchDistricts,
+        });
         sc.check(seg.includes(`Твой участок: ${section}`), "PWA card shows the passenger segment", { seg: seg.replace(/\s+/g, " ").slice(0, 120) });
       }
     });
@@ -279,6 +335,12 @@ await runScenario(sc, async () => {
     sc.facts.booking_id = b?.id;
     sc.check(b && b.status === "pending" && b.pickup_stop === pickup && b.dropoff_stop === dropoff && b.seats === 1,
       "booking pending with chosen pickup and dropoff", { booking_id: b?.id, status: b?.status, pickup: b?.pickup_stop, dropoff: b?.dropoff_stop });
+
+    if (pilotRouteOrder) {
+      sc.check(q1("SELECT COUNT(*) n FROM booking WHERE ride_id = ?", ride.id).n === 1,
+        "the mixed pair created exactly one booking for the corrected route");
+      return;
+    }
 
     // contacts closed before confirmation (both sides)
     await sc.step("contacts closed while pending", async () => {

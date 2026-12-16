@@ -240,7 +240,9 @@ class ActiveTripBoardingCodeLoadTest {
         assertFalse(detailsState.loading)
         assertFalse(detailsState.needsReload)
         assertNotNull("The fresh DETAILS attempt must finish with denied authority", detailsState.failure)
-        assertEquals(listOf("GET /bookings/42/details"), requested.drop(beforeRetry))
+        // Фоновое чтение профиля не относится к повторной загрузке данных поездки.
+        val retryRequests = requested.drop(beforeRetry).filterNot { it == "GET /me" }
+        assertEquals(listOf("GET /bookings/42/details"), retryRequests)
         assertTrue("Explicit retry must not replace the owner", OfflineTripSnapshots.currentOwner() == owner)
         assertTrue("Explicit retry must keep the same valid session",
             ApiClient.queueSessionGeneration() == generation && ApiClient.isCurrentSession(generation))

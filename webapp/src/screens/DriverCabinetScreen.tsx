@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import PriorityCard from "../components/PriorityCard";
 import { useLang } from "../i18n/lang";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { API_BASE, ApiError, getSessionGeneration } from "../api/client";
 import { bookingCommandOwner } from "../utils/bookingCommandStore";
 import { useDriverBookingDecisions } from "../utils/useDriverBookingDecisions";
 import {
@@ -36,16 +36,19 @@ import {
   fetchDriverBookings,
   type DriverBooking,
 } from "../api/bookings";
-import type { Ride } from "../api/rides";
+import type { CodriverSummary, Ride } from "../api/rides";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import RideEditActions from "../components/RideEditActions";
 import RideRescheduleAction from "../components/RideRescheduleAction";
+import RideSeriesReview from "../components/RideSeriesReview";
 import RideDepartureAction from "../components/RideDepartureAction";
 import RideCloseBoardingAction from "../components/RideCloseBoardingAction";
 import RideCloseDetourRequestsAction from "../components/RideCloseDetourRequestsAction";
 import RideSeatReviewAction from "../components/RideSeatReviewAction";
 import DriverPassengers from "../components/DriverPassengers";
 import RideShareNote from "../components/RideShareNote";
+import CodriverInvitations from "../components/CodriverInvitations";
+import RideCodriverAction from "../components/RideCodriverAction";
 import DeclineBookingButton from "../components/DeclineBookingButton";
 import { BookingCompositionSummary } from "../components/BookingComposition";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
@@ -150,7 +153,9 @@ export default function DriverCabinetScreen() {
   // Такси выключено на сервере (`/config/features`) — без линии, приоритета, поездок такси и
   // готовности к работе, как в Android (taxiOn, ProfileScreen.kt). Анкета таксиста и сроки
   // документов остаются: набор идёт и до запуска.
-  const taxiOn = isOpen("taxi", useFeatures());
+  const features = useFeatures();
+  const taxiOn = isOpen("taxi", features);
+  const codriverOn = features.rides && features.rideshare_codriver;
 
   const [status, setStatus] = useState<Status>("loading");
   const [driver, setDriver] = useState<DriverStatus | null>(null);
@@ -175,6 +180,9 @@ export default function DriverCabinetScreen() {
     }
   }
   const [rides, setRides] = useState<Ride[]>([]);
+  const updateCodriver = useCallback((rideId: number, codriver: CodriverSummary | null) => {
+    setRides(list => list.map(ride => ride.id === rideId && (ride.codriver ?? null) !== codriver ? { ...ride, codriver } : ride));
+  }, []);
   const ridesRequest = useRef(0);
   const [schedules, setSchedules] = useState<DriverSchedule[]>([]);
   const [finishing, setFinishing] = useState<number | null>(null);
@@ -224,7 +232,7 @@ export default function DriverCabinetScreen() {
    * называем число людей, которых это касается: отмена за час до выезда — не то же самое,
    * что отмена за сутки, и человек должен это понимать до нажатия.
    */
-  async function dropRide(r: Ride) {
+  async function dropRide(r: Ride, onCancelled?: () => void) {
     if (finishing) return;
     // RS-02 А: занятое — из серверного seats_booked (правда живых броней), а не «всего − остаток».
     const занято = Math.max(r.seats_booked ?? ((r.seats_total ?? 0) - (r.seats_left ?? 0)), 0);
@@ -233,6 +241,8 @@ export default function DriverCabinetScreen() {
           `Снять поездку? Забронировано мест: ${занято}. Пассажирам придёт уведомление.`,
           `Сәфәрҙе алырғамы? Бронләнгән урындар: ${занято}. Юлсыларға хәбәр китә.`
         )
+      : r.has_bookings ? appText("Снять поездку? Участники заявок получат уведомление.",
+                                 "Сәфәрҙе алырғамы? Заявкала ҡатнашыусылар хәбәр аласаҡ.")
       : appText("Снять поездку? Её больше не будет видно в ленте.",
                 "Сәфәрҙе алырғамы? Ул таҫмала күренмәйәсәк.");
     // Кто-то уже в машине (решение 23.10.2026): довёз — «Завершить рейс»; снимает — им и близким придёт весть.
@@ -244,6 +254,7 @@ export default function DriverCabinetScreen() {
       await cancelRide(r.id);
       setRides((prev) => prev.map((x) => (x.id === r.id ? { ...x, status: "cancelled" } : x)));
       setPassengersReload((n) => n + 1);
+      onCancelled?.();
     } catch (e) {
       setFinishNote(
         e instanceof ApiError && e.message
@@ -256,17 +267,41 @@ export default function DriverCabinetScreen() {
     }
   }
 
-  /**
-   * Скинуть свою поездку в соседский чат. Половина пассажиров приходит
-   * не из ленты, а из «Ринат в WhatsApp кинул» — поэтому текст сразу
-   * готовый: маршрут, время, цена и ссылка.
-   */
-  async function shareRide(r: Ride) {
-    const when = formatWhen(r.depart_at, ru);
-    const text = appText(
-      `Еду ${r.from_city} → ${r.to_city}, ${when}. ${priceLabel(r.price, true)}, свободно мест: ${r.seats_left}. Юлдаш: https://yulbash.ru`,
-      `${r.from_city} → ${r.to_city} барам, ${when}. ${priceLabel(r.price, false)}, буш урын: ${r.seats_left}. Юлдаш: https://yulbash.ru`
+  function cancelRideButton(ride: Ride, onCancelled?: () => void) {
+    return (
+      <button type="button" className="driver-ride__outlined is-danger"
+        onClick={() => void dropRide(ride, onCancelled)} disabled={finishing === ride.id}>
+        {appText("Снять поездку", "Сәфәрҙе алыу")}
+      </button>
     );
+  }
+
+  function rescheduleAction(ride: Ride, onSaved?: () => void) {
+    return <RideRescheduleAction ride={ride} onChanged={next => {
+      setRides(prev => prev.map(item => item.id === ride.id ? {
+        ...item, depart_at: next.depart_at, stop_boarding_minutes: next.stop_boarding_minutes,
+        terms_version: next.terms_version, can_reschedule: next.can_reschedule,
+      } : item));
+      setPassengersReload(value => value + 1);
+      onSaved?.();
+    }} />;
+  }
+
+  function editRideActions(ride: Ride, onSaved?: () => void) {
+    return <RideEditActions ride={ride} editOnly onChanged={next => {
+      if (!next) return;
+      setRides(prev => prev.map(item => item.id === ride.id ? {
+        ...next, series_managed: item.series_managed, has_bookings: item.has_bookings,
+      } : item));
+      setPassengersReload(value => value + 1);
+      onSaved?.();
+    }} />;
+  }
+
+  async function shareRide(rideId: number) {
+    const link = `${API_BASE}/r/${rideId}${ru ? "" : "?lang=ba"}`;
+    // The public card checks visibility before showing any trip details.
+    const text = `${appText("Поездка в Юлдаше", "Юлдашта сәфәр")}\n${link}`;
     if (navigator.share) {
       try {
         await navigator.share({ title: "Юлдаш", text });
@@ -435,6 +470,7 @@ export default function DriverCabinetScreen() {
       {status === "loading" && <LoadingList count={2} />}
       {status === "error" && <ErrorState onRetry={() => load()} />}
 
+      {user && <CodriverInvitations key={`${user.id}:${generation}`} owner={{ userId: user.id, generation }} open={codriverOn} />}
       {(status !== "ready" || !driver) && decisionRecovery && <div className="cabinet">{decisionRecovery}</div>}
 
       {status === "ready" && driver && (
@@ -515,7 +551,7 @@ export default function DriverCabinetScreen() {
               onAction={() => navigate("/create-ride")}
             />
           ) : (
-            activeRides.slice(0, 12).map((r, i) => {
+            activeRides.filter((ride, index) => index < 12 || ride.series_managed).map((r, i) => {
               // RS-02 А: занятое — из серверного seats_booked (правда живых броней).
               const taken = Math.max(0, r.seats_booked ?? (r.seats_total - r.seats_left));
               // Загрузка по участкам: точки маршрута и свободные места по звеньям.
@@ -568,38 +604,32 @@ export default function DriverCabinetScreen() {
                     <button type="button" className="driver-ride__outlined" onClick={() => finishRide(r.id)} disabled={finishing === r.id}>
                       {finishing === r.id ? appText("Завершаем…", "Тамамлайбыҙ…") : appText("Завершить рейс", "Рейсты тамамлау")}
                     </button>
-                    <button type="button" className="driver-ride__outlined is-danger" onClick={() => void dropRide(r)} disabled={finishing === r.id}>
-                      {appText("Снять поездку", "Сәфәрҙе алыу")}
-                    </button>
+                    {!r.series_managed && cancelRideButton(r)}
                   </div>
                   <RideCloseBoardingAction ride={r} onClosed={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, boarding_closed: true } : item));
                   }} />
                   <RideCloseDetourRequestsAction ride={r} />
+                  {user && <RideCodriverAction ride={r} owner={{ userId: user.id, generation }} open={codriverOn} onRoster={updateCodriver} />}
                   <RideSeatReviewAction ride={r} />
-                  <RideRescheduleAction ride={r} onChanged={next => {
-                    setRides(prev => prev.map(item => item.id === r.id ? {
-                      ...item, depart_at: next.depart_at, stop_boarding_minutes: next.stop_boarding_minutes,
-                      terms_version: next.terms_version, can_reschedule: next.can_reschedule,
-                    } : item));
-                    setPassengersReload(value => value + 1);
-                  }} />
-                  <RideDepartureAction ride={r} onRecorded={() => {
+                  {!r.series_managed && rescheduleAction(r)}
+                  {user && <RideDepartureAction key={JSON.stringify([generation, user.id, r.id])} ride={r} owner={{ userId: user.id, generation }} onRecorded={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, has_departed: true } : item));
                     setPassengersReload(value => value + 1);
-                  }} />
-                  {/* Исправить опечатку в цене: «300 ₽» вместо «30 ₽» жило до самого выезда. */}
-                  <RideEditActions
-                    ride={r}
-                    editOnly
-                    onChanged={next => {
-                      if (!next) return;
-                      setRides(prev => prev.map(item => item.id === r.id ? next : item));
-                      setPassengersReload(value => value + 1);
-                    }}
-                  />
+                  }} />}
+                  {r.series_managed ? (
+                    <RideSeriesReview ride={r} owner={decisionOwner}>
+                      {(selected, close) => (
+                        <>
+                          <div className="driver-ride__row">{cancelRideButton(selected, close)}</div>
+                          {rescheduleAction(selected, close)}
+                          {editRideActions(selected, close)}
+                        </>
+                      )}
+                    </RideSeriesReview>
+                  ) : editRideActions(r)}
                   <div className="driver-ride__row">
-                    <button type="button" className="driver-ride__ghost" onClick={() => void shareRide(r)}>
+                    <button type="button" className="driver-ride__ghost" onClick={() => void shareRide(r.id)}>
                       <IconShare size={18} /> {appText("Поделиться", "Бүлешеү")}
                     </button>
                   </div>

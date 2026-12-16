@@ -125,10 +125,17 @@ class RideSeatReviewOut(BaseModel):
     confirmed: bool
 
 
+class CodriverPublicOut(BaseModel):
+    name: str
+    verified: bool
+
+
 class RideOut(BaseModel):
     """Поездка + витрина водителя (имя/рейтинг/авто) — чтобы приложение рисовало карточку."""
     id: int
     driver_id: int
+    codriver: CodriverPublicOut | None = None
+    codriver_crew_version: int | None = None
     from_city: str
     to_city: str
     depart_at: datetime
@@ -136,6 +143,9 @@ class RideOut(BaseModel):
     boarding_closed: bool = False
     seat_review: Optional[RideSeatReviewOut] = None
     direct_booking_policy_v52: bool = False
+    requires_manual_confirmation: Optional[bool] = None
+    instant_booking_ends_at: Optional[datetime] = None
+    booking_server_at: Optional[datetime] = None
     boarding_assistance_available: bool = False
     traveler_count_available: bool = False
     seats_total: int
@@ -214,3 +224,5 @@ class DriverRideOut(RideOut):
 
     can_close_detour_requests: bool
     detour_requests_closed_at: datetime | None
+    series_managed: bool = False
+    has_bookings: bool = False

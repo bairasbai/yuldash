@@ -7,13 +7,14 @@ import { rideDriverRating } from "../utils/rideDriverRating";
 import type { ReactNode } from "react";
 import { useLang } from "../i18n/lang";
 import type { NearRide } from "../api/discovery";
+import CodriverName from "./CodriverName";
 import { SmallAvatar } from "./adminUi";
 import InviteDriverCallout from "./InviteDriverCallout";
 import WatchRouteButton from "./WatchRouteButton";
 import type { WatchRoute } from "../api/routeWatch";
 import { IconBolt, IconBox, IconCar, IconClock, IconHospital, IconIdCard, IconShield, IconStar } from "./Icons";
 import { YuRoute, YuWomenOnly } from "./BrandIcons";
-import { pluralRu } from "../utils/format";
+import { pluralRu, rideshareFareLabel } from "../utils/format";
 import { unverifiedRidesLabel } from "../nearbyFeed";
 import { serverDate } from "../utils/serverTime";
 import { MatchedPickupStopNote } from "./PickupStopChoice";
@@ -67,7 +68,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
   const km = ride.distance_km;
   return (
     <article
-      className="nrc"
+      className={ride.codriver ? "nrc nrc--crew" : "nrc"}
       onClick={onOpen}
       role="button"
       tabIndex={0}
@@ -119,6 +120,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
           {rideDriverRating(ride)?.toFixed(1) ?? appText("Нет оценок", "Баһалар юҡ")}
         </span>
       </div>
+      {ride.codriver && <CodriverName codriver={ride.codriver} />}
       <div className="nrc__trust">
         {initialPickupStop(ride) ? <MatchedPickupStopNote ride={ride} /> : trust && (
           <>
@@ -134,7 +136,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
             {km < 1 ? appText("рядом", "янда") : appText(`${km.toFixed(1).replace(".", ",")} км`, `${km.toFixed(1).replace(".", ",")} км`)}
           </span>
         )}
-        <b className="nrc__price">{ride.price} ₽</b>
+        <b className="nrc__price">{rideshareFareLabel(ride.segment_price ?? ride.price)}</b>
         <button
           type="button"
           className="nrc__go"

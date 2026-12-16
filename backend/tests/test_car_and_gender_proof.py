@@ -94,9 +94,16 @@ def test_self_declared_female_does_not_show_the_badge(client, user_factory):
     assert mine and mine[0]["driver_is_woman"] is False
 
 
+def _driver_with_docs(client, user_factory, name):
+    from test_women_driver import _submit_docs
+    driver = user_factory(name, role=UserRole.driver)
+    _submit_docs(client, driver)
+    return driver
+
+
 def test_moderator_confirms_and_badge_appears(client, user_factory):
     """Модератор сверил с фото прав → бейдж включился."""
-    drv = user_factory("GenderDrv2", role=UserRole.driver)
+    drv = _driver_with_docs(client, user_factory, "GenderDrv2")
     admin = user_factory("GenderAdmin", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
@@ -112,7 +119,7 @@ def test_moderator_confirms_and_badge_appears(client, user_factory):
 def test_changing_gender_drops_the_confirmation(client, user_factory):
     """Заявил другое → прежнее подтверждение слетает. Иначе подтверждение «женщины» осталось бы
     висеть на аккаунте, который потом переписали, — дыра ровно того же размера."""
-    drv = user_factory("GenderDrv3", role=UserRole.driver)
+    drv = _driver_with_docs(client, user_factory, "GenderDrv3")
     admin = user_factory("GenderAdmin3", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
@@ -125,7 +132,7 @@ def test_changing_gender_drops_the_confirmation(client, user_factory):
 
 def test_empty_gender_cannot_be_confirmed(client, user_factory):
     """Подтверждать нечего, если водитель ничего не заявил — «подтверждённая пустота» бессмысленна."""
-    drv = user_factory("GenderDrv4", role=UserRole.driver)
+    drv = _driver_with_docs(client, user_factory, "GenderDrv4")
     admin = user_factory("GenderAdmin4", role=UserRole.admin)
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
                     json={"approve": True, "gender_verified": True})
@@ -135,7 +142,7 @@ def test_empty_gender_cannot_be_confirmed(client, user_factory):
 
 def test_rejecting_docs_removes_the_confirmation(client, user_factory):
     """Документы отклонили → подтверждать по ним больше нечего, бейдж снимается."""
-    drv = user_factory("GenderDrv5", role=UserRole.driver)
+    drv = _driver_with_docs(client, user_factory, "GenderDrv5")
     admin = user_factory("GenderAdmin5", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
@@ -147,7 +154,7 @@ def test_rejecting_docs_removes_the_confirmation(client, user_factory):
 
 def test_old_client_without_the_field_still_works(client, user_factory):
     """Старая админка шлёт только approve — она не должна ни падать, ни менять подтверждение."""
-    drv = user_factory("GenderDrv6", role=UserRole.driver)
+    drv = _driver_with_docs(client, user_factory, "GenderDrv6")
     admin = user_factory("GenderAdmin6", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],

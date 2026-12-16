@@ -293,13 +293,14 @@ def blocked_user_ids(session: Session, uid: int) -> set[int]:
 
 
 # ----------------------------- Телефон: один номер — один человек -----------------------------
-def find_user_by_phone(session: Session, raw: str, *, commit: bool = True):
+def find_user_by_phone(session: Session, raw: str, *, commit: bool = True, read_only: bool = False):
     """ЕДИНСТВЕННАЯ дверь «найти человека по номеру». Возвращает `User` или None.
 
     Ищет по приведённому виду (`normalize_phone`), а если не нашёл — по написаниям, которые
     могли попасть в базу раньше: «8XXXXXXXXXX», «7XXXXXXXXXX», без плюса, как ввели. Найдя
     старое написание, ЧИНИТ строку — записывает приведённый вид. Так база выправляется сама,
     по одному человеку за вход, без разовой миграции и без риска потерять чужие номера.
+    Приглашение другого человека ищет номер без исправления его учётной записи.
 
     Почему не «просто сравнивать нормализованные»: `User.phone` — обычная колонка, сравнение
     по функции не использовало бы индекс, а список кандидатов даёт то же самое за 2–3 запроса.
@@ -324,7 +325,7 @@ def find_user_by_phone(session: Session, raw: str, *, commit: bool = True):
         user = session.exec(select(User).where(User.phone == cand)).first()
         if user is None:
             continue
-        if user.phone != norm:
+        if user.phone != norm and not read_only:
             user.phone = norm      # самолечение: дальше этот человек ищется по одному виду
             session.add(user)
             if commit:
@@ -359,6 +360,11 @@ def set_user_gender(session: Session, user: User, gender: str) -> None:
     if prof is not None and prof.gender_verified:
         prof.gender_verified = False
         session.add(prof)
+
+
+def driver_docs_complete(profile: DriverProfile) -> bool:
+    """Проверяем текущую пару фото под блокировкой, в том числе после удаления владельцем."""
+    return bool(profile.license_url and profile.car_photo_url)
 
 
 def set_driver_docs_verdict(session: Session, user: User, profile: DriverProfile, approved: bool) -> bool:
@@ -1625,7 +1631,7 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
     trips = (trips_agg or {}).get(ride.driver_id, 0)                       # F8: завершённых поездок водителя
     since = member_since(drv.created_at if drv else None)   # F8: «С нами с <мес год>», месяц местный
     from .ride_seats import legs_free, stop_prices_out   # лениво: ride_seats → ride_stops → services (круг)
-    from .ride_booking_policy import boarding_assistance_enabled, traveler_count_enabled, uses_v52_policy
+    from .ride_booking_policy import boarding_assistance_enabled, public_booking_timing, traveler_count_enabled, uses_v52_policy
     policy_v52 = uses_v52_policy(ride)
     from .ride_timetable import boarding_minutes
     return RideOut(
@@ -1634,6 +1640,7 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
         stop_boarding_minutes=boarding_minutes(ride),
         has_departed=ride.actual_departed_at is not None,
         direct_booking_policy_v52=policy_v52,
+        **public_booking_timing(ride, utcnow()),
         boarding_assistance_available=policy_v52 and boarding_assistance_enabled(),
         traveler_count_available=policy_v52 and traveler_count_enabled(),
         segment_price=ride.price,            # участок не выбран — полная цена; в ленте перекрывается

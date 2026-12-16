@@ -68,13 +68,16 @@ class PublicRideActivityOwnershipTest {
     @Volatile private var privateCode = 200
     @Volatile private var rejectPublicCode = 503
     @Volatile private var failPublic42 = false
+    @Volatile private var failPublic43 = false
     @Volatile private var holdPublic42 = false
+    @Volatile private var holdPublic43 = false
     private val publicStarted = CountDownLatch(1)
     private val releasePublic = CountDownLatch(1)
     private var attached = false
 
     @Before fun setup() {
         ApiClient.resetForTest()
+        FeatureFlags.setForTest(FeatureFlags.current.let { it.copy(on = it.on - Feature.RideshareCodriver) })
         ApiClient.init(context)
         ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
         clearSignals()
@@ -94,11 +97,12 @@ class PublicRideActivityOwnershipTest {
                             if (!releaseFirst.await(35, TimeUnit.SECONDS)) return json("{}", 503)
                             firstDispatched.countDown()
                         }
-                        if (holdPublic42 && rideId == 42) {
+                        if ((holdPublic42 && rideId == 42) || (holdPublic43 && rideId == 43)) {
                             publicStarted.countDown()
                             if (!releasePublic.await(35, TimeUnit.SECONDS)) return json("{}",503)
                         }
-                        return if (failPublic42 && rideId == 42) json("{}",rejectPublicCode) else json(ride(rideId, attempt))
+                        val unavailable = (failPublic42 && rideId == 42) || (failPublic43 && rideId == 43)
+                        return if (unavailable) json("{}", rejectPublicCode) else json(ride(rideId, attempt))
                     }
                     if (holdPrivate77 && path == "/bookings/77/role") {
                         firstStarted.countDown()
@@ -251,6 +255,7 @@ class PublicRideActivityOwnershipTest {
     }
 
     @Test fun repeatedSamePublicIntentUsesTheNewDeliveryAndOldHttpCannotReplaceANewerRide() {
+        FeatureFlags.resetForTest()
         lower = create()
         upper = create()
         showUpper.value = true
@@ -263,7 +268,15 @@ class PublicRideActivityOwnershipTest {
         await { model(upper).screen.value == Screen.Booking && model(upper).selectedRide.value?.from == from(42, 2) }
         selected(upper, 42, 2, "upperPublicHost")
         assertEquals(diagnostic(), Screen.Home, model(lower).screen.value)
+        // Two navigation attempts and the current booking form's roster check.
+        await { (rideAttempts[42]?.get() ?: 0) >= 3 }
+        assertEquals(diagnostic(), 3, rideAttempts[42]?.get())
+        holdPublic43 = true
         deliver(upper, 43)
+        await { publicStarted.count == 0L }
+        pump(30)
+        assertEquals(diagnostic(), 3, rideAttempts[42]?.get())
+        releasePublic.countDown()
         await { model(upper).selectedRide.value?.id == "43" }
         selected(upper, 43, 1, "upperPublicHost")
         releaseFirst.countDown()
@@ -272,7 +285,31 @@ class PublicRideActivityOwnershipTest {
         selected(upper, 43, 1, "upperPublicHost")
         assertEquals(diagnostic(), Screen.Home, model(lower).screen.value)
         assertNull(diagnostic(), model(lower).selectedRide.value)
+        assertEquals(diagnostic(), 3, rideAttempts[42]?.get())
+    }
+
+    @Test fun failedNewPublicRideRestoresBookingReadOnCurrentRide() {
+        FeatureFlags.resetForTest()
+        lower = create()
+        upper = create()
+        showUpper.value = true
+        mount()
+        deliver(upper, 42)
+        await { model(upper).selectedRide.value?.id == "42" && rideAttempts[42]?.get() == 2 }
+        selected(upper, 42, 1, "upperPublicHost")
+        holdPublic43 = true
+        failPublic43 = true
+        deliver(upper, 43)
+        await { publicStarted.count == 0L }
+        pump(30)
         assertEquals(diagnostic(), 2, rideAttempts[42]?.get())
+        releasePublic.countDown()
+        await { compose.onAllNodesWithTag("rideLinkFailure").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("rideLinkClose").performClick()
+        val action = compose.onNode(hasText("Забронировать место") and hasAnyAncestor(hasTestTag("upperPublicHost")))
+        await { rideAttempts[42]?.get() == 3 && runCatching { action.assertIsDisplayed().assertIsEnabled() }.isSuccess }
+        selected(upper, 42, 1, "upperPublicHost")
+        assertEquals(diagnostic(), 3, rideAttempts[42]?.get())
     }
 
     private fun oldPrivateCannotReplaceNewPublicFailure(code: Int, privateFirst: Boolean) {

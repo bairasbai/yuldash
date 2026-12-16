@@ -31,7 +31,7 @@ from ..rideshare_bank_runtime import configure_rideshare_test_checkout
 from ..security import bearer, current_user, lock_authenticated_user, require_telegram_admin
 from ..services import (
     DOC_DIR, clear_driver_docs, enforce_upload_quota, notify_admin_telegram, push_notification, read_upload,
-    revoke_verification_on_car_change, secure_docs_url, set_driver_docs_verdict,
+    driver_docs_complete, revoke_verification_on_car_change, secure_docs_url, set_driver_docs_verdict,
     set_user_gender, tell_driver_docs_verdict, short_name, user_rating,
 )
 from ..storage import get_storage
@@ -413,17 +413,19 @@ def set_driver_profile(body: DriverProfileIn, user: User = Depends(current_user)
         # Снимаем также ещё не рассмотренную пару с модерации. Старый файл
         # остаётся у владельца до замены, но для новой машины не подходит.
         dp.docs_status = "car_changed"
-    if машина_сменилась and revoke_verification_on_car_change(session, user, dp):
+    notify_change = машина_сменилась and revoke_verification_on_car_change(session, user, dp)
+    driver_id = user.id
+    session.add(dp)
+    session.commit()
+    if notify_change:
         push_notification(
-            session, user.id, "driver",
+            session, driver_id, "driver",
             "Машина изменилась — нужна проверка", "Машина үҙгәрҙе — тикшереү кәрәк",
             "Бейдж «Проверен» снят: попутчики сверяют машину по этим данным. "
             "Отправь документы на проверку — вернём.",
             "«Тикшерелгән» билдәһе алынды: юлдаштар машинаны ошо мәғлүмәт буйынса тикшерә. "
             "Документтарҙы тикшереүгә ебәр — кире ҡайтарабыҙ.",
         )
-    session.add(dp)
-    session.commit()
     session.refresh(dp)
     return dp
 
@@ -519,8 +521,8 @@ def delete_driver_docs(user: User = Depends(current_user), session: Session = De
     На проверке — не даём: админ разбирает заявку, и вынимать из-под него документы
     посреди разбора нечестно к обоим. Сначала дождись ответа.
     """
-    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user.id)).first()
-    if not dp or not (dp.license_url or dp.car_photo_url):
+    dp = _get_or_create_profile(session, user.id)
+    if not (dp.license_url or dp.car_photo_url):
         raise herr(404, "Документов нет", "Документтар юҡ")
     if dp.online:
         raise herr(409, "Сначала уйди с линии", "Башта линиянан сыҡ")
@@ -794,6 +796,8 @@ def moderate_driver(user_id: int, body: ModerateIn, user: User = Depends(require
     dp = _get_or_create_profile(session, user_id)
     if dp.docs_status == "car_changed":
         raise herr(409, "Дождись нового фото машины", "Машинаның яңы фотоһын көт")
+    if (body.approve or body.gender_verified) and not driver_docs_complete(dp):
+        raise herr(409, "Дождись фото прав и машины", "Права һәм машина фотоһын көт")
     # Вердикт по документам — общим хелпером: отказ там же гасит подтверждение пола
     # (подтверждали его по этим самым правам).
     changed = set_driver_docs_verdict(session, target, dp, approved=bool(body.approve))

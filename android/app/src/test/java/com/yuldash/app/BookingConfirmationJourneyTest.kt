@@ -66,6 +66,9 @@ class BookingConfirmationJourneyTest {
         ApiClient.resetForTest()
         TripPassStore.initStores(MemoryDiskPreferences(), MemoryDiskPreferences())
         Outbox.initStores(MemoryDiskPreferences(), MemoryDiskPreferences())
+        val publicRide = """{"id":7,"from_city":"Пункт А","to_city":"Пункт Б","depart_at":"2030-01-02T10:00:00+03:00",
+            "seats_total":3,"seats_left":3,"price":750,"category":"regular","driver_id":9,
+            "driver_name":"Тестовый водитель","driver_verified":true}""".trimIndent()
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
@@ -80,7 +83,8 @@ class BookingConfirmationJourneyTest {
                     val body = when {
                         path == "/me" && actor != null ->
                             """{"id":$actor,"created_at":"2026-01-01T00:00:00Z","role":"${if (actor == 9) "driver" else "passenger"}"}"""
-                        path == "/rides/near" -> """{"items":[{"id":7,"from_city":"Пункт А","to_city":"Пункт Б","depart_at":"2030-01-02T10:00:00+03:00","seats_total":3,"seats_left":3,"price":750,"category":"regular","driver_id":9,"driver_name":"Тестовый водитель","driver_verified":true}],"count":1}"""
+                        path == "/rides/near" -> """{"items":[$publicRide],"count":1}"""
+                        request.method == "GET" && path == "/rides/7" -> publicRide
                         path in listOf("/requests/near", "/seasonal-events", "/popular-routes", "/rides") -> """{"items":[]}"""
                         request.method == "POST" && path == "/bookings/commands/v1" -> {
                             if (actor != 7) return response(path, "{}", 403)
@@ -179,7 +183,7 @@ class BookingConfirmationJourneyTest {
                         ride = ride.value, ads = emptyList(), adStats = emptyMap(),
                         onBack = {}, onMessage = {}, onAdImpression = {}, onAdClick = {},
                         // Omit canOpenActiveTrip: its default must not authorize a new booking.
-                        onConfirmRide = { _, _, _, _, _, _ -> submitted++ },
+                        onConfirmRide = { _, _, _, _, _, _, _ -> submitted++ },
                     )
                 }
             }
@@ -376,9 +380,9 @@ class BookingConfirmationJourneyTest {
         repeat(2) { compose.onNodeWithContentDescription("Больше мест").performClick() }
         compose.onNodeWithText("Итого: 2 250 ₽").assertExists()
         // Кнопка называет выбранное число мест (приёмка #189).
-        compose.onNodeWithText("Забронировать 3 места").performClick()
+        submitSelectedRide("Забронировать 3 места")
         waitForText("Повторить тот же запрос")
-        compose.onNodeWithText("Повторить тот же запрос").performClick()
+        submitSelectedRide("Повторить тот же запрос")
         compose.waitUntil(15000) { vm.activeBookingId.value == 42 }
         assertEquals(2, bookingBodies.size)
         assertEquals(listOf(bookingKeys.first(), bookingKeys.first()), bookingKeys.toList())
@@ -418,15 +422,15 @@ class BookingConfirmationJourneyTest {
             if (stage.value != -1) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 BookingScreen(ride = null, bookingId = bookingId, ads = emptyList(), adStats = emptyMap(),
                     onBack = { backCalls++ }, onMessage = {}, onAdImpression = {}, onAdClick = {},
-                    onConfirmRide = { _, _, _, _, _, _ -> })
+                    onConfirmRide = { _, _, _, _, _, _, _ -> })
             }
         }
         compose.waitForIdle()
         assertEquals("Known booking must wait for its parent to load the summary", expectedBack, backCalls)
     }
 
-    private fun submitSelectedRide() {
-        val button = compose.onNodeWithText("Забронировать место")
+    private fun submitSelectedRide(label: String = "Забронировать место") {
+        val button = compose.onNodeWithText(label)
         compose.waitUntil(15_000) {
             settle()
             runCatching { button.assertIsDisplayed().assertIsEnabled() }.isSuccess

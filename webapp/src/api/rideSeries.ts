@@ -1,5 +1,8 @@
 import { apiCommand, reconcileSession } from "./client";
 import type { RideCreateInput } from "./driver";
+import type { Ride } from "./rides";
+import { readListItems, type ListPayload } from "./listPayload";
+import { serverDate } from "../utils/serverTime";
 import {
   readPublicationSlot, replaceRejectedSeriesDates, reserveRideSeries, updateRideSeries, type BookingCommandOwner,
 } from "../utils/bookingCommandStore";
@@ -8,6 +11,21 @@ import {
 } from "../utils/rideSeriesIntent";
 
 const RETRY_WINDOW = 24 * 60 * 60 * 1000;
+
+export async function fetchRideSeriesReview(rideId: number, owner: BookingCommandOwner, signal: AbortSignal) {
+  const payload = await apiCommand<ListPayload<Ride>>(`/driver/rides/${rideId}/series`, owner, { method: "GET", signal });
+  const rides = readListItems(payload);
+  const unique = new Set<number>();
+  for (const ride of rides) {
+    if (!positiveId(ride.id) || unique.has(ride.id) || ride.driver_id !== owner.userId ||
+        ride.series_managed !== true || typeof ride.has_bookings !== "boolean" ||
+        ride.status !== "active" || ride.has_departed || !serverDate(ride.depart_at)) {
+      throw new TypeError("Invalid series review");
+    }
+    unique.add(ride.id);
+  }
+  return rides;
+}
 
 export function canRepeatRideSeries(intent: RideSeriesIntent, now = Date.now()): boolean {
   const age = now - intent.createdAt;

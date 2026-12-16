@@ -15,6 +15,7 @@ from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
 from ..account import delete_user_account, guard_can_delete
+from ..rideshare_detour_duty import clear_assignment_for_user
 from ..antifraud import (MESSAGE_FLAG_CONTACT, guard_device_not_banned, moderate_open_text,
                          normalize_device_id, phone_looks_recycled, release_phone,
                          remember_login_device, notify_login_device, notify_phone_release)
@@ -39,7 +40,7 @@ from ..security import (
     telegram_login_required,
 )
 from ..services import (
-    find_user_by_phone, guard_own_media_url, set_driver_docs_verdict,
+    driver_docs_complete, find_user_by_phone, guard_own_media_url, set_driver_docs_verdict,
     set_user_gender, tell_driver_docs_verdict, user_rating,
 )
 from ..safety_logic import GENDERS
@@ -321,6 +322,8 @@ def _complete_login(session: Session, user: User, device_id: str, *,
     user = lock_refresh_user(session, user.id)
     event = _sync_telegram_admin(user, *telegram_proof) if telegram_proof else None
     if event is not None:
+        if event[0] == "role.revoke":
+            clear_assignment_for_user(session, user.id)
         user.auth_epoch += 1
         cutoff = utcnow()
         user.tokens_valid_from = max(user.tokens_valid_from or cutoff, cutoff)
@@ -757,11 +760,14 @@ def _handle_admin_callback(callback: dict):
             if not target:
                 text = f"Пользователь #{user_id} не найден"
             else:
-                dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)).first()
+                dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
+                            .with_for_update().execution_options(populate_existing=True)).first()
                 if not dp:
                     dp = DriverProfile(user_id=user_id)
                 if dp.docs_status == "car_changed":
                     text = "Машина изменилась. Дождись нового фото / Машина үҙгәрҙе. Яңы фотоһын көт"
+                elif approve and not driver_docs_complete(dp):
+                    text = "Дождись фото прав и машины / Права һәм машина фотоһын көт"
                 else:
                     # Тот же вердикт, что и кнопкой в админке, — через общий хелпер: отказ
                     # гасит подтверждение пола (его давали по этим правам).

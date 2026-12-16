@@ -518,15 +518,25 @@ class TrackGuard:
         self.user_id = user_id
         self._anchor: Optional[tuple] = None   # (lat, lng, ts) последней ЧЕСТНОЙ точки
 
-    def ok(self, lat: float, lng: float, now_ts: Optional[float] = None) -> bool:
+    def ok(self, lat: float, lng: float, now_ts: Optional[float] = None, *,
+           quality_limit_kmh: float | None = None, valid_measurement: bool = True,
+           count_teleports: bool = True) -> bool:
         from .services import haversine_km
         now_ts = now_ts if now_ts is not None else utcnow().timestamp()
         if self._anchor is not None:
             p_lat, p_lng, p_ts = self._anchor
-            elapsed_h = max(now_ts - p_ts, 1.0) / 3600.0
-            if haversine_km(p_lat, p_lng, lat, lng) / elapsed_h > TELEPORT_MAX_KMH:
-                self._note_teleport()
-                return False              # якорь не двигаем: два телепорта подряд не «легализуются»
+            elapsed_s = now_ts - p_ts
+            distance_km = haversine_km(p_lat, p_lng, lat, lng)
+            elapsed_h = max(elapsed_s, 1.0) / 3600.0
+            if distance_km / elapsed_h > TELEPORT_MAX_KMH:
+                if count_teleports:
+                    self._note_teleport()
+                return False
+            if quality_limit_kmh is not None:
+                if distance_km > quality_limit_kmh * (max(elapsed_s, 0.0) / 3600.0):
+                    return False
+        if not valid_measurement:
+            return False
         self._anchor = (lat, lng, now_ts)
         return True
 

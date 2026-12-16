@@ -45,6 +45,8 @@ import com.yuldash.app.data.getDriverRideForStopEdit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private enum class CabinetRideChange { Cancel, Terms, Stops }
+
 @Composable
 internal fun DriverRideCabinetActions(
     ride: Ride,
@@ -53,6 +55,22 @@ internal fun DriverRideCabinetActions(
     onEditPrice: () -> Unit,
     onEditStops: () -> Unit,
 ) {
+    val owner by ApiClient.sessionChanges.collectAsState()
+    var review by remember(ride.id, owner) { mutableStateOf<CabinetRideChange?>(null) }
+    fun applyChange(change: CabinetRideChange) = when (change) {
+        CabinetRideChange.Cancel -> onCancel()
+        CabinetRideChange.Terms -> onEditPrice()
+        CabinetRideChange.Stops -> onEditStops()
+    }
+    fun beforeEdit(change: CabinetRideChange) {
+        if (ride.seriesManaged) review = change else applyChange(change)
+    }
+    review?.let { change ->
+        RideSeriesReviewDialog(ride, owner, onDismiss = { review = null }, onProceed = {
+            review = null
+            applyChange(change)
+        })
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
         OutlinedButton(onClick = onComplete, modifier = Modifier.weight(1f), shape = CanonFieldShape) {
             Text(
@@ -62,7 +80,7 @@ internal fun DriverRideCabinetActions(
                 fontSize = CanonCaption.fontSize,
             )
         }
-        OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f), shape = CanonFieldShape) {
+        OutlinedButton(onClick = { beforeEdit(CabinetRideChange.Cancel) }, modifier = Modifier.weight(1f), shape = CanonFieldShape) {
             Text(
                 appText("Снять поездку", "Сәфәрҙе алыу"),
                 color = CanonRed,
@@ -72,14 +90,15 @@ internal fun DriverRideCabinetActions(
         }
     }
     TextButton(
-        onClick = onEditPrice,
+        onClick = { beforeEdit(CabinetRideChange.Terms) },
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = CanonGreen2),
     ) {
         Icon(Icons.Default.Edit, contentDescription = appText("Изменить поездку", "Сәфәрҙе үҙгәртеү"), modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(CanonSpace.xs))
         Text(
-            appText("Изменить цену и комментарий", "Хаҡ һәм аңлатма үҙгәртеү"),
+            if (ride.seriesManaged) appText("Изменить рейс серии", "Теҙмәләге сәфәрҙе үҙгәртеү")
+            else appText("Изменить цену и комментарий", "Хаҡ һәм аңлатма үҙгәртеү"),
             fontWeight = FontWeight.Bold,
             fontSize = CanonCaption.fontSize,
         )
@@ -87,7 +106,7 @@ internal fun DriverRideCabinetActions(
     ride.canEditStops?.let { allowed ->
         AppButton(
             text = appText("Изменить остановки", "Туҡталыштарҙы үҙгәртеү"),
-            onClick = onEditStops,
+            onClick = { beforeEdit(CabinetRideChange.Stops) },
             enabled = allowed,
             style = AppButtonStyle.Secondary,
         )
@@ -237,7 +256,9 @@ internal fun RideStopsEditDialog(
                 val error = result.exceptionOrNull()
                 when {
                     updated != null && updated.id == ride.id && submitted.matches(updated) ->
-                        ApiClient.runIfCurrentSession(owner) { onSaved(updated) }
+                        ApiClient.runIfCurrentSession(owner) {
+                            onSaved(updated.copy(seriesManaged = base.seriesManaged, hasBookings = base.hasBookings))
+                        }
                     error is ApiException && error.detailCode == "ride_stops_offers_open" -> {
                         val version = (error.detail?.opt("open_offers_version") as? String)
                             ?.takeIf(stopEditOffersVersion::matches)

@@ -11,19 +11,23 @@
 //  и не сказали за что» — худшее, что можно сделать с человеком,
 //  который вёз соседа.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError, API_BASE, isOwnApiUrl } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { ApiError, API_BASE, getAccountSession, isOwnApiUrl } from "../api/client";
 import {
-  fetchAdminIncidents,
   resolveIncident,
   type AdminIncident,
 } from "../api/admin";
 import type { DetourContext } from "../api/incidents";
+import type { DetourDutyQueue, DetourDutySession } from "../api/detourDuty";
 import { SubHeader } from "./ConsentsScreen";
 import { RideCardSkeleton, ErrorState, EmptyStateCard } from "../components/States";
 import { NearbyChip } from "../components/adminUi";
+import { AdminDetourDuty } from "../components/AdminDetourDuty";
+import { AdminDetourQueues, loadIncidents, useAdminDetourDuty } from "../components/AdminDetourQueues";
+import { detourDutyActive } from "../components/DetourDutyStatus";
 import { SettingSwitchRow } from "../components/cabinetUi";
 import { IconCheck, IconClock, IconPhone, IconShield, IconUsers, IconWarn } from "../components/Icons";
 import { dayMonthClock, formatWhen } from "../utils/format";
@@ -36,7 +40,7 @@ import {
   lateDisruptionResolutionLabel,
 } from "../utils/lateDisruption";
 
-import { DETOUR_CONFIRMED, DETOUR_TITLE, DETOUR_TYPE, detourResolutionLabel } from "../utils/detourIncident";
+import { DETOUR_CONFIRMED, DETOUR_TITLE, DETOUR_TYPE, detourOwnerOutcomeLabel, detourResolutionLabel } from "../utils/detourIncident";
 const DETOUR_RESOLUTIONS = [
   { key: DETOUR_CONFIRMED, fault: "respondent", ru: "Подтвердить нарушение", ba: "Ҡағиҙә боҙолоуын раҫларға" },
   { key: "dismissed", fault: "none", ru: "Нарушение не подтвердилось", ba: "Ҡағиҙә боҙолоуы раҫланманы" },
@@ -194,6 +198,13 @@ function ChoiceRow({ label, selected, onClick }: { label: string; selected: bool
 }
 
 export default function AdminIncidentsScreen() {
+  const { user } = useAuth();
+  const owner = getAccountSession();
+  if (!owner || owner.userId !== user?.id) return <ErrorState onRetry={() => window.location.reload()} />;
+  return <AdminIncidents key={owner.generation} owner={owner} />;
+}
+
+function AdminIncidents({ owner }: { owner: DetourDutySession }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
@@ -201,6 +212,8 @@ export default function AdminIncidentsScreen() {
   const [filter, setFilter] = useState<Filter>("under_review");
   const [state, setState] = useState<State>("loading");
   const [rows, setRows] = useState<AdminIncident[]>([]);
+  const duty = useAdminDetourDuty(filter, setRows);
+  const dutyQueue = duty.queue;
   const [openFor, setOpenFor] = useState<{ id: number; revision: number | null } | null>(null);
   const [resolution, setResolution] = useState("");
   const [fault, setFault] = useState("respondent");
@@ -208,13 +221,15 @@ export default function AdminIncidentsScreen() {
   const [days, setDays] = useState("3");
   const [shield, setShield] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const busyAction = useRef(false);
   const [err, setErr] = useState("");
   const [staleDecision, setStaleDecision] = useState(false);
 
-  const load = useCallback((f: Filter, signal?: AbortSignal) => {
+  const load = useCallback((f: Filter, queue?: DetourDutyQueue, signal?: AbortSignal) => {
     setState("loading");
-    fetchAdminIncidents(f, signal)
+    loadIncidents(f, queue, signal)
       .then((list) => {
+        if (signal?.aborted) return;
         setRows(list);
         setState("ready");
       })
@@ -229,9 +244,21 @@ export default function AdminIncidentsScreen() {
 
   useEffect(() => {
     const ac = new AbortController();
-    load(filter, ac.signal);
+    load(filter, dutyQueue, ac.signal);
     return () => ac.abort();
-  }, [load, filter]);
+  }, [load, filter, dutyQueue]);
+
+  function beginAction(id: number): boolean {
+    if (busyAction.current) return false;
+    busyAction.current = true;
+    setBusyId(id);
+    return true;
+  }
+
+  function endAction() {
+    busyAction.current = false;
+    setBusyId(null);
+  }
 
   function typeLabel(t: string): string {
     if (t === DETOUR_TYPE) return appText(...DETOUR_TITLE);
@@ -305,15 +332,14 @@ export default function AdminIncidentsScreen() {
           suspend_days: resolution === "suspend" ? Math.max(1, Number(days) || 3) : null,
           shield,
         };
-    if (!decision) return;
-    setBusyId(i.id);
+    if (!decision || !beginAction(i.id)) return;
     setErr("");
     try {
       await resolveIncident(i.id, decision);
       setOpenFor(null);
       setNote("");
       setShield(false);
-      load(filter);
+      load(filter, dutyQueue);
     } catch (e) {
       if (reviewed && e instanceof ApiError && e.status === 409) setStaleDecision(true);
       setErr(
@@ -322,7 +348,7 @@ export default function AdminIncidentsScreen() {
           : appText("Не получилось сохранить решение. Проверь сеть.", "Ҡарарҙы һаҡлап булманы. Селтәрҙе тикшер.")
       );
     } finally {
-      setBusyId(null);
+      endAction();
     }
   }
 
@@ -339,12 +365,20 @@ export default function AdminIncidentsScreen() {
         {/* Четыре состояния спора — одной строкой, а не сеткой 2×2: взгляд идёт слева направо. */}
         <div className="afilter-row" role="group" aria-label={appText("Состояние спора", "Бәхәс хәле")}>
           {FILTERS.map((k) => (
-            <NearbyChip key={k} icon={tabIcon(k, 15)} label={tabLabel(k)} active={filter === k} onClick={() => setFilter(k)} />
+            <NearbyChip key={k} icon={tabIcon(k, 15)} label={tabLabel(k)} active={!dutyQueue && filter === k}
+              disabled={busyId !== null} onClick={() => {
+                duty.select(undefined);
+                setFilter(k);
+              }} />
           ))}
         </div>
-        <p key={filter} className="inc-hint">
-          {tabIcon(filter, 16)} {tabHint(filter)}
-        </p>
+        <AdminDetourQueues queue={dutyQueue} busy={busyId !== null} select={duty.select} />
+        {!dutyQueue && (
+          <p key={filter} className="inc-hint">
+            {tabIcon(filter, 16)} {tabHint(filter)}
+          </p>
+        )}
+        {duty.status && <p className="inc-hint" role="status">{duty.status}</p>}
 
         {state === "loading" && (
           <>
@@ -353,12 +387,14 @@ export default function AdminIncidentsScreen() {
             <RideCardSkeleton />
           </>
         )}
-        {state === "error" && <ErrorState onRetry={() => load(filter)} />}
+        {state === "error" && <ErrorState onRetry={() => load(filter, dutyQueue)} />}
         {state === "ready" && rows.length === 0 && (
           <EmptyStateCard
             icon={<IconUsers size={36} />}
             title={appText("Здесь пусто", "Бында буш")}
-            text={appText("Споров в этом состоянии сейчас нет.", "Был хәлдәге бәхәстәр әлегә юҡ.")}
+            text={dutyQueue
+              ? appText("В этой очереди пока нет разборов заездов.", "Был сиратта өҫтәмә инеүҙәр буйынса тикшереүҙәр әлегә юҡ.")
+              : appText("Споров в этом состоянии сейчас нет.", "Был хәлдәге бәхәстәр әлегә юҡ.")}
           />
         )}
 
@@ -408,6 +444,18 @@ export default function AdminIncidentsScreen() {
                   )}
 
                   {detour && i.detour_context && <DetourContextRows context={i.detour_context} />}
+                  {detour && i.detour_owner_answer && <div className="info-row">
+                    <span className="info-row__k">{appText("Ответ заказчика", "Заказ биреүсенең яуабы")}</span>
+                    <span className="info-row__v">
+                      {detourOwnerOutcomeLabel(i.detour_owner_answer.outcome, appText)}
+                      {dayMonthClock(i.detour_owner_answer.responded_at) && <> · {dayMonthClock(i.detour_owner_answer.responded_at)}</>}
+                    </span>
+                  </div>}
+                  {detour && i.detour_followup && i.detour_followup_admin && detourDutyActive(i.status) && (
+                    <AdminDetourDuty incident={i} owner={owner} draft={duty.drafts[i.id]} busy={busyId !== null}
+                      onDraftChange={(draft) => duty.setDraft(i.id, draft)}
+                      begin={() => beginAction(i.id)} end={endAction} onSaved={duty.saved} onVerified={duty.verified} />
+                  )}
                   {disruption ? (
                     <SideBlock
                       who={appText("Зафиксировано Юлдашем", "Юлдаш теркәгән")}
@@ -563,9 +611,9 @@ export default function AdminIncidentsScreen() {
                           {appText("Отмена", "Кире алыу")}
                         </button>
                         {reviewed && requiresReload ? (
-                          <button type="button" className="btn-ghost inc-resolve__save" onClick={() => {
+                          <button type="button" className="btn-ghost inc-resolve__save" disabled={busyId !== null} onClick={() => {
                             setOpenFor(null);
-                            load(filter);
+                            load(filter, dutyQueue);
                           }}>
                             {appText("Обновить разбор", "Ҡарауҙы яңыртыу")}
                           </button>

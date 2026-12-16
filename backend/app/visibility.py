@@ -30,6 +30,7 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from .models import RideCategory, User
+from .rideshare_codriver_views import apply_crew_cards, market_crew_cards
 from .rideshare_pilot_route import active_policy
 from .safety_logic import suspended_user_ids
 from .services import blocked_user_ids
@@ -116,7 +117,7 @@ def hide_health_hint(items, user: Optional[User]):
     return out
 
 
-def visible_rides(items, user: Optional[User], session: Session):
+def visible_rides(items, user: Optional[User], session: Session, *, crew_cards=None, women_only=False):
     """Все четыре фильтра разом — то, что человек имеет право увидеть.
 
     Любая ручка, отдающая список поездок, зовёт ЭТО, а не отдельные фильтры: набор правил
@@ -126,7 +127,10 @@ def visible_rides(items, user: Optional[User], session: Session):
     out = hide_blocked(items, user, session)
     out = hide_suspended(out, user, session)
     out = hide_trusted_only(out, user, session)
-    return hide_health_hint(out, user)
+    if crew_cards is None:
+        ride_ids = [_f(item, "id") for item in out]
+        crew_cards = market_crew_cards(session, user.id if user is not None else None, ride_ids, women_only=women_only)
+    return hide_health_hint(apply_crew_cards(out, crew_cards), user)
 
 
 def may_see_ride_by_id(ride, user: Optional[User], session: Session) -> bool:

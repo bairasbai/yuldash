@@ -9,6 +9,7 @@ import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
 import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
 import type { TripPassOwner } from "../utils/tripPass";
 import type { DetourReference } from "./incidents";
+import type { CodriverSummary } from "./rides";
 import { emitDriverAction } from "../utils/driverActions";
 import { readContactClock, setCompletedContactDeadline, type CompletedContactWindow } from "../utils/completedBookingPrivacy";
 
@@ -21,6 +22,7 @@ export type BookingStatus =
 import type { DriverPayMethod } from "./driverPaySettings";
 
 export type PayMethod = "cash" | "sbp" | "negotiate";
+export type BookingMode = "instant" | "manual";
 /** Фаза водителя внутри активной поездки. */
 export type DriverPhase = "" | "departed" | "arriving";
 
@@ -55,6 +57,8 @@ export interface CreateBookingInput {
   expected_price?: number;
   /** RS-02 А: версия условий рейса, которую видел клиент; stale → 409 ride_terms_changed. */
   expected_terms_version?: number;
+  expected_codriver_version?: number;
+  expected_booking_mode?: BookingMode;
   /** RS-03 А: точное место встречи по желанию (точка на карте/курируемый ориентир + пояснение). */
   meeting?: MeetingPointInput;
   /** RS-03 А: точное место высадки по желанию. */
@@ -116,6 +120,8 @@ export function answerBookingSchedule(id: number, version: number, accept: boole
 }
 
 export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
+  codriver?: CodriverSummary | null;
+  codriver_crew_version?: number | null;
   overbooking_report_driver_id?: number | null;
   schedule_offer?: BookingScheduleOffer | null;
   driver_pay_methods?: DriverPayMethod[];

@@ -2,6 +2,7 @@ import { rideDriverRating } from "../utils/rideDriverRating";
 import { useLang } from "../i18n/lang";
 import { Link } from "react-router-dom";
 import type { Ride } from "../api/rides";
+import CodriverName from "./CodriverName";
 import { IconArrow, IconCheck } from "./Icons";
 import { serverDate } from "../utils/serverTime";
 import { YuStar, YuWomenOnly } from "./BrandIcons";
@@ -56,7 +57,7 @@ export default function RideCard({ ride, index, to }: { ride: Ride; index: numbe
 
   const card = (
     <article
-      className="ride-card"
+      className={ride.codriver ? "ride-card ride-card--crew" : "ride-card"}
       style={{ animationDelay: `${Math.min(index, 8) * 40}ms` }}
     >
       <div className="ride-card__route">
@@ -132,6 +133,7 @@ export default function RideCard({ ride, index, to }: { ride: Ride; index: numbe
         </div>
         <div className="ride-card__price">{priceLabel}</div>
       </div>
+      {ride.codriver && <CodriverName codriver={ride.codriver} />}
     </article>
   );
   return to ? <Link to={to} state={rideMatchState(ride, getSessionGeneration())} style={{ display: "block", color: "inherit", textDecoration: "none" }}>{card}</Link> : card;

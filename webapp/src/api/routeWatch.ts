@@ -9,7 +9,7 @@ import { serverDate } from "../utils/serverTime";
 export type WatchDirection = "forward" | "both";
 export type WatchKind = "rides" | "requests" | "both";
 export type WatchOwner = NonNullable<ReturnType<typeof getAccountSession>>;
-export type WatchRoute = { from: string; to: string; day?: string | null };
+export type WatchRoute = { from: string; to: string; day?: string | null; notifyOnce?: boolean };
 
 /** Подписка на маршрут (GET /route-watch). */
 export interface RouteWatch {
@@ -22,6 +22,7 @@ export interface RouteWatch {
   created_at: string;
   expires_at: string;
   last_notified_at: string | null;
+  notify_once?: boolean;
   registered_push_channels?: { app: boolean; web: boolean };
   quiet_from?: number;
   quiet_to?: number;
@@ -34,6 +35,7 @@ export interface RouteWatchInput {
   watch_date?: string | null;
   direction?: WatchDirection;
   watch_kind?: WatchKind;
+  notify_once?: boolean;
 }
 
 const yuldashCalendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Yekaterinburg", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -69,6 +71,7 @@ export function matchingRouteWatch(watches: RouteWatch[], route: WatchRoute, dir
     if ((confirmedId === undefined || watch.id === confirmedId) && watch.watch_kind === "rides" && watch.direction === direction
       && watchPlaceKey(watch.from_city) === from && watchPlaceKey(watch.to_city) === to
       && (watch.watch_date ? watchLocalDay(watch.watch_date) === route.day : !route.day)
+      && (route.notifyOnce === undefined || watch.notify_once === route.notifyOnce)
       && (!exact || watch.id < exact.id)) exact = watch;
   }
   return exact;
@@ -103,6 +106,7 @@ function readRouteWatch(value: unknown): RouteWatch {
       typeof row.to_city !== "string" || !row.to_city.trim() ||
       (direction !== "forward" && direction !== "both") ||
       (kind !== "rides" && kind !== "requests" && kind !== "both") ||
+      (row.notify_once !== undefined && typeof row.notify_once !== "boolean") ||
       (row.watch_date != null && (typeof row.watch_date !== "string" || !validServerWatchDate(row.watch_date)))) {
     throw new TypeError("Invalid route watch identity");
   }
@@ -124,7 +128,8 @@ export async function createRouteWatch(owner: WatchOwner, body: RouteWatchInput)
   if (watchPlaceKey(row.from_city) !== watchPlaceKey(body.from_city) ||
       watchPlaceKey(row.to_city) !== watchPlaceKey(body.to_city) ||
       row.direction !== (body.direction ?? "forward") || row.watch_kind !== (body.watch_kind ?? "rides") ||
-      watchLocalDay(row.watch_date) !== requestedDay) {
+      watchLocalDay(row.watch_date) !== requestedDay ||
+      (body.notify_once !== undefined && row.notify_once !== body.notify_once)) {
     throw new TypeError("Unexpected route watch identity");
   }
   return row;

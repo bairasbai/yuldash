@@ -28,7 +28,7 @@ import pytest
 from sqlmodel import SQLModel
 
 import app.models  # noqa: F401 — регистрирует таблицы в metadata
-from app.cleanup import CLEANED_BY_CASCADE, _rules
+from app.cleanup import CLEANED_BY_CASCADE, DETACHED_BY_SET_NULL, _rules
 from app.timeutil import utcnow
 
 
@@ -61,6 +61,11 @@ def test_rule_guards_every_foreign_key(table: str):
         if CLEANED_BY_CASCADE.get(ref_table, {}).get(ref_col) == f"{table}.id":
             assert any(fk.target_fullname == f"{table}.id" and fk.ondelete == "CASCADE"
                        for fk in SQLModel.metadata.tables[ref_table].c[ref_col].foreign_keys)
+            continue
+        if DETACHED_BY_SET_NULL.get(ref_table, {}).get(ref_col) == f"{table}.id":
+            column = SQLModel.metadata.tables[ref_table].c[ref_col]
+            assert column.nullable and any(fk.target_fullname == f"{table}.id" and fk.ondelete == "SET NULL"
+                                           for fk in column.foreign_keys)
             continue
         # Ищем упоминание пары «таблица.колонка» в любом NOT EXISTS этого правила:
         # алиас произвольный, поэтому цепляемся за FROM <таблица> и за <алиас>.<колонка>.

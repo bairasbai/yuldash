@@ -13,6 +13,8 @@
 // ================================================================
 import { apiGet, apiPost, apiDelete, getToken, isOwnApiUrl } from "./client";
 import type { DetourContext } from "./incidents";
+import type { DetourDutyQueue, DetourFollowup, DetourFollowupAdmin } from "./detourDuty";
+import type { DetourOwnerCaseAnswer } from "./detourOwnerAnswers";
 import { acceptResponse, type ResponseItem } from "./requests";
 import type { Parcel } from "./parcels";
 
@@ -766,12 +768,17 @@ export interface AdminIncident {
   disruption_pickup_at?: string | null;
   detour_context?: DetourContext;
   detour_revision?: number;
+  detour_owner_answer?: DetourOwnerCaseAnswer;
+  detour_followup?: DetourFollowup;
+  detour_followup_admin?: DetourFollowupAdmin;
 }
 
 export function fetchAdminIncidents(
   status = "under_review",
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  dutyQueue?: DetourDutyQueue,
 ): Promise<AdminIncident[]> {
+  if (dutyQueue) return apiGet<AdminIncident[]>(`/admin/incidents?detour_queue=${dutyQueue}`, { signal });
   // "all" — без фильтра: сервер отдаёт всё, когда параметр пуст.
   const q = status && status !== "all" ? `?status=${encodeURIComponent(status)}` : "";
   return apiGet<AdminIncident[]>(`/admin/incidents${q}`, { signal });

@@ -13,7 +13,10 @@ internal object AuthStorePolicy {
     private fun state(plain: SharedPreferences, value: String) = commit(plain) { it.putString(STATE_KEY, value) }
     private fun clear(prefs: SharedPreferences, secure: Boolean = false) = commit(prefs) { editor ->
         SessionKeys.CLEARED_ON_LOGOUT.forEach { editor.remove(it) }
-        if (secure) RidePublicationDraftStore.clear(editor)
+        if (secure) {
+            RidePublicationDraftStore.clear(editor)
+            JointDetourCapPendingStore.clear(editor)
+        }
     }
     private fun requireSaved(ok: Boolean) { check(ok) { "Session storage unavailable" } }
 
@@ -119,7 +122,10 @@ internal object AuthStorePolicy {
         if (selected.source != "plain" && selected.source != "secure") return false
         if (!state(plain, "pending")) return false
         if (!commit(selected.prefs) { editor ->
-            if (selected.source == "secure") RidePublicationDraftStore.clear(editor)
+            if (selected.source == "secure") {
+                RidePublicationDraftStore.clear(editor)
+                JointDetourCapPendingStore.clear(editor)
+            }
             write(editor)
         }) return false
         if (selected.source == "secure" && !clear(plain)) return false

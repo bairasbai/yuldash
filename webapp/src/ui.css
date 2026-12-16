@@ -2528,6 +2528,19 @@ button.list-row:active {
   align-items: center;
   gap: 12px;
 }
+.sheet__driver--crew {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+}
+.sheet__driver--crew .ride-card__price,
+.sheet__driver--crew .ride-card__driver-name,
+.ride-card--crew .ride-card__driver-name,
+.nrc--crew .nrc__name,
+.codriver-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .sheet__cta {
   width: 100%;
   margin-top: 18px;
@@ -2910,6 +2923,40 @@ button.list-row:active {
   font-size: var(--font-body);
   font-weight: var(--weight-semibold);
   color: var(--text);
+}
+.booking-driver-row {
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+}
+.booking-driver-row__value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.booking-driver-row__name,
+.booking-driver-row__badge {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.booking-driver-row__badge {
+  box-sizing: border-box;
+  max-width: 100%;
+  height: auto;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  text-align: start;
+  white-space: normal;
+}
+.booking-driver-row__badge svg {
+  flex: none;
+}
+.booking-codriver-row .codriver-name {
+  margin: 0;
 }
 .info-row--link {
   color: inherit;
@@ -15840,6 +15887,20 @@ button.settings-row:active {
   border-radius: var(--radius-item);
   background: var(--surface);
 }
+.detour-duty .info-row {
+  flex-wrap: wrap;
+}
+.detour-duty .info-row__v,
+.detour-duty .act-card__text {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.detour-duty .field__input {
+  min-width: 0;
+}
+.detour-duty > .act-card__actions:not(:empty) {
+  margin-top: var(--space-sm);
+}
 .inc-resolve h3 {
   margin: 0;
   color: var(--text);
@@ -19551,6 +19612,11 @@ button.settings-row:active {
   box-shadow: var(--depth-sheet);
   animation: fadeUp var(--motion-normal) cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
+.detour-owner-answer-dialog {
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .adlg__title {
   margin: 0;
   color: var(--text);
@@ -19563,6 +19629,9 @@ button.settings-row:active {
   color: var(--muted);
   font-size: var(--font-caption);
   line-height: var(--line-caption);
+}
+.shortfall-junction-dialog .adlg__text {
+  overflow-wrap: anywhere;
 }
 .adlg__actions {
   display: flex;

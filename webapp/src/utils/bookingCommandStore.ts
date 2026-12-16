@@ -1,7 +1,11 @@
 import { API_BASE, isAccountSession } from "../api/client";
 import { COMMAND_KEY_PREFIX } from "./commandFingerprint";
+import type { DetourKind } from "../api/bookingDetour";
 import type { TripStatus } from "../api/family";
+import type { BookingMode } from "../api/bookings";
 import { purgePassengerTripStatusActions } from "./outboxStore";
+import type { DetourOwnerOutcome } from "../api/detourOwnerAnswers";
+import type { RefusalCommand, RefusalIdentity, RefusalRole } from "../api/driverDetourRefusal";
 import type { RideSeriesIntent, RideSeriesResult } from "./rideSeriesIntent";
 
 type State = "unknown" | "applied" | "rejected" | "closed_no_effect";
@@ -28,6 +32,8 @@ export interface PublicBookingSelection {
 }
 export interface BookingCommand extends CommandSlot {
   rideId: number;
+  expectedMode?: BookingMode;
+  expectedCodriverVersion?: number;
   /** Missing on old rows. Null means the original request omitted the version. */
   expectedTermsVersion?: number | null;
   forAnother?: true;
@@ -115,6 +121,8 @@ type Reservation = { status: "reserved" | "existing"; command: BookingCommand } 
 export function reserveBookingCommand(
   owner: BookingCommandOwner, rideId: number, hash: string, replaceKey?: string, expectedTermsVersion?: number | null,
   forAnother = false, publicSelection?: PublicBookingSelection, boardingAssistance = false, withTravelerCount = false,
+  expectedMode?: BookingMode,
+  expectedCodriverVersion?: number,
 ): Promise<Reservation> {
   return transaction<Reservation>(owner, rows => {
     const prior = rows.find(row => row.rideId === rideId);
@@ -130,6 +138,8 @@ export function reserveBookingCommand(
     const command: BookingCommand = {
       rideId, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), hash, createdAt: Date.now(), state: "unknown",
       ...(expectedTermsVersion !== undefined ? { expectedTermsVersion } : {}),
+      ...(expectedMode !== undefined ? { expectedMode } : {}),
+      ...(expectedCodriverVersion !== undefined ? { expectedCodriverVersion } : {}),
       ...(forAnother ? { forAnother: true as const } : {}),
       ...(boardingAssistance ? { boardingAssistance: true as const } : {}),
       ...(withTravelerCount ? { withTravelerCount: true as const } : {}),
@@ -266,12 +276,19 @@ export function releaseRideSeries(owner: BookingCommandOwner, series: RideSeries
 }
 
 
-export type BookingDecisionAction = "confirm" | "confirm_assisted" | "decline" | "passenger_cancel";
+export type PassengerBookingDecisionAction = "passenger_cancel" | "passenger_cancel_shortfall" | "passenger_shortfall_junction";
+export type DriverBookingDecisionAction = "confirm" | "confirm_assisted" | "decline";
+export type BookingDecisionAction = DriverBookingDecisionAction | PassengerBookingDecisionAction;
+
+export function isPassengerBookingDecision(action: BookingDecisionAction): action is PassengerBookingDecisionAction {
+  return action === "passenger_cancel" || action === "passenger_cancel_shortfall" || action === "passenger_shortfall_junction";
+}
 export interface BookingDecision extends CommandSlot {
   bookingId: number;
   action: BookingDecisionAction;
   termsKey?: string;
   reason?: string;
+  side?: DetourKind;
 }
 
 function driverDecisionTransaction<T>(
@@ -287,7 +304,7 @@ export function readDriverDecisions(owner: BookingCommandOwner) {
 
 export function reserveDriverDecision(
   owner: BookingCommandOwner, bookingId: number, action: BookingDecisionAction, hash: string,
-  previousKey: string | undefined, termsKey?: string, reason?: string,
+  previousKey: string | undefined, termsKey?: string, reason?: string, side?: DetourKind,
 ): Promise<BookingDecision | undefined> {
   return driverDecisionTransaction(owner, rows => {
     const prior = rows.find(row => row.bookingId === bookingId);
@@ -301,6 +318,7 @@ export function reserveDriverDecision(
     const decision: BookingDecision = {
       key: COMMAND_KEY_PREFIX + crypto.randomUUID(), hash, createdAt: Date.now(), state: "unknown",
       bookingId, action, ...(termsKey === undefined ? {} : { termsKey }), ...(reason === undefined ? {} : { reason }),
+      ...(side === undefined ? {} : { side }),
     };
     return { result: decision, updated: [...updated, decision] };
   });
@@ -404,6 +422,153 @@ export function releaseCardConfirmation(owner: BookingCommandOwner, command: Sav
   });
 }
 
+export const DETOUR_OWNER_ANSWER_SCOPE = "booking.detour_owner_response";
+
+export interface SavedDetourOwnerCommand {
+  bookingId: number;
+  kind: DetourKind;
+  outcome: DetourOwnerOutcome;
+  version: number;
+  key: string;
+  hash: string;
+  wireBody: string;
+  createdAt: number;
+}
+
+function detourOwnerTransaction<T>(
+  owner: BookingCommandOwner, edit: (rows: SavedDetourOwnerCommand[]) => Edit<T, SavedDetourOwnerCommand>,
+  requireCurrent = true,
+) {
+  return transaction(owner, edit, requireCurrent, JSON.stringify([DETOUR_OWNER_ANSWER_SCOPE, owner.namespace]));
+}
+
+export function readDetourOwnerCommand(owner: BookingCommandOwner, bookingId: number, kind: DetourKind) {
+  return detourOwnerTransaction(owner, rows => ({ result: rows.find(row => row.bookingId === bookingId && row.kind === kind) }));
+}
+
+export function reserveDetourOwnerCommand(owner: BookingCommandOwner, draft: Omit<SavedDetourOwnerCommand, "key" | "createdAt">) {
+  return detourOwnerTransaction<SavedDetourOwnerCommand | undefined>(owner, rows => {
+    if (rows.length >= MAX_SLOTS || rows.some(row => row.bookingId === draft.bookingId && row.kind === draft.kind)) {
+      return { result: undefined };
+    }
+    const command = { ...draft, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), createdAt: Date.now() };
+    return { result: command, updated: [...rows, command] };
+  });
+}
+
+export function releaseDetourOwnerCommand(owner: BookingCommandOwner, command: SavedDetourOwnerCommand) {
+  return detourOwnerTransaction(owner, rows => {
+    if (!rows.some(row => row.key === command.key)) return { result: false };
+    return { result: true, updated: rows.filter(row => row.key !== command.key) };
+  });
+}
+
+export const SHORTFALL_COVER_CONSENT_SCOPE = "booking.detour_shortfall_cover";
+
+export interface ShortfallCoverTerms {
+  terms_key: string;
+  sides: DetourKind[];
+  total_rubles: number;
+  maximum_rubles: number;
+}
+
+export interface SavedShortfallCoverCommand extends CommandSlot {
+  bookingId: number;
+  version: number;
+  terms: ShortfallCoverTerms;
+}
+
+function shortfallCoverTransaction<T>(owner: BookingCommandOwner,
+    edit: (rows: SavedShortfallCoverCommand[]) => Edit<T, SavedShortfallCoverCommand>, requireCurrent = true) {
+  return transaction(owner, edit, requireCurrent, JSON.stringify([SHORTFALL_COVER_CONSENT_SCOPE, owner.namespace]));
+}
+
+export function readShortfallCoverCommand(owner: BookingCommandOwner, bookingId: number) {
+  return shortfallCoverTransaction(owner, rows => {
+    const commands = rows.filter(row => row.bookingId === bookingId);
+    return { result: commands.find(row => row.state === "unknown") ?? commands[commands.length - 1] };
+  });
+}
+
+export function reserveShortfallCoverCommand(owner: BookingCommandOwner,
+    draft: Omit<SavedShortfallCoverCommand, "key" | "createdAt" | "state">) {
+  return shortfallCoverTransaction<SavedShortfallCoverCommand | undefined>(owner, rows => {
+    if (rows.some(row => row.bookingId === draft.bookingId &&
+        (row.state === "unknown" || row.terms.terms_key === draft.terms.terms_key))) return { result: undefined };
+    const updated = [...rows];
+    if (updated.length >= MAX_SLOTS) {
+      const resolved = updated.findIndex(row => row.state === "applied");
+      if (resolved < 0) return { result: undefined };
+      updated.splice(resolved, 1);
+    }
+    const command = { ...draft, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), createdAt: Date.now(), state: "unknown" } as const;
+    return { result: command, updated: [...updated, command] };
+  });
+}
+
+export function resolveShortfallCoverCommand(owner: BookingCommandOwner, command: SavedShortfallCoverCommand) {
+  return shortfallCoverTransaction(owner, rows => {
+    const current = rows.find(row => row.key === command.key);
+    if (!current) return { result: false };
+    if (current.state === "applied") return { result: true };
+    return { result: true, updated: rows.map(row => row === current ? { ...row, state: "applied" } : row) };
+  });
+}
+
+export function releaseShortfallCoverCommand(owner: BookingCommandOwner, command: SavedShortfallCoverCommand) {
+  return shortfallCoverTransaction(owner, rows => ({
+    result: undefined,
+    updated: rows.filter(row => row.key !== command.key || row.state !== "unknown"),
+  }));
+}
+
+export interface SavedDriverRefusal {
+  bookingId: number;
+  role: RefusalRole;
+  identity: RefusalIdentity;
+  attempt?: RefusalCommand;
+}
+
+function driverRefusalTransaction<T>(
+  owner: BookingCommandOwner, edit: (rows: SavedDriverRefusal[]) => Edit<T, SavedDriverRefusal>, requireCurrent = true,
+) {
+  return transaction(owner, edit, requireCurrent, JSON.stringify(["booking.detour_driver_refusal", owner.namespace]));
+}
+
+export function readDriverRefusal(owner: BookingCommandOwner, bookingId: number, role: RefusalRole) {
+  return driverRefusalTransaction(owner, rows => ({ result: rows.find(row => row.bookingId === bookingId && row.role === role) }));
+}
+
+export function rememberDriverRefusal(
+  owner: BookingCommandOwner, bookingId: number, role: RefusalRole, identity: RefusalIdentity, attempt?: RefusalCommand,
+) {
+  return driverRefusalTransaction<SavedDriverRefusal | undefined>(owner, rows => {
+    const existing = rows.find(row => row.bookingId === bookingId && row.role === role);
+    if (existing?.attempt || (existing && existing.identity.revision > identity.revision)) return { result: undefined };
+    if (!attempt && existing?.identity.refusal_id === identity.refusal_id &&
+        existing.identity.revision === identity.revision && existing.identity.kind === identity.kind) return { result: existing };
+    const updated = rows.filter(row => row !== existing);
+    if (updated.length >= MAX_SLOTS) {
+      const oldest = updated.findIndex(row => !row.attempt);
+      if (oldest < 0) return { result: undefined };
+      updated.splice(oldest, 1);
+    }
+    // Store no stop, price or account-wide action. Recovery can only read this booking's exact receipt.
+    const saved = { bookingId, role, identity: { refusal_id: identity.refusal_id, revision: identity.revision, kind: identity.kind }, attempt };
+    return { result: saved, updated: [...updated, saved] };
+  });
+}
+
+export function settleDriverRefusal(owner: BookingCommandOwner, saved: SavedDriverRefusal) {
+  return driverRefusalTransaction(owner, rows => {
+    const current = rows.find(row => row.bookingId === saved.bookingId && row.role === saved.role);
+    if (!current?.attempt || !saved.attempt || JSON.stringify(current.attempt) !== JSON.stringify(saved.attempt)) {
+      return { result: false };
+    }
+    return { result: true, updated: rows.map(row => row === current ? { ...row, attempt: undefined } : row) };
+  });
+}
+
 function legacyPassengerGenerationTransaction<T>(
   owner: BookingCommandOwner, edit: (rows: string[]) => Edit<T, string>, requireCurrent = true,
 ) {
@@ -443,5 +608,8 @@ export async function purgeBookingCommands(owner: BookingCommandOwner): Promise<
     passengerTripStatuses.purge(owner),
     purgeLegacyPassengerStatuses(owner),
     cardConfirmationTransaction(owner, () => ({ result: undefined, updated: null }), false),
+    detourOwnerTransaction(owner, () => ({ result: undefined, updated: null }), false),
+    shortfallCoverTransaction(owner, () => ({ result: undefined, updated: null }), false),
+    driverRefusalTransaction(owner, () => ({ result: undefined, updated: null }), false),
   ]);
 }

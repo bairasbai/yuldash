@@ -22,6 +22,9 @@ internal object BookingCommandApi {
         RidePublicationApi.init(storage)
         BookingDecisionApi.init(storage)
         PassengerTripStatusApi.init(storage)
+        DetourOwnerResponseApi.init(storage)
+        ShortfallCoverApi.init(storage)
+        DriverRefusalApi.init(storage)
         RideshareCardCheckoutApi.init(storage)
     }
 
@@ -66,6 +69,8 @@ internal object BookingCommandApi {
             val currentTerms = CommandIntent.BookingTerms(
                 if (body.isNull("expected_terms_version")) null else body.getLong("expected_terms_version"),
                 forAnother, boardingAssistance, hasComposition, publicWire,
+                expectedMode = body.opt("expected_booking_mode") as? String,
+                expectedCodriverVersion = body.readExpectedCodriverVersion(),
             )
             snapshot to prepare(owner.account, rideId, snapshot.payloadHash, previousKey, retry, currentTerms)
         }.getOrElse { return Result.failure(it) }
@@ -188,7 +193,8 @@ internal object BookingCommandApi {
                     val accountPrefix = CommandIntent.accountPrefix(base, id)
                     val storagePrefixes = listOf(CommandIntent.prefKey(""), RidePublicationIntent.prefKey(""),
                         RideSeriesStore.prefKey(""), BookingDecisionStore.prefKey(""), PassengerTripStatusApi.prefKey(""),
-                        RideshareCardCheckoutApi.prefKey(""))
+                        RideshareCardCheckoutApi.prefKey(""), ShortfallCoverApi.prefKey(""), DriverRefusalApi.prefKey("")) +
+                        detourKinds.map { DetourOwnerResponseApi.prefKey(it, "") }
                     runCatching {
                         prefs?.all?.keys.orEmpty().mapNotNull { key ->
                             storagePrefixes.firstOrNull { key.startsWith(it + accountPrefix) }?.let(key::removePrefix)
@@ -211,6 +217,9 @@ internal object BookingCommandApi {
             RidePublicationApi.purge(it)
             BookingDecisionApi.purge(it)
             PassengerTripStatusApi.purge(it)
+            DetourOwnerResponseApi.purge(it)
+            ShortfallCoverApi.purge(it)
+            DriverRefusalApi.purge(it)
             RideshareCardCheckoutApi.purge(it)
         }
     }
@@ -270,6 +279,10 @@ internal fun bookingCommandSnapshot(
     val outgoing = if (originalTerms == null) body else JSONObject(body, body.keys().asSequence().toList().toTypedArray()).apply {
         if (originalTerms.version == null) remove("expected_terms_version")
         else put("expected_terms_version", originalTerms.version)
+        if (originalTerms.expectedMode == null) remove("expected_booking_mode")
+        else put("expected_booking_mode", originalTerms.expectedMode)
+        if (originalTerms.expectedCodriverVersion == null) remove("expected_codriver_version")
+        else put("expected_codriver_version", originalTerms.expectedCodriverVersion)
     }
     CommandFingerprint.create(BookingCommandOutcome.SCOPE, rideId.toLong(), outgoing)
 } catch (_: Exception) {
@@ -282,7 +295,8 @@ internal fun bookingPayload(
     expectedPrice: Int?, expectedTermsVersion: Long?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String? = null,
     largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
-    baggageSeats: Int? = null,
+    baggageSeats: Int? = null, expectedBookingMode: String? = null,
+    expectedCodriverVersion: Long? = null,
 ): JSONObject = JSONObject().put("ride_id", rideId).put("seats", seats)
         .put("pay_method", payMethod)
         .put("pay_amount", payAmount ?: JSONObject.NULL)
@@ -300,6 +314,8 @@ internal fun bookingPayload(
             if (dropoffStop != null) put("dropoff_stop", dropoffStop)
             if (expectedPrice != null) put("expected_price", expectedPrice)
             if (expectedTermsVersion != null) put("expected_terms_version", expectedTermsVersion)
+            if (expectedBookingMode != null) put("expected_booking_mode", expectedBookingMode)
+            if (expectedCodriverVersion != null) put("expected_codriver_version", expectedCodriverVersion)
             if (meeting != null && !meeting.isEmpty) put("meeting", meeting.toJson())
             if (alighting != null && !alighting.isEmpty) put("alighting", alighting.toJson())
             if (minorPassenger) {

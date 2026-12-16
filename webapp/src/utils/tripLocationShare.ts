@@ -25,6 +25,7 @@ export type ShareState =
   | "asking" // браузер спрашивает доступ / ищет первую точку
   | "sharing" // точка уходит в канал поездки
   | "reconnecting" // точка есть, а связи с сервером нет — переподключаемся
+  | "poor-quality" // точность плохая; ждём подтверждения качества следующей точки
   | "denied" // доступ к месту закрыт
   | "unavailable" // место не определяется (выключен GPS, нет сигнала)
   | "unsupported" // браузер не умеет геолокацию
@@ -37,6 +38,8 @@ export const SOFT_RETRY_MS = 15_000;
 export const MAX_SOFT_RETRIES = 40;
 /** Обрыв связи — повтор с паузой 1, 2, 4… но не реже раза в 30 с (LocationSocket.kt). */
 export const MAX_RECONNECT_MS = 30_000;
+const MAX_ACCURACY_METRES = 300;
+const MAX_LOCATION_SEQ = 2 ** 31 - 1;
 
 /**
  * Водитель в пути — пора просить место. Только водитель и только живая бронь:
@@ -57,13 +60,17 @@ export function tripLocationUrl(wsBase: string, bookingId: number): string {
   return `${wsBase}/ws/trip/${bookingId}/location`;
 }
 
-/** Кадр точки: {type:"loc", lat, lng, ts, bearing?} — формат Android LocationSocket.sendLoc. */
-export function locationFrame(lat: number, lng: number, bearing: number | null | undefined, nowMs: number): string {
-  const frame: { type: "loc"; lat: number; lng: number; ts: number; bearing?: number } = {
+type LocationFix = { lat: number; lng: number; bearing: number | null; accuracy: number };
+
+/** Кадр точки с точностью и номером для ответа сервера. */
+export function locationFrame({ lat, lng, bearing, accuracy }: LocationFix, nowMs: number, seq: number): string {
+  const frame: { type: "loc"; lat: number; lng: number; ts: number; accuracy: number; seq: number; bearing?: number } = {
     type: "loc",
     lat,
     lng,
     ts: Math.floor(nowMs / 1000),
+    accuracy,
+    seq,
   };
   if (typeof bearing === "number" && Number.isFinite(bearing)) frame.bearing = bearing;
   return JSON.stringify(frame);
@@ -72,7 +79,7 @@ export function locationFrame(lat: number, lng: number, bearing: number | null |
 /** Минимум того, что нужно от navigator.geolocation (легко подделать в наборе). */
 export interface GeoLike {
   watchPosition(
-    ok: (p: { coords: { latitude: number; longitude: number; heading?: number | null } }) => void,
+    ok: (p: { coords: { latitude: number; longitude: number; heading?: number | null; accuracy?: number } }) => void,
     fail: (e: { code: number }) => void,
     opts?: { enableHighAccuracy?: boolean; maximumAge?: number; timeout?: number }
   ): number;
@@ -156,17 +163,25 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
   let waiting: "net" | "soft" | "token" | null = null;
   let authedAt = 0;
   let lastSentAt = Number.NEGATIVE_INFINITY;
-  let last: { lat: number; lng: number; bearing: number | null } | null = null;
+  let last: LocationFix | null = null;
+  let seq = 0;
+  let pendingQuality: { seq: number; fix: LocationFix } | null = null;
+  let poorQuality = false;
+  let watchGeneration = 0;
   let state: ShareState | null = null;
 
   const current = () => !stopped && (deps.isCurrent ? deps.isCurrent() : true);
   const setState = (s: ShareState) => {
+    if (poorQuality && (s === "asking" || s === "sharing" || s === "reconnecting" || s === "unavailable")) {
+      s = "poor-quality";
+    }
     if (state === s) return;
     state = s;
     deps.onState(s);
   };
 
   function clearWatch() {
+    watchGeneration++;
     if (watchId !== null && deps.geolocation) deps.geolocation.clearWatch(watchId);
     watchId = null;
   }
@@ -174,14 +189,30 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
   function clearTimerIfAny() {
     if (timer !== null) deps.clearTimer(timer);
     timer = null;
+    clearTrail();
+  }
+
+  function clearTrail() {
     if (trail !== null) deps.clearTimer(trail);
     trail = null;
+  }
+
+  function rejectFix(rejected = last) {
+    // Ответ относится к отправленному замеру. Более новый может ждать конца паузы.
+    if (last === rejected) {
+      last = null;
+      clearTrail();
+    }
+    pendingQuality = null;
+    poorQuality = true;
+    setState("poor-quality");
   }
 
   function closeSocket() {
     const s = socket;
     socket = null;
     authed = false;
+    pendingQuality = null;
     if (!s) return;
     s.onopen = s.onclose = s.onerror = s.onmessage = null;
     try {
@@ -192,6 +223,7 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
   }
 
   function halt(final?: ShareState) {
+    last = null;
     clearWatch();
     clearTimerIfAny();
     closeSocket();
@@ -260,10 +292,11 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
       }
       return;
     }
-    if (trail !== null) deps.clearTimer(trail);
-    trail = null;
+    clearTrail();
     try {
-      socket.send(locationFrame(last.lat, last.lng, last.bearing, now));
+      seq = seq % MAX_LOCATION_SEQ + 1;
+      socket.send(locationFrame(last, now, seq));
+      pendingQuality = { seq, fix: last };
       lastSentAt = now;
       // Соединение пережило проверку ключа и шлёт дальше — лестница отказов в ключе с нуля.
       if (now - authedAt >= SEND_EVERY_MS) tokenAttempt = 0;
@@ -323,11 +356,23 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
       authedAt = deps.now();
       attempt = 0;
       setState("sharing");
-      flush(true); // первая точка — сразу, не ждём следующего сдвига машины
+      flush(!poorQuality);
     };
-    s.onmessage = () => {
-      // Сюда приходит точка пассажира — водительскому экрану сайта она не нужна.
+    s.onmessage = (event) => {
+      if (socket !== s || !authed || !current()) return;
       softAttempt = 0;
+      const raw = (event as { data?: unknown } | null)?.data;
+      const pending = pendingQuality;
+      if (typeof raw !== "string" || pending === null) return;
+      let reply: { type?: unknown; seq?: unknown; accepted?: unknown } | null;
+      try { reply = JSON.parse(raw); } catch { return; }
+      if (reply?.type !== "location_quality" || reply.seq !== pending.seq ||
+          typeof reply.accepted !== "boolean" || (deps.allowSend && !deps.allowSend())) return;
+      pendingQuality = null;
+      if (reply.accepted) {
+        poorQuality = false;
+        setState("sharing");
+      } else rejectFix(pending.fix);
     };
     s.onerror = () => {
       /* за ошибкой всегда следует onclose — переподключение там */
@@ -336,6 +381,7 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
       if (socket !== s) return;
       socket = null;
       authed = false;
+      pendingQuality = null;
       if (!current()) {
         retire();
         return;
@@ -384,18 +430,25 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
       return;
     }
     setState("asking");
+    const watch = ++watchGeneration;
     watchId = deps.geolocation.watchPosition(
       (p) => {
+        if (watch !== watchGeneration) return;
         if (!current() || (deps.allowSend && !deps.allowSend())) {
           // Вышли из аккаунта или сменили его — слежение за местом снимаем сразу, а не «молчим».
           retire();
           return;
         }
-        const heading = p.coords.heading;
+        const { heading, accuracy } = p.coords;
+        if (typeof accuracy !== "number" || !Number.isFinite(accuracy) || accuracy < 0 || accuracy > MAX_ACCURACY_METRES) {
+          rejectFix();
+          return;
+        }
         last = {
           lat: p.coords.latitude,
           lng: p.coords.longitude,
           bearing: typeof heading === "number" && Number.isFinite(heading) ? heading : null,
+          accuracy,
         };
         // Соединения нет и повтор уже назначен — ждём его: новая точка GPS паузу 1-2-4…30 с
         // не обходит (раньше каждая точка открывала соединение раз в секунду).
@@ -405,13 +458,13 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
         if (state === "unavailable") setState(authed ? "sharing" : "asking");
       },
       (e) => {
+        if (watch !== watchGeneration) return;
         if (!current()) {
           retire();
           return;
         }
         if (e?.code === 1) {
           // Доступ закрыт: точку не шлём, соединение не держим. Экран живёт дальше.
-          last = null;
           halt("denied");
           deps.onPermissionDenied?.();
           return;
@@ -445,7 +498,7 @@ export function startDriverLocationShare(deps: ShareDeps): ShareHandle {
     retry() {
       if (stopped) return;
       halt();
-      last = null;
+      poorQuality = false;
       attempt = 0;
       softAttempt = 0;
       state = null;

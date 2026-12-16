@@ -9,7 +9,10 @@ export function topActivity() {
   return activities.split(/\r?\n/).find(line => line.includes("topResumedActivity"))?.trim() ?? "";
 }
 export async function ensureApp() {
-  if (!/com\.yuldash\.app/.test(topActivity())) { A.launch(); await sleep(2500); }
+  if (/com\.yuldash\.app/.test(topActivity())) return false;
+  A.launch();
+  await sleep(2500);
+  return true;
 }
 
 /** Back until the bottom navigation is visible; relaunch if the stack is odd. */
@@ -41,7 +44,13 @@ export async function login({ telegramId, firstName, phone }) {
   A.typeText(firstName);
   A.hideKeyboard();
   await A.scrollTap("Код из Telegram");
-  A.typeText(code);
+  if (!/^\d{6}$/.test(code)) throw new Error("Expected the six synthetic Telegram code digits");
+  const digits = [...code].map(digit => "KEYCODE_" + digit);
+  try {
+    A.adb(["shell", "input", "keyboard", "keyevent", ...digits], { quiet: true });
+  } catch {
+    throw new Error("Android could not enter the synthetic Telegram code");
+  }
   A.hideKeyboard();
   await A.scrollTap("Войти");
   await sleep(3500);
@@ -76,10 +85,10 @@ export async function searchAndOpen({ from, to, cardText }) {
   await sleep(800);
   await A.tapText("Найти попутку", { what: "scroll feed to its filters" });
   await sleep(1200);
-  await A.scrollTap(/^Откуда( · .*)?$/);
+  await A.scrollTap(/^Откуда( · .*)?$/, { inScrollable: true });
   await A.tapText(from, { what: "from option" });
   await A.tapText("Готово");
-  await A.scrollTap(/^Куда( · .*)?$/);
+  await A.scrollTap(/^Куда( · .*)?$/, { inScrollable: true });
   await A.tapText(to, { what: "to option" });
   await A.tapText("Готово");
   await sleep(1500);
@@ -211,7 +220,7 @@ const publicationLabels = {
 };
 
 /** Driver: home → create ride form → publish. Time is HH:MM in the device time zone. */
-export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price, beforePublish, lang = "ru" }) {
+export async function publishRide({ from, to, stops = [], hh, mm, day = null, seats, price, beforePublish, afterSubmit, lang = "ru" }) {
   const copy = publicationLabels[lang];
   if (!copy) throw new Error("Unsupported publication language: " + lang);
   await goHome();
@@ -317,6 +326,10 @@ export async function publishRide({ from, to, stops = [], hh, mm, day = null, se
   await beforePublish?.();
   A.screencap("android-publish-form");
   await A.scrollTap(copy.publish);
+  if (afterSubmit) {
+    await afterSubmit();
+    return;
+  }
   await sleep(2500);
   A.screencap("android-published");
   log("android.published", { from, to, stops, seats, price, hh, mm });

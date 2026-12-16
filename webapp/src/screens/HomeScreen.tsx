@@ -23,6 +23,7 @@ import RideSheet from "../components/RideSheet";
 import YandexMap, { type MapMarker, type GeoPoint } from "../components/YandexMap";
 import NearbyRideCard, { NearbySkeletonCard, NearbyMoreCard, NearbyEmptyCard, NearbyUnverifiedCard } from "../components/NearbyRideCard";
 import WatchRouteButton from "../components/WatchRouteButton";
+import ReturnTripPlan from "../components/ReturnTripPlan";
 import { NearbyChip } from "../components/adminUi";
 import { NearbyCityChips, NearbyConditionsChip, NearbySeatsChip, NearbyWhenChip } from "../components/NearbyFilters";
 import NearbySeatsCard from "../components/NearbySeatsCard";
@@ -580,6 +581,11 @@ export default function HomeScreen() {
           {appText(`Показаны поездки, где свободно ${seats} ${pluralRu(seats, "место", "места", "мест")} и больше.`, `${seats} һәм күберәк буш урынлы сәфәрҙәр күрһәтелә.`)}
         </p>
       )}
+      {watchRoute.from && watchRoute.to && watchRoute.from !== watchRoute.to && <ReturnTripPlan
+        key={JSON.stringify([watchRoute.from, watchRoute.to, day, seats, verifiedOnly, conditions, searchOwner, isAuthed])}
+        from={watchRoute.from} to={watchRoute.to} day={day} seats={seats}
+        verifiedOnly={verifiedOnly} conditions={conditions} generation={searchOwner} authenticated={isAuthed}
+      />}
 
       {/* Состояния ленты: скелетоны → пусто/нет сети карточкой → условия или города всё срезали → карусель. */}
       {feedState === "loading" && (

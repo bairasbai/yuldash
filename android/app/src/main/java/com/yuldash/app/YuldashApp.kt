@@ -185,7 +185,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1321,6 +1320,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     onContinue = { generation ->
                         if (vm.screen.value != Screen.Login || vm.privateNavigationRevision != loginRevision ||
                             !ApiClient.isCurrentSession(generation)) return@LoginScreen
+                        appScope.launch {
+                            if (ApiClient.isCurrentSession(generation) && FeatureFlags.automaticRefreshEnabled &&
+                                !FeatureFlags.current.known) FeatureFlags.refresh(context)
+                        }
                         sessionVersion++   // вход завершён → перечитать роль/мои заявки/контакты под новым токеном
                         prefs.markOnboardingCompleted()   // вошёл по ссылке, минуя вводные, — после перезапуска их не показываем
                         val destination = destinationAfterLogin
@@ -1458,7 +1461,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                         recovery.refreshingTerms = false
                     }
                 }
-                key(displayedRide, displayedBookingId, displayedSession, displayedOwner, displayedRevision) {
+                val bookingFormKey = if (displayedBookingId == null) displayedRide?.id else displayedRide
+                key(bookingFormKey, displayedBookingId, displayedSession, displayedOwner, displayedRevision) {
                     BookingScreen(
                     ride = selectedRide ?: rides.firstOrNull(),
                     bookingId = activeBookingId,
@@ -1514,7 +1518,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }
                     } else null,
-                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName ->
+                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode ->
                         val pickupStop = meetingDraft.pickup
                         val dropoffStop = meetingDraft.dropoff
                         val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
@@ -1531,6 +1535,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
                             if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
                                 (original != null || (!rideCategoryClosed(displayedRide.category) &&
+                                    (!routeDetour || travelerName == null) &&
                                     (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
                                     (travelerName != null || baggageSeats == 0 || displayedRide.travelerCountAvailable) &&
                                     selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
@@ -1543,7 +1548,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                                         val result = submitDisplayedBooking(displayedRide, rid, displayedSession, recovery, original,
                                             selectedSeats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat,
                                             pickupStop, dropoffStop, meetPickup, meetDropoff, travelerName, largeBaggage,
-                                            routeDetour, boardingAssistanceForBooking, baggageSeats,
+                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode,
                                         ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
                                         if (!isDisplayedBookingCurrent()) return@launch
                                         ApiClient.runIfCurrentSession(displayedSession) {
@@ -2527,20 +2532,6 @@ internal fun ScreenTopBar(title: String, onBack: () -> Unit) {
     )
 }
 
-/** Each animated tab owns its actions even while its outgoing content recomposes. */
-internal class HomeTabActionGate(
-    private val accepts: () -> Boolean,
-    private val choose: (HomeTab, () -> Unit) -> Unit = { _, action -> action() },
-) {
-    fun isCurrent(): Boolean = accepts()
-    fun select(tab: HomeTab, afterSelection: () -> Unit) { if (accepts()) choose(tab, afterSelection) }
-    fun guard(action: () -> Unit): () -> Unit = { if (accepts()) action() }
-    fun <A> guard(action: (A) -> Unit): (A) -> Unit = { a -> if (accepts()) action(a) }
-    fun <A, B> guard(action: (A, B) -> Unit): (A, B) -> Unit = { a, b -> if (accepts()) action(a, b) }
-    fun <A, B, C> guard(action: (A, B, C) -> Unit): (A, B, C) -> Unit = { a, b, c -> if (accepts()) action(a, b, c) }
-}
-internal val LocalHomeTabActionGate = staticCompositionLocalOf { HomeTabActionGate(accepts = { true }) }
-
 @Composable
 internal fun HomeScreen(
     rides: List<Ride>,
@@ -2635,6 +2626,8 @@ internal fun HomeScreen(
                     onTaxiOnboarding = gate.guard(onTaxiOnboarding),
                     onClinicRides = gate.guard(onClinicRides),
                     onRouteWatch = gate.guard(onRouteWatch),
+                    onOpenReturnBooking = gate.guard { id -> onOpenRecoveredBooking(id, false) },
+                    onReturnPlanSupport = gate.guard(onSupport),
                     onOpenScheduled = gate.guard(onOpenScheduled),
                     onSavedPlaces = gate.guard(onSavedPlaces),
                     payMethod = payMethod,

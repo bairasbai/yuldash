@@ -19,6 +19,27 @@ ROUTE_LOCKED = (
     409, "Водитель закрыл приём новых заявок на заезд. Можно выбрать остановку по маршруту.",
     "Йөрөтөүсе өҫтәмә инеүгә яңы ғаризалар ҡабул итеүҙе япты. Маршруттағы туҡталышты һайларға була.",
 )
+TRAVELER_DETOUR_UNAVAILABLE_CODE = "booking_traveler_detour_unavailable"
+TRAVELER_DETOUR_UNAVAILABLE = (
+    409,
+    "За другого пока можно забронировать только без заезда.",
+    "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.",
+)
+OWNER_CONTACT_REQUIRED_CODE = "contact_confirmation_required"
+OWNER_CONTACT_REQUIRED = (
+    409, "Для этого ответа сначала свяжись с пассажиром.",
+    "Был яуап өсөн тәүҙә юлсы менән бәйләнешкә ин.",
+)
+
+
+def require_new_passenger_detour(traveler_name: str | None) -> None:
+    if traveler_name is not None:
+        raise herr(*TRAVELER_DETOUR_UNAVAILABLE, code=TRAVELER_DETOUR_UNAVAILABLE_CODE)
+
+
+def require_owner_contact(claimed: bool) -> None:
+    if not claimed:
+        raise herr(*OWNER_CONTACT_REQUIRED, code=OWNER_CONTACT_REQUIRED_CODE)
 
 
 def enabled(booking: Booking, ride: Ride) -> bool:
@@ -90,7 +111,8 @@ def fallback_options(booking: Booking, ride: Ride) -> dict[str, str]:
 
 
 def request_fallbacks(booking: Booking, ride: Ride, fallbacks: dict[str, str], now: datetime) -> dict[str, str]:
-    if (not enabled(booking, ride) or not before_departure(ride) or ride.detour_requests_closed_at is not None
+    if (booking.traveler_name is not None or not enabled(booking, ride)
+            or not before_departure(ride) or ride.detour_requests_closed_at is not None
             or not submission_window_open(ride, now)
             or booking.meet_changes >= settings.meeting_point_max_changes):
         return {}
@@ -155,7 +177,8 @@ def fulfillment_options(booking: Booking, ride: Ride, terms: dict) -> list[Detou
 
 
 def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_id: str,
-                       proposal_version: int, expected_boarding: str) -> str:
+                       proposal_version: int, expected_boarding: str, *, contacted_traveler: bool,
+                       owner_answer_path_required: bool = False) -> str:
     terms = agreements(booking)
     term = terms.get(kind)
     if (term is None or term["proposal_id"] != proposal_id
@@ -175,6 +198,13 @@ def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_
     if kind == "dropoff" and ride.actual_departed_at is None:
         raise herr(409, "Подтверждение высадки доступно после выезда.",
                    "Төшөүҙе юлға сыҡҡандан һуң раҫлап була.", code="detour_fulfillment_before_departure")
+
+    if booking.traveler_name is not None:
+        require_owner_contact(contacted_traveler)
+        if owner_answer_path_required:
+            raise herr(409, "Открой карточку заезда, чтобы оставить ответ.",
+                       "Яуап ҡалдырыу өсөн өҫтәмә инеү карточкаһын ас.",
+                       code="detour_owner_response_requires_command")
 
     fulfilled_at = utcnow().isoformat()
     term.update(fulfilled_at=fulfilled_at, fulfilled_boarding_at=boarding)
@@ -224,13 +254,13 @@ def road_measurement_proof(measurement: DetourMeasurement) -> dict[str, str] | N
 
 def approved_terms(booking: Booking, kind: str, proposal: dict, base_version: int,
                    *, shared_branch: dict[str, int | str] | None = None,
-                   road_measurement: dict[str, str] | None = None) -> str:
+                   road_measurement: dict[str, str] | None = None, confirmed_at: datetime | None = None) -> str:
     terms = agreements(booking)
     terms[kind] = {
         "proposal_id": proposal["proposal_id"],
         "proposal_version": base_version,
         "fallback": proposal["detour_fallback"],
-        "confirmed_at": utcnow().isoformat(),
+        "confirmed_at": (utcnow() if confirmed_at is None else confirmed_at).isoformat(),
     }
     proof = _submission_proof(proposal.get("submission_proof"))
     if proof is not None:

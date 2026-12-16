@@ -29,7 +29,7 @@ import { RequestFeedIcon, type RequestFeedIconName } from "../components/Request
 import { RequestFeedPassengerAvatar } from "../components/RequestFeedPassengerAvatar";
 import { AmenityIcon } from "../components/amenityIcons";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
-import { dayMonthClock, formatWhen, pluralRu, requestFareLabel, routeCityNames } from "../utils/format";
+import { dayMonthClock, formatWhen, pluralRu, rideshareFareLabel, routeCityNames } from "../utils/format";
 import { useScrollMemory } from "../utils/useScrollMemory";
 import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
@@ -299,7 +299,7 @@ export default function RequestsFeedScreen() {
                 { label: appText("Мест", "Урын"), value: seats, icon: "EventSeat",
                   description: appText(`${seats} ${pluralRu(seats, "место", "места", "мест")}`, `${seats} урын`) },
                 { label: appText("Бюджет", "Бюджет"), value: it.max_price != null && it.max_price > 0
-                  ? requestFareLabel(it.max_price) : appText("Договоримся", "Килешербеҙ"), icon: "Payments" },
+                  ? rideshareFareLabel(it.max_price) : appText("Договоримся", "Килешербеҙ"), icon: "Payments" },
                 { label: appText("По прямой", "Тура юлдан"), value: it.distance_km != null && Number.isFinite(it.distance_km)
                   ? `≈ ${it.distance_km.toFixed(it.distance_km < 10 ? 1 : 0)} км` : appText("Не рассчитано", "Иҫәпләнмәгән"), icon: "Route" },
                 { label: appText("Категория", "Төр"), value: appText(categoryRu, categoryBa), icon: "Badge" },
@@ -326,8 +326,8 @@ export default function RequestsFeedScreen() {
                     <p>{appText("Время посадки уточни в чате.", "Ултырыу ваҡытын чатта асыҡла.")}</p>
                   </div>
                   {it.matched_segment_price != null && <p className="request-card__fare">
-                    {appText(`Участок заявки: ${requestFareLabel(it.matched_segment_price)} за место`,
-                      `Заявка участкаһы: бер урын ${requestFareLabel(it.matched_segment_price)}`)}
+                    {appText(`Участок заявки: ${rideshareFareLabel(it.matched_segment_price)} за место`,
+                      `Заявка участкаһы: бер урын ${rideshareFareLabel(it.matched_segment_price)}`)}
                   </p>}
                 </>}
                 <div className="request-card__metrics">

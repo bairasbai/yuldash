@@ -430,6 +430,7 @@ def test_upload_reply_lost_requires_new_upload_but_keyed_message_retry_stays_sin
         fresh.close()
 
 
+@pytest.mark.usefixtures("spaced_trip_location_measurements")
 def test_location_disconnect_reconnect_forwards_current_frame_then_terminal_blocks_reconnect(
         client, user_factory, monkeypatch, external_senders):
     """GPS — живой канал, старую точку после переподключения не отправляем очередью."""

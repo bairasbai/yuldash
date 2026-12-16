@@ -125,20 +125,20 @@ import kotlinx.coroutines.withContext
 // «твоя очередь», подпись стороны), Normal — весь Body и спокойная мета.
 // Двух весов, делающих одно и то же, в файле нет.
 private val FairMetric = 24.sp
-private val FairTitle = 16.sp
-private val FairBody = 14.sp
-private val FairMeta = 12.sp
+internal val FairTitle = 16.sp
+internal val FairBody = 14.sp
+internal val FairMeta = 12.sp
 private val FairMetricLine = 30.sp
-private val FairTitleLine = 23.sp
-private val FairBodyLine = 20.sp
-private val FairMetaLine = 17.sp
+internal val FairTitleLine = 23.sp
+internal val FairBodyLine = 20.sp
+internal val FairMetaLine = 17.sp
 
 // ─────────────────────────── Ритм раздела (сетка 4dp) ───────────────────────────
-private val FairCardPad = 20.dp    // внутренний воздух крупной карточки
-private val FairRowPad = 16.dp     // внутренний воздух строки списка / вложенной плашки
-private val FairGap = 12.dp        // между смысловыми блоками
+internal val FairCardPad = 20.dp    // внутренний воздух крупной карточки
+internal val FairRowPad = 16.dp     // внутренний воздух строки списка / вложенной плашки
+internal val FairGap = 12.dp        // между смысловыми блоками
 private val FairGapTight = 8.dp    // между близкими элементами
-private val FairGapHair = 4.dp     // пара «подпись + значение»
+internal val FairGapHair = 4.dp     // пара «подпись + значение»
 private val FairBadge = 44.dp      // диаметр значка статуса (один на весь раздел)
 private val FairTouch = 48.dp      // минимальная тач-цель
 private val FairIcon = 20.dp       // иконка в строке/значке
@@ -180,7 +180,7 @@ private fun statusIcon(status: String): ImageVector = when (status) {
  * иначе TalkBack читает одно и то же дважды.
  */
 @Composable
-private fun StatusBadge(icon: ImageVector, tint: Color, bg: Color, description: String? = null) {
+internal fun StatusBadge(icon: ImageVector, tint: Color, bg: Color, description: String? = null) {
     Surface(color = bg, shape = CircleShape, modifier = Modifier.size(FairBadge)) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(FairIcon))
@@ -661,20 +661,41 @@ private fun IncidentRow(inc: IncidentDto, onClick: () -> Unit) {
 internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val session by ApiClient.sessionChanges.collectAsState()
 
-    var inc by remember(incidentId) { mutableStateOf<IncidentDto?>(null) }
-    var loading by remember(incidentId) { mutableStateOf(true) }
-    var error by remember(incidentId) { mutableStateOf(false) }
+    var inc by remember(incidentId, session) { mutableStateOf<IncidentDto?>(null) }
+    var loading by remember(incidentId, session) { mutableStateOf(true) }
+    var error by remember(incidentId, session) { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
 
-    var statement by remember(incidentId) { mutableStateOf("") }
-    var appealText by remember(incidentId) { mutableStateOf("") }
-    var photos by remember(incidentId) { mutableStateOf<List<String>>(emptyList()) }
-    var uploading by remember(incidentId) { mutableStateOf(false) }
-    var busy by remember(incidentId) { mutableStateOf(false) }
-    var errText by remember(incidentId) { mutableStateOf<String?>(null) }
-    var confirmPeace by remember(incidentId) { mutableStateOf(false) }
-    var appealOpen by remember(incidentId) { mutableStateOf(false) }
+    var statement by remember(incidentId, session) { mutableStateOf("") }
+    var appealText by remember(incidentId, session) { mutableStateOf("") }
+    var photos by remember(incidentId, session) { mutableStateOf<List<String>>(emptyList()) }
+    var uploading by remember(incidentId, session) { mutableStateOf(false) }
+    var busy by remember(incidentId, session) { mutableStateOf(false) }
+    var errText by remember(incidentId, session) { mutableStateOf<String?>(null) }
+    var confirmPeace by remember(incidentId, session) { mutableStateOf(false) }
+    var appealOpen by remember(incidentId, session) { mutableStateOf(false) }
+
+    val ownerResponse = remember(incidentId, session) { DetourOwnerResponseState() }
+    fun answerTarget(incident: IncidentDto) = incident.detourOwnerAnswerTarget?.takeIf {
+        incident.id == incidentId && incident.type == AGREED_DETOUR_INCIDENT_TYPE && incident.myRole == "reporter" &&
+            incident.status == "under_review" && it.bookingId == incident.bookingId &&
+            it.kind == incident.detourKind && incident.detourRevision != null && it.detourRevision == incident.detourRevision
+    }
+    val ownerCase = inc?.takeIf { it.type == AGREED_DETOUR_INCIDENT_TYPE && it.myRole == "reporter" }
+    val ownerTarget = ownerCase?.let(::answerTarget)
+    val ownerActions = rememberDetourOwnerResponse(
+        ownerResponse, ownerCase?.bookingId, setOfNotNull(ownerCase?.detourKind),
+        session, ownerTarget?.let { mapOf(it.kind to it) }.orEmpty(),
+        isCurrent = { scope.isActive && !loading && !error && !busy },
+        readTarget = { kind ->
+            ApiClient.getIncident(incidentId, expectedGeneration = session).map {
+                answerTarget(it)?.takeIf { target -> target.kind == kind }
+            }
+        },
+        onChanged = { reload++ },
+    )
 
     val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val uploadFail = appText("Фото не загрузилось, попробуй ещё раз", "Фото йөкләнмәне, тағы ҡабатла")
@@ -692,20 +713,24 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(incidentId, reload) {
+    LaunchedEffect(incidentId, reload, session) {
+        val generation = session
         loading = true; error = false
-        ApiClient.getIncident(incidentId)
-            .onSuccess { inc = it }
-            .onFailure { error = true }
+        val result = ApiClient.getIncident(incidentId, expectedGeneration = generation)
+        if (!isActive || !ApiClient.isCurrentSession(generation)) return@LaunchedEffect
+        result.onSuccess { inc = it }.onFailure { error = true }
         loading = false
     }
 
     fun act(block: suspend () -> Result<IncidentDto>) {
-        if (busy) return
+        val generation = session
+        if (busy || !ApiClient.isCurrentSession(generation)) return
         busy = true; errText = null
         scope.launch {
-            block()
-                .onSuccess { inc = it; statement = ""; appealText = ""; photos = emptyList() }
+            if (!ApiClient.isCurrentSession(generation)) return@launch
+            val result = block()
+            if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
+            result.onSuccess { inc = it; statement = ""; appealText = ""; photos = emptyList() }
                 .onFailure { errText = (it as? ApiException)?.message ?: errFallback }
             busy = false
         }
@@ -736,6 +761,30 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                 }
                 else -> {
                     item(key = "header") { Box(Modifier.appearIn(0)) { IncidentHeaderCard(i) } }
+                    val detourKind = i.detourKind
+                    if (detourKind != null) {
+                        item(key = "detour-owner-response") {
+                            AppCard(Modifier.appearIn(1)) {
+                                Column(
+                                    Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                                ) {
+                                    Text(detourOwnerKindText(detourKind), style = CanonBodyStrong, color = CanonText)
+                                    i.detourOwnerAnswer?.let { DetourCaseOwnerAnswerText(it) }
+                                    if (i.status == "under_review" || i.status == "appealed") {
+                                        i.detourDutyFollowup?.let { DetourDutySummary(it) }
+                                    }
+                                    if (error) {
+                                        Text(errFallback, style = CanonBody, color = CanonText)
+                                        AppButton(
+                                            text = appText("Повторить", "Ҡабатлау"), onClick = { reload++ },
+                                            style = AppButtonStyle.Secondary,
+                                        )
+                                    }
+                                    ownerActions.actions(detourKind, !loading && !error && !busy)
+                                }
+                            }
+                        }
+                    }
                     if (!i.isSystemIncident || i.description.isNotBlank() || i.evidenceUrls.isNotEmpty()) {
                         item(key = "side-reporter") {
                             Box(Modifier.appearIn(1)) {
@@ -872,7 +921,8 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 3. Апелляция — один раз, только на вынесенное решение.
-                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.canAppeal && (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
+                    if (i.canAppeal && (i.type != AGREED_DETOUR_INCIDENT_TYPE || i.detourRevision != null) &&
+                        (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
                         item(key = "appeal") {
                             Box(Modifier.appearIn(6)) {
                                 AppCard {
@@ -902,7 +952,8 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                             style = AppButtonStyle.Secondary,
                                             icon = Icons.Default.Report,
                                             loading = busy,
-                                            enabled = !busy,
+                                            enabled = !busy && !ownerActions.busy &&
+                                                (i.type != AGREED_DETOUR_INCIDENT_TYPE || (!loading && !error)),
                                         )
                                     }
                                 }
@@ -1025,11 +1076,16 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
             },
             confirmButton = {
                 TextButton(
-                    enabled = !busy && appealText.isNotBlank(),
+                    enabled = !busy && appealText.isNotBlank() && i != null && i.canAppeal &&
+                        (i.type != AGREED_DETOUR_INCIDENT_TYPE || (i.detourRevision != null && !loading && !error)),
                     modifier = Modifier.heightIn(min = FairTouch),
                     onClick = {
                         appealOpen = false
-                        if (i != null) act { ApiClient.appealIncident(i.id, appealText) }
+                        if (i != null) {
+                            val revision = i.detourRevision.takeIf { i.type == AGREED_DETOUR_INCIDENT_TYPE }
+                            val generation = session
+                            act { ApiClient.appealIncident(i.id, appealText, revision, generation) }
+                        }
                     },
                 ) {
                     Text(appText("Подать", "Бирергә"), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = FairBody)
@@ -1240,84 +1296,6 @@ private fun ViewerArrow(icon: ImageVector, label: String, enabled: Boolean, onCl
         )
     }
 }
-
-/** Решение: главное — человеческое объяснение, которое видят ОБЕ стороны одинаковым текстом. */
-@Composable
-private fun IncidentVerdictCard(i: IncidentDto) {
-    AppCard {
-        Column(Modifier.padding(FairCardPad), verticalArrangement = Arrangement.spacedBy(FairGap)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val disruptionConfirmed = i.isDriverDisruption && i.resolution == DRIVER_DISRUPTION_CONFIRMED
-                if (disruptionConfirmed) StatusBadge(Icons.Default.Report, CanonWarn, CanonWarnBg)
-                else StatusBadge(Icons.Default.CheckCircle, CanonGreen2, CanonMint)
-                Spacer(Modifier.width(FairGap))
-                Text(
-                    if (i.isDriverDisruption) driverDisruptionResolutionLabel(i.resolution)
-                    else appText("Решение", "Ҡарар"),
-                    color = CanonText,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = FairTitle,
-                    lineHeight = FairTitleLine,
-                )
-            }
-            Text(
-                i.resolutionNote.ifBlank { appText("Решение принято.", "Ҡарар ҡабул ителде.") },
-                color = CanonText,
-                fontSize = FairBody,
-                lineHeight = FairBodyLine,
-            )
-            if (i.isDriverDisruption && i.appealStatus in listOf("upheld", "overturned")) {
-                Text(
-                    if (i.appealStatus == "upheld") appText("Решение осталось в силе", "Ҡарар үҙ көсөндә ҡалды")
-                    else appText("Решение изменено по апелляции", "Ялыу буйынса ҡарар үҙгәртелде"),
-                    color = CanonMutedStrong, style = CanonCaption,
-                )
-            }
-            if (i.compensationKop > 0) {
-                Surface(color = CanonMint, shape = CanonItemShape) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(FairRowPad),
-                        verticalArrangement = Arrangement.spacedBy(FairGapHair),
-                    ) {
-                        Text(
-                            appText("Компенсация", "Компенсация"),
-                            color = CanonGreen2,
-                            fontSize = FairMeta,
-                            lineHeight = FairMetaLine,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            kopToRub(i.compensationKop),
-                            color = CanonGreen2,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = FairTitle,
-                            lineHeight = FairTitleLine,
-                        )
-                        Text(
-                            appText(
-                                "Переводом напрямую, как договоритесь.",
-                                "Килешкәнсә, туранан-тура күсереп.",
-                            ),
-                            color = CanonMutedStrong,
-                            fontSize = FairMeta,
-                            lineHeight = FairMetaLine,
-                        )
-                    }
-                }
-            }
-            i.resolvedAt?.let {
-                // Русский: «Решено 12.07, 14:30». Башкирский: дата впереди, глагол сзади.
-                Text(
-                    appText("Решено " + formatDepart(it), formatDepart(it) + " — хәл ителде"),
-                    color = CanonMuted,
-                    fontSize = FairMeta,
-                    lineHeight = FairMetaLine,
-                )
-            }
-        }
-    }
-}
-
 /** Прикрепление фото-доказательств: приватные, видят только стороны спора и разбирающий. */
 @Composable
 private fun EvidencePicker(photos: List<String>, uploading: Boolean, onPick: () -> Unit) {

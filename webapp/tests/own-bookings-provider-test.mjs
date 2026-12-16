@@ -26,6 +26,7 @@ const mocks = {
   auth: `export const useAuth=()=>globalThis.__ownBookingsHarness.auth;`,
   lang: `export const useLang=()=>({lang:globalThis.__ownBookingsHarness.lang,appText:(ru,ba)=>globalThis.__ownBookingsHarness.lang==="ba"?ba:ru});`,
   client: `export const getSessionGeneration=()=>globalThis.__ownBookingsHarness.generation;export class ApiError extends Error{}
+    export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
     export const getAccountSession=()=>null, apiCommand=async()=>{throw new Error("unexpected detour request")};
     export const isAccountSession=owner=>owner.generation===getSessionGeneration() && owner.userId===globalThis.__ownBookingsHarness.auth.user?.id;`,
   replacement: `export const fetchReplacementRides=async()=>({state:"unavailable",seats:0,items:[]});`,
@@ -84,6 +85,9 @@ const mocks = {
   cancelledintransit: `export default "cancelledintransit";`,
   notificationRating: `export default "notificationRating";`,
   detourReport: `export default "detourReport";`,
+  ownerAnswer: `export const DetourOwnerAnswer=()=>null;`,
+  shortfallCoverConsent: `export const ShortfallCoverConsent="shortfall-cover-consent";`,
+  driverDetourRefusal: `export const DriverDetourRefusal=()=>null;`,
 };
 const icons = [...readFileSync(root+"src/components/Icons.tsx","utf8").matchAll(/export (?:const|function) (Icon\w+)/g)].map(m=>m[1]);
 mocks.icons=icons.map(name=>`export const ${name}="icon";`).join("\n");
@@ -114,6 +118,9 @@ const result=await build({
   bundle:true,write:false,platform:"node",format:"esm",jsx:"automatic",
   plugins:[{name:"private-seat-boundaries",setup(b){
     b.onResolve({filter:/.*/},a=>{
+      if (a.path.endsWith("/DetourOwnerAnswer")) return {path:"ownerAnswer",namespace:"fixture"};
+      if (a.path.endsWith("/ShortfallCoverConsent")) return {path:"shortfallCoverConsent",namespace:"fixture"};
+      if (a.path.endsWith("/DriverDetourRefusal")) return {path:"driverDetourRefusal",namespace:"fixture"};
       const key=a.path in mocks?a.path:a.path==="react-router-dom"?"router":Object.entries(suffixes).find(([suffix])=>a.path.endsWith(suffix))?.[1];
       return key?{path:key,namespace:"fixture"}:undefined;
     });

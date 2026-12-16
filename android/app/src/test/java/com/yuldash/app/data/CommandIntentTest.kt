@@ -1,6 +1,7 @@
 package com.yuldash.app.data
 
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -68,6 +69,36 @@ class CommandIntentTest {
         assertEquals(CommandIntent.Problem.Changed, assertThrows(CommandIntent.Failure::class.java) {
             reopened.prepare(account, 1, changed.payloadHash, first.key, retry = true)
         }.problem)
+    }
+
+    @Test fun retryPreservesTheCrewVersionAndLegacyAbsenceAcrossTheJournal() {
+        for ((index, version) in listOf(0L, 5_000_000_000L, null).withIndex()) {
+            val rideId = index + 21
+            val initialBody = JSONObject().put("ride_id", rideId).put("expected_booking_mode", "instant")
+                .put("expected_codriver_version", version)
+            val first = bookingCommandSnapshot(rideId, initialBody, null)
+            val terms = CommandIntent.BookingTerms(null, expectedMode = "instant", expectedCodriverVersion = version)
+            store().prepare(account, rideId, first.payloadHash, null, retry = false, bookingTerms = terms)
+
+            val restored = store().list(account).single { it.rideId == rideId }.bookingTerms
+            assertEquals(terms, restored)
+            val current = JSONObject(initialBody.toString())
+                .put("expected_codriver_version", 90L).put("expected_booking_mode", "manual")
+            assertEquals(first, bookingCommandSnapshot(rideId, current, restored))
+            assertEquals(version != null, JSONObject(checkNotNull(first.wireBody)).has("expected_codriver_version"))
+        }
+    }
+
+    @Test fun malformedCrewVersionInJournalFailsClosed() {
+        val terms = CommandIntent.BookingTerms(null, expectedCodriverVersion = 6L)
+        store().prepare(account, 1, hash, null, retry = false, bookingTerms = terms)
+        val stored = JSONArray(disk.getValue(account))
+        for (value in listOf("6", 6.5, true, -1L, JSONObject.NULL)) {
+            stored.getJSONObject(0).put("expected_codriver_version", value)
+            disk[account] = stored.toString()
+            assertEquals(CommandIntent.Problem.Storage,
+                assertThrows(CommandIntent.Failure::class.java) { store().list(account) }.problem)
+        }
     }
 
     @Test fun boundedStoreRetainsUnknownAndSettlesOnlyTheCapturedKey() {
