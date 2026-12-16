@@ -108,5 +108,34 @@
       }
     ],
     "state": "partial_B"
+  },
+  "complete_b": {
+    "candidate": "c48d1eba4b2c7ccb6a145c3b6e153c99d413824d",
+    "pair": "основной дежурный PWA, резерв Android",
+    "passed": 107,
+    "failures": 0,
+    "independently_reviewed": true,
+    "wire": {
+      "claim": 291,
+      "schedule_reply_lost_after_write": 337,
+      "explicit_review_read": 340,
+      "explicit_replay": 342,
+      "handoff_offer": 344,
+      "handoff_android_accept": 348,
+      "ordinary_receipt_reread": 691
+    },
+    "result": "Одна передача с переходом на ревизию 4 только после согласия резерва. Срок и причина сверки сохранены. Повтор потерянного ответа не дал второй записи и напоминания. Прежняя квитанция сохранена, платежей и проводок нет.",
+    "visual": "Русский и башкирский в светлой и тёмной темах. Редактор основного дежурного в PWA и карточки участников в обоих клиентах. Android 320 dp и масштаб 1,35.",
+    "separate_field_checks": "Физические телефоны, доставка уведомлений, полный TalkBack, рабочие люди и часы поддержки.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-9/evidence/runs/V52-04-mixed-detour-duty-B/result.json",
+        "sha256": "1c980c520fae2882e048d75739c2a941924fd4036452c11773ec0002ecdee931"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-duty-visual-ab-9/wire.jsonl",
+        "sha256": "58b9b60ab932f7ba39e7af0ebee2ec6f9ab77a152b21d1196900ac15a5a45678"
+      }
+    ]
   }
 }

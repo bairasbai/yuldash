@@ -272,5 +272,31 @@
         "sha256": "b0415576e10da7dcdf539d2478597cd09e8e2bbae225de5d1d01a80182ceaaae"
       }
     ]
+  },
+  "full_sqlite_after_location_guard_recheck": {
+    "test_candidate": "266b97f7e86cd3d3f9133c6eecabf6c257781d97",
+    "app_candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "app_tree_difference": false,
+    "passed": 8690,
+    "skipped": 569,
+    "failed": 0,
+    "seconds": 1567.78,
+    "exit_code": 0,
+    "targeted_passed": 46,
+    "scope": "Полный SQLite после изменения только тестов. PostgreSQL и оба клиента проверяются отдельными прогонами.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-full/pytest.log",
+        "sha256": "200d8a9adfbfabf2cfa7e6a504d571dd6b858162dc7d23083e59072436424c22"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-targeted/pytest.log",
+        "sha256": "b0415576e10da7dcdf539d2478597cd09e8e2bbae225de5d1d01a80182ceaaae"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-final-server-recheck-queue.log",
+        "sha256": "3014e9af2622791bf7cb09058cd8e25a3b7fdab408e295bcfca165c71197e031"
+      }
+    ]
   }
 }
