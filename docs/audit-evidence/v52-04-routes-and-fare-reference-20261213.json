@@ -165,6 +165,48 @@
       }
     ]
   },
+  "fare_same_booking_a_after_seal": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "independently_reviewed": true,
+    "pair": "A",
+    "booking_id": 3,
+    "checks_passed": 51,
+    "segment_rubles": 525,
+    "fixed_pickup_share_rubles": 7,
+    "sum_control_rubles": 532,
+    "scopes": {
+      "pwa_profiles_passed": 4,
+      "android_russian_profiles_passed": 2
+    },
+    "wire": {
+      "pwa_updated_without_reopen": 106,
+      "android_fixed_contribution_get": 121
+    },
+    "result": "После фиксации PWA и Android показали исходную цену и долю как отдельные поля. Точный повтор сохранил распределение. У соседа осталась доля 3 ₽. Сценарий недостаточного состава обеим сторонам не показал зафиксированную долю.",
+    "limits": "Результат полного прогона failed на проверке строки в Android BA dark после замеров геометрии. Кадр в момент ошибки отсутствует. Android BA light и B не исполнялись.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/evidence/runs/V52-04-rule18-same-booking-deferred-A/result.json",
+        "sha256": "9c5902a324e27799263335e921906b4ecc5c87a3414db3fe4a6e569c9d6f6096"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/evidence/runs/V52-04-rule18-same-booking-deferred-A/steps.jsonl",
+        "sha256": "1a23a3173943f72d2b5ebbe395bcc367362f8f4e3ab337332b638e30d4b4ac6b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/wire.jsonl",
+        "sha256": "20f02f4e7b99b8ffeac5b2f0c653bca8e140ed81476b4197044d992f411745db"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/rule3-share-transition-A.json",
+        "sha256": "053d9f2d5db5bebb8cc4eea445752ddc5702942555353488f0a51647760df300"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-fare4/rule3-share-transition-A-replay.json",
+        "sha256": "c9789370dcbadc3dea676f6a5ca8111b9282f61f8b1cd523066abbc88a934996"
+      }
+    ]
+  },
   "review": {
     "model": "gpt-6.1-sol",
     "conclusion": "Две отдельные независимые приёмки подтвердили адресный серверный маршрут и справочный целорублёвый расчёт. Старый этап fare тогда завершился ошибкой тестовых данных, успешный этап routes учитывается отдельно."
