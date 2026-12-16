@@ -250,27 +250,24 @@ class TaxiColdRecoveryTest {
         val attempt = requireNotNull(recovery.pending)
         val opened = CopyOnWriteArrayList<Int>()
         assignmentStatus = 503
-        val windows = CopyOnWriteArrayList<Boolean>()
-        compose.setContent {
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        val windows = CopyOnWriteArrayList<TaxiLaunch?>()
+        restoration.setContent {
             if (mounted.value) {
                 androidx.compose.runtime.DisposableEffect(Unit) {
-                    windows.add(true)
-                    onDispose { windows.add(false) }
+                    windows.add(recovery.pending)
+                    onDispose {
+                        assignment = """{"order_id":71}"""
+                        assignmentStatus = 200
+                    }
                 }
                 rememberTaxiLaunchPending(vm, prefs, recovery) { opened.add(it) }
             }
         }
         compose.waitUntil(15_000) { calls.any { "/mine" in it } }
-        compose.runOnIdle { mounted.value = false }
-        compose.waitUntil(10_000) { windows.lastOrNull() == false }
-        assertSame(attempt, recovery.pending)
-        assignmentStatus = 200
-        assignment = """{"order_id":71}"""
-        compose.runOnIdle {
-            recovery.sessionReady(prefs)
-            mounted.value = true
-        }
-        compose.waitUntil(10_000) { windows.size == 3 }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        assertEquals(listOf(attempt, attempt), windows.toList())
         compose.waitUntil(15_000) { recovery.pending == null }
         assertEquals("После пересоздания: $calls", Screen.InstantDriverTrip, vm.screen.value)
         assertEquals(listOf(71), opened.toList())
