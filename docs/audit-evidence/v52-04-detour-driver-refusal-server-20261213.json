@@ -178,7 +178,35 @@
     "pwa_build": "TypeScript, все наборы и Vite завершились с кодом 0",
     "backend_targeted_checks": 110,
     "backend_targeted_scope": "Семейная геолокация, геолокация для каждого пассажира, антифрод. Отдельные часы измерения, шаг синтетической фикстуры 1 с. Таймаут-марки узкого прогона не были активны.",
-    "limits": "Независимо принят серверный дифф часов. Полный серверный набор, повтор Android и совместные проверки текущего кандидата ведутся отдельно.",
+    "android": {
+      "suites": 78,
+      "checks": 398,
+      "failures": 0,
+      "skipped": 0,
+      "builds": [
+        "debug",
+        "androidTest compilation",
+        "unsigned release",
+        "loopback"
+      ],
+      "artifact": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-android-artifacts-2/android-exit.log",
+      "sha256": "b72b83d30a13a886acb53ef522537d3591a04a3463311bedb9d85974b51ba444"
+    },
+    "backend_spaced_test_samples": {
+      "test_commit": "e5787b7155c329f1a234c4f9183f51f6b28a148b",
+      "app_changed": false,
+      "checks": 7,
+      "seconds": 5.74,
+      "warnings": 1,
+      "collected": 9259,
+      "completed_before_stall": 2591,
+      "review": "Независимо принят дифф фикстуры. Подмена часов ограничена семью явно указанными тестами.",
+      "artifact": "test-results/v5204-local-20261213-qa/v5204-resume-privacy-seven/pytest.log",
+      "sha256": "541bb4e27815fd93c951bcdac0ee0d2aa45fc7ce26b5a1bd642a3d2a2aec1d8c",
+      "collection_artifact": "test-results/v5204-local-20261213-qa/v5204-resume-backend-collect-diagnostic/collect.log",
+      "collection_sha256": "07f0dab53eccdd3e248491c692f805966bcc3b81cbd4c5184a4db42e70041ef7"
+    },
+    "limits": "Полный серверный набор и совместные проверки текущего кандидата остаются открыты.",
     "artifacts": [
       {
         "path": "test-results/v5204-local-20261213-qa/v5204-dec16-candidate-pwa-artifacts-2/build-exit.log",
