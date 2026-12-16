@@ -3246,7 +3246,13 @@ def activate_scheduled(session: Session, order: InstantOrder, *, manual: bool = 
                    # Опции заказа несут деньги (кресло 150 ₽). Пересчёт без них обнулил бы
                    # кресло у предзаказа: человек выбрал его вечером, а к утру оно исчезло.
                    options=cc.parse_options(order.options))
-    if order.round_trip and not est["round_trip"]:
+    reverse_failed = (
+        order.round_trip and est["round_trip"] and settings.taxi_external_pricing_enabled
+        and bool((settings.yandex_router_key or "").strip())
+        and pricing.route_metrics((order.to_lat, order.to_lng),
+                                  (order.from_lat, order.from_lng)).provider_build_failed
+    )
+    if order.round_trip and (not est["round_trip"] or reverse_failed):
         # Оффер обещает маршрут заказа, не маршрут свежего расчёта. Если обратная
         # дорога из него исчезла, не меняем сумму и не начинаем подбор.
         if manual:
