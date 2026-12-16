@@ -251,6 +251,42 @@
       }
     ]
   },
+  "refusal_postgres_current_b": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "checks_passed": 28,
+    "result": "Два решения при отказе и восстановление чтения независимо подтверждены на PostgreSQL. Результат всего сценария отмечен как failed из-за дополнительного шага добровольного переноса.",
+    "limits": "В добровольном шаге тест открыл «Моя поездка». Кнопка предложения находится в карточке пассажира в кабинете водителя. Этот шаг в протоколе не принят.",
+    "wire": {
+      "reload_after_failure": {
+        "pwa": 138,
+        "android": 155
+      },
+      "junction": {
+        "driver_post": 205,
+        "answer_dropped_after_server": 241,
+        "receipt_get": 243
+      },
+      "cancel_without_penalty": {
+        "driver_post": 330,
+        "answer_post": 372,
+        "receipt_get": 375
+      }
+    },
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/result.json",
+        "sha256": "858eb05a091f5d7f237d00af47efcffca0c1088c0cd6fcc891b2096faaf704bf"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-b-pg4/evidence/runs/V52-04-driver-refusal-on-B/steps.jsonl",
+        "sha256": "d69ecb39cf3195190c9aa4a959cf935c7eb88ad003995b9542b6ada3f5827503"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule4-refusal-b-pg4/wire.jsonl",
+        "sha256": "e1dc4f640b8b13b3e34ec1e1d097163222f7b24d8810f03271a25503d76e569f"
+      }
+    ]
+  },
   "server_location_guard_recheck": {
     "test_commit": "266b97f7e86cd3d3f9133c6eecabf6c257781d97",
     "preceding_full": {

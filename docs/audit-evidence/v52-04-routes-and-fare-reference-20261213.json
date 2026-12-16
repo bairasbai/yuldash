@@ -83,6 +83,23 @@
       }
     ]
   },
+  "location_quality_initial_browser_dec16": {
+    "candidate": "9d80d9cf12090ca4db14b77d77c536b2b9369b4e",
+    "pair": "A",
+    "checks_passed": 18,
+    "confirmed": "Пассажир Android отправил заявку с ориентиром, водитель PWA согласовал заезд. При точности 301 м PWA показала ручной ориентир и не отправила координаты.",
+    "limits": "Сценарий остановился после отправки сообщения и возврата из чата. Для возобновления передачи места нужно повторное явное действие пользователя. Полный сценарий, вторая связка и полевая проверка остаются открытыми.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-r3/evidence/runs/V52-04-A-v5204-rule7-live-quality-dec16-r3/result.json",
+        "sha256": "80db8722c07aa934faf2f1d2be051fd0c7499b4485113126d868640f3154d8ab"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-live-quality-dec16-r3/rule7-ws.jsonl",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ]
+  },
   "location_quality_integrated_pwa_dec16": {
     "candidate": "e10d4c28166bc6df5ac07864cf74ad8d535fc86c",
     "pwa_tree": "d75e7c2ccb99039249ddd78da2c4b8ff96dbac92",
