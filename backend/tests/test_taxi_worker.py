@@ -61,7 +61,8 @@ def test_due_orders_interleave_and_stop_before_next_slow_calculation(client, use
     attempts = []
     clock = [0]
 
-    def deferred(session, order, *, on_started):
+    def deferred(session, order, *, on_started, background):
+        assert background
         attempts.append(order.id)
         clock[0] += 30
         return order
@@ -81,6 +82,24 @@ def test_due_orders_interleave_and_stop_before_next_slow_calculation(client, use
         assert tw.activate_due_scheduled(session, dry_run=True) == [first, ready, second]
         assert tw.activate_due_scheduled(session) == []
     assert attempts == [first, ready]
+
+
+def test_failed_returns_do_not_fill_next_batch(client, user_factory):
+    owner = user_factory("ReturnQueue")["id"]
+    due = utcnow() - timedelta(hours=1)
+    with Session(engine) as session:
+        orders = [M.InstantOrder(passenger_id=owner, status=S.scheduled, round_trip=True,
+                                 scheduled_at=due + timedelta(seconds=i), from_lat=52.59, from_lng=58.31,
+                                 to_lat=52.60, to_lng=58.32, from_text="А", to_text="Б", price_estimate=200)
+                  for i in range(201)]
+        session.add_all(orders)
+        session.flush()
+        last = orders[-1].id
+        assert last not in tw.activate_due_scheduled(session, dry_run=True)
+        for row in orders[:-1]:
+            row.search_round = 1
+        session.flush()
+        assert tw.activate_due_scheduled(session, dry_run=True)[0] == last
 
 
 def test_busy_passenger_cannot_fill_entire_scheduled_batch(client, user_factory):

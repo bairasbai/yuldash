@@ -285,10 +285,13 @@ def nearby_pickup_eta_by_category(session: Session, lat: float, lng: float,
             select(DriverProfile).where(DriverProfile.user_id.in_([d for d, _ in pairs]))
         ).all()
     }
+    # Живой heartbeat не означает, что водитель свободен. Берём тот же набор занятости,
+    # что и подбор: активная поездка или уже выданный оффер.
+    busy = busy_driver_ids(session, list(profiles))
     out: dict[str, int] = {}
     for did, dist_km in pairs:
         p = profiles.get(did)
-        if p is None:
+        if p is None or did in busy:
             continue
         avail = cc.available_or_legacy(getattr(p, "car_classes_available", ""), p.car_class)
         for cls in cc.effective_classes(avail, getattr(p, "car_classes_enabled", "")):
@@ -1379,7 +1382,7 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     place = class_rollout.place_at(session, frm[0], frm[1])
     opened = class_rollout.open_categories(session, place)
     # Подача считается по классам: у каждой карточки в витрине своё число минут.
-    # Пусто для класса = машин этого класса рядом нет; клиент тогда молчит, а не выдумывает.
+    # Без свободной машины этого класса в выборке не показываем минуты.
     pickup_eta_by_cat = nearby_pickup_eta_by_category(session, frm[0], frm[1])
     options_out = []          # витрина классов (имя `options` занято параметром — опциями салона)
     # Тарифы забираем ОДНИМ запросом, а не по одному на класс.
@@ -1468,7 +1471,9 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
         "waypoints_count": len(stops),
         "distance_km": round(dist_km, 2),
         "eta_min": round(eta_min, 1),
-        "pickup_eta_min": pickup_eta,
+        # Верхнее поле читают клиенты, которые ещё не берут минуты из карточки класса.
+        # Это подсказка по выбранному классу, не исходное время расчёта цены выше.
+        "pickup_eta_min": pickup_eta_by_cat.get(category),
         "zone": zone,
         "category": category,
         "tariff_id": t.id,
@@ -3202,6 +3207,8 @@ def scheduled_price_cap_rub(shown_rub: int) -> Optional[int]:
 
 
 def activate_scheduled(session: Session, order: InstantOrder, *,
+                       manual: bool = False,
+                       background: bool = False,
                        on_started: Optional[Callable[[int], None]] = None) -> InstantOrder:
     """Активация предзаказа «на время»: scheduled → обычный поиск водителя.
     Цену/сурж пересчитываем ЗАНОВО на момент активации (не фиксируем при бронировании —
@@ -3242,9 +3249,35 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
         return order   # остаётся scheduled — ждёт своей очереди
     est = estimate(session, (order.from_lat, order.from_lng),
                    (order.to_lat, order.to_lng), order.category or "standard",
+                   round_trip=bool(order.round_trip),
+                   waypoints=parse_waypoints(order.waypoints_json),
                    # Опции заказа несут деньги (кресло 150 ₽). Пересчёт без них обнулил бы
                    # кресло у предзаказа: человек выбрал его вечером, а к утру оно исчезло.
                    options=cc.parse_options(order.options))
+    if order.round_trip:
+        confirmed = est["round_trip"]
+        if confirmed and settings.taxi_external_pricing_enabled and (settings.yandex_router_key or "").strip():
+            # Цена относится к пути туда. Возврат проверяем отдельно, без старого ответа
+            # из кэша. Геометрическая оценка после отказа или таймаута не подтверждает путь.
+            confirmed = est["route_source"] == "yandex" and pricing.route_metrics(
+                (order.to_lat, order.to_lng), (order.from_lat, order.from_lng), use_cache=False,
+            ).source == "yandex"
+        if not confirmed:
+            if manual:
+                raise herr(409, "Не удалось подтвердить обратную поездку. Поиск не начат. Повтори позже или отмени предзаказ.",
+                           "Кире ҡайтыу сәфәрен раҫлап булманы. Эҙләү башланманы. Һуңыраҡ ҡабатла йәки алдан заказды кире ал.",
+                           code="scheduled_return_unavailable")
+            if background:
+                # Пока заказ scheduled, круг — неудачная попытка построить возврат.
+                # При переходе в searching start_matching обнуляет счётчик атомарно.
+                session.execute(
+                    update(InstantOrder).where(
+                        InstantOrder.id == order.id, InstantOrder.status == S.scheduled,
+                        InstantOrder.round_trip.is_(True), InstantOrder.search_round == order.search_round,
+                    ).values(search_round=InstantOrder.search_round + 1)
+                )
+                session.commit()
+            return order
     # Обещание потолка (по умолчанию выключено, см. scheduled_price_cap_rub). Урезаем ТОЛЬКО
     # цену самой поездки: компенсации — бензин водителя, и платформа не вправе их резать.
     потолок = scheduled_price_cap_rub(int(order.price_estimate or 0))
@@ -3933,6 +3966,9 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "surge_k": order.surge_k,
         "distance_km": order.distance_km,
         "eta_min": order.eta_min,
+        # Условия обратного рейса для оффера: ноль минут не отменяет обратную дорогу.
+        "round_trip": bool(order.round_trip),
+        "return_wait_min": order.return_wait_min if order.round_trip else 0,
         # Серверный доход водителя: цена пассажиру → комиссия его ступени → чистыми.
         # Нули в пассажирской витрине; вычислений денег на клиенте нет.
         "driver_gross_kop": driver_gross_kop,

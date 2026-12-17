@@ -83,13 +83,17 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
         InstantOrder.status == S.scheduled,
         InstantOrder.scheduled_at.is_not(None),
         InstantOrder.scheduled_at <= now,
-    ).order_by(InstantOrder.scheduled_at, InstantOrder.id)
+    )
+    chronological = (InstantOrder.scheduled_at, InstantOrder.id)
 
     # Занятый пассажир остаётся в очереди до следующего прохода.
     # Делим лимит и чередуем группы, иначе более ранние медленные расчёты
     # с возвратом отодвинут даже выбранный заказ только туда.
-    one_way = session.exec(due.where(InstantOrder.round_trip.is_not(True)).limit(batch_size)).all()
-    round_trips = session.exec(due.where(InstantOrder.round_trip.is_(True)).limit(batch_size)).all()
+    one_way = session.exec(due.where(InstantOrder.round_trip.is_not(True))
+                           .order_by(*chronological).limit(batch_size)).all()
+    # Отказавшие возвраты уступают очередь ещё не проверенным до применения LIMIT.
+    round_trips = session.exec(due.where(InstantOrder.round_trip.is_(True))
+                               .order_by(InstantOrder.search_round, *chronological).limit(batch_size)).all()
     one_count = min(len(one_way), max(batch_size // 2, batch_size - len(round_trips)))
     lanes = [lane for lane in (one_way[:one_count], round_trips[:batch_size - one_count]) if lane]
     lanes.sort(key=lambda lane: (lane[0].scheduled_at, lane[0].id))
@@ -101,7 +105,7 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
         if monotonic() >= deadline:
             break
         try:
-            isv.activate_scheduled(session, o, on_started=done.append)
+            isv.activate_scheduled(session, o, background=True, on_started=done.append)
         except Exception as e:  # noqa: BLE001 — один заказ не должен ронять прогон
             log.warning(f"[TAXI-WORKER] активация предзаказа #{o.id}: {type(e).__name__}: {e}")
     return done
