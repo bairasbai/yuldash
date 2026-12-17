@@ -30,7 +30,7 @@ from ..db import get_session
 from ..routers.parcels import _FINAL_STATUSES as PARCEL_FINAL_STATUSES
 from ..visibility import cancelled_in_transit, family_car_open, visible_rides
 from ..errors import herr
-from ..livepos import livepos_get
+from ..livepos import livepos_get, taxi_family_position_kind
 from ..models import (
     Booking, BookingStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Ride, RideStatus,
     TripShare, User,
@@ -139,21 +139,33 @@ def _resolve_share(session: Session, token: str) -> TripShare:
     return share
 
 
-def _order_state(session: Session, share: TripShare) -> dict:
-    # Токен могли отозвать после _resolve_share, пока заказ ещё был в поиске.
+def _shared_taxi_order(session: Session, share: TripShare) -> InstantOrder:
     order = session.exec(select(InstantOrder).join(TripShare, TripShare.order_id == InstantOrder.id).where(
         TripShare.id == share.id, TripShare.token == share.token,
         (TripShare.expires_at.is_(None)) | (TripShare.expires_at >= utcnow()),
     ).execution_options(populate_existing=True)).first()
     if not order:
         raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")
+    return order
+
+
+def _order_state(session: Session, share: TripShare) -> dict:
+    order = _shared_taxi_order(session, share)
+    car = None
+    if taxi_family_route_open(order):
+        family_position = taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
+        if family_position is not None:
+            car = livepos_get(family_position, order.id)
+            # Во время чтения Redis поездка могла завершиться, сменить водителя или потерять ссылку.
+            order = _shared_taxi_order(session, share)
+            if family_position != taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns):
+                car = None
     first_name = _first_name(session, order.passenger_id)
     if order.status in (InstantOrderStatus.done, InstantOrderStatus.cancelled, InstantOrderStatus.expired):
         return _finished(first_name, outcome="done" if order.status == InstantOrderStatus.done else "cancelled")
     if not taxi_family_route_open(order):
         return _live(first_name, "search", frm={}, to={}, car=None)
     phase = "onboard" if order.status == InstantOrderStatus.onboard else "to_pickup"
-    car = livepos_get("order", order.id)
     return _live(first_name, phase,
                  frm={"lat": order.from_lat, "lng": order.from_lng, "text": order.from_text or "Точка А"},
                  to={"lat": order.to_lat, "lng": order.to_lng, "text": order.to_text or "Точка Б"},

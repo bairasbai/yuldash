@@ -7,12 +7,16 @@ car=null и ничего не падает; отзыв share гасит токе
 """
 import json
 import re
+from datetime import datetime, timedelta
+from threading import Event
 
 import pytest
 from sqlmodel import Session, select
 
 from app.db import engine
+from app.livepos import LIVEPOS_TTL_SEC, livepos_set, taxi_family_position_kind
 from app.models import InstantOrder, InstantOrderStatus as S, TripShare, User, UserRole
+from app.routers import location
 
 from test_api import _ride
 from test_instant import fake_redis  # noqa: F401 — fixture реэкспорт
@@ -382,6 +386,154 @@ def test_state_without_redis_car_null(client, user_factory, fake_redis):
         assert st.status_code == 200 and st.json()["car"] is None
     finally:
         isv._redis_override = fake_redis
+
+
+@pytest.mark.parametrize("known_accept_time", [True, False])
+def test_taxi_public_link_ignores_position_without_assignment(
+    client, user_factory, fake_redis, known_accept_time,
+):
+    d, pax, order = _accepted_order(client, user_factory, fake_redis, "LegacyCchDrv", "LegacyCchPax")
+    oid = order["id"]
+    cid = _contact(client, pax, phone="+79990001015")
+    token = _share(client, pax, oid, cid)["token"]
+    if not known_accept_time:
+        with Session(engine) as db:
+            db.get(InstantOrder, oid).accepted_at = None
+            db.commit()
+
+    with client.websocket_connect(f"/ws/instant/{oid}/location") as pax_ws:
+        pax_ws.send_json({"type": "auth", "token": pax["token"]})
+        if known_accept_time:
+            livepos_set("order", oid, 52.60, 58.32)
+        else:
+            with client.websocket_connect(f"/ws/instant/{oid}/location") as drv_ws:
+                drv_ws.send_json({"type": "auth", "token": d["token"]})
+                drv_ws.send_json({"type": "loc", "lat": 52.60, "lng": 58.32})
+                assert pax_ws.receive_json()["lat"] == 52.60
+
+    assert fake_redis.get(f"livepos:order:{oid}") is not None
+    state = client.get(f"/t/{token}/state.json").json()
+    assert state["status"] == "to_pickup" and state["from"] and state["to"]
+    assert state["car"] is None
+    assert all(value not in (52.60, 58.32) for _, value in coord_like_values(state))
+
+
+def test_taxi_family_position_ignores_legacy_unknown_reassignment_count():
+    assert taxi_family_position_kind(1, datetime(2026, 12, 17), None) is None
+
+
+@pytest.mark.parametrize("assignment_change", ["driver", "accepted_at", "reassigns"])
+def test_taxi_public_link_only_reads_the_current_assignment(
+    client, user_factory, fake_redis, monkeypatch, assignment_change,
+):
+    old_driver, pax, order = _accepted_order(client, user_factory, fake_redis, "SwapCchDrv", "SwapCchPax")
+    new_driver = user_factory("NextCchDrv", role=UserRole.driver) if assignment_change == "driver" else old_driver
+    oid = order["id"]
+    cid = _contact(client, pax, phone="+79990001016")
+    token = _share(client, pax, oid, cid)["token"]
+    url = f"/ws/instant/{oid}/location"
+    state_url = f"/t/{token}/state.json"
+    old_point = {"lat": 52.60, "lng": 58.32, "bearing": 20}
+    new_point = {"lat": 52.61, "lng": 58.33, "bearing": 30}
+    late_processed = Event()
+    broadcast = location.manager.broadcast
+
+    async def observe_location_broadcast(key, data):
+        await broadcast(key, data)
+        if data.get("bearing") == 40:
+            late_processed.set()
+
+    monkeypatch.setattr(location.manager, "broadcast", observe_location_broadcast)
+    with Session(engine) as db:
+        accepted_at = db.get(InstantOrder, oid).accepted_at
+
+    with client.websocket_connect(url) as pax_ws, client.websocket_connect(url) as old_ws:
+        pax_ws.send_json({"type": "auth", "token": pax["token"]})
+        old_ws.send_json({"type": "auth", "token": old_driver["token"]})
+        old_ws.send_json({"type": "loc", **old_point})
+        assert pax_ws.receive_json()["bearing"] == old_point["bearing"]
+        assert client.get(state_url).json()["car"] == old_point
+
+        with Session(engine) as db:
+            row = db.get(InstantOrder, oid)
+            row.status, row.driver_id, row.accepted_at = S.searching, None, None
+            db.commit()
+        searching = client.get(state_url).json()
+        assert searching["car"] is None and coord_like_values(searching) == []
+        with Session(engine) as db:
+            row = db.get(InstantOrder, oid)
+            row.status = S.accepted
+            row.driver_id = new_driver["id"]
+            row.accepted_at = accepted_at
+            if assignment_change == "accepted_at":
+                row.accepted_at += timedelta(microseconds=1)
+            if assignment_change == "reassigns":
+                row.reassigns += 1
+            db.commit()
+
+        awaiting_position = client.get(state_url).json()
+        assert awaiting_position["car"] is None
+        assert all(value not in (52.60, 58.32) for _, value in coord_like_values(awaiting_position))
+        with client.websocket_connect(url) as new_pax_ws, client.websocket_connect(url) as new_ws:
+            new_pax_ws.send_json({"type": "auth", "token": pax["token"]})
+            new_ws.send_json({"type": "auth", "token": new_driver["token"]})
+            new_ws.send_json({"type": "loc", **new_point})
+            assert new_pax_ws.receive_json()["bearing"] == new_point["bearing"]
+            assert client.get(state_url).json()["car"] == new_point
+            old_ws.send_json({"type": "loc", **old_point, "bearing": 40})
+            # #642 закрывает доставку старого кадра пассажиру. Ждём обработки на сервере.
+            assert late_processed.wait(5)
+            latest = client.get(state_url).json()
+            assert latest["car"] == new_point
+            assert all(value not in (52.60, 58.32) for _, value in coord_like_values(latest))
+            assert "driver_id" not in latest and "accepted_at" not in latest and "reassigns" not in latest
+
+    shared_keys = set(fake_redis.scan_iter(match=f"livepos:*:{oid}")) - {f"livepos:order:{oid}"}
+    assert len(shared_keys) == 2
+    assert all(0 < fake_redis.ttl(key) <= LIVEPOS_TTL_SEC for key in shared_keys)
+    fake_redis.delete(*shared_keys)
+    assert fake_redis.get(f"livepos:order:{oid}") is not None
+    assert client.get(state_url).json()["car"] is None
+
+
+@pytest.mark.parametrize("during_read", ["next_assignment", "search", "done", "revoke"])
+def test_taxi_public_link_rechecks_access_and_assignment_after_cache_read(
+    client, user_factory, fake_redis, monkeypatch, during_read, finish_fixture_taxi_searches,
+):
+    _, pax, order = _accepted_order(client, user_factory, fake_redis, "RaceCchDrv", "RaceCchPax")
+    oid = order["id"]
+    finish_fixture_taxi_searches(oid)
+    cid = _contact(client, pax, phone="+79990001017")
+    token = _share(client, pax, oid, cid)["token"]
+    new_driver = user_factory("NextRaceCchDrv", role=UserRole.driver)
+    late_point = {"lat": 52.60, "lng": 58.32, "bearing": 20}
+
+    def late_position(_kind, _order_id):
+        with Session(engine) as db:
+            row = db.get(InstantOrder, oid)
+            if during_read == "next_assignment":
+                row.driver_id = new_driver["id"]
+                row.accepted_at += timedelta(microseconds=1)
+            elif during_read == "search":
+                row.status, row.driver_id, row.accepted_at = S.searching, None, None
+            elif during_read == "done":
+                row.status = S.done
+            else:
+                db.delete(db.exec(select(TripShare).where(TripShare.token == token)).one())
+            db.commit()
+        return late_point
+
+    monkeypatch.setattr("app.routers.share.livepos_get", late_position)
+    result = client.get(f"/t/{token}/state.json")
+    if during_read == "revoke":
+        assert result.status_code == 404
+    else:
+        assert result.status_code == 200
+        body = result.json()
+        expected = {"next_assignment": "to_pickup", "search": "search", "done": "finished"}
+        assert body["status"] == expected[during_read]
+        assert body["car"] is None
+        assert all(value not in (52.60, 58.32) for _, value in coord_like_values(body))
 
 
 # ============================ После done — «завершена» БЕЗ координат ============================
