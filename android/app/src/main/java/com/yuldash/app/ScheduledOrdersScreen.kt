@@ -1,10 +1,10 @@
 package com.yuldash.app
 
 // «Мои предзаказы» — такси «на время» (scheduled). Список моих будущих заказов:
-//   • route + время подачи + обратный отсчёт («через 2 ч 10 мин» / «пора ехать»);
+//   • route + время подачи + обратный отсчёт («через 2 ч 10 мин» / «время подошло»);
 //   • «Начать поиск сейчас» (activate → обычный экран поиска) и «Отменить».
-// Автодиспетчинг работает на сервере: taxi_worker активирует заказ ко времени, даже если приложение
-// закрыто. Экран дополнительно подхватывает уже активированный заказ из истории и ведёт в живой поиск.
+// Сервер может активировать предзаказ, даже когда приложение закрыто. Экран подхватывает
+// подтверждённый поиск из истории и не выдаёт наступление времени за начало поиска.
 // Все состояния: загрузка, пусто, ошибка+повтор, busy-guard и подтверждение отмены.
 
 import android.widget.Toast
@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,69 +61,68 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 
 @Composable
 internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    var data by remember { mutableStateOf(ScheduledOrdersDto(emptyList(), emptyList())) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf(false) }
-    // Данные на экране есть, но последнее обновление не дошло: показываем честную плашку
-    // вместо молчаливого вранья тикающим отсчётом.
-    var stale by remember { mutableStateOf(false) }
-    var reload by remember { mutableStateOf(0) }
-    var busyId by remember { mutableStateOf(0) }   // id, по которому идёт activate/cancel (гард двойного тапа)
-    var cancelTarget by remember { mutableStateOf<InstantOrderDto?>(null) }
+    val session = ApiClient.sessionChanges.collectAsState().value
+    var data by remember(session) { mutableStateOf(ScheduledOrdersDto(emptyList(), emptyList())) }
+    var loading by remember(session) { mutableStateOf(true) }
+    var stale by remember(session) { mutableStateOf(false) }
+    var reload by remember(session) { mutableStateOf(0) }
+    var busyId by remember(session) { mutableStateOf(0) }
+    var resumePollAt by remember(session) { mutableStateOf(0L) }
+    var cancelTarget by remember(session) { mutableStateOf<InstantOrderDto?>(null) }
     val actionError = appText(
         "Не получилось. Проверь интернет и повтори.",
         "Булманы. Интернетты тикшереп ҡабатла.",
     )
 
-    LaunchedEffect(reload) {
-        loading = true
-        val scheduledResult = ApiClient.getScheduledOrders()
-        val loaded = scheduledResult.getOrNull()
-        if (loaded != null) {
+    suspend fun refresh(generation: Long) {
+        if (generation != ApiClient.queueSessionGeneration()) return
+        val scheduled = ApiClient.getScheduledOrders()
+        coroutineContext.ensureActive()
+        if (generation != ApiClient.queueSessionGeneration()) return
+        val loaded = scheduled.getOrNull()
+        val recent = loaded?.let {
+            ApiClient.getMyInstantOrders(limit = 5, expectedGeneration = generation, activeFirst = true)
+        }
+        coroutineContext.ensureActive()
+        if (generation != ApiClient.queueSessionGeneration()) return
+        if ((scheduled.exceptionOrNull() as? ApiException)?.status == 401 ||
+            (recent?.exceptionOrNull() as? ApiException)?.status == 401
+        ) {
+            data = ScheduledOrdersDto(emptyList(), emptyList())
+            cancelTarget = null
             stale = false
-            // Воркер мог активировать заказ до открытия этого экрана. GET /scheduled уже не вернёт
-            // его как scheduled, поэтому дочитываем последние заказы и не оставляем человека без входа
-            // в живой статус поездки.
-            val alreadyActive = ApiClient.getMyInstantOrders(limit = 5).getOrNull().orEmpty()
-                .filter { shouldShowActivatedScheduled(it.status, it.scheduledAt, it.waitUntil) }
-            data = loaded.copy(activated = (loaded.activated + alreadyActive).distinctBy { it.id })
-            error = false
+        } else if (loaded != null) {
+            val already = recent?.getOrNull()?.filter {
+                shouldShowActivatedScheduled(it.status, it.scheduledAt, it.waitUntil)
+            }
+            data = mergeScheduledOrders(loaded, already, data.activated)
+            stale = already == null
         } else {
-            val e = scheduledResult.exceptionOrNull()
-            error = (e as? ApiException)?.status != 401
+            stale = true
         }
         loading = false
     }
 
-    // Тикаем раз в 30с — обратный отсчёт живой, а наступившие ко времени подтягиваются с сервера.
-    // Сбой сети тут ОБЯЗАН быть виден: раньше поллинг обрабатывал только удачу, и при пропаже
-    // связи отсчёт «через 10 мин» продолжал тикать по замороженным данным, а отменённый на
-    // сервере предзаказ так и висел в списке. Человек шёл к дороге к несуществующей машине.
-    // В фоне цикл стоит (repeatOnLifecycle RESUMED) — как остальные опросы приложения.
+    // Одна цепочка запросов для загрузки, повтора и опроса; новый запуск отменяет старый.
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, session, reload, busyId) {
+        if (busyId != 0) return@LaunchedEffect
+        val generation = session
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-        while (isActive) {
-            delay(30_000)
-            ApiClient.getScheduledOrders()
-                .onSuccess { loaded ->
-                    val alreadyActive = ApiClient.getMyInstantOrders(limit = 5).getOrNull().orEmpty()
-                        .filter { shouldShowActivatedScheduled(it.status, it.scheduledAt, it.waitUntil) }
-                    data = loaded.copy(activated = (loaded.activated + alreadyActive).distinctBy { it.id })
-                    stale = false
-                }
-                .onFailure { e ->
-                    // 401 — это «вышел из аккаунта», а не сбой связи: там свой путь, не пугаем.
-                    if ((e as? ApiException)?.status != 401) stale = true
-                }
-        }
+            delay((resumePollAt - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            while (isActive) {
+                refresh(generation)
+                delay(30_000)
+            }
         }
     }
 
@@ -136,30 +136,50 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
         }
     }
 
+    fun refreshNow() {
+        if (busyId != 0 || loading) return
+        resumePollAt = 0L
+        loading = true
+        reload++
+    }
+
+    val pendingNote = appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.")
     fun activate(id: Int) {
-        if (busyId != 0) return
+        if (busyId != 0 || !ApiClient.isCurrentSession(session)) return
         busyId = id
         scope.launch {
-            ApiClient.activateScheduledOrder(id)
-                .onSuccess { onActivated() }
+            val generation = session
+            val result = ApiClient.activateScheduledOrder(id)
+            if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
+            // GET списка тоже запускает поиск. После отказа даём маршруту время восстановиться.
+            if (result.getOrNull()?.status == "scheduled" ||
+                result.exceptionOrNull()?.let { !shouldRefreshAfterActivationFailure(it) } == true
+            ) resumePollAt = android.os.SystemClock.elapsedRealtime() + 30_000L
+            result
+                .onSuccess {
+                    if (it.status == "scheduled") Toast.makeText(ctx, pendingNote, Toast.LENGTH_LONG).show()
+                    else onActivated()
+                }
                 .onFailure {
                     Toast.makeText(ctx, serverSaid(it, actionError), Toast.LENGTH_LONG).show()
-                    reload++   // гонка (уже активирован/отменён) → обновим список
                 }
             busyId = 0
         }
     }
     fun cancel(id: Int) {
-        if (busyId != 0) return
+        if (busyId != 0 || !ApiClient.isCurrentSession(session)) return
         busyId = id
         scope.launch {
-            ApiClient.cancelScheduledOrder(id)
+            val generation = session
+            val result = ApiClient.cancelScheduledOrder(id)
+            if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
+            resumePollAt = 0L
+            result
                 .onSuccess {
                     data = data.copy(scheduled = data.scheduled.filterNot { it.id == id })
                 }
                 .onFailure {
                     Toast.makeText(ctx, serverSaid(it, actionError), Toast.LENGTH_LONG).show()
-                    reload++
                 }
             busyId = 0
         }
@@ -171,7 +191,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
     ) { padding ->
         AppPullRefresh(
             refreshing = loading && (data.scheduled.isNotEmpty() || data.activated.isNotEmpty()),
-            onRefresh = { reload++ },
+            onRefresh = ::refreshNow,
             modifier = Modifier.padding(padding),
         ) {
         LazyColumn(
@@ -180,7 +200,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
             contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
         ) {
             // Связь пропала, а на экране тикает обратный отсчёт — предупреждаем прямо, а не молчим.
-            if (stale) {
+            if (stale && (data.scheduled.isNotEmpty() || data.activated.isNotEmpty())) {
                 item {
                     AppNoticeCard(
                         text = appText(
@@ -195,22 +215,22 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                     mode = MobilityMode.Taxi,
                     title = appText("Такси к нужному времени", "Кәрәкле ваҡытҡа такси"),
                     subtitle = appText(
-                        "Поиск запустится автоматически ко времени подачи.",
-                        "Эҙләү килеү ваҡытына автоматик башланыр.",
+                        "Здесь можно проверить или отменить предзаказ.",
+                        "Алдан заказды бында тикшерергә йәки кире алырға мөмкин.",
                     ),
                     badge = appText("Предзаказ", "Алдан заказ"),
                 )
             }
 
             when {
-                loading -> item {
+                loading && data.scheduled.isEmpty() && data.activated.isEmpty() -> item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(2) { SkeletonCard(lines = 3) } }
                 }
                 // Ошибка — это ошибка, а не «пусто»: у неё свой вид (AppErrorState), иначе человек
                 // читает сбой сети как «предзаказов нет» и заказывает такси второй раз.
-                error -> item {
+                stale && data.scheduled.isEmpty() && data.activated.isEmpty() -> item {
                     AppErrorState(
-                        onRetry = { reload++ },
+                        onRetry = ::refreshNow,
                         title = appText("Не удалось загрузить предзаказы", "Алдан заказдарҙы йөкләп булманы"),
                         text = appText("Проверь интернет и повтори", "Интернетты тикшереп ҡабатла"),
                     )
@@ -227,15 +247,15 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                     // «Пора ехать» — активированные ко времени (сервер уже перевёл в поиск).
                     if (data.activated.isNotEmpty()) {
                         item {
-                            Text(appText("Пора ехать", "Барыр ваҡыт"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(if (stale) appText("Статус уточняется", "Статус асыҡлана") else appText("Пора ехать", "Барыр ваҡыт"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
                         items(data.activated, key = { "act-${it.id}" }) { order ->
-                            ActivatedOrderCard(order = order, onOpen = onActivated)
+                            ActivatedOrderCard(order = order, stale = stale, onOpen = onActivated)
                         }
                     }
                     if (data.scheduled.isNotEmpty()) {
                         item {
-                            Text(appText("Ждут своего времени", "Ваҡытын көтә"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                            Text(appText("Предзаказы", "Алдан заказдар"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp,
                                 modifier = Modifier.padding(top = if (data.activated.isNotEmpty()) 4.dp else 0.dp))
                         }
                         items(data.scheduled, key = { it.id }) { order ->
@@ -253,8 +273,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                         InfoCard(
                             appText("Можно закрыть приложение", "Ҡушымтаны ябырға мөмкин"),
                             appText(
-                                "Сервер сам начнёт поиск ко времени подачи. Открой Юлдаш ближе к поездке, чтобы следить за статусом.",
-                                "Сервер килеү ваҡытына эҙләүҙе үҙе башлар. Статусты ҡарау өсөн Юлдашты сәфәргә яҡыныраҡ ас.",
+                                "Ближе к поездке открой Юлдаш и проверь, начался ли поиск машины.",
+                                "Сәфәр алдынан Юлдашты ас һәм машина эҙләү башланғанмы, тикшер.",
                             ),
                             Icons.Default.Info,
                         )
@@ -324,13 +344,14 @@ private fun ScheduledOrderCard(
     onActivate: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val ready = isScheduleReady(order.scheduledAt, nowMs)
+    val minutes = scheduledMinutesUntil(order.scheduledAt, nowMs)
+    val near = minutes != null && minutes in 1L..5L
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = CanonSurface),
         shape = CanonCardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card),
-        border = if (ready) BorderStroke(1.5.dp, CanonGreen2) else null,
+        border = if (near) BorderStroke(1.5.dp, CanonGreen2) else null,
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RouteLine(order)
@@ -338,7 +359,10 @@ private fun ScheduledOrderCard(
                 Icon(Icons.Default.Schedule, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
                 Text(order.scheduledAt?.let { formatDepart(it) } ?: "—", color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                CountdownChip(order.scheduledAt, nowMs)
+                CountdownChip(minutes)
+            }
+            if (minutes == 0L) {
+                Text(appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған."), color = CanonMuted)
             }
             if (order.priceEstimate > 0) {
                 Text(appText("≈ ${order.priceEstimate} ₽ · цену уточним при подаче", "≈ ${order.priceEstimate} ₽ · хаҡты килгәндә асыҡлайбыҙ"),
@@ -369,7 +393,7 @@ private fun ScheduledOrderCard(
 
 // ---------- Карточка «Пора ехать» (уже активирован ко времени) ----------
 @Composable
-private fun ActivatedOrderCard(order: InstantOrderDto, onOpen: () -> Unit) {
+private fun ActivatedOrderCard(order: InstantOrderDto, stale: Boolean, onOpen: () -> Unit) {
     // Общий темп дыхания (CanonMotion.PULSE). При выключенных анимациях точка просто горит —
     // карточка «пора ехать» остаётся заметной.
     val a by canonBreath(label = "ready-alpha", from = 0.5f, to = 1f)
@@ -384,7 +408,7 @@ private fun ActivatedOrderCard(order: InstantOrderDto, onOpen: () -> Unit) {
             Box(Modifier.size(10.dp).alpha(a).background(CanonBg, CircleShape))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(activatedScheduledTitle(order.status),
+                Text(if (stale) appText("Проверить заказ", "Заказды тикшерергә") else activatedScheduledTitle(order.status),
                     color = CanonBg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("${order.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${order.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}",
                     color = CanonBg.copy(alpha = 0.9f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -415,12 +439,10 @@ private fun activatedScheduledTitle(status: String): String = when (status) {
 }
 
 @Composable
-private fun CountdownChip(iso: String?, nowMs: Long) {
-    val minutes = minutesUntil(iso, nowMs)
-    val ready = minutes != null && minutes <= 0
+private fun CountdownChip(minutes: Long?) {
     val label = when {
         minutes == null -> appText("на время", "ваҡытҡа")
-        ready -> appText("пора", "ваҡыт")
+        minutes == 0L -> appText("Время подошло", "Ваҡыт етте")
         minutes < 60 -> appText("через $minutes мин", "$minutes мин эсендә")
         else -> {
             val h = minutes / 60; val m = minutes % 60
@@ -429,26 +451,22 @@ private fun CountdownChip(iso: String?, nowMs: Long) {
         }
     }
     Surface(
-        color = if (ready) CanonMint else CanonBg,
+        color = CanonBg,
         shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, if (ready) CanonGreen2 else CanonBorder),
+        border = BorderStroke(1.dp, CanonBorder),
     ) {
-        Text(label, color = if (ready) CanonGreen2 else CanonMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        Text(label, color = CanonMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
     }
 }
 
 // ---------- Разбор времени подачи (ISO) ----------
-/** Минуты до времени подачи (может быть отрицательным = уже пора). null = не удалось разобрать. */
-private fun minutesUntil(iso: String?, nowMs: Long): Long? {
-    val ms = parseIsoMs(iso) ?: return null
-    return (ms - nowMs) / 60_000L
+/** Положительное время округляем вверх; 0 означает, что время подошло. */
+internal fun scheduledMinutesUntil(iso: String?, nowMs: Long): Long? {
+    val remaining = (parseIsoMs(iso) ?: return null) - nowMs
+    return if (remaining <= 0L) 0L else (remaining - 1L) / 60_000L + 1L
 }
-private fun isScheduleReady(iso: String?, nowMs: Long): Boolean {
-    val m = minutesUntil(iso, nowMs) ?: return false
-    return m <= 5   // за 5 минут до подачи подсвечиваем карточку «пора»
-}
-/** ISO → epoch ms. Терпимо к 'Z', смещению и «наивному» локальному времени (без зоны). */
+/** ISO → epoch ms. Явное смещение сохраняем; время с сервера без зоны означает UTC. */
 private fun parseIsoMs(iso: String?): Long? {
     if (iso.isNullOrBlank()) return null
     return try {
@@ -459,10 +477,22 @@ private fun parseIsoMs(iso: String?): Long? {
         } catch (_: Exception) {
             try {
                 java.time.LocalDateTime.parse(iso)
-                    .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    .toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
             } catch (_: Exception) {
                 null
             }
         }
     }
+}
+
+internal fun shouldRefreshAfterActivationFailure(error: Throwable): Boolean =
+    error !is ApiException || error.status != 409 || error.detailCode != "scheduled_return_unavailable"
+
+internal fun mergeScheduledOrders(
+    loaded: ScheduledOrdersDto,
+    recent: List<InstantOrderDto>?,
+    previous: List<InstantOrderDto>,
+): ScheduledOrdersDto {
+    val seen = loaded.scheduled.mapTo(mutableSetOf()) { it.id }
+    return loaded.copy(activated = (loaded.activated + (recent ?: previous)).filter { seen.add(it.id) })
 }

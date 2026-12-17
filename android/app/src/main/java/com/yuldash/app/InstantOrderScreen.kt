@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -146,6 +147,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
 import com.yandex.mapkit.MapKitFactory
 import com.yandex.mapkit.Animation
@@ -2054,31 +2056,15 @@ private fun carsWordRu(n: Int): String {
     }
 }
 
-/**
- * Бейдж поверх карты: сколько РЕАЛЬНЫХ машин на линии рядом. Вынесен в отдельную функцию не
- * ради красоты — `AnimatedVisibility` внутри `Box`, когда выше по коду есть `Column`, не
- * компилируется (компилятор берёт ColumnScope-версию, а получателя нет).
- *
- * @param loaded пришёл ли успешный ответ. Пока нет — молчим: «рядом никого» без ответа сервера
- *               было бы выдумкой.
- * @param routeSet назвал ли человек, куда едет.
- *
- * Плохую новость («рядом машин нет») показываем ТОЛЬКО когда маршрут уже задан, то есть
- * человек в процессе заказа и новость ему полезна. До этого она встречала его первой строкой
- * на экране — сообщением о проблеме, которой ещё нет, и отбивала желание пробовать.
- * Хорошую новость («3 машины рядом») показываем всегда — она, наоборот, придаёт уверенности.
- */
+/** Бейдж рядом с точкой подачи. Пустой список не отличим от недоступного геопоиска. */
 @Composable
 private fun InstantNearbyBadge(
     count: Int,
-    loaded: Boolean,
-    routeSet: Boolean,
+    etaMin: Int,
     modifier: Modifier = Modifier,
-    // Через сколько минут приедет ближайшая. 0 — не знаем (машин нет или ещё грузим).
-    etaMin: Int = 0,
 ) {
     AnimatedVisibility(
-        visible = loaded && (count > 0 || routeSet),
+        visible = count > 0,
         enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(),
         exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(),
         modifier = modifier,
@@ -2106,8 +2092,7 @@ private fun InstantNearbyBadge(
                     Text(
                         when {
                             n > 0 && eta > 0 -> appText("Машина за $eta ${minutesWordRu(eta)}", "Машина $eta минутта")
-                            n > 0 -> appText("$n ${carsWordRu(n)} рядом", "$n машина яҡында")
-                            else -> appText("Рядом машин нет — поищем дальше", "Яҡында машина юҡ — арыраҡ ҡарайбыҙ")
+                            else -> appText("$n ${carsWordRu(n)} рядом", "$n машина яҡында")
                         },
                         color = if (n > 0) CanonText else CanonMuted,
                         style = CanonCaption, fontWeight = FontWeight.SemiBold,
@@ -2345,20 +2330,32 @@ private fun InstantDestinationPicker(
     // Сравнение в композиции закрывает и окно до старта LaunchedEffect/дебаунса.
     val estimateInputs = listOf(
         effFrom?.latitude, effFrom?.longitude, toPoint?.latitude, toPoint?.longitude,
-        category, estimateTick, roundTrip, returnWaitMin, stops, scheduledAtMs,
+        category, estimateTick, roundTrip, returnWaitMin, stops, scheduledAtMs, orderOptions,
     )
     var acceptedEstimateInputs by remember { mutableStateOf<List<Any?>?>(null) }
     val estimateCurrent = estimate != null && acceptedEstimateInputs == estimateInputs
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    // Отдельный возраст подсказки: истечение не трогает цену и не делает новый POST.
+    var quotePickupStarted by remember(generation, estimateInputs) { mutableStateOf<Long?>(null) }
+    val quotePickupRecent = pickupObservationIsRecent(quotePickupStarted, resumed)
+    val canUseUnfilteredPickup = scheduledAtMs == null && !womenOnly && orderOptions.isEmpty()
+    val showPickupMinutes = estimateCurrent && !estimating && canUseUnfilteredPickup && quotePickupRecent
     // Оценка цены, когда есть обе точки (и при смене класса — тариф другой).
     LaunchedEffect(estimateInputs) {
         val f = effFrom; val t = toPoint
         if (f == null || t == null) { estimate = null; return@LaunchedEffect }
         estimating = true; errorText = null
         delay(350)   // дебаунс: позиция уточняется GPS-фиксами — не дёргаем /estimate на каждый
+        val pickupStarted = SystemClock.elapsedRealtime()
         ApiClient.instantEstimate(f.latitude, f.longitude, t.latitude, t.longitude, fromText, toText, category,
             roundTrip = roundTrip, returnWaitMin = returnWaitMin, stops = stops,
-            scheduledAtIso = scheduledAtMs?.let(::isoFromMillis))
-            .onSuccess { estimate = it; acceptedEstimateInputs = estimateInputs }
+            scheduledAtIso = scheduledAtMs?.let(::isoFromMillis), options = orderOptions.toList())
+            .onSuccess {
+                estimate = it
+                acceptedEstimateInputs = estimateInputs
+                if (isActive && ApiClient.isCurrentSession(generation)) quotePickupStarted = pickupStarted
+            }
             .onFailure {
                 estimate = null   // сбрасываем устаревшую цену → кнопка «Вызвать» гаснет, не заказываем по старой оценке
                 errorText = (it as? ApiException)?.message ?: estimateFailMsg
@@ -2370,19 +2367,21 @@ private fun InstantDestinationPicker(
     // хотя маркеры на карте в этот момент скрыты и уступают место маршруту.
     val pickupLat = effFrom?.latitude
     val pickupLng = effFrom?.longitude
-    var nearbySnapshot by remember(pickupLat, pickupLng) {
-        mutableStateOf<List<com.yuldash.app.data.NearbyDriverDto>?>(null)
+    var nearbySnapshot by remember(generation, pickupLat, pickupLng) {
+        mutableStateOf<Pair<Long, List<com.yuldash.app.data.NearbyDriverDto>>?>(null)
     }
-    val nearbyDrivers = nearbySnapshot.orEmpty()
-    val nearbyLoaded = nearbySnapshot != null // null — неизвестно, пустой список — проверено
-    RepeatWhileVisible(pickupLat, pickupLng) {
+    val nearbyPickupRecent = pickupObservationIsRecent(nearbySnapshot?.first, resumed)
+    val nearbyDrivers = if (nearbyPickupRecent) nearbySnapshot?.second.orEmpty() else emptyList()
+    RepeatWhileVisible(pickupLat, pickupLng, generation) {
         if (pickupLat == null || pickupLng == null) return@RepeatWhileVisible
         nearbySnapshot = null
         var fails = 0
         while (isActive) {
+            val started = SystemClock.elapsedRealtime()
             val drivers = ApiClient.getNearbyDrivers(pickupLat, pickupLng).getOrNull()
             ensureActive()
-            nearbySnapshot = drivers
+            if (!ApiClient.isCurrentSession(generation)) break
+            nearbySnapshot = drivers?.let { started to it }
             fails = if (drivers == null) (fails + 1).coerceAtMost(4) else 0
             // В подвале и в дороге сеть пропадает надолго. Раньше экран всё равно стучался
             // каждые 15 секунд — впустую жёг батарею и квоту. Теперь после сбоя пауза растёт
@@ -2435,20 +2434,18 @@ private fun InstantDestinationPicker(
                 } else {
                     Box(Modifier.fillMaxSize().background(CanonBg))
                 }
-                InstantNearbyBadge(
-                    count = nearbyDrivers.size,
-                    loaded = nearbyLoaded,
-                    routeSet = toPoint != null,
-                    // Ближайшая из тех, кто на линии. Не среднее и не «примерно»: человек
-                    // планирует по самому раннему сроку, а не по среднему по больнице.
-                    etaMin = nearbyDrivers.minOfOrNull { it.etaMin } ?: 0,
-                    // Справа оставляем кнопку карты + два зазора. На 320dp длинный BA-текст
-                    // раньше уходил под неё и обрывался без многоточия.
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .padding(start = CanonSpace.md, top = CanonSpace.md, end = 80.dp),
-                )
+                if (canUseUnfilteredPickup && nearbyPickupRecent && nearbyDrivers.isNotEmpty()) {
+                    InstantNearbyBadge(
+                        count = nearbyDrivers.size,
+                        etaMin = nearbyDrivers.minOfOrNull { it.etaMin } ?: 0,
+                        // Справа оставляем кнопку карты + два зазора. На 320dp длинный BA-текст
+                        // раньше уходил под неё и обрывался без многоточия.
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(start = CanonSpace.md, top = CanonSpace.md, end = 80.dp),
+                    )
+                }
                 // Вернуть карту. Одна кнопка на два случая: маршрут не задан — ведёт к тебе,
                 // задан — показывает всю поездку целиком. Механизм внутри карты сам разбирает,
                 // какой случай; кнопке остаётся его позвать.
@@ -2677,7 +2674,7 @@ private fun InstantDestinationPicker(
                                 iconNightRes = cls.iconNightRes,
                                 // Минуты — только для открытого класса и только когда машины
                                 // этого класса реально рядом: иначе цифра станет обещанием.
-                                pickupEtaMin = if (isOpen) opt?.pickupEtaMin else null,
+                                pickupEtaMin = if (showPickupMinutes && isOpen) opt?.pickupEtaMin else null,
                                 onClick = {
                                     if (isOpen) {
                                         category = cls.category
@@ -2812,10 +2809,12 @@ private fun InstantDestinationPicker(
                                         val meta = buildList {
                                             if (est.distanceKm > 0) add(appText("≈ ${est.distanceKm.toInt()} км", "≈ ${est.distanceKm.toInt()} км"))
                                             if (est.etaMin > 0) add(appText("≈ ${est.etaMin.toInt()} мин в пути", "≈ ${est.etaMin.toInt()} мин юлда"))
-                                            // Время ПОДАЧИ — то, что человек на самом деле хочет знать перед
-                                            // заказом. Раньше его не показывали вообще: была только длительность
-                                            // поездки, и «когда приедет?» оставалось без ответа.
-                                            est.pickupEtaMin?.let { add(appText("машина через ≈$it мин", "машина ≈$it минуттан")) }
+                                            if (showPickupMinutes) {
+                                                est.options.firstOrNull { it.category == category && it.open }
+                                                    ?.pickupEtaMin?.let {
+                                                        add(appText("машина через ≈$it мин", "машина ≈$it минуттан"))
+                                                    }
+                                            }
                                         }.joinToString("  ·  ")
                                         if (meta.isNotBlank()) Text(
                                             meta, color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,

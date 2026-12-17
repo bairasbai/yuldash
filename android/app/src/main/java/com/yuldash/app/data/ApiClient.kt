@@ -2694,12 +2694,12 @@ object ApiClient {
         fromText: String = "", toText: String = "", category: String = "standard",
         roundTrip: Boolean = false, returnWaitMin: Int = 0,
         stops: List<TaxiStop> = emptyList(),
-        /** Время подачи предзаказа (ISO-UTC). Пусто = цена «на сейчас». */
-        scheduledAtIso: String? = null,
+        scheduledAtIso: String? = null, // ISO-UTC, пусто = на сейчас
+        options: List<String> = emptyList(),
     ): Result<InstantEstimateDto> =
-        call("POST", "/instant/estimate",
-            instantBody(fromLat, fromLng, toLat, toLng, fromText, toText, category,
-                roundTrip, returnWaitMin, stops, scheduledAtIso), auth = true).map { o ->
+        call("POST", "/instant/estimate", instantBody(
+            fromLat, fromLng, toLat, toLng, fromText, toText, category, roundTrip, returnWaitMin, stops, scheduledAtIso,
+        ).also { if (options.isNotEmpty()) it.put("options", JSONArray(options)) }, auth = true).map { o ->
             val note = o.optJSONObject("surge_note")
             val nightNote = o.optJSONObject("night_note")   // null, когда сейчас день/ночной тариф не настроен
             val promoNote = o.optJSONObject("promo_note")   // null, когда скидки нет
