@@ -7,7 +7,6 @@ package com.yuldash.app
 // подтверждённый поиск из истории и не выдаёт наступление времени за начало поиска.
 // Все состояния: загрузка, пусто, ошибка+повтор, busy-guard и подтверждение отмены.
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -48,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,13 +67,13 @@ import kotlin.coroutines.coroutineContext
 @Composable
 internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
     val session = ApiClient.sessionChanges.collectAsState().value
     var data by remember(session) { mutableStateOf(ScheduledOrdersDto(emptyList(), emptyList())) }
     var loading by remember(session) { mutableStateOf(true) }
     var stale by remember(session) { mutableStateOf(false) }
     var reload by remember(session) { mutableStateOf(0) }
     var busyId by remember(session) { mutableStateOf(0) }
+    var actionNote by remember(session) { mutableStateOf<Pair<Int, String>?>(null) }
     var resumePollAt by remember(session) { mutableStateOf(0L) }
     var cancelTarget by remember(session) { mutableStateOf<InstantOrderDto?>(null) }
     val actionError = appText(
@@ -98,6 +96,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
             (recent?.exceptionOrNull() as? ApiException)?.status == 401
         ) {
             data = ScheduledOrdersDto(emptyList(), emptyList())
+            actionNote = null
             cancelTarget = null
             stale = false
         } else if (loaded != null) {
@@ -105,6 +104,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                 shouldShowActivatedScheduled(it.status, it.scheduledAt, it.waitUntil)
             }
             data = mergeScheduledOrders(loaded, already, data.activated)
+            if (loaded.scheduled.none { it.id == actionNote?.first }) actionNote = null
             stale = already == null
         } else {
             stale = true
@@ -146,6 +146,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
     val pendingNote = appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.")
     fun activate(id: Int) {
         if (busyId != 0 || !ApiClient.isCurrentSession(session)) return
+        actionNote = null
         busyId = id
         scope.launch {
             val generation = session
@@ -155,19 +156,16 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
             if (result.getOrNull()?.status == "scheduled" ||
                 result.exceptionOrNull()?.let { !shouldRefreshAfterActivationFailure(it) } == true
             ) resumePollAt = android.os.SystemClock.elapsedRealtime() + 30_000L
-            result
-                .onSuccess {
-                    if (it.status == "scheduled") Toast.makeText(ctx, pendingNote, Toast.LENGTH_LONG).show()
-                    else onActivated()
-                }
-                .onFailure {
-                    Toast.makeText(ctx, serverSaid(it, actionError), Toast.LENGTH_LONG).show()
-                }
             busyId = 0
+            result.onSuccess {
+                if (it.status == "scheduled") actionNote = id to pendingNote
+                else onActivated()
+            }.onFailure { actionNote = id to serverSaid(it, actionError) }
         }
     }
     fun cancel(id: Int) {
         if (busyId != 0 || !ApiClient.isCurrentSession(session)) return
+        actionNote = null
         busyId = id
         scope.launch {
             val generation = session
@@ -179,7 +177,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                     data = data.copy(scheduled = data.scheduled.filterNot { it.id == id })
                 }
                 .onFailure {
-                    Toast.makeText(ctx, serverSaid(it, actionError), Toast.LENGTH_LONG).show()
+                    actionNote = id to serverSaid(it, actionError)
                 }
             busyId = 0
         }
@@ -263,6 +261,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                                 order = order,
                                 nowMs = nowMs,
                                 busy = busyId == order.id,
+                                actionNote = actionNote?.takeIf { it.first == order.id }?.second,
                                 anyBusy = busyId != 0,
                                 onActivate = { activate(order.id) },
                                 onCancel = { cancelTarget = order },
@@ -340,6 +339,7 @@ private fun ScheduledOrderCard(
     order: InstantOrderDto,
     nowMs: Long,
     busy: Boolean,
+    actionNote: String?,
     anyBusy: Boolean,
     onActivate: () -> Unit,
     onCancel: () -> Unit,
@@ -361,7 +361,9 @@ private fun ScheduledOrderCard(
                 Spacer(Modifier.weight(1f))
                 CountdownChip(minutes)
             }
-            if (minutes == 0L) {
+            if (actionNote != null) {
+                Text(actionNote, color = CanonText)
+            } else if (minutes == 0L) {
                 Text(appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған."), color = CanonMuted)
             }
             if (order.priceEstimate > 0) {
