@@ -12,6 +12,7 @@
 //  release-2026-07 → до этого 404/405 → «Такси скоро».
 // ================================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { loadTaxiRoute, saveTaxiRoute, discardTaxiRoute } from "../utils/taxiRouteDraft";
 import { classPickupMinutes, pickupObservationRemaining, startPickupObservation } from "../utils/taxiPickupTiming";
 import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
@@ -174,9 +175,13 @@ export default function InstantOrderScreen() {
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
   const [ownerGeneration] = useState(getSessionGeneration);
+  const [draft, setDraft] = useState<ReturnType<typeof loadTaxiRoute>>(null);
+  const manualPickup = useRef(false);
   useEffect(() => {
-    if (view === "tracking" && order) acknowledgeTaxiAttempt(order);
-  }, [order, view]);
+    if (view === "tracking" && order) {
+      acknowledgeTaxiAttempt(order);
+    }
+  }, [order, view, ownerGeneration]);
 
   // Как в Android: во время поиска и самой поездки нижние вкладки уходят, чтобы
   // случайный тап не выбросил человека из критического сценария.
@@ -201,9 +206,10 @@ export default function InstantOrderScreen() {
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
     setView("boot");
+    const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
     const proceed = (pt: GeoPoint | null) => {
       if (getSessionGeneration() !== ownerGeneration) return;
-      if (pt) {
+      if (pt && !manualPickup.current) {
         const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
         setFrom(origin);
         // «Моё место» — это подпись для человека, а не адрес. Без обратного геокодера
@@ -223,11 +229,21 @@ export default function InstantOrderScreen() {
           if (getSessionGeneration() !== ownerGeneration) return;
           const live = list.find(passengerOrderIsActive);
           if (live) {
+            discardTaxiRoute(ownerGeneration, bootRevision);
             setOrder(live);
             setView("tracking");
             return;
           }
-          checkAvailability(pt);
+          const saved = loadTaxiRoute(ownerGeneration);
+          setDraft(saved);
+          if (saved) {
+            if (saved.from) {
+              manualPickup.current = true;
+              setFrom(saved.from);
+            }
+            setTo(saved.to);
+          }
+          checkAvailability(saved?.from ?? pt);
         })
         // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
         .catch(() => setView("error"));
@@ -257,6 +273,7 @@ export default function InstantOrderScreen() {
       pending.then(restored => {
         if (ownerGeneration !== getSessionGeneration()) return;
         if (restored) {
+          discardTaxiRoute(ownerGeneration, bootRevision);
           setOrder(restored);
           setView("tracking");
         } else proceed(null);
@@ -313,6 +330,7 @@ export default function InstantOrderScreen() {
   }, [pollingId, applyRefresh, ownerGeneration]);
 
   function backToCompose() {
+    setDraft(null);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
@@ -406,7 +424,12 @@ export default function InstantOrderScreen() {
     <ComposeView
       from={from}
       to={to}
-      setFrom={setFrom}
+      draft={draft}
+      setFrom={(point, manual = true) => {
+        if (!manual && manualPickup.current) return;
+        manualPickup.current = manual && !!point;
+        setFrom(point);
+      }}
       setTo={setTo}
       onOrdered={(o) => {
         if (getSessionGeneration() !== ownerGeneration) return;
@@ -424,6 +447,7 @@ export default function InstantOrderScreen() {
 //  Составление заказа: точка Б, оценка, класс, «Сейчас/На время».
 // ================================================================
 export function ComposeView({
+  draft,
   from,
   to,
   setFrom,
@@ -435,7 +459,8 @@ export function ComposeView({
 }: {
   from: Point | null;
   to: Point | null;
-  setFrom: (p: Point | null) => void;
+  draft?: ReturnType<typeof loadTaxiRoute>;
+  setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
   onOrdered: (o: InstantOrder) => void;
   onUnknown?: () => void;
@@ -448,7 +473,7 @@ export function ComposeView({
 
   /** Место не дали — без точки А машину не вызвать, и это надо сказать словами. */
   const [geoNote, setGeoNote] = useState("");
-  const [category, setCategory] = useState<TaxiCategory>("standard");
+  const [category, setCategory] = useState<TaxiCategory>(draft?.category ?? "standard");
   const [quote, setQuote] = useState<{
     input: EstimateInput; result: EstimateResult | null;
   } | null>(null);
@@ -460,8 +485,8 @@ export function ComposeView({
   useEffect(() => {
     if (!sheetTouched.current) setSheetStop(to ? "half" : "full");
   }, [to]);
-  const [when, setWhen] = useState<"now" | "later">("now");
-  const [schedAt, setSchedAt] = useState("");
+  const [when, setWhen] = useState<"now" | "later">(draft?.when ?? "now");
+  const [schedAt, setSchedAt] = useState(draft?.schedAt ?? "");
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
 
@@ -473,14 +498,35 @@ export function ComposeView({
   const [forOther, setForOther] = useState(false);
   const [forName, setForName] = useState("");
   const [forPhone, setForPhone] = useState("");
-  const [womenOnly, setWomenOnly] = useState(false);
+  const [womenOnly, setWomenOnly] = useState(draft?.womenOnly ?? false);
   /** Опции салона: кресло, коляска, животное. Фильтр жёсткий — см. TaxiOrderExtras. */
-  const [options, setOptions] = useState<string[]>([]);
+  const [options, setOptions] = useState<string[]>(draft?.options ?? []);
   /** Заезды по пути: A → точки → B, максимум три. */
-  const [stops, setStops] = useState<OrderStop[]>([]);
+  const [stops, setStops] = useState<OrderStop[]>(draft?.stops ?? []);
   /** Круговой рейс: отвезти, подождать, вернуть обратно. Только межгород. */
-  const [roundTrip, setRoundTrip] = useState(false);
-  const [returnWaitMin, setReturnWaitMin] = useState(60);
+  const [roundTrip, setRoundTrip] = useState(draft?.roundTrip ?? false);
+  const [returnWaitMin, setReturnWaitMin] = useState(draft?.returnWaitMin ?? 60);
+  const [manual, setManual] = useState(!!draft?.from);
+  const pickupEdit = useRef(0);
+  const [saving, setSaving] = useState(!!draft);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const revision = useRef(draft?.revision ?? null);
+  const ended = useRef(false);
+  const route = useMemo(() => ({
+    from: manual ? from : null, to, stops, category, options, womenOnly,
+    roundTrip, returnWaitMin, when, schedAt,
+  }), [manual, from, to, stops, category, options, womenOnly, roundTrip, returnWaitMin, when, schedAt]);
+  const previous = useRef(saving ? JSON.stringify(route) : "");
+  useEffect(() => {
+    if (!ownerGeneration || !saving || ended.current) return;
+    const fields = JSON.stringify(route);
+    if (previous.current === fields) return;
+    revision.current = saveTaxiRoute(ownerGeneration, route, revision.current);
+    if (!revision.current) {
+      setSaving(false);
+      setSaveFailed(true);
+    } else previous.current = fields;
+  }, [ownerGeneration, saving, route]);
   /**
    * Чем рассчитаемся. Начинаем с прошлого выбора: человек платит одинаково почти всегда,
    * и спрашивать заново каждый заказ — лишний шаг там, где и так спешат.
@@ -492,7 +538,7 @@ export function ComposeView({
   // Один снимок для оценки и отправки. Меняется сразу при редактировании формы,
   // поэтому старый ответ не виден даже до запуска эффекта (включая A → B → A).
   const scheduledMs = when === "later" && schedAt ? Date.parse(schedAt) : NaN;
-  const scheduledAt = Number.isFinite(scheduledMs) ? new Date(scheduledMs).toISOString() : undefined;
+  const scheduledAt = Number.isFinite(scheduledMs) && scheduledMs > Date.now() ? new Date(scheduledMs).toISOString() : undefined;
   const quoteInput = useMemo<EstimateInput | null>(() => {
     if (!from || !to || (when === "later" && !scheduledAt)) return null;
     return {
@@ -593,6 +639,10 @@ export function ComposeView({
 
   async function order() {
     if (!canOrder || !quoteInput || submitting.current) return;
+    if (when === "later" && !(scheduledMs > Date.now())) {
+      setSchedAt("");
+      return;
+    }
     if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
     submitting.current = true;
     setBusy(true);
@@ -613,10 +663,14 @@ export function ComposeView({
     try {
       if (quoteInput.scheduled_at) {
         await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at });
+        ended.current = true;
+        if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         track("instant_order_schedule", { category });
         onScheduled();
       } else {
         const o = await createInstantOrder(body);
+        ended.current = true;
+        if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
         track("instant_order_create", { category });
         onOrdered(o);
@@ -668,20 +722,23 @@ export function ComposeView({
         <PlacePicker
           origin
           value={from}
-          onPick={(p) => { setGeoNote(""); setFrom(p); }}
+          onPick={(p) => { pickupEdit.current++; setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
             from
               ? undefined
               : () => {
                   if (!navigator.geolocation) return;
+                  const request = ++pickupEdit.current;
                   navigator.geolocation.getCurrentPosition(
                     (p) => {
+                      if (request !== pickupEdit.current) return;
                       setGeoNote("");
+                      setManual(false);
                       setFrom({
                         lat: p.coords.latitude,
                         lng: p.coords.longitude,
                         text: appText("Моё место", "Урыным"),
-                      });
+                      }, false);
                     },
                     // Раньше отказ проходил молча: человек жал «моё место»,
                     // ничего не менялось, а кнопка «Вызвать» оставалась серой —
@@ -707,6 +764,12 @@ export function ComposeView({
         <div className="notice" role="status">
           {geoNote}
         </div>
+      )}
+      {draft && saving && (
+        <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
+      )}
+      {when === "later" && schedAt && !scheduledAt && (
+        <p role="alert">{appText("Выбери новое время подачи.", "Машина килеүҙең яңы ваҡытын һайла.")}</p>
       )}
 
       {/* ❄️ Погода на маршруте — до заказа, а не когда машина уже едет */}
@@ -976,6 +1039,22 @@ export function ComposeView({
       {to && <PayMethodPicker value={payMethod} onChange={setPayMethod} />}
 
       {to && <TaxiStops stops={stops} onChange={setStops} />}
+      <label className="taxi-women taxi-draft">
+        <input className="checkbox" type="checkbox" checked={saving} disabled={busy} onChange={e => {
+          if (!e.target.checked && ownerGeneration) {
+            discardTaxiRoute(ownerGeneration, revision.current);
+            revision.current = null;
+            previous.current = "";
+          }
+          setSaveFailed(false);
+          setSaving(e.target.checked);
+        }} />
+        <span className="taxi-women__main">
+          <span className="taxi-women__title">{appText("Сохранять черновик на этом устройстве", "Ҡараламаны ошо ҡоролмала һаҡларға")}</span>
+          <span className="taxi-women__sub">{appText("Маршрут и настройки на 24 часа. Сними галочку, чтобы удалить.", "Маршрут һәм көйләүҙәр 24 сәғәткә. Юйыу өсөн билдәне ал.")}</span>
+        </span>
+      </label>
+      {saveFailed && <p role="alert">{appText("Не получилось сохранить черновик.", "Ҡараламаны һаҡлап булманы.")}</p>}
 
       {/* «Обратно тоже»: сервер сам решает, бывает ли такое на этом маршруте —
           в городе порожняка нет, и скидке взяться неоткуда. */}

@@ -106,7 +106,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -117,7 +116,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.referentialEqualityPolicy
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -181,22 +179,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 // Города-опоры РБ для дефолтной камеры, если позиция ещё не определилась.
 private val InstantDefaultPoint = Point(52.5980, 58.4419) // Баймак
-
-/**
- * Yandex Point is not Bundle-saveable. Persist only latitude/longitude so an unfinished
- * taxi route survives Activity recreation without retaining any SDK object.
- */
-private val InstantPointStateSaver = Saver<MutableState<Point?>, DoubleArray>(
-    save = { state ->
-        state.value?.let { point -> doubleArrayOf(point.latitude, point.longitude) }
-            ?: doubleArrayOf()
-    },
-    restore = { saved ->
-        mutableStateOf(
-            saved.takeIf { it.size == 2 }?.let { Point(it[0], it[1]) },
-        )
-    },
-)
 
 // ───────────────────────── Типографика экрана: РОВНО четыре размера ─────────────────────────
 // До этого раунда в файле их было двенадцать (11·12·13·14·15·16·18·19·22·26·30·34) — от этого
@@ -1537,6 +1519,7 @@ private fun InstantOrderContent(
     val loggedIn = ApiClient.isCurrentSession(generation)
     var order by remember { mutableStateOf<InstantOrderDto?>(null) }
     fun receive(delivery: TaxiOrderAttempt.Delivery?) {
+        if (delivery != null) ApiClient.taxiDraft(generation)?.discard()
         order = delivery?.order
         if (delivery != null) scope.launch { delivery.acknowledge() }
     }
@@ -1827,28 +1810,31 @@ private fun InstantOrderContent(
                             onTaxiOnboarding = onTaxiOnboarding,
                         )
                     }
-                    "picker" -> InstantDestinationPicker(
-                        generation = generation,
-                        isCurrentParent = ::isCurrentPicker,
-                        onOrderCreated = { created ->
-                            ApiClient.runIfCurrentSession(generation) { if (isCurrentPicker()) receive(created) }
-                        },
-                        onSavedPlaces = onSavedPlaces,
-                        embedded = embedded,
-                        payMethod = payMethod,
-                        onOpenPayments = onOpenPayments,
-                        renderNativeMap = renderNativeMap,
-                        onScheduled = { scheduled ->
-                            ApiClient.runIfCurrentSession(generation) {
-                                if (isCurrentPicker()) {
-                                    scheduledConfirmId = scheduled.id
-                                    scheduledConfirmAt = scheduled.scheduledAt
-                                    scheduledConfirmFrom = scheduled.fromText
-                                    scheduledConfirmTo = scheduled.toText
+                    "picker" -> TaxiDraftOwner(generation) { draft ->
+                        InstantDestinationPicker(
+                            draft = draft,
+                            generation = generation,
+                            isCurrentParent = ::isCurrentPicker,
+                            onOrderCreated = { created ->
+                                ApiClient.runIfCurrentSession(generation) { if (isCurrentPicker()) receive(created) }
+                            },
+                            onSavedPlaces = onSavedPlaces,
+                            embedded = embedded,
+                            payMethod = payMethod,
+                            onOpenPayments = onOpenPayments,
+                            renderNativeMap = renderNativeMap,
+                            onScheduled = { scheduled ->
+                                ApiClient.runIfCurrentSession(generation) {
+                                    if (isCurrentPicker()) {
+                                        scheduledConfirmId = scheduled.id
+                                        scheduledConfirmAt = scheduled.scheduledAt
+                                        scheduledConfirmFrom = scheduled.fromText
+                                        scheduledConfirmTo = scheduled.toText
+                                    }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                     // Отмену не гасим сразу: сперва короткий вопрос «почему», и только потом запрос.
                     // В «Водитель едет» перед этим отрабатывает своё предупреждение о платной
                     // подаче — порядок «деньги → причина → отмена» специально не меняем.
@@ -2194,6 +2180,7 @@ private fun InstantAddressResults(
 
 @Composable
 private fun InstantDestinationPicker(
+    draft: com.yuldash.app.data.TaxiDraftStore?,
     generation: Long,
     isCurrentParent: () -> Boolean,
     onOrderCreated: (TaxiOrderAttempt.Delivery) -> Unit,
@@ -2213,17 +2200,19 @@ private fun InstantDestinationPicker(
     val myPoint = myLocationFix?.point
 
     // Подача: сейчас (null) или «на время» (epoch ms выбранного времени). ≤7 суток, не в прошлом.
-    var scheduledAtMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    val saved = draft?.initial
+    var keepDraft by remember { mutableStateOf(saved != null) }
+    var scheduledAtMs by rememberSaveable { mutableStateOf<Long?>(saved?.scheduled) }
 
-    var fromPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(null) }
-    var fromText by rememberSaveable { mutableStateOf("") }
+    var fromPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(saved?.pickup?.mapPoint()) }
+    var fromText by rememberSaveable { mutableStateOf(saved?.pickup?.text.orEmpty()) }
     // A по умолчанию = моя позиция (пока пользователь не выбрал вручную).
-    var fromManual by rememberSaveable { mutableStateOf(false) }
+    var fromManual by rememberSaveable { mutableStateOf(saved?.pickup != null) }
     LaunchedEffect(myPoint) { if (!fromManual && myPoint != null) fromPoint = myPoint }
     val effFrom = fromPoint ?: myPoint
 
-    var toPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(null) }
-    var toText by rememberSaveable { mutableStateOf("") }
+    var toPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(saved?.destination?.mapPoint()) }
+    var toText by rememberSaveable { mutableStateOf(saved?.destination?.text.orEmpty()) }
     var query by rememberSaveable { mutableStateOf("") }
     var suggestions by remember { mutableStateOf<List<com.yuldash.app.data.GeoHit>>(emptyList()) }
     // Идёт ли сейчас поиск адреса. Без этого флага «ничего не нашли» мигало бы во время
@@ -2240,14 +2229,14 @@ private fun InstantDestinationPicker(
     var estimateTick by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
-    var category by rememberSaveable { mutableStateOf("standard") }   // standard | comfort | business | minivan
+    var category by rememberSaveable { mutableStateOf(saved?.category ?: "standard") }   // standard | comfort | business | minivan
     // Класс, который человек хотел, но в его городе ещё не набралось водителей. Держим, чтобы
     // показать тёплое «записали» — и чтобы посчитать спрос до того, как искать машины.
     var classWanted by rememberSaveable { mutableStateOf<String?>(null) }
     // Что нужно в салоне: кресло по возрасту, бустер, коляска, собака-проводник, животное, багаж.
     // Храним CSV-строкой: Set в Bundle не кладётся, а строка переживает поворот экрана
     // и возврат с карты без единой строчки лишнего кода.
-    var orderOptionsCsv by rememberSaveable { mutableStateOf("") }
+    var orderOptionsCsv by rememberSaveable { mutableStateOf(saved?.options.orEmpty()) }
     val orderOptions = remember(orderOptionsCsv) {
         orderOptionsCsv.split(",").filter { it.isNotBlank() }.toSet()
     }
@@ -2261,15 +2250,25 @@ private fun InstantDestinationPicker(
     var entrance by rememberSaveable { mutableStateOf("") }    // подъезд / квартира / этаж
     // «Только женщина за рулём». В попутках выбор был всегда, в такси его не было — хотя
     // ночью в машину к незнакомому человеку садятся именно здесь (аудит 2026-08-06).
-    var womenOnly by rememberSaveable { mutableStateOf(false) }
+    var womenOnly by rememberSaveable { mutableStateOf(saved?.womenOnly ?: false) }
     // Остановки по пути: «заедем за мамой», «в аптеку». Смысл в том, что за них платят —
     // иначе водитель везёт лишние километры даром, а пассажир не понимает, почему цена та же.
-    var stops by remember { mutableStateOf<List<com.yuldash.app.data.TaxiStop>>(emptyList()) }
+    var stops by rememberSaveable(stateSaver = TaxiStopsSaver) { mutableStateOf(saved?.stops.orEmpty()) }
     var addingStop by remember { mutableStateOf(false) }
     // Круговой рейс: «отвези и привези обратно». Доступен только на межгороде — решает сервер.
-    var roundTrip by rememberSaveable { mutableStateOf(false) }
+    var roundTrip by rememberSaveable { mutableStateOf(saved?.roundTrip ?: false) }
     // Сколько водитель ждёт на месте. Час по умолчанию: типичное «сходить и вернуться».
-    var returnWaitMin by rememberSaveable { mutableIntStateOf(60) }
+    var returnWaitMin by rememberSaveable { mutableIntStateOf(saved?.waitMinutes ?: 60) }
+    val expiredTime = taxiDraftTimeExpired(scheduledAtMs)
+    val route = com.yuldash.app.data.TaxiRouteDraft(
+        fromPoint?.takeIf { fromManual }?.draftStop(fromText), toPoint?.draftStop(toText), stops,
+        category, orderOptionsCsv, womenOnly, roundTrip, returnWaitMin, scheduledAtMs,
+    )
+    androidx.compose.runtime.SideEffect { if (keepDraft) draft?.save(route) }
+    fun toggleDraft(enabled: Boolean) {
+        keepDraft = enabled && draft?.save(route) == true
+        if (!enabled) draft?.save(null)
+    }
     var forOther by rememberSaveable { mutableStateOf(false) } // заказ ДЛЯ ДРУГОГО человека
     var forName by rememberSaveable { mutableStateOf("") }
     var forPhone by rememberSaveable { mutableStateOf("") }
@@ -2348,7 +2347,8 @@ private fun InstantDestinationPicker(
     val canUseUnfilteredPickup = scheduledAtMs == null && !womenOnly && orderOptions.isEmpty()
     val showPickupMinutes = estimateCurrent && !estimating && canUseUnfilteredPickup && quotePickupRecent
     // Оценка цены, когда есть обе точки (и при смене класса — тариф другой).
-    LaunchedEffect(estimateInputs) {
+    LaunchedEffect(estimateInputs, expiredTime) {
+        if (expiredTime) { estimate = null; estimating = false; return@LaunchedEffect }
         val f = effFrom; val t = toPoint
         if (f == null || t == null) { estimate = null; return@LaunchedEffect }
         estimating = true; errorText = null
@@ -2599,6 +2599,7 @@ private fun InstantDestinationPicker(
         },
         body = {
             if (toPoint == null) {
+                if (keepDraft) TaxiDraftRow(true, saved != null, ::toggleDraft)
                 // Быстрый выбор: Дом/Работа + недавние (до ввода адреса). Тап подставляет адрес и координаты сразу.
                 // Поле «куда» — ПЕРВЫМ, список сохранённых адресов под ним. Раньше было
                 // наоборот: человек, у которого нужного адреса в списке нет (а это каждый раз,
@@ -2971,7 +2972,7 @@ private fun InstantDestinationPicker(
                 // граница зоны. Переехал человек точку Б в черту города — предложение исчезает, и
                 // включённый флаг надо погасить, иначе он молча уедет в заказ и цена не сойдётся.
                 val rtAvailable = estimate?.roundTripAvailable == true
-                LaunchedEffect(rtAvailable) { if (!rtAvailable) roundTrip = false }
+                LaunchedEffect(rtAvailable, estimateCurrent) { if (estimateCurrent && !rtAvailable) roundTrip = false }
                 if (toPoint != null && rtAvailable) {
                     InstantRoundTripCard(
                         estimate = estimate,
@@ -3000,6 +3001,8 @@ private fun InstantDestinationPicker(
                 }
                 // Когда подать машину: «Сейчас» или «На время» (предзаказ). Появляется, когда есть маршрут.
                 if (toPoint != null) {
+                    if (draft != null) TaxiDraftRow(keepDraft, saved != null, ::toggleDraft)
+                    if (expiredTime) Text(appText("Выбери новое время подачи", "Машина килеү ваҡытын яңынан һайла"), color = CanonText)
                     InstantTimingPicker(
                         scheduledAtMs = scheduledAtMs,
                         onNow = { scheduledAtMs = null },
@@ -3068,7 +3071,7 @@ private fun InstantDestinationPicker(
                     }
                     Button(
                         onClick = {
-                            if (!isCurrentAction() || !estimateCurrent || creating) return@Button
+                            if (!isCurrentAction() || !estimateCurrent || creating || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
                             val f = effFrom ?: return@Button
                             val t = toPoint ?: return@Button
                             creating = true; errorText = null
@@ -3095,6 +3098,7 @@ private fun InstantDestinationPicker(
                                             ApiClient.runIfCurrentSession(generation) {
                                                 if (isCurrentAction()) {
                                                     ApiClient.fireAddRecentPlace(tText, t.latitude, t.longitude, generation)
+                                                    ApiClient.taxiDraft(generation)?.discard()
                                                     onScheduled(it)
                                                 }
                                             }
@@ -3130,7 +3134,7 @@ private fun InstantDestinationPicker(
                                 if (isCurrentAction()) creating = false
                             }
                         },
-                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating,
+                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime,
                         // heightIn: на крупном системном шрифте фиксированные 54dp срезали надпись с ценой.
                         modifier = Modifier.weight(1f).heightIn(min = 54.dp),
                         shape = InstantControlShape,

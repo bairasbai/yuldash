@@ -116,6 +116,9 @@ object ApiClient {
     internal val sessionChanges = mutableSessionChanges.asStateFlow()
     private data class RequestSession(val generation: Long, val bearer: String?)
     private fun requestSession() = synchronized(sessionLock) { RequestSession(sessionGeneration, token) }
+    internal fun taxiDraft(generation: Long) = synchronized(sessionLock) {
+        if (isCurrentSession(generation)) TaxiDraftStore.open(prefs, generation) else null
+    }
     internal fun queueSessionGeneration(): Long = sessionGeneration
     internal fun bookingChatReceiptOwner(generation: Long): BookingChatReceiptOwner? = synchronized(sessionLock) {
         if (!isCurrentSession(generation) || secureAuthPrefs == null) return@synchronized null

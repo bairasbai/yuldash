@@ -54,6 +54,7 @@ const ALL_SUITES = [
   { test: "parcel-rating-recovery-test", src: null, out: null, bundle: false },
   { test: "courier-completion-test", src: null, out: null, bundle: false },
   { test: "taxi-bootstrap-test", src: null, out: null, bundle: false },
+  { test: "taxi-route-draft-test", src: null, out: null, bundle: false },
   { test: "taxi-attempt-test", src: null, out: null, bundle: false },
   { test: "taxi-current-estimate-test", src: null, out: null, bundle: false },
   { test: "taxi-active-search-copy-test", src: null, out: null, bundle: false },

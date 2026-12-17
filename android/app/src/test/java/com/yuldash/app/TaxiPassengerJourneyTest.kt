@@ -109,10 +109,59 @@ class TaxiPassengerJourneyTest {
         server.shutdown()
     }
 
+    private fun draftTitle(language: AppLanguage) = if (language == AppLanguage.Ru)
+        "Сохранять черновик на этом устройстве" else "Ҡараламаны ошо ҡоролмала һаҡларға"
+
+    @Test fun routeDraftRestoresAndRepricesWithoutOrdering() {
+        chooseAddress()
+        compose.onNodeWithContentDescription("Детали заказа").performClick()
+        val label = draftTitle(AppLanguage.Ru)
+        val draft = compose.onNode(hasText(label) and hasRoleSwitch())
+        draft.performScrollTo().assertIsOff().performClick().assertIsOn()
+        compose.onNode(hasText("Нужно кресло, коляска, животное?") and hasClickAction())
+            .performScrollTo().performClick()
+        compose.onNode(hasText("Кресло 1–4") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            .performScrollTo().performClick().assertIsSelected()
+        compose.waitUntil(15000) {
+            JSONObject(estimates.last()).optJSONArray("options")?.optString(0) == "seat_1_4"
+        }
+        fun reopen() {
+            compose.runOnIdle { mounted.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle { mounted.value = true }
+        }
+        val before = estimates.size
+        reopen()
+        waitForText("Заказать")
+        compose.waitUntil(15000) { estimates.size > before }
+        val recalculated = JSONObject(estimates.last())
+        assertEquals(54.751, recalculated.getDouble("to_lat"), 0.000001)
+        assertEquals(56.001, recalculated.getDouble("to_lng"), 0.000001)
+        assertEquals("seat_1_4", recalculated.getJSONArray("options").getString(0))
+        compose.onNodeWithContentDescription("Детали заказа").performClick()
+        draft.performScrollTo().assertIsOn()
+        compose.onNodeWithText("Изменить").assertIsDisplayed().performClick()
+        waitForText("Дом")
+        draft.performScrollTo().assertIsOn().performClick()
+        draft.assertDoesNotExist()
+        reopen()
+        waitForText("Дом")
+        compose.onNodeWithText("Заказать").assertDoesNotExist()
+        assertTrue(creates.isEmpty())
+    }
+
+    private fun hasRoleSwitch() = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+
     @Test fun orderFromSavedAddressTracksDriverAndCanBeRated() {
         chooseAddress()
+        compose.onNodeWithContentDescription("Детали заказа").performClick()
+        compose.onNode(hasText(draftTitle(AppLanguage.Ru)) and hasRoleSwitch())
+            .performScrollTo().performClick().assertIsOn()
+        val generation = ApiClient.queueSessionGeneration()
+        assertNotNull(ApiClient.taxiDraft(generation)?.initial)
         compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
         waitForText("Ищем машину")
+        assertNull(checkNotNull(ApiClient.taxiDraft(generation)).initial)
         verifyCreate()
         advanceDriver("accepted", "Тестовый водитель едет")
         advanceDriver("arriving", "Машина на месте")
@@ -204,9 +253,7 @@ class TaxiPassengerJourneyTest {
         waitForText("≈ 2 мин")
         val savings = waitSavingsHint(language)
         waitForText(savings)
-        val driverFilter = compose.onNode(SemanticsMatcher.expectValue(
-            SemanticsProperties.Role, Role.Switch,
-        ))
+        val driverFilter = compose.onNode(hasRoleSwitch() and !hasText(draftTitle(language)))
         val oldEstimates = estimates.size
         val wrongPromises = mutableListOf<String>()
         val pickupLabels = listOf(mapBadge, savings, "≈ 2 мин", "≈ 7 мин",
