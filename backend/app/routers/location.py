@@ -9,17 +9,19 @@ import asyncio
 import json
 import math
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlmodel import Session
+from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 
 from .. import livepos            # модулем: подмена в тестах цепляет вызов
 from .. import trip_wake
 from ..antifraud import TrackGuard
 from ..db import engine
 from ..livepos import livepos_set, ride_driver_set
-from ..models import Booking, BookingStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Ride
+from ..models import Block, Booking, BookingStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Ride
 from ..security import authenticate_ws
 from ..ws_guard import watch_ws_access
 from ..logs import log
@@ -32,12 +34,9 @@ TRIP_LOCATION_MAX_KMH = 160.0
 TRIP_LOCATION_MAX_ACCURACY_M = 300
 LOCATION_MAX_SEQ = 2**31 - 1
 
-# Namespace ключей ConnectionManager для такси-трека (B7a-3): не пересекается ни с чатом
-# (booking_id > 0), ни с трек-каналами брони (-bid*2 / -bid*2-1 — малые по модулю),
-# ни с MAP_FEED_KEY (=2_000_000_000).
-INSTANT_LOC_BASE = 1_000_000_000
 # Live-позиция такси-заказа живёт ТОЛЬКО пока водитель назначен и заказ активен.
 INSTANT_LOC_ACTIVE = (InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard)
+_INSTANT_LOC_CLOSED = (InstantOrderStatus.done, InstantOrderStatus.cancelled, InstantOrderStatus.expired)
 # Namespace трека посылки (курьер → отправитель): не пересекается с трипом/инстантом/картой.
 PARCEL_LOC_BASE = 3_000_000_000
 # Live-позиция курьера живёт ТОЛЬКО пока посылка у курьера в работе (взял / везёт).
@@ -619,13 +618,40 @@ async def _машина_пассажиру(websocket: WebSocket, booking_id: int
         log.warning(f"[TRIP] поток машины для брони {booking_id} остановлен: {type(e).__name__}")
 
 
+def _taxi_track_assignment(order: InstantOrder | None) -> tuple | None:
+    if order is None or order.status not in INSTANT_LOC_ACTIVE or order.driver_id is None:
+        return None
+    if order.accepted_at is None and order.reassigns is None:
+        return None
+    return (order.id, order.passenger_id, order.driver_id, order.reassigns,
+            order.accepted_at.isoformat(timespec="microseconds") if order.accepted_at is not None else None)
+
+
+class _TaxiTrackSubscription:
+    def __init__(self, websocket: WebSocket, can_receive: Callable[[], bool], retry: Callable[[], bool]):
+        self.websocket = websocket
+        self.can_receive = can_receive
+        self.retry = retry
+
+    async def send_json(self, data: dict) -> None:
+        # Redis может доставить ранее опубликованный кадр уже после смены водителя.
+        if await run_in_threadpool(self.can_receive):
+            await self.websocket.send_json(data)
+
+    async def close(self, code: int, reason: str) -> None:
+        if reason == "Access ended" and self.retry():
+            # Участник нового назначения откроет канал заново по тому же URL.
+            code, reason = 1012, "Assignment changed"
+        await self.websocket.close(code=code, reason=reason)
+
+
 @router.websocket("/ws/instant/{order_id}/location")
 async def instant_location(websocket: WebSocket, order_id: int):
     """Live-позиция «Быстрого заказа» (такси, B7a-3) — зеркало /ws/trip/{id}/location.
     Водитель шлёт {"type":"loc",...}, пассажир видит движущуюся машину. Только участники
     ЭТОГО заказа (пассажир + НАЗНАЧЕННЫЙ водитель) и только пока заказ активен
-    (accepted/arriving/onboard). Координаты не храним — чистая ретрансляция.
-    Трек брони (попутка) не затронут: свой namespace ключей (INSTANT_LOC_BASE)."""
+    (accepted/arriving/onboard). Канал привязан к назначению, координаты машины
+    дополнительно пишутся в существующий Redis-кэш."""
     await websocket.accept()
     token = None
     try:
@@ -648,31 +674,56 @@ async def instant_location(websocket: WebSocket, order_id: int):
         if not order or user_id not in (order.passenger_id, order.driver_id):
             await websocket.close(code=1008, reason="Forbidden")
             return
-        if order.status not in INSTANT_LOC_ACTIVE:
-            reason = "Order ended" if order.status in (
-                InstantOrderStatus.done, InstantOrderStatus.cancelled, InstantOrderStatus.expired,
-            ) else "Order not active"
+        assignment = _taxi_track_assignment(order)
+        if assignment is None:
+            reason = "Order ended" if order.status in _INSTANT_LOC_CLOSED else "Order not active"
             await websocket.close(code=1008, reason=reason)
             return
-        driver_id = order.driver_id
+        passenger = user_id == order.passenger_id
+        peer_id = order.driver_id if passenger else order.passenger_id
+        if not _канал_мой(s, user_id, peer_id, живо=True):
+            await websocket.close(code=1008, reason="Forbidden")
+            return
 
-    role = "driver" if user_id == driver_id else "passenger"
-    # Направленные ключи (как в трек-канале брони) — без self-эхо: каждый слушает СВОЙ inbox,
-    # шлёт в inbox другого. base+oid*2 = inbox водителя, base+oid*2+1 = inbox пассажира.
-    recv_key = -(INSTANT_LOC_BASE + order_id * 2) if role == "driver" else -(INSTANT_LOC_BASE + order_id * 2 + 1)
-    send_key = -(INSTANT_LOC_BASE + order_id * 2 + 1) if role == "driver" else -(INSTANT_LOC_BASE + order_id * 2)
-    manager.register(recv_key, websocket)
-    # Сторож открытого канала (волна 141): право читать проверяется по часам, а не по тому,
-    # шлёт ли этот человек кадры. Тот, кто только СЛУШАЕТ чужие координаты, раньше
-    # не перепроверялся никогда — вышел из аккаунта, а поток координат шёл дальше.
+    role = "passenger" if passenger else "driver"
+    # Подписчик Redis ждёт int. Тег и точное представление назначения отделяют
+    # канал от чатов, остальных режимов и предыдущих назначений того же заказа.
+    stem = int.from_bytes(b"taxi-track:" + json.dumps(assignment, separators=(",", ":")).encode(), "big") * 2
+    recv_key = -(stem + int(passenger))
+    send_key = -(stem + int(not passenger))
+    reassigning = False
+    blocked = select(Block.user_id).where(
+        ((Block.user_id == user_id) & (Block.blocked_user_id == peer_id))
+        | ((Block.user_id == peer_id) & (Block.blocked_user_id == user_id)),
+    ).exists()
+    readable_order = select(InstantOrder).where(InstantOrder.id == order_id, ~blocked)
+
+    def can_receive() -> bool:
+        with Session(engine) as session:
+            current = session.exec(readable_order).first()
+            return _taxi_track_assignment(current) == assignment
+
+    def watch_assignment(session: Session) -> bool:
+        nonlocal reassigning
+        current = session.get(InstantOrder, order_id)
+        reassigning = False
+        if current is None:
+            return False
+        if _taxi_track_assignment(current) == assignment:
+            return _канал_мой(session, user_id, peer_id, живо=True)
+        if current.status in INSTANT_LOC_ACTIVE:
+            current_user_id = current.passenger_id if passenger else current.driver_id
+            current_peer_id = current.driver_id if passenger else current.passenger_id
+            reassigning = current_user_id == user_id and _канал_мой(session, user_id, current_peer_id, живо=True)
+        elif current.status not in _INSTANT_LOC_CLOSED:
+            reassigning = passenger and current.passenger_id == user_id
+        return False
+
+    subscription = _TaxiTrackSubscription(websocket, can_receive, lambda: reassigning)
+    manager.register(recv_key, subscription)
     страж = await watch_ws_access(
-        websocket, token,
-        lambda s2: (lambda o: _канал_мой(
-            s2, user_id,
-            _вторая_сторона(user_id, o.passenger_id if o else None, o.driver_id if o else None),
-            живо=bool(o) and o.status in INSTANT_LOC_ACTIVE,
-        ))(s2.get(InstantOrder, order_id)),
-        on_close=lambda: manager.disconnect(recv_key, websocket),
+        subscription, token, watch_assignment,
+        on_close=lambda: manager.disconnect(recv_key, subscription),
     )
     guard = TrackGuard(user_id)   # анти-телепорт (B8-3): фейковые скачки не ретранслируем
     msgs = 0
@@ -756,7 +807,7 @@ async def instant_location(websocket: WebSocket, order_id: int):
         if role == "driver":
             _flush_driven()
         страж.cancel()          # сторож живёт ровно столько, сколько канал
-        manager.disconnect(recv_key, websocket)
+        manager.disconnect(recv_key, subscription)
 
 
 @router.websocket("/ws/parcel/{parcel_id}/location")
