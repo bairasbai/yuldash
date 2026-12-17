@@ -39,6 +39,7 @@ from ..features import ride_market_visible
 from ..rideshare_pilot_route import active_policy
 from ..services import public_ride_payload, ride_out
 from ..timeutil import utcnow
+from .family import taxi_family_route_open
 from .location import driver_point_for_booking
 
 router = APIRouter(tags=["share"])
@@ -95,8 +96,6 @@ _PHASES = {
                           "ba": "Сәфәр юлда кире алынды — шылтыратып, бөтәһе лә яҡшымы икәнен белеп ал"},
 }
 
-_ORDER_LIVE_CAR = (InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard)
-
 # Фазы ДОСТАВКИ для получателя (G1). Статусы посылки наружу упрощаем так же, как поездку.
 # BA — черновики модели, финалит Александр (docs/tasks.md «Переводы — Трекинг посылки»).
 _PARCEL_PHASES = {
@@ -141,15 +140,20 @@ def _resolve_share(session: Session, token: str) -> TripShare:
 
 
 def _order_state(session: Session, share: TripShare) -> dict:
-    order = session.get(InstantOrder, share.order_id)
+    # Токен могли отозвать после _resolve_share, пока заказ ещё был в поиске.
+    order = session.exec(select(InstantOrder).join(TripShare, TripShare.order_id == InstantOrder.id).where(
+        TripShare.id == share.id, TripShare.token == share.token,
+        (TripShare.expires_at.is_(None)) | (TripShare.expires_at >= utcnow()),
+    ).execution_options(populate_existing=True)).first()
     if not order:
         raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")
     first_name = _first_name(session, order.passenger_id)
     if order.status in (InstantOrderStatus.done, InstantOrderStatus.cancelled, InstantOrderStatus.expired):
         return _finished(first_name, outcome="done" if order.status == InstantOrderStatus.done else "cancelled")
-    phase = "onboard" if order.status == InstantOrderStatus.onboard else (
-        "to_pickup" if order.status in (InstantOrderStatus.accepted, InstantOrderStatus.arriving) else "search")
-    car = livepos_get("order", order.id) if order.status in _ORDER_LIVE_CAR else None
+    if not taxi_family_route_open(order):
+        return _live(first_name, "search", frm={}, to={}, car=None)
+    phase = "onboard" if order.status == InstantOrderStatus.onboard else "to_pickup"
+    car = livepos_get("order", order.id)
     return _live(first_name, phase,
                  frm={"lat": order.from_lat, "lng": order.from_lng, "text": order.from_text or "Точка А"},
                  to={"lat": order.to_lat, "lng": order.to_lng, "text": order.to_text or "Точка Б"},

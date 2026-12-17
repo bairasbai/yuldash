@@ -18,7 +18,7 @@ from ..db import get_session
 from ..errors import herr
 from ..routers.parcels import _FINAL_STATUSES as PARCEL_FINAL_STATUSES
 from ..models import (
-    Booking, BookingStatus, DriverProfile, InstantOrder, ParcelDelivery, Ride,
+    Booking, BookingStatus, DriverProfile, InstantOrder, InstantOrderStatus, ParcelDelivery, Ride,
     TripShare, TrustedContact, User,
 )
 from ..rating_service import apply_rating, booking_rating_open, guard_rating_window
@@ -230,17 +230,49 @@ def list_booking_shares(booking_id: int, user: User = Depends(current_user),
 
 
 # ---- Шаринг такси-заказа близкому (B7b-2) ----
+_TAXI_SHARE_CLOSED = (InstantOrderStatus.done, InstantOrderStatus.cancelled, InstantOrderStatus.expired)
+
+
+def taxi_family_route_open(order: InstantOrder) -> bool:
+    return order.driver_id is not None and order.status in (
+        InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard,
+    )
+
+
+def _taxi_share_sms(order: InstantOrder, token: str, name: str | None, lang: str) -> str:
+    first_name = (name or "").split(maxsplit=1)
+    ru_name, ba_name = (first_name[0], first_name[0]) if first_name else ("Твой близкий", "Яҡының")
+    # Адреса остаются за отзывной ссылкой. Их нельзя удалить из уже доставленного SMS.
+    link = _live_link(token)
+    if taxi_family_route_open(order):
+        return pick_lang(lang,
+                         f"Юлдаш: {ru_name} едет на такси. Следи за поездкой: {link}",
+                         f"Юлдаш: {ba_name} такси менән бара. Сәфәрҙе күҙәт: {link}")
+    return pick_lang(lang,
+                     f"Юлдаш: {ru_name} делится поездкой на такси. Следи за поездкой: {link}",
+                     f"Юлдаш: {ba_name} таксиҙағы сәфәре менән уртаҡлаша. Сәфәрҙе күҙәт: {link}")
+
+
+def _lock_issued_taxi_share(session: Session, order_id: int, contact_id: int, token: str) -> TripShare:
+    share = session.exec(select(TripShare).where(
+        TripShare.token == token, TripShare.order_id == order_id, TripShare.contact_id == contact_id,
+    ).with_for_update().execution_options(populate_existing=True)).first()
+    if share is None or share.expires_at is None or share.expires_at <= utcnow():
+        raise herr(404, "Шаринг не найден", "Уртаҡлашыу табылманы")
+    return share
+
+
 @router.post("/instant/orders/{order_id}/share", response_model=TripShare)
 def share_instant_trip(order_id: int, body: ShareIn, user: User = Depends(current_user),
                        session: Session = Depends(get_session)):
-    """«Поделиться поездкой» из такси-заказа — по образцу booking-шаринга: только пассажир,
-    только свой контакт, дедуп. Близкий сразу получает SMS с маршрутом; дальше статусы
-    (сел/доехал/отмена) шлёт сервер сам на переходах заказа (см. instant_service)."""
-    order = session.get(InstantOrder, order_id)
+    """Пассажир выдаёт своему контакту отзывную ссылку, маршрут открывается после назначения."""
+    order = session.get(InstantOrder, order_id, with_for_update=True, populate_existing=True)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.passenger_id != user.id:
         raise herr(403, "Расшарить поездку может только пассажир", "Сәфәрҙе тик пассажир уртаҡлаша ала")
+    if order.status in _TAXI_SHARE_CLOSED:
+        raise herr(409, "Поездка уже закончилась", "Сәфәр тамамланған инде")
     contact = session.get(TrustedContact, body.contact_id)
     if not contact or contact.user_id != user.id:
         raise herr(404, "Контакт не найден", "Контакт табылманы")
@@ -250,26 +282,24 @@ def share_instant_trip(order_id: int, body: ShareIn, user: User = Depends(curren
     if existing:
         _ensure_share_token(session, existing)   # строка до w2_livelink → догенерировать токен
         return existing   # дедуп: повторный share тем же контактом не плодит дубли SMS
+    token = secrets.token_urlsafe(16)
     share = TripShare(order_id=order_id, contact_id=body.contact_id,
-                      token=secrets.token_urlsafe(16), expires_at=utcnow() + _SHARE_TTL)
+                      token=token, expires_at=utcnow() + _SHARE_TTL)
     session.add(share)
+    phone = contact.phone
+    if not phone:
+        session.commit()
+        return _lock_issued_taxi_share(session, order_id, body.contact_id, token)
+    name, lang = user.name, sms_lang_of(session, user.id)
+    if not may_send_family_sms(session, user.id, "share_taxi", commit=False):
+        session.rollback()
+        raise herr(429, "Слишком много сообщений близким за сутки. Попробуй завтра.",
+                   "Бер тәүлеккә яҡындарға хәбәр артыҡ күп. Иртәгә ҡабатла.")
     session.commit()
-    session.refresh(share)
-    # Близкий сразу в курсе: кто едет и куда (телефон водителя не шлём — минимум перс.данных).
-    # Live-ссылка (B7c): живая карта поездки в браузере, без приложения.
-    if contact.phone:
-        who = user.name or user.phone
-        route = f"{order.from_text or 'точка А'} → {order.to_text or 'точка Б'}"
-        if not may_send_family_sms(session, user.id, "share_taxi"):
-            raise herr(429, "Слишком много сообщений близким за сутки. Попробуй завтра.",
-                       "Бер тәүлеккә яҡындарға хәбәр артыҡ күп. Иртәгә ҡабатла.")
-        lang = sms_lang_of(session, user.id)
-        send_text(contact.phone, pick_lang(
-            lang,
-            f"Юлдаш: {who} едет на такси ({route}). Следи за поездкой: {_live_link(share.token)}",
-            f"Юлдаш: {who} такси менән бара ({route}). Сәфәрҙе күҙәт: {_live_link(share.token)}",
-        ))
-        session.refresh(share)   # учёт SMS коммитил сессию — освежаем перед ответом
+    share = _lock_issued_taxi_share(session, order_id, body.contact_id, token)
+    current = session.get(InstantOrder, order_id, populate_existing=True)
+    if current is not None and current.status not in _TAXI_SHARE_CLOSED:
+        send_text(phone, _taxi_share_sms(current, token, name, lang))
     return share
 
 
