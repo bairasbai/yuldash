@@ -10,6 +10,7 @@ const b = { lat: 54.75, lng: 55.98, text: "Вторая" };
 const quote = (price, extra = {}) => ({ price, base_price: price, distance_km: 5, eta_min: 12, ...extra });
 
 const pickup = {
+  pickup_wait_hint: { ru: "Прогноз скидки", ba: "Ташлама күҙаллау" },
   pickup_eta_min: 9,
   options: [
     { category: "standard", open: true, price: 301, pickup_eta_min: 2 },
@@ -108,10 +109,13 @@ for (const lang of ["ru", "ba"]) {
       await view.settle();
       assert.match(text(cta()), /301/);
       assert.deepEqual(minutes(sheet), ["2 мин"]);
+      const hint = lang === "ru" ? "Прогноз скидки" : "Ташлама күҙаллау";
+      assert.ok(text(sheet().body).includes(hint));
       const women = ofType(sheet().extra, "label").find(x => x.props.className === "taxi-women");
       ofType(women, "input")[0].props.onChange({ target: { checked: true } });
       update();
       assert.deepEqual(minutes(sheet), []);
+      assert.ok(!text(sheet().body).includes(hint));
       ofType(women, "input")[0].props.onChange({ target: { checked: false } });
       update();
 
@@ -134,12 +138,13 @@ for (const lang of ["ru", "ba"]) {
       assert.deepEqual(final.input.waypoints, [b, a]);
       assert.equal(final.input.to_text, "Другой адрес в той же точке");
       await blocked();
-      final.resolve(quote(487, { options: pickup.options.map(o => ({ ...o, open: true })) }));
+      final.resolve(quote(487, { ...pickup, options: pickup.options.map(o => ({ ...o, open: true })) }));
       await view.settle();
       // More recent quote stays visible even when earlier requests settle afterwards.
       requests[1].reject(new Error("late stale failure"));
       requests.slice(2, -1).forEach(x => x.resolve(quote(338)));
       await view.settle();
+      assert.ok(!text(sheet().body).includes(hint));
       assert.deepEqual(minutes(sheet), []);
       assert.match(text(cta()), /487/);
       assert.doesNotMatch(text(cta()), /338/);

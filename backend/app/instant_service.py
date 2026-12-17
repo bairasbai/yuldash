@@ -907,8 +907,8 @@ def winter_road_note(kind: str, fee_rub: int) -> Optional[dict]:
     }
 
 
-def car_freeing_up_near(session: Session, lat: float, lng: float,
-                        now=None) -> Optional[dict]:
+def car_freeing_up_near(session: Session, lat: float, lng: float, *,
+                        category: str, now=None) -> Optional[dict]:
     """Скоро ли рядом освободится машина, которая сейчас везёт кого-то в эту сторону?
 
     Идея Александра «поделить подачу между соседями» — в том виде, в каком она работает.
@@ -924,18 +924,30 @@ def car_freeing_up_near(session: Session, lat: float, lng: float,
     """
     now = now or utcnow()
     radius = max(float(settings.pickup_wait_radius_km), 0.1)
+    # Смотрим на классы машины, а не на тариф её текущей поездки. Без профиля
+    # класс неизвестен, поэтому такая машина не участвует в прогнозе.
     rows = session.exec(
-        select(InstantOrder).where(
-            InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]),
-        ).limit(200)
+        select(InstantOrder.to_lat, InstantOrder.to_lng, InstantOrder.eta_min,
+               InstantOrder.status, InstantOrder.onboard_at, DriverProfile.car_classes_available,
+               DriverProfile.car_class, DriverProfile.car_classes_enabled)
+        .select_from(InstantOrder)
+        .join(DriverProfile, DriverProfile.user_id == InstantOrder.driver_id)
+        .where(InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]),
+               DriverProfile.online.is_(True))
+        .limit(200)
     ).all()
     best: Optional[int] = None
-    for o in rows:
-        if haversine_km(lat, lng, float(o.to_lat or 0.0), float(o.to_lng or 0.0)) > radius:
+    for to_lat, to_lng, eta_min, status, onboard_at, available_raw, car_class, enabled in rows:
+        if haversine_km(lat, lng, float(to_lat or 0.0), float(to_lng or 0.0)) > radius:
             continue
-        ride_min = max(float(o.eta_min or 0.0), 1.0)
-        if o.status == S.onboard and o.onboard_at is not None:
-            left = ride_min - (now - o.onboard_at).total_seconds() / 60.0
+        if not cc.driver_takes(category, cc.available_or_legacy(available_raw, car_class), enabled):
+            continue
+        ride_min = max(float(eta_min or 0.0), 1.0)
+        if status == S.onboard and onboard_at is not None:
+            left = ride_min - (now - onboard_at).total_seconds() / 60.0
+            # Просроченный прогноз не означает, что машина освободится через минуту.
+            if left <= 0:
+                continue
         else:
             # Ещё не посадил: к дороге с пассажиром добавляем время на саму подачу.
             left = ride_min + float(settings.pickup_wait_before_onboard_min)
@@ -945,8 +957,8 @@ def car_freeing_up_near(session: Session, lat: float, lng: float,
     return {"minutes": best} if best is not None else None
 
 
-def pickup_wait_hint(session: Session, lat: float, lng: float, fee_rub: int,
-                     now=None) -> Optional[dict]:
+def pickup_wait_hint(session: Session, lat: float, lng: float, fee_rub: int, *,
+                     category: str, now=None) -> Optional[dict]:
     """Подсказка «подожди — подача будет дешевле». Нечего сказать → None.
 
     Показываем, только когда экономия ощутима: ради двадцати рублей просить человека ждать
@@ -954,20 +966,17 @@ def pickup_wait_hint(session: Session, lat: float, lng: float, fee_rub: int,
     """
     if fee_rub < int(settings.pickup_wait_min_save_rub):
         return None
-    soon = car_freeing_up_near(session, lat, lng, now)
+    soon = car_freeing_up_near(session, lat, lng, category=category, now=now)
     if soon is None:
         return None
     minutes = soon["minutes"]
     return {
         "minutes": minutes,
         "save_rub": fee_rub,
-        # Обещаем «намного дешевле», а не «бесплатно»: машина освободится РЯДОМ, но может
-        # оказаться в паре километров — тогда подача будет не нулевой, а маленькой. Точную
-        # цифру заранее знать неоткуда, и придумывать её ради красивой фразы нельзя.
-        "ru": f"Сюда уже едет машина — примерно через {minutes} мин она освободится рядом. "
-              f"Подождёшь — подача выйдет намного дешевле: сейчас за неё {fee_rub} ₽.",
-        "ba": f"Бында инде машина килә — яҡынса {minutes} минуттан ул яҡында бушай. "
-              f"Көтһәң, килеү күпкә арзаныраҡ була: хәҙер уның өсөн {fee_rub} һум.",
+        "ru": f"Примерно через {minutes} мин рядом может освободиться машина. "
+              f"Сейчас подача стоит {fee_rub} ₽. Если подождать, она может стать дешевле.",
+        "ba": f"Яҡынса {minutes} минуттан яҡында машина бушауы мөмкин. "
+              f"Хәҙер килеп алыу хаҡы {fee_rub} һум. Көтһәң, арзаныраҡ булыуы мөмкин.",
     }
 
 
@@ -1101,7 +1110,8 @@ def round_trip_price(one_way: int, zone: str) -> int:
     back = one_way * (1 - settings.round_trip_discount_percent / 100.0)
     return round_to_10(one_way + back)
 def _floor_at_zone_edge(session: Session, zone: str, category: str,
-                        eta_min: float, dist_km: float, surge: float) -> int:
+                        eta_min: float, dist_km: float, surge: float, *,
+                        city_tariffs: dict[str, Tariff] | None = None) -> int:
     """Пол цены для межгорода: столько же, сколько стоила бы поездка ровно до границы зон.
 
     Зачем (аудит 2026-08-08, волна 167). Тарифы у зон разные: город берёт больше за километр
@@ -1124,7 +1134,8 @@ def _floor_at_zone_edge(session: Session, zone: str, category: str,
     край = float(settings.instant_intercity_km)
     if dist_km <= край:
         return 0
-    городской = active_tariff(session, "city", category)
+    городской = (active_tariff(session, "city", category) if city_tariffs is None
+                 else city_tariffs.get(category, next(iter(city_tariffs.values()), None)))
     if not городской:
         return 0
     # Время на границе оцениваем пропорционально: маршрут тот же, просто короче.
@@ -1191,13 +1202,13 @@ def _price_factors(route: pricing.RouteMetrics, surge: float, pickup: float,
             "title_ba": (f"Водителгә юл ыңғайы, яҡынса {km} км" if enroute_saved
                          else f"Машина алыҫтан килә, яҡынса {km} км"),
             "description_ru": (
-                f"Он и так едет в эту сторону, поэтому дорога к тебе стоит вдвое дешевле: "
+                f"Он и так едет в эту сторону, поэтому за дорогу к тебе "
                 f"{pickup_fee} ₽ вместо {pickup_full_fee} ₽."
                 if enroute_saved else
                 "Эти деньги идут водителю за дорогу к тебе — комиссию с них не берём."
             ),
             "description_ba": (
-                f"Ул барыбер был яҡҡа бара, шуға һиңә тиклем юл ике тапҡыр арзаныраҡ: "
+                f"Ул барыбер был яҡҡа бара, шуға һиңә тиклем юл өсөн "
                 f"{pickup_full_fee} һум урынына {pickup_fee} һум."
                 if enroute_saved else
                 "Был аҡса һиңә тиклем юл өсөн водителгә бара — унан комиссия алмайбыҙ."
@@ -1391,34 +1402,43 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     # Оценка цены — самая частая операция в приложении: она пересчитывается каждый раз, когда
     # пассажир двигает точку подачи или назначения по карте. Здесь на каждый из четырёх классов
     # уходил свой запрос к базе, то есть четыре похода вместо одного — на каждое движение пальца.
-    # Классов ровно четыре и растут они редко, зона одна: весь набор влезает в один SELECT,
-    # дальше обычный поиск по словарю.
-    tariffs = {
-        t.category: t
-        for t in session.exec(
-            select(Tariff).where(Tariff.zone == zone, Tariff.active == True)  # noqa: E712
-        ).all()
-    }
+    # На границе межгорода для витрины нужен и городской минимум.
+    zones = (zone, "city") if zone == "intercity" else (zone,)
+    rows = session.exec(
+        select(Tariff).where(Tariff.zone.in_(zones), Tariff.active == True)  # noqa: E712
+    ).all()
+    tariffs = {row.category: row for row in rows if row.zone == zone}
+    city_tariffs = {row.category: row for row in rows if row.zone == "city"}
     for cat in cc.ORDER_CATEGORIES:
         ct = tariffs.get(cat)
         if ct:
             ct_dynamic = total_k(ct, surge, now, pickup=pickup, weather=weather.k)
             cat_ride = _tariff_price(ct, dist_km, eta_min, ct_dynamic)
+            cat_base = _tariff_price(ct, dist_km, eta_min, 1.0)
+            floor = _floor_at_zone_edge(session, zone, cat, eta_min, dist_km, ct_dynamic,
+                                        city_tariffs=city_tariffs)
+            if floor > cat_ride:
+                cat_ride = floor
+                cat_base = max(cat_base, _floor_at_zone_edge(
+                    session, zone, cat, eta_min, dist_km, 1.0, city_tariffs=city_tariffs))
             # Подача у каждого класса своя: у Бизнеса и километр дороже, и порожняк дороже.
             # Считать её один раз по выбранному классу значит показать в витрине цену, которой
             # при переключении класса не будет.
             cat_pickup = pickup_fee_after_enroute(pickup_fee_rub(ct, pickup_straight_km), enroute)
-            cat_winter = winter_road_fee_rub(dist_km, cat_ride, winter_kind)
+            cat_one_way_winter = winter_road_fee_rub(dist_km, cat_ride, winter_kind)
+            cat_full_ride = round_trip_price(cat_ride, zone) if round_trip else cat_ride
+            # Потолок зимней доплаты зависит от полной цены поездки, в том числе обратного плеча.
+            cat_winter = (winter_road_fee_rub(dist_km, cat_full_ride, winter_kind)
+                          if cat_full_ride != cat_ride else cat_one_way_winter)
             options_out.append({
                 "category": cat,
-                "price": ((round_trip_price(cat_ride, zone) if round_trip else cat_ride)
-                          + cat_pickup + options_fee + cat_winter),
-                "one_way_price": cat_ride + cat_pickup + options_fee + cat_winter,
+                "price": cat_full_ride + cat_pickup + options_fee + cat_winter,
+                "one_way_price": cat_ride + cat_pickup + options_fee + cat_one_way_winter,
                 "ride_price": cat_ride,
                 "pickup_fee": cat_pickup,
                 "options_fee": options_fee,
                 "weather_fee": cat_winter,
-                "base_price": _tariff_price(ct, dist_km, eta_min, 1.0),
+                "base_price": cat_base,
                 "dynamic_k": ct_dynamic,
                 "open": cat in opened,
                 # Через сколько подъедет машина ИМЕННО этого класса. None → рядом таких нет.
@@ -1455,10 +1475,11 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
         "option_catalog": [
             {"code": code, "price": cc.option_price_rub(code)} for code in cc.OPTIONS
         ],
-        # «Сюда уже едет машина — подождёшь, и подача будет не нужна». Считаем только когда
-        # подача вообще чего-то стоит: иначе нечего экономить и незачем просить ждать.
-        "pickup_wait_hint": (pickup_wait_hint(session, frm[0], frm[1], pickup_fee, now)
-                             if pickup_fee > 0 else None),
+        # Текущая поездка другой машины ничего не говорит о подаче при предзаказе.
+        "pickup_wait_hint": (
+            pickup_wait_hint(session, frm[0], frm[1], pickup_fee, category=category, now=now)
+            if when is None and pickup_fee > 0 else None
+        ),
         "pickup_note": pickup_note(pickup_fee, pickup_road, pickup_pending,
                                    int(getattr(t, "pickup_max_rub", 0) or 0),
                                    enroute=enroute, full_fee=pickup_full),
@@ -3303,6 +3324,7 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
                 pickup_fee_kop=int(est.get("pickup_fee", 0)) * 100,
                 pickup_km=float(est.get("pickup_km", 0.0)),
                 pickup_pending=bool(est.get("pickup_pending", False)),
+                pickup_enroute=bool(est.get("pickup_enroute", False)),
                 options_fee_kop=int(est.get("options_fee", 0)) * 100,
                 weather_fee_kop=int(est.get("weather_fee", 0)) * 100,
                 weather_kind=str(est.get("weather_kind", ""))[:16],

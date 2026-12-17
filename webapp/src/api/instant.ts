@@ -54,7 +54,7 @@ export interface InstantOrder {
   pickup_fee_kop?: number;
   pickup_km?: number;
   pickup_pending?: boolean;
-  /** Водителю было по пути → подача вдвое дешевле. */
+  /** Водителю было по пути → размер скидки определяет сервер. */
   pickup_enroute?: boolean;
   /** Опции салона деньгами: уходят водителю целиком, без комиссии. */
   options_fee_kop?: number;
@@ -271,7 +271,7 @@ export interface EstimateResult {
   pickup_pending?: boolean;
   pickup_max_rub?: number;
   pickup_note?: { ru: string; ba: string } | null;
-  /** Водителю и так по пути → подача вдвое дешевле. `pickup_full_fee` — цена без скидки. */
+  /** Водителю и так по пути → размер скидки определяет сервер. `pickup_full_fee` — цена без скидки. */
   pickup_enroute?: boolean;
   pickup_full_fee?: number;
   /** «Сюда уже едет машина — подождёшь, и подача выйдет дешевле». null = ждать нечего. */

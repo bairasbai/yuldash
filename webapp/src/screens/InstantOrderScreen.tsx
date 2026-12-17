@@ -484,6 +484,7 @@ export function ComposeView({
   } | null>(null);
   const currentPickup = pickupObservation?.input === quoteInput
     && pickupObservationRemaining(pickupObservation.started) > 0;
+  const showPickupPreview = currentPickup && when === "now" && !womenOnly && !options.length;
   useEffect(() => {
     if (!pickupObservation || typeof window === "undefined") return;
     let timer: number;
@@ -677,7 +678,7 @@ export function ComposeView({
           {(["standard", "comfort"] as TaxiCategory[]).map((cat) => {
             const closed = classClosed(cat);
             const price = priceFor(cat);
-            const pickupMinutes = currentPickup && when === "now" && !womenOnly && !options.length
+            const pickupMinutes = showPickupPreview
               ? classPickupMinutes(estimate?.options?.find(o => o.category === cat))
               : null;
             const active = category === cat;
@@ -782,22 +783,10 @@ export function ComposeView({
         </div>
       )}
 
-      {/* «Сюда уже едет машина — подождёшь, и подача выйдет дешевле».
-          Честная замена идее «поделить подачу между соседями»: второй ничего не теряет. */}
-      {to && estimate?.pickup_wait_hint && (
+      {/* Как и прогноз минут, подсказка не подтверждает наличие кресла и фильтр водителя. */}
+      {to && showPickupPreview && estimate?.pickup_wait_hint && (
         <div className="taxi-pickup taxi-pickup--win">
           🚗 {ru ? estimate.pickup_wait_hint.ru : estimate.pickup_wait_hint.ba}
-        </div>
-      )}
-
-      {/* Пока человек думает, цена не вырастет. Молчаливая заморозка никого не успокаивает —
-          успокаивает только названная. 0 секунд = выключена, тогда молчим и не обещаем. */}
-      {to && when === "now" && (estimate?.price_locked_sec ?? 0) > 0 && (
-        <div className="taxi-pickup taxi-pickup--win">
-          {appText(
-            `Цена закреплена на ${Math.ceil((estimate!.price_locked_sec ?? 0) / 60)} мин — пока думаешь, не вырастет`,
-            `Хаҡ ${Math.ceil((estimate!.price_locked_sec ?? 0) / 60)} минутҡа беркетелгән — уйлағанда артмай`,
-          )}
         </div>
       )}
 
@@ -1125,7 +1114,7 @@ export function ComposeView({
                     : estimating
                       ? appText("Считаем цену…", "Хаҡты иҫәпләйбеҙ…")
                       : estimate
-                        ? appText(`Заказать за ${priceLabel(estimate.price, ru)}`, `${priceLabel(estimate.price, ru)} — заказ итеү`)
+                        ? appText(`Заказать · ≈ ${priceLabel(estimate.price, ru)}`, `≈ ${priceLabel(estimate.price, ru)} — заказ итеү`)
                         : when === "later" && !scheduledAt
                           ? appText("Выбери время подачи", "Килеү ваҡытын һайла")
                           : appText("Заказать", "Заказ итеү")}

@@ -16,6 +16,7 @@ import pytest
 from sqlmodel import Session, select
 
 from app import instant_service as isv
+from app import pricing
 from app.config import settings
 from app.db import engine
 from app.models import Tariff
@@ -108,3 +109,51 @@ def test_passenger_pays_less_per_kilometre_on_a_round_trip():
 def test_waiting_time_has_a_limit():
     """Ожидание не бесконечно: смена водителя не резиновая."""
     assert 0 < settings.round_trip_max_wait_hours <= 12
+
+
+@pytest.mark.parametrize(("category", "winter_rate"), [
+    ("standard", 20.0),
+    ("comfort", 20.0),
+    ("standard", 1.5),
+    ("standard", 0.0),
+])
+def test_return_class_card_uses_the_same_winter_fee_as_selected_quote(
+    client, user_factory, monkeypatch, category, winter_rate,
+):
+    """В карточке класса и в расчёте после выбора должны быть те же доплаты."""
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(65.0, 70.0))
+    monkeypatch.setattr(isv, "nearby_drivers", lambda *a, **kw: [{"dist_km": 9.0, "eta_min": 15}])
+    monkeypatch.setattr(isv, "nearest_driver_for_pricing", lambda *_: None)
+    monkeypatch.setattr(isv, "winter_road_kind", lambda *_: "ice")
+    monkeypatch.setattr(settings, "winter_road_rub_per_km", winter_rate)
+    monkeypatch.setattr(settings, "winter_road_max_share", 0.15)
+
+    pax = user_factory("RoundTripQuote")
+    body = {"from_lat": 52.591, "from_lng": 58.317, "to_lat": 52.716, "to_lng": 58.664,
+            "options": ["seat_1_4"]}
+
+    def quote(klass, round_trip):
+        response = client.post("/instant/estimate", headers=pax["auth"],
+                               json={**body, "category": klass, "round_trip": round_trip})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    one_way = quote(category, False)
+    selected = quote(category, True)
+    other_class = "comfort" if category == "standard" else "standard"
+    before_selection = quote(other_class, True)
+    assert selected["round_trip_available"] is True and selected["round_trip"] is True
+    assert selected["pickup_fee"] == one_way["pickup_fee"] > 0
+    assert selected["options_fee"] == one_way["options_fee"] > 0
+    assert selected["price"] == sum(selected[k] for k in
+                                   ("ride_price", "pickup_fee", "options_fee", "weather_fee"))
+    if winter_rate == 20:
+        assert selected["weather_fee"] > one_way["weather_fee"] > 0
+    else:
+        assert selected["weather_fee"] == one_way["weather_fee"]
+
+    for snapshot in (selected, before_selection):
+        card = next(o for o in snapshot["options"] if o["category"] == category)
+        assert card["price"] == selected["price"]
+        assert card["weather_fee"] == selected["weather_fee"]
+        assert card["one_way_price"] == one_way["price"]

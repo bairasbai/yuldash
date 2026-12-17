@@ -9,6 +9,8 @@
 - комиссию: с компенсации бензина её не берём (решение Александра, 2026-08-23);
 - пересчёты: смена адреса не стирает подачу — водитель к пассажиру уже съездил.
 """
+from datetime import timedelta
+
 import fakeredis
 import pytest
 from sqlmodel import Session, select
@@ -18,8 +20,9 @@ from app import instant_service as isv
 from app import pricing
 from app.config import settings
 from app.db import engine
-from app.models import (CommissionDebt, DriverProfile, InstantOrder, Notification,
+from app.models import (CommissionDebt, DriverProfile, InstantOrder, InstantOrderStatus, Notification,
                         Tariff, UserRole)
+from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)          # Баймак
 DEST = (52.716, 58.664)          # Сибай, ~35 км по дорогам → зона «город»
@@ -47,10 +50,10 @@ def _driver_at(client, user_factory, coord, name="PickupDrv"):
     return d
 
 
-def _estimate(client, pax, frm=ORIG, to=DEST):
+def _estimate(client, pax, frm=ORIG, to=DEST, **extra):
     resp = client.post("/instant/estimate", headers=pax["auth"],
                        json={"from_lat": frm[0], "from_lng": frm[1],
-                             "to_lat": to[0], "to_lng": to[1]})
+                             "to_lat": to[0], "to_lng": to[1], **extra})
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -288,9 +291,10 @@ def test_unknown_place_never_cheapens_the_driver(client, user_factory, fake_redi
         assert isv.pickup_enroute(s, d["id"], ORIG[0], ORIG[1]) is False
 
 
-def test_enroute_halves_the_line_for_the_passenger(client, user_factory, fake_redis):
-    """Сквозной сценарий: водитель едет в нашу сторону → пассажир видит половину суммы
-    и объяснение, почему дешевле."""
+@pytest.mark.parametrize("discount", [30, 50])
+def test_enroute_explains_actual_rounded_fee(client, user_factory, fake_redis, monkeypatch, discount):
+    """Обе локали объясняют фактические суммы, а не обещают фиксированный процент."""
+    monkeypatch.setattr(settings, "pickup_enroute_discount_percent", discount)
     d = _driver_at(client, user_factory, _north_of(ORIG, 12.0), "EnrouteDrv")
     pax = user_factory("EnroutePax")
     full = _estimate(client, pax)["pickup_fee"]
@@ -309,9 +313,15 @@ def test_enroute_halves_the_line_for_the_passenger(client, user_factory, fake_re
     # Выгода должна быть НАЗВАНА: иначе человек видит просто другое число.
     factor = _factor(body, "pickup_fee")
     assert "по пути" in factor["title_ru"].lower()
-    assert str(body["pickup_full_fee"]) in factor["description_ru"]
-    assert factor["description_ba"]
-    assert str(body["pickup_full_fee"]) in body["pickup_note"]["ru"]
+    before, after = body["pickup_full_fee"], body["pickup_fee"]
+    if discount == 30:
+        assert after * 2 > before
+    assert f"{after} ₽ вместо {before} ₽" in factor["description_ru"]
+    assert f"{before} һум урынына {after} һум" in factor["description_ba"]
+    assert "вдвое" not in factor["description_ru"]
+    assert "ике тапҡыр" not in factor["description_ba"]
+    assert f"{after} ₽ вместо {before} ₽" in body["pickup_note"]["ru"]
+    assert f"{before} һум урынына {after} һум" in body["pickup_note"]["ba"]
     # Скидка распространяется на все классы витрины, а не только на выбранный.
     for opt in body["options"]:
         assert opt["price"] == opt["ride_price"] + opt["pickup_fee"]
@@ -330,6 +340,68 @@ def test_enroute_is_written_on_the_order(client, user_factory, fake_redis):
     assert order["pickup_enroute"] is True
     assert order["pickup_fee_kop"] > 0
     assert order["price_estimate"] == order["ride_price"] + order["pickup_fee_kop"] // 100
+
+
+@pytest.mark.parametrize("before_discount", [False, True], ids=["appears", "disappears"])
+def test_scheduled_activation_saves_the_current_pickup_discount(
+    client, user_factory, fake_redis, monkeypatch, before_discount,
+):
+    """Сумма и объяснение скидки в предзаказе должны прийти из одного расчёта."""
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35.0, 30.0))
+    monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    monkeypatch.setattr(isv, "winter_road_kind", lambda *_: "")
+    monkeypatch.setattr(isv, "night_k_for", lambda *_: 1.0)
+    monkeypatch.setattr(isv, "surge_k_for", lambda *_: 1.0)
+    d = _driver_at(client, user_factory, _north_of(ORIG, 12.0), "ScheduledEnroute")
+    pax = user_factory("ScheduledEnroutePax")
+
+    def move(km):
+        _let_time_pass(fake_redis, d["id"])
+        lat, lng = _north_of(ORIG, km)
+        response = client.post("/instant/presence", headers=d["auth"], json={"lat": lat, "lng": lng})
+        assert response.status_code == 200, response.text
+
+    if before_discount:
+        move(8.0)
+    scheduled = client.post("/instant/schedule", headers=pax["auth"], json=_order_body(
+        scheduled_at=(utcnow() + timedelta(hours=1)).isoformat(),
+    ))
+    assert scheduled.status_code == 200, scheduled.text
+    before = scheduled.json()
+    assert before["status"] == "scheduled" and before["pickup_enroute"] is before_discount
+    assert before["pickup_fee_kop"] > 0
+
+    # До подачи машина меняет направление. Проверяем реальный расчёт прямо перед активацией.
+    move(13.0 if before_discount else 8.0)
+    fresh = _estimate(client, pax)
+    assert fresh["pickup_enroute"] is not before_discount
+    assert fresh["pickup_fee"] * 100 != before["pickup_fee_kop"]
+    if fresh["pickup_enroute"]:
+        assert 0 < fresh["pickup_fee"] < fresh["pickup_full_fee"]
+    else:
+        assert fresh["pickup_fee"] == fresh["pickup_full_fee"] > 0
+
+    oid = before["id"]
+    response = client.post(f"/instant/scheduled/{oid}/activate", headers=pax["auth"])
+    assert response.status_code == 200, response.text
+    active = response.json()
+    assert active["status"] == "offered" and not active["pickup_pending"]
+    assert active["pickup_fee_kop"] == fresh["pickup_fee"] * 100
+    assert active["price_estimate"] == fresh["price"]
+    assert active["pickup_enroute"] is fresh["pickup_enroute"]
+
+    path = f"/instant/orders/{oid}"
+    for step in ("accept", "arrived", "onboard", "done"):
+        response = client.post(f"{path}/{step}", headers=d["auth"])
+        assert response.status_code == 200, response.text
+    for user in (pax, d):
+        receipt = client.get(f"{path}/receipt", headers=user["auth"])
+        assert receipt.status_code == 200, receipt.text
+        r = receipt.json()
+        assert r["pickup_fee_kop"] == active["pickup_fee_kop"]
+        assert r["amount_kop"] == active["price_estimate"] * 100
+        assert r["pickup_enroute"] is fresh["pickup_enroute"]
+        assert not r["paid"]
 
 
 # ============================ «Сюда уже едет машина — подожди» ============================
@@ -358,9 +430,162 @@ def test_wait_hint_appears_when_a_car_is_already_heading_here(client, user_facto
     assert 1 <= hint["minutes"] <= settings.pickup_wait_max_min
     assert hint["save_rub"] == body["pickup_fee"]
     assert str(hint["minutes"]) in hint["ru"] and hint["ba"]
+    assert "может стать дешевле" in hint["ru"] and "арзаныраҡ булыуы мөмкин" in hint["ba"]
+    assert str(body["pickup_fee"]) in hint["ru"] and str(body["pickup_fee"]) in hint["ba"]
     # Никакой личности: сосед не должен по подсказке вычислить, кто именно едет.
     for leak in ("driver", "order_id", "from", "phone", "name"):
         assert leak not in hint
+
+
+@pytest.mark.parametrize("reason", ["expired", "at_eta", "scheduled"])
+def test_wait_hint_does_not_offer_nearby_car_with_unusable_eta(
+    client, user_factory, fake_redis, monkeypatch, request, reason,
+):
+    # The integration DB is shared across tests. Give each case its own pickup
+    # area so a previous synthetic trip cannot supply the hint.
+    offset = {"expired": 1.21, "at_eta": 1.63, "scheduled": 2.05}[reason]
+    origin = _north_of(ORIG, offset)
+    monkeypatch.setattr(settings, "pickup_wait_radius_km", 0.1)
+    driver = _driver_at(client, user_factory, _north_of(origin, 6.0), "InboundDriver")
+    rider = user_factory("InboundRider")
+    resp = client.post("/instant/orders", headers=rider["auth"],
+                       json=_order_body(frm=_north_of(origin, 6.0), to=origin))
+    assert resp.status_code == 200, resp.text
+    oid = resp.json()["id"]
+
+    def retire_fixture():
+        # Leave no active inbound trip for later estimate tests.
+        with Session(engine) as session:
+            order = session.get(InstantOrder, oid)
+            order.status = InstantOrderStatus.cancelled
+            session.commit()
+
+    request.addfinalizer(retire_fixture)
+    for step in ("accept", "arrived", "onboard"):
+        assert client.post(f"/instant/orders/{oid}/{step}", headers=driver["auth"]).status_code == 200
+
+    _driver_at(client, user_factory, _north_of(origin, 9.0), "FarPickupDriver")
+    neighbour = user_factory("InboundNeighbour")
+    now = utcnow()
+    monkeypatch.setattr(isv, "utcnow", lambda: now)
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        order.eta_min = 12.0
+        order.onboard_at = now - timedelta(minutes=5)
+        session.commit()
+
+    fresh = _estimate(client, neighbour, frm=origin)
+    assert fresh["pickup_fee"] > 0
+    assert fresh["pickup_wait_hint"]["minutes"] == 7
+    assert "7" in fresh["pickup_wait_hint"]["ru"] and "7" in fresh["pickup_wait_hint"]["ba"]
+    params = {}
+    if reason == "scheduled":
+        params["scheduled_at"] = (now + timedelta(hours=1)).isoformat()
+    else:
+        with Session(engine) as session:
+            order = session.get(InstantOrder, oid)
+            order.onboard_at = now - timedelta(minutes=20 if reason == "expired" else 12)
+            session.commit()
+    body = _estimate(client, neighbour, frm=origin, **params)
+    assert body["pickup_fee"] == fresh["pickup_fee"]
+    assert body["price"] == sum(body[k] for k in ("ride_price", "pickup_fee", "options_fee", "weather_fee"))
+    if reason == "scheduled":
+        assert body["price_locked_sec"] == 0
+    else:
+        assert body["price"] == fresh["price"]
+    assert body["pickup_wait_hint"] is None
+
+
+@pytest.mark.parametrize("category", ["comfort", "business"])
+@pytest.mark.parametrize(
+    ("case", "minutes"),
+    [("wrong_class", None), ("disabled", None), ("unknown_driver", None),
+     ("no_profile", None), ("offline", None), ("mixed", 7), ("legacy", 7)],
+)
+def test_wait_hint_uses_inbound_drivers_enabled_classes(
+    client, user_factory, fake_redis, monkeypatch, request, case, minutes, category,
+):
+    # Keep the data local to this pickup, even though other tests share the DB.
+    offsets = ["wrong_class", "disabled", "unknown_driver", "no_profile", "mixed", "legacy", "offline"]
+    origin = _north_of(ORIG, 2.5 + offsets.index(case) * 0.28)
+    monkeypatch.setattr(settings, "pickup_wait_radius_km", 0.1)
+    _driver_at(client, user_factory, _north_of(origin, 9), "FarClassPickup")
+    passenger = user_factory("EstimateClassPassenger")
+    rider = user_factory("InboundClassRider")
+
+    now = utcnow()
+    monkeypatch.setattr(isv, "utcnow", lambda: now)
+
+    def add_inbound(destination, eta, available="", enabled="", legacy=None, driver_exists=True):
+        driver_id = (
+            user_factory("InboundClassDriver", role=UserRole.driver)["id"]
+            if driver_exists else None
+        )
+        with Session(engine) as session:
+            if driver_id is not None:
+                session.add(DriverProfile(
+                    user_id=driver_id, online=case != "offline", car_classes_available=available,
+                    car_classes_enabled=enabled, car_class=legacy,
+                ))
+            row = InstantOrder(
+                passenger_id=rider["id"], driver_id=driver_id,
+                from_lat=DEST[0], from_lng=DEST[1],
+                to_lat=destination[0], to_lng=destination[1],
+                category="standard", status=InstantOrderStatus.onboard,
+                onboard_at=now, eta_min=eta,
+            )
+            session.add(row)
+            session.commit()
+            order_id = row.id
+
+        def retire():
+            with Session(engine) as session:
+                session.get(InstantOrder, order_id).status = InstantOrderStatus.cancelled
+                session.commit()
+        request.addfinalizer(retire)
+        return order_id
+
+    without_inbound = _estimate(client, passenger, frm=origin, category=category)
+    assert without_inbound["pickup_fee"] > 0
+    assert without_inbound["pickup_wait_hint"] is None
+
+    primary = add_inbound(
+        origin, 7 if case == "legacy" else 2,
+        available=f"economy,{category}" if case == "disabled" else "",
+        enabled="economy" if case == "disabled" else "",
+        legacy=category if case in {"legacy", "offline"} else None,
+        driver_exists=case not in {"unknown_driver", "no_profile"},
+    )
+    if case == "no_profile":
+        # A user ID alone proves nothing about vehicle capabilities.
+        with Session(engine) as session:
+            assert session.exec(
+                select(DriverProfile).where(DriverProfile.user_id == rider["id"])
+            ).first() is None
+            session.get(InstantOrder, primary).driver_id = rider["id"]
+            session.commit()
+    if case == "wrong_class":
+        # Previous passengers' fares are not evidence of the current profile.
+        with Session(engine) as session:
+            session.get(InstantOrder, primary).category = category
+            session.commit()
+    if case == "mixed":
+        # A nearby Economy and a suitable but too distant car can be faster;
+        # only the slower qualifying car near this pickup should count.
+        add_inbound(_north_of(origin, 0.3), 1, category, category)
+        add_inbound(origin, 7, f"economy,{category}", category)
+
+    body = _estimate(client, passenger, frm=origin, category=category)
+    for key in ("price", "pickup_fee", "ride_price", "options_fee", "weather_fee", "tariff_id"):
+        assert body[key] == without_inbound[key], key
+    hint = body["pickup_wait_hint"]
+    if minutes is None:
+        assert hint is None, hint
+    else:
+        assert hint["minutes"] == minutes
+        assert hint["save_rub"] == body["pickup_fee"]
+        assert set(hint) == {"minutes", "save_rub", "ru", "ba"}
+        assert str(minutes) in hint["ru"] and str(minutes) in hint["ba"]
 
 
 def test_wait_hint_ignores_cars_that_are_leaving(client, user_factory, fake_redis):

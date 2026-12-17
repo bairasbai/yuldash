@@ -307,7 +307,7 @@ private fun formatTaxiMultiplier(value: Double): String =
 
 /** Прозрачная расшифровка серверной цены: клиент только показывает факторы и не считает цену. */
 @Composable
-private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
+internal fun TaxiPricingBreakdown(estimate: InstantEstimateDto?, showPickupMinutes: Boolean) {
     if (estimate == null || estimate.pricingVersion != "v2") return
     Card(
         colors = CardDefaults.cardColors(containerColor = CanonSurface),
@@ -351,14 +351,14 @@ private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
                             parts.joinToString(" + "),
                             color = CanonMuted, fontSize = 12.sp,
                         )
-                        // Водителю по пути — дорога к пассажиру вдвое дешевле. Показываем
+                        // Водителю по пути — называем фактическую скидку. Показываем
                         // зелёным и со старой цифрой: выгоду надо назвать, иначе человек
                         // видит просто другое число и не понимает, что сэкономил.
                         if (estimate.pickupEnroute && estimate.pickupFullFee > estimate.pickupFee) {
                             Text(
                                 appText(
-                                    "Водителю по пути — дорога вдвое дешевле, было бы ${estimate.pickupFullFee} ₽",
-                                    "Йөрөтөүсегә юл ыңғайы — юл ике тапҡыр арзаныраҡ, ${estimate.pickupFullFee} һум булыр ине",
+                                    "Водителю по пути: ${estimate.pickupFee} ₽ вместо ${estimate.pickupFullFee} ₽",
+                                    "Йөрөтөүсегә юл ыңғайы: ${estimate.pickupFullFee} һум урынына ${estimate.pickupFee} һум",
                                 ),
                                 color = CanonGreen2, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             )
@@ -416,10 +416,9 @@ private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
                 }
             }
 
-            // «Сюда уже едет машина — подождёшь, и за подачу платить не придётся».
-            // Это не реклама ожидания: подсказка появляется, только когда человеку реально
-            // есть что сэкономить, и всегда с суммой, чтобы решение было его.
-            if (estimate.pickupWaitMinutes > 0 && estimate.pickupWaitRu.isNotBlank()) {
+            // Подсказка о возможной экономии использует тот же свежий прогноз без фильтров,
+            // что и минуты подачи. Она не подтверждает, что машина сможет взять заказ.
+            if (showPickupMinutes && estimate.pickupWaitMinutes > 0 && estimate.pickupWaitRu.isNotBlank()) {
                 Surface(shape = CanonItemShape, color = CanonPoolingBg) {
                     Row(
                         Modifier.fillMaxWidth().padding(CanonSpace.md),
@@ -2848,7 +2847,7 @@ private fun InstantDestinationPicker(
                     TaxiPromoSavingsCard(estimate)
                     // Pricing v2 приходит только с сервера: клиент показывает
                     // базу, факторы и общий потолок, но не пересчитывает сумму сам.
-                    TaxiPricingBreakdown(estimate)
+                    TaxiPricingBreakdown(estimate, showPickupMinutes)
                     estimate?.let { оценка ->
                         // Соскользнувший по карте палец — самая дорогая ошибка пассажира: заказ
                         // Баймак → Владивосток формально корректен, просто человек ткнул не туда.
@@ -2860,50 +2859,6 @@ private fun InstantDestinationPicker(
                                     "Был алыҫ сәфәр — ${оценка.distanceKm.toInt()} км. Б нөктәһен карталан тикшер.",
                                 ),
                                 color = CanonWarn, style = CanonMicro,
-                            )
-                        }
-                        // Пока человек думает, цена не вырастет. Сказать об этом надо ЗДЕСЬ:
-                        // молчаливая заморозка не успокаивает — она успокаивает только названная.
-                        // 0 секунд = заморозка выключена или Redis недоступен, тогда молчим.
-                        // На предзаказе не обещаем: там цена считается на ВРЕМЯ ПОДАЧИ и честно
-                        // уточняется при подаче — обещать «не вырастет» значит соврать.
-                        if (оценка.priceLockedSec > 0 && scheduledAtMs == null) {
-                            val минут = (оценка.priceLockedSec + 59) / 60
-                            Text(
-                                appText(
-                                    "Цена закреплена на $минут ${pluralMinutesRu(минут)} — пока думаешь, не вырастет",
-                                    "Хаҡ $минут минутҡа беркетелгән — уйлағанда артмай",
-                                ),
-                                color = CanonGreen2, style = CanonMicro,
-                            )
-                        }
-                    }
-                    estimate?.let { оценка ->
-                        // Соскользнувший по карте палец — самая дорогая ошибка пассажира: заказ
-                        // Баймак → Владивосток формально корректен, просто человек ткнул не туда.
-                        // Расстояние мы уже ограничиваем сверху, но и внутри лимита стоит спросить.
-                        if (оценка.distanceKm >= 100) {
-                            Text(
-                                appText(
-                                    "Это дальняя поездка — ${оценка.distanceKm.toInt()} км. Проверь точку Б на карте.",
-                                    "Был алыҫ сәфәр — ${оценка.distanceKm.toInt()} км. Б нөктәһен карталан тикшер.",
-                                ),
-                                color = CanonWarn, style = CanonMicro,
-                            )
-                        }
-                        // Пока человек думает, цена не вырастет. Сказать об этом надо ЗДЕСЬ:
-                        // молчаливая заморозка не успокаивает — она успокаивает только названная.
-                        // 0 секунд = заморозка выключена или Redis недоступен, тогда молчим.
-                        // На предзаказе не обещаем: там цена считается на ВРЕМЯ ПОДАЧИ и честно
-                        // уточняется при подаче — обещать «не вырастет» значит соврать.
-                        if (оценка.priceLockedSec > 0 && scheduledAtMs == null) {
-                            val минут = (оценка.priceLockedSec + 59) / 60
-                            Text(
-                                appText(
-                                    "Цена закреплена на $минут ${pluralMinutesRu(минут)} — пока думаешь, не вырастет",
-                                    "Хаҡ $минут минутҡа беркетелгән — уйлағанда артмай",
-                                ),
-                                color = CanonGreen2, style = CanonMicro,
                             )
                         }
                     }
@@ -6734,7 +6689,7 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             )
         )
         if (order.pickupEnroute) add(
-            appText("Тебе по пути — надбавка за подачу половинная", "Юл ыңғайы — килеп алыу өҫтәмәһе яртылаш")
+            appText("Тебе по пути", "Юл ыңғайы")
         )
         if (order.weatherFeeKop > 0) add(
             appText(

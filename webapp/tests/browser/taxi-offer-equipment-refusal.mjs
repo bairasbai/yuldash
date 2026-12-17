@@ -77,6 +77,7 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
       price_estimate: 500 + knownFee / 100, driver_gross_kop: 50000 + knownFee,
       driver_net_kop: 48500 + knownFee, driver_fee_kop: 1500, driver_fee_percent: 3,
       pickup_pending: priceCase === "pending", pickup_fee_kop: knownFee,
+      pickup_enroute: priceCase === "known_fee",
       promo_discount_kop: promo, passenger_price_kop: 50000 + knownFee - promo,
     });
   }
@@ -132,6 +133,10 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
     const dialog = page.getByRole("dialog", { name: title, exact: true });
     if (priceCase) {
       const body = await dialog.innerText();
+      if (priceCase === "known_fee") {
+        assert.ok(body.includes(lang === "ru" ? "Тебе по пути" : "Юл ыңғайы"));
+        assert.doesNotMatch(body, /половинная|вдвое|яртылаш|ике тапҡыр/i);
+      }
       const acceptButton = dialog.getByRole("button", { name: accept, exact: true });
       const descriptionId = await acceptButton.getAttribute("aria-describedby");
       if (withStopsAndInset) {

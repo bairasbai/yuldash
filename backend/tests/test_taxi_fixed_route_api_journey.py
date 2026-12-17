@@ -19,7 +19,8 @@ def _assert_disposable_db():
     url = engine.url
     if engine.dialect.name == "sqlite":
         isolated = Path(tempfile.gettempdir()) / f"yuldash_test_{os.getpid()}.db"
-        if url.database != str(isolated):
+        # conftest formats the same pytest-owned filename with forward slashes on Windows.
+        if url.database not in (str(isolated), isolated.as_posix()):
             pytest.skip("pytest-owned SQLite file required")
         return
     if not (os.environ.get("AUDIT_PG_CI_SERVICE") == "1"
