@@ -8,6 +8,18 @@
 """
 
 
+def test_local_journey_users_are_distinct_even_if_random_draws_repeat(monkeypatch):
+    from types import SimpleNamespace
+
+    from . import conftest as journeys
+
+    monkeypatch.setattr(journeys, "LIVE_URL", "")
+    # Подмена только в тестовой фабрике. Генератор кодов входа приложения не затрагиваем.
+    monkeypatch.setattr(journeys, "secrets", SimpleNamespace(choice=lambda digits: digits[0], randbelow=lambda n: 0))
+    assert journeys.Kit.new_phone() != journeys.Kit.new_phone()
+    assert journeys.Kit.new_tg_id() != journeys.Kit.new_tg_id()
+
+
 def test_guest_finds_ride_logs_in_returns_to_booking_and_logs_out(api, kit):
     # Водитель уже опубликовал рейс (его путь — PATH-03).
     driver = kit.login("Ильдар Водитель")

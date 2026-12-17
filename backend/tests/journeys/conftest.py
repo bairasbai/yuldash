@@ -23,6 +23,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import count
 
 import httpx
 import pytest
@@ -53,12 +54,22 @@ class Person:
         return {"Authorization": f"Bearer {self.access}", "X-Device-Id": self.device}
 
 
+# У TestClient общая база на весь прогон. Выделяем каждому новому участнику
+# свой номер и Telegram ID, включая разные экземпляры Kit и роли.
+_local_phones = count(1)
+_local_tg_ids = count(9_900_000_001)
+
+
 def _phone() -> str:
-    # +7 999 ххх-хх-хх: случайный хвост — повторный прогон на той же базе не встретит «свой» номер.
+    if not LIVE_URL:
+        return f"+7995{next(_local_phones):07d}"
+    # Живой стенд может сохранять аккаунты между прогонами.
     return "+7999" + "".join(secrets.choice("0123456789") for _ in range(7))
 
 
 def _tg_id() -> int:
+    if not LIVE_URL:
+        return next(_local_tg_ids)
     return 7_000_000_000 + secrets.randbelow(900_000_000)
 
 
