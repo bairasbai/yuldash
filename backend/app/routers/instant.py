@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, UUID4
 from sqlalchemy import case, update
 from sqlmodel import Session, select
 
@@ -24,6 +24,7 @@ from ..security import current_user, require_telegram_admin
 from ..timeutil import utcnow
 from .referral import reward_driver_referral
 from .. import car_class
+from .. import taxi_attempts
 from .. import rating_service
 from ..rating_service import guard_rating_window
 from .. import debt as debt_mod
@@ -425,12 +426,51 @@ def estimate(body: EstimateIn, user: User = Depends(current_user), session: Sess
 
 
 # ------------------------------ заказ ------------------------------
+class AttemptKey(BaseModel):
+    request_key: UUID4
+
+
+class AttemptOrderIn(OrderIn):
+    request_key: UUID4
+
+
+@router.post("/instant/orders/result/v1")
+def attempt_result(body: AttemptKey, response: Response, user: User = Depends(current_user),
+                   session: Session = Depends(get_session)):
+    response.headers["Cache-Control"] = "no-store"
+    return taxi_attempts.result(session, user.id, str(body.request_key), close=False)
+
+
+@router.post("/instant/orders/close-attempt/v1")
+def close_attempt(body: AttemptKey, response: Response, user: User = Depends(current_user),
+                  session: Session = Depends(get_session)):
+    """Закрываем только неотправленную попытку, существующий заказ не отменяем."""
+    response.headers["Cache-Control"] = "no-store"
+    return taxi_attempts.result(session, user.id, str(body.request_key), close=True)
+
+
+@router.post("/instant/orders/attempt/v1")
+def create_attempt(body: AttemptOrderIn, response: Response, user: User = Depends(current_user),
+                   session: Session = Depends(get_session)):
+    response.headers["Cache-Control"] = "no-store"
+    return _create_now(body, user, session, str(body.request_key))
+
+
 @router.post("/instant/orders")
 def create_order(body: OrderIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
+    return _create_now(body, user, session)
+
+
+def _create_now(body: OrderIn, user: User, session: Session, key: str | None = None):
     """Создать быстрый заказ: сервер считает цену → matcher ищет и предлагает ближайшему водителю.
     Нет свободных/нет Redis → заказ сразу expired («рядом никого»), но запрос не падает.
     Сурж фиксируется на заказе (price_estimate уже с ним). Страйки (§5, Модель А):
     ≥3 платные отмены/no-show за 7 дней → такси-заказы на паузе 24 ч (попутка работает)."""
+    digest = taxi_attempts.fingerprint(body) if key else None
+    if key:
+        prior = taxi_attempts.replay(session, user.id, key, digest)
+        if prior is not None:
+            return isv.order_payload(session, prior, user)
     ensure_active(session, user.id)   # пауза лестницы «Справедливости» (§2) блокирует новый заказ
     _guard_taxi_available(session, body.from_lat, body.from_lng)   # пассажиру — только гейт (a)
     # Страйки §5 + resolved-жалобы no_show/unpaid/damage §9 — общий счётчик (попутка работает).
@@ -452,7 +492,13 @@ def create_order(body: OrderIn, user: User = Depends(current_user), session: Ses
     # Не даём плодить параллельные активные заказы одному пассажиру (двойной тап/спам).
     # Лочим строку пассажира → два одновременных POST сериализуются: первый создаёт заказ,
     # второй под локом видит existing и возвращает его (без row-lock оба проходили SELECT→INSERT).
-    session.exec(select(User).where(User.id == user.id).with_for_update()).first()
+    taxi_attempts.lock_passenger(session, user.id)
+    attempt = None
+    if key:
+        if not taxi_attempts.reserve(session, user.id, key, digest):
+            prior = taxi_attempts.replay(session, user.id, key, digest)
+            return isv.order_payload(session, prior, user)
+        attempt = taxi_attempts.read(session, user.id, key)
     # «Заказать заново» из очереди «подожду машину». Заказ в очереди лежит в статусе `expired`
     # с живым `wait_until` — воркер по нему продолжает искать, но в список активных ниже он
     # не попадает (статус-то терминальный), и анти-дубль его не видел. Человек получал ВТОРОЙ
@@ -474,6 +520,8 @@ def create_order(body: OrderIn, user: User = Depends(current_user), session: Ses
     ).first()
     if existing:
         # Сохраняем очистку очереди, удержав lock до проверки активного заказа.
+        if attempt is not None:
+            attempt.order_id = existing.id
         session.commit()
         return isv.order_payload(session, existing, user)
     order = InstantOrder(
@@ -502,6 +550,9 @@ def create_order(body: OrderIn, user: User = Depends(current_user), session: Ses
         women_only=bool(body.women_only),
     )
     session.add(order)
+    if attempt is not None:
+        session.flush()
+        attempt.order_id = order.id
     session.commit()
     session.refresh(order)
     # Помечаем контакты в комментарии и адресах ДО отправки оффера, но ПОСЛЕ сохранения заказа:

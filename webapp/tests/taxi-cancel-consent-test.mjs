@@ -10,6 +10,7 @@ const { usePassengerCancellation, ApiError, declineDestination, cancelPassengerO
   [/\/client$/, `
     export class ApiError extends Error { constructor(status) { super(); this.status = status; } }
     export const getSessionGeneration = () => globalThis.__cancel.generation;
+    export const getAccountSession = () => null, isAccountSession = () => false;
     export const apiPost = (...args) => globalThis.__cancel.post(...args);
     export const apiGet = (...args) => globalThis.__cancel.get(...args);
   `],

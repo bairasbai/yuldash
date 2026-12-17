@@ -44,6 +44,9 @@ async function run(lang, scenario) {
         `,
         // Stub every imported API so an unexpected call fails without touching a service.
         "/api/instant": `
+          export const pendingTaxiAttempt = () => null;
+          export const acknowledgeTaxiAttempt = () => {};
+          export class TaxiAttemptUnknown extends Error {}
           export const instantEstimate = input => globalThis.__taxiQuote.estimate(input);
           export const createInstantOrder = body => globalThis.__taxiQuote.order(body);
           export const createScheduledOrder = body => globalThis.__taxiQuote.schedule(body);
@@ -81,7 +84,8 @@ await checks.test("Нет расчёта — нет POST; нулевая цен�
     requests[0].resolve(quote(0));
     await view.settle();
     assert.equal(cta().props.disabled, false);
-    await cta().props.onClick();
+    const submit = cta().props.onClick;
+    await Promise.all([submit(), submit()]);
     assert.equal(orders.length, 1);
     assert.equal(orders[0].from_text, requests[0].input.from_text);
   }));

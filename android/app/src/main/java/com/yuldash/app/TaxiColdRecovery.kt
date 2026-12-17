@@ -63,12 +63,11 @@ internal suspend fun readColdTaxi(generation: Long, owner: Int, embeddedTaxi: Bo
     // Встроенное такси уже читает mine и само показывает повтор при потере связи.
     if (driver.destination != null || embeddedTaxi) return driver
     val orders = withTimeoutOrNull(BOOT_BUDGET_MS) {
-        ApiClient.getMyInstantOrders(expectedGeneration = generation, activeFirst = true)
+        ApiClient.restoreTaxiOrder(generation)
     }
     if (!sameOwner()) return ColdTaxiRead()
-    val list = orders?.getOrNull() ?: return ColdTaxiRead(retry = driver.retry || orders.temporaryFailure())
-    val order = list.firstOrNull { it.isActive || it.isSearching || (it.isTerminal && it.isWaitingQueue) }
-        ?: return driver
+    if (orders == null || orders.isFailure) return ColdTaxiRead(retry = driver.retry || orders.temporaryFailure())
+    val order = orders.getOrNull()?.order ?: return driver
     if (order.role != "passenger" || order.id <= 0 ||
         (order.passengerId != null && order.passengerId != owner)) return ColdTaxiRead()
     return ColdTaxiRead(ColdTaxiDestination(Screen.InstantOrder, order.id))

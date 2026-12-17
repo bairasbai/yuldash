@@ -165,6 +165,7 @@ import com.yuldash.app.data.GeocoderClient
 import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.TaxiOrderAttempt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -1535,6 +1536,10 @@ private fun InstantOrderContent(
     val scope = rememberCoroutineScope()
     val loggedIn = ApiClient.isCurrentSession(generation)
     var order by remember { mutableStateOf<InstantOrderDto?>(null) }
+    fun receive(delivery: TaxiOrderAttempt.Delivery?) {
+        order = delivery?.order
+        if (delivery != null) scope.launch { delivery.acknowledge() }
+    }
     // Предзаказ «на время» создан → сохраняем только поля подтверждения. DTO в Bundle
     // не кладём, а минимальный receipt переживает recreation и не допускает повторный заказ.
     var scheduledConfirmId by rememberSaveable { mutableStateOf(0) }
@@ -1652,19 +1657,14 @@ private fun InstantOrderContent(
         restoreError = false
         val lat = LocationPrefs.lastLat ?: InstantDefaultPoint.latitude
         val lng = LocationPrefs.lastLng ?: InstantDefaultPoint.longitude
-        // Два независимых запроса — параллельно, а не друг за другом. Последовательно они складывали
-        // свои ожидания: у каждого таймаут 15с и до трёх попыток с паузами, то есть экран мог честно
-        // «грузиться» больше минуты, показывая всё это время скелетон.
-        //
-        // И общий бюджет на первую загрузку: что бы ни случилось с сетью, экран обязан выйти из
-        // загрузки и сказать человеку правду. Вечная «загрузка» — это не состояние, это тупик:
-        // человек на морозе не понимает, ждать ему или закрывать приложение.
+        // Общий бюджет для двух параллельных запросов. UUID подтверждаем только после принятия
+        // заказа экраном, чтобы тайм-аут доступности не потерял результат другого запроса.
         val restored = withTimeoutOrNull(BOOT_BUDGET_MS) {
             coroutineScope {
                 // Доступность: сеть упала → решает общий флаг (taxiOffByFlag); сервер всё равно гейтит.
                 val availabilityJob = async { ApiClient.getTaxiAvailability(lat, lng) }
                 // А вот список заказов важен: не загрузился — НЕ роняем в пикер молча, вдруг есть живой заказ.
-                val ordersJob = async { ApiClient.getMyInstantOrders(limit = 5, expectedGeneration = generation, activeFirst = true) }
+                val ordersJob = async { ApiClient.restoreTaxiOrder(generation) }
                 availabilityJob.await().onSuccess { fresh ->
                     ApiClient.runIfCurrentSession(generation) {
                         if (TaxiNavigationState.isScreenOwner(generation, publisher)) availability = fresh
@@ -1679,10 +1679,7 @@ private fun InstantOrderContent(
                     // Не уложились в бюджет — это тоже сбой связи, показываем ошибку с «Повторить».
                     restored == null -> restoreError = true
                     else -> restored
-                        // Предзаказы (scheduled) сюда не тянем — они живут в «Моих предзаказах», а не как активный заказ.
-                        // isWaitingQueue: заказ формально expired, но человек нажал «Подожду машину» —
-                        // воркер ещё ищет, и такой заказ надо восстановить как живой.
-                        .onSuccess { list -> order = list.firstOrNull { (!it.isTerminal || it.isWaitingQueue) && !it.isScheduled } }
+                        .onSuccess { receive(it) }
                         .onFailure { restoreError = true }
                 }
                 checking = false
@@ -1834,7 +1831,7 @@ private fun InstantOrderContent(
                         generation = generation,
                         isCurrentParent = ::isCurrentPicker,
                         onOrderCreated = { created ->
-                            ApiClient.runIfCurrentSession(generation) { if (isCurrentPicker()) order = created }
+                            ApiClient.runIfCurrentSession(generation) { if (isCurrentPicker()) receive(created) }
                         },
                         onSavedPlaces = onSavedPlaces,
                         embedded = embedded,
@@ -2199,7 +2196,7 @@ private fun InstantAddressResults(
 private fun InstantDestinationPicker(
     generation: Long,
     isCurrentParent: () -> Boolean,
-    onOrderCreated: (InstantOrderDto) -> Unit,
+    onOrderCreated: (TaxiOrderAttempt.Delivery) -> Unit,
     onScheduled: (InstantOrderDto) -> Unit = {},
     onSavedPlaces: () -> Unit = {},
     // Экран встроен в хаб (под ним своя нижняя панель) или открыт отдельно. От этого зависит,
@@ -2300,6 +2297,7 @@ private fun InstantDestinationPicker(
     // Строки для колбэков (вне composition appText звать нельзя) — считаем заранее.
     val estimateFailMsg = appText("Не удалось оценить цену", "Хаҡты баһалап булманы")
     val createFailMsg = appText("Не удалось создать заказ. Повтори.", "Заказ булманы. Ҡабатла.")
+    val verifyMsg = appText("Статус заказа неизвестен. Нажми ещё раз для проверки.", "Заказдың хәле билдәһеҙ. Тикшереү өсөн тағы баҫ.")
     val myPosText = appText("Моя позиция", "Минең урын")
     val mapPointText = appText("Точка на карте", "Картала нөктә")
     // Пока геокодер отвечает. Показываем не пустоту и не «Точка на карте»: человек должен
@@ -3126,7 +3124,8 @@ private fun InstantDestinationPicker(
                                                 }
                                             }
                                         }
-                                        .onFailure { error -> ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) errorText = (error as? ApiException)?.message ?: createFailMsg } }
+                                        .onFailure { error -> ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) errorText =
+                                            if (error is com.yuldash.app.data.TaxiOrderAttempt.Unresolved) verifyMsg else (error as? ApiException)?.message ?: createFailMsg } }
                                 }
                                 if (isCurrentAction()) creating = false
                             }

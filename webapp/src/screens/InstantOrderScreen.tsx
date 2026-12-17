@@ -24,6 +24,9 @@ import {
   fetchTaxiAvailability,
   instantEstimate,
   createInstantOrder,
+  acknowledgeTaxiAttempt,
+  pendingTaxiAttempt,
+  TaxiAttemptUnknown,
   createScheduledOrder,
   fetchMyOrders,
   fetchInstantOrder,
@@ -171,6 +174,9 @@ export default function InstantOrderScreen() {
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
   const [ownerGeneration] = useState(getSessionGeneration);
+  useEffect(() => {
+    if (view === "tracking" && order) acknowledgeTaxiAttempt(order);
+  }, [order, view]);
 
   // Как в Android: во время поиска и самой поездки нижние вкладки уходят, чтобы
   // случайный тап не выбросил человека из критического сценария.
@@ -193,8 +199,10 @@ export default function InstantOrderScreen() {
 
   // ---------------- boot: гео → доступность → восстановление активного ----------------
   const boot = useCallback(() => {
+    if (getSessionGeneration() !== ownerGeneration) return;
     setView("boot");
     const proceed = (pt: GeoPoint | null) => {
+      if (getSessionGeneration() !== ownerGeneration) return;
       if (pt) {
         const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
         setFrom(origin);
@@ -212,6 +220,7 @@ export default function InstantOrderScreen() {
       // Сначала — есть ли уже живой заказ (восстановление экрана).
       fetchMyOrders(5, undefined, true)
         .then((list) => {
+          if (getSessionGeneration() !== ownerGeneration) return;
           const live = list.find(passengerOrderIsActive);
           if (live) {
             setOrder(live);
@@ -226,6 +235,7 @@ export default function InstantOrderScreen() {
     const checkAvailability = (pt: GeoPoint | null) => {
       fetchTaxiAvailability(pt?.lat, pt?.lng)
         .then((av) => {
+          if (getSessionGeneration() !== ownerGeneration) return;
           if (av.enabled) setView("compose");
           else {
             setGateMsg(av.message);
@@ -242,6 +252,19 @@ export default function InstantOrderScreen() {
         });
     };
 
+    const pending = pendingTaxiAttempt();
+    if (pending) {
+      pending.then(restored => {
+        if (ownerGeneration !== getSessionGeneration()) return;
+        if (restored) {
+          setOrder(restored);
+          setView("tracking");
+        } else proceed(null);
+      }).catch(() => {
+        if (ownerGeneration === getSessionGeneration()) setView("error");
+      });
+      return;
+    }
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (p) => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
@@ -251,7 +274,7 @@ export default function InstantOrderScreen() {
     } else {
       proceed(null);
     }
-  }, [appText]);
+  }, [appText, ownerGeneration]);
 
   useEffect(() => {
     boot();
@@ -386,9 +409,12 @@ export default function InstantOrderScreen() {
       setFrom={setFrom}
       setTo={setTo}
       onOrdered={(o) => {
+        if (getSessionGeneration() !== ownerGeneration) return;
         setOrder(o);
         setView("tracking");
       }}
+      onUnknown={() => setView("error")}
+      ownerGeneration={ownerGeneration}
       onScheduled={() => navigate("/scheduled")}
     />
   );
@@ -403,6 +429,8 @@ export function ComposeView({
   setFrom,
   setTo,
   onOrdered,
+  onUnknown,
+  ownerGeneration,
   onScheduled,
 }: {
   from: Point | null;
@@ -410,6 +438,8 @@ export function ComposeView({
   setFrom: (p: Point | null) => void;
   setTo: (p: Point | null) => void;
   onOrdered: (o: InstantOrder) => void;
+  onUnknown?: () => void;
+  ownerGeneration?: string;
   onScheduled: () => void;
 }) {
   const { appText, lang } = useLang();
@@ -433,6 +463,7 @@ export function ComposeView({
   const [when, setWhen] = useState<"now" | "later">("now");
   const [schedAt, setSchedAt] = useState("");
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
 
   // «Как меня найти» — свёрнуто по умолчанию: большинству хватает адреса,
   // а кому нужно — там подъезд, ориентир и заказ для другого человека.
@@ -561,7 +592,9 @@ export function ComposeView({
   const canOrder = !!estimate && !classClosed(category) && !busy && (!roundTrip || estimate.round_trip_available === true);
 
   async function order() {
-    if (!canOrder || !quoteInput) return;
+    if (!canOrder || !quoteInput || submitting.current) return;
+    if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     // Начало заказа такси — без координат/адресов, только безопасный контекст.
@@ -584,10 +617,17 @@ export function ComposeView({
         onScheduled();
       } else {
         const o = await createInstantOrder(body);
+        if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
         track("instant_order_create", { category });
         onOrdered(o);
       }
     } catch (e) {
+      if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
+      if (e instanceof TaxiAttemptUnknown && onUnknown) {
+        onUnknown();
+        return;
+      }
+      submitting.current = false;
       setError(
         e instanceof ApiError && e.message
           ? e.message

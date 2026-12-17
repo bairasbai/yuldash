@@ -566,11 +566,9 @@ object ApiClient {
 
     /** Also used after a startup auth reset, once both offline stores have been initialized. */
     private fun clearAssociatedPersonalData(snapshotReset: Boolean = false) {
-        // Ящиков настроек на диске несколько, и раньше выход ходил только в тот, где лежит токен
-        // (волна 109). В остальных оставались «я вожу», номер брони и номера посылок — а по двум
-        // последним фоновый сервис умеет ВОСКРЕСНУТЬ и снова начать слать GPS уже под новым
-        // владельцем телефона. Адрес каждого ключа теперь записан в `SessionKeys.CLEARED_BY_FILE`.
+        // Выход очищает также маркеры отправки и настройки фоновых сервисов.
         appCtx?.let { ctx ->
+            TaxiOrderAttempt.clearOnLogout(ctx)
             OfflineLegacyStores.clear(ctx)
             SessionKeys.CLEARED_BY_FILE.forEach { (file, keys) ->
                 if (file == SessionKeys.MAIN_PREFS) return@forEach   // основной ящик закрыт выше
@@ -2840,7 +2838,7 @@ object ApiClient {
             .map { it.optString("payment_method").ifBlank { "negotiate" } }
             .onSuccess { Analytics.log("instant_payment_$method") }
 
-    suspend fun createInstantOrder(
+    internal suspend fun createInstantOrder(
         fromLat: Double, fromLng: Double, toLat: Double, toLng: Double,
         fromText: String = "", toText: String = "", category: String = "standard",
         comment: String = "", entrance: String = "", forName: String = "", forPhone: String = "",
@@ -2850,26 +2848,25 @@ object ApiClient {
         stops: List<TaxiStop> = emptyList(),
         paymentMethod: String = "",
         expectedGeneration: Long? = null,
-    ): Result<InstantOrderDto> {
+    ): Result<TaxiOrderAttempt.Delivery> {
         val body = instantBody(fromLat, fromLng, toLat, toLng, fromText, toText, category,
             roundTrip, returnWaitMin, stops)
-        // Опции салона (детское кресло по возрасту, коляска, собака-проводник, животное,
-        // большой багаж). Фильтр на сервере жёсткий: машину без кресла к такому заказу
-        // не подберут вообще — это и есть смысл галочки.
         if (options.isNotEmpty()) body.put("options", JSONArray(options))
-        // Пустые поля не шлём: сервер их и так примет, но лишний шум в теле запроса ни к чему.
         if (comment.isNotBlank()) body.put("comment", comment.take(300))
         if (entrance.isNotBlank()) body.put("entrance", entrance.take(60))
         if (forName.isNotBlank()) body.put("for_name", forName.take(120))
         if (forPhone.isNotBlank()) body.put("for_phone", forPhone.take(32))
-        // «Только женщина за рулём» — в попутках выбор был всегда, в такси появился
-        // аудитом 2026-08-06. Фильтр жёсткий: подмены не будет.
         if (womenOnly) body.put("women_only", true)
         // Чем рассчитаются. Пусто — сервер поставит «договоримся на месте», как было раньше.
         if (paymentMethod.isNotBlank()) body.put("payment_method", paymentMethod)
-        return call("POST", "/instant/orders", body, auth = true, expectedGeneration = expectedGeneration)
-            .map { it.toInstantOrderDto() }.onSuccess { Analytics.log("instant_order_create") }
+        return TaxiOrderAttempt.send(appCtx, expectedGeneration ?: queueSessionGeneration(), body)
     }
+
+    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long) =
+        call("POST", path, body, auth = true, expectedGeneration = generation, retryOnNetwork = false,
+            singleAttemptMutation = true, withoutAuthReplay = path == "/instant/orders/attempt/v1")
+    internal suspend fun restoreTaxiOrder(generation: Long) =
+        TaxiOrderAttempt.restore(appCtx, generation)
 
     /** Посчитать смену адреса, ничего не меняя. Человек должен увидеть цену ДО согласия. */
     suspend fun previewDestination(orderId: Int, lat: Double, lng: Double, text: String = "", expectedGeneration: Long? = null):

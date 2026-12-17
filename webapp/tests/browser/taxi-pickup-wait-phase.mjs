@@ -36,7 +36,12 @@ async function run(browser, lang, theme, scene) {
   };
   const writes = [];
   const polls = [];
+  const key = "c33cdd10-6ec9-4679-8b9d-34e3dee6ea22";
+  const recovery = [];
   try {
+    if (scene === "cold") await context.addInitScript(k => {
+      localStorage.setItem("yuldash.taxi.attempt.v1.19", k);
+    }, key);
     await context.addInitScript(({ lang, theme, token }) => {
       localStorage.setItem("yuldash.lang", lang);
       localStorage.setItem("yuldash.theme", theme);
@@ -52,6 +57,10 @@ async function run(browser, lang, theme, scene) {
       const method = request.method();
       if (!url.pathname.startsWith(api + "/")) return method === "GET" ? route.continue() : route.abort();
       const path = url.pathname.slice(api.length);
+      if (method === "POST" && path === "/instant/orders/close-attempt/v1") {
+        recovery.push(request.postDataJSON());
+        return route.fulfill({ json: { status: "committed", order_id: 42 } });
+      }
       if (path === "/me" || path === "/me/update") return route.fulfill({ json: { id: 19, role: "passenger", verified: true } });
       if (method === "GET" && path === "/instant/orders/mine") return route.fulfill({ json: [order] });
       if (method === "GET" && path === "/instant/orders/42") {
@@ -71,6 +80,11 @@ async function run(browser, lang, theme, scene) {
     const [expand, free, paid, aboard, fixedWait, rideOnly] = labels[lang];
     const grip = page.getByRole("button", { name: expand, exact: true });
     await grip.waitFor();
+    if (scene === "cold") {
+      assert.deepEqual(recovery, [{ request_key: key }]);
+      assert.equal(await page.evaluate(() => localStorage.getItem("yuldash.taxi.attempt.v1.19")), null);
+      assert.equal(polls[0], "onboard");
+    }
     await grip.press("Enter");
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.equal(await page.locator(".taxi-sheet-scaffold").getAttribute("data-stop"), "full");

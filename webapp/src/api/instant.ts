@@ -362,10 +362,7 @@ export function instantEstimate(body: EstimateInput): Promise<EstimateResult> {
   return apiPost<EstimateResult>("/instant/estimate", body);
 }
 
-/** POST /instant/orders — вызвать машину сейчас (created→searching→offered|expired). */
-export function createInstantOrder(body: OrderInput): Promise<InstantOrder> {
-  return apiPost<InstantOrder>("/instant/orders", body);
-}
+export { acknowledgeTaxiAttempt, createInstantOrder, pendingTaxiAttempt, TaxiAttemptUnknown } from "./taxiAttempt";
 
 /** POST /instant/schedule — предзаказ «на время» (статус scheduled). */
 export function createScheduledOrder(

@@ -52,7 +52,7 @@ class TaxiPassengerJourneyTest {
     @Before fun setup() {
         ApiClient.resetForTest()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
-        ApiClient.saveToken("local-taxi-passenger")
+        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
         LocationPrefs.lastLat = 54.735
         LocationPrefs.lastLng = 55.958
         LocationPrefs.sharingEnabled = false
@@ -78,7 +78,8 @@ class TaxiPassengerJourneyTest {
                                 "options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]
                             }""")
                         }
-                        path == "/instant/orders" && request.method == "POST" -> {
+                        path == "/instant/orders/close-attempt/v1" -> json("""{"status":"closed","order_id":null}""")
+                        path == "/instant/orders/attempt/v1" && request.method == "POST" -> {
                             creates.add(request.body.readUtf8())
                             if (rejectFirst && creates.size == 1) json("""{"detail":"Тестовый временный отказ заказа"}""", 503)
                             else json(order(), 201)
@@ -136,7 +137,9 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
         waitForText("Ищем машину")
         assertEquals(2, creates.size)
-        assertEquals(JSONObject(creates[0]).toString(), JSONObject(creates[1]).toString())
+        val requests = creates.map(::JSONObject)
+        assertTrue(requests[0].remove("request_key") != requests[1].remove("request_key"))
+        assertEquals(requests[0].toString(), requests[1].toString())
     }
 
     @Test fun scheduledQuoteDoesNotShowCurrentPickupMinutesRu() =
