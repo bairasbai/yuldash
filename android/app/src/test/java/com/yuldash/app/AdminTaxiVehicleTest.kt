@@ -45,13 +45,13 @@ class AdminTaxiVehicleTest {
         server.enqueue(
             MockResponse().setBody(
                 """[
-                    {"id":1,"review_version":"$version","vehicle":{
+                    {"id":1,"review_version":"$version","class_review_supported":true,"vehicle":{
                         "make":"Lada","model":"Vesta","color":"белый","year":null,"seats":4,
                         "ac":true,"sedan":true,"leather":false,"light_salon":true,
                         "classes":["economy","comfort"],"plate":"скрыт"
                     }},
                     {"id":2,"vehicle":null,"review_version":null},
-                    {"id":3}
+                    {"id":3,"class_review_supported":"true"}
                 ]""",
             ),
         )
@@ -60,6 +60,7 @@ class AdminTaxiVehicleTest {
         assertEquals("/admin/taxi-applications?status=all", requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path)
         val first = applications.first()
         assertEquals(version, first.reviewVersion)
+        assertTrue(first.classReviewSupported)
         val car = requireNotNull(first.vehicle)
         assertEquals("Lada", car.make)
         assertEquals("Vesta", car.model)
@@ -74,6 +75,7 @@ class AdminTaxiVehicleTest {
         applications.drop(1).forEach {
             assertNull(it.vehicle)
             assertNull(it.reviewVersion)
+            assertFalse(it.classReviewSupported)
         }
     }
 
@@ -88,7 +90,9 @@ class AdminTaxiVehicleTest {
         assertEquals(409, (conflict as? ApiException)?.status)
         val approve = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         assertEquals("/admin/taxi-applications/1/approve", approve.path)
-        assertEquals(version, JSONObject(approve.body.readUtf8()).getString("review_version"))
+        val versionedLegacy = JSONObject(approve.body.readUtf8())
+        assertEquals(version, versionedLegacy.getString("review_version"))
+        assertFalse(versionedLegacy.has("confirmed_classes"))
 
         ApiClient.adminRejectTaxiApplication(1, comment = "Комментарий", reviewVersion = version).getOrThrow()
         val reject = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
@@ -100,5 +104,25 @@ class AdminTaxiVehicleTest {
         ApiClient.adminApproveTaxiApplication(2).getOrThrow()
         val legacyApprove = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         assertFalse(JSONObject(legacyApprove.body.readUtf8()).has("review_version"))
+    }
+
+    @Test
+    fun driverApplicationSendsExplicitFalseForUncheckedVehicleFeatures() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            """{"id":1,"status":"pending","docs_expired":false,"osago_photo_required":false,
+                "inn":"123456789012","permit_number":"1234","birth_date":"1980-05-06","license_since_year":2010}""",
+        ))
+        ApiClient.applyTaxi(
+            inn = "123456789012", permitNumber = "1234", birthDate = "1980-05-06", licenseSinceYear = 2010,
+            permitPhotoUrl = "", osagoUrl = "", selfieUrl = "", criminalRecordUrl = "",
+            carAc = false, carSedan = false, carLeather = false, carLightSalon = false,
+        ).getOrThrow()
+
+        val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("/taxi/apply", request.path)
+        val body = JSONObject(request.body.readUtf8())
+        listOf("car_ac", "car_sedan", "car_leather", "car_light_salon").forEach {
+            assertEquals(false, body.get(it))
+        }
     }
 }

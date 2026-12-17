@@ -1,6 +1,7 @@
 package com.yuldash.app.data
 
 import java.io.IOException
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Заявка «Стать таксистом» (580-ФЗ). В админ-списке дополнительно приходят user_id/name/phone. */
@@ -43,6 +44,7 @@ data class TaxiApplicationDto(
     val invitedBy: String? = null,   // «кто пригласил» (доверие между своими) — только в админ-списке
     val vehicle: AdminTaxiVehicleDto? = null,
     val reviewVersion: String? = null,
+    val classReviewSupported: Boolean = false,
 )
 
 data class AdminTaxiVehicleDto(
@@ -57,6 +59,35 @@ data class AdminTaxiVehicleDto(
     val lightSalon: Boolean,
     val classes: List<String>,
 )
+
+data class AdminTaxiClassReview(
+    val confirmedClasses: List<String>,
+    val premiumVerified: Boolean,
+    val vehicleChanges: AdminTaxiVehicleChanges? = null,
+)
+
+data class AdminTaxiVehicleChanges(
+    val year: Int?,
+    val ac: Boolean?,
+    val sedan: Boolean?,
+    val leather: Boolean?,
+    val lightSalon: Boolean?,
+)
+
+internal fun adminTaxiApprovalBody(reviewVersion: String?, review: AdminTaxiClassReview?) =
+    JSONObject().put("review_version", reviewVersion).apply {
+        if (!reviewVersion.isNullOrBlank() && review != null) {
+            put("confirmed_classes", JSONArray(review.confirmedClasses))
+            if (review.premiumVerified) put("car_premium_verified", true)
+            review.vehicleChanges?.let {
+                put("car_year", it.year)
+                put("car_ac", it.ac)
+                put("car_sedan", it.sedan)
+                put("car_leather", it.leather)
+                put("car_light_salon", it.lightSalon)
+            }
+        }
+    }
 
 private fun JSONObject.toAdminTaxiVehicleDto() = AdminTaxiVehicleDto(
     make = optNullableString("make").orEmpty(),
@@ -105,6 +136,7 @@ internal fun JSONObject.toTaxiApplicationDto() = TaxiApplicationDto(
     invitedBy = if (isNull("invited_by")) null else optString("invited_by").ifBlank { null },
     vehicle = optJSONObject("vehicle")?.toAdminTaxiVehicleDto(),
     reviewVersion = optNullableString("review_version"),
+    classReviewSupported = opt("class_review_supported") == true,
 )
 
 internal fun JSONObject.toOwnTaxiApplicationDto(): TaxiApplicationDto {

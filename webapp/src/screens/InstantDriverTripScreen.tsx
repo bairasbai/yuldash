@@ -228,6 +228,8 @@ export default function InstantDriverTripScreen() {
   const [accepting, setAccepting] = useState(false);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
+  // Следующее предложение не должно наследовать причину отказа предыдущего.
+  useEffect(() => { if (offer?.id != null) setAcceptNote(""); }, [offer?.id]);
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
@@ -522,9 +524,10 @@ export default function InstantDriverTripScreen() {
     } catch (e) {
       const st = e instanceof ApiError ? e.status : -1;
       if (st === 409 || st === 410) {
-        // Гонку проиграли: заказ уже у другого. Говорим об этом и ждём следующий.
+        // Сервер различает истечение предложения и изменение условий допуска.
         setOffer(null);
-        setAcceptNote(appText("Заказ уже взял другой водитель", "Заказды башҡа йөрөтөүсе алды"));
+        setAcceptNote(e instanceof ApiError && e.message ? e.message :
+          appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел"));
         return "closed";
       } else {
         // Связь оборвалась. Оффер НЕ убираем: раньше он молча исчезал, и водитель
@@ -995,6 +998,7 @@ function DriverWaiting({
       header={
         stop === "peek" ? (
           <div className="tdw-head" key="compact">
+            {acceptNote && <p role="status">{acceptNote}</p>}
             <h1>{todayLine}</h1>
             <p>{shiftLine}</p>
             <small>{appText(`Зона: ${zoneName}`, `Зона: ${zoneName}`)}</small>
@@ -1027,7 +1031,7 @@ function DriverWaiting({
             </div>
           )}
           {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
-          {(endedNote || acceptNote) && (
+          {(endedNote || (acceptNote && stop !== "peek")) && (
             <p className="tdw-note" role="status">
               {acceptNote || endedNote}
             </p>

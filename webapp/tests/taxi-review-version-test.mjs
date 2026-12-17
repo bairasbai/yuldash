@@ -20,7 +20,7 @@ const result = await build({
     },
   }],
 });
-const { approveTaxiApp, rejectTaxiApp } = await import(
+const { approveTaxiApp, confirmTaxiClasses, rejectTaxiApp } = await import(
   "data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text).toString("base64")
 );
 const version = "a".repeat(64);
@@ -34,3 +34,26 @@ console.log("✓ Отклонение передаёт причину и вер�
 assert.deepEqual(await approveTaxiApp(17), [path + "approve", {}]);
 assert.deepEqual(await rejectTaxiApp(17, "Фото"), [path + "reject", { comment: "Фото" }]);
 console.log("✓ Ответ без версии совместим со старым сервером");
+
+assert.deepEqual(await confirmTaxiClasses(17, version, { confirmed_classes: [] }), [
+  path + "approve", { review_version: version, confirmed_classes: [] },
+]);
+console.log("✓ Только Эконом передаётся явным пустым списком подтверждённых классов");
+
+assert.deepEqual(await confirmTaxiClasses(17, version, {
+  confirmed_classes: ["comfort", "business", "minivan"],
+  car_premium_verified: true,
+  car_year: 2022,
+  car_ac: true,
+  car_light_salon: false,
+}), [
+  path + "approve", {
+    review_version: version,
+    confirmed_classes: ["comfort", "business", "minivan"],
+    car_premium_verified: true,
+    car_year: 2022,
+    car_ac: true,
+    car_light_salon: false,
+  },
+]);
+console.log("✓ Осмотр и изменённые сведения передаются вместе с решением, включая явное false");

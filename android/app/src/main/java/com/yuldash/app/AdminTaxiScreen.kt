@@ -92,6 +92,8 @@ private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
     var loadFailed by remember(filter, reload) { mutableStateOf(false) }
     var conflictedId by remember(filter, reload) { mutableStateOf<Int?>(null) }
     var reviewing by remember { mutableStateOf(false) }
+    var classReviewApp by remember(filter, reload) { mutableStateOf<TaxiApplicationDto?>(null) }
+    var classReviewError by remember(filter, reload) { mutableStateOf<ApiException?>(null) }
 
     var cities by remember { mutableStateOf<List<TaxiCityDto>>(emptyList()) }
     var citiesError by remember { mutableStateOf(false) }
@@ -111,6 +113,7 @@ private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
     var pretripError by remember { mutableStateOf(false) }
 
     val approvedMsg = appText("Таксист одобрен", "Таксист раҫланды")
+    val classesSavedMsg = appText("Классы сохранены", "Кластар һаҡланды")
     val rejectedMsg = appText("Заявка отклонена", "Заявка кире ҡағылды")
     val actionErrMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val loadErr = appText("Не удалось загрузить. Проверь интернет.", "Йөкләп булманы. Интернетты тикшер.")
@@ -130,10 +133,15 @@ private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
                     Toast.makeText(ctx, successMessage, Toast.LENGTH_SHORT).show()
                     reloadApps()
                 }.onFailure { error ->
-                    if ((error as? ApiException)?.status == 409) {
-                        conflictedId = id
-                    } else {
-                        Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show()
+                    val apiError = error as? ApiException
+                    when {
+                        apiError?.status == 409 -> {
+                            classReviewApp = null
+                            conflictedId = id
+                        }
+                        apiError != null && (apiError.status == 400 || apiError.status == 422) && classReviewApp?.id == id ->
+                            classReviewError = apiError
+                        else -> Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show()
                     }
                 }
             } finally {
@@ -166,6 +174,24 @@ private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
     }
     LaunchedEffect(Unit) { reloadCities() }
     LaunchedEffect(dayShift) { reloadPretrip() }
+
+    classReviewApp?.let { a ->
+        val version = requireNotNull(a.reviewVersion)
+        key(a.id, version) {
+            AdminTaxiClassReviewDialog(
+                application = a,
+                busy = reviewing,
+                error = classReviewError,
+                onDismiss = { classReviewApp = null },
+                onSubmit = { review ->
+                    classReviewError = null
+                    reviewApplication(a.id, if (a.status == "approved") classesSavedMsg else approvedMsg) {
+                        ApiClient.adminApproveTaxiApplication(a.id, version, owner, classReview = review)
+                    }
+                },
+            )
+        }
+    }
 
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Таксисты", "Таксистар"), onBack) }) { padding ->
         LazyColumn(
@@ -206,6 +232,7 @@ private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
             } else {
                 items(apps.size, key = { "app-" + apps[it].id }) { i ->
                     val a = apps[i]
+                    val canReviewClasses = a.classReviewSupported && !a.reviewVersion.isNullOrBlank()
                     Surface(color = CanonSurface, shape = CanonItemShape, border = BorderStroke(1.dp, CanonBorder)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -226,7 +253,9 @@ private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
                                 if (expYears != null) add(appText("стаж $expYears г.", "стаж $expYears йыл"))
                             }.joinToString("  ·  ")
                             if (meta.isNotBlank()) Text(meta, color = CanonMuted, fontSize = 14.sp)
-                            if (a.status == "pending") AdminTaxiVehicle(a.vehicle)
+                            if (a.status == "pending" || (a.status == "approved" && canReviewClasses)) {
+                                AdminTaxiVehicle(a.vehicle)
+                            }
                             if (a.permitPhotoUrl.isNotBlank()) {
                                 Text(appText("Разрешение на такси", "Такси рөхсәте"), color = CanonMuted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 TaxiDocImage(a.permitPhotoUrl, token)
@@ -246,20 +275,33 @@ private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
                             if (a.status == "rejected" && a.comment.isNotBlank()) {
                                 Text(appText("Комментарий: ", "Комментарий: ") + a.comment, color = CanonRed, fontSize = 14.sp, lineHeight = 20.sp)
                             }
-                            if (a.status == "pending") {
-                                if (conflictedId == a.id) {
-                                    Text(
-                                        appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт."),
-                                        color = CanonText, style = CanonBody,
-                                    )
-                                    OutlinedButton(onClick = ::reloadApps, modifier = Modifier.heightIn(min = CanonSpace.huge)) {
-                                        Text(appText("Обновить список", "Исемлекте яңыртырға"))
-                                    }
+                            if (conflictedId == a.id) {
+                                Text(
+                                    appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт."),
+                                    color = CanonText, style = CanonBody,
+                                )
+                                OutlinedButton(onClick = ::reloadApps, modifier = Modifier.heightIn(min = CanonSpace.huge)) {
+                                    Text(appText("Обновить список", "Исемлекте яңыртырға"))
                                 }
+                            }
+                            if (a.status == "approved" && canReviewClasses) {
+                                OutlinedButton(
+                                    onClick = {
+                                        classReviewError = null
+                                        classReviewApp = a
+                                    },
+                                    enabled = !reviewing && conflictedId == null,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = CanonSpace.huge),
+                                ) { Text(appText("Изменить классы", "Кластарҙы үҙгәртергә")) }
+                            }
+                            if (a.status == "pending") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
-                                            reviewApplication(a.id, approvedMsg) {
+                                            if (canReviewClasses) {
+                                                classReviewError = null
+                                                classReviewApp = a
+                                            } else reviewApplication(a.id, approvedMsg) {
                                                 ApiClient.adminApproveTaxiApplication(a.id, a.reviewVersion, owner)
                                             }
                                         },

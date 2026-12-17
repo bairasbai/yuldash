@@ -357,7 +357,18 @@ export interface TaxiApplication {
   car_class: string; // economy | comfort (заявленный)
   vehicle?: TaxiReviewVehicle | null;
   review_version?: string;
+  class_review_supported?: boolean;
   invited_by: string | null; // кто пригласил (доверие «между своими»)
+}
+
+export interface TaxiClassDecision {
+  confirmed_classes: ("comfort" | "business" | "minivan")[];
+  car_premium_verified?: true;
+  car_year?: number;
+  car_ac?: boolean;
+  car_sedan?: boolean;
+  car_leather?: boolean;
+  car_light_salon?: boolean;
 }
 
 export interface TaxiCity {
@@ -375,6 +386,11 @@ export function fetchTaxiApplications(status: string, signal?: AbortSignal): Pro
 /** POST /admin/taxi-applications/{id}/approve — одобрить (опц. финальный класс машины). */
 export function approveTaxiApp(id: number, carClass?: "economy" | "comfort", reviewVersion?: string): Promise<{ id: number; status: string }> {
   return apiPost(`/admin/taxi-applications/${id}/approve`, { car_class: carClass, review_version: reviewVersion });
+}
+
+/** Явное решение модератора для просмотренной версии заявки. */
+export function confirmTaxiClasses(id: number, reviewVersion: string, decision: TaxiClassDecision): Promise<{ id: number; status: string }> {
+  return apiPost(`/admin/taxi-applications/${id}/approve`, { ...decision, review_version: reviewVersion });
 }
 
 /** POST /admin/taxi-applications/{id}/reject — отклонить с комментарием. */

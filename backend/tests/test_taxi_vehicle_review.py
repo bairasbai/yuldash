@@ -80,7 +80,9 @@ def test_latest_card_must_still_match_after_waiting_for_profile(client, pending)
     url = f"/admin/taxi-applications/{app_id}/approve"
     with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as locker:
         dp = locker.exec(select(DriverProfile).where(DriverProfile.user_id == d["id"]).with_for_update()).one()
-        result = pool.submit(client.post, url, headers=admin["auth"], json={"review_version": old["review_version"]})
+        result = pool.submit(client.post, url, headers=admin["auth"], json={
+            "review_version": old["review_version"], "confirmed_classes": ["comfort"],
+        })
         deadline = time.monotonic() + 10
         while not locker.connection().execute(text(
             "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))"

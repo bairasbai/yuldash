@@ -16,6 +16,7 @@ import { ApiError } from "../api/client";
 import {
   fetchTaxiApplications,
   approveTaxiApp,
+  confirmTaxiClasses,
   rejectTaxiApp,
   fetchTaxiCities,
   upsertTaxiCity,
@@ -27,6 +28,7 @@ import {
   type PretripJournalItem,
 } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
+import { AdminTaxiClassReview } from "./AdminTaxiClassReview";
 import { SectionHeader } from "../components/cabinetUi";
 import { AdminFilterChips, AdminIntro, AdminStatusBadge, ListedEmpty, ListedError } from "../components/adminUi";
 import { RideCardSkeleton } from "../components/States";
@@ -212,14 +214,13 @@ function Applications() {
     setReloadCount((count) => count + 1);
   }
 
-  async function review({ id, review_version }: TaxiApplication, rejection?: string) {
+  async function review(id: number, action: () => Promise<unknown>) {
     if (busyId !== null || conflictedId !== null) return;
     const version = listVersion.current;
     setBusyId(id);
     setRowError(null);
     try {
-      if (rejection === undefined) await approveTaxiApp(id, undefined, review_version);
-      else await rejectTaxiApp(id, rejection, review_version);
+      await action();
       reloadList();
     } catch (e) {
       if (version !== listVersion.current) return;
@@ -269,6 +270,9 @@ function Applications() {
           const age = ageYears(a.birth_date, nowMs);
           const exp =
             a.license_since_year >= 1900 && a.license_since_year <= currentYear ? currentYear - a.license_since_year : null;
+          const classReviewVersion = a.class_review_supported === true && typeof a.review_version === "string" ? a.review_version : "";
+          const canReviewClasses = !!classReviewVersion && (a.status === "pending" || a.status === "approved");
+          const actionsDisabled = busyId !== null || conflictedId !== null;
           const meta = [
             age != null ? appText(`${age} лет`, `${age} йәш`) : "",
             exp != null ? appText(`стаж ${exp} г.`, `стаж ${exp} йыл`) : "",
@@ -287,7 +291,7 @@ function Applications() {
               <span className="acard__text">{appText("ИНН: ", "ИНН: ") + (a.inn || "—")}</span>
               <span className="acard__text">{appText("Разрешение: ", "Рөхсәт: ") + (a.permit_number || "—")}</span>
               {meta && <span className="acard__sub">{meta}</span>}
-              {a.status === "pending" && <ReviewVehicle vehicle={a.vehicle} />}
+              {(a.status === "pending" || canReviewClasses) && <ReviewVehicle vehicle={a.vehicle} />}
               {a.permit_photo_url && <SecureDoc url={a.permit_photo_url} cap={appText("Разрешение на такси", "Такси рөхсәте")} />}
               {a.osago_url && <SecureDoc url={a.osago_url} cap={appText("Полис ОСАГО", "ОСАГО полисы")} />}
               {a.selfie_url && <SecureDoc url={a.selfie_url} cap={appText("Селфи с правами (сверь лицо)", "Права менән селфи (йөҙҙө сағыштыр)")} />}
@@ -298,7 +302,7 @@ function Applications() {
                 <span className="acard__text acard__text--danger">{appText("Комментарий: ", "Комментарий: ") + a.comment}</span>
               )}
 
-              {rowError?.id === a.id && <div className="auth__error">{rowError.msg}</div>}
+              {rowError?.id === a.id && <div className="auth__error" role="alert">{rowError.msg}</div>}
               {conflictedId === a.id && (
                 <>
                   <div className="auth__error" role="alert">
@@ -310,12 +314,24 @@ function Applications() {
                 </>
               )}
 
+              {canReviewClasses && (
+                <AdminTaxiClassReview
+                  key={`${filter}:${classReviewVersion}`}
+                  application={a}
+                  busy={busyId === a.id}
+                  disabled={actionsDisabled}
+                  currentYear={currentYear}
+                  onSave={(decision) => review(a.id, () => confirmTaxiClasses(a.id, classReviewVersion, decision))}
+                />
+              )}
               {a.status === "pending" && (
                 <>
                   <div className="acard__actions">
-                    <button type="button" className="abtn abtn--48" onClick={() => review(a)} disabled={busyId !== null || conflictedId !== null}>
-                      {busyId === a.id ? appText("…", "…") : appText("Одобрить", "Раҫлау")}
-                    </button>
+                    {!canReviewClasses && (
+                      <button type="button" className="abtn abtn--48" onClick={() => review(a.id, () => approveTaxiApp(a.id, undefined, a.review_version))} disabled={actionsDisabled}>
+                        {busyId === a.id ? appText("…", "…") : appText("Одобрить", "Раҫлау")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="abtn abtn--48 abtn--outline abtn--red"
@@ -326,7 +342,7 @@ function Applications() {
                           setComment("");
                         }
                       }}
-                      disabled={busyId !== null || conflictedId !== null}
+                      disabled={actionsDisabled}
                     >
                       {appText("Отклонить", "Кире ҡағыу")}
                     </button>
@@ -346,8 +362,8 @@ function Applications() {
                       <button
                         type="button"
                         className="abtn abtn--48 abtn--danger"
-                        onClick={() => review(a, comment.trim())}
-                        disabled={busyId !== null || conflictedId !== null || !comment.trim()}
+                        onClick={() => review(a.id, () => rejectTaxiApp(a.id, comment.trim(), a.review_version))}
+                        disabled={actionsDisabled || !comment.trim()}
                       >
                         {busyId === a.id ? appText("…", "…") : appText("Отклонить с комментарием", "Комментарий менән кире ҡағыу")}
                       </button>
