@@ -34,7 +34,7 @@ from .livepos import livepos_get
 from . import promo_ride
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
-    InstantOrderStatus as S, OfferDecline, Tariff, TripShare, TrustedContact, User,
+    InstantOrderStatus as S, Notification, OfferDecline, Tariff, TripShare, TrustedContact, User,
 )
 from .services import (member_since, pick_lang, sms_lang_of,
     blocked_user_ids, haversine_km, may_send_family_sms, push_bilingual, send_push,
@@ -933,6 +933,7 @@ def car_freeing_up_near(session: Session, lat: float, lng: float, *,
         .select_from(InstantOrder)
         .join(DriverProfile, DriverProfile.user_id == InstantOrder.driver_id)
         .where(InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]),
+               InstantOrder.round_trip.is_not(True),
                DriverProfile.online.is_(True))
         .limit(200)
     ).all()
@@ -2265,6 +2266,15 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
     «Эконом 240 ₽» на экране и должен заплатить ровно 240, кто бы ни приехал. Это же снимает
     вопрос «а если приедет Комфорт»: приедет — повезёт, доплаты не будет.
     """
+    # Одновременное принятие старого оффера не должно пропустить смену цены.
+    order = session.exec(
+        select(InstantOrder).where(InstantOrder.id == order.id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
+    if order is None:
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    if order.status not in (S.created, S.searching, S.offered):
+        raise herr(409, "Заказ уже не в поиске", "Заказ инде эҙләүҙә түгел")
     cat = (category or "").strip().lower()
     allowed = set(_FALLBACK_ALLOWED.get(order.category or "standard", ()))
     if cat not in allowed:
@@ -2275,6 +2285,8 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
         raise herr(400, "Класс пока не работает в этом месте",
                    "Был класс был урында әлегә эшләмәй")
     cats = set(cc.parse_classes(order.fallback_categories or ""))
+    restart_match = False
+    withdrawn_driver = None
     cats.add(cc.category_to_class(cat))
     order.fallback_categories = cc.dump_classes(cats)
     price = _category_price(session, order, cat)
@@ -2295,6 +2307,11 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
         # заказ снова уходит в рассылку и водители видят настоящую сумму. Потерять секунды
         # на повторной рассылке не страшно; узнать после поездки, что заплатят втрое меньше
         # обещанного, — это причина уйти из сервиса навсегда.
+        if order.status == S.offered:
+            restart_match = True
+            withdrawn_driver = order.current_offer_driver_id
+            order.status = S.searching
+            order.searching_at = utcnow()
         order.current_offer_driver_id = None
         order.offer_expires_at = None
     session.add(order)
@@ -2304,8 +2321,10 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
     # скидки по промокоду чиним вслед за ней, только вниз (аудит leaf-1.3, B-2).
     promo_ride.reclamp(session, order)
     session.refresh(order)
-    return {"price": order.price_estimate,
-            "categories": sorted(order_categories(order))}
+    response = {"price": order.price_estimate, "categories": sorted(order_categories(order))}
+    if restart_match:
+        try_offer_next(session, order, withdrawn_driver=withdrawn_driver)
+    return response
 
 
 # ============================ Отмены / ожидание / страйки (волна 2 §5, Модель А) ============================
@@ -2623,30 +2642,31 @@ def _settle_pickup_fee(session: Session, order: InstantOrder, driver_id: int) ->
     }
 
 
-def _notify_pickup_fee(session: Session, order: InstantOrder, before_kop: int) -> None:
-    """Сказать пассажиру, что к цене добавилась дорога водителя. Молча дорожать нельзя.
+def _stage_pickup_fee_notice(
+    session: Session, order: InstantOrder, settlement: dict, before_kop: int,
+) -> tuple[Notification, bool] | None:
+    """Записать доплату вместе с назначением; ограничение частоты относится к пушу."""
+    from .services import _notify_storm, stage_notification
 
-    Пуш уходит ТОЛЬКО когда сумма реально появилась после accept. Человек в этот момент ещё
-    внутри бесплатной отмены (`cancel_free_minutes`) — об этом в тексте и говорим, иначе
-    «стало дороже» читается как «обманули», а не как «вот факты, решай».
-    """
-    from .services import push_notification   # локальный импорт: в шапке был бы цикл
-    added_kop = int(order.pickup_fee_kop or 0) - int(before_kop or 0)
+    added_kop = int(settlement.get("pickup_fee_kop") or 0) - before_kop
     if added_kop <= 0 or not order.passenger_id:
-        return
+        return None
     added = added_kop // 100
-    km = int(round(float(order.pickup_km or 0.0)))
-    push_notification(
+    km = int(round(float(settlement["pickup_km"])))
+    total = settlement["price_estimate"]
+    push = not _notify_storm(session, order.passenger_id, "instant", order.id)
+    note = stage_notification(
         session, order.passenger_id, "ride",
         "Машина едет издалека", "Машина алыҫтан килә",
-        f"До тебя примерно {km} км, поэтому к цене добавилось {added} ₽ — эти деньги "
-        f"водителю за дорогу. Итого {order.price_estimate} ₽. Передумал — первые "
-        f"{settings.cancel_free_minutes} мин отмена бесплатна.",
-        f"Һиңә тиклем яҡынса {km} км, шуға хаҡҡа {added} һум өҫтәлде — был аҡса юл өсөн "
-        f"водителгә. Барлығы {order.price_estimate} һум. Уйың үҙгәрһә — тәүге "
-        f"{settings.cancel_free_minutes} минутта кире алыу бушлай.",
+        f"Подача: +{added} ₽. Условия отмены смотри в заказе. Первые "
+        f"{settings.cancel_free_minutes} мин после назначения водителя отмена бесплатна. "
+        f"До тебя примерно {km} км, доплата водителю за дорогу. Итого {total} ₽.",
+        f"Машина килеүе: +{added} һум. Кире алыу шарттарын заказда ҡара. Водитель тәғәйенләнгәндән "
+        f"һуң тәүге {settings.cancel_free_minutes} минутта заказды бушлай кире алып була. "
+        f"Һиңә тиклем яҡынса {km} км, өҫтәмә хаҡ водителгә юл өсөн. Барлығы {total} һум.",
         ref_kind="instant", ref_id=order.id,
     )
+    return note, push
 
 
 def transition(session: Session, order_id: int, actor: Actor, target: S,
@@ -2659,7 +2679,8 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     accept НЕ идемпотентен (idempotent=False): два одновременных accept → второму 409.
     Остальные переходы идемпотентны (двойной тап не ломает)."""
     order = session.exec(
-        select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
+        select(InstantOrder).where(InstantOrder.id == order_id)
+        .with_for_update().execution_options(populate_existing=True)
     ).first()
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -2677,9 +2698,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     now = utcnow()
     values = {"status": target, f"{target.value}_at": now}
     pickup_fee_before = int(getattr(order, "pickup_fee_kop", 0) or 0)
+    pickup_settlement = {}
     if target == S.accepted:
         values.update(driver_id=user_id, current_offer_driver_id=None, offer_expires_at=None)
-        values.update(_settle_pickup_fee(session, order, user_id))
+        pickup_settlement = _settle_pickup_fee(session, order, user_id)
+        values.update(pickup_settlement)
     if target == S.arriving:
         # «Я на месте»: подача завершена → пошло ожидание (5 мин бесплатно, дальше платно).
         values["waiting_started_at"] = now
@@ -2700,21 +2723,26 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
             values["price_final"] = order.price_estimate + ожидание_коп // 100
 
     # Атомарно: сдвигаем статус ТОЛЬКО если он всё ещё source. Иначе гонку проиграли.
-    result = session.execute(
-        update(InstantOrder)
-        .where(InstantOrder.id == order_id, InstantOrder.status == source)
-        .values(**values)
-    )
-    session.commit()
+    claim = update(InstantOrder).where(InstantOrder.id == order_id, InstantOrder.status == source)
+    if target == S.accepted:
+        claim = claim.where(InstantOrder.current_offer_driver_id == user_id,
+                            InstantOrder.offer_expires_at == order.offer_expires_at)
+    result = session.execute(claim.values(**values))
     if result.rowcount == 0:
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
+    pickup_notice = (_stage_pickup_fee_notice(session, order, pickup_settlement, pickup_fee_before)
+                     if pickup_settlement else None)
+    session.commit()
     if target == S.accepted:
         _cleanup_tried(order_id)
     fresh = session.get(InstantOrder, order_id)
     _notify_transition(session, fresh, target)
-    if target == S.accepted:
-        # После «Водитель найден», а не вместо: сначала главная новость, потом деньги.
-        _notify_pickup_fee(session, fresh, pickup_fee_before)
+    if pickup_notice is not None:
+        from .services import send_recorded_notification
+
+        note, push = pickup_notice
+        if push:
+            send_recorded_notification(session, note)
     return fresh
 
 
@@ -3103,7 +3131,8 @@ def candidates(r, session: Session, order: InstantOrder, exclude: set) -> list:
     return []
 
 
-def _expire_no_drivers(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def _expire_no_drivers(session: Session, order: InstantOrder, notify: bool, *,
+                       search_round: int, searching_at: datetime | None) -> InstantOrder:
     """Никого рядом (или нет Redis) → заказ expired, пассажиру «рядом никого».
 
     notify=False — тихий прогон фонового воркера (очередь «рядом никого», taxi_worker):
@@ -3111,7 +3140,8 @@ def _expire_no_drivers(session: Session, order: InstantOrder, notify: bool = Tru
     две минуты — спам, из-за которого выключают уведомления."""
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching)
+        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching,
+               InstantOrder.search_round == search_round, InstantOrder.searching_at == searching_at)
         .values(status=S.expired, expired_at=utcnow(), current_offer_driver_id=None, offer_expires_at=None)
     )
     session.commit()
@@ -3176,28 +3206,36 @@ def cancel_for_suspended_passenger(session: Session, order: InstantOrder) -> Ins
     return cancelled
 
 
-def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def try_offer_next(session: Session, order: InstantOrder, notify: bool = True,
+                   *, withdrawn_driver: int | None = None) -> InstantOrder:
     """Найти следующего кандидата и отправить ему оффер. Никого/лимит → expired."""
+    if order.status != S.searching:
+        return order
     stopped = cancel_for_suspended_passenger(session, order)
     if stopped is not None:
         return stopped
     r = _redis()
-    if r is None:
-        return _expire_no_drivers(session, order, notify)
-    if order.search_round >= settings.instant_max_offers:
-        return _expire_no_drivers(session, order, notify)
-    cands = candidates(r, session, order, exclude=_tried_set(r, order.id))
+    # Запоздалый подбор не должен завершить или перехватить следующий поиск.
+    search_round, searching_at = order.search_round, order.searching_at
+    cands = []
+    if r is not None and search_round < settings.instant_max_offers:
+        tried = _tried_set(r, order.id)
+        if withdrawn_driver is not None:
+            tried.add(withdrawn_driver)
+        cands = candidates(r, session, order, exclude=tried)
     if not cands:
-        return _expire_no_drivers(session, order, notify)
+        return _expire_no_drivers(session, order, notify, search_round=search_round,
+                                  searching_at=searching_at)
     did = cands[0]
     now = utcnow()
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching)
+        .where(InstantOrder.id == order.id, InstantOrder.status == S.searching,
+               InstantOrder.search_round == search_round, InstantOrder.searching_at == searching_at)
         .values(status=S.offered, offered_at=now,
                 current_offer_driver_id=did,
                 offer_expires_at=now + timedelta(seconds=settings.instant_offer_ttl_sec),
-                search_round=order.search_round + 1)
+                search_round=search_round + 1)
     )
     session.commit()
     if result.rowcount == 0:
