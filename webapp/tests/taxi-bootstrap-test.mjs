@@ -13,7 +13,8 @@ mocks.react=`const h=()=>globalThis.__taxiBoot;
 export const useState=initial=>{const s=h(),i=s.cursor++;if(!(i in s.slots))s.slots[i]=typeof initial==='function'?initial():initial;return[s.slots[i],v=>{s.slots[i]=typeof v==='function'?v(s.slots[i]):v;s.dirty=true;}];};
 export const useRef=v=>{const s=h(),i=s.cursor++;return s.slots[i]??={current:v};};
 const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
-export const useCallback=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps))s.slots[i]={fn,deps};return s.slots[i].fn;};
+export const useMemo=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps))s.slots[i]={value:fn(),deps};return s.slots[i].value;};
+export const useCallback=(fn,deps)=>useMemo(()=>fn,deps);
 export const useEffect=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps)){s.effects.push(()=>{old?.cleanup?.();s.slots[i]={deps,cleanup:fn()};});}};`;
 mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:globalThis.__taxiBoot.appText});`;
@@ -21,7 +22,7 @@ mocks['../features']=`export const useFeatures=()=>({taxi:globalThis.__taxiBoot.
 mocks['react-router-dom']=`export const useNavigate=()=>()=>{};`;
 mocks['../api/client']=`export const getSessionGeneration=()=>globalThis.__taxiBoot.owner??'owner';export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
 mocks['../api/instant']+=`
-export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCalls++;return h.orders();};
+export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCalls++;h.activeFirst=args[2];return h.orders();};
 export const fetchTaxiAvailability=()=>{const h=globalThis.__taxiBoot;h.availabilityCalls++;return h.availability();};`;
 // Replace the placeholder exports for controlled APIs, leaving other imports as fixtures.
 mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchMyOrders=()=>null;','').replace('export const fetchTaxiAvailability=()=>null;','').replace('export const ACTIVE_PASSENGER_STATUSES=()=>null;',`export const ACTIVE_PASSENGER_STATUSES=['searching','accepted','arriving','onboard'];`);
@@ -42,7 +43,7 @@ async function start(h,geo=false){await settle(h);geo?h.gps.yes({coords:{latitud
 await check('orders outage does not offer a duplicate new order',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);assert.equal(screen(h,'ComposeView'),undefined);assert.match(text(h.tree),/Не получилось/);assert.equal(h.availabilityCalls,0);});
 await check('availability outage is a retryable error, not a closed city',async h=>{h.availability=async()=>{throw Error('offline');};await start(h);assert.doesNotMatch(text(h.tree),/Такси скоро/);assert.match(text(h.tree),/Не получилось/);});
 await check('retry restores the existing trip instead of creating another',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);h.orders=async()=>[{id:42,status:'accepted'}];const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить');assert.ok(retry);retry.props.onClick();await settle(h);h.gps.no();await settle(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
-await check('an active order is restored before availability',async h=>{h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
+await check('an active order is restored before availability',async h=>{h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(h.activeFirst,true);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
 await check('late refresh cannot replace the paid cancellation receipt', async h=>{
   const order={id:42,status:'arriving',role:'passenger'};
   h.orders=async()=>[order];
@@ -114,5 +115,5 @@ await check('empty orders and enabled city allow composing',async h=>{await star
 await check('geocoder updates the unchanged GPS pickup',async h=>{await start(h,true);h.address.resolve({title:'Адрес GPS'});await settle(h);assert.deepEqual(screen(h,'ComposeView').props.from,{lat:54,lng:55,text:'Адрес GPS'});});
 await check('late geocoder cannot replace manually chosen pickup',async h=>{await start(h,true);const chosen={lat:56,lng:57,text:'Другой адрес'};screen(h,'ComposeView').props.setFrom(chosen);await settle(h);h.address.resolve({title:'Старый GPS-адрес'});await settle(h);assert.deepEqual(screen(h,'ComposeView').props.from,chosen);});
 await check('global off closes a previously enabled city form',async h=>{await start(h);assert.ok(screen(h,'ComposeView'));h.taxi=false;h.dirty=true;await settle(h);assert.equal(screen(h,'ComposeView'),undefined);assert.match(text(h.tree),/Такси скоро/);});
-await check('global off keeps the active trip visible',async h=>{h.taxi=false;h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);});
+await check('global off keeps the active trip visible',async h=>{h.taxi=false;h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(h.activeFirst,true);assert.equal(screen(h,'TrackingView')?.props.order.id,42);});
 console.log(`Taxi bootstrap: ${total-failed}/${total} passed`);if(failed)process.exitCode=1;

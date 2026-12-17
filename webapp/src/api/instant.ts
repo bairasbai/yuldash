@@ -246,7 +246,7 @@ export interface EstimateResult {
   base_price: number;
   distance_km: number;
   eta_min: number;
-  pickup_eta_min?: number;
+  pickup_eta_min?: number | null;
   zone: string;
   category: TaxiCategory | string;
   tariff_id: number;
@@ -293,7 +293,8 @@ export interface EstimateResult {
    *
    * Только межгород — в городе порожняка нет, и скидке взяться неоткуда. Обратная дорога
    * дешевле, потому что второй конец достаётся водителю без нового поиска пассажира.
-   * `round_trip_price` — цена уже вместе с подачей; `null` = такой поездки тут не бывает.
+   * `round_trip_price` — маршрут с подачей, без опций и зимней дороги.
+   * Не показывать как итог: при выбранном круговом рейсе полный расчёт в `price`.
    */
   round_trip_available?: boolean;
   round_trip_price?: number | null;
@@ -322,7 +323,7 @@ export interface EstimateResult {
   /** Потолок наценки: выше него цена не поднимется ни при каком спросе. */
   pricing_cap_k?: number;
   /** Цены обоих классов одним запросом — пассажир выбирает с открытыми глазами. */
-  options: { category: TaxiCategory | string; price: number; base_price?: number }[];
+  options: { category: TaxiCategory | string; price: number; base_price?: number; open?: boolean; pickup_eta_min?: number | null }[];
   /**
    * Скидка по промокоду. Сервер применяет её сам — вводить ничего не нужно,
    * поля приходят всегда (ноль = скидки нет, а не «не пришло»).
@@ -394,8 +395,8 @@ export function cancelScheduled(id: number): Promise<InstantOrder> {
 }
 
 /** GET /instant/orders/mine — заказы пассажира (свежие сверху). */
-export function fetchMyOrders(limit = 20, signal?: AbortSignal): Promise<InstantOrder[]> {
-  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}`, { signal });
+export function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirst = false): Promise<InstantOrder[]> {
+  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}${activeFirst ? "&active_first=true" : ""}`, { signal });
 }
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */

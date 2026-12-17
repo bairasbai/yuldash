@@ -53,6 +53,31 @@ assert.ok(screen.includes('list.find(passengerOrderIsActive)'));
 assert.ok(screen.includes('onCancelled={onCancelled} onNewOrder={onNewOrder}'));
 console.log('✓ wait → отмена; отмена до нового заказа; двойной тап; ошибка сохраняет очередь; восстановление активной очереди и истечение срока');
 delete globalThis.__waitCard;
+{
+
+// Предзаказ остаётся доступен для отмены, но наступление времени не доказывает поиск.
+const scheduledScreen = readFileSync(new URL("../src/screens/ScheduledOrdersScreen.tsx", import.meta.url), "utf8");
+const clock = scheduledScreen.match(/function minutesUntil\([\s\S]*?\n\}/)?.[0];
+assert.ok(clock);
+const { code } = await transform(
+  "const serverMs = iso => iso == null ? NaN : Date.parse(iso);\n" + clock + "\nexport { minutesUntil };",
+  { loader: "ts", format: "esm" },
+);
+const { minutesUntil } = await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
+const now = Date.parse("2026-12-14T12:00:00Z");
+for (const [timestamp, minutes] of [
+  ["2026-12-14T12:00:00.001Z", 1],
+  ["2026-12-14T12:05:00Z", 5],
+  ["2026-12-14T12:05:00.001Z", 6],
+  ["2026-12-14T12:00:00Z", 0],
+  ["2026-12-14T11:59:59Z", 0],
+  ["invalid", null],
+  [null, null],
+]) assert.equal(minutesUntil(timestamp, now), minutes, String(timestamp));
+assert.doesNotMatch(scheduledScreen, /Поиск запустится автоматически ко времени подачи/);
+assert.match(scheduledScreen, /minutes === 0 &&[\s\S]{0,220}appText\("Поиск машины пока не подтверждён\.", "Машина эҙләү әлегә раҫланмаған\."\)/);
+console.log("✓ предзаказ: граница времени, нет обещания поиска до подтверждения, RU/BA");
+}
 
 // Cold history uses the recorded cancellation fee, never the old quote or the preview.
 const { all: historyNodes, bundleComponent, checker, langMock, mount, text: historyText } =
@@ -103,4 +128,95 @@ for (const [lang, caption, status] of [
   });
 }
 delete globalThis.__cancelHistoryFixture;
+await historyCheck.test("Предзаказ остаётся в списке после 409 и ответа scheduled", async () => {
+  const previousWindow = globalThis.window;
+  let time = 0, next = 0;
+  const timers = new Map();
+  globalThis.window = {
+    setInterval(fn, ms) { timers.set(++next, { fn, ms, at: time + ms }); return next; },
+    clearInterval(id) { timers.delete(id); },
+    setTimeout, clearTimeout,
+  };
+  const advance = ms => {
+    time += ms;
+    for (const timer of timers.values()) if (timer.at <= time) {
+      timer.at += timer.ms;
+      timer.fn();
+    }
+  };
+  const row = { id: 21, from_text: "Точка А", to_text: "Точка Б", status: "scheduled", scheduled_at: "2030-03-01T14:00:00Z" };
+  const h = globalThis.__scheduled = {
+    owner: "one", gets: [], posts: [], routes: [],
+    get(path) {
+      this.gets.push(path);
+      if (path === "/instant/scheduled") return this.active
+        ? { scheduled: [], activated: [{ ...row, status: "searching" }] }
+        : { scheduled: [row], activated: [] };
+      if (this.offline) throw new Error("offline");
+      return [{ ...row, id: 22, status: "accepted" }];
+    },
+  };
+  let view;
+  try {
+    const Screen = await bundleComponent("src/screens/ScheduledOrdersScreen.tsx", {
+      real: ["/api/instant", "/utils/serverTime"],
+      mocks: {
+        "/i18n/lang": langMock("ru"),
+        "react-router-dom": "export const useNavigate = () => path => globalThis.__scheduled.routes.push(path);",
+        "client": `
+          const h = globalThis.__scheduled;
+          export const getSessionGeneration = () => h.owner;
+          export class ApiError extends Error {}
+          export const apiGet = async path => h.get(path);
+          export const apiPost = async path => {
+            h.posts.push(path);
+            if (h.posts.length === 1) throw Object.assign(new ApiError("Поиск не начат"), {
+              status: 409, code: "scheduled_return_unavailable"
+            });
+            return { status: h.posts.length === 2 ? "scheduled" : "searching" };
+          };
+        `,
+      },
+    });
+    view = mount(Screen);
+    await view.settle();
+    assert.deepEqual(h.gets, ["/instant/scheduled", "/instant/orders/mine?limit=5&active_first=true"]);
+    const start = () => historyNodes(view.tree).find(n => n.type === "button" && historyText(n) === "Начать поиск сейчас");
+    advance(29_999);
+    for (const msg of [/Поиск не начат/, /пока не подтверждён/]) {
+      start().props.onClick();
+      await view.settle();
+      advance(29_999);
+      await view.settle();
+      assert.equal(h.posts.at(-1), "/instant/scheduled/21/activate");
+      assert.deepEqual(h.routes, []);
+      assert.equal(h.gets.length, 2);
+      assert.match(historyText(view.tree), msg);
+      assert.ok(start());
+    }
+    h.offline = true;
+    advance(1);
+    await view.settle();
+    assert.match(historyText(view.tree), /Статус уточняется/);
+    h.offline = false;
+    h.active = true;
+    advance(30_000);
+    await view.settle();
+    assert.match(historyText(view.tree), /Пора ехать/);
+    assert.doesNotMatch(historyText(view.tree), /Поиск не начат|пока не подтверждён/);
+    assert.equal(start(), undefined);
+    h.active = false;
+    advance(30_000);
+    await view.settle();
+    assert.doesNotMatch(historyText(view.tree), /пока не подтверждён/);
+    start().props.onClick();
+    await view.settle();
+    assert.deepEqual(h.routes, ["/taxi"]);
+  } finally {
+    view?.unmount();
+    delete globalThis.__scheduled;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
 historyCheck.done();
