@@ -1744,10 +1744,18 @@ def _minutes_on_board(order: InstantOrder, now: datetime) -> float:
     return max((now - order.onboard_at).total_seconds() / 60.0, 0.0)
 
 
+def booked_for_guest(order: InstantOrder) -> bool:
+    return bool(order.for_phone or order.for_name)
+
+
+def rating_would_target_guest_buyer(order: InstantOrder, viewer_id: int) -> bool:
+    return viewer_id == order.driver_id and booked_for_guest(order)
+
+
 def my_stars(session: Session, order: InstantOrder, viewer: User) -> int:
     """Сколько звёзд этот человек уже поставил по этому заказу. 0 — не оценивал."""
     from .models import Rating
-    if order.status != S.done:
+    if order.status != S.done or rating_would_target_guest_buyer(order, viewer.id):
         return 0
     row = session.exec(
         select(Rating).where(Rating.order_id == order.id, Rating.rater_id == viewer.id)
@@ -1767,7 +1775,7 @@ def can_rate_order(session: Session, order: InstantOrder, viewer: User,
     from .rating_service import guard_rating_on_pause, guard_rating_window
     if order.status != S.done or order.driver_id is None or order.passenger_id is None:
         return False
-    if viewer.id not in (order.driver_id, order.passenger_id):
+    if viewer.id not in (order.driver_id, order.passenger_id) or rating_would_target_guest_buyer(order, viewer.id):
         return False
     случилось = order.done_at or order.created_at
     now = now or utcnow()
@@ -3431,6 +3439,13 @@ def passenger_stats(session: Session, passenger_id: int) -> tuple:
     return rating, int(done_orders or 0) + int(done_bookings or 0)
 
 
+def _traveller_stats(session: Session, order: InstantOrder):
+    # У гостя нет связанного профиля. Не выдаём историю заказчика за опыт пассажира.
+    if booked_for_guest(order):
+        return None, 0
+    return passenger_stats(session, order.passenger_id)
+
+
 def _push_offer(session: Session, order: InstantOrder, driver_id: int) -> None:
     """Оффер водителю — data-only payload с серверным gross/fee/net.
 
@@ -3439,7 +3454,7 @@ def _push_offer(session: Session, order: InstantOrder, driver_id: int) -> None:
     """
     from . import debt as debt_mod
 
-    p_rating, p_trips = passenger_stats(session, order.passenger_id)
+    p_rating, p_trips = _traveller_stats(session, order)
     gross_kop = max(int(order.price_estimate), 0) * 100
     fee_percent = debt_mod.driver_fee_percent(
         session, driver_id, order.created_at or utcnow()
@@ -3825,8 +3840,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
     phones = phones_open(order)
     # Рейтинг/опыт пассажира (B7a-4) — только витрине ВОДИТЕЛЯ (оффер и активный заказ):
     # анонимный агрегат, чтобы решать по данным. Пассажиру про себя не считаем (лишние запросы).
-    p_rating, p_trips = (passenger_stats(session, order.passenger_id)
-                         if role == "driver" else (None, 0))
+    p_rating, p_trips = _traveller_stats(session, order) if role == "driver" else (None, 0)
     driver = session.get(User, order.driver_id) if order.driver_id else None
     prof = (session.exec(select(DriverProfile).where(DriverProfile.user_id == order.driver_id)).first()
             if order.driver_id else None)
@@ -4056,7 +4070,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
                            if (unlocked and role == "driver") else ""),
         "passenger_phone": ((order.for_phone or (passenger.phone if passenger else ""))
                             if (phones and role == "driver") else ""),
-        "for_other": bool(order.for_phone or order.for_name),
+        "for_other": booked_for_guest(order),
         # id пассажира — только водителю и только после accept (как имя и телефон). Нужен, чтобы
         # водитель мог открыть РАЗБОР по этой поездке: спор требует указать вторую сторону,
         # а без id ему было бы не на кого пожаловаться (аудит 2026-07-26).

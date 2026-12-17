@@ -705,7 +705,12 @@ private fun taxiPromoHonestText(): String = appText(
  * Скидки нет → карточка не рисуется вовсе: обычному заказу лишняя плашка только мешает.
  */
 @Composable
-internal fun TaxiPromoPayRow(order: InstantOrderDto, forDriver: Boolean, modifier: Modifier = Modifier) {
+internal fun TaxiPromoPayRow(
+    order: InstantOrderDto,
+    forDriver: Boolean,
+    modifier: Modifier = Modifier,
+    waitingShownSeparately: Boolean = false,
+) {
     if (!order.hasPromoDiscount) return
     val savedText = formatTaxiKop(order.promoDiscountKop)
     Surface(color = CanonMint, shape = CanonItemShape, modifier = modifier.fillMaxWidth()) {
@@ -717,6 +722,9 @@ internal fun TaxiPromoPayRow(order: InstantOrderDto, forDriver: Boolean, modifie
                     if (forDriver) appText(
                         "Пассажир отдаёт на руки ${formatTaxiKop(order.passengerPayKop)}",
                         "Пассажир ҡулға ${formatTaxiKop(order.passengerPayKop)} бирә",
+                    ) else if (waitingShownSeparately) appText(
+                        "За поездку без ожидания: ${formatTaxiKop(order.passengerPayKop)}",
+                        "Сәфәр өсөн (көтөүһеҙ): ${formatTaxiKop(order.passengerPayKop)}",
                     ) else appText(
                         "К оплате водителю ${formatTaxiKop(order.passengerPayKop)}",
                         "Йөрөтөүсегә түләргә ${formatTaxiKop(order.passengerPayKop)}",
@@ -3805,8 +3813,7 @@ private fun InstantOptionsBlock(
 }
 
 // ------------------------------ Таймер ожидания (обе стороны) ------------------------------
-/** «Машина на месте»: живой таймер — бесплатное окно тикает вниз, дальше честно копится
- *  платное ожидание (+N ₽/мин, целыми минутами — как считает сервер). */
+/** До конца бесплатного окна — таймер, затем ставка. Общий потолок знает только сервер. */
 @Composable
 internal fun InstantWaitingRow(order: InstantOrderDto) {
     val startMs = order.waitingStartedAt?.let { isoUtcToEpochMs(it) } ?: return
@@ -3814,7 +3821,11 @@ internal fun InstantWaitingRow(order: InstantOrderDto) {
     val elapsedSec = ((now - startMs) / 1000).coerceAtLeast(0)
     val freeSec = order.waitFreeMin * 60L
     val isFree = elapsedSec < freeSec
-    val accent by animateColorAsState(if (isFree) CanonGreen2 else CanonRed, tween(CanonMotion.SLOW), label = "waitAccent")
+    val showRate = order.waitFeeRubPerMin > 0
+    val accent by animateColorAsState(
+        if (isFree) CanonGreen2 else if (showRate) CanonRed else CanonMuted,
+        tween(CanonMotion.SLOW), label = "waitAccent",
+    )
     // Доля бесплатного окна, что ещё осталась. Тикает раз в секунду — тянем плавно, чтобы
     // полоска ползла, а не дёргалась. Стартовое значение = реальный остаток (это обратный
     // отсчёт, а не «рост»: анимировать его с нуля было бы враньём).
@@ -3838,10 +3849,11 @@ internal fun InstantWaitingRow(order: InstantOrderDto) {
                         color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
                     )
                 } else {
-                    val paidRub = ((elapsedSec / 60 - order.waitFreeMin).coerceAtLeast(0)) * order.waitFeeRubPerMin
                     Text(
-                        appText("Платное ожидание · +${order.waitFeeRubPerMin} ₽/мин" + (if (paidRub > 0) " (уже +$paidRub ₽)" else ""),
-                            "Түләүле көтөү · +${order.waitFeeRubPerMin} ₽/мин" + (if (paidRub > 0) " (инде +$paidRub ₽)" else "")),
+                        if (showRate) appText(
+                            "Платное ожидание · +${order.waitFeeRubPerMin} ₽/мин",
+                            "Түләүле көтөү · +${order.waitFeeRubPerMin} ₽/мин",
+                        ) else appText("Ожидание", "Көтөү"),
                         color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
                     )
                 }
@@ -4170,9 +4182,10 @@ internal fun InstantDriverEnRouteCard(
                 }
                 // Сколько отдать водителю. Раньше в активном заказе суммы не было вообще: человек
                 // садился в машину и вспоминал цену по памяти, а со скидкой по промокоду это
-                // прямой спор на дороге. Показываем ровно то, что уходит из рук.
+                // прямой спор на дороге. Зафиксированное ожидание показываем отдельной суммой.
+                val hasRecordedWait = order.status == "onboard" && order.waitingFeeKop > 0
                 if (order.hasPromoDiscount) {
-                    TaxiPromoPayRow(order = order, forDriver = false)
+                    TaxiPromoPayRow(order = order, forDriver = false, waitingShownSeparately = hasRecordedWait)
                 } else {
                     Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -4181,7 +4194,8 @@ internal fun InstantDriverEnRouteCard(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    appText("К оплате водителю", "Йөрөтөүсегә түләргә"),
+                                    if (hasRecordedWait) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+                                    else appText("К оплате водителю", "Йөрөтөүсегә түләргә"),
                                     color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,
                                 )
                                 Text(
@@ -4195,6 +4209,15 @@ internal fun InstantDriverEnRouteCard(
                                 fontWeight = FontWeight.Bold,
                             )
                         }
+                    }
+                }
+                if (hasRecordedWait) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = CanonSpace.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(appText("Ожидание", "Көтөү"), style = CanonCaption, color = CanonMuted, modifier = Modifier.weight(1f))
+                        Text(formatTaxiKop(order.waitingFeeKop), style = CanonBody, color = CanonText, fontWeight = FontWeight.Bold)
                     }
                 }
                 // «Я на месте» → живой таймер ожидания (бесплатное окно → платно).
@@ -6688,43 +6711,6 @@ private fun InstantOfferSmallFact(
             Icon(icon, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(19.dp))
             Text(value, style = CanonCaption, color = CanonText, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun InstantOfferPassengerTrust(order: InstantOrderDto) {
-    val rating = order.passengerRating
-    val headline = if (rating != null) {
-        val stars = String.format(java.util.Locale.US, "%.1f", rating).replace('.', ',')
-        appText("Пассажир ★ $stars", "Пассажир ★ $stars")
-    } else appText("Пассажир · новичок", "Пассажир · яңы юлсы")
-    val detail = if (order.passengerTrips > 0) {
-        appText("${order.passengerTrips} завершённых поездок", "${order.passengerTrips} тамамланған сәфәр")
-    } else appText("Первая поездка в Юлдаш", "Юлдашта тәүге сәфәр")
-    Surface(
-        color = CanonSurface,
-        shape = CanonItemShape,
-        border = BorderStroke(1.dp, CanonGold.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(CanonSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(shape = CircleShape, color = CanonGold.copy(alpha = 0.14f), modifier = Modifier.size(46.dp)) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Shield, contentDescription = null, tint = CanonGoldInk,
-                        modifier = Modifier.size(24.dp))
-                }
-            }
-            Spacer(Modifier.width(CanonSpace.sm))
-            Column(Modifier.weight(1f)) {
-                Text(headline, style = CanonBody, color = CanonText, fontWeight = FontWeight.Bold)
-                Text(detail, style = CanonMicro, color = CanonMutedStrong)
-            }
-            Icon(Icons.Default.Star, contentDescription = appText("Рейтинг пассажира", "Пассажир рейтингы"),
-                tint = CanonGold, modifier = Modifier.size(24.dp))
         }
     }
 }

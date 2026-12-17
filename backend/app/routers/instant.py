@@ -978,6 +978,10 @@ def rate_order(order_id: int, body: RateIn, user: User = Depends(current_user),
         raise herr(403, "Нельзя оценить этот заказ", "Был заказды баһалап булмай")
     if order.status != S.done:
         raise herr(409, "Оценить можно только завершённую поездку", "Тик тамамланған сәфәрҙе генә баһалап була")
+    if isv.rating_would_target_guest_buyer(order, user.id):
+        raise herr(403, "Эту поездку заказали для другого человека. Заказчика нельзя оценить.",
+                   "Был сәфәрҙе икенсе кеше өсөн заказлағандар. Заказсыны баһалап булмай.",
+                   code="taxi_cannot_rate_guest_booking")
     # Тот же срок и та же логика, что у попутки: обе двери зовут одну функцию, иначе они
     # снова разъедутся — здесь молча терялись отзыв и метки (волна 57).
     guard_rating_window(order.done_at or order.created_at)
@@ -1352,9 +1356,11 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
     passenger = session.get(User, order.passenger_id)
     payable = promo_ride.payable_kop(order)   # цена минус скидка по промокоду
     role = "driver" if order.driver_id == user.id else "passenger"
-    my_rating = session.exec(
-        select(Rating).where(Rating.order_id == order.id, Rating.rater_id == user.id)
-    ).first()
+    my_rating = None
+    if not isv.rating_would_target_guest_buyer(order, user.id):
+        my_rating = session.exec(
+            select(Rating).where(Rating.order_id == order.id, Rating.rater_id == user.id)
+        ).first()
 
     # Строки счёта. Раньше в чеке была одна сумма и «в том числе ожидание» — на вопрос
     # «куда делись деньги» ответить было нечем. Теперь видно каждую часть.
@@ -1365,6 +1371,8 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
     body = {
         "order_id": order.id,
         "role": role,
+        "for_other": isv.booked_for_guest(order),
+        "can_rate": isv.can_rate_order(session, order, user),
         "from_text": order.from_text, "to_text": order.to_text,
         "done_at": order.done_at.isoformat() if order.done_at else "",
         "distance_km": order.distance_km,

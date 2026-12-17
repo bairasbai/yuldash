@@ -743,6 +743,8 @@ export function fetchWorkday(signal?: AbortSignal): Promise<Workday> {
 // ------------------------------- Чек за такси -------------------------------
 /** GET /instant/orders/{id}/receipt. Телефонов в чеке нет — только факт поездки. */
 export interface TaxiReceipt {
+  for_other?: boolean;
+  can_rate?: boolean;
   order_id: number;
   role: "driver" | "passenger";
   from_text: string;

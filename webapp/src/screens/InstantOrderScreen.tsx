@@ -1307,6 +1307,9 @@ function TrackingView({
   const [altBusy, setAltBusy] = useState(false);
 
   const s = order.status;
+  const hasRecordedWait = s === "onboard" && order.waiting_fee_kop > 0;
+  const discountedRideOnly = hasRecordedWait && order.promo_discount_kop > 0
+    && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
   const enRoute = s === "accepted" || s === "arriving";
   const unlocked = isUnlocked(s);
@@ -1641,9 +1644,19 @@ function TrackingView({
           </span>
         </div>
         <div className="info-row">
-          <span className="info-row__k">{appText("Цена", "Хаҡ")}</span>
-          <span className="info-row__v">{priceLabel(order.price_estimate, ru)}</span>
+          <span className="info-row__k">
+            {hasRecordedWait ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)") : appText("Цена", "Хаҡ")}
+          </span>
+          <span className="info-row__v">
+            {discountedRideOnly ? kopExactLabel(order.passenger_price_kop) : priceLabel(order.price_estimate, ru)}
+          </span>
         </div>
+        {hasRecordedWait && (
+          <div className="info-row">
+            <span className="info-row__k">{appText("Ожидание", "Көтөү")}</span>
+            <span className="info-row__v">{kopExactLabel(order.waiting_fee_kop)}</span>
+          </div>
+        )}
         {order.category === "comfort" && (
           <div className="info-row">
             <span className="info-row__k">{appText("Класс", "Класс")}</span>
@@ -1659,9 +1672,8 @@ function TrackingView({
       {/* Поделиться поездкой с близким: живая карта у него в браузере, без приложения */}
       {enRoute && <ShareTripCard orderId={order.id} />}
 
-      {/* Счётчик ожидания: сначала видно, сколько бесплатного осталось,
-          потом — сколько уже набежало. Цифра до, а не счёт после. */}
-      <WaitCounter order={order} />
+      {/* Сервер хранит время начала и после посадки, когда ожидание уже закончено. */}
+      {s === "arriving" && <WaitCounter order={order} />}
 
       {/* Всё, что человек может сделать в пути: «уже выхожу», новый адрес, остановки,
           способ расчёта, помощь на трассе. Что именно показать — решает сам блок
@@ -1701,14 +1713,8 @@ function TrackingView({
 }
 
 // ----------------------------- Ожидание у подъезда -----------------------------
-/**
- * Водитель приехал и ждёт. Сначала окно бесплатное — показываем, сколько его
- * осталось; потом счётчик платного. Смысл в том, чтобы цифра была ДО списания,
- * а не пришла счётом после поездки: именно так люди и ссорятся с такси.
- *
- * Считаем на клиенте от waiting_started_at — сервер отдаёт момент начала и тариф,
- * а тикать секунды на сервере незачем.
- */
+/** До окончания бесплатного окна показываем таймер, потом только ставку.
+ * Клиент не знает серверного потолка: начисленную сумму не вычисляем по часам экрана. */
 function WaitCounter({ order }: { order: InstantOrder }) {
   const { appText } = useLang();
   const [now, setNow] = useState(() => Date.now());
@@ -1744,19 +1750,16 @@ function WaitCounter({ order }: { order: InstantOrder }) {
     );
   }
 
-  const paidMin = Math.max(0, Math.floor(elapsedSec / 60) - (order.wait_free_min ?? 0));
-  const paidRub = paidMin * (order.wait_fee_rub_per_min ?? 0);
+  const rate = order.wait_fee_rub_per_min;
+  const showRate = Number.isFinite(rate) && rate > 0;
   return (
-    <div className="wait-counter wait-counter--paid">
+    <div className={"wait-counter" + (showRate ? " wait-counter--paid" : "")}>
       <div className="wait-counter__row">
         <IconClock size={18} />
         <b>
-          {appText(
-            `Платное ожидание · +${order.wait_fee_rub_per_min} ₽/мин` +
-              (paidRub > 0 ? ` (уже +${paidRub} ₽)` : ""),
-            `Түләүле көтөү · +${order.wait_fee_rub_per_min} ₽/мин` +
-              (paidRub > 0 ? ` (инде +${paidRub} ₽)` : "")
-          )}
+          {showRate
+            ? appText(`Платное ожидание · +${rate} ₽/мин`, `Түләүле көтөү · +${rate} ₽/мин`)
+            : appText("Ожидание", "Көтөү")}
         </b>
       </div>
     </div>

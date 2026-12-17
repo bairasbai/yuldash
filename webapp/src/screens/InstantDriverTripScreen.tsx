@@ -1227,8 +1227,14 @@ function OfferOverlay({
   const income = hasServerNet ? kopExactLabel(order.driver_net_kop ?? 0) : `${order.price_estimate} ₽`;
   const feePct = order.driver_fee_percent ?? 0;
   const feePctLabel = String(Math.round(feePct * 100) / 100).replace(".", ",");
+  // Рейтинг принадлежит аккаунту заказчика, не человеку, за которого заказали.
+  const direct = order.for_other === false;
   const rating = order.passenger_rating;
-  const trustHead = rating != null ? appText(`Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`, `Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`) : appText("Пассажир · новичок", "Пассажир · яңы юлсы");
+  const stars = rating?.toFixed(1).replace(".", ",");
+  const trustHead = order.for_other === true
+    ? appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
+    : !direct ? appText("Пассажир", "Пассажир")
+    : stars != null ? appText(`Пассажир ★ ${stars}`, `Пассажир ★ ${stars}`) : appText("Пассажир · новичок", "Пассажир · яңы юлсы");
   const trustDetail = order.passenger_trips > 0 ? appText(`${order.passenger_trips} завершённых поездок`, `${order.passenger_trips} тамамланған сәфәр`) : appText("Первая поездка в Юлдаш", "Юлдашта тәүге сәфәр");
   const notes: string[] = [];
   if (hasServerNet)
@@ -1330,12 +1336,12 @@ function OfferOverlay({
 
           {/* InstantOfferPassengerTrust */}
           <div className="toffer-trust">
-            <span className="toffer-trust__icon" aria-hidden><IconShield size={24} /></span>
+            <span className="toffer-trust__icon" aria-hidden>{!direct ? <IconProfile size={24} /> : <IconShield size={24} />}</span>
             <span className="toffer-trust__text">
               <strong>{trustHead}</strong>
-              <small>{trustDetail}</small>
+              {direct && <small>{trustDetail}</small>}
             </span>
-            <span className="toffer-trust__star" aria-label={appText("Рейтинг пассажира", "Пассажир рейтингы")}><IconStar size={24} /></span>
+            {direct && <span className="toffer-trust__star" aria-label={appText("Рейтинг пассажира", "Пассажир рейтингы")}><IconStar size={24} /></span>}
           </div>
 
           {/* InstantOfferHonestDetails */}
@@ -1630,19 +1636,20 @@ function WaitingRow({ order, now }: { order: InstantOrder; now: number }) {
   const isFree = elapsed < freeSec;
   const left = freeSec - elapsed;
   const leftLabel = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-  const paidRub = Math.max(0, Math.floor(elapsed / 60) - order.wait_free_min) * order.wait_fee_rub_per_min;
+  // Местный счётчик не знает общего потолка, поэтому на экране только ставка.
+  const rate = order.wait_fee_rub_per_min;
+  const showRate = Number.isFinite(rate) && rate > 0;
   const freeLeft = freeSec > 0 ? Math.min(1, Math.max(0, left / freeSec)) : 0;
   return (
-    <div className={"ttrip-wait" + (isFree ? "" : " is-paid")}>
+    <div className={"ttrip-wait" + (!isFree && showRate ? " is-paid" : "")}>
       <span className="ttrip-wait__row">
         <IconClock size={18} />
         <strong>
           {isFree
             ? appText(`Бесплатное ожидание ${leftLabel}`, `Бушлай көтөү ${leftLabel}`)
-            : appText(
-                `Платное ожидание · +${order.wait_fee_rub_per_min} ₽/мин${paidRub > 0 ? ` (уже +${paidRub} ₽)` : ""}`,
-                `Түләүле көтөү · +${order.wait_fee_rub_per_min} ₽/мин${paidRub > 0 ? ` (инде +${paidRub} ₽)` : ""}`
-              )}
+            : showRate
+              ? appText(`Платное ожидание · +${rate} ₽/мин`, `Түләүле көтөү · +${rate} ₽/мин`)
+              : appText("Ожидание", "Көтөү")}
         </strong>
       </span>
       {isFree && (

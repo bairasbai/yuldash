@@ -5114,6 +5114,7 @@ object ApiClient {
                 counterpartyName = o.optString("counterparty_name"),
                 myStars = o.optInt("my_stars"),
                 myRatingTags = o.optString("my_rating_tags"),
+                ratingAllowed = o.allowsInstantReceiptRating(),
                 ridePrice = o.optInt("ride_price"),
                 rideBasePrice = o.optInt("ride_base_price"),
                 surgeRub = o.optInt("surge_rub"),
@@ -7089,9 +7090,7 @@ data class InstantReceiptDto(
      *  открытие не должно показывать пустые звёзды после уже отправленной оценки. */
     val myStars: Int = 0,
     val myRatingTags: String = "",
-    // --- Из чего сложилась сумма (2026-08-23). Раньше в чеке была одна цифра, и на вопрос
-    // «куда делись деньги» ответить было нечем. Старый сервер полей не шлёт → нули, и чек
-    // выглядит как прежде.
+    // Старые чеки без разбивки сохраняют прежний вид благодаря нулевым значениям.
     val ridePrice: Int = 0,
     val rideBasePrice: Int = 0,
     val surgeRub: Int = 0,
@@ -7109,6 +7108,7 @@ data class InstantReceiptDto(
     val driverGrossKop: Int = 0,
     val driverNetKop: Int = 0,
     val commissionFreeKop: Int = 0,
+    val ratingAllowed: Boolean = role == "passenger",
 )
 
 /** Квитанция за доставку (GET /parcels/{id}/receipt). Телефонов и адресов в чеке нет.

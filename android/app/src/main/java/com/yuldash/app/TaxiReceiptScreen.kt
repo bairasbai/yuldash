@@ -244,14 +244,13 @@ private fun TaxiReceiptTopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
     )
 }
 
-
-// ─────────────────── Карточка чека ───────────────────
-
 @Composable
 private fun TaxiReceiptCard(r: InstantReceiptDto, generation: Long, isCurrentParent: () -> Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TaxiReceiptDocument(r, modifier = Modifier.appearIn(0))
-        TaxiReceiptCompactRating(r, generation, isCurrentParent, modifier = Modifier.appearIn(1))
+        if (r.ratingAllowed) {
+            TaxiReceiptCompactRating(r, generation, isCurrentParent, modifier = Modifier.appearIn(1))
+        }
     }
 }
 
