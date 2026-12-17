@@ -2,11 +2,16 @@
 рейтинг пассажира в оффере, приватность оффера. Трек брони (попутка) не затронут —
 проверяем оба канала бок о бок."""
 import json
+from datetime import timedelta
+from threading import Event
 
 import pytest
-from starlette.websockets import WebSocketDisconnect
+from sqlmodel import Session
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from app.models import UserRole
+from app.db import engine
+from app.models import InstantOrder, UserRole
+from app.routers import location
 
 from test_api import _ride, soon
 from test_instant import _offered_order, fake_redis  # noqa: F401 — fixture реэкспорт
@@ -49,6 +54,110 @@ def test_instant_location_relays_driver_to_passenger(client, user_factory, fake_
             assert msg["type"] == "loc" and msg["role"] == "driver"
             assert msg["lat"] == 52.61 and msg["lng"] == 58.33
             assert msg["bearing"] == 90 and msg["ts"] == 7
+
+
+@pytest.mark.parametrize("same_driver", [False, True])
+def test_instant_location_drops_frames_from_the_previous_assignment(
+    client, user_factory, fake_redis, monkeypatch, same_driver,
+):
+    old, pax, order = _accepted_order(client, user_factory, fake_redis, "PreviousDriver", "TrackPassenger")
+    new = old if same_driver else user_factory("CurrentDriver", role=UserRole.driver)
+    oid = order["id"]
+    url = f"/ws/instant/{oid}/location"
+    delivered = []
+    queued = []
+    late_frame_processed = Event()
+    send_json = WebSocket.send_json
+    broadcast = location.manager.broadcast
+
+    async def collect_delivery(ws, data, mode="text"):
+        if data.get("type") == "loc":
+            delivered.append(data["ts"])
+        await send_json(ws, data, mode)
+
+    async def collect_broadcast(key, data):
+        if data.get("ts") == 1:
+            queued.append((key, data))
+        await broadcast(key, data)
+        if data.get("ts") == 2:
+            late_frame_processed.set()
+
+    monkeypatch.setattr(WebSocket, "send_json", collect_delivery)
+    monkeypatch.setattr(location.manager, "broadcast", collect_broadcast)
+
+    def authenticate(ws, user):
+        ws.send_json({"type": "auth", "token": user["token"]})
+
+    def send_location(ws, ts, lat=52.61):
+        ws.send_json({"type": "loc", "lat": lat, "lng": 58.33, "ts": ts})
+
+    with client.websocket_connect(url) as old_passenger, client.websocket_connect(url) as old_driver:
+        authenticate(old_passenger, pax)
+        authenticate(old_driver, old)
+        send_location(old_driver, 1)
+        assert old_passenger.receive_json()["ts"] == 1
+
+        with Session(engine) as db:
+            row = db.get(InstantOrder, oid)
+            row.driver_id = new["id"]
+            row.accepted_at += timedelta(microseconds=1)
+            row.reassigns += 1
+            db.commit()
+
+        with client.websocket_connect(url) as passenger, client.websocket_connect(url) as driver:
+            authenticate(passenger, pax)
+            authenticate(driver, new)
+            send_location(driver, 3, lat=52.62)
+            assert passenger.receive_json()["ts"] == 3
+            send_location(old_driver, 2)
+            assert late_frame_processed.wait(5), "Сервер не обработал кадр прежнего сокета"
+            client.portal.call(location.manager.local_broadcast, *queued[0])
+            send_location(driver, 4, lat=52.62)
+            observed = passenger.receive_json()["ts"]
+            assert observed == 4 and delivered == [1, 3, 4]
+
+
+@pytest.mark.parametrize(("same_driver", "legacy_without_accept_time"), [(True, False), (True, True), (False, False)])
+def test_instant_location_current_participants_can_reconnect_after_reassignment(
+    client, user_factory, fake_redis, monkeypatch, same_driver, legacy_without_accept_time,
+):
+    old, pax, order = _accepted_order(client, user_factory, fake_redis, "ReconnectDriver", "ReconnectPassenger")
+    new = old if same_driver else user_factory("NewReconnectDriver", role=UserRole.driver)
+    oid = order["id"]
+    url = f"/ws/instant/{oid}/location"
+    if legacy_without_accept_time:
+        with Session(engine) as db:
+            db.get(InstantOrder, oid).accepted_at = None
+            db.commit()
+    watch = location.watch_ws_access
+
+    async def fast_watch(*args, **kwargs):
+        return await watch(*args, **kwargs, interval=0.02)
+
+    monkeypatch.setattr(location, "watch_ws_access", fast_watch)
+    with client.websocket_connect(url) as passenger, client.websocket_connect(url) as driver:
+        passenger.send_json({"type": "auth", "token": pax["token"]})
+        driver.send_json({"type": "auth", "token": old["token"]})
+        driver.send_json({"type": "loc", "lat": 52.61, "lng": 58.33, "ts": 1})
+        assert passenger.receive_json()["ts"] == 1
+        with Session(engine) as db:
+            # Даже когда тот же водитель сразу принял заказ и время совпало.
+            row = db.get(InstantOrder, oid)
+            row.driver_id = new["id"]
+            row.reassigns += 1
+            db.commit()
+        with pytest.raises(WebSocketDisconnect) as passenger_close:
+            passenger.receive_json()
+        assert passenger_close.value.code == 1012
+        with pytest.raises(WebSocketDisconnect) as driver_close:
+            driver.receive_json()
+        assert driver_close.value.code == (1012 if same_driver else 1008)
+
+    with client.websocket_connect(url) as passenger, client.websocket_connect(url) as driver:
+        passenger.send_json({"type": "auth", "token": pax["token"]})
+        driver.send_json({"type": "auth", "token": new["token"]})
+        driver.send_json({"type": "loc", "lat": 52.62, "lng": 58.33, "ts": 2})
+        assert passenger.receive_json()["ts"] == 2
 
 
 def test_instant_location_rejects_outsider(client, user_factory, fake_redis):
