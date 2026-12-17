@@ -690,6 +690,20 @@ def driver_assignment(response: Response, user: User = Depends(current_user),
     return {"order_id": order_id}
 
 
+def _offer_matches(session: Session, order: InstantOrder, user: User, *, lock: bool = False) -> bool:
+    stmt = select(DriverProfile).where(DriverProfile.user_id == user.id)
+    if lock:
+        stmt = stmt.with_for_update()
+    profile = session.exec(stmt.execution_options(populate_existing=True)).first()
+    if not profile or not profile.online:
+        if lock:
+            raise herr(403, "Ты не на линии. Пропусти заказ.",
+                       "Һин линияла түгел. Заказды үткәреп ебәр.",
+                       code="taxi_offer_driver_offline")
+        return False
+    return isv.offer_requirements_match(order, user, profile)
+
+
 @router.get("/instant/driver/offer")
 def driver_offer(user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Активный оффер для водителя (поллинг-фолбэк к пушу). Протухший — сам двигается дальше.
@@ -713,21 +727,21 @@ def driver_offer(user: User = Depends(current_user), session: Session = Depends(
         return {"offer": None, "blocked": "quality_pause"}
     if account_paused(session, user.id):
         return {"offer": None, "blocked": "review_pause"}
-    order = session.exec(
+    orders = session.exec(
         select(InstantOrder).where(
             InstantOrder.current_offer_driver_id == user.id,
             InstantOrder.status == S.offered,
         ).order_by(InstantOrder.id.desc())
-    ).first()
-    if not order:
-        return {"offer": None}
-    order = isv.reconcile_offer(session, order)
-    if order.status != S.offered or order.current_offer_driver_id != user.id:
-        return {"offer": None}
-    # Гейт (a) по точке подачи: такси выключено глобально/в этом городе → оффер не показываем.
-    if not taxi_mod.availability(session, order.from_lat, order.from_lng)["enabled"]:
-        return {"offer": None}
-    return {"offer": isv.order_payload(session, order, user)}
+    ).all()
+    for order in orders:
+        order = isv.reconcile_offer(session, order)
+        if order.status != S.offered or order.current_offer_driver_id != user.id:
+            continue
+        if not _offer_matches(session, order, user):
+            continue
+        if taxi_mod.availability(session, order.from_lat, order.from_lng)["enabled"]:
+            return {"offer": isv.order_payload(session, order, user)}
+    return {"offer": None}
 
 
 @router.get("/instant/orders/{order_id}")
@@ -735,6 +749,9 @@ def get_order(order_id: int, user: User = Depends(current_user), session: Sessio
     """Детали заказа. По пути разрешаем протухший оффер (ленивый таймаут без фонового воркера)."""
     order = _order_for_view(session, order_id, user)
     order = isv.reconcile_offer(session, order)
+    if (order.status == S.offered and order.current_offer_driver_id == user.id
+            and (not taxi_mod.is_approved_taxi_driver(session, user.id) or not _offer_matches(session, order, user))):
+        raise herr(403, "Предложение больше недоступно", "Тәҡдим башҡа асыҡ түгел")
     return isv.order_payload(session, order, user)
 
 
@@ -789,7 +806,8 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
     # Лочим ВОДИТЕЛЯ: блокировки разных заказов друг другу не мешают. NO KEY UPDATE
     # сериализует принятия, не мешая внешним ключам ссылаться на пользователя.
     # transition сохраняет назначение до отправки уведомлений и освобождает этот lock.
-    session.exec(select(User).where(User.id == user.id).with_for_update(key_share=True)).first()
+    driver = session.exec(select(User).where(User.id == user.id).with_for_update(key_share=True)
+                          .execution_options(populate_existing=True)).one()
     session.exec(select(TaxiApplication).where(TaxiApplication.user_id == user.id)
                  .with_for_update().execution_options(populate_existing=True)).first()
     _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng)
@@ -806,6 +824,10 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
     # прийти и другим путём (ссылка, повторный тап по старому уведомлению) — закрываем и здесь.
     if isv.driver_pause_until(session, user.id) is not None:
         raise herr(403, *isv.driver_pause_message())
+    if (existing.status == S.offered and existing.current_offer_driver_id == user.id
+            and not _offer_matches(session, existing, driver, lock=True)):
+        raise herr(409, "Условия заказа больше не подходят. Дождись следующего предложения.",
+                   "Заказ шарттары башҡа тура килмәй. Киләһе тәҡдимде көт.")
     order = isv.transition(session, order_id, isv.Actor.driver, S.accepted, user.id, idempotent=False)
     return isv.order_payload(session, order, user)
 

@@ -34,6 +34,7 @@ from datetime import timedelta
 from itertools import zip_longest
 from time import monotonic
 
+from sqlalchemy import or_
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
@@ -43,7 +44,7 @@ from . import rideshare_detour_scheduler
 from .config import settings
 from .db import engine
 from .logs import log
-from .models import InstantOrder, InstantOrderStatus as S, ParcelDelivery
+from .models import DriverProfile, InstantOrder, InstantOrderStatus as S, ParcelDelivery
 from .services import push_notification
 from .timeutil import utcnow
 
@@ -286,20 +287,29 @@ def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
     приложение — и подбор замирал до его возвращения."""
     now = utcnow()
     stale_before = now - timedelta(minutes=settings.order_offer_stale_min)
+    offline = select(DriverProfile.user_id).where(DriverProfile.online.is_(False))
     rows = session.exec(
         select(InstantOrder).where(
             InstantOrder.status == S.offered,
             InstantOrder.offer_expires_at != None,      # noqa: E711
             InstantOrder.offer_expires_at < now,
-        ).limit(200)
+            or_(InstantOrder.offered_at.is_(None), InstantOrder.offered_at <= stale_before,
+                InstantOrder.current_offer_driver_id.in_(offline)),
+        ).order_by(InstantOrder.offer_expires_at, InstantOrder.id).limit(200)
+        .execution_options(populate_existing=True)
     ).all()
     moved = []
-    for o in rows:
+    # Commit обновляет ORM-объекты, поэтому фиксируем всю пачку заранее.
+    snapshots = [(o, isv._offer_version(o)) for o in rows]
+    for o, version in snapshots:
         # После commit предыдущей строки текущий заказ мог получить новый срок.
-        if o.status != S.offered or o.offer_expires_at is None or o.offer_expires_at >= now:
+        if o.status != S.offered or isv._offer_version(o) != version:
             continue
         if o.offered_at and o.offered_at > stale_before:
-            continue                                    # только что предложили — пусть подумает
+            online = session.exec(select(DriverProfile.online).where(
+                DriverProfile.user_id == o.current_offer_driver_id)).first()
+            if online is not False:
+                continue
         if dry_run:
             moved.append(o.id)
             continue

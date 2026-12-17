@@ -27,7 +27,7 @@ import pytest
 from sqlmodel import Session
 
 from app.db import engine
-from app.models import InstantOrder, InstantOrderStatus as S, User, UserRole
+from app.models import DriverProfile, InstantOrder, InstantOrderStatus as S, User, UserRole
 
 
 ORIG = (52.5900, 58.3100)      # Баймак
@@ -112,6 +112,8 @@ def test_offered_driver_sees_the_offer(client, user_factory):
     pax = user_factory("Пассажир2")
     drv = user_factory("Кандидат", role=UserRole.driver)
     with Session(engine) as s:
+        # Как при настоящем подборе, предложение получает водитель с профилем на линии.
+        s.add(DriverProfile(user_id=drv["id"], online=True, car_classes_available="economy"))
         order = InstantOrder(
             passenger_id=pax["id"], status=S.offered, current_offer_driver_id=drv["id"],
             from_lat=ORIG[0], from_lng=ORIG[1], to_lat=DEST[0], to_lng=DEST[1],

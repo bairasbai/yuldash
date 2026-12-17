@@ -315,7 +315,8 @@ def test_decline_reason_commit_cannot_clear_another_drivers_offer(client, user_f
         assert result.status == S.offered and result.current_offer_driver_id == second
 
 
-def test_worker_rechecks_extended_deadline_after_previous_commit(client, user_factory, monkeypatch):
+@pytest.mark.parametrize("extend", [True, False])
+def test_worker_rechecks_offer_after_previous_commit(client, user_factory, monkeypatch, extend):
     now = utcnow()
     ids = {
         _order(user_factory(name)["id"], status=S.offered, offered_at=now - timedelta(hours=1),
@@ -327,13 +328,35 @@ def test_worker_rechecks_extended_deadline_after_previous_commit(client, user_fa
         if order.id in ids:
             seen.append(order.id)
             other = next(iter(ids - {order.id}))
-            session.get(M.InstantOrder, other).offer_expires_at = now + timedelta(minutes=1)
+            session.get(M.InstantOrder, other).offer_expires_at = now + timedelta(minutes=1 if extend else -2)
             session.commit()
 
     monkeypatch.setattr(tw.isv, "advance_after_no_accept", advance)
     with Session(engine) as session:
         tw.advance_stale_offers(session)
     assert len(seen) == 1
+
+
+def test_only_offline_driver_skips_grace_after_expiry(client, user_factory, monkeypatch):
+    now = utcnow()
+    monkeypatch.setattr(tw, "utcnow", lambda: now)
+    pax = user_factory("Waiting")["id"]
+    ids = [user_factory(name, role=M.UserRole.driver)["id"] for name in ("Online", "Offline", "Missing")]
+    with Session(engine) as s:
+        for driver, online in zip(ids, [True, False]):
+            s.add(M.DriverProfile(user_id=driver, online=online))
+        s.commit()
+
+    def offer(driver, age):
+        return _order(pax, status=S.offered, current_offer_driver_id=driver,
+                      offered_at=now - timedelta(seconds=15), offer_expires_at=now - timedelta(seconds=age))
+
+    waiting = {offer(ids[0], 1), offer(ids[2], 1), offer(ids[1], 0)}
+    due = offer(ids[1], 1)
+    with Session(engine) as s:
+        moved = tw.advance_stale_offers(s)
+    assert due in moved and waiting.isdisjoint(moved)
+    assert _get(due).status != S.offered
 
 
 def test_stale_offer_moves_on(client, user_factory):
