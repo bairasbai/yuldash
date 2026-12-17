@@ -8,10 +8,11 @@ car=null и ничего не падает; отзыв share гасит токе
 import json
 import re
 
-from sqlmodel import Session
+import pytest
+from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import TripShare, UserRole
+from app.models import InstantOrder, InstantOrderStatus as S, TripShare, User, UserRole
 
 from test_api import _ride
 from test_instant import fake_redis  # noqa: F401 — fixture реэкспорт
@@ -74,20 +75,210 @@ def coord_like_values(body, *, key=None):
 
 
 # ============================ Токен + SMS со ссылкой ============================
-def test_share_returns_token_and_sms_contains_link(client, user_factory, fake_redis, monkeypatch):
+@pytest.mark.parametrize("name", ["LnkPax ПриватнаяФамилия", ""])
+def test_share_returns_token_and_sms_contains_link(client, user_factory, fake_redis, monkeypatch, name):
     """Share выдаёт случайный токен (≥16 байт → ≥22 симв. urlsafe), SMS близкому — ссылку /t/{token}."""
     sent = []
     from app.routers import family as family_router
     monkeypatch.setattr(family_router, "send_text", lambda phone, text: sent.append((phone, text)))
-    d, pax, order = _accepted_order(client, user_factory, fake_redis, "LnkDrv", "LnkPax")
+    d, pax, order = _accepted_order(client, user_factory, fake_redis, "LnkDrv", name)
+    with Session(engine) as db:
+        passenger_phone = db.get(User, pax["id"]).phone
+    _set_taxi_share_stage(order["id"], S.accepted, d["id"])
     cid = _contact(client, pax, phone="+79990001001")
     share = _share(client, pax, order["id"], cid)
     token = share["token"]
     assert token and len(token) >= 22
     assert len(sent) == 1
     assert f"https://yulbash.ru/t/{token}" in sent[0][1]
+    assert all(private not in sent[0][1] for private in ("Скрытая", "ПриватнаяФамилия", passenger_phone))
     # Дедуп: повторный share возвращает ТОТ ЖЕ токен (ссылка у близкого не протухает).
     assert _share(client, pax, order["id"], cid)["token"] == token
+
+
+def _set_taxi_share_stage(order_id, status, driver_id=None):
+    with Session(engine) as db:
+        order = db.get(InstantOrder, order_id)
+        order.status = status
+        order.driver_id = driver_id
+        order.from_text, order.to_text = "Скрытая посадка", "Скрытая высадка"
+        db.commit()
+
+
+@pytest.fixture
+def finish_fixture_taxi_searches():
+    order_ids = []
+    yield order_ids.append
+    with Session(engine) as db:
+        for order_id in order_ids:
+            order = db.get(InstantOrder, order_id)
+            if order.status in (S.created, S.searching):
+                order.status = S.expired
+        db.commit()
+
+
+def test_taxi_public_link_only_shows_route_with_confirmed_driver(
+    client, user_factory, fake_redis, monkeypatch, finish_fixture_taxi_searches,
+):
+    monkeypatch.setattr("app.routers.family.send_text", lambda *_: True)
+    driver, pax, order = _accepted_order(client, user_factory, fake_redis, "ShareStateDrv", "ShareStatePax")
+    order_id = order["id"]
+    finish_fixture_taxi_searches(order_id)
+    cid = _contact(client, pax, phone="+79990001001")
+    token = _share(client, pax, order_id, cid)["token"]
+    url = f"/t/{token}/state.json"
+
+    for status, driver_id in (
+        (S.searching, None), (S.offered, driver["id"]), (S.accepted, None), (S.accepted, driver["id"]),
+        (S.arriving, driver["id"]), (S.onboard, driver["id"]), (S.searching, None),
+        (S.done, driver["id"]),
+    ):
+        _set_taxi_share_stage(order_id, status, driver_id)
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        state = response.json()
+        if driver_id is not None and status in (S.accepted, S.arriving, S.onboard):
+            assert state["from"]["text"] == "Скрытая посадка"
+            assert state["to"]["text"] == "Скрытая высадка"
+        else:
+            assert state["car"] is None
+            assert not state.get("from") and not state.get("to")
+            assert not coord_like_values(state)
+
+
+def test_revoked_taxi_link_cannot_open_route_during_assignment(
+    client, user_factory, fake_redis, monkeypatch, finish_fixture_taxi_searches,
+):
+    from app.routers import share as share_router
+
+    monkeypatch.setattr("app.routers.family.send_text", lambda *_: True)
+    driver, pax, order = _accepted_order(client, user_factory, fake_redis, "ShareRevokeDrv", "ShareRevokePax")
+    order_id = order["id"]
+    finish_fixture_taxi_searches(order_id)
+    cid = _contact(client, pax, phone="+79990001001")
+    _set_taxi_share_stage(order_id, S.searching)
+    token = _share(client, pax, order_id, cid)["token"]
+    resolve = share_router._resolve_share
+
+    def revoke_before_order_read(session, link_token):
+        share = resolve(session, link_token)
+        with Session(engine) as other:
+            other.delete(other.get(TripShare, share.id))
+            current = other.get(InstantOrder, order_id)
+            current.status, current.driver_id = S.accepted, driver["id"]
+            other.commit()
+        return share
+
+    monkeypatch.setattr(share_router, "_resolve_share", revoke_before_order_read)
+    response = client.get(f"/t/{token}/state.json")
+    assert response.status_code == 404
+    assert "Скрытая" not in response.text
+
+
+def test_taxi_share_sms_excludes_unconfirmed_route(
+    client, user_factory, fake_redis, monkeypatch, finish_fixture_taxi_searches,
+):
+    sent = []
+    monkeypatch.setattr("app.routers.family.send_text", lambda _phone, text: sent.append(text))
+    _, pax, order = _accepted_order(client, user_factory, fake_redis, "SearchShareDrv", "SearchSharePax")
+    finish_fixture_taxi_searches(order["id"])
+    cid = _contact(client, pax, phone="+79990001001")
+    _set_taxi_share_stage(order["id"], S.searching)
+    token = _share(client, pax, order["id"], cid)["token"]
+    assert _share(client, pax, order["id"], cid)["token"] == token
+    assert len(sent) == 1
+    assert f"/t/{token}" in sent[0] and "Скрытая" not in sent[0]
+
+
+@pytest.mark.parametrize("status", [S.done, S.cancelled, S.expired])
+def test_closed_taxi_order_cannot_issue_new_share(client, user_factory, fake_redis, monkeypatch, status):
+    sent = []
+    monkeypatch.setattr("app.routers.family.send_text", lambda *_: sent.append(True))
+    driver, pax, order = _accepted_order(client, user_factory, fake_redis, "ClosedShareDrv", "ClosedSharePax")
+    order_id = order["id"]
+    cid = _contact(client, pax, phone="+79990001001")
+    _set_taxi_share_stage(order_id, status, driver["id"])
+
+    response = client.post(f"/instant/orders/{order_id}/share", headers=pax["auth"], json={"contact_id": cid})
+    assert response.status_code == 409
+    assert sent == []
+    assert client.get(f"/instant/orders/{order_id}/shares", headers=pax["auth"]).json() == []
+
+
+def test_rejected_taxi_share_remains_rejected_on_retry(client, user_factory, fake_redis, monkeypatch):
+    from app.services import family_sms_sent_today
+
+    sent = []
+    monkeypatch.setattr("app.routers.family.send_text", lambda *_: sent.append(True))
+    _, pax, order = _accepted_order(client, user_factory, fake_redis, "LimitedShareDrv", "LimitedSharePax")
+    order_id = order["id"]
+    cid = _contact(client, pax, phone="+79990001001")
+
+    with monkeypatch.context() as denied:
+        denied.setattr("app.services.FAMILY_SMS_PER_DAY", 0)
+        for _ in range(2):
+            response = client.post(f"/instant/orders/{order_id}/share", headers=pax["auth"], json={"contact_id": cid})
+            assert response.status_code == 429
+            assert client.get(f"/instant/orders/{order_id}/shares", headers=pax["auth"]).json() == []
+    assert sent == []
+    with Session(engine) as db:
+        assert family_sms_sent_today(db, pax["id"]) == 0
+    share = _share(client, pax, order_id, cid)
+    assert _share(client, pax, order_id, cid)["token"] == share["token"]
+    assert sent == [True]
+    with Session(engine) as db:
+        assert family_sms_sent_today(db, pax["id"]) == 1
+
+
+@pytest.mark.parametrize(("transition", "has_phone"), [
+    ("revoked", True), ("revoked", False), ("closed", True), ("searching", True),
+])
+def test_taxi_share_rechecks_after_commit(
+    client, user_factory, fake_redis, monkeypatch, finish_fixture_taxi_searches, transition, has_phone,
+):
+    from app.services import family_sms_sent_today
+
+    sent = []
+    monkeypatch.setattr("app.routers.family.send_text", lambda _phone, text: sent.append(text))
+    _, pax, order = _accepted_order(client, user_factory, fake_redis, "ShareCommitDrv", "ShareCommitPax")
+    order_id = order["id"]
+    finish_fixture_taxi_searches(order_id)
+    cid = _contact(client, pax, phone="+79990001001" if has_phone else "")
+    commit = Session.commit
+    issued = []
+
+    def commit_then_change(session):
+        share = session.exec(select(TripShare).where(TripShare.order_id == order_id)).first()
+        commit(session)
+        if share is None or issued:
+            return
+        issued.append(share.token)
+        with Session(engine) as other:
+            if transition == "revoked":
+                other.delete(other.get(TripShare, share.id))
+            else:
+                current = other.get(InstantOrder, order_id)
+                current.status = S.done if transition == "closed" else S.searching
+                if transition == "searching":
+                    current.driver_id = None
+            commit(other)
+
+    monkeypatch.setattr(Session, "commit", commit_then_change)
+    response = client.post(f"/instant/orders/{order_id}/share", headers=pax["auth"], json={"contact_id": cid})
+    assert len(issued) == 1
+    if transition == "revoked":
+        assert response.status_code == 404
+        assert client.get(f"/t/{issued[0]}/state.json").status_code == 404
+        assert sent == []
+        with Session(engine) as db:
+            assert family_sms_sent_today(db, pax["id"]) == int(has_phone)
+    else:
+        assert response.status_code == 200 and response.json()["token"] == issued[0]
+        if transition == "closed":
+            assert sent == []
+        else:
+            assert len(sent) == 1 and "делится поездкой" in sent[0] and f"/t/{issued[0]}" in sent[0]
 
 
 def test_booking_share_sms_contains_link(client, user_factory, fake_redis, monkeypatch):

@@ -190,12 +190,16 @@ def test_робот_сообщает_близким_о_закрытии(client, 
         "from_text": "Сибай", "from_lat": 52.9, "from_lng": 58.66,
         "to_text": "Уфа", "to_lat": 54.7, "to_lng": 55.9,
     }).json()["id"]
+    with Session(engine) as s:
+        o = s.get(InstantOrder, oid)
+        o.driver_id = водитель["id"]
+        o.status = isv.S.onboard
+        o.onboard_at = utcnow()
+        s.commit()
     assert client.post(f"/instant/orders/{oid}/share", headers=зухра["auth"],
                        json={"contact_id": мама["id"]}).status_code == 200
     with Session(engine) as s:                       # человек в машине, связь пропала 7 часов назад
         o = s.get(InstantOrder, oid)
-        o.driver_id = водитель["id"]
-        o.status = isv.S.onboard
         o.created_at = utcnow() - timedelta(hours=7)
         o.onboard_at = utcnow() - timedelta(hours=7)
         s.add(o)
