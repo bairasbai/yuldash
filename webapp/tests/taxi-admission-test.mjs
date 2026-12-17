@@ -25,6 +25,7 @@ const react = fixtureSource + [
   "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++, old = f.slots[i];",
   "  if (!old || !same(old.deps, deps)) f.effects.push(() => {old?.cleanup?.(); f.slots[i] = {deps, cleanup: fn()};});",
   "};",
+  "export const useLayoutEffect = useEffect;",
 ].join("\n");
 
 const delegates = {

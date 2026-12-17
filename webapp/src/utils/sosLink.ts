@@ -1,5 +1,5 @@
 // ================================================================
-//  Ссылка на экран SOS из поездки: `/sos?booking=<id>`.
+//  SOS из попутки — `/sos?booking=<id>`, из такси — `/sos` с состоянием перехода.
 //
 //  Без брони дежурный получает «человеку плохо» и не знает, в какой машине он едет.
 //  С бронью сервер дописывает в сигнал маршрут, водителя и машину (как Android: bookingId
@@ -19,4 +19,21 @@ export function bookingIdFromSearch(raw: string | null | undefined): number | nu
   if (!raw || !/^\d{1,9}$/.test(raw)) return null;
   const id = Number(raw);
   return id > 0 ? id : null;
+}
+
+function validOrderId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** Заказ не попадает ни в адрес, ни в маршрут возврата после входа. */
+export function taxiSosState(orderId: number | null, generation: string, currentGeneration: string) {
+  return validOrderId(orderId) && generation && generation === currentGeneration
+    ? { orderId, generation }
+    : null;
+}
+
+export function taxiOrderIdFromState(state: unknown, generation: string): number | null {
+  if (!generation || !state || typeof state !== "object" ||
+      !("generation" in state) || state.generation !== generation || !("orderId" in state)) return null;
+  return validOrderId(state.orderId) ? state.orderId : null;
 }

@@ -10,11 +10,10 @@
 //  отправки — по тому, что вернул сервер (hint_ru / hint_ba). Зеркало
 //  Android SosVerifyScreens.kt и сторожа SosNoSmsPromiseGuardTest.
 //
-//  Из поездки сюда ведёт `/sos?booking=<id>`: бронь уходит в сигнал, и
-//  дежурный знает, в какой машине человек (как Android bookingId).
+//  Бронь попутки берём из `/sos?booking=<id>`, заказ такси — из свежего перехода.
 // ================================================================
-import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
@@ -22,7 +21,7 @@ import { sendSos, type SosCategory } from "../api/safety";
 import { SubHeader } from "./ConsentsScreen";
 import { IconPhone, IconShield, IconCheck, IconWarn, IconHospital, IconHeart, IconCar, IconCopy, IconPin } from "../components/Icons";
 import { track } from "../analytics";
-import { bookingIdFromSearch, sosPath as buildSosPath } from "../utils/sosLink";
+import { bookingIdFromSearch, sosPath as buildSosPath, taxiOrderIdFromState } from "../utils/sosLink";
 
 type SendState = "idle" | "sending" | "sent" | "error";
 type IconCmp = ComponentType<{ size?: number }>;
@@ -35,14 +34,22 @@ function isFreshPosition(position: SosPosition) {
 }
 
 export default function SosScreen() {
-  useAuth(); // Публичный маршрут остаётся смонтированным при смене аккаунта.
+  const { isAuthed } = useAuth();
+  const location = useLocation();
+  const action = useNavigationType();
   const [params] = useSearchParams();
   const bookingId = bookingIdFromSearch(params.get("booking"));
   const generation = getSessionGeneration();
-  return <SosForm key={generation} generation={generation} bookingId={bookingId} />;
+  // history.state переживает перезагрузку и возврат по истории. В этих случаях SOS общий.
+  const orderId = isAuthed && action === "PUSH" && !params.has("booking")
+    ? taxiOrderIdFromState(location.state, generation) : null;
+  const key = JSON.stringify([location.key, generation, bookingId, orderId]);
+  return <SosForm key={key} generation={generation} bookingId={bookingId} orderId={orderId} />;
 }
 
-function SosForm({ generation, bookingId }: { generation: string; bookingId: number | null }) {
+function SosForm({ generation, bookingId, orderId }: {
+  generation: string; bookingId: number | null; orderId: number | null;
+}) {
   const { appText } = useLang();
   const { isAuthed } = useAuth();
   const navigate = useNavigate();
@@ -78,7 +85,7 @@ function SosForm({ generation, bookingId }: { generation: string; bookingId: num
     setCopied(false);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -206,7 +213,7 @@ function SosForm({ generation, bookingId }: { generation: string; bookingId: num
       const readBody = () => {
         if (!isCurrent()) throw new ApiError(409, "");
         const snapshot = readFreshPosition();
-        return { category, note: note.trim(), lat: snapshot?.lat, lng: snapshot?.lng, booking_id: bookingId };
+        return { category, note: note.trim(), lat: snapshot?.lat, lng: snapshot?.lng, booking_id: bookingId, order_id: orderId };
       };
       const r = await sendSos(readBody(), { _generation: generation, readBody });
       if (!isCurrent()) return;

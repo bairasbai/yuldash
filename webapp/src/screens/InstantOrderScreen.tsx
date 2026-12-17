@@ -11,11 +11,12 @@
 //  Мягкая деградация: instant/* появятся на проде после мержа
 //  release-2026-07 → до этого 404/405 → «Такси скоро».
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
 import { taxiCancellation } from "../utils/taxiCancellation";
+import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
 import {
@@ -169,6 +170,14 @@ export default function InstantOrderScreen() {
   const [to, setTo] = useState<Point | null>(null);
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
+  const [ownerGeneration] = useState(getSessionGeneration);
+  const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
+  useLayoutEffect(() => {
+    sosTrip.current = view === "tracking" && order && isUnlocked(order.status)
+      ? { id: order.id, orderId: order.role === "passenger" ? order.id : null }
+      : null;
+    return () => { sosTrip.current = null; };
+  }, [view, order]);
 
   // Как в Android: во время поиска и самой поездки нижние вкладки уходят, чтобы
   // случайный тап не выбросил человека из критического сценария.
@@ -346,6 +355,12 @@ export default function InstantOrderScreen() {
     return (
       <TrackingView
         order={order}
+        onSafety={() => {
+          const current = getSessionGeneration();
+          const trip = sosTrip.current;
+          if (current !== ownerGeneration || trip?.id !== order.id) return;
+          navigate("/sos", { state: taxiSosState(trip.orderId, ownerGeneration, current) });
+        }}
         from={from}
         onClosed={applyRefresh}
         onCancelled={backToCompose}
@@ -1255,6 +1270,7 @@ function PlacePicker({
 // ================================================================
 function TrackingView({
   order,
+  onSafety,
   from,
   onClosed,
   onCancelled,
@@ -1263,6 +1279,7 @@ function TrackingView({
   onOpenChat,
 }: {
   order: InstantOrder;
+  onSafety: () => void;
   from: Point | null;
   onClosed: (order: InstantOrder) => void;
   onCancelled: () => void;
@@ -1544,7 +1561,7 @@ function TrackingView({
             <TaxiSheetOverlayButton position="left" label={appText("Свернуть поездку", "Сәфәрҙе йыйыу")} onClick={() => navigate(-1)}>
               <span style={{ display: "inline-flex", transform: "rotate(90deg)" }}><IconChevron size={22} /></span>
             </TaxiSheetOverlayButton>
-            <TaxiSheetOverlayButton position="right" label={appText("Экстренная помощь", "Ашығыс ярҙам")} onClick={() => navigate("/sos")} large>
+            <TaxiSheetOverlayButton position="right" label={appText("Экстренная помощь", "Ашығыс ярҙам")} onClick={onSafety} large>
               <span className="taxi-sheet__sos">SOS</span>
             </TaxiSheetOverlayButton>
           </>

@@ -13,13 +13,15 @@ const mocks={
  export function useRef(v){const x=h.current,i=x.i++;return x.values[i]??={current:v};}
  export function useCallback(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||deps.some((v,j)=>v!==p.deps[j]))x.values[i]={fn,deps};return x.values[i].fn;}
  export function useEffect(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||!deps||deps.some((v,j)=>v!==p.deps[j])){x.values[i]={deps};h.effects.push(()=>{x.cleanups[i]?.();x.cleanups[i]=fn()});}}
- export const useMemo=fn=>fn();`,
+ export const useMemo=fn=>fn(),useLayoutEffect=useEffect;`,
  'react/jsx-runtime':`export const Fragment='fragment';export const jsx=(type,props,key)=>({type,props,key}),jsxs=jsx;`,
- 'react-router-dom':`export const useNavigate=()=> (...args)=>globalThis.__sosBoundary.nav.push(args); export const useSearchParams=()=>[new URLSearchParams(globalThis.__sosBoundary.search??'')];`,
+ 'react-router-dom':`const h=globalThis.__sosBoundary;
+ export const useNavigate=()=> (...args)=>h.nav.push(args),useSearchParams=()=>[new URLSearchParams(h.search)];
+ export const useLocation=()=>h.location,useNavigationType=()=>'PUSH';`,
  lang:`export const useLang=()=>({appText:(ru,ba)=>globalThis.__sosBoundary.lang==='ba'?ba:ru,lang:globalThis.__sosBoundary.lang??'ru'});`,
  auth:`export const useAuth=()=>globalThis.__sosBoundary.auth;`,
  client:`export class ApiError extends Error {constructor(status){super('fixture');this.status=status;}} export const getSessionGeneration=()=>globalThis.__sosBoundary.generation;`,
- safety:`export const sendSos=body=>{const h=globalThis.__sosBoundary,r=h.deferred();h.sends.push({body,user:h.auth.user.id,...r});return r.promise;};`,
+ safety:`export const sendSos=(body,{readBody})=>{const h=globalThis.__sosBoundary,r=h.deferred();h.sends.push({body,readBody,user:h.auth.user.id,...r});return r.promise;};`,
  header:`export const SubHeader=()=>null;`,
  icons:`export const IconPhone=()=>null,IconShield=()=>null,IconCheck=()=>null,IconWarn=()=>null,IconHospital=()=>null,IconHeart=()=>null,IconCar=()=>null,IconPin=()=>null,IconCopy=()=>null;`,
  analytics:`export const track=(...args)=>globalThis.__sosBoundary.tracks.push(args);`,
@@ -43,6 +45,7 @@ const copyButton=tree=>nodes(tree,n=>n.type==='button'&&JSON.stringify(n.props.c
 const point=(lat=54,lng=55,timestamp=h.now)=>({coords:{latitude:lat,longitude:lng},timestamp});
 function unmount(){for(const x of h.instances?.values()??[]){x.live=false;x.cleanups.forEach(fn=>fn?.());}}
 function reset({permissionState}={}){
+ h.location={key:'first',state:null};
  unmount();Object.assign(h,{instances:new Map(),effects:[],auth:{isAuthed:true,status:'authed',user:{id:101}},generation:'A',lang:'ru',search:'',nav:[],tracks:[],sends:[],geo:[],deferred,now:1800000000000,timers:new Map(),nextTimer:0,permission:null});
  globalThis.window={setTimeout:(fn,delay)=>{const id=++h.nextTimer;h.timers.set(id,{fn,at:h.now+delay});return id},clearTimeout:id=>h.timers.delete(id)};
  const navigator={geolocation:{getCurrentPosition:(ok,error)=>h.geo.push({ok,error})}};
@@ -56,6 +59,24 @@ function loginB(){h.auth={isAuthed:true,status:'authed',user:{id:202}};h.generat
 function enterA(){textarea(render()).props.onChange({target:{value:'Личный текст A'}});nodes(render(),n=>n.type==='button'&&n.key==='medical')[0].props.onClick();h.geo[0].ok(point());return render();}
 let total=0,failed=0;
 async function test(label,fn){total++;try{reset();await fn();console.log('PASS '+label)}catch(e){failed++;console.error('FAIL '+label+': '+e.message)}finally{unmount();}}
+for(const change of ['route','order','account'])await test(`SOS resets the draft and invalidates retained send/retry on ${change} change`,async()=>{
+ h.location.state={orderId:51,generation:'A'};
+ render();
+ textarea(render()).props.onChange({target:{value:'Только для этой поездки'}});
+ const send=byClass(render(),'btn-danger').props.onClick;
+ const pending=send(),request=h.sends[0];
+ if(change==='route')h.location={...h.location,key:'next'};
+ if(change==='order')h.location.state={orderId:52,generation:'A'};
+ const next=change==='account'?loginB():render();
+ assert.equal(textarea(next).props.value,'');
+ assert.throws(request.readBody,error=>error.status===409);
+ request.resolve({});
+ await pending;
+ await send();
+ assert.equal(h.sends.length,1);
+ await sendWithoutLocation(next);
+ assert.equal(h.sends[1].body.order_id??null,change==='account'?null:change==='order'?52:51);
+});
 await test('account B cannot see or send A draft and coordinates',async()=>{enterA();const tree=loginB();assert.equal(textarea(tree)?.props.value,'','B must not inherit A note');const pending=byClass(tree,'btn-danger').props.onClick();const r=h.sends.at(-1);assert.equal(r.user,202);assert.equal(r.body.note,'');assert.equal(r.body.category,'other');assert.equal(r.body.lat,undefined);assert.equal(r.body.lng,undefined);r.resolve({});await pending;});
 await test('late A success must not show sent screen or analytics for B',async()=>{enterA();const pending=byClass(render(),'btn-danger').props.onClick();const r=h.sends[0];loginB();r.resolve({});await pending;assert.ok(textarea(render()),'B must retain its own editable form');assert.deepEqual(h.tracks,[],'Old A continuation must not emit B analytics');});
 await test('late A location callback must not supply coordinates to B',async()=>{const oldGeo=h.geo[0];loginB();oldGeo.ok(point());const pending=byClass(render(),'btn-danger').props.onClick();const request=h.sends.at(-1);assert.equal(request.body.lat,undefined,'Old GPS must not populate B');assert.equal(request.body.lng,undefined);request.resolve({});await pending;});

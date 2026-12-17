@@ -13,9 +13,12 @@ const mocks = {
     export function useState(v){const x=h.current,i=x.i++;if(!(i in x.values))x.values[i]=typeof v==='function'?v():v;return[x.values[i],v=>{if(x.live)x.values[i]=typeof v==='function'?v(x.values[i]):v}];}
     export function useRef(v){const x=h.current,i=x.i++;return x.values[i]??={current:v};}
     export function useCallback(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||deps.some((v,j)=>v!==p.deps[j]))x.values[i]={fn,deps};return x.values[i].fn;}
-    export function useEffect(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||!deps||deps.some((v,j)=>v!==p.deps[j])){x.values[i]={deps};h.effects.push(()=>{x.cleanups[i]?.();x.cleanups[i]=fn()});}}`,
+    export function useEffect(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||!deps||deps.some((v,j)=>v!==p.deps[j])){x.values[i]={deps};h.effects.push(()=>{x.cleanups[i]?.();x.cleanups[i]=fn()});}}
+    export const useLayoutEffect=useEffect;`,
   'react/jsx-runtime': `export const Fragment='fragment';export const jsx=(type,props,key)=>({type,props:props??{},key}),jsxs=jsx;`,
-  'react-router-dom': `export const useNavigate=()=> (...a)=>globalThis.__sosNetwork.nav.push(a);export const useSearchParams=()=>[new URLSearchParams('?booking=73')];`,
+  'react-router-dom': `const h=globalThis.__sosNetwork;
+    export const useNavigate=()=> (...a)=>h.nav.push(a),useSearchParams=()=>[new URLSearchParams(h.search)];
+    export const useLocation=()=>({key:'entry',search:h.search,state:h.state}),useNavigationType=()=>'PUSH';`,
   lang: `export const useLang=()=>({appText:(ru,ba)=>globalThis.__sosNetwork.ba?ba:ru});`,
   auth: `export const useAuth=()=>({isAuthed:true,status:'authed'});`,
   header: `export const SubHeader=()=>null;`,
@@ -67,7 +70,7 @@ function render(Screen) {
 const nodes = n => Array.isArray(n) ? n.flatMap(nodes) : !n || typeof n !== 'object' ? [] : [n, ...nodes(n.props?.children)];
 const fire = tree => nodes(tree).find(n => n.type === 'button' && n.props.className?.split(' ').includes('btn-danger'));
 async function environment() {
-  unmount(); Object.assign(h, { instances: new Map(), nav: [], effects: [], ba: false, now: 1800000000000 });
+  unmount(); Object.assign(h, { instances: new Map(), nav: [], effects: [], ba: false, search: '?booking=73', state: null, now: 1800000000000 });
   Date.now = () => h.now;
   const store = new Map();
   const storage = values => ({ getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, String(v)), removeItem: k => values.delete(k), get length() { return values.size; }, key: i => [...values.keys()][i] ?? null });
@@ -111,11 +114,65 @@ await check('401 refresh replays the exact SOS body and identity without changin
   const calls = [];
   api.setRefreshHandler(async () => api.rotateSession('access-A-new', 'refresh-A-new', owner));
   globalThis.fetch = async (_u, init) => { calls.push(init); return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(); };
-  await api.sendSos(body, { _generation: owner });
+  await api.sendSos(body, { _generation: owner, readBody: () => body });
   assert.equal(calls.length, 2); assert.equal(calls[0].body, calls[1].body);
   assert.match(calls[0].headers['Idempotency-Key'], /^[A-Za-z0-9_-]{16,128}$/);
   assert.equal(calls[0].headers['Idempotency-Key'], calls[1].headers['Idempotency-Key']);
   assert.equal(api.getSessionGeneration(), owner);
+  assert.equal(calls[1].headers.Authorization, 'Bearer access-A-new');
+});
+
+const taxiAlert = { category: 'medical', order_id: 73, note: 'test' };
+async function holdSosRefresh(api, owner, readBody, concurrent = false) {
+  const calls = [];
+  let release;
+  api.setRefreshHandler(async () => {
+    await new Promise(resolve => { release = resolve; });
+    const rotated = await api.rotateSession('access-A-new', 'refresh-A-new', owner);
+    // В другой вкладке токен уже обновился, а собственный refresh не удался.
+    return concurrent ? false : rotated;
+  });
+  globalThis.fetch = async (_url, init) => {
+    calls.push(init);
+    return calls.length === 1 ? new Response('{}', { status: 401 }) : ok();
+  };
+  const task = api.sendSos(readBody(), { _generation: owner, readBody });
+  await until(() => release);
+  return { calls, release, task };
+}
+
+for (const concurrent of [false, true]) await check(`taxi SOS: stale form cancels 401 replay after ${concurrent ? 'concurrent' : 'own'} refresh`, async ({ api, owner }) => {
+  let active = true;
+  const stale = new api.ApiError(409, '');
+  const { calls, release, task } = await holdSosRefresh(api, owner, () => {
+    if (!active) throw stale;
+    return taxiAlert;
+  }, concurrent);
+  active = false;
+  release();
+  await assert.rejects(task, error => error === stale);
+  assert.equal(calls.length, 1);
+});
+
+await check('taxi SOS: new login during 401 refresh cannot replay the previous alert', async ({ api, owner }) => {
+  const { calls, release, task } = await holdSosRefresh(api, owner, () => taxiAlert);
+  try { await api.setSession('access-B', 'refresh-B'); } finally { release(); }
+  await assert.rejects(task, error => error.status === 409);
+  assert.equal(calls.length, 1);
+  assert.equal(api.getToken(), 'access-B');
+});
+
+await check('taxi SOS: location revoked during 401 refresh sends only the current body with a new key', async ({ api, owner }) => {
+  let current = { ...taxiAlert, lat: 54, lng: 55 };
+  const { calls, release, task } = await holdSosRefresh(api, owner, () => current);
+  current = taxiAlert;
+  release();
+  await task;
+  assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(calls[0].body), { ...taxiAlert, booking_id: null, lat: 54, lng: 55 });
+  assert.deepEqual(JSON.parse(calls[1].body), { ...taxiAlert, booking_id: null, lat: null, lng: null });
+  assert.match(calls[1].headers['Idempotency-Key'], /^[A-Za-z0-9_-]{16,128}$/);
+  assert.notEqual(calls[0].headers['Idempotency-Key'], calls[1].headers['Idempotency-Key']);
   assert.equal(calls[1].headers.Authorization, 'Bearer access-A-new');
 });
 

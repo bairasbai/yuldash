@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {fileURLToPath} from 'node:url';
-const entry=fileURLToPath(new URL('../src/screens/InstantOrderScreen.tsx',import.meta.url));
+async function loadTaxiScreen(file){
+const entry=fileURLToPath(new URL('../src/screens/'+file,import.meta.url));
 const source=await readFile(entry,'utf8'), mocks={};
 for(const [,clause,path] of source.matchAll(/import\s+([\s\S]*?)\s+from\s+"([^"]+)";/g)){
  const names=(clause.match(/\{([\s\S]*?)\}/)?.[1]??'').split(',').map(x=>x.trim()).filter(x=>x&&!x.startsWith('type '));
@@ -14,12 +15,28 @@ export const useState=initial=>{const s=h(),i=s.cursor++;if(!(i in s.slots))s.sl
 export const useRef=v=>{const s=h(),i=s.cursor++;return s.slots[i]??={current:v};};
 const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
 export const useCallback=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps))s.slots[i]={fn,deps};return s.slots[i].fn;};
-export const useEffect=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps)){s.effects.push(()=>{old?.cleanup?.();s.slots[i]={deps,cleanup:fn()};});}};`;
+export const useEffect=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps)){s.effects.push(()=>{old?.cleanup?.();s.slots[i]={deps,cleanup:fn()};});}};
+export const useLayoutEffect=useEffect;`;
 mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:globalThis.__taxiBoot.appText});`;
 mocks['../features']=`export const useFeatures=()=>({taxi:globalThis.__taxiBoot.taxi!==false,ready:true});`;
-mocks['react-router-dom']=`export const useNavigate=()=>()=>{};`;
-mocks['../api/client']=`export const getSessionGeneration=()=>'owner';export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
+mocks['react-router-dom']=`export const useNavigate=()=>(path,opts)=>globalThis.__taxiBoot.nav.push([path,opts?.state??null]);`;
+mocks['../api/client']=`export const getSessionGeneration=()=>globalThis.__taxiBoot.generation;
+export const getAccountSession=()=>({userId:7,generation:getSessionGeneration()});
+export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
+delete mocks['../utils/sosLink'];
+delete mocks['../utils/driverActiveOrder'];
+mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
+  "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
+mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
+if(file==='InstantDriverTripScreen.tsx'){
+  mocks['../api/driver']='export const fetchDriverStatus=async()=>({online:false}),setDriverOnline=()=>null;';
+  const responses={fetchTaxiDriverAssignment:'51',fetchTaxiApplication:'null',fetchInstantOrder:'globalThis.__taxiBoot.order',
+    fetchPretrip:'null',fetchWorkday:'null',fetchWorkZone:'null'};
+  for(const [name,value] of Object.entries(responses)){
+    mocks['../api/instant']=mocks['../api/instant'].replace(`export const ${name}=()=>null;`,`export const ${name}=async()=>${value};`);
+  }
+}else{
 mocks['../api/instant']+=`
 export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCalls++;return h.orders();};
 export const fetchTaxiAvailability=()=>{const h=globalThis.__taxiBoot;h.availabilityCalls++;return h.availability();};`;
@@ -27,18 +44,70 @@ export const fetchTaxiAvailability=()=>{const h=globalThis.__taxiBoot;h.availabi
 mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchMyOrders=()=>null;','').replace('export const fetchTaxiAvailability=()=>null;','').replace('export const ACTIVE_PASSENGER_STATUSES=()=>null;',`export const ACTIVE_PASSENGER_STATUSES=['searching','accepted','arriving','onboard'];`);
 mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchInstantOrder=()=>null;', 'export const fetchInstantOrder=()=>globalThis.__taxiBoot.pending.promise;');
 mocks['../api/discovery']=`export const reverseGeocode=()=>globalThis.__taxiBoot.address.promise;export const geocode=()=>null;`;
+}
 const result=await build({entryPoints:[entry],bundle:true,write:false,platform:'node',format:'esm',jsx:'automatic',plugins:[{name:'taxi-fixtures',setup(b){b.onResolve({filter:/.*/},a=>a.path in mocks?{path:a.path,namespace:'fixture'}:undefined);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:mocks[a.path],loader:'js'}));}}]});
-const {default:Screen}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+return (await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'))).default;
+}
+const Passenger=await loadTaxiScreen('InstantOrderScreen.tsx');
+const Driver=await loadTaxiScreen('InstantDriverTripScreen.tsx');
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 function nodes(n){return !n||typeof n!=='object'?[]:[n,...[n.props?.children].flat(Infinity).flatMap(nodes)];}
 function screen(h,name){return nodes(h.tree).find(n=>typeof n.type==='function'&&n.type.name===name);}
 function text(n){return typeof n==='string'?n:!n||typeof n!=='object'?'':[n.props?.children].flat(Infinity).map(text).join(' ');}
-async function settle(h){for(let i=0;i<25;i++){if(h.dirty){h.dirty=false;h.cursor=0;h.effects=[];h.tree=Screen();for(const effect of h.effects)effect();}await Promise.resolve();}assert.equal(h.dirty,false);}
+async function settle(h,Screen=Passenger){for(let i=0;i<25;i++){if(h.dirty){h.dirty=false;h.cursor=0;h.effects=[];h.tree=Screen();for(const effect of h.effects)effect();}await Promise.resolve();}assert.equal(h.dirty,false);}
 let total=0,failed=0;
 async function check(name,fn){total++;const h=globalThis.__taxiBoot={slots:[],cursor:0,effects:[],dirty:true,appText:ru=>ru,address:deferred(),orderCalls:0,availabilityCalls:0,orders:async()=>[],availability:async()=>({enabled:true}),gps:null};
+ h.generation='owner';h.nav=[];
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{geolocation:{getCurrentPosition:(yes,no)=>{h.gps={yes,no};}}}});globalThis.window={setInterval:()=>1,clearInterval:()=>{}};
  try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}}
 async function start(h,geo=false){await settle(h);geo?h.gps.yes({coords:{latitude:54,longitude:55}}):h.gps.no();await settle(h);}
+function safetyButton(trip){
+  const tree=trip.type(trip.props);
+  const sheet=nodes(tree).find(n=>n.props?.overlay);
+  const button=nodes(sheet?.props.overlay??tree).find(n=>
+    n.props?.label==='Экстренная помощь'||n.props?.className==='ttrip-sos'||n.props?.onSafety);
+  return button.props.onSafety??button.props.onClick;
+}
+for(const [role,status] of [['passenger','accepted'],['passenger','arriving'],['passenger','onboard'],['driver','accepted'],['driver','arriving'],['driver','onboard']]){
+  await check(`SOS from ${role} ${status} uses only the active trip in the original session`,async h=>{
+    h.order={id:51,status,role,driver_id:7,passenger_name:'',from_text:'',to_text:'',driver_gross_kop:1};
+    h.orders=async()=>[h.order];
+    const driver=role==='driver';
+    if(driver)await settle(h,Driver);else await start(h);
+    const trip=screen(h,driver?'DriverTrip':'TrackingView');
+    const sos=safetyButton(trip);
+    sos();
+    assert.deepEqual(h.nav.pop(),['/sos',{orderId:51,generation:'owner'}]);
+    h.generation='other';
+    sos();
+    assert.deepEqual(h.nav,[]);
+    h.generation='owner';
+    if(driver){
+      globalThis.localStorage={getItem:()=>null};
+      trip.props.onReturnToLine();
+    }else{
+      trip.props.onClosed({...h.order,status:'done'});
+      await settle(h);
+    }
+    sos();
+    assert.deepEqual(h.nav,[]);
+  });
+}
+await check('restoring the passenger trip after an account switch cannot bind it to the new session',async h=>{
+  h.orders=async()=>[{id:51,status:'accepted',role:'passenger'}];
+  await settle(h);
+  h.generation='other';
+  h.gps.no();
+  await settle(h);
+  safetyButton(screen(h,'TrackingView'))();
+  assert.deepEqual(h.nav,[]);
+});
+await check('current trip can open generic SOS when an older response omits the role',async h=>{
+  h.orders=async()=>[{id:51,status:'onboard'}];
+  await start(h);
+  safetyButton(screen(h,'TrackingView'))();
+  assert.deepEqual(h.nav,[['/sos',null]]);
+});
 await check('orders outage does not offer a duplicate new order',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);assert.equal(screen(h,'ComposeView'),undefined);assert.match(text(h.tree),/Не получилось/);assert.equal(h.availabilityCalls,0);});
 await check('availability outage is a retryable error, not a closed city',async h=>{h.availability=async()=>{throw Error('offline');};await start(h);assert.doesNotMatch(text(h.tree),/Такси скоро/);assert.match(text(h.tree),/Не получилось/);});
 await check('retry restores the existing trip instead of creating another',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);h.orders=async()=>[{id:42,status:'accepted'}];const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить');assert.ok(retry);retry.props.onClick();await settle(h);h.gps.no();await settle(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
