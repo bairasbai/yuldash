@@ -9,17 +9,20 @@
 - комиссию: с компенсации бензина её не берём (решение Александра, 2026-08-23);
 - пересчёты: смена адреса не стирает подачу — водитель к пассажиру уже съездил.
 """
+from datetime import timedelta
+
 import fakeredis
 import pytest
 from sqlmodel import Session, select
 
 from app import debt as debt_mod
 from app import instant_service as isv
-from app import pricing
+from app import pricing, taxi_worker
 from app.config import settings
 from app.db import engine
 from app.models import (CommissionDebt, DriverProfile, InstantOrder, Notification,
                         Tariff, UserRole)
+from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)          # Баймак
 DEST = (52.716, 58.664)          # Сибай, ~35 км по дорогам → зона «город»
@@ -472,6 +475,65 @@ def test_pending_pickup_is_settled_by_the_driver_who_actually_agreed(client, use
     assert money_notes, [n.body_ru for n in notes]
     assert money_notes[0].body_ba, "текст обязан быть на двух языках"
     assert str(settings.cancel_free_minutes) in money_notes[0].body_ru
+
+
+@pytest.mark.parametrize("expired_position", [False, True], ids=["live", "expired"])
+def test_pickup_after_wait_requires_live_driver_position(
+    client, user_factory, fake_redis, monkeypatch, expired_position,
+):
+    """После «Подожду машину» старый GEO не даёт ни минут в оффере, ни плату при принятии."""
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35.0, 30.0))
+    monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    monkeypatch.setattr(isv, "winter_road_kind", lambda *_: "")
+    pax = user_factory("Тест ожидания подачи")
+    created = client.post("/instant/orders", headers=pax["auth"], json=_order_body())
+    assert created.status_code == 200, created.text
+    waiting = created.json()
+    assert waiting["status"] == "expired" and waiting["pickup_pending"]
+    assert waiting["pickup_fee_kop"] == 0
+    path = f"/instant/orders/{waiting['id']}"
+    queued = client.post(path + "/wait", headers=pax["auth"])
+    assert queued.status_code == 200 and queued.json()["wait_until"]
+    d = _driver_at(client, user_factory, _north_of(ORIG, 9.0), "Тест свежести подачи")
+    with Session(engine) as s:
+        row = s.get(InstantOrder, waiting["id"])
+        row.searching_at = utcnow() - timedelta(minutes=settings.order_retry_every_min + 1)
+        s.commit()
+    with Session(engine) as s:
+        assert waiting["id"] in taxi_worker.retry_waiting_orders(s)
+        assert s.get(InstantOrder, waiting["id"]).current_offer_driver_id == d["id"]
+
+    geo = isv.driver_position(d["id"])
+    assert geo is not None and isv.presence_alive(fake_redis, d["id"])
+    if expired_position:
+        # TTL координат истёк после оффера, а запись GEO сама не исчезает.
+        assert fake_redis.expire(f"presence:hb:{d['id']}", 0)
+        assert not isv.presence_alive(fake_redis, d["id"])
+        assert isv.driver_position(d["id"]) == geo
+
+    offer = client.get("/instant/driver/offer", headers=d["auth"])
+    assert offer.status_code == 200, offer.text
+    card = offer.json()["offer"]
+    assert card["id"] == waiting["id"]
+    response = client.post(path + "/accept", headers=d["auth"])
+    assert response.status_code == 200, response.text
+    accepted = response.json()
+    assert accepted["status"] == "accepted" and not accepted["pickup_pending"]
+    # Один оракул фиксирует и ложный ETA, и лишнюю строку цены в старой сборке.
+    assert (card["offer_pickup_km"] is not None, card["offer_pickup_eta_min"] is not None,
+            accepted["pickup_fee_kop"] > 0) == (not expired_position,) * 3
+    assert accepted["price_estimate"] == waiting["price_estimate"] + accepted["pickup_fee_kop"] // 100
+
+    for step in ("arrived", "onboard", "done"):
+        response = client.post(f"{path}/{step}", headers=d["auth"])
+        assert response.status_code == 200, response.text
+    for user in (pax, d):
+        receipt = client.get(f"{path}/receipt", headers=user["auth"])
+        assert receipt.status_code == 200, receipt.text
+        r = receipt.json()
+        assert r["amount_kop"] == accepted["price_estimate"] * 100
+        assert r["pickup_fee_kop"] == accepted["pickup_fee_kop"]
+        assert not r["paid"]
 
 
 def test_old_order_without_the_new_fields_still_prices_correctly():
