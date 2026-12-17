@@ -175,6 +175,8 @@ jobs:
   #   * google-services.json (FCM) и local.properties (ключи MapKit/геокодера) в git НЕ лежат —
   #     build.gradle.kts к их отсутствию терпим (push неактивен, ключи пустые).
   android-build:
+    env:
+      YULDASH_CI_CENTRAL_MIRROR: "true"
     runs-on: ubuntu-latest
     timeout-minutes: 45          # две сборки + ~1100 юнит-тестов; первая сборка ещё и тянет зависимости
     defaults:
