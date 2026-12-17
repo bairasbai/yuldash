@@ -6,6 +6,8 @@ import { build } from "esbuild";
 const fixture = () => globalThis.taxiAdmissionFixture;
 const fixtureSource = "const f = () => globalThis.taxiAdmissionFixture;";
 const react = fixtureSource + [
+  "export const useLayoutEffect = (...args) => useEffect(...args);",
+  "export const useId = () => 'fixture-id';",
   "const same = (a, b) => a?.length === b?.length && a?.every((item, i) => Object.is(item, b[i]));",
   "export const useState = initial => {",
   "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++;",

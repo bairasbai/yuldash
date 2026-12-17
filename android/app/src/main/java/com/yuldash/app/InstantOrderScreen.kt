@@ -6517,6 +6517,11 @@ internal fun InstantOfferOverlay(
                             style = CanonCaption,
                             color = if (canAccept) CanonMutedStrong else CanonRed,
                         )
+                        val stopCount = order.stops.size
+                        if (stopCount > 0) Text(
+                            appText("Остановки по пути: $stopCount", "Юлдағы туҡталыштар: $stopCount"),
+                            style = CanonCaption, color = CanonMutedStrong,
+                        )
                     }
                     InstantOfferTimer(secondsLeft, timerProgress, canAccept)
                 }
@@ -6531,6 +6536,14 @@ internal fun InstantOfferOverlay(
                     InstantOfferHonestDetails(order)
                     Spacer(Modifier.height(CanonSpace.xs))
                 }
+
+                if (order.pickupPending) Text(
+                    appText(
+                        "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+                        "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
+                    ),
+                    style = CanonCaption, color = CanonMutedStrong,
+                )
 
                 // Решение закреплено вне прокрутки. Две кнопки рядом соответствуют задаче:
                 // отказ не выглядит опасным, принятие остаётся самым заметным действием.
@@ -6558,26 +6571,6 @@ internal fun InstantOfferOverlay(
                         height = 56.dp,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun InstantOfferTimer(secondsLeft: Int, progress: Float, active: Boolean) {
-    val accent = if (!active || secondsLeft <= 5) CanonRed else CanonGreen2
-    Box(Modifier.size(62.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxSize(),
-            color = accent,
-            trackColor = CanonBorder,
-            strokeWidth = 4.dp,
-        )
-        AnimatedContent(targetState = secondsLeft, label = "offerTimer") { seconds ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(seconds.toString(), style = CanonBody, color = accent, fontWeight = FontWeight.Bold)
-                Text(appText("сек", "сек"), style = CanonMicro, color = CanonMuted)
             }
         }
     }
@@ -6718,12 +6711,14 @@ private fun InstantOfferSmallFact(
 @Composable
 private fun InstantOfferHonestDetails(order: InstantOrderDto) {
     val notes = buildList {
-        if (order.driverGrossKop > 0) add(
-            appText(
-                "Пассажир платит ${formatTaxiKop(order.driverGrossKop)} · комиссия ${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)",
-                "Пассажир ${formatTaxiKop(order.driverGrossKop)} түләй · комиссия ${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)",
-            )
-        )
+        if (order.driverGrossKop > 0) {
+            val sum = formatTaxiKop(order.driverGrossKop)
+            val fee = "${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)"
+            add(if (order.pickupPending) appText(
+                "Без доплаты за подачу: $sum · комиссия $fee",
+                "Килеп алыу өҫтәмәһенән тыш: $sum · комиссия $fee",
+            ) else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
+        }
         if (order.pickupFeeKop > 0) add(
             appText(
                 "Подача: ${formatTaxiKop(order.pickupFeeKop)} тебе сверху, без комиссии",
@@ -6745,12 +6740,16 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
                 "Ултырғыс һәм өҫтәмәләр: +${formatTaxiKop(order.optionsFeeKop)}, комиссияһыҙ",
             )
         )
-        if (order.hasPromoDiscount) add(
-            appText(
-                "Пассажир отдаст ${formatTaxiKop(order.passengerPayKop)}: скидку оплачивает Юлдаш, твой доход не меняется",
-                "Пассажир ${formatTaxiKop(order.passengerPayKop)} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
-            )
-        )
+        if (order.hasPromoDiscount) {
+            val pay = formatTaxiKop(order.passengerPayKop)
+            add(if (order.pickupPending) appText(
+                "Со скидкой без доплаты: $pay. Скидку оплачивает Юлдаш",
+                "Ташлама менән, өҫтәмәһеҙ: $pay. Ташламаны Юлдаш түләй",
+            ) else appText(
+                "Пассажир отдаст $pay: скидку оплачивает Юлдаш, твой доход не меняется",
+                "Пассажир $pay бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
+            ))
+        }
     }
     if (notes.isEmpty()) return
     Surface(color = CanonSurface, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
