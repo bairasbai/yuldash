@@ -280,11 +280,12 @@ def live_page(token: str, session: Session = Depends(get_session)):
     """Server-rendered страница live-поездки: самодостаточная (inline CSS/JS),
     двуязычная (RU основной + BA подписи), мобильная. Все данные тянет из state.json
     и вставляет через textContent (никакого user-контента в HTML — анти-XSS)."""
-    _resolve_share(session, token)   # невалидный/отозванный токен → 404 сразу
+    share = _resolve_share(session, token)   # невалидный/отозванный токен → 404 сразу
     # nonce СВОЙ на каждый показ: угадать его заранее нельзя, значит и «пронести» скрипт
     # в страницу под чужим nonce тоже нельзя.
     nonce = secrets.token_urlsafe(16)
-    return HTMLResponse(_PAGE_HTML.replace("__CSP_NONCE__", nonce), headers=_page_headers(nonce))
+    html = _PAGE_HTML.replace("__CSP_NONCE__", nonce).replace("__TAXI_SHARE__", "true" if share.order_id else "false")
+    return HTMLResponse(html, headers=_page_headers(nonce))
 
 
 # Страница: без ключей и без сборки. Leaflet — с CDN (guard: нет CDN → статусы без карты).
@@ -369,9 +370,10 @@ _PAGE_HTML = """<!DOCTYPE html>
 (function(){
   "use strict";
   var stateUrl = location.pathname.replace(/\\/+$/, "") + "/state.json";
-  var map = null, carMarker = null, fitted = false, failures = 0;
+  var taxiPage = __TAXI_SHARE__;
+  var map = null, carMarker = null, routeKey = null, failures = 0;
   var pollTimer = null, staleTimer = null, inFlight = false, stopped = false, wakeRequested = false;
-  var lastSuccessAt = null;
+  var lastSuccessAt = null, pageHidden = false, activeRequest = null;
   var pollMs = 5000, requestTimeoutMs = 15000, staleMs = 15000, maxRetryMs = 30000;
   var el = function(id){ return document.getElementById(id); };
 
@@ -383,32 +385,59 @@ _PAGE_HTML = """<!DOCTYPE html>
     carMarker = null;
   }
 
+  function clearMap(){
+    el("map").style.display = "none";
+    hideCar();
+    if (map) map.remove();
+    map = null; routeKey = null;
+  }
+
+  function hideTaxiRoute(){
+    el("route").textContent = "";
+    clearMap();
+  }
+
   function stop(){
     stopped = true;
     clearTimeout(pollTimer); clearTimeout(staleTimer);
-    hideCar();
+    if (taxiPage && activeRequest) activeRequest.abort();
+    if (taxiPage) hideTaxiRoute(); else hideCar();
   }
 
   function markStale(){
     // После трёх пропущенных обновлений точка уже не выглядит текущей.
     clearTimeout(staleTimer);
-    hideCar();
+    staleTimer = null;
+    if (taxiPage) hideTaxiRoute(); else hideCar();
     el("foot").style.display = "";
     el("foot").textContent = lastSuccessAt === null
       ? publicText("Не получилось обновить. Повторяем…", "Яңыртып булманы. Ҡабатлайбыҙ…")
       : publicText("Данные устарели. Восстанавливаем связь…", "Мәғлүмәт иҫкерҙе. Бәйләнеште тергеҙәбеҙ…");
-    if (lastSuccessAt === null){
+    if (taxiPage || lastSuccessAt === null){
       el("title").textContent = "Ждём связь…";
       el("title-ba").textContent = "Бәйләнеш көтәбеҙ…";
     }
   }
 
+  function invalidateTaxiRoute(){
+    if (stopped) return;
+    clearTimeout(pollTimer);
+    wakeRequested = false;
+    if (activeRequest) activeRequest.abort();
+    markStale();
+  }
+
+  function expireTaxiRoute(){
+    invalidateTaxiRoute();
+    if (inFlight) wakeRequested = true; else schedule(0);
+  }
+
   function markFresh(){
     lastSuccessAt = Date.now();
     clearTimeout(staleTimer);
-    staleTimer = setTimeout(markStale, staleMs);
+    staleTimer = setTimeout(taxiPage ? expireTaxiRoute : markStale, staleMs);
     el("err").style.display = "none";
-    el("map").style.display = "";
+    if (!taxiPage) el("map").style.display = "";
     el("foot").style.display = "";
     el("foot").textContent = publicText("Обновляется каждые 5 секунд", "Һәр 5 секунд һайын яңыртыла");
   }
@@ -447,9 +476,12 @@ _PAGE_HTML = """<!DOCTYPE html>
   }
 
   function ensureMap(st){
-    if (map || typeof L === "undefined") return;
+    if (typeof L === "undefined") return;
     var f = st.from || {}, t = st.to || {};
     if (typeof f.lat !== "number" || typeof t.lat !== "number") return;
+    var key = taxiPage ? [f.lat, f.lng, t.lat, t.lng].join(",") : null;
+    if (map && routeKey === key) return;
+    if (taxiPage){ clearMap(); el("map").style.display = ""; }
     map = L.map("map", { zoomControl:false, attributionControl:true });
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
       { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
@@ -458,7 +490,7 @@ _PAGE_HTML = """<!DOCTYPE html>
     L.polyline([[f.lat, f.lng], [t.lat, t.lng]],
       { color:"#1E7A46", weight:4, opacity:.75, dashArray:"1 8", lineCap:"round" }).addTo(map);
     map.fitBounds([[f.lat, f.lng], [t.lat, t.lng]], { padding:[36,36] });
-    fitted = true;
+    routeKey = key;
     el("map").classList.add("on");
   }
 
@@ -488,6 +520,11 @@ _PAGE_HTML = """<!DOCTYPE html>
     el("title").textContent = who ? (who + " · " + ru) : ru;
     el("title-ba").textContent = st.phase_text && st.phase_text.ba ? st.phase_text.ba : "";
     var f = st.from || {}, t = st.to || {};
+    if (taxiPage && ((st.status !== "to_pickup" && st.status !== "onboard") ||
+        ![f.lat, f.lng, t.lat, t.lng].every(Number.isFinite))){
+      hideTaxiRoute();
+      return false;
+    }
     el("route").textContent = (f.text && t.text) ? (f.text + " → " + t.text) : "";
     ensureMap(st);
     updateCar(st);
@@ -496,23 +533,38 @@ _PAGE_HTML = """<!DOCTYPE html>
 
   function schedule(delay){
     clearTimeout(pollTimer);
-    if (!stopped && !document.hidden) pollTimer = setTimeout(tick, delay);
+    if (!stopped && !document.hidden && !pageHidden) pollTimer = setTimeout(tick, delay);
   }
 
   function tick(){
-    if (stopped || inFlight || document.hidden) return;
+    if (stopped || inFlight || document.hidden || pageHidden) return;
     if (navigator.onLine === false){ markStale(); schedule(maxRetryMs); return; }
+    var startedAt = Date.now();
+    if (taxiPage && staleTimer !== null && startedAt >= lastSuccessAt + staleMs) markStale();
+    var deadline = startedAt + requestTimeoutMs;
+    if (taxiPage && staleTimer !== null) deadline = Math.min(deadline, lastSuccessAt + staleMs);
     inFlight = true;
     var controller = new AbortController();
-    var timeout = setTimeout(function(){ controller.abort(); }, requestTimeoutMs);
+    if (taxiPage) activeRequest = controller;
+    var timeout = setTimeout(function(){ controller.abort(); }, deadline - startedAt);
     var nextDelay = pollMs;
-    fetch(stateUrl, { cache: "no-store", signal: controller.signal }).then(function(r){
+    var state = fetch(stateUrl, { cache: "no-store", signal: controller.signal }).then(function(r){
       // Отозванный доступ не восстанавливаем ни таймером, ни событием online.
       if ([401, 403, 404, 410].indexOf(r.status) !== -1){ showError(); return null; }
+      if (taxiPage && controller.signal.aborted) return null;
       if (!r.ok) throw new Error("http " + r.status);
       return r.json();
-    }).then(function(st){
-      if (stopped) return;
+    });
+    if (taxiPage){
+      // Отмена освобождает опрос, даже если браузер уже начал читать JSON.
+      var interrupted = new Promise(function(_, reject){
+        controller.signal.addEventListener("abort", function(){ reject(new Error("state cancelled")); }, { once: true });
+      });
+      state = Promise.race([state, interrupted]);
+    }
+    state.then(function(st){
+      if (stopped || (taxiPage && controller.signal.aborted)) return;
+      if (taxiPage && Date.now() >= deadline) throw new Error("state expired");
       if (!st || typeof st.status !== "string") throw new Error("invalid state");
       failures = 0;
       markFresh();
@@ -524,6 +576,7 @@ _PAGE_HTML = """<!DOCTYPE html>
       nextDelay = Math.min(maxRetryMs, pollMs * Math.pow(2, Math.min(failures - 1, 3)));
     }).finally(function(){
       clearTimeout(timeout);
+      activeRequest = null;
       inFlight = false;
       var delay = wakeRequested ? 0 : nextDelay;
       wakeRequested = false;
@@ -532,16 +585,27 @@ _PAGE_HTML = """<!DOCTYPE html>
   }
 
   function wake(){
-    if (stopped || document.hidden) return;
-    if (lastSuccessAt !== null && Date.now() - lastSuccessAt >= staleMs) markStale();
+    if (stopped || document.hidden || pageHidden) return;
+    if (lastSuccessAt !== null && Date.now() - lastSuccessAt >= staleMs){
+      if (taxiPage) invalidateTaxiRoute(); else markStale();
+    }
     clearTimeout(pollTimer);
     if (inFlight){ wakeRequested = true; return; }
     tick();
   }
   window.addEventListener("online", wake);
-  window.addEventListener("offline", function(){ if (!stopped) markStale(); });
+  window.addEventListener("offline", function(){
+    if (stopped) return;
+    if (taxiPage){ invalidateTaxiRoute(); schedule(maxRetryMs); } else markStale();
+  });
+  if (taxiPage){
+    window.addEventListener("pagehide", function(){ pageHidden = true; invalidateTaxiRoute(); });
+    window.addEventListener("pageshow", function(){ if (pageHidden){ pageHidden = false; wake(); } });
+  }
   document.addEventListener("visibilitychange", function(){
-    if (document.hidden) clearTimeout(pollTimer); else wake();
+    if (!document.hidden) wake();
+    else if (taxiPage) invalidateTaxiRoute();
+    else clearTimeout(pollTimer);
   });
   wake();
 })();

@@ -295,6 +295,7 @@ def test_booking_share_sms_contains_link(client, user_factory, fake_redis, monke
     assert r.status_code == 200, r.text
     token = r.json()["token"]
     assert token and f"/t/{token}" in sent[0][1]
+    assert "var taxiPage = false;" in client.get(f"/t/{token}").text
     st = client.get(f"/t/{token}/state.json")
     assert st.status_code == 200
     body = st.json()
@@ -314,6 +315,7 @@ def test_live_page_and_state_valid_token(client, user_factory, fake_redis):
     assert page.headers["content-type"].startswith("text/html")
     assert page.headers["cache-control"] == "no-store"
     assert "Юлдаш" in page.text and "state.json" in page.text
+    assert "var taxiPage = true;" in page.text and "__TAXI_SHARE__" not in page.text
 
     st = client.get(f"/t/{token}/state.json")
     assert st.status_code == 200
