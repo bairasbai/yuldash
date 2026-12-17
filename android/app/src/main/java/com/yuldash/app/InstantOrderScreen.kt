@@ -4964,10 +4964,10 @@ private fun InstantNoDriversCard(
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember(order.id) { mutableStateOf(false) }
-    // Сервер уже мог поставить заказ в очередь (вернулись на экран) — тогда сразу «ждём».
-    var waitMinutes by remember(order.id) { mutableIntStateOf(if (order.waitUntil.isNullOrBlank()) 0 else -1) }
+    var waitAck by remember(order.id) { mutableStateOf<String?>(null) }
     var err by remember(order.id) { mutableStateOf<String?>(null) }
-    val waiting = waitMinutes != 0
+    val waiting = rememberTaxiQueueActive(order.waitUntil)
+    val ambiguousExpiry = order.cancelBy == "system" && order.cancelReason == "stuck_timeout"
     val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
 
     InstantFinalCard(
@@ -4976,17 +4976,20 @@ private fun InstantNoDriversCard(
         // убрать телефон в карман (зелёные часы + живая полоска ниже).
         icon = if (waiting) Icons.Default.AccessTime else Icons.Default.LocalTaxi,
         tone = if (waiting) InstantTone.Good else InstantTone.Bad,
-        title = if (waiting) appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
-        else appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ"),
+        title = when {
+            waiting -> appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
+            ambiguousExpiry -> appText("Поиск завершён", "Эҙләү тамамланды")
+            else -> appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ")
+        },
         subtitle = when {
-            // waitMinutes = -1 → пришли на экран с уже поставленной очередью, точный срок не знаем.
-            waiting && waitMinutes > 0 -> appText(
-                "Будем искать ещё $waitMinutes минут. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
-                "Тағы $waitMinutes минут эҙләйбеҙ. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
-            )
+            waiting && waitAck == order.waitUntil -> appText("Ожидание подтверждено.", "Көтөү раҫланды.")
             waiting -> appText(
                 "Поиск продолжается. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
                 "Эҙләү дауам итә. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
+            )
+            ambiguousExpiry -> appText(
+                "Можно продолжить поиск или попробовать ещё раз.",
+                "Эҙләүҙе дауам итергә йәки ҡабат ҡарарға мөмкин.",
             )
             // Выбор «только женщина за рулём» сужает круг машин, и человек имеет право знать,
             // что дело в этом, а не в поломке приложения. Молча снять его мы не можем: тогда
@@ -5018,8 +5021,13 @@ private fun InstantNoDriversCard(
                             scope.launch {
                                 ApiClient.waitForDriver(order.id)
                                     .onSuccess { w ->
-                                        waitMinutes = if (w.waitMinutes > 0) w.waitMinutes else -1
-                                        w.order?.let(onOrderUpdated)
+                                        // Старый ответ подтверждал срок без вложенного заказа.
+                                        val confirmed = w.order ?: w.waitUntil.takeIf { parseIsoUtcMillis(it) != null }
+                                            ?.let { order.copy(waitUntil = it) }
+                                        if (confirmed != null && confirmed.id == order.id) {
+                                            waitAck = confirmed.waitUntil
+                                            onOrderUpdated(confirmed)
+                                        }
                                     }
                                     .onFailure { err = (it as? ApiException)?.message ?: errFallback }
                                 busy = false

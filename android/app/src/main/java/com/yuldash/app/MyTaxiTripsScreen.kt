@@ -123,10 +123,25 @@ internal fun MyTaxiTripsScreen(onBack: () -> Unit, onOpenReceipt: (Int) -> Unit)
     }
 }
 
+/** Срок очереди действует и в открытой истории, где нет опроса заказа. */
+@Composable
+internal fun rememberTaxiQueueActive(waitUntil: String?): Boolean {
+    val deadline = remember(waitUntil) { waitUntil?.let(::parseIsoUtcMillis) } ?: return false
+    var live by remember(deadline) { mutableStateOf(deadline > System.currentTimeMillis()) }
+    LaunchedEffect(deadline) {
+        kotlinx.coroutines.delay((deadline - System.currentTimeMillis()).coerceAtLeast(0L))
+        live = false
+    }
+    return live
+}
+
 /** Карточка одной поездки: дата, маршрут, сумма. Завершённая — открывает чек. */
 @Composable
 private fun TaxiTripHistoryCard(order: InstantOrderDto, onClick: () -> Unit) {
     val done = order.status == "done"
+    val waiting = order.status == "expired" && rememberTaxiQueueActive(order.waitUntil)
+    val systemTimeout = order.status == "expired" &&
+        order.cancelBy == "system" && order.cancelReason == "stuck_timeout"
     // Сумма, которую человек РЕАЛЬНО отдал: со скидкой по промокоду, если она была. Полная цена
     // здесь была бы враньём — в истории ищут, сколько потратили, а не прейскурант. Фолбэк на
     // старый сервер уже внутри passengerPayKop, второй раз его городить не нужно.
@@ -151,9 +166,11 @@ private fun TaxiTripHistoryCard(order: InstantOrderDto, onClick: () -> Unit) {
                         color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        when (order.status) {
-                            "done" -> appText("Поездка завершена", "Сәфәр тамамланды")
-                            "cancelled" -> appText("Отменена", "Кире алынған")
+                        when {
+                            done -> appText("Поездка завершена", "Сәфәр тамамланды")
+                            order.status == "cancelled" -> appText("Отменена", "Кире алынған")
+                            waiting -> appText("Ожидание машины", "Машина көтөү")
+                            systemTimeout -> appText("Поиск завершён", "Эҙләү тамамланды")
                             else -> appText("Машину не нашли", "Машина табылманы")
                         },
                         color = if (done) CanonMuted else CanonWarn, fontSize = 12.sp,

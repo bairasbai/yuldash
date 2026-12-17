@@ -303,13 +303,33 @@ export default function InstantOrderScreen() {
    * цену сразу, а не через несколько секунд. Ошибку глотаем: заказ жив, следующий
    * круг поллинга подтянет его сам.
    */
-  const refreshOrder = useCallback(() => {
-    if (!order) return;
+  const refreshOrder = useCallback((confirmedUntil?: string) => {
+    if (!order || ownerGeneration !== getSessionGeneration()) return;
+    if (confirmedUntil) {
+      // POST уже подтвердил очередь. Предыдущий GET не должен отменить это подтверждение.
+      applied.current = ++requested.current;
+      setOrder(current => current?.id === order.id && current.status === "expired"
+        ? { ...current, wait_until: confirmedUntil } : current);
+    }
     const sequence = ++requested.current;
     fetchInstantOrder(order.id, undefined, ownerGeneration)
       .then(o => applyRefresh(o, sequence))
       .catch(() => {});
   }, [order, applyRefresh, ownerGeneration]);
+
+  const deadline = order?.status === "expired" ? serverMs(order.wait_until) : 0;
+  const [, tickDeadline] = useState(0);
+  useEffect(() => {
+    if (!Number.isFinite(deadline) || deadline <= 0) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const remaining = deadline - Date.now();
+      if (remaining > 0) timer = setTimeout(check, Math.min(remaining, 2_147_483_647));
+      else tickDeadline(deadline);
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [deadline]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
   if (view === "compose" && !features.taxi) {
@@ -1295,7 +1315,7 @@ function TrackingView({
   onCancelled: () => void;
   onNewOrder: () => void;
   /** Перечитать заказ сразу после действия в поездке (смена адреса, остановки, оплата). */
-  onRefresh: () => void;
+  onRefresh: (confirmedUntil?: string) => void;
   onOpenChat: () => void;
 }) {
   const { appText, lang } = useLang();
@@ -1469,32 +1489,44 @@ function TrackingView({
     );
   }
 
-  // --- Рядом никого ---
+  // --- Поиск закончился или заказ ещё ждёт в очереди ---
   if (s === "expired") {
+    // A later wait deadline can retain a prior system timeout. Neither one proves
+    // that the most recent search ended because no drivers were available.
+    const ambiguousExpiry = order.cancel_by === "system" && order.cancel_reason === "stuck_timeout";
+    const waiting = passengerOrderIsActive(order);
+    const title = waiting
+      ? appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
+      : ambiguousExpiry
+        ? appText("Поиск завершён", "Эҙләү тамамланды")
+        : appText("Рядом пока никого", "Яҡында әлегә бер кем юҡ");
+    const description = waiting
+      ? appText("Поиск продолжается.", "Эҙләү дауам итә.")
+      : ambiguousExpiry
+        ? appText(
+            "Можно продолжить поиск или попробовать ещё раз.",
+            "Эҙләүҙе дауам итергә йәки ҡабат ҡарарға мөмкин."
+          )
+        : order.women_only
+          ? appText(
+              "Свободных женщин-водителей рядом не нашли. Мы не подставим вместо них другого водителя — ты просила именно женщину. Можем подождать: как только кто-то освободится, пришлём уведомление.",
+              "Яҡында буш ҡатын-ҡыҙ йөрөтөүсе табылманы. Уның урынына башҡа йөрөтөүсене тәҡдим итмәйбеҙ — һин нәҡ ҡатын-ҡыҙ һораның. Көтә алабыҙ: берәйһе бушаныу менән хәбәр итәбеҙ."
+            )
+          : appText(
+              "Свободных машин рядом не нашлось. Попробуй ещё раз через пару минут.",
+              "Яҡында буш машина табылманы. Бер-ике минуттан ҡабат ҡара."
+            );
     return (
       <>
         <SubHeader title={appText("Такси Юлдаш", "Юлдаш такси")} onBack={() => navigate(-1)} />
         <div className="state" style={{ paddingTop: 40 }}>
           <div className="state__icon"><YuMoon size={34} /></div>
-          <h2>{appText("Рядом пока никого", "Яҡында әлегә бер кем юҡ")}</h2>
-          {/* Выбор «только женщина за рулём» сужает круг машин, и человек имеет право
-              знать, что дело в этом, а не в поломке. Молча подставить мужчину нельзя:
-              тогда галочка ничего не значила бы — а её ставят ради безопасности. */}
-          <p>
-            {order.women_only
-              ? appText(
-                  "Свободных женщин-водителей рядом не нашли. Мы не подставим вместо них другого водителя — ты просила именно женщину. Можем подождать: как только кто-то освободится, пришлём уведомление.",
-                  "Яҡында буш ҡатын-ҡыҙ йөрөтөүсе табылманы. Уның урынына башҡа йөрөтөүсене тәҡдим итмәйбеҙ — һин нәҡ ҡатын-ҡыҙ һораның. Көтә алабыҙ: берәйһе бушаныу менән хәбәр итәбеҙ."
-                )
-              : appText(
-                  "Свободных машин рядом не нашлось. Попробуй ещё раз через пару минут.",
-                  "Яҡында буш машина табылманы. Бер-ике минуттан ҡабат ҡара."
-                )}
-          </p>
+          <h2>{title}</h2>
+          <p>{description}</p>
           {/* Ждать — это ТРЕТИЙ ответ, между «попробовать снова» и «уехать попуткой».
               Ночью в райцентре машины освобождаются через десять минут, и человек
               обычно готов их дождаться, если ему не надо для этого сидеть в экране. */}
-          <WaitForCarCard order={order} onWaiting={onRefresh} onCancelled={onCancelled} onNewOrder={onNewOrder} />
+          <WaitForCarCard order={order} waiting={waiting} onWaiting={onRefresh} onCancelled={onCancelled} onNewOrder={onNewOrder} />
           {/* Машин нет — но в ту же сторону кто-то и так едет. Попутка дешевле
               и часто быстрее, чем ждать такси, которого в селе может не быть вовсе. */}
           <button type="button" className="btn-soft" onClick={() => navigate("/map")}>

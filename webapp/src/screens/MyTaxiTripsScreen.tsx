@@ -44,6 +44,19 @@ export default function MyTaxiTripsScreen() {
 
   const [status, setStatus] = useState<Status>("loading");
   const [rows, setRows] = useState<InstantOrder[]>([]);
+  const [, setClock] = useState(0);
+  const now = Date.now();
+  const nextDeadline = rows.reduce((nearest, row) => {
+    if (row.status !== "expired") return nearest;
+    const until = serverDate(row.wait_until)?.getTime() ?? 0;
+    return until > now ? Math.min(nearest, until) : nearest;
+  }, Infinity);
+  useEffect(() => {
+    if (!Number.isFinite(nextDeadline)) return;
+    // История не опрашивает сервер. Обновляем метки по ближайшему сроку очереди.
+    const timer = setTimeout(() => setClock(Date.now()), Math.min(2_147_483_647, Math.max(0, nextDeadline - Date.now())));
+    return () => clearTimeout(timer);
+  }, [nextDeadline, now]);
 
   const load = useCallback((signal?: AbortSignal) => {
     setStatus("loading");
@@ -63,13 +76,6 @@ export default function MyTaxiTripsScreen() {
     load(ac.signal);
     return () => ac.abort();
   }, [load]);
-
-  function statusLabel(s: string): string {
-    if (s === "done") return appText("Поездка завершена", "Сәфәр тамамланды");
-    if (s === "cancelled") return appText("Отменена", "Кире алынған");
-    if (s === "expired") return appText("Машину не нашли", "Машина табылманы");
-    return appText("В работе", "Эштә");
-  }
 
   return (
     <>
@@ -128,6 +134,20 @@ export default function MyTaxiTripsScreen() {
         ) : (
           <div className="list" style={{ marginTop: 12 }}>
             {rows.map((o) => {
+              function statusLabel(s: InstantOrder["status"]): string {
+                if (s === "done") return appText("Поездка завершена", "Сәфәр тамамланды");
+                if (s === "cancelled") return appText("Отменена", "Кире алынған");
+                if (s === "expired") {
+                  // An order marked expired can still be queued. An older system timeout
+                  // doesn't tell us why the most recent search finished.
+                  if ((serverDate(o.wait_until)?.getTime() ?? 0) > now)
+                    return appText("Ожидание машины", "Машина көтөү");
+                  if (o.cancel_by === "system" && o.cancel_reason === "stuck_timeout")
+                    return appText("Поиск завершён", "Эҙләү тамамланды");
+                  return appText("Машину не нашли", "Машина табылманы");
+                }
+                return appText("В работе", "Эштә");
+              }
               const done = o.status === "done";
               const payKop = o.passenger_price_kop || 0;
               const card = (

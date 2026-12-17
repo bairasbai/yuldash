@@ -19,6 +19,13 @@ const order = {
 for (const lang of ["ru", "ba"]) {
   const text = (ru, ba) => lang === "ru" ? ru : ba;
   const summary = (changes = {}) => taxiCancellation({ ...order, ...changes }, text);
+  const freeNote = cancel_by => summary({ cancel_by, cancel_fee_kop: 0 }).passengerNote;
+  assert.equal(freeNote("system"), text("Заказ закрыт автоматически.", "Заказ автоматик ябылды."));
+  for (const actor of [null, undefined, "unrecognized"]) {
+    assert.equal(freeNote(actor), text("Не удалось уточнить, кто отменил заказ.", "Заказды кем кире алғанын асыҡлап булманы."));
+  }
+  assert.match(freeNote("passenger"), text(/Ты отменил/, /Һин заказды кире алдың/));
+  assert.match(freeNote("driver"), text(/Водитель отменил/, /Йөрөтөүсе баш тартты/));
   for (const no_show of [false, true]) {
     const paid = summary({ no_show, cancel_by: no_show ? "driver" : "passenger" });
     assert.equal(paid.label, text("Плата за отмену", "Кире алыу өсөн түләү"));

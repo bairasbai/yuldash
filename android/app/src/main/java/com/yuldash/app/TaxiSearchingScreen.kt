@@ -236,7 +236,7 @@ internal fun TaxiSearchingScreen(
     )
 }
 
-private data class SearchNearbyState(
+internal data class SearchNearbyState(
     val drivers: List<NearbyDriverDto> = emptyList(),
     val loaded: Boolean = false,
     val failed: Boolean = false,
@@ -251,27 +251,25 @@ private fun rememberSearchNearbyState(order: InstantOrderDto): SearchNearbyState
     RepeatWhileVisible(order.id, order.fromLat, order.fromLng) {
         var fails = 0
         while (isActive) {
-            ApiClient.getNearbyDrivers(order.fromLat, order.fromLng)
-                .onSuccess {
-                    state = SearchNearbyState(drivers = it, loaded = true, failed = false)
-                    fails = 0
-                }
-                .onFailure {
-                    fails = (fails + 1).coerceAtMost(4)
-                    state = state.copy(failed = true)
-                }
+            state = searchNearbyResult(ApiClient.getNearbyDrivers(order.fromLat, order.fromLng))
+            fails = if (state.failed) (fails + 1).coerceAtMost(4) else 0
             delay(15_000L shl fails)
         }
     }
     return state
 }
 
+internal fun searchNearbyResult(result: Result<List<NearbyDriverDto>>) = result.fold(
+    onSuccess = { SearchNearbyState(drivers = it, loaded = true) },
+    onFailure = { SearchNearbyState(failed = true) },
+)
+
 @Composable
-private fun SearchNearbyPill(state: SearchNearbyState, modifier: Modifier = Modifier) {
+internal fun SearchNearbyPill(state: SearchNearbyState, modifier: Modifier = Modifier) {
     val text = when {
-        state.failed && !state.loaded -> appText("Не удалось проверить машины", "Машиналарҙы тикшереп булманы")
+        state.failed -> appText("Не удалось проверить машины", "Машиналарҙы тикшереп булманы")
         !state.loaded -> appText("Проверяем машины рядом", "Яҡындағы машиналарҙы тикшерәбеҙ")
-        state.drivers.isEmpty() -> appText("Рядом свободных машин нет", "Яҡында буш машина юҡ")
+        state.drivers.isEmpty() -> appText("Ищем машину", "Машина эҙләйбеҙ")
         else -> appText(
             "${state.drivers.size} ${nearbyCarsWordRu(state.drivers.size)} рядом",
             "${state.drivers.size} машина яҡында",
@@ -416,17 +414,13 @@ private fun SearchDetailsCard(nearby: SearchNearbyState) {
             )
             Text(
                 when {
-                    nearby.failed && !nearby.loaded -> appText(
-                        "Связь с картой прервалась. Заказ остаётся активным, проверим машины снова автоматически.",
-                        "Карта менән бәйләнеш өҙөлдө. Заказ әүҙем ҡала, машиналарҙы автоматик рәүештә ҡабат тикшерәбеҙ.",
-                    )
-                    nearby.loaded && nearby.drivers.isEmpty() -> appText(
-                        "Расширяем поиск дальше от точки подачи. Как только водитель примет заказ, сразу покажем машину.",
-                        "Эҙләүҙе килеү нөктәһенән алыҫыраҡ киңәйтәбеҙ. Йөрөтөүсе заказды алғас, машинаны шунда уҡ күрһәтербеҙ.",
+                    nearby.failed -> appText(
+                        "Не удалось обновить карту. Проверим машины снова автоматически.",
+                        "Картаны яңыртып булманы. Машиналарҙы автоматик рәүештә ҡабат тикшерәбеҙ.",
                     )
                     else -> appText(
-                        "Заказ видят свободные водители рядом. Как только один из них примет его, покажем машину и время подачи.",
-                        "Заказды яҡындағы буш йөрөтөүселәр күрә. Береһе заказды алғас, машинаны һәм килеү ваҡытын күрһәтербеҙ.",
+                        "Когда водитель примет заказ, покажем машину.",
+                        "Йөрөтөүсе заказды алғас, машинаны күрһәтербеҙ.",
                     )
                 },
                 style = CanonBody,

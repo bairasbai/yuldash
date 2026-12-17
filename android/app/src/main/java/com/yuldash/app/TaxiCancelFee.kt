@@ -47,8 +47,12 @@ internal fun taxiCancelReceipt(order: InstantOrderDto): String {
         lines += appText("Платы за отмену нет.", "Кире алыу бушлай.")
     } else if (order.cancelBy == "driver") {
         lines += appText("Водитель отменил. Попробуй заказать снова.", "Йөрөтөүсе баш тартты. Ҡабат заказ ит.")
-    } else {
+    } else if (order.cancelBy == "passenger") {
         lines += appText("Ты отменил заказ — бесплатно.", "Һин заказды кире алдың — бушлай.")
+    } else if (order.cancelBy == "system") {
+        lines += appText("Заказ закрыт автоматически.", "Заказ автоматик ябылды.")
+    } else {
+        lines += appText("Не удалось уточнить, кто отменил заказ.", "Заказды кем кире алғанын асыҡлап булманы.")
     }
     if (order.noShow || amount > 0) lines += appText(
         "Частые такие отмены ставят такси на паузу.",

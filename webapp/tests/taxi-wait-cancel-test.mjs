@@ -1,3 +1,4 @@
+import "./taxi-history-search-status-test.mjs";
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
@@ -18,7 +19,7 @@ const text=n=>[n.props?.children].flat(Infinity).filter(v=>typeof v==='string').
 const find=(tree,label)=>all(tree).find(n=>n.type==='button'&&text(n).includes(label));
 const queued={id:18,status:'expired',wait_until:new Date(Date.now()+1200000).toISOString()};
 const props={order:queued,onWaiting:()=>h.refreshes++,onCancelled:()=>h.closed++,onNewOrder:()=>h.retried++};
-const render=()=>{h.si=h.ri=0;h.effects=[];return WaitForCarCard(props)};
+const render=()=>{h.si=h.ri=0;h.effects=[];return WaitForCarCard({...props,waiting:Date.parse(props.order.wait_until)>Date.now()})};
 let tree=render();
 assert.ok(find(tree,'Не ждать машину'),'У активной очереди есть отмена');
 let resolve;h.cancel=()=>new Promise(r=>resolve=r);
@@ -39,12 +40,83 @@ h.cancel=async()=>({id:18,role:'passenger',status:'cancelled',wait_until:null,ca
 await find(tree,'Попробовать снова').props.onClick();assert.deepEqual(h.cancels,[[18,"changed_mind",0,"owner"],[18,"changed_mind",0,"owner"]]);assert.equal(h.retried,1,'Новый заказ только после остановки старой очереди');
 h.states=[];h.refs=[];h.cancels=[];h.waits=[];props.order={id:19,status:'expired',wait_until:null};
 h.wait=async()=>({wait_until:queued.wait_until,wait_minutes:20});
+// Exercise the parent's POST handler while the follow-up GET remains in flight.
+const refreshSource = screen.match(/const refreshOrder = useCallback\([\s\S]*?\}, \[order, applyRefresh, ownerGeneration\]\);/)[0];
+const refreshCode = await transform(`
+export function connect(order,setOrder,fetchInstantOrder,applyRefresh) {
+  const useCallback=fn=>fn, requested={current:1}, applied={current:0};
+  const ownerGeneration=1, getSessionGeneration=()=>1;
+  ${refreshSource}
+  return refreshOrder;
+}`, {loader:'ts',format:'esm'});
+const { connect } = await import('data:text/javascript;base64,'+Buffer.from(refreshCode.code).toString('base64'));
+let finishRead;
+props.onWaiting=connect(props.order, update=>{props.order=update(props.order)},
+  ()=>new Promise(resolve=>{finishRead=resolve}), next=>{props.order=next});
 await find(render(),'Подождать машину').props.onClick();
 assert.deepEqual(h.waits,[19]);assert.ok(find(render(),'Не ждать машину'),'Отмена доступна сразу после wait, не только после poll');
+const successNotice='Ожидание подтверждено.';
+assert.ok(all(render()).some(n=>n.props.role==='status'&&text(n)===successNotice),'Успешный ответ показывает новое ожидание');
+const pendingOrder = props.order;
+assert.equal(pendingOrder.wait_until,queued.wait_until);
+finishRead({...pendingOrder,wait_until:null});
+await Promise.resolve();
+assert.ok(find(render(),'Подождать машину'),'Повторный null на сервере прекращает подтверждённое ожидание');
+props.order={...props.order,wait_until:queued.wait_until};
+render();h.effects.forEach(fn=>fn());
+props.order={...props.order,wait_until:new Date(Date.parse(queued.wait_until)+300000).toISOString()};
+render();h.effects.forEach(fn=>fn());
+tree=render();
+assert.ok(find(tree,'Не ждать машину'),'Продлённый серверный срок оставляет очередь активной');
+assert.ok(!all(tree).some(n=>n.props.role==='status'&&text(n)===successNotice),'Подтверждение старого срока не относится к продлённой очереди');
+props.order={...props.order,wait_until:null};
+render();h.effects.forEach(fn=>fn());
+tree=render();
+assert.ok(find(tree,'Подождать машину'),'Сервер завершил ожидание, пользователь может начать новое');
+assert.ok(!all(tree).some(n=>n.props.role==='status'&&text(n)===successNotice),'Старое подтверждение не оставляем после окончания ожидания');
+assert.deepEqual(h.waits,[19],'Перечитывание не создаёт новое ожидание само');
+
 const helper=screen.match(/function passengerOrderIsActive\([\s\S]*?\n}/)?.[0];
 assert.ok(helper,'Восстановление включает живую очередь');
 const helperCode=await transform(prelude+`const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];`+helper+'\nexport {passengerOrderIsActive};',{loader:'ts',format:'esm'});
 const {passengerOrderIsActive}=await import('data:text/javascript;base64,'+Buffer.from(helperCode.code).toString('base64'));
+// Both the stale auto-close and a later wait deadline can have exactly the same
+// status, old cancel reason and dates. Do not claim either reason for that row.
+const expiredView=screen.slice(screen.indexOf('if (s === "expired") {'),screen.indexOf('// --- Отменён: InstantFinalCard'));
+assert.ok(expiredView.startsWith('if (s === "expired") {'));
+const expiredCode=await transform(prelude+`
+const SubHeader='header',YuMoon='moon',WaitForCarCard='wait-controls';
+const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];
+${helper}
+export function renderExpired(order,appText){
+  const s=order.status,navigate=()=>{},onRefresh=()=>{},onCancelled=()=>{},onNewOrder=()=>{};
+  ${expiredView}
+}
+`,{loader:'tsx',format:'esm',jsx:'transform',jsxFactory:'__jsx',jsxFragment:'__fragment'});
+const {renderExpired}=await import('data:text/javascript;base64,'+Buffer.from(expiredCode.code).toString('base64'));
+for(const [appText,noCar,ended,waitingLabel] of [
+  [(ru,ba)=>ru,'Рядом пока никого','Поиск завершён','Ищем машину дальше'],
+  [(ru,ba)=>ba,'Яҡында әлегә бер кем юҡ','Эҙләү тамамланды','Машинаны эҙләүҙе дауам итәбеҙ'],
+]){
+  const ordinary={id:68,status:'expired',wait_until:null};
+  const ambiguous={...ordinary,cancel_by:'system',cancel_reason:'stuck_timeout'};
+  for(const [order,expected] of [
+    [ordinary,noCar],
+    [{...ordinary,wait_until:queued.wait_until},waitingLabel],
+    [{...pendingOrder,cancel_by:"system",cancel_reason:"stuck_timeout"},waitingLabel],
+    [{...ordinary,women_only:true},noCar],
+    [ambiguous,ended],
+    [{...ambiguous,women_only:true},ended],
+    [{...ambiguous,wait_until:queued.wait_until},waitingLabel],
+  ]){
+    const branch=all(renderExpired(order,appText));
+    assert.equal(text(branch.find(n=>n.type==='h2')),expected);
+    assert.equal(branch.find(n=>n.type==='wait-controls')?.props.order,order);
+    assert.equal(branch.find(n=>n.type==='wait-controls')?.props.waiting,expected===waitingLabel);
+  }
+}
+console.log('✓ Неоднозначное закрытие поиска: честный текст RU/BA, активное ожидание и обычный результат не перепутаны');
+
 assert.equal(passengerOrderIsActive(queued),true);
 assert.equal(passengerOrderIsActive({...queued,wait_until:'2020-01-01T00:00:00'}),false);
 assert.equal(passengerOrderIsActive({...queued,wait_until:null}),false);
