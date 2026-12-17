@@ -72,7 +72,8 @@ class ActiveTripChatTerminalHttpTest {
     @Volatile private var holdPostBooking: Int? = null
     @Volatile private var postReply = "success"
     private var backs = 0
-    private var finished = 0
+    @Volatile private var finished = 0
+    @Volatile private var servedRole: String? = null
     private var language = AppLanguage.Ru
     private var ownedNetworkCallbacks = emptyList<ConnectivityManager.NetworkCallback>()
     private lateinit var server: MockWebServer
@@ -131,7 +132,11 @@ class ActiveTripChatTerminalHttpTest {
                         "/auth/refresh" -> { refreshed.incrementAndGet(); """{"access_token":"$tokenA2","refresh_token":"refresh-A2"}""" }
                         "/trusted-contacts" -> return MockResponse().setResponseCode(if (bearer == "Bearer $tokenA") 401 else 200).setBody("""{"items":[]}""")
                         "/auth/logout", "/push/unregister" -> "{}"
-                        "/bookings/42/role" -> """{"role":"passenger","status":"$remoteStatus","driver_phase":"departed"}"""
+                        "/bookings/42/role" -> {
+                            val status = remoteStatus
+                            servedRole = status
+                            """{"role":"passenger","status":"$status","driver_phase":"departed"}"""
+                        }
                         "/bookings/42/messages" -> """{"items":[{"id":1,"sender_id":22,"text":"${if (bearer == "Bearer $tokenB") "private-history-B" else "private-history-A"}"}]}"""
                         "/bookings/42/boarding-code" -> """{"code":"1234"}"""
                         "/bookings/42/details" -> """{"booking_id":42,"role":"passenger","status":"confirmed","pay_method":"cash","pay_amount":700}"""
@@ -174,6 +179,7 @@ class ActiveTripChatTerminalHttpTest {
         if (bearer != null) waitFor { requests.contains("POST /auth/logout" to bearer) }
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
+        ApiClient.testTrace = null
         TripPassStore.initStores(MemoryDiskPreferences(), null)
         Outbox.initStores(MemoryDiskPreferences(), null)
         server.shutdown()
@@ -188,7 +194,7 @@ class ActiveTripChatTerminalHttpTest {
     private data class Callbacks(
         val message: (ChatSocket.Incoming) -> Unit, val connected: (Boolean) -> Unit,
         val rejected: (Int, String) -> Unit, val messages: MutableState<*>,
-        val failures: MutableState<*>, val connection: MutableState<*>,
+        val failures: MutableState<*>, val connection: MutableState<*>, val chat: TripChatState,
     )
     @Suppress("UNCHECKED_CAST")
     private fun callbacks(socket: ChatSocket): Callbacks {
@@ -198,7 +204,7 @@ class ActiveTripChatTerminalHttpTest {
         val rejected = field("onRejected") as (Int, String) -> Unit
         // The socket callbacks belong to the screen's TripChatState (shared by the trip card and the chat view).
         val chat = message.javaClass.declaredFields.firstNotNullOf { it.isAccessible = true; it.get(message) as? TripChatState }
-        return Callbacks(message, connected, rejected, chat.messagesState, chat.failedIdsState, chat.wsConnectedState)
+        return Callbacks(message, connected, rejected, chat.messagesState, chat.failedIdsState, chat.wsConnectedState, chat)
     }
     private fun mount(
         openChat: Boolean = !holdInitialHistory,
@@ -246,12 +252,17 @@ class ActiveTripChatTerminalHttpTest {
         compose.waitForIdle()
     }
     private fun terminal(value: String) {
+        // Pause only ROLE polling. ON_STOP would independently invalidate the held chat history.
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
         remoteStatus = value
-        // A lifecycle resume starts a real role GET immediately, avoiding a virtual 12-second timer claim.
-        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
-        pump(300)
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
-        waitFor { TripPassStore.load(context, 42) == null && (value != "cancelled" || finished == 1) }
+        waitFor { servedRole == value }
+        waitFor { OfflineTripSnapshots.terminal(42)?.status == value }
+        waitFor { TripPassStore.load(context, 42) == null }
+        if (value == "cancelled") {
+            waitFor { finished > 0 }
+            assertEquals("Cancellation must close the screen exactly once", 1, finished)
+        }
         if (value == "done") compose.onNodeWithText("Поездка завершена").assertIsDisplayed()
     }
     private fun postCount() = requests.count { it.first.startsWith("POST /bookings/") }
@@ -260,7 +271,13 @@ class ActiveTripChatTerminalHttpTest {
     }
     private fun heldInitial(value: String, code: Int) {
         holdInitialHistory = true; historyCode = code
-        val preparedDetails = requireNotNull(OfflineTripSnapshots.projection(42)?.details)
+        val historyDecoded = CountDownLatch(1)
+        ApiClient.testTrace = { event ->
+            if (event == "ВЫШЛИ из вызова GET /bookings/42/messages успешно (код 200)") historyDecoded.countDown()
+        }
+        val prepared = requireNotNull(OfflineTripSnapshots.projection(42))
+        val preparedDetails = prepared.details
+        val preparedSequence = prepared.codeProof?.request?.ticket?.sequence ?: -1L
         assertTrue(OfflineTripSnapshots.freshDetails(preparedDetails))
         // The setup already read ROLE and DETAILS through HTTP. Keep the chat STARTED,
         // with normal polling paused, until terminal() resumes it for a real ROLE read.
@@ -275,6 +292,7 @@ class ActiveTripChatTerminalHttpTest {
                     requests.none { it.first == "GET /bookings/42/details" } &&
                     requests.count { it.first == "GET /bookings/42/boarding-code" } == 1 &&
                     OfflineTripSnapshots.projection(42)?.details === preparedDetails &&
+                    (OfflineTripSnapshots.projection(42)?.codeProof?.request?.ticket?.sequence ?: -1L) > preparedSequence &&
                     OfflineTripSnapshots.freshDetails(preparedDetails) &&
                     !OfflineTripSnapshots.currentBoardingCode(42).isNullOrBlank() &&
                     OfflineTripSnapshots.currentOwner() != null
@@ -295,9 +313,20 @@ class ActiveTripChatTerminalHttpTest {
         }
         val beforeTerminal = requests.filter { it.first in privateGets }
         val before = cb.messages.value
+        var stopped = false
+        compose.runOnIdle {
+            owner.registry.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) stopped = true
+            })
+        }
         terminal(value)
+        assertFalse("Backgrounding must not invalidate the held history before terminal", stopped)
+        assertTrue("History must still be pending at terminal", cb.chat.historyLoading)
         releaseHistory.countDown()
-        pump(2000)
+        waitFor { !cb.chat.historyLoading }
+        if (code == 200) assertEquals("Late history was not decoded", 0L, historyDecoded.count)
+        compose.waitForIdle()
+        if (value == "cancelled") assertEquals(1, finished)
         assertEquals("Terminal initial HTTP changed messages", before, cb.messages.value)
         assertEquals("Late history requested code/details after terminal", beforeTerminal,
             requests.filter { it.first in privateGets })
