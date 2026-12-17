@@ -30,9 +30,10 @@ const reads = {
   "/instant/demand": { zones: [] },
 };
 
-async function run(browser, lang, theme, other) {
+async function run(browser, lang, theme, other, gps = false) {
   const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 } });
   const writes = [];
+  const positions = [];
   const page = await context.newPage();
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
   try {
@@ -43,9 +44,23 @@ async function run(browser, lang, theme, other) {
       localStorage.setItem("yuldash.token", token);
       localStorage.setItem("yuldash.refresh", "synthetic-refresh");
     }, { lang, theme, token });
+    if (gps) await context.addInitScript(() => {
+      Object.defineProperty(navigator, "geolocation", { value: {
+        watchPosition(ok, fail) {
+          window.fix = age => ok({ timestamp: Date.now() - age, coords: { latitude: 53, longitude: 58 } });
+          window.lost = () => fail({ code: 2 });
+          window.fix(0);
+          return 1;
+        },
+        clearWatch() {},
+        getCurrentPosition(ok) {
+          ok({ timestamp: Date.now() - 70000, coords: { latitude: 54, longitude: 59 } });
+        },
+      } });
+    });
     const instant = new Date("2026-12-13T01:31:00Z");
     const offer = {
-      id: 701, offer_expires_at: new Date(+instant + 22500).toISOString(), status: "searching",
+      id: 701, offer_expires_at: new Date(+instant + (gps ? 100000 : 22500)).toISOString(), status: "searching",
       from_text: "Точка теста А", to_text: "Точка теста Б", distance_km: 7, eta_min: 20,
       category: "standard", payment_method: "cash", price_estimate: 300, for_other: other,
       passenger_rating: 4.9, passenger_trips: 48, passenger_name: "", passenger_phone: "",
@@ -62,7 +77,14 @@ async function run(browser, lang, theme, other) {
       if (path === "/me" || path === "/me/update") return route.fulfill({ json: reads["/me"] });
       if (method === "GET" && Object.hasOwn(reads, path)) return route.fulfill({ json: reads[path] });
       if (method === "GET" && path === "/instant/driver/offer") return route.fulfill({ json: { offer } });
-      if (method === "POST" && path === "/instant/presence") return route.fulfill({ json: { ok: true } });
+      if (method === "POST" && path === "/instant/presence") {
+        positions.push(request.postDataJSON().lat);
+        return route.fulfill({ json: { ok: true } });
+      }
+      if (gps && method === "POST" && path === "/instant/orders/701/accept") {
+        writes.push(path);
+        return route.fulfill({ status: 503, json: { detail: { code: "pickup_position_unavailable" } } });
+      }
       if (method === "GET") return route.fulfill({ json: [] });
       writes.push(path);
       return route.abort();
@@ -83,6 +105,23 @@ async function run(browser, lang, theme, other) {
     await trust.scrollIntoViewIfNeeded();
     assert.equal(await trust.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
     assert.deepEqual(writes, []);
+    if (gps) {
+      assert.deepEqual(positions, [53]);
+      await page.evaluate(() => { window.lost(); window.fix(70000); });
+      await page.clock.fastForward(31000);
+      const accept = dialog.getByRole("button", { name: acceptLabel, exact: true });
+      await accept.click();
+      await dialog.getByText(lang === "ru" ? /Обнови геопозицию/ : /Урыныңды яңырт/).waitFor();
+      assert.equal(await accept.isEnabled(), true);
+      assert.deepEqual(writes, ["/instant/orders/701/accept"]);
+      assert.deepEqual(positions, [53]);
+      const restored = page.waitForResponse(r => r.url().endsWith("/instant/presence"));
+      await page.evaluate(() => window.fix(0));
+      await restored;
+      assert.deepEqual(positions, [53, 53]);
+      console.log(lang, theme, "GPS loss, stale fix, retry and recovery passed");
+      return;
+    }
     console.log(lang, theme, other ? "booked for another" : "direct passenger", "passed");
   } finally {
     await context.close();
@@ -96,8 +135,10 @@ try {
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
   for (const lang of ["ru", "ba"])
-    for (const theme of ["light", "dark"])
+    for (const theme of ["light", "dark"]) {
       for (const other of [false, true]) await run(browser, lang, theme, other);
+      await run(browser, lang, theme, false, true);
+    }
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));

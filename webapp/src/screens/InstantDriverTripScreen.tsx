@@ -263,7 +263,6 @@ export default function InstantDriverTripScreen() {
   const [tripNote, setTripNote] = useState("");
   /** Кнопка фазы уже отправлена — вторая отправка не нужна. */
   const [tripBusy, setTripBusy] = useState(false);
-  const posRef = useRef<GeoPoint | null>(null);
   /** Позиция и в state: карта ожидания и навигатор перерисовываются по ней. */
   const [pos, setPos] = useState<GeoPoint | null>(null);
   /** Геолокацию не дали — «на линии» работать не будет. */
@@ -354,34 +353,41 @@ export default function InstantDriverTripScreen() {
 
   const online = !!driver?.online;
 
-  // ---------------- Геолокация (watch) — держим последнюю позицию ----------------
-  useEffect(() => {
-    if (!online || !navigator.geolocation) return;
-    const id = navigator.geolocation.watchPosition(
-      (p) => {
-        posRef.current = { lat: p.coords.latitude, lng: p.coords.longitude };
-        setPos(posRef.current);
-        setGeoNote(false);
-      },
-      // Без места сервер водителя не видит: он «на линии», а заказы не приходят,
-      // и понять причину невозможно. Молчать тут нельзя.
-      () => setGeoNote(true),
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 12000 }
-    );
-    return () => navigator.geolocation.clearWatch(id);
-  }, [online]);
-
   // ---------------- Presence-heartbeat пока на линии ----------------
   useEffect(() => {
-    if (!online) {
+    const geo = navigator.geolocation;
+    if (!online || !geo) {
+      setPos(null);
+      setGeoNote(online);
       setPresenceFails(0);
       return;
     }
     let alive = true;
-    const beat = () => {
-      const pos = posRef.current;
-      if (!pos) return;
-      sendPresence(pos.lat, pos.lng)
+    let fix: GeolocationPosition | null = null;
+    let lastSent = 0;
+    let revision = 0;
+    const current = () => alive && getSessionGeneration() === generation;
+    const lost = () => {
+      if (!current()) return;
+      revision++;
+      fix = null;
+      setPos(null);
+      setGeoNote(true);
+    };
+    const fresh = (p: GeolocationPosition) =>
+      p.timestamp > lastSent && p.timestamp <= Date.now() && Date.now() - p.timestamp <= PRESENCE_MS;
+    const receive = (p: GeolocationPosition) => {
+      if (!current() || (fix && p.timestamp < fix.timestamp)) return;
+      if (!fresh(p)) return;
+      revision++;
+      fix = p;
+      setPos({ lat: p.coords.latitude, lng: p.coords.longitude });
+      setGeoNote(false);
+    };
+    const send = (p: GeolocationPosition) => {
+      lastSent = p.timestamp;
+      const pos = p.coords;
+      sendPresence(pos.latitude, pos.longitude)
         .then((r) => {
           if (!alive) return;
           setPresenceFails(0);
@@ -402,13 +408,33 @@ export default function InstantDriverTripScreen() {
           }
         });
     };
+    const options = { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 };
+    const id = geo.watchPosition(p => {
+      const recovering = !fix;
+      receive(p);
+      if (recovering && fix === p && current() && fresh(p)) send(p);
+    }, lost, options);
+    const beat = () => {
+      if (!current()) return;
+      if (fix && fresh(fix)) return send(fix);
+      // У стоящей машины watchPosition может молчать. Запрашиваем новый замер,
+      // не продлевая присутствие повтором уже отправленной точки.
+      const started = revision;
+      geo.getCurrentPosition(p => {
+        if (!current() || revision !== started) return;
+        if (!fresh(p)) return lost();
+        receive(p);
+        send(p);
+      }, () => { if (revision === started) lost(); }, options);
+    };
     beat();
     const iv = window.setInterval(beat, PRESENCE_MS);
     return () => {
       alive = false;
+      geo.clearWatch(id);
       window.clearInterval(iv);
     };
-  }, [online]);
+  }, [online, generation]);
 
   // ---------------- Опрос оффера (пока на линии и нет активной поездки) ----------------
   useEffect(() => {
@@ -572,6 +598,10 @@ export default function InstantDriverTripScreen() {
       // Успешное назначение выше действительно и после смены карточки, ошибка — только для своей.
       if (offerPoll.current.lastNew !== startedFor) return "closed";
       const st = e instanceof ApiError ? e.status : -1;
+      if (e instanceof ApiError && st === 503 && e.code === "pickup_position_unavailable") {
+        setAcceptNote(appText("Обнови геопозицию и попробуй ещё раз.", "Урыныңды яңырт та ҡабатлап ҡара."));
+        return offerPoll.current.visible ? "retry" : "closed";
+      }
       if (st === 403 || st === 409 || st === 410) {
         // Сервер различает истечение предложения и изменение условий допуска.
         closeOffer();

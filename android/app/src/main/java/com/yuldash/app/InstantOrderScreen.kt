@@ -786,6 +786,7 @@ internal data class TaxiLocationFix(
     val accuracyMeters: Float?,
     val headingDegrees: Float?,
     val deviceHeadingDegrees: Float? = null,
+    val measuredNanos: Long = 0L,
 )
 
 internal fun normalizeTaxiHeading(value: Float): Float = ((value % 360f) + 360f) % 360f
@@ -830,7 +831,7 @@ internal fun reliableTaxiHeading(
 
 /** GPS-фикс для умной метки: координаты, реальная погрешность и курс только при движении. */
 @Composable
-internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFix?> {
+internal fun rememberMyLocationFix(active: Boolean = true, stationary: Boolean = false): State<TaxiLocationFix?> {
     val context = LocalContext.current
     val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -843,7 +844,7 @@ internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFi
     }
     // Разрешение может быть выдано, пока экран уже открыт. Поэтому оно — ключ эффекта:
     // после системного диалога GPS-listener запускается сразу, без перезапуска экрана.
-    DisposableEffect(active, granted) {
+    DisposableEffect(active, granted, stationary) {
         if (!active) return@DisposableEffect onDispose { }
         if (!granted) return@DisposableEffect onDispose { }
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
@@ -884,7 +885,7 @@ internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFi
                     loc.hasBearingAccuracy()
                 ) loc.bearingAccuracyDegrees else null
                 state.value = TaxiLocationFix(
-                    point = Point(loc.latitude, loc.longitude),
+                    point = Point(loc.latitude, loc.longitude), measuredNanos = loc.elapsedRealtimeNanos,
                     accuracyMeters = accuracy,
                     headingDegrees = reliableTaxiHeading(
                         hasBearing = loc.hasBearing(),
@@ -903,8 +904,8 @@ internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFi
             override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
         }
         try {
-            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 3000L, 10f, listener)
-            lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 3000L, 10f, listener)
+            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
+            lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
             (lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
                 ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER))?.let(listener::onLocationChanged)
         } catch (e: SecurityException) {
@@ -5654,8 +5655,7 @@ internal fun InstantDriverOnlineController(
 ) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    val locationFix by rememberMyLocationFix(active = online)
-    val myPoint = locationFix?.point
+    val locationFix by rememberMyLocationFix(active = online, stationary = true)
     var offer by remember { mutableStateOf<InstantOrderDto?>(null) }
     var accepting by remember { mutableStateOf(false) }
     var presenceFails by remember { mutableIntStateOf(0) }   // подряд-неудачи heartbeat → «нет связи»
@@ -5670,23 +5670,17 @@ internal fun InstantDriverOnlineController(
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
-    // Presence-heartbeat (координаты не логируем). Следим за связью: если heartbeat не долетает,
-    // водитель невидим серверу — честно показываем это чипом, а не делаем вид, что он «на линии».
-    //
-    // НАМЕРЕННО работает и со свёрнутым приложением (в отличие от соседних опросов на этом
-    // экране). Это не обновление картинки, а сигнал «я на линии, шлите заказы»: пропал сигнал —
-    // сервер через ~45 секунд забывает водителя, и тот стоит на трассе без заказов, думая что
-    // просто нет спроса. Обычно в фоне сигнал шлёт сервис линии, но если он не поднялся или его
-    // прибила система, этот цикл остаётся единственным. Дублирование раз в 12 секунд стоит
-    // копейки, пустой рабочий день водителя — нет.
+    // Дублируем сервис линии в фоне. Читаем текущий фикс на каждом тике,
+    // даже если карта показывает сохранённую точку или меняется только компас.
     LaunchedEffect(online) {
         if (!online) { presenceFails = 0; return@LaunchedEffect }
         while (isActive) {
-            myPoint?.let {
-                ApiClient.instantPresence(it.latitude, it.longitude)
+            val fix = locationFix
+            if (fix != null && freshTaxiPresence(fix.measuredNanos, android.os.SystemClock.elapsedRealtimeNanos())) {
+                ApiClient.instantPresence(fix.point.latitude, fix.point.longitude)
                     .onSuccess { presenceFails = 0 }
                     .onFailure { presenceFails = (presenceFails + 1).coerceAtMost(99) }
-            }
+            } else presenceFails = (presenceFails + 1).coerceAtMost(99)
             delay(12_000)
         }
     }

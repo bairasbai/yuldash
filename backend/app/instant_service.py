@@ -130,12 +130,18 @@ def _remember_track_point(r, driver_id: int) -> None:
         return
 
 
-def presence_alive(r, driver_id: int) -> bool:
-    """heartbeat ещё жив? (защита от «залипших» в GEO координат без свежего пинга)."""
+def _read_presence_heartbeat(r, driver_id: int) -> Optional[bool]:
+    """False — пинг истёк, None — Redis не подтвердил его состояние."""
     try:
-        return bool(r.exists(f"presence:hb:{driver_id}"))
+        count = r.exists(f"presence:hb:{driver_id}")
+        return bool(count) if count in (0, 1) else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def presence_alive(r, driver_id: int) -> bool:
+    """В поиск допускаем только водителей с подтверждённым свежим пингом."""
+    return _read_presence_heartbeat(r, driver_id) is True
 
 
 def presence_offline(driver_id: int) -> None:
@@ -340,21 +346,25 @@ def pay_method_label(method: str) -> tuple[str, str]:
 SURGE_STEPS = ((3.0, 1.5), (2.0, 1.3), (1.5, 1.2), (1.0, 1.1))
 
 
-def _surge_supply(r, lat: float, lng: float) -> int:
-    """Живые водители «на линии» в радиусе города заказа (Redis GEO + heartbeat)."""
+def _surge_supply(r, lat: float, lng: float) -> Optional[int]:
+    """Число живых водителей рядом; None — данных недостаточно для наценки."""
     try:
         found = r.geosearch(PRESENCE_KEY, longitude=lng, latitude=lat,
                             radius=settings.surge_radius_km, unit="km")
     except Exception:  # noqa: BLE001 — сбой GEO → предложение неизвестно
-        return 0
+        return None
+    if not isinstance(found, (list, tuple)):
+        return None
     alive = 0
     for member in found:
         try:
             did = _member_driver_id(member)
-        except (ValueError, IndexError, AttributeError):
-            continue
-        if presence_alive(r, did):
-            alive += 1
+        except (ValueError, IndexError, TypeError, AttributeError):
+            return None
+        heartbeat = _read_presence_heartbeat(r, did)
+        if heartbeat is None:
+            return None
+        alive += int(heartbeat)
     return alive
 
 
@@ -385,7 +395,10 @@ def surge_k_for(session: Session, lat: float, lng: float) -> float:
     demand = _surge_demand(session, lat, lng)
     if demand <= 0:
         return 1.0
-    ratio = demand / max(_surge_supply(r, lat, lng), 1)
+    supply = _surge_supply(r, lat, lng)
+    if supply is None:
+        return 1.0
+    ratio = demand / max(supply, 1)
     for threshold, k in SURGE_STEPS:
         if ratio >= threshold:
             return min(k, settings.surge_max_k)
@@ -694,8 +707,8 @@ def pickup_note(fee_rub: int, road_km: float, pending: bool, max_rub: int,
     }
 
 
-def driver_position(driver_id: int) -> Optional[tuple[float, float]]:
-    """Живая позиция водителя (lat, lng) из presence. None = не знаем.
+def driver_position(driver_id: int, *, require_heartbeat: bool = False) -> Optional[tuple[float, float]]:
+    """Последняя позиция водителя (lat, lng) из presence. None = не знаем.
 
     ⚠️ Только для расчётов на сервере. Наружу координаты конкретного водителя не отдаём
     никогда — на карте машины анонимны (см. `nearby_drivers`), и это правило старше цены.
@@ -704,8 +717,18 @@ def driver_position(driver_id: int) -> Optional[tuple[float, float]]:
     if r is None:
         return None
     try:
-        pos = r.geopos(PRESENCE_KEY, f"driver:{int(driver_id)}")
-    except Exception:  # noqa: BLE001 — сбой GEO не должен мешать водителю принять заказ
+        member = f"driver:{int(driver_id)}"
+        if require_heartbeat:
+            # Запись GEO не истекает сама. Читаем точку и TTL-признак одним снимком.
+            with r.pipeline(transaction=True) as pipe:
+                pipe.exists(f"presence:hb:{driver_id}")
+                pipe.geopos(PRESENCE_KEY, member)
+                alive, pos = pipe.execute()
+            if alive != 1:
+                return None
+        else:
+            pos = r.geopos(PRESENCE_KEY, member)
+    except Exception:  # noqa: BLE001 — при ошибке чтения позиция неизвестна
         return None
     if not pos or not pos[0]:
         return None
@@ -720,9 +743,9 @@ def driver_straight_km(driver_id: int, lat: float, lng: float) -> Optional[float
 
     Нужно в момент accept: заказ создавался, когда рядом не было никого, и настоящую дорогу
     к пассажиру мы узнаём только от того, кто согласился ехать. Нет Redis или водитель молчит
-    → None, и строка остаётся нулевой: брать деньги «на всякий случай» нельзя.
+    → None. Не подтверждаем неизвестную подачу до свежей точки.
     """
-    pos = driver_position(driver_id)
+    pos = driver_position(driver_id, require_heartbeat=True)
     if pos is None:
         return None
     return haversine_km(lat, lng, pos[0], pos[1])
@@ -771,7 +794,7 @@ def _approaching(driver_id: int, lat: float, lng: float,
     r = _redis()
     if r is None:
         return False
-    now_pos = now_pos or driver_position(driver_id)
+    now_pos = now_pos or driver_position(driver_id, require_heartbeat=True)
     if now_pos is None:
         return False
     try:
@@ -791,7 +814,7 @@ def _approaching(driver_id: int, lat: float, lng: float,
 
 
 def pickup_enroute(session: Session, driver_id: Optional[int],
-                   lat: float, lng: float) -> bool:
+                   lat: float, lng: float, *, now_pos: Optional[tuple[float, float]] = None) -> bool:
     """Водителю и так по пути в эту сторону? Тогда подача для пассажира дешевле.
 
     Идея Александра (2026-08-23): компенсация платит за бензин, который водитель сожжёт РАДИ
@@ -815,10 +838,13 @@ def pickup_enroute(session: Session, driver_id: Optional[int],
     profile = session.exec(
         select(DriverProfile).where(DriverProfile.user_id == int(driver_id))
     ).first()
-    now_pos = driver_position(driver_id)
+    if now_pos is None:
+        now_pos = driver_position(driver_id, require_heartbeat=True)
+    if now_pos is None:
+        return False
 
     base_kind = (getattr(profile, "work_zone", "") or "").strip() if profile else ""
-    if profile is not None and base_kind in ("city", "district") and now_pos is not None:
+    if profile is not None and base_kind in ("city", "district"):
         pickup_area = geo.area_at(session, lat, lng)
         driver_area = geo.area_at(session, now_pos[0], now_pos[1])
         # `same_area` намеренно не режет неизвестную точку (fail-open) — для подбора это
@@ -2612,22 +2638,25 @@ def _settle_pickup_fee(session: Session, order: InstantOrder, driver_id: int) ->
     остальных случаях сумма уже зафиксирована при создании и трогать её нельзя — цена, которую
     человек видел, нажимая «Заказать», не должна меняться после.
 
-    Позиции нет (Redis молчит, водитель не шлёт координаты) → строка остаётся нулевой.
-    Брать деньги «наверное он далеко» нельзя: это ровно тот случай, когда человек не может
-    ни проверить, ни поспорить.
+    Без свежей позиции оставляем предложение и исходную цену до повтора или истечения срока.
     """
     if not bool(getattr(order, "pickup_pending", False)):
         return {}
     t = session.get(Tariff, order.tariff_id) if order.tariff_id else None
     if not pickup_enabled(t):
         return {"pickup_pending": False}
-    straight_km = driver_straight_km(driver_id, order.from_lat, order.from_lng)
+    position = driver_position(driver_id, require_heartbeat=True)
+    if position is None:
+        raise herr(503, "Не удалось уточнить подачу. Обнови геопозицию и попробуй ещё раз.",
+                   "Машинаның килеү юлын асыҡлап булманы. Урыныңды яңыртып, тағы бер тапҡыр тырышып ҡара.",
+                   code="pickup_position_unavailable")
+    straight_km = haversine_km(*position, order.from_lat, order.from_lng)
     full = pickup_fee_rub(t, straight_km)
     if full <= 0:
         return {"pickup_pending": False}
     # Скидку «по пути» считаем по ТОМУ водителю, который согласился, а не по абстрактной
     # ближайшей машине: заказ и создавался в момент, когда её не было.
-    enroute = pickup_enroute(session, driver_id, order.from_lat, order.from_lng)
+    enroute = pickup_enroute(session, driver_id, order.from_lat, order.from_lng, now_pos=position)
     fee = pickup_fee_after_enroute(full, enroute)
     if fee <= 0:
         return {"pickup_pending": False, "pickup_enroute": enroute}

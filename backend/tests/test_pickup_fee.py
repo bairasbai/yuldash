@@ -17,7 +17,7 @@ from sqlmodel import Session, select
 
 from app import debt as debt_mod
 from app import instant_service as isv
-from app import pricing
+from app import pricing, taxi_worker
 from app.config import settings
 from app.db import engine
 from app.models import (CommissionDebt, DriverProfile, InstantOrder, InstantOrderStatus, Notification,
@@ -804,6 +804,95 @@ def test_pending_pickup_is_settled_by_the_driver_who_actually_agreed(
         assert bill["weather_fee_kop"] == weather_fee * 100
 
 
+@pytest.mark.parametrize("fault", ["live", "expired", "redis"])
+def test_pickup_after_wait_requires_live_driver_position(
+    client, user_factory, fake_redis, monkeypatch, fault,
+):
+    """После «Подожду машину» старый GEO не даёт ни минут в оффере, ни плату при принятии."""
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35.0, 30.0))
+    monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    monkeypatch.setattr(isv, "winter_road_kind", lambda *_: "")
+    pax = user_factory("Тест ожидания подачи")
+    created = client.post("/instant/orders", headers=pax["auth"], json=_order_body())
+    assert created.status_code == 200, created.text
+    waiting = created.json()
+    assert waiting["status"] == "expired" and waiting["pickup_pending"]
+    assert waiting["pickup_fee_kop"] == 0
+    path = f"/instant/orders/{waiting['id']}"
+    queued = client.post(path + "/wait", headers=pax["auth"])
+    assert queued.status_code == 200 and queued.json()["wait_until"]
+    d = _driver_at(client, user_factory, _north_of(ORIG, 9.0), "Тест свежести подачи")
+    with Session(engine) as s:
+        row = s.get(InstantOrder, waiting["id"])
+        row.searching_at = utcnow() - timedelta(minutes=settings.order_retry_every_min + 1)
+        s.commit()
+    with Session(engine) as s:
+        assert waiting["id"] in taxi_worker.retry_waiting_orders(s)
+        assert s.get(InstantOrder, waiting["id"]).current_offer_driver_id == d["id"]
+
+    geo = isv.driver_position(d["id"])
+    assert geo is not None and isv.presence_alive(fake_redis, d["id"])
+    expired_position = fault != "live"
+    if fault == "expired":
+        # TTL координат истёк после оффера, а запись GEO сама не исчезает.
+        assert fake_redis.delete(f"presence:hb:{d['id']}") == 1
+        assert not isv.presence_alive(fake_redis, d["id"])
+        assert isv.driver_position(d["id"]) == geo
+    if fault == "redis":
+        pipeline = fake_redis.pipeline
+
+        def unavailable(*args, **kwargs):
+            raise TimeoutError("synthetic position timeout")
+
+        monkeypatch.setattr(fake_redis, "pipeline", unavailable)
+
+    offer = client.get("/instant/driver/offer", headers=d["auth"])
+    assert offer.status_code == 200, offer.text
+    card = offer.json()["offer"]
+    assert card["id"] == waiting["id"]
+    assert (card["offer_pickup_km"] is not None) == (not expired_position)
+    assert (card["offer_pickup_eta_min"] is not None) == (not expired_position)
+    if expired_position:
+        denied = client.post(path + "/accept", headers=d["auth"])
+        assert denied.status_code == 503
+        assert denied.json()["detail"]["code"] == "pickup_position_unavailable"
+        with Session(engine) as s:
+            row = s.get(InstantOrder, waiting["id"])
+            assert row.pickup_pending and row.driver_id is None
+            assert row.price_estimate == waiting["price_estimate"]
+            assert row.current_offer_driver_id == d["id"]
+        if fault == "redis":
+            monkeypatch.setattr(fake_redis, "pipeline", pipeline)
+        lat, lng = _north_of(ORIG, 9.0)
+        assert client.post("/instant/presence", headers=d["auth"],
+                           json={"lat": lat, "lng": lng}).json()["ok"] is True
+    # Расстояние и скидка должны опираться на одну подтверждённую позицию.
+    from unittest.mock import patch
+    with patch.object(isv, "driver_position", wraps=isv.driver_position) as position:
+        response = client.post(path + "/accept", headers=d["auth"])
+        assert response.status_code == 200, response.text
+        position.assert_called_once_with(d["id"], require_heartbeat=True)
+    accepted = response.json()
+    assert accepted["status"] == "accepted" and not accepted["pickup_pending"]
+    with Session(engine) as s:
+        tariff = s.get(Tariff, s.get(InstantOrder, waiting["id"]).tariff_id)
+        expected = isv.pickup_fee_rub(tariff, isv.driver_straight_km(d["id"], *ORIG))
+        assert accepted["pickup_fee_kop"] == expected * 100 > 0
+    assert client.post(path + "/accept", headers=d["auth"]).status_code == 409
+    assert accepted["price_estimate"] == waiting["price_estimate"] + accepted["pickup_fee_kop"] // 100
+
+    for step in ("arrived", "onboard", "done"):
+        response = client.post(f"{path}/{step}", headers=d["auth"])
+        assert response.status_code == 200, response.text
+    for user in (pax, d):
+        receipt = client.get(f"{path}/receipt", headers=user["auth"])
+        assert receipt.status_code == 200, receipt.text
+        r = receipt.json()
+        assert r["amount_kop"] == accepted["price_estimate"] * 100
+        assert r["pickup_fee_kop"] == accepted["pickup_fee_kop"]
+        assert not r["paid"]
+
+
 def test_old_order_without_the_new_fields_still_prices_correctly():
     """Заказы, созданные до этой правки, полей не имеют. Там вся сумма — это поездка,
     и пересчёт цены не должен придумывать им компенсацию из воздуха."""
@@ -816,7 +905,8 @@ def test_old_order_without_the_new_fields_still_prices_correctly():
     assert old.ride_price == 300 and old.price_estimate == 300
 
 
-def test_fixed_pickup_is_not_recalculated_on_accept(client, user_factory, fake_redis):
+@pytest.mark.parametrize("stale", [False, True])
+def test_fixed_pickup_is_not_recalculated_on_accept(client, user_factory, fake_redis, stale):
     """Цена, которую человек видел, нажимая «Заказать», после accept не меняется."""
     d = _driver_at(client, user_factory, _north_of(ORIG, 8.0), "FixedDrv")
     pax = user_factory("FixedPax")
@@ -827,6 +917,8 @@ def test_fixed_pickup_is_not_recalculated_on_accept(client, user_factory, fake_r
     assert client.post("/instant/presence", headers=d["auth"],
                        json={"lat": _north_of(ORIG, 14.0)[0],
                              "lng": _north_of(ORIG, 14.0)[1]}).status_code == 200
+    if stale:
+        assert fake_redis.delete(f"presence:hb:{d['id']}") == 1
     body = client.post(f"/instant/orders/{oid}/accept", headers=d["auth"]).json()
 
     assert body["price_estimate"] == before
