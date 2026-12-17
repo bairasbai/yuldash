@@ -6,7 +6,7 @@ import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from typing import List, Literal, Optional
@@ -19,7 +19,7 @@ from ..logs import admin_action, log
 from ..middleware import user_over_limit
 from ..observability import scrub_exc
 from ..models import (
-    Block, Booking, BookingStatus, DriverProfile, InstantOrder, Report, Ride, SosEvent,
+    Block, Booking, BookingStatus, DriverProfile, InstantOrder, InstantOrderStatus, Report, Ride, SosEvent,
     TripShare, TrustedContact, User,
 )
 from ..safety_logic import have_met
@@ -126,6 +126,24 @@ def _order_for_participant(session: Session, order_id: int, user: User) -> Insta
     return order
 
 
+def _active_taxi_for_sos(session: Session, order_id: int, user_id: int) -> InstantOrder | None:
+    # Удерживаем назначение до записи сигнала. Если заказ сейчас меняют, пишем SOS без привязки.
+    return session.exec(select(InstantOrder).where(
+        InstantOrder.id == order_id,
+        InstantOrder.driver_id.is_not(None),
+        InstantOrder.status.in_((InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard)),
+        or_(InstantOrder.passenger_id == user_id, InstantOrder.driver_id == user_id),
+    ).with_for_update(read=True, skip_locked=True).execution_options(populate_existing=True)).first()
+
+
+def _taxi_requester_ordered_for_another(session: Session, order_id: int, user_id: int) -> bool:
+    # Без блокировки проверяем только роль заказчика. Его GPS не указывает, где искать гостя.
+    return session.exec(select(InstantOrder.id).where(
+        InstantOrder.id == order_id, InstantOrder.passenger_id == user_id,
+        or_(func.trim(InstantOrder.for_name) != "", func.trim(InstantOrder.for_phone) != ""),
+    )).first() is not None
+
+
 def _нажал_заказчик(order, нажал_id: int) -> bool:
     """«Для другого» значит ТОЛЬКО когда сигнал подал тот, кто заказывал поездку для мамы/бабушки.
 
@@ -150,7 +168,7 @@ def _кто_в_беде(order, нажал: User) -> str:
     return если_везут_другого or (нажал.name or нажал.phone or "")
 
 
-def _место_беды(order, booking_id, нажал_lat, нажал_lng, нажал_id: "int | None" = None, *,
+def _место_беды(order, booking_id, нажал_lat, нажал_lng, *,
                 booking=None, ride=None, session=None, за_пассажира=False) -> tuple:
     """Где человек, которому нужна помощь. Возврат: (lat, lng) или (None, None).
 
@@ -175,17 +193,10 @@ def _место_беды(order, booking_id, нажал_lat, нажал_lng, на
     сигнал остаётся без координат.
     """
     from ..livepos import livepos_get
-    # Безопасный дефолт: без явного id нажавшего считаем, что «для другого» НЕ действует
-    # (берём GPS из тела запроса, не трек машины) — тихая подмена опаснее отсутствия адреса.
-    заказ_для_другого = bool(order and ((order.for_name or "").strip() or (order.for_phone or "").strip()))
-    везут_другого = заказ_для_другого and нажал_id is not None and order.passenger_id == нажал_id
-    if везут_другого and order is not None:
-        поз = livepos_get("order", order.id)
-        return (поз.get("lat"), поз.get("lng")) if поз else (None, None)
     if not за_пассажира and нажал_lat is not None and нажал_lng is not None:
         return (нажал_lat, нажал_lng)
-    # Своих координат нет (GPS не схватился) — машина лучше, чем ничего.
-    if order is not None:
+    # Кэш по заказу не различает назначения. После замены водителя его точку использовать нельзя.
+    if order is not None and order.reassigns == 0:
         поз = livepos_get("order", order.id)
         if поз:
             return (поз.get("lat"), поз.get("lng"))
@@ -272,10 +283,21 @@ def _sos_public(event: SosEvent) -> dict:
     )}
 
 
-def _sos_replay(event: SosEvent) -> dict:
+# Android добавлял тот же GPS отдельным суффиксом. Оставляем введённое описание.
+_ANDROID_SOS_LOCATION = re.compile(
+    r"(?:^|\s)Координаты: -?\d+\.\d{5}, -?\d+\.\d{5} "
+    r"\(https://yandex\.ru/maps/\?pt=[+\-\d.eE]+,[+\-\d.eE]+&z=17\)$"
+)
+
+
+def _sos_replay(event: SosEvent, *, taxi_note: str | None = None) -> dict:
     # Исходные счётчики рассылки не сохраняются: не выдаём их догадку за доставку.
+    public = _sos_public(event)
+    if taxi_note is not None:
+        # В сохранённом событии нет версии назначения. Возвращаем квитанцию и текст самого запроса.
+        public.update(booking_id=None, order_id=None, note=taxi_note)
     return {
-        **_sos_public(event),
+        **public,
         "hint_ru": "Сигнал уже сохранён в Юлдаш. Доставка сообщений не подтверждена. Позвони 112 и близким, если можешь.",
         "hint_ba": "Сигнал Юлдашта һаҡланған. Хәбәрҙәрҙең барып етеүе раҫланмаған. Мөмкин булһа, 112-гә һәм яҡындарыңа шылтырат.",
     }
@@ -319,10 +341,11 @@ def _hand_over_stale_key(session: Session, saved: SosEvent) -> None:
 def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_user),
         session: Session = Depends(get_session), idempotency_key: str | None = Header(default=None)):
     intent_key, payload_hash = _sos_intent(body, idempotency_key)
+    taxi_note = _ANDROID_SOS_LOCATION.sub("", body.note.strip()).rstrip() if body.order_id is not None else None
     saved = _saved_sos(session, user.id, intent_key)
     if saved is not None:
         if _is_retry_of(saved, payload_hash):
-            return _sos_replay(saved)
+            return _sos_replay(saved, taxi_note=taxi_note)
         if saved.payload_hash == payload_hash:
             # Старое событие того же намерения (старше окна повтора): это новый сигнал, и ключ
             # переходит к нему — у его повторов та же защита, что у любого сигнала.
@@ -335,18 +358,19 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     # ни Telegram дежурному, ни SMS близким, эскалатору нечего повторять. Красная кнопка не
     # имеет права отказывать из-за неверной привязки: пишем сигнал ВСЕГДА, а чужой контекст
     # (не свою машину, не чужой маршрут) просто не берём и помечаем в событии.
-    booking = ride = None
+    booking = ride = order = None
     отклонено: list[str] = []
-    if body.booking_id is not None:
+    неоднозначно = body.booking_id is not None and body.order_id is not None
+    if неоднозначно:
+        отклонено.append("неоднозначная привязка поездки")
+    elif body.booking_id is not None:
         try:
             booking, ride = booking_and_ride_for_user(session, body.booking_id, user)
         except HTTPException:
             отклонено.append(f"бронь #{body.booking_id} не подошла")
-    order = None
-    if body.order_id is not None:
-        try:
-            order = _order_for_participant(session, body.order_id, user)
-        except HTTPException:
+    elif body.order_id is not None:
+        order = _active_taxi_for_sos(session, body.order_id, user.id)
+        if order is None:
             отклонено.append(f"заказ #{body.order_id} не подошёл")
     эфф_booking_id = body.booking_id if ride is not None else None
     # Сколько SOS уже было за последний час (ДО записи нового) — для кепа SMS.
@@ -359,8 +383,20 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     # а заводить её ради ссылки — миграция ради ссылки. В stdout координаты НЕ пишем (152-ФЗ).
     за_пассажира = (order is None and booking is not None and booking.traveler_name is not None
                     and booking.passenger_id == user.id)
-    место_lat, место_lng = _место_беды(order, эфф_booking_id, body.lat, body.lng, user.id,
-                                       booking=booking, ride=ride, session=session, за_пассажира=за_пассажира)
+    такси_за_другого = False
+    if order is not None:
+        такси_за_другого = (_нажал_заказчик(order, user.id)
+                            and bool((order.for_name or "").strip() or (order.for_phone or "").strip()))
+    elif body.order_id is not None and not неоднозначно:
+        такси_за_другого = _taxi_requester_ordered_for_another(session, body.order_id, user.id)
+    без_gps_отправителя = неоднозначно or за_пассажира or такси_за_другого
+    место_lat, место_lng = _место_беды(order, эфф_booking_id, body.lat, body.lng,
+                                       booking=booking, ride=ride, session=session,
+                                       за_пассажира=без_gps_отправителя)
+    car = ""
+    if order is not None:
+        car = _car_of(session, order.driver_id)
+        session.expunge(order)  # После commit не перечитываем назначение для сообщения.
     link = _maps_link(место_lat, место_lng)
     where = f" Место: {link}" if link else ""
     fields = body.model_dump(exclude={"lat", "lng"})
@@ -369,6 +405,8 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     fields["booking_id"] = эфф_booking_id
     fields["order_id"] = order.id if order is not None else None
     note = (fields.get("note") or "").strip()
+    if taxi_note is not None and без_gps_отправителя:
+        note = taxi_note
     if отклонено:
         note = (note + " [" + "; ".join(отклонено) + "]").strip()
     fields["note"] = note + where
@@ -380,7 +418,7 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
         session.rollback()
         saved = _saved_sos(session, user.id, intent_key)
         if _is_retry_of(saved, payload_hash):
-            return _sos_replay(saved)  # Проигравший параллельный повтор не рассылает ничего.
+            return _sos_replay(saved, taxi_note=taxi_note)  # Параллельный повтор ничего не рассылает.
         raise                       # Другая ошибка БД не означает «сигнал сохранён».
     session.refresh(event)
     # Машина, в которой человек едет. Родные — самые быстрые помощники: они уже за рулём, пока
@@ -398,8 +436,6 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
         номер_открыт = (ride.driver_id == user.id or booking_contacts_open(booking, ride)
                         or transit_cancel_car_open(booking))
         car = _car_of(session, ride.driver_id, with_plate=номер_открыт)
-    else:
-        car = _car_of(session, order.driver_id if order else None)
     # Телефоны доверенных контактов собираем ПОКА сессия открыта, рассылку SMS — в фон (после ответа).
     contacts = session.exec(select(TrustedContact).where(TrustedContact.user_id == user.id)).all()
     phones_all = [c.phone for c in contacts if c.phone]
