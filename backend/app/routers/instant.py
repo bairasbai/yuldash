@@ -690,6 +690,14 @@ def driver_assignment(response: Response, user: User = Depends(current_user),
     return {"order_id": order_id}
 
 
+def _offer_matches(session: Session, order: InstantOrder, user: User, *, lock: bool = False) -> bool:
+    stmt = select(DriverProfile).where(DriverProfile.user_id == user.id)
+    if lock:
+        stmt = stmt.with_for_update()
+    profile = session.exec(stmt.execution_options(populate_existing=True)).first()
+    return isv.offer_requirements_match(order, user, profile)
+
+
 @router.get("/instant/driver/offer")
 def driver_offer(user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Активный оффер для водителя (поллинг-фолбэк к пушу). Протухший — сам двигается дальше.
@@ -727,6 +735,8 @@ def driver_offer(user: User = Depends(current_user), session: Session = Depends(
     # Гейт (a) по точке подачи: такси выключено глобально/в этом городе → оффер не показываем.
     if not taxi_mod.availability(session, order.from_lat, order.from_lng)["enabled"]:
         return {"offer": None}
+    if not _offer_matches(session, order, user):
+        return {"offer": None}
     return {"offer": isv.order_payload(session, order, user)}
 
 
@@ -735,6 +745,9 @@ def get_order(order_id: int, user: User = Depends(current_user), session: Sessio
     """Детали заказа. По пути разрешаем протухший оффер (ленивый таймаут без фонового воркера)."""
     order = _order_for_view(session, order_id, user)
     order = isv.reconcile_offer(session, order)
+    if (order.status == S.offered and order.current_offer_driver_id == user.id
+            and (not taxi_mod.is_approved_taxi_driver(session, user.id) or not _offer_matches(session, order, user))):
+        raise herr(403, "Предложение больше недоступно", "Тәҡдим башҡа асыҡ түгел")
     return isv.order_payload(session, order, user)
 
 
@@ -789,10 +802,15 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
     # Лочим ВОДИТЕЛЯ: блокировки разных заказов друг другу не мешают. NO KEY UPDATE
     # сериализует принятия, не мешая внешним ключам ссылаться на пользователя.
     # transition сохраняет назначение до отправки уведомлений и освобождает этот lock.
-    session.exec(select(User).where(User.id == user.id).with_for_update(key_share=True)).first()
+    driver = session.exec(select(User).where(User.id == user.id).with_for_update(key_share=True)
+                          .execution_options(populate_existing=True)).one()
     session.exec(select(TaxiApplication).where(TaxiApplication.user_id == user.id)
                  .with_for_update().execution_options(populate_existing=True)).first()
     _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng)
+    if (existing.status == S.offered and existing.current_offer_driver_id == user.id
+            and not _offer_matches(session, existing, driver, lock=True)):
+        raise herr(409, "Условия заказа больше не подходят. Дождись следующего предложения.",
+                   "Заказ шарттары башҡа тура килмәй. Киләһе тәҡдимде көт.")
     other_active = session.exec(
         select(InstantOrder.id).where(
             InstantOrder.driver_id == user.id,

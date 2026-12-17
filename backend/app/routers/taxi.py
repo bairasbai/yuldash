@@ -7,6 +7,8 @@
 ПОПУТКА этим роутером не затрагивается. Фото документов — приватное хранилище
 (/upload/photo → /secure/docs, как license_url водителя). Персональные данные не логируем.
 """
+import hashlib
+import json
 from datetime import date, timedelta
 from typing import Literal, Optional
 
@@ -84,9 +86,7 @@ class TaxiApplyIn(BaseModel):
     # напоминания шлёт doc_check.py, модератор видит пропуск в очереди заявок.
     osgop_url: str = Field("", max_length=500)
     osgop_until: Optional[date] = None
-    # ⚠️ УСТАРЕЛО с 2026-08-08: класс больше НЕ заявляется водителем, а считается по
-    # характеристикам машины (app/car_class.py). Поле оставлено, чтобы старые клиенты не
-    # получали 422; его значение игнорируется.
+    # Старое поле не даёт допуска. Дополнительные классы подтверждает модератор.
     car_class: Literal["economy", "comfort"] = "economy"
     # Характеристики машины для классификатора. Год — из СТС: без него доступен только Эконом.
     car_year: Optional[int] = Field(None, ge=1950, le=2100)
@@ -120,13 +120,8 @@ class TaxiDocsIn(BaseModel):
     osgop_url: Optional[str] = Field(None, max_length=500)
 
 
-def recalc_classes(dp: DriverProfile) -> None:
-    """Пересчитать доступные классы по характеристикам машины.
-
-    Класс НЕ выбирает водитель — иначе любой поставит себе «Бизнес», и пассажир получит
-    Гранту вместо Мерседеса. `car_class` остаётся как «основной» (высший доступный) для
-    витрины; подбор смотрит на available ∩ enabled.
-    """
+def _eligible_classes(dp: DriverProfile) -> list[str]:
+    """Подходящие по фактам классы ограничивают выбор модератора, но не дают допуск."""
     spec = cc.CarSpec(
         year=dp.car_year, seats=dp.seats or 0, has_ac=bool(dp.car_ac),
         clean_salon=bool(dp.car_clean), body_ok=bool(dp.car_body_ok),
@@ -134,21 +129,17 @@ def recalc_classes(dp: DriverProfile) -> None:
         light_salon=bool(dp.car_light_salon),
         color=dp.car_color, premium=bool(dp.car_premium_verified),
     )
-    avail = cc.available_classes(
+    return cc.available_classes(
         spec, utcnow().year,
         comfort_max_age=settings.car_comfort_max_age,
         business_max_age=settings.car_business_max_age,
         minivan_max_age=settings.car_minivan_max_age,
         minivan_min_seats=settings.car_minivan_min_seats,
     )
-    dp.car_classes_available = cc.dump_classes(avail)
-    # Основной класс — высший доступный (порядок CLASSES: economy → comfort → business →
-    # minivan). Минивэн стоит последним намеренно: для витрины «6 мест» важнее, чем «Комфорт».
-    dp.car_class = avail[-1] if avail else cc.ECONOMY
 
 
 def _apply_car(session: Session, user_id: int, body: "TaxiApplyIn") -> None:
-    """Характеристики машины → профиль водителя + пересчёт классов. Профиля нет → создаём
+    """Характеристики машины → профиль водителя. До решения доступен только Эконом. Профиля нет → создаём
     выключенный (online=False): заявку таксиста подают и до первого выхода на линию."""
     dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
                       .with_for_update().execution_options(populate_existing=True)).first()
@@ -173,7 +164,8 @@ def _apply_car(session: Session, user_id: int, body: "TaxiApplyIn") -> None:
         dp.car_options = cc.dump_options(body.car_options)
     if "car_classes_enabled" in body.model_fields_set:
         dp.car_classes_enabled = cc.dump_classes(body.car_classes_enabled)
-    recalc_classes(dp)
+    dp.car_classes_available = dp.car_class = cc.ECONOMY
+    dp.car_premium_verified = False
     session.add(dp)
 
 
@@ -210,6 +202,8 @@ def _validate_apply(body: TaxiApplyIn) -> None:
     today = local_date(utcnow())
     if _full_years_since(body.birth_date, today) < MIN_AGE_YEARS:
         raise herr(400, f"Возить такси можно с {MIN_AGE_YEARS} лет", f"Такси йөрөтөргә {MIN_AGE_YEARS} йәштән мөмкин")
+    if body.car_year is not None and body.car_year > today.year + 1:
+        raise herr(400, "Проверь год выпуска", "Сығарылған йылын тикшер")
     if body.license_since_year > today.year:
         raise herr(400, "Год получения прав не может быть в будущем", "Права алған йыл киләсәктә була алмай")
     if body.license_since_date is not None and body.license_since_date > today:
@@ -375,7 +369,7 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
     app.reviewed_at = None
     app.created_at = utcnow()
     session.add(app)
-    _apply_car(session, user.id, body)     # характеристики машины → профиль + пересчёт классов
+    _apply_car(session, user.id, body)     # характеристики машины → профиль до проверки
     session.commit()
     session.refresh(app)
     # Прежние версии документов (просроченное ОСАГО, старое разрешение, устаревшее селфи)
@@ -638,6 +632,31 @@ def admin_pretrip_journal(day: Optional[date] = None, user: User = Depends(requi
     }
 
 
+def _review_vehicle(dp: DriverProfile | None) -> dict | None:
+    if not dp or not any((dp.car_make, dp.car_model, dp.car_color, dp.car_year, dp.car_plate,
+                          dp.car_ac, dp.car_sedan, dp.car_leather, dp.car_light_salon, dp.seats != 4)):
+        return None
+    return {
+        "make": dp.car_make or "", "model": dp.car_model or "", "color": dp.car_color or "",
+        "year": dp.car_year, "seats": dp.seats, "ac": dp.car_ac, "sedan": dp.car_sedan,
+        "leather": dp.car_leather, "light_salon": dp.car_light_salon,
+        "classes": cc.available_or_legacy(dp.car_classes_available, dp.car_class),
+    }
+
+
+def _review_version(app: TaxiApplication, dp: DriverProfile | None) -> str:
+    """Версия карточки, а не право доступа. Номер и ссылки на фото машины клиенту не нужны."""
+    application = app.model_dump(mode="json", exclude={"docs_warned_at"})
+    car = dp.model_dump(mode="json", include={
+        "car_make", "car_model", "car_plate", "car_color", "car_year", "seats",
+        "car_ac", "car_sedan", "car_leather", "car_light_salon", "car_premium_verified",
+        "car_body_ok", "car_clean", "car_photo_url", "license_url", "docs_status",
+        "verify_submitted_at", "car_class", "car_classes_available",
+    }) if dp else None
+    data = json.dumps([application, car], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 @router.get("/admin/taxi-applications")
 def admin_taxi_applications(status: str = "pending", user: User = Depends(require_telegram_admin),
                             session: Session = Depends(get_session)):
@@ -667,27 +686,35 @@ def admin_taxi_applications(status: str = "pending", user: User = Depends(requir
             "user_id": a.user_id,
             "name": (u.name if u and u.name else "Водитель"),
             "phone": (u.phone if u else ""),
-            "car_class": ((p.car_class if p and p.car_class else "economy")),  # заявленный класс (§6)
+            "car_class": p.car_class if p and p.car_class else cc.ECONOMY,
+            "vehicle": _review_vehicle(p),
+            "class_review_supported": True,
+            "review_version": _review_version(a, p),
             "invited_by": (ref.name if ref and ref.name else None),   # кто пригласил (доверие между своими)
         })
     return out
 
 
-def _get_app_or_404(session: Session, app_id: int) -> TaxiApplication:
-    app = session.get(TaxiApplication, app_id)
-    if not app:
+def _locked_review(session: Session, app_id: int, version: str | None):
+    # Как при принятии заказа, фиксируем владельца, заявку и только затем машину.
+    uid = session.exec(select(TaxiApplication.user_id).where(TaxiApplication.id == app_id)).first()
+    if uid is None:
         raise herr(404, "Заявка не найдена", "Заявка табылманы")
-    return app
+    session.exec(select(User.id).where(User.id == uid).with_for_update(key_share=True)).one()
+    app = _locked_application(session, uid)
+    if not app or app.id != app_id:
+        raise herr(404, "Заявка не найдена", "Заявка табылманы")
+    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == uid)
+                      .with_for_update().execution_options(populate_existing=True)).first()
+    if version is not None and version != _review_version(app, dp):
+        raise herr(409, "Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт.")
+    return app, dp
 
 
 class ApproveIn(BaseModel):
-    """Что модератор решает при одобрении.
-
-    Класс он больше не «назначает» вслепую — он подтверждает ФАКТЫ по фото и видеозвонку
-    (премиум-салон, чистота, целость кузова), а класс из них пересчитывается. Прямое
-    указание car_class оставлено как ручное решение: у модератора должно быть последнее
-    слово, когда классификатор ошибся.
-    """
+    """Список — полное решение по дополнительным классам. Эконом включён всегда."""
+    confirmed_classes: list[Literal["comfort", "business", "minivan"]] | None = Field(None, max_length=3)
+    review_version: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     car_class: Optional[Literal["economy", "comfort", "business", "minivan"]] = None
     # Проверки по фото/видео. None = не трогать то, что есть.
     car_premium_verified: Optional[bool] = None   # очный допуск в Бизнес (видеозвонок + осмотр)
@@ -701,46 +728,64 @@ class ApproveIn(BaseModel):
     car_light_salon: Optional[bool] = None
 
 
-def _admin_apply_car(session: Session, user_id: int, body: ApproveIn) -> None:
-    """Решение модератора → профиль водителя.
-
-    Порядок важен: сначала правим факты и пересчитываем классификатором, и только потом
-    применяем ручное указание класса — иначе пересчёт затёр бы решение человека.
-    """
-    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)).first()
+def _admin_apply_car(session: Session, user_id: int, dp: DriverProfile | None, body: ApproveIn) -> None:
+    if body.car_class is not None and body.confirmed_classes is not None:
+        raise herr(400, "Укажи классы одним списком", "Кластарҙы бер исемлектә күрһәт")
+    selected = set(body.confirmed_classes or [])
+    if body.car_class and body.car_class != cc.ECONOMY:
+        selected.add(body.car_class)
+    if (selected or body.confirmed_classes is not None) and not body.review_version:
+        raise herr(409, "Обнови заявку перед выбором классов", "Кластарҙы һайлар алдынан ғаризаны яңырт")
+    if selected and dp is None:
+        raise herr(400, "Сначала нужны данные машины", "Башта машина тураһында мәғлүмәт кәрәк")
     if dp is None:
         dp = DriverProfile(user_id=user_id, online=False)
-    for field in ("car_premium_verified", "car_clean", "car_body_ok",
+    year = body.car_year if body.car_year is not None else dp.car_year
+    if year is not None and year > utcnow().year + 1 and (selected or body.car_year is not None):
+        raise herr(400, "Проверь год выпуска", "Сығарылған йылын тикшер")
+    if body.seats is not None and body.seats != dp.seats:
+        raise herr(400, "Водителю нужно обновить число мест в профиле",
+                   "Водителгә профилдә урындар һанын яңыртырға кәрәк")
+    if cc.BUSINESS in selected and body.car_premium_verified is not True:
+        raise herr(400, "Для Бизнеса подтверди очный осмотр", "Бизнес өсөн машинаны ҡарап сығыуҙы раҫла")
+    dp.car_premium_verified = cc.BUSINESS in selected
+    for field in ("car_clean", "car_body_ok",
                   "car_ac", "car_sedan", "car_leather", "car_light_salon"):
         val = getattr(body, field)
         if val is not None:
             setattr(dp, field, bool(val))
     if body.car_year is not None:
         dp.car_year = int(body.car_year)
-    if body.seats is not None:
-        dp.seats = int(body.seats)
-    recalc_classes(dp)
-    if body.car_class is not None:
-        # Ручное решение модератора перекрывает классификатор. Эконом остаётся всегда:
-        # человек прошёл модерацию и должен иметь возможность работать хоть в базовом классе.
-        dp.car_class = body.car_class
-        keep = {cc.ECONOMY, body.car_class}
-        dp.car_classes_available = cc.dump_classes(keep)
+    requested = selected | {cc.ECONOMY}
+    if not requested.issubset(_eligible_classes(dp)):
+        raise herr(400, "Машина не подходит для выбранных классов. Проверь характеристики.",
+                   "Машина һайланған кластарға тап килмәй. Характеристикаларын тикшер.")
+    dp.car_classes_available = cc.dump_classes(requested)
+    dp.car_class = dp.car_classes_available.split(",")[-1]
     session.add(dp)
 
 
 @router.post("/admin/taxi-applications/{app_id}/approve")
 def admin_approve_taxi(app_id: int, body: ApproveIn | None = None,
                        user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
-    """Одобрить заявку → водитель может возить такси. Push заявителю (двуязычно).
-    Опционально body.car_class — админ финально подтверждает класс (economy|comfort)."""
-    app = _get_app_or_404(session, app_id)
+    """Первый допуск и отдельная повторная проверка машины после одобрения."""
+    body = body or ApproveIn()
+    app, dp = _locked_review(session, app_id, body.review_version)
+    if app.status == TaxiApplicationStatus.approved:
+        # Повторное одобрение со старого клиента не должно менять допуск или слать push.
+        if body.confirmed_classes is not None or body.car_class is not None:
+            if not body.review_version:
+                raise herr(409, "Обнови заявку перед выбором классов", "Кластарҙы һайлар алдынан ғаризаны яңырт")
+            _admin_apply_car(session, app.user_id, dp, body)
+            # Дата первого допуска определяет льготы и срок фотоконтроля.
+            session.commit()
+            admin_action(user.id, "taxi.classes", app_id=app.id, target_user=app.user_id)
+        return {"id": app.id, "status": app.status.value}
+    _admin_apply_car(session, app.user_id, dp, body)
     app.status = TaxiApplicationStatus.approved
     app.comment = None
     app.reviewed_at = utcnow()
     session.add(app)
-    if body is not None:
-        _admin_apply_car(session, app.user_id, body)
     session.commit()
     # Спрашиваем государственный реестр сразу при одобрении: госномер уже известен, а
     # человек в этот момент как раз готов работать. Реестр промолчал — не беда, фоновая
@@ -762,6 +807,7 @@ def admin_approve_taxi(app_id: int, body: ApproveIn | None = None,
 
 
 class RejectIn(BaseModel):
+    review_version: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     comment: str = Field("", max_length=500)
 
 
@@ -769,7 +815,7 @@ class RejectIn(BaseModel):
 def admin_reject_taxi(app_id: int, body: RejectIn, user: User = Depends(require_telegram_admin),
                       session: Session = Depends(get_session)):
     """Отклонить заявку (с комментарием — водитель увидит и сможет подать снова)."""
-    app = _get_app_or_404(session, app_id)
+    app, _ = _locked_review(session, app_id, body.review_version)
     app.status = TaxiApplicationStatus.rejected
     app.comment = body.comment.strip() or None
     app.reviewed_at = utcnow()
