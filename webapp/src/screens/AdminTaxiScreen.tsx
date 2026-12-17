@@ -9,13 +9,14 @@
 //       стрелками назад/вперёд, не дальше сегодня.
 //  Двуязычно, все состояния, тач-цели ≥48px.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
 import {
   fetchTaxiApplications,
   approveTaxiApp,
+  confirmTaxiClasses,
   rejectTaxiApp,
   fetchTaxiCities,
   upsertTaxiCity,
@@ -27,6 +28,7 @@ import {
   type PretripJournalItem,
 } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
+import { AdminTaxiClassReview } from "./AdminTaxiClassReview";
 import { SectionHeader } from "../components/cabinetUi";
 import { AdminFilterChips, AdminIntro, AdminStatusBadge, ListedEmpty, ListedError } from "../components/adminUi";
 import { RideCardSkeleton } from "../components/States";
@@ -111,6 +113,39 @@ const APP_FILTERS: { key: string; ru: string; ba: string }[] = [
   { key: "all", ru: "Все", ba: "Барыһы" },
 ];
 
+function ReviewVehicle({ vehicle }: { vehicle: TaxiApplication["vehicle"] }) {
+  const { appText } = useLang();
+  if (!vehicle) return <span className="acard__sub">{appText("Нет данных о машине", "Машина тураһында мәғлүмәт юҡ")}</span>;
+
+  const classNames: Record<string, string> = {
+    economy: appText("Эконом", "Эконом"),
+    comfort: appText("Комфорт", "Комфорт"),
+    business: appText("Бизнес", "Бизнес"),
+    minivan: appText("Минивэн", "Минивэн"),
+  };
+  const yesNo = (value: boolean) => value ? appText("да", "эйе") : appText("нет", "юҡ");
+  const model = [vehicle.make, vehicle.model].filter(Boolean).join(" ");
+  const features = [
+    appText("С кондиционером", "Кондиционерлы") + ": " + yesNo(vehicle.ac),
+    appText("Кузов седан", "Кузовы седан") + ": " + yesNo(vehicle.sedan),
+    appText("Кожаный салон", "Күн салон") + ": " + yesNo(vehicle.leather),
+    appText("Светлый салон", "Яҡты салон") + ": " + yesNo(vehicle.light_salon),
+  ];
+
+  return (
+    <>
+      <strong className="acard__label">{appText("Машина (со слов водителя)", "Машина (йөрөтөүсе һүҙҙәренән)")}</strong>
+      <span className="acard__text">{[model, vehicle.color, vehicle.year].filter(Boolean).join(" · ") || "—"}</span>
+      <span className="acard__text">{appText("Мест: ", "Урын: ")}{vehicle.seats}</span>
+      <span className="acard__text">{features.join(" · ")}</span>
+      <span className="acard__text">
+        {appText("Текущие классы: ", "Әлеге кластар: ")}
+        {vehicle.classes.map((key) => classNames[key] ?? key).join(", ") || "—"}
+      </span>
+    </>
+  );
+}
+
 export default function AdminTaxiScreen() {
   const { appText } = useLang();
   const navigate = useNavigate();
@@ -140,55 +175,63 @@ function Applications() {
   const [apps, setApps] = useState<TaxiApplication[]>([]);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [rowError, setRowError] = useState<{ id: number; msg: string } | null>(null);
+  const [conflictedId, setConflictedId] = useState<number | null>(null);
   const [rejectingId, setRejectingId] = useState<number | null>(null);
   const [comment, setComment] = useState("");
+  const [reloadCount, setReloadCount] = useState(0);
+  const listVersion = useRef(0);
   const [nowMs] = useState(() => Date.now());
   const currentYear = new Date(nowMs).getFullYear();
 
-  const load = useCallback((status: string, signal?: AbortSignal) => {
+  useEffect(() => {
+    const ac = new AbortController();
+    const version = listVersion.current;
     setState("loading");
-    fetchTaxiApplications(status, signal)
+    fetchTaxiApplications(filter, ac.signal)
       .then((list) => {
+        if (ac.signal.aborted || version !== listVersion.current) return;
         setApps(list);
         setState("ready");
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+        if (ac.signal.aborted || version !== listVersion.current || e?.name === "AbortError") return;
         setState("error");
       });
-  }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    load(filter, ac.signal);
     return () => ac.abort();
-  }, [filter, load]);
+  }, [filter, reloadCount]);
 
-  async function approve(id: number) {
-    if (busyId) return;
-    setBusyId(id);
+  function resetList() {
+    listVersion.current += 1;
+    setState("loading");
     setRowError(null);
-    try {
-      await approveTaxiApp(id);
-      setApps((prev) => (filter === "pending" ? prev.filter((a) => a.id !== id) : prev.map((a) => (a.id === id ? { ...a, status: "approved" } : a))));
-    } catch (e) {
-      setRowError({ id, msg: e instanceof ApiError && e.message ? e.message : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара.") /* DRAFT */ });
-    } finally {
-      setBusyId(null);
-    }
+    setConflictedId(null);
+    setRejectingId(null);
+    setComment("");
   }
 
-  async function reject(id: number) {
-    if (busyId) return;
+  function reloadList() {
+    resetList();
+    setReloadCount((count) => count + 1);
+  }
+
+  async function review(id: number, action: () => Promise<unknown>) {
+    if (busyId !== null || conflictedId !== null) return;
+    const version = listVersion.current;
     setBusyId(id);
     setRowError(null);
     try {
-      await rejectTaxiApp(id, comment.trim());
-      setApps((prev) => (filter === "pending" ? prev.filter((a) => a.id !== id) : prev.map((a) => (a.id === id ? { ...a, status: "rejected", comment: comment.trim() } : a))));
-      setRejectingId(null);
-      setComment("");
+      await action();
+      reloadList();
     } catch (e) {
-      setRowError({ id, msg: e instanceof ApiError && e.message ? e.message : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара.") /* DRAFT */ });
+      if (version !== listVersion.current) return;
+      if (e instanceof ApiError && e.status === 409) {
+        setConflictedId(id);
+        return;
+      }
+      setRowError({
+        id,
+        msg: e instanceof ApiError && e.message ? e.message : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара.") /* DRAFT */,
+      });
     } finally {
       setBusyId(null);
     }
@@ -200,7 +243,11 @@ function Applications() {
         label={appText("Фильтр заявок", "Заявка фильтры")}
         options={APP_FILTERS.map((f) => ({ key: f.key, label: appText(f.ru, f.ba) }))}
         value={filter}
-        onChange={setFilter}
+        onChange={(next) => {
+          if (next === filter) return;
+          resetList();
+          setFilter(next);
+        }}
       />
 
       {state === "loading" && (
@@ -209,7 +256,7 @@ function Applications() {
           <RideCardSkeleton />
         </>
       )}
-      {state === "error" && <ListedError onRetry={() => load(filter)} />}
+      {state === "error" && <ListedError onRetry={reloadList} />}
 
       {state === "ready" && apps.length === 0 && (
         <ListedEmpty
@@ -223,6 +270,9 @@ function Applications() {
           const age = ageYears(a.birth_date, nowMs);
           const exp =
             a.license_since_year >= 1900 && a.license_since_year <= currentYear ? currentYear - a.license_since_year : null;
+          const classReviewVersion = a.class_review_supported === true && typeof a.review_version === "string" ? a.review_version : "";
+          const canReviewClasses = !!classReviewVersion && (a.status === "pending" || a.status === "approved");
+          const actionsDisabled = busyId !== null || conflictedId !== null;
           const meta = [
             age != null ? appText(`${age} лет`, `${age} йәш`) : "",
             exp != null ? appText(`стаж ${exp} г.`, `стаж ${exp} йыл`) : "",
@@ -241,6 +291,7 @@ function Applications() {
               <span className="acard__text">{appText("ИНН: ", "ИНН: ") + (a.inn || "—")}</span>
               <span className="acard__text">{appText("Разрешение: ", "Рөхсәт: ") + (a.permit_number || "—")}</span>
               {meta && <span className="acard__sub">{meta}</span>}
+              {(a.status === "pending" || canReviewClasses) && <ReviewVehicle vehicle={a.vehicle} />}
               {a.permit_photo_url && <SecureDoc url={a.permit_photo_url} cap={appText("Разрешение на такси", "Такси рөхсәте")} />}
               {a.osago_url && <SecureDoc url={a.osago_url} cap={appText("Полис ОСАГО", "ОСАГО полисы")} />}
               {a.selfie_url && <SecureDoc url={a.selfie_url} cap={appText("Селфи с правами (сверь лицо)", "Права менән селфи (йөҙҙө сағыштыр)")} />}
@@ -251,14 +302,36 @@ function Applications() {
                 <span className="acard__text acard__text--danger">{appText("Комментарий: ", "Комментарий: ") + a.comment}</span>
               )}
 
-              {rowError?.id === a.id && <div className="auth__error">{rowError.msg}</div>}
+              {rowError?.id === a.id && <div className="auth__error" role="alert">{rowError.msg}</div>}
+              {conflictedId === a.id && (
+                <>
+                  <div className="auth__error" role="alert">
+                    {appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт.")}
+                  </div>
+                  <button type="button" className="abtn abtn--48" onClick={reloadList}>
+                    {appText("Обновить список", "Исемлекте яңыртырға")}
+                  </button>
+                </>
+              )}
 
+              {canReviewClasses && (
+                <AdminTaxiClassReview
+                  key={`${filter}:${classReviewVersion}`}
+                  application={a}
+                  busy={busyId === a.id}
+                  disabled={actionsDisabled}
+                  currentYear={currentYear}
+                  onSave={(decision) => review(a.id, () => confirmTaxiClasses(a.id, classReviewVersion, decision))}
+                />
+              )}
               {a.status === "pending" && (
                 <>
                   <div className="acard__actions">
-                    <button type="button" className="abtn abtn--48" onClick={() => approve(a.id)} disabled={busyId !== null}>
-                      {busyId === a.id ? appText("…", "…") : appText("Одобрить", "Раҫлау")}
-                    </button>
+                    {!canReviewClasses && (
+                      <button type="button" className="abtn abtn--48" onClick={() => review(a.id, () => approveTaxiApp(a.id, undefined, a.review_version))} disabled={actionsDisabled}>
+                        {busyId === a.id ? appText("…", "…") : appText("Одобрить", "Раҫлау")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="abtn abtn--48 abtn--outline abtn--red"
@@ -269,13 +342,13 @@ function Applications() {
                           setComment("");
                         }
                       }}
-                      disabled={busyId !== null}
+                      disabled={actionsDisabled}
                     >
                       {appText("Отклонить", "Кире ҡағыу")}
                     </button>
                   </div>
                   {/* Отклонение — с полем комментария (водитель увидит его в заявке). */}
-                  {rejectingId === a.id && (
+                  {rejectingId === a.id && conflictedId !== a.id && (
                     <div className="acard__reject">
                       <label className="field">
                         <span className="field__label">{appText("Почему отклоняешь (увидит водитель)", "Ниңә кире ҡағаһың (йөрөтөүсе күрер)")}</span>
@@ -289,8 +362,8 @@ function Applications() {
                       <button
                         type="button"
                         className="abtn abtn--48 abtn--danger"
-                        onClick={() => reject(a.id)}
-                        disabled={busyId !== null || !comment.trim()}
+                        onClick={() => review(a.id, () => rejectTaxiApp(a.id, comment.trim(), a.review_version))}
+                        disabled={actionsDisabled || !comment.trim()}
                       >
                         {busyId === a.id ? appText("…", "…") : appText("Отклонить с комментарием", "Комментарий менән кире ҡағыу")}
                       </button>

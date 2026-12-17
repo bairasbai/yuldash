@@ -524,8 +524,6 @@ private fun TaxiApplyFormContent(
                 TaxiChoiceChip(appText("Кондиционер работает", "Кондиционер эшләй"), carAc) { carAc = !carAc }
                 TaxiChoiceChip(appText("Кузов — седан", "Кузов — седан"), carSedan) { carSedan = !carSedan }
                 TaxiChoiceChip(appText("Салон кожаный", "Күн салон"), carLeather) { carLeather = !carLeather }
-                // Светлый салон открывает Бизнес наравне с кожей: требовать именно кожу
-                // значило бы закрыть класс почти всем, кто его заслужил.
                 TaxiChoiceChip(appText("Салон светлый", "Яҡты салон"), carLightSalon) { carLightSalon = !carLightSalon }
             }
         }
@@ -533,10 +531,8 @@ private fun TaxiApplyFormContent(
             Surface(shape = RoundedCornerShape(14.dp), color = CanonTaxiBg, border = BorderStroke(1.dp, CanonTaxi)) {
                 Text(
                     appText(
-                        "Класс машины посчитаем сами — по этим ответам. Так у пассажира не будет " +
-                            "сюрприза: заказал Комфорт — приедет Комфорт.",
-                        "Машина класын үҙебеҙ иҫәпләйбеҙ — ошо яуаптар буйынса. Пассажирға сюрприз " +
-                            "булмаясаҡ: Комфорт заказ иткән — Комфорт килә.",
+                        "После одобрения заявки доступен Эконом. Комфорт, Бизнес и Минивэн открываются после проверки модератором. При смене машины нужна повторная проверка.",
+                        "Ғариза раҫланғас, Эконом асыла. Комфорт, Бизнес һәм Минивэн модератор тикшергәндән һуң асыла. Машина алмашынһа, ҡабат тикшереү кәрәк.",
                     ),
                     color = CanonText, fontSize = TaxiType.Caption, lineHeight = TaxiType.CaptionLine,
                     modifier = Modifier.padding(12.dp),
@@ -942,10 +938,6 @@ private fun classMissingText(code: String): String = when (code) {
 /**
  * Классы водителя: что доступно машине, что он берёт, чего не хватает до остальных
  * и сколько водителей уже набралось в его районе.
- *
- * Счётчик набора здесь не ради статистики: видя «не хватает одного», человек сам зовёт
- * знакомого — и класс открывается им обоим. В попутках «между своими» это работает сильнее
- * любой рекламы.
  */
 @Composable
 private fun TaxiMyClassesCard() {
@@ -1037,6 +1029,7 @@ private fun TaxiClassRow(title: String, cls: DriverClassDto, enabled: Boolean, o
     )
     Surface(
         onClick = onToggle,
+        enabled = enabled && cls.available,
         shape = CanonItemShape,
         color = bg,
         border = BorderStroke(if (on) 2.dp else 1.dp, if (on) CanonGreen2 else CanonBorder),
@@ -1057,7 +1050,7 @@ private fun TaxiClassRow(title: String, cls: DriverClassDto, enabled: Boolean, o
                 when {
                     // Машина не подходит — говорим ЧЕМ именно, а не «недоступно».
                     !cls.available -> Text(
-                        missingText,
+                        missingText.ifBlank { appText("Ждёт подтверждения модератора", "Модератор раҫлауын көтә") },
                         color = CanonMuted, fontSize = TaxiType.Caption, lineHeight = TaxiType.CaptionLine,
                     )
                     // Первому в районе — статус, а не ноль. «Набралось 0 из 3» демотивирует.
@@ -1070,8 +1063,8 @@ private fun TaxiClassRow(title: String, cls: DriverClassDto, enabled: Boolean, o
                         fontWeight = FontWeight.Bold,
                     )
                     !cls.open -> Text(
-                        appText("Нас ${cls.driversHave} из ${cls.driversNeed} — позови знакомого, и класс откроется",
-                            "Беҙ ${cls.driversHave}/${cls.driversNeed} — танышыңды саҡыр, класс асыла"),
+                        appText("В районе подключились ${cls.driversHave} из ${cls.driversNeed} водителей",
+                            "Районда ${cls.driversNeed} йөрөтөүсенең ${cls.driversHave} тоташҡан"),
                         // Та же причина, что строкой выше: жёлтым по белому — 2.19:1.
                         color = CanonWarn, fontSize = TaxiType.Caption, lineHeight = TaxiType.CaptionLine,
                     )

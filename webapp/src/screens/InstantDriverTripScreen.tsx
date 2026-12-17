@@ -204,6 +204,10 @@ function useNowMs(active = true): number {
   return now;
 }
 
+function offerWindow(order: InstantOrder) {
+  return `${order.id}:${order.offer_expires_at ?? ""}`;
+}
+
 export default function InstantDriverTripScreen() {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
@@ -225,10 +229,20 @@ export default function InstantDriverTripScreen() {
   const [zone, setZone] = useState<WorkZone | null>(null);
 
   const [offer, setOffer] = useState<InstantOrder | null>(null);
+  // Запросы опроса могут вернуться в обратном порядке. Только новая карточка
+  // меняет владельца ответа на «Принять», а пустой опрос лишь убирает её.
+  const offerPoll = useRef({ requested: 0, applied: 0, lastNew: 0, visible: null as string | null });
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
+  // Ответы старого опроса и действий не должны возвращать закрытую карточку.
+  const closeOffer = useCallback(() => {
+    offerPoll.current.applied = offerPoll.current.requested;
+    offerPoll.current.visible = null;
+    offerPoll.current.lastNew = 0;
+    setOffer(null);
+  }, []);
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
@@ -392,14 +406,20 @@ export default function InstantDriverTripScreen() {
     }
     let alive = true;
     const tick = () => {
+      const poll = ++offerPoll.current.requested;
       fetchDriverOffer()
         .then((r) => {
-          if (!alive) return;
+          if (!alive || poll <= offerPoll.current.applied) return;
+          offerPoll.current.applied = poll;
           setOfferBlocked(r.blocked ?? null);
-          setOffer((prev) => {
-            if (r.offer && (!prev || prev.id !== r.offer.id)) ringOffer();
-            return r.offer;
-          });
+          const next = r.offer ? offerWindow(r.offer) : null;
+          if (next && next !== offerPoll.current.visible) {
+            offerPoll.current.lastNew = poll;
+            setAcceptNote("");
+            ringOffer();
+          }
+          offerPoll.current.visible = next;
+          setOffer(r.offer);
         })
         .catch(() => {});
     };
@@ -504,7 +524,10 @@ export default function InstantDriverTripScreen() {
         value => value?.online === next,
         isCurrent,
       );
-      if (isCurrent()) setDriver(previous => previous && { ...previous, online: next });
+      if (isCurrent()) {
+        if (!next) closeOffer();
+        setDriver(previous => previous && { ...previous, online: next });
+      }
     } catch (error) {
       if (isCurrent()) {
         setLineError(error instanceof ApiError && error.message ? error.message :
@@ -517,22 +540,26 @@ export default function InstantDriverTripScreen() {
   }
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || accepting) return "closed"; // второй тап на медленной сети — не второй заказ
+    if (!offer || accepting || offerPoll.current.visible !== offerWindow(offer)) return "closed"; // второй тап на медленной сети — не второй заказ
     setAcceptNote("");
     setEndedNote("");
     setAccepting(true);
+    const startedFor = offerPoll.current.lastNew;
     try {
       const o = await acceptOrder(offer.id);
       setCurrentActive(o);
-      setOffer(null);
+      closeOffer();
       localStorage.setItem(ACTIVE_KEY, String(o.id));
       return "accepted";
     } catch (e) {
+      // Успешное назначение выше действительно и после смены карточки, ошибка — только для своей.
+      if (offerPoll.current.lastNew !== startedFor) return "closed";
       const st = e instanceof ApiError ? e.status : -1;
-      if (st === 409 || st === 410) {
-        // Гонку проиграли: заказ уже у другого. Говорим об этом и ждём следующий.
-        setOffer(null);
-        setAcceptNote(appText("Заказ уже взял другой водитель", "Заказды башҡа йөрөтөүсе алды"));
+      if (st === 403 || st === 409 || st === 410) {
+        // Сервер различает истечение предложения и изменение условий допуска.
+        closeOffer();
+        setAcceptNote(e instanceof ApiError && e.message ? e.message :
+          appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел"));
         return "closed";
       } else {
         // Связь оборвалась. Оффер НЕ убираем: раньше он молча исчезал, и водитель
@@ -543,7 +570,7 @@ export default function InstantDriverTripScreen() {
             "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла."
           )
         );
-        return "retry";
+        return offerPoll.current.visible ? "retry" : "closed";
       }
     } finally {
       setAccepting(false);
@@ -563,10 +590,10 @@ export default function InstantDriverTripScreen() {
   const [askWhy, setAskWhy] = useState<number | null>(null);
 
   async function skip(afterFailedAccept = false) {
-    if (!offer || (accepting && !afterFailedAccept)) return;
+    if (!offer || offerPoll.current.visible !== offerWindow(offer) || (accepting && !afterFailedAccept)) return;
     const id = offer.id;
     setAcceptNote("");
-    setOffer(null);
+    closeOffer();
     try {
       await declineOrder(id);
       // Дедлайн истёк сам — спрашивать нечего: водитель ничего не решал.
@@ -774,6 +801,7 @@ export default function InstantDriverTripScreen() {
         {/* Оффер — поверх всего: маршрут первым слоем решения, шторка с деньгами и кнопками. */}
         {offer && lineAllowed && (
           <OfferOverlay
+            key={offerWindow(offer)}
             order={offer}
             accepting={accepting}
             note={acceptNote}
@@ -1004,6 +1032,7 @@ function DriverWaiting({
       header={
         stop === "peek" ? (
           <div className="tdw-head" key="compact">
+            {acceptNote && <p role="status">{acceptNote}</p>}
             <h1>{todayLine}</h1>
             <p>{shiftLine}</p>
             <small>{appText(`Зона: ${zoneName}`, `Зона: ${zoneName}`)}</small>
@@ -1036,7 +1065,7 @@ function DriverWaiting({
             </div>
           )}
           {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
-          {(endedNote || acceptNote) && (
+          {(endedNote || (acceptNote && stop !== "peek")) && (
             <p className="tdw-note" role="status">
               {acceptNote || endedNote}
             </p>

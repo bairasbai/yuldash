@@ -45,7 +45,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.TaxiApplicationDto
 import com.yuldash.app.data.TaxiCityDto
 import kotlinx.coroutines.launch
@@ -70,14 +73,27 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
     // Здесь видны СЕЛФИ и документы посторонних людей → ни скриншота, ни снимка
     // в списке недавних приложений (аудит 2026-08-12, волна 30).
     SecureWindow()
+    val owner by ApiClient.sessionChanges.collectAsState()
+    if (ApiClient.isCurrentSession(owner)) {
+        key(owner) { AdminTaxiContent(owner, onBack) }
+    }
+}
+
+@Composable
+private fun AdminTaxiContent(owner: Long, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val token = remember { ApiClient.currentToken() ?: "" }
 
     var filter by remember { mutableStateOf("pending") }
-    var apps by remember { mutableStateOf<List<TaxiApplicationDto>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    var apps by remember(filter, reload) { mutableStateOf<List<TaxiApplicationDto>>(emptyList()) }
+    var loading by remember(filter, reload) { mutableStateOf(true) }
+    var loadFailed by remember(filter, reload) { mutableStateOf(false) }
+    var conflictedId by remember(filter, reload) { mutableStateOf<Int?>(null) }
+    var reviewing by remember { mutableStateOf(false) }
+    var classReviewApp by remember(filter, reload) { mutableStateOf<TaxiApplicationDto?>(null) }
+    var classReviewError by remember(filter, reload) { mutableStateOf<ApiException?>(null) }
 
     var cities by remember { mutableStateOf<List<TaxiCityDto>>(emptyList()) }
     var citiesError by remember { mutableStateOf(false) }
@@ -85,8 +101,8 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
     var cityBusy by remember { mutableStateOf(false) }
 
     // Отклонение с комментарием: id раскрытой карточки + текст.
-    var rejectingId by remember { mutableStateOf<Int?>(null) }
-    var rejectComment by remember { mutableStateOf("") }
+    var rejectingId by remember(filter) { mutableStateOf<Int?>(null) }
+    var rejectComment by remember(filter) { mutableStateOf("") }
 
     // Журнал предрейсовых подтверждений (580-ФЗ). Сервер вёл его всё это время, но показать
     // было негде: при разборе ДТП или проверке единственным способом достать запись был curl.
@@ -97,15 +113,40 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
     var pretripError by remember { mutableStateOf(false) }
 
     val approvedMsg = appText("Таксист одобрен", "Таксист раҫланды")
+    val classesSavedMsg = appText("Классы сохранены", "Кластар һаҡланды")
     val rejectedMsg = appText("Заявка отклонена", "Заявка кире ҡағылды")
     val actionErrMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val loadErr = appText("Не удалось загрузить. Проверь интернет.", "Йөкләп булманы. Интернетты тикшер.")
 
     fun reloadApps() {
-        loading = true; error = null
+        rejectingId = null
+        reload++
+    }
+    fun reviewApplication(id: Int, successMessage: String, submit: suspend () -> Result<Unit>) {
+        if (reviewing || loading || conflictedId != null || !ApiClient.isCurrentSession(owner)) return
+        reviewing = true
         scope.launch {
-            ApiClient.adminTaxiApplications(filter).onSuccess { apps = it }.onFailure { error = loadErr }
-            loading = false
+            try {
+                val result = submit()
+                if (!ApiClient.isCurrentSession(owner)) return@launch
+                result.onSuccess {
+                    Toast.makeText(ctx, successMessage, Toast.LENGTH_SHORT).show()
+                    reloadApps()
+                }.onFailure { error ->
+                    val apiError = error as? ApiException
+                    when {
+                        apiError?.status == 409 -> {
+                            classReviewApp = null
+                            conflictedId = id
+                        }
+                        apiError != null && (apiError.status == 400 || apiError.status == 422) && classReviewApp?.id == id ->
+                            classReviewError = apiError
+                        else -> Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } finally {
+                reviewing = false
+            }
         }
     }
     fun reloadCities() {
@@ -123,9 +164,34 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
             pretripLoading = false
         }
     }
-    LaunchedEffect(filter) { reloadApps() }
+    LaunchedEffect(filter, reload) {
+        val result = ApiClient.adminTaxiApplications(filter, owner)
+        if (ApiClient.isCurrentSession(owner)) {
+            result.onSuccess { apps = it }
+            loadFailed = result.isFailure
+            loading = false
+        }
+    }
     LaunchedEffect(Unit) { reloadCities() }
     LaunchedEffect(dayShift) { reloadPretrip() }
+
+    classReviewApp?.let { a ->
+        val version = requireNotNull(a.reviewVersion)
+        key(a.id, version) {
+            AdminTaxiClassReviewDialog(
+                application = a,
+                busy = reviewing,
+                error = classReviewError,
+                onDismiss = { classReviewApp = null },
+                onSubmit = { review ->
+                    classReviewError = null
+                    reviewApplication(a.id, if (a.status == "approved") classesSavedMsg else approvedMsg) {
+                        ApiClient.adminApproveTaxiApplication(a.id, version, owner, classReview = review)
+                    }
+                },
+            )
+        }
+    }
 
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Таксисты", "Таксистар"), onBack) }) { padding ->
         LazyColumn(
@@ -154,8 +220,8 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
             if (loading) {
                 item { SkeletonCard(lines = 4) }
                 item { SkeletonCard(lines = 4) }
-            } else if (error != null) {
-                item { ListedError(error ?: "") { reloadApps() } }
+            } else if (loadFailed) {
+                item { ListedError(loadErr) { reloadApps() } }
             } else if (apps.isEmpty()) {
                 item {
                     ListedEmpty(
@@ -166,6 +232,7 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
             } else {
                 items(apps.size, key = { "app-" + apps[it].id }) { i ->
                     val a = apps[i]
+                    val canReviewClasses = a.classReviewSupported && !a.reviewVersion.isNullOrBlank()
                     Surface(color = CanonSurface, shape = CanonItemShape, border = BorderStroke(1.dp, CanonBorder)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -186,6 +253,9 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
                                 if (expYears != null) add(appText("стаж $expYears г.", "стаж $expYears йыл"))
                             }.joinToString("  ·  ")
                             if (meta.isNotBlank()) Text(meta, color = CanonMuted, fontSize = 14.sp)
+                            if (a.status == "pending" || (a.status == "approved" && canReviewClasses)) {
+                                AdminTaxiVehicle(a.vehicle)
+                            }
                             if (a.permitPhotoUrl.isNotBlank()) {
                                 Text(appText("Разрешение на такси", "Такси рөхсәте"), color = CanonMuted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 TaxiDocImage(a.permitPhotoUrl, token)
@@ -205,17 +275,37 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
                             if (a.status == "rejected" && a.comment.isNotBlank()) {
                                 Text(appText("Комментарий: ", "Комментарий: ") + a.comment, color = CanonRed, fontSize = 14.sp, lineHeight = 20.sp)
                             }
+                            if (conflictedId == a.id) {
+                                Text(
+                                    appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт."),
+                                    color = CanonText, style = CanonBody,
+                                )
+                                OutlinedButton(onClick = ::reloadApps, modifier = Modifier.heightIn(min = CanonSpace.huge)) {
+                                    Text(appText("Обновить список", "Исемлекте яңыртырға"))
+                                }
+                            }
+                            if (a.status == "approved" && canReviewClasses) {
+                                OutlinedButton(
+                                    onClick = {
+                                        classReviewError = null
+                                        classReviewApp = a
+                                    },
+                                    enabled = !reviewing && conflictedId == null,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = CanonSpace.huge),
+                                ) { Text(appText("Изменить классы", "Кластарҙы үҙгәртергә")) }
+                            }
                             if (a.status == "pending") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
-                                            val id = a.id
-                                            scope.launch {
-                                                ApiClient.adminApproveTaxiApplication(id)
-                                                    .onSuccess { Toast.makeText(ctx, approvedMsg, Toast.LENGTH_SHORT).show(); reloadApps() }
-                                                    .onFailure { Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show() }
+                                            if (canReviewClasses) {
+                                                classReviewError = null
+                                                classReviewApp = a
+                                            } else reviewApplication(a.id, approvedMsg) {
+                                                ApiClient.adminApproveTaxiApplication(a.id, a.reviewVersion, owner)
                                             }
                                         },
+                                        enabled = !reviewing && conflictedId == null,
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                         shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
@@ -224,12 +314,13 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
                                         onClick = {
                                             if (rejectingId == a.id) { rejectingId = null } else { rejectingId = a.id; rejectComment = "" }
                                         },
+                                        enabled = !reviewing && conflictedId == null,
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                         shape = RoundedCornerShape(14.dp),
                                     ) { Text(appText("Отклонить", "Кире ҡағыу"), color = CanonRed, fontWeight = FontWeight.Bold) }
                                 }
                                 // Отклонение — с полем комментария (водитель увидит его в заявке).
-                                AnimatedVisibility(visible = rejectingId == a.id) {
+                                AnimatedVisibility(visible = rejectingId == a.id && conflictedId != a.id) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedTextField(
                                             value = rejectComment,
@@ -240,15 +331,12 @@ internal fun AdminTaxiScreen(onBack: () -> Unit) {
                                         )
                                         Button(
                                             onClick = {
-                                                val id = a.id
                                                 val comment = rejectComment.trim()
-                                                scope.launch {
-                                                    ApiClient.adminRejectTaxiApplication(id, comment)
-                                                        .onSuccess { Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show(); rejectingId = null; reloadApps() }
-                                                        .onFailure { Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show() }
+                                                reviewApplication(a.id, rejectedMsg) {
+                                                    ApiClient.adminRejectTaxiApplication(a.id, comment, a.reviewVersion, owner)
                                                 }
                                             },
-                                            enabled = rejectComment.isNotBlank(),
+                                            enabled = rejectComment.isNotBlank() && !reviewing && conflictedId == null,
                                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                             shape = RoundedCornerShape(14.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = CanonRed),

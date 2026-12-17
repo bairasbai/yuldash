@@ -108,18 +108,14 @@ export default function TaxiOnboardingScreen() {
   const [birth, setBirth] = useState("");
   const [licenseYear, setLicenseYear] = useState("");
   const [carClass, setCarClass] = useState<"economy" | "comfort">("economy");
-  /**
-   * Характеристики машины. Класс по ним СЧИТАЕТСЯ, а не заявляется: пассажир, заказавший
-   * Комфорт, должен получить Комфорт. Без года выпуска доступен только Эконом — каким бы
-   * новым ни был автомобиль, классификатор не угадывает.
-   */
   const [carYear, setCarYear] = useState("");
   const [seats, setSeats] = useState("");
   const [carColor, setCarColor] = useState("");
-  const [carAc, setCarAc] = useState(false);
-  const [carSedan, setCarSedan] = useState(false);
-  const [carLeather, setCarLeather] = useState(false);
-  const [carLightSalon, setCarLightSalon] = useState(false);
+  // Нет ответа — сохранить имеющиеся сведения. Явное «нет» меняет сохранённое «да».
+  const [carAc, setCarAc] = useState<boolean>();
+  const [carSedan, setCarSedan] = useState<boolean>();
+  const [carLeather, setCarLeather] = useState<boolean>();
+  const [carLightSalon, setCarLightSalon] = useState<boolean>();
   const [permitUrl, setPermitUrl] = useState("");
   const [osagoUrl, setOsagoUrl] = useState("");
   const [selfieUrl, setSelfieUrl] = useState("");
@@ -142,7 +138,7 @@ export default function TaxiOnboardingScreen() {
   useDraftSync(
     TAXI_DRAFT,
     { inn, permit, birth, licenseYear, carClass, permitUrl, osagoUrl, selfieUrl, criminalUrl,
-      carYear, seats, carColor, carAc, carSedan, carLeather, carLightSalon,
+      carYear, seats, carColor, carAc, carSedan, carLeather, carLightSalon, carFeaturesExplicit: true,
       osagoUntil, permitUntil, inspectionUntil, osgopUntil, draftReview, unresolvedUploads },
     (d) => {
       if (d.inn) setInn(d.inn);
@@ -153,10 +149,11 @@ export default function TaxiOnboardingScreen() {
       if (d.carYear) setCarYear(String(d.carYear));
       if (d.seats) setSeats(String(d.seats));
       if (d.carColor) setCarColor(String(d.carColor));
-      if (d.carAc) setCarAc(true);
-      if (d.carSedan) setCarSedan(true);
-      if (d.carLeather) setCarLeather(true);
-      if (d.carLightSalon) setCarLightSalon(true);
+      // Старые черновики записывали false и для нетронутых полей.
+      setCarAc(d.carFeaturesExplicit ? d.carAc : d.carAc || undefined);
+      setCarSedan(d.carFeaturesExplicit ? d.carSedan : d.carSedan || undefined);
+      setCarLeather(d.carFeaturesExplicit ? d.carLeather : d.carLeather || undefined);
+      setCarLightSalon(d.carFeaturesExplicit ? d.carLightSalon : d.carLightSalon || undefined);
       if (d.permitUrl) setPermitUrl(d.permitUrl);
       if (d.osagoUrl) setOsagoUrl(d.osagoUrl);
       if (d.selfieUrl) setSelfieUrl(d.selfieUrl);
@@ -271,10 +268,10 @@ export default function TaxiOnboardingScreen() {
       car_year: carYear.trim() ? Number(carYear) : undefined,
       seats: !profileCar && seats.trim() ? Number(seats) : undefined,
       car_color: profileCar ? undefined : carColor.trim() || undefined,
-      car_ac: carAc || undefined,
-      car_sedan: carSedan || undefined,
-      car_leather: carLeather || undefined,
-      car_light_salon: carLightSalon || undefined,
+      car_ac: carAc,
+      car_sedan: carSedan,
+      car_leather: carLeather,
+      car_light_salon: carLightSalon,
     };
     try {
       const saved = await confirmSaved(
@@ -596,16 +593,11 @@ export default function TaxiOnboardingScreen() {
         </label>
       </div>
 
-      {/* Машина. Класс НЕ выбирают — его считают по этим полям (car_class.py).
-          Раньше здесь стоял выбор «Эконом/Комфорт», и это было обещанием, которого
-          приложение не держит: пассажир заказывал Комфорт, приезжала Гранта. Теперь
-          человек описывает машину, а класс открывает классификатор — и модератор
-          сверяет описание с фото при допуске. */}
       <h2 className="section-title">{appText("Машина", "Машина")}</h2>
       <p className="taxi-note" style={{ marginTop: 0 }}>
         {appText(
-          "Класс мы посчитаем сами по этим данным. Без года выпуска доступен только Эконом — даже если машина новая.",
-          "Класты был мәғлүмәт буйынса үҙебеҙ иҫәпләйбеҙ. Сығарылған йылһыҙ тик Эконом асыҡ — машина яңы булһа ла."
+          "После одобрения заявки доступен Эконом. Комфорт, Бизнес и Минивэн подтверждает модератор. При смене машины нужна повторная проверка.",
+          "Заявка раҫланғас, Эконом асыла. Комфорт, Бизнес һәм Минивэнды модератор раҫлай. Машина алмашынһа, ҡабат тикшереү кәрәк."
         )}
       </p>
       <div className="grid-2">
@@ -662,7 +654,7 @@ export default function TaxiOnboardingScreen() {
         <button
           type="button"
           className={"chip" + (carAc ? " chip--on" : "")}
-          aria-pressed={carAc}
+          aria-pressed={Boolean(carAc)}
           onClick={() => setCarAc(!carAc)}
         >
           {appText("Кондиционер работает", "Кондиционер эшләй")}
@@ -670,7 +662,7 @@ export default function TaxiOnboardingScreen() {
         <button
           type="button"
           className={"chip" + (carSedan ? " chip--on" : "")}
-          aria-pressed={carSedan}
+          aria-pressed={Boolean(carSedan)}
           onClick={() => setCarSedan(!carSedan)}
         >
           {appText("Седан", "Седан")}
@@ -678,7 +670,7 @@ export default function TaxiOnboardingScreen() {
         <button
           type="button"
           className={"chip" + (carLeather ? " chip--on" : "")}
-          aria-pressed={carLeather}
+          aria-pressed={Boolean(carLeather)}
           onClick={() => setCarLeather(!carLeather)}
         >
           {appText("Кожаный салон", "Күн салон")}
@@ -686,7 +678,7 @@ export default function TaxiOnboardingScreen() {
         <button
           type="button"
           className={"chip" + (carLightSalon ? " chip--on" : "")}
-          aria-pressed={carLightSalon}
+          aria-pressed={Boolean(carLightSalon)}
           onClick={() => setCarLightSalon(!carLightSalon)}
         >
           {appText("Светлый салон", "Яҡты салон")}

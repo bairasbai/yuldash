@@ -402,6 +402,7 @@ def set_driver_profile(body: DriverProfileIn, user: User = Depends(current_user)
     # подтверждение гасим, модератор сверит заново. Здесь ровно та же логика, только про
     # автомобиль. Работать водителю это не мешает: бейдж — про доверие, а не про допуск.
     было = (dp.car_make or "", dp.car_model or "", dp.car_color or "", dp.car_plate or "")
+    old_seats = dp.seats
     dp.car_make = body.car_make.strip()
     dp.car_model = body.car_model.strip()
     dp.car_color = body.car_color.strip()
@@ -409,6 +410,14 @@ def set_driver_profile(body: DriverProfileIn, user: User = Depends(current_user)
     dp.seats = body.seats
     стало = (dp.car_make, dp.car_model, dp.car_color, dp.car_plate)
     машина_сменилась = any(было) and было != стало
+    if было != стало or old_seats != dp.seats:
+        # Даже первое заполнение пустого профиля не должно наследовать старый класс.
+        dp.car_class = dp.car_classes_available = "economy"
+        dp.car_premium_verified = False
+        if было != стало:
+            # Факты прежней машины нельзя показывать как сведения о новой.
+            dp.car_year = None
+            dp.car_ac = dp.car_sedan = dp.car_leather = dp.car_light_salon = False
     if машина_сменилась and dp.car_photo_url:
         # Снимаем также ещё не рассмотренную пару с модерации. Старый файл
         # остаётся у владельца до замены, но для новой машины не подходит.

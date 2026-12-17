@@ -3262,14 +3262,11 @@ object ApiClient {
         // ОСГОП — страховка ответственности перевозчика, обязательна для всех с 01.09.2024.
         if (osgopUrl.isNotBlank()) body.put("osgop_url", osgopUrl)
         if (osgopUntil.isNotBlank()) body.put("osgop_until", osgopUntil)
-        // Характеристики машины: из них сервер САМ считает класс. Раньше класс заявлял водитель —
-        // и любой мог поставить себе «Комфорт», а пассажир получал Гранту по цене Комфорта.
+        // Характеристики машины для проверки классов. Отправляем и явные false.
         if (carYear != null) body.put("car_year", carYear)
         if (seats != null) body.put("seats", seats)
         if (carColor.isNotBlank()) body.put("car_color", carColor.take(40))
         body.put("car_ac", carAc).put("car_sedan", carSedan).put("car_leather", carLeather)
-        // Светлый салон — равноценная коже дорога в Бизнес (решение 30.08): кожа в райцентре
-        // редкость, а светлый ухоженный салон читается пассажиром как «дорого» не хуже.
         body.put("car_light_salon", carLightSalon)
         if (carOptions.isNotEmpty()) body.put("car_options", JSONArray(carOptions))
         if (carClassesEnabled.isNotEmpty()) body.put("car_classes_enabled", JSONArray(carClassesEnabled))
@@ -3381,17 +3378,19 @@ object ApiClient {
             .mapCatching { it.toOwnTaxiApplicationDto() }
 
     /** Админ: заявки таксистов. status: pending | approved | rejected | all. */
-    suspend fun adminTaxiApplications(status: String = "pending"): Result<List<TaxiApplicationDto>> =
-        call("GET", "/admin/taxi-applications?status=$status", null, auth = true).map { obj ->
+    suspend fun adminTaxiApplications(status: String = "pending", owner: Long = queueSessionGeneration()): Result<List<TaxiApplicationDto>> =
+        call("GET", "/admin/taxi-applications?status=$status", null, auth = true, expectedGeneration = owner, freshRead = true).mapCatching { obj ->
             val arr = obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { arr.getJSONObject(it).toTaxiApplicationDto() }
         }
 
-    suspend fun adminApproveTaxiApplication(id: Int): Result<Unit> =
-        call("POST", "/admin/taxi-applications/$id/approve", JSONObject(), auth = true).map { }
+    suspend fun adminApproveTaxiApplication(
+        id: Int, reviewVersion: String? = null, owner: Long = queueSessionGeneration(), classReview: AdminTaxiClassReview? = null,
+    ): Result<Unit> = call("POST", "/admin/taxi-applications/$id/approve", adminTaxiApprovalBody(reviewVersion, classReview),
+        auth = true, expectedGeneration = owner, retryOnNetwork = classReview == null, singleAttemptMutation = classReview != null).map { }
 
-    suspend fun adminRejectTaxiApplication(id: Int, comment: String): Result<Unit> =
-        call("POST", "/admin/taxi-applications/$id/reject", JSONObject().put("comment", comment), auth = true).map { }
+    suspend fun adminRejectTaxiApplication(id: Int, comment: String, reviewVersion: String? = null, owner: Long = queueSessionGeneration()): Result<Unit> =
+        call("POST", "/admin/taxi-applications/$id/reject", JSONObject().put("comment", comment).put("review_version", reviewVersion), auth = true, expectedGeneration = owner).map { }
 
     /** Админ: города, где включено такси. */
     suspend fun adminTaxiCities(): Result<List<TaxiCityDto>> =

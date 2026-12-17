@@ -30,7 +30,7 @@ const react = fixtureSource + [
 const delegates = {
   "../api/instant": [
     "fetchTaxiApplication", "fetchTaxiAvailability", "applyTaxi", "updateTaxiDocuments",
-    "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday",
+    "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday", "acceptOrder",
     "fetchPretrip", "fetchWorkZone", "fetchDemand",
   ],
   "../api/driver": ["fetchDriverStatus", "setDriverOnline", "uploadDoc", "setDriverProfile", "submitDriverVerify"],
@@ -85,6 +85,7 @@ async function loadScreen(relative) {
 
 const { default: TaxiOnboarding } = await loadScreen("screens/TaxiOnboardingScreen.tsx");
 const { default: TaxiDrive } = await loadScreen("screens/InstantDriverTripScreen.tsx");
+const DriverApiError = globalThis.taxiAdmissionApiError;
 const { default: VerifyDriver } = await loadScreen("screens/VerifyDriverScreen.tsx");
 const { useTaxiDocumentsMutation } = await loadScreen("components/TaxiPolicyPhoto.tsx");
 const application = {
@@ -225,6 +226,98 @@ await check("документы с истёкшим сроком блокиру�
   f.fetchTaxiApplication = async () => ({ ...application, status: "approved", osago_photo_required: true });
   await settle(TaxiDrive);
   assert.equal(component("SettingSwitchRow").props.disabled, false);
+});
+
+function prepareOffers(f) {
+  let poll;
+  window.setInterval = (fn, ms) => { if (ms === 3000) poll = fn; return 1; };
+  f.fetchDriverStatus = async () => ({ ...driver, online: true, verified: true, docs_status: "verified" });
+  f.fetchTaxiApplication = async () => ({ ...application, status: "approved" });
+  return () => poll();
+}
+
+for (const [id, status] of [[92, 403], [92, 409], [91, 410], [92, 503]]) {
+  await check(`поздний ${status} не закрывает следующее предложение ${id} и не оставляет текст ошибки`, async f => {
+    const poll = prepareOffers(f);
+    let offer = { id: 91, offer_expires_at: "2031-01-01T00:00:10Z" };
+    f.fetchDriverOffer = async () => ({ offer });
+    let rejectFirst;
+    f.acceptOrder = () => new Promise((_, reject) => { rejectFirst = reject; });
+    await settle(TaxiDrive);
+    const first = component("OfferOverlay").props.onAccept();
+    let releasePoll;
+    const fetchOffer = f.fetchDriverOffer;
+    f.fetchDriverOffer = () => new Promise(resolve => { releasePoll = resolve; });
+    poll();
+    f.fetchDriverOffer = fetchOffer;
+    const old = offer;
+    offer = { id, offer_expires_at: "2031-01-01T00:01:10Z" };
+    poll();
+    await settle(TaxiDrive);
+    assert.equal(component("OfferOverlay").props.order, offer);
+    releasePoll({ offer: old });
+    await settle(TaxiDrive);
+    assert.equal(component("OfferOverlay").props.order, offer);
+    rejectFirst(new DriverApiError(status, "Отказ по старому предложению"));
+    await first;
+    await settle(TaxiDrive);
+    const next = component("OfferOverlay")?.props;
+    assert.equal(next?.order, offer);
+    assert.equal(next.note, "");
+    assert.equal(next.accepting, false);
+    f.acceptOrder = async accepted => {
+      assert.equal(accepted, id);
+      throw new DriverApiError(status === 403 ? 403 : 409, status === 403 ? "Ты не на линии" : "Изменились условия");
+    };
+    f.fetchDriverOffer = () => new Promise(resolve => { releasePoll = resolve; });
+    poll();
+    assert.equal(await next.onAccept(), "closed");
+    releasePoll({ offer });
+    await settle(TaxiDrive);
+    assert.equal(component("OfferOverlay"), undefined);
+    assert.equal(component("DriverWaiting").props.acceptNote, status === 403 ? "Ты не на линии" : "Изменились условия");
+  });
+}
+
+await check("пустой опрос до ответа не скрывает причину отказа текущего заказа", async f => {
+  const poll = prepareOffers(f);
+  f.fetchDriverOffer = async () => ({ offer: { id: 91, offer_expires_at: "2031-01-01T00:00:10Z" } });
+  let reject;
+  f.acceptOrder = () => new Promise((_, fail) => { reject = fail; });
+  await settle(TaxiDrive);
+  const response = component("OfferOverlay").props.onAccept();
+  f.fetchDriverOffer = async () => ({ offer: null });
+  poll();
+  await settle(TaxiDrive);
+  reject(new DriverApiError(409, "Изменились условия"));
+  await response;
+  await settle(TaxiDrive);
+  assert.equal(component("DriverWaiting").props.acceptNote, "Изменились условия");
+});
+
+await check("подтверждённый сервером заказ важнее новой карточки, ошибка связи разрешает повтор", async f => {
+  const poll = prepareOffers(f);
+  let offer = { id: 91, offer_expires_at: "2031-01-01T00:00:10Z" };
+  f.fetchDriverOffer = async () => ({ offer: { ...offer } });
+  f.acceptOrder = async () => { throw new DriverApiError(503, "Ошибка связи"); };
+  await settle(TaxiDrive);
+  assert.equal(await component("OfferOverlay").props.onAccept(), "retry");
+  poll();
+  await settle(TaxiDrive);
+  assert.match(component("OfferOverlay").props.note, /Проверь связь/);
+  let accept;
+  f.acceptOrder = () => new Promise(resolve => { accept = resolve; });
+  localStorage.setItem = () => {};
+  const response = component("OfferOverlay").props.onAccept();
+  offer = { ...offer, id: 92 };
+  poll();
+  await settle(TaxiDrive);
+  assert.equal(component("OfferOverlay").props.order.id, 92);
+  accept({ id: 91, driver_id: 5, status: "accepted" });
+  assert.equal(await response, "accepted");
+  await settle(TaxiDrive);
+  assert.equal(component("DriverTrip").props.order.id, 91);
+  assert.equal(component("OfferOverlay"), undefined);
 });
 
 await check("потеря ответа после сохранения фото сверяется с заявкой без повторной загрузки", async f => {

@@ -134,8 +134,15 @@ def test_duplicate_activation_cannot_restart_matching(client, user_factory, monk
         current.status = final
         newer.commit()
         started = []
-        assert tw.isv.start_matching(older, stale, scheduled_only=True, on_started=started.append).status == final
-        assert not started
+        try:
+            assert tw.isv.start_matching(older, stale, scheduled_only=True, on_started=started.append).status == final
+            assert not started
+        finally:
+            # Не оставляем синтетический спрос для следующих тестов в общей тестовой БД.
+            if final == S.searching:
+                older.rollback()
+                current.status = S.expired
+                newer.commit()
 
 
 def test_future_scheduled_order_untouched(client, user_factory):
