@@ -252,7 +252,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
-          # ЗДЕСЬ 21, а в сборке APK — 17, и это не описка.
+          # Как и при сборке APK, запускаем Gradle на JDK 21.
           # Яндекс MapKit 4.39.0 внутри собран под Java 21 (проверено: 920 классов, class-версия 65).
           # Сборке приложения это не мешает — она пропускает классы через D8/R8. А JVM-тест грузит
           # их как есть, и JDK 17 отказывается: UnsupportedClassVersionError. Так падали ВСЕ тесты
@@ -262,7 +262,17 @@ jobs:
           # остаются 17 — итоговый байт-код приложения от этой строки не меняется.
           java-version: "21"
           distribution: temurin
-          cache: gradle
+      # У сборки APK нет части unit-зависимостей. Общий неизменяемый ключ
+      # setup-java мог сохранить только её набор и оставлять тесты без кэша.
+      - name: Кэш зависимостей Gradle для тестов Android
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: android-unit-gradle-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ hashFiles('android/**/*.gradle*', 'android/**/gradle-wrapper.properties', 'android/**/*.versions.toml', 'android/gradle.properties') }}
+          restore-keys: |
+            android-unit-gradle-${{ runner.os }}-${{ runner.arch }}-jdk21-
       # Robolectric хранит загруженные образы SDK в локальном репозитории Maven.
       - name: Кэш образов Android для Robolectric
         uses: actions/cache@v4
@@ -278,6 +288,8 @@ jobs:
       # что кто-то вспомнит запустить его руками. Гейт, который никто не гоняет, не гейт.
       - name: Тесты экранов + порог покрытия (Robolectric + Compose + JaCoCo)
         env:
+          # Gradle разрешает тестовые зависимости до запуска Robolectric.
+          YULDASH_CI_CENTRAL_MIRROR: "true"
           JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: chmod +x ./gradlew && ./gradlew :app:jacocoCoverageVerification --no-daemon --stacktrace
       # Имя упавшего теста — В ЛОГ, а не только в артефакт (аудит 2026-08-06).
