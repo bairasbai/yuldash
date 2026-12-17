@@ -168,6 +168,15 @@ private fun TaxiTripHistoryCard(order: InstantOrderDto, onClick: () -> Unit) {
             }
             TripRouteLine(appText("Откуда", "Ҡайҙан"), order.fromText)
             TripRouteLine(appText("Куда", "Ҡайҙа"), order.toText)
+            if (order.status == "cancelled" && order.cancelFeeKop > 0) {
+                // Это зафиксированная плата за отмену, а не факт списания.
+                val fee = kopToRub(order.cancelFeeKop)
+                Text(
+                    appText("Плата за отмену: $fee", "Кире алыу өсөн түләү: $fee"),
+                    color = CanonMuted,
+                    style = CanonBody,
+                )
+            }
             if (done) {
                 Text(
                     appText("Нажми, чтобы открыть чек", "Чекты асыр өсөн баҫ"),
