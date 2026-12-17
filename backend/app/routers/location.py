@@ -684,6 +684,7 @@ async def instant_location(websocket: WebSocket, order_id: int):
         if not _канал_мой(s, user_id, peer_id, живо=True):
             await websocket.close(code=1008, reason="Forbidden")
             return
+        family_position = livepos.taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
 
     role = "passenger" if passenger else "driver"
     # Подписчик Redis ждёт int. Тег и точное представление назначения отделяют
@@ -781,8 +782,10 @@ async def instant_location(websocket: WebSocket, order_id: int):
                 if not guard.ok(float(lat), float(lng)):
                     continue
                 if role == "driver":
-                    # Live-ссылка близкому (B7c): позиция машины → Redis-кэш (см. трек брони выше).
                     livepos_set("order", order_id, lat, lng, payload.get("bearing"))
+                    # Поздний кадр остаётся в семейном кэше своего назначения.
+                    if family_position is not None:
+                        livepos_set(family_position, order_id, lat, lng, payload.get("bearing"))
                     # След: длина отрезка от прошлой точки. Анти-телепорт выше уже отсеял
                     # фейковые скачки — сюда приходит только правдоподобное движение.
                     if prev_point is not None:

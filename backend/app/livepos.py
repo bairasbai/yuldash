@@ -25,7 +25,16 @@ def _redis():
 
 
 def _key(kind: str, ref_id: int) -> str:
-    return f"livepos:{kind}:{ref_id}"   # kind: order | booking | ride_driver (внутренний, см. ниже)
+    return f"livepos:{kind}:{ref_id}"
+
+
+def taxi_family_position_kind(
+    driver_id: int | None, accepted_at: datetime | None, reassigns: int | None,
+) -> str | None:
+    """Ключ семейной карты из подтверждённого назначения, сохранённого в заказе."""
+    if driver_id is None or accepted_at is None or reassigns is None:
+        return None
+    return f"family_order:{driver_id}:{accepted_at.isoformat(timespec='microseconds')}:{reassigns}"
 
 
 # Точка водителя по РЕЙСУ (приёмка PR186, A1). Водитель открыл поездку брони, чьё окно ещё закрыто
