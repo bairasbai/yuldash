@@ -367,13 +367,14 @@ async function request<T>(
   path: string,
   init: RequestInit & {
     auth?: boolean; _retried?: boolean; _generation?: string; _userId?: number; _deletionConfirmation?: boolean;
+    _beforePost?: () => void;
     _allowAttempt?: () => Promise<boolean>;
     _withoutAuthReplay?: boolean;
     onResponse?: (response: Response) => void;
   } = {}
 ): Promise<T> {
   const { auth = true, headers, _retried = false, _generation = getSessionGeneration(), _userId,
-    _deletionConfirmation, _allowAttempt, _withoutAuthReplay, onResponse, ...rest } = init;
+    _deletionConfirmation, _allowAttempt, _withoutAuthReplay, _beforePost, onResponse, ...rest } = init;
   const checkSession = () => {
     if (auth && (_generation !== getSessionGeneration() || (_userId !== undefined && !tokenMatchesUser(getToken(), _userId)))) {
       throw new ApiError(409, genericByStatus(409, isBashkir()));
@@ -389,6 +390,8 @@ async function request<T>(
   if (_userId !== undefined && !tokenMatchesUser(sentToken, _userId)) {
     throw new ApiError(409, genericByStatus(409, isBashkir()));
   }
+  // При обоих повторах после 401 проверяем разрешение перед fetch, вне обработки ошибок сети.
+  _beforePost?.();
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
@@ -486,13 +489,14 @@ export function apiGet<T>(
 export function apiPost<T>(
   path: string,
   body?: unknown,
-  opts?: { auth?: boolean; signal?: AbortSignal; idempotencyKey?: string; _generation?: string }
+  opts?: { auth?: boolean; signal?: AbortSignal; idempotencyKey?: string; _generation?: string; beforePost?: () => void }
 ): Promise<T> {
   return request<T>(path, {
     method: "POST",
     auth: opts?.auth,
     signal: opts?.signal,
     _generation: opts?._generation,
+    _beforePost: opts?.beforePost,
     headers: {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(opts?.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : {}),

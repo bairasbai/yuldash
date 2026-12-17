@@ -21,9 +21,12 @@ const mocks = {
  export function useState(v){const x=h.current,i=x.i++;if(!(i in x.values))x.values[i]=typeof v==='function'?v():v;return[x.values[i],v=>{if(x.live)x.values[i]=typeof v==='function'?v(x.values[i]):v}];}
  export function useRef(v){const x=h.current,i=x.i++;return x.values[i]??=( {current:v} );}
  export function useCallback(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||deps.some((v,j)=>v!==p.deps[j]))x.values[i]={fn,deps};return x.values[i].fn;}
- export function useEffect(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||!deps||deps.some((v,j)=>v!==p.deps[j])){x.values[i]={deps};h.effects.push(()=>{x.cleanups[i]?.();x.cleanups[i]=fn()});}}`,
+ export function useEffect(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||!deps||deps.some((v,j)=>v!==p.deps[j])){x.values[i]={deps};h.effects.push(()=>{x.cleanups[i]?.();x.cleanups[i]=fn()});}}
+ export const useLayoutEffect=useEffect;`,
   "react/jsx-runtime": `export const Fragment='fragment';export const jsx=(type,props,key)=>({type,props,key}),jsxs=jsx;`,
-  "react-router-dom": `export const useNavigate=()=> (...args)=>globalThis.__sosLink.nav.push(args); export const useSearchParams=()=>[new URLSearchParams(globalThis.__sosLink.search??'')];`,
+  "react-router-dom": `const h=globalThis.__sosLink;
+    export const useNavigate=()=> (...args)=>h.nav.push(args), useSearchParams=()=>[new URLSearchParams(h.search)];
+    export const useLocation=()=>({state:h.state,key:'test'}), useNavigationType=()=>h.action;`,
   lang: `export const useLang=()=>({appText:(ru,ba)=>globalThis.__sosLink.ba?ba:ru,lang:globalThis.__sosLink.ba?'ba':'ru'});`,
   auth: `export const useAuth=()=>({isAuthed:globalThis.__sosLink.authed!==false});`,
   client: `export class ApiError extends Error {constructor(status){super('fixture');this.status=status;}} globalThis.__sosLink.ApiError=ApiError; export const getSessionGeneration=()=>'A';`,
@@ -66,7 +69,7 @@ function nodes(tree, pred) {
 const text = (tree) => JSON.stringify(tree);
 const danger = (tree) => nodes(tree, (n) => n.props?.className?.split(" ").includes("btn-danger"))[0];
 function reset(search = "", opts = {}) {
-  Object.assign(h, { inst: null, effects: [], nav: [], sends: [], search, authed: true, ba: false, deferred, ...opts });
+  Object.assign(h, { inst: null, effects: [], nav: [], sends: [], search, authed: true, ba: false, deferred, action: "PUSH", state: null, ...opts });
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { geolocation: { getCurrentPosition() {} } } });
 }
 
@@ -91,6 +94,35 @@ await test("bookingIdFromSearch: число — бронь, мусор — «б�
 });
 
 // ---- экран ----
+const taxi = { orderId: 51, generation: "A" };
+for (const [name, search, opts, booking, order] of [
+  ["такси из текущей сессии", "", { state: taxi }, null, 51],
+  ["назад, вперёд или перезагрузка", "", { state: taxi, action: "POP" }, null, null],
+  ["замена адреса", "", { state: taxi, action: "REPLACE" }, null, null],
+  ["чужая сессия", "", { state: { ...taxi, generation: "B" } }, null, null],
+  ["ID такси в адресе", "order_id=51&order=51", {}, null, null],
+  ["бронь и такси вместе", "booking=42", { state: taxi }, 42, null],
+  ...[0, -1, 1.5, "51", Number.MAX_SAFE_INTEGER + 1].map(orderId =>
+    [`некорректный ID ${orderId}`, "", { state: { ...taxi, orderId } }, null, null]),
+]) await test(`SOS — ${name}`, async () => {
+  reset(search, opts);
+  const pending = danger(render()).props.onClick();
+  assert.equal(h.sends.length, 1);
+  const { body, resolve } = h.sends[0];
+  assert.equal(body.booking_id ?? null, booking);
+  assert.equal(body.order_id ?? null, order);
+  resolve({});
+  await pending;
+});
+
+await test("401 из такси возвращает на общий SOS без номера заказа", async () => {
+  reset("", { state: taxi });
+  const pending = danger(render()).props.onClick();
+  h.sends[0].reject(new h.ApiError(401));
+  await pending;
+  assert.deepEqual(h.nav, [["/login", { state: { from: "/sos" } }]]);
+});
+
 await test("/sos?booking=42: POST /sos уходит с booking_id = 42", async () => {
   reset("booking=42");
   const pending = danger(render()).props.onClick();

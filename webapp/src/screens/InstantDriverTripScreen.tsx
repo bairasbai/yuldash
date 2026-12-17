@@ -15,16 +15,18 @@
 //  • Оффер: таймер по серверному дедлайну, «Принять»/«Пропустить» (на вебе — звук/вибро вместо звонка).
 //  • Активная поездка: «Я на месте» → «Пассажир сел» → «Завершить», телефон и чат после accept.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { canJoinTaxiLine, confirmSaved } from "../utils/taxiAdmission";
+import { taxiSosState } from "../utils/sosLink";
 import { fetchDriverStatus, setDriverOnline, type DriverStatus } from "../api/driver";
 import { commissionLabel } from "../utils/commissionLabel";
 import {
   fetchTaxiApplication,
   fetchTaxiDriverAssignment,
+  isUnlocked,
   type TaxiApplication,
   sendPresence,
   fetchDriverOffer,
@@ -244,6 +246,14 @@ export default function InstantDriverTripScreen() {
   }, []);
   const [active, setActive] = useState<InstantOrder | null>(null);
   const activeIdRef = useRef<number | null>(null);
+  const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
+  useLayoutEffect(() => {
+    sosTrip.current = active && isUnlocked(active.status) ? {
+      id: active.id,
+      orderId: active.role === "driver" && account?.userId === active.driver_id ? active.id : null,
+    } : null;
+    return () => { sosTrip.current = null; };
+  }, [active, account]);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
   const [endedNote, setEndedNote] = useState("");
   /** Действие по активной поездке не прошло — сказать словами, а не ждать поллинга. */
@@ -748,6 +758,12 @@ export default function InstantDriverTripScreen() {
     return (
       <DriverTrip
         order={active}
+        onSafety={() => {
+          const current = getSessionGeneration();
+          const trip = sosTrip.current;
+          if (current !== generation || activeIdRef.current !== active.id || trip?.id !== active.id) return;
+          navigate("/sos", { state: taxiSosState(trip.orderId, generation, current) });
+        }}
         pos={pos}
         note={tripNote}
         busy={tripBusy}
@@ -1393,6 +1409,7 @@ function OfferOverlay({
  */
 function DriverTrip({
   order,
+  onSafety,
   pos,
   note,
   busy,
@@ -1405,6 +1422,7 @@ function DriverTrip({
   onShiftFinished,
 }: {
   order: InstantOrder;
+  onSafety: () => void;
   pos: GeoPoint | null;
   /** Действие не прошло — показываем прямо у кнопок, а не где-то в стороне. */
   note: string;
@@ -1447,7 +1465,7 @@ function DriverTrip({
         actionError={note}
         onBack={() => navigate("/driver")}
         onChat={onChat}
-        onSafety={() => navigate("/sos")}
+        onSafety={onSafety}
         onOpenExternalNavigator={() => openNavigator(order.to_lat, order.to_lng)}
         onFinish={() => onAdvance("done")}
         tripControls={<TaxiDriverTripActions order={order} onChanged={onRefresh} />}
@@ -1574,7 +1592,7 @@ function DriverTrip({
             )}
 
             {/* InstantSafetyRow: SOS — безопасность водителя тоже продукт. */}
-            <button type="button" className="ttrip-sos" onClick={() => navigate("/sos")}>
+            <button type="button" className="ttrip-sos" onClick={onSafety}>
               <IconWarn size={18} /> {appText("SOS", "SOS")}
             </button>
 

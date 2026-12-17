@@ -60,18 +60,30 @@ async function sendSafetyIntent<T>(path: string, body: Record<string, unknown>, 
                                     readBody?: () => Record<string, unknown>): Promise<T> {
   assertSosOwner(owner);
   let outgoing = body;
+  const changed = Symbol();
+  const checkBody = readBody && (() => {
+    const fresh = readBody();
+    if (JSON.stringify(fresh) !== JSON.stringify(outgoing)) {
+      outgoing = fresh;
+      throw changed;
+    }
+  });
   for (;;) {
     const intent = await prepareSosIntent(outgoing, owner, scope);
     assertSosOwner(owner);
-    // Hashing is asynchronous; permissions/location can expire before the POST starts.
-    const fresh = readBody?.() ?? outgoing;
-    if (JSON.stringify(fresh) !== JSON.stringify(outgoing)) {
-      outgoing = fresh;
-      continue;
+    try {
+      checkBody?.(); // Пока считался хеш, координаты могли устареть.
+      const event = await apiPost<T>(path, outgoing, {
+        idempotencyKey: intent.key,
+        _generation: owner,
+        beforePost: scope === "sos" ? checkBody : undefined,
+      });
+      acknowledgeSosIntent(intent, scope);
+      return event;
+    } catch (error) {
+      // Пересчитываем ключ только до отправки или после явного 401. Обрыв сети не повторяем.
+      if (error !== changed) throw error;
     }
-    const event = await apiPost<T>(path, outgoing, { idempotencyKey: intent.key, _generation: owner });
-    acknowledgeSosIntent(intent, scope);
-    return event;
   }
 }
 
