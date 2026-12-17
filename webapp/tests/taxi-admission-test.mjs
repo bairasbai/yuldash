@@ -6,6 +6,7 @@ import { build } from "esbuild";
 const fixture = () => globalThis.taxiAdmissionFixture;
 const fixtureSource = "const f = () => globalThis.taxiAdmissionFixture;";
 const react = fixtureSource + [
+  "export const useLayoutEffect = (...args) => useEffect(...args);",
   "const same = (a, b) => a?.length === b?.length && a?.every((item, i) => Object.is(item, b[i]));",
   "export const useState = initial => {",
   "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++;",
@@ -25,7 +26,6 @@ const react = fixtureSource + [
   "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++, old = f.slots[i];",
   "  if (!old || !same(old.deps, deps)) f.effects.push(() => {old?.cleanup?.(); f.slots[i] = {deps, cleanup: fn()};});",
   "};",
-  "export const useLayoutEffect = useEffect;",
 ].join("\n");
 
 const delegates = {
