@@ -9,6 +9,9 @@
 - invite не перетирает уже позванных (номер волны по времени сохраняется);
 - IDOR/приватность: не-админ (и аноним) не видит телефоны — 403/401 на админ-ручках.
 """
+from csv import reader
+from io import StringIO
+
 import pytest
 from sqlmodel import Session, select
 
@@ -131,13 +134,63 @@ def test_admin_csv_export(client, user_factory):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/csv")
     assert "attachment" in r.headers.get("content-disposition", "")
-    lines = r.text.strip().splitlines()
-    assert lines[0].startswith("id,phone,city,role,created_at,invited_at")
+    lines = list(reader(StringIO(r.text)))
+    assert lines[0] == ["id", "phone", "city", "role", "created_at", "invited_at"]
     assert len(lines) == 5                      # шапка + 4 записи
     assert any("+79170000021" in ln and "Сибай" in ln for ln in lines[1:])
     # фильтр в CSV работает так же, как в списке
     r2 = client.get("/admin/waitlist.csv?role=driver", headers=admin["auth"])
     assert len(r2.text.strip().splitlines()) == 2
+
+
+def test_admin_csv_export_intersects_displayed_ids_and_current_filters(client, user_factory, monkeypatch):
+    from app.routers import waitlist
+    from app.timeutil import utcnow
+
+    admin = user_factory("Admin", role=UserRole.admin)
+    actions = []
+    monkeypatch.setattr(waitlist, "admin_action", lambda actor, action, **fields: actions.append((actor, action, fields)))
+    with Session(engine) as s:
+        for entry in [
+            WaitlistEntry(id=1, phone="0000000001", city="Тестовый город"),  # за пределами страницы
+            WaitlistEntry(id=2, phone="0000000002", city="Тестовый город"),
+            WaitlistEntry(id=3, phone="0000000003", city="Тестовый город"),
+            WaitlistEntry(id=4, phone="0000000004", city="Другой тестовый город"),
+            WaitlistEntry(id=5, phone="0000000005", city="Тестовый город", role="driver"),
+            WaitlistEntry(id=6, phone="0000000006", city="Тестовый город", invited_at=utcnow()),
+        ]:
+            s.add(entry)
+        s.commit()
+
+    filters = {"city": "Тестовый город", "role": "passenger", "invited": "false"}
+    current = client.get("/admin/waitlist", headers=admin["auth"], params={**filters, "limit": 2})
+    assert current.status_code == 200
+    shown = current.json()["items"]
+    assert [row["id"] for row in shown] == [3, 2]
+
+    with Session(engine) as s:
+        s.add(WaitlistEntry(id=7, phone="0000000007", city="Тестовый город"))
+        s.commit()
+
+    for ids in ["3,2", "3,2,4,5,6,8,3"]:
+        res = client.get("/admin/waitlist/page.csv", headers=admin["auth"], params={**filters, "ids": ids})
+        assert res.status_code == 200
+        assert res.headers["cache-control"] == "private, no-store"
+        assert list(reader(StringIO(res.text))) == [["phone"], *[[row["phone"]] for row in shown]]
+
+    assert actions == [(admin["id"], "waitlist.export", {
+        "rows": 2, "city": filters["city"], "role": filters["role"], "invited": False,
+    })] * 2
+
+
+def test_page_csv_requires_admin_and_nonempty_ids(client, user_factory):
+    admin = user_factory("Admin", role=UserRole.admin)
+    passenger = user_factory("Пассажир")
+    endpoint = "/admin/waitlist/page.csv"
+    assert client.get(endpoint, params={"ids": "1"}).status_code == 401
+    assert client.get(endpoint, params={"ids": "1"}, headers=passenger["auth"]).status_code == 403
+    assert client.get(endpoint, headers=admin["auth"]).status_code == 422
+    assert client.get(endpoint, params={"ids": "0"}, headers=admin["auth"]).status_code == 422
 
 
 def test_admin_invite_marks_wave(client, user_factory):
