@@ -22,6 +22,7 @@ const result = await build({
       export { NearbyCheckRow, NearbyConditionsList, NearbyDayOptions, NearbyWhenChip, NearbyConditionsChip, NearbyCityChips } from "./src/components/NearbyFilters";
       export { default as NearbyRideCard, NearbyUnverifiedCard } from "./src/components/NearbyRideCard";
       export { moveRadioFocus } from "./src/components/useSheetExit";
+      export { AdminFilterChips, AdminStatusBadge, ListedLoading } from "./src/components/adminUi";
     `,
     resolveDir: root,
     loader: "ts",
@@ -226,6 +227,37 @@ await test("радиогруппа: четыре стрелки ходят по 
   assert.equal(key("ArrowRight", 9), undefined);
   assert.equal(prevented, 4);
   assert.deepEqual(focus, [0, 1, 2, 1]);
+});
+
+await test("админ-фильтры: одна Tab-цель и стрелка вызывает ожидаемый фильтр", () => {
+  const changes = [];
+  const props = {
+    options: [{ key: "all", label: "Все" }, { key: "pending", label: "На проверке" }],
+    value: "pending", label: "Заявки", onChange: (key) => changes.push(key),
+  };
+  const choice = html("ru", m.h(m.AdminFilterChips, props));
+  assert.match(choice, /aria-checked="false" tabindex="-1"/);
+  assert.match(choice, /aria-checked="true" tabindex="0"/);
+  const unknownChoice = html("ru", m.h(m.AdminFilterChips, { ...props, value: "unknown" }));
+  assert.match(unknownChoice, /aria-checked="false" tabindex="0"/);
+
+  const radios = [{ focus() {} }, { focus() {} }];
+  m.AdminFilterChips(props).props.onKeyDown({
+    key: "ArrowRight", target: radios[1], currentTarget: { querySelectorAll: () => radios }, preventDefault() {},
+  });
+  assert.deepEqual(changes, ["all"]);
+});
+
+await test("админ-статусы: ожидание озвучивается, неизвестный статус нейтрален в RU и BA", () => {
+  const badge = (status) => m.h(m.AdminStatusBadge, { status });
+  const loader = m.h(m.ListedLoading);
+  assert.match(html("ru", loader), /role="status">Загрузка…/);
+  assert.match(html("ba", loader), /role="status">Йөкләнә…/);
+  assert.match(html("ru", badge("pending")), /abadge--wait">На проверке/);
+  assert.match(html("ru", badge("approved")), /abadge--ok">Одобрен/);
+  assert.match(html("ba", badge("rejected")), /abadge--bad">Кире ҡағылған/);
+  assert.match(html("ru", badge("future")), /abadge--muted">Статус неизвестен/);
+  assert.match(html("ba", badge("future")), /abadge--muted">Статус билдәһеҙ/);
 });
 
 // ---------------------------------------------------------------- строка-галочка

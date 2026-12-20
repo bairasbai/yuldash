@@ -8,6 +8,7 @@
 import type { ReactNode } from "react";
 import { useLang } from "../i18n/lang";
 import { IconRequest } from "./Icons";
+import { moveRadioFocus } from "./useSheetExit";
 
 /** Вводная строка экрана: CanonMuted 14/20 (первый item каждого админ-списка). */
 export function AdminIntro({ children }: { children: ReactNode }) {
@@ -41,7 +42,7 @@ export function ListedError({ message, onRetry }: { message?: string; onRetry: (
 /** Строка «Загрузка…» muted — так Android показывает загрузку в админ-лентах. */
 export function ListedLoading() {
   const { appText } = useLang();
-  return <p className="dl-hint">{appText("Загрузка…", "Йөкләнә…")}</p>;
+  return <p className="dl-hint" role="status">{appText("Загрузка…", "Йөкләнә…")}</p>;
 }
 
 /** Ряд фильтр-чипов: 48dp, радиус 14, активный — мятный с зелёной рамкой и надписью. */
@@ -56,14 +57,19 @@ export function AdminFilterChips<T extends string>({
   onChange: (key: T) => void;
   label: string;
 }) {
+  const tabStop = Math.max(0, options.findIndex((o) => o.key === value));
   return (
-    <div className="afilter-row" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
+    <div className="afilter-row" role="radiogroup" aria-label={label} onKeyDown={(event) => {
+      const next = moveRadioFocus(event);
+      if (next !== undefined) onChange(options[next].key);
+    }}>
+      {options.map((o, index) => (
         <button
           key={o.key}
           type="button"
           role="radio"
           aria-checked={value === o.key}
+          tabIndex={index === tabStop ? 0 : -1}
           className={"afilter" + (value === o.key ? " is-on" : "")}
           onClick={() => onChange(o.key)}
         >
@@ -77,13 +83,14 @@ export function AdminFilterChips<T extends string>({
 /** Бейдж статуса заявки (таксист / курьер / партнёр): Одобрен · Отклонён · На проверке. */
 export function AdminStatusBadge({ status }: { status: string }) {
   const { appText } = useLang();
-  const tone = status === "approved" ? "ok" : status === "rejected" ? "bad" : "wait";
-  const label =
+  const [tone, label] =
     status === "approved"
-      ? appText("Одобрен", "Раҫланған")
+      ? ["ok", appText("Одобрен", "Раҫланған")]
       : status === "rejected"
-        ? appText("Отклонён", "Кире ҡағылған")
-        : appText("На проверке", "Тикшереүҙә");
+        ? ["bad", appText("Отклонён", "Кире ҡағылған")]
+        : status === "pending"
+          ? ["wait", appText("На проверке", "Тикшереүҙә")]
+          : ["muted", appText("Статус неизвестен", "Статус билдәһеҙ")];
   return <span className={`abadge abadge--${tone}`}>{label}</span>;
 }
 
