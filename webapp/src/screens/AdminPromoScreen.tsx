@@ -96,6 +96,7 @@ function PromoForSession({ generation }: { generation: string }) {
   function patch(updated: AdminPromo) {
     if (!ownsSession()) return;
     setPromos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    if (activeRead.current) load();
   }
 
   function openForm() {
