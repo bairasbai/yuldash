@@ -1087,8 +1087,8 @@ def round_trip_price(one_way: int, zone: str) -> int:
         return one_way
     back = one_way * (1 - settings.round_trip_discount_percent / 100.0)
     return round_to_10(one_way + back)
-def _floor_at_zone_edge(session: Session, zone: str, category: str,
-                        eta_min: float, dist_km: float, surge: float) -> int:
+def _floor_at_zone_edge(city_tariff: Optional[Tariff], eta_min: float,
+                        dist_km: float, surge: float) -> int:
     """Пол цены для межгорода: столько же, сколько стоила бы поездка ровно до границы зон.
 
     Зачем (аудит 2026-08-08, волна 167). Тарифы у зон разные: город берёт больше за километр
@@ -1106,17 +1106,23 @@ def _floor_at_zone_edge(session: Session, zone: str, category: str,
     бы поездка ровно до границы по городскому тарифу. Дальше межгородский тариф растёт своим
     темпом — дешевле за километр, как и задумано.
     """
-    if zone != "intercity":
-        return 0
     край = float(settings.instant_intercity_km)
-    if dist_km <= край:
-        return 0
-    городской = active_tariff(session, "city", category)
-    if not городской:
+    if city_tariff is None or dist_km <= край:
         return 0
     # Время на границе оцениваем пропорционально: маршрут тот же, просто короче.
     eta_на_краю = eta_min * (край / dist_km) if dist_km > 0 else eta_min
-    return _tariff_price(городской, край, eta_на_краю, surge)
+    return _tariff_price(city_tariff, край, eta_на_краю, surge)
+
+
+def _ride_prices(t: Tariff, city_tariff: Optional[Tariff], dist_km: float,
+                 eta_min: float, dynamic: float) -> tuple[int, int]:
+    """Стоимость плеча и его база: один расчёт для выбранного класса и витрины."""
+    price = _tariff_price(t, dist_km, eta_min, dynamic)
+    base = _tariff_price(t, dist_km, eta_min, 1.0)
+    floor = _floor_at_zone_edge(city_tariff, eta_min, dist_km, dynamic)
+    if floor > price:
+        return floor, max(base, _floor_at_zone_edge(city_tariff, eta_min, dist_km, 1.0))
+    return price, base
 
 
 def _price_factors(route: pricing.RouteMetrics, surge: float, pickup: float,
@@ -1322,14 +1328,9 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     weather = pricing.weather_metrics(frm[0], frm[1])
     nk = night_k_for(t, now)
     dynamic = total_k(t, surge, now, pickup=pickup, weather=weather.k)
-    base_price = _tariff_price(t, dist_km, eta_min, 1.0)
-    price = _tariff_price(t, dist_km, eta_min, dynamic)
-    # На стыке зон цена не должна падать (волна 167): поездка длиннее не может стоить дешевле.
-    пол = _floor_at_zone_edge(session, zone, category, eta_min, dist_km, dynamic)
-    if пол > price:
-        price = пол
-        base_price = max(base_price,
-                         _floor_at_zone_edge(session, zone, category, eta_min, dist_km, 1.0))
+    city_tariff = active_tariff(session, "city", category) if zone == "intercity" else None
+    one_way_ride, base_price = _ride_prices(t, city_tariff, dist_km, eta_min, dynamic)
+    price = one_way_ride
     # Круговой рейс считаем ПОСЛЕ пола, от итоговой односторонней цены: иначе обратная
     # дорога поедет по заниженной ставке, а на стыке зон это как раз та поездка, где
     # порожняк водителя длиннее всего.
@@ -1378,24 +1379,25 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     # Пусто для класса = машин этого класса рядом нет; клиент тогда молчит, а не выдумывает.
     pickup_eta_by_cat = nearby_pickup_eta_by_category(session, frm[0], frm[1])
     options_out = []          # витрина классов (имя `options` занято параметром — опциями салона)
-    # Тарифы забираем ОДНИМ запросом, а не по одному на класс.
-    #
-    # Оценка цены — самая частая операция в приложении: она пересчитывается каждый раз, когда
-    # пассажир двигает точку подачи или назначения по карте. Здесь на каждый из четырёх классов
-    # уходил свой запрос к базе, то есть четыре похода вместо одного — на каждое движение пальца.
-    # Классов ровно четыре и растут они редко, зона одна: весь набор влезает в один SELECT,
-    # дальше обычный поиск по словарю.
-    tariffs = {
-        t.category: t
-        for t in session.exec(
-            select(Tariff).where(Tariff.zone == zone, Tariff.active == True)  # noqa: E712
-        ).all()
-    }
+    # Витрина: одним SELECT читаем тарифы зоны и городские тарифы для нижней границы.
+    tariff_rows = session.exec(
+        select(Tariff).where(Tariff.zone.in_((zone, "city")), Tariff.active == True)  # noqa: E712
+    ).all()
+    tariffs = {row.category: row for row in tariff_rows if row.zone == zone}
+    city_rows = [row for row in tariff_rows if zone == "intercity" and row.zone == "city"]
+    city_tariffs = {row.category: row for row in reversed(city_rows)}
+    city_fallback = city_rows[0] if city_rows else None
     for cat in cc.ORDER_CATEGORIES:
         ct = tariffs.get(cat)
         if ct:
-            ct_dynamic = total_k(ct, surge, now, pickup=pickup, weather=weather.k)
-            cat_ride = _tariff_price(ct, dist_km, eta_min, ct_dynamic)
+            if cat == category:
+                ct, ct_dynamic = t, dynamic
+                cat_ride, cat_base = one_way_ride, base_price
+            else:
+                ct_dynamic = total_k(ct, surge, now, pickup=pickup, weather=weather.k)
+                cat_ride, cat_base = _ride_prices(
+                    ct, city_tariffs.get(cat, city_fallback), dist_km, eta_min, ct_dynamic,
+                )
             # Подача у каждого класса своя: у Бизнеса и километр дороже, и порожняк дороже.
             # Считать её один раз по выбранному классу значит показать в витрине цену, которой
             # при переключении класса не будет.
@@ -1410,7 +1412,7 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
                 "pickup_fee": cat_pickup,
                 "options_fee": options_fee,
                 "weather_fee": cat_winter,
-                "base_price": _tariff_price(ct, dist_km, eta_min, 1.0),
+                "base_price": cat_base,
                 "dynamic_k": ct_dynamic,
                 "open": cat in opened,
                 # Через сколько подъедет машина ИМЕННО этого класса. None → рядом таких нет.
