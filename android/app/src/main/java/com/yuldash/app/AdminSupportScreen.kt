@@ -43,7 +43,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,8 +59,10 @@ import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.AdminSupportTicketDto
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.SupportTicketDto
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private enum class AdminSupportFilter(val status: String, val ru: String, val ba: String) {
@@ -73,22 +77,65 @@ private enum class AdminSupportFilter(val status: String, val ru: String, val ba
  */
 @Composable
 internal fun AdminSupportScreen(onBack: () -> Unit) {
+    val generation by ApiClient.sessionChanges.collectAsState()
+    key(generation) { AdminSupportForSession(generation, onBack) }
+}
+
+@Composable
+private fun AdminSupportForSession(generation: Long, onBack: () -> Unit) {
     var items by remember { mutableStateOf<List<AdminSupportTicketDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(AdminSupportFilter.Open) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var thread by remember { mutableStateOf<SupportTicketDto?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf<Any?>(null) }
+    var busyOpening by remember { mutableStateOf<Any?>(null) }
     val scope = rememberCoroutineScope()
+
+    fun submit(
+        ticketId: Int,
+        openedAt: Any,
+        request: suspend () -> Result<SupportTicketDto>,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        ApiClient.runIfCurrentSession(generation) {
+            if (!scope.isActive || opening !== openedAt || thread?.id != ticketId || busyOpening === openedAt) {
+                return@runIfCurrentSession
+            }
+            busyOpening = openedAt
+            // Вход в API снимает снимок сеанса до первого приостановления корутины.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    currentCoroutineContext().ensureActive()
+                    val result = request()
+                    currentCoroutineContext().ensureActive()
+                    ApiClient.runIfCurrentSession(generation) {
+                        if (opening === openedAt && thread?.id == ticketId) {
+                            val confirmed = result.getOrNull()?.takeIf { it.id == ticketId }
+                            if (confirmed != null) {
+                                thread = confirmed
+                                reloadKey += 1
+                            }
+                            onResult(confirmed != null)
+                        }
+                    }
+                } finally {
+                    if (busyOpening === openedAt) busyOpening = null
+                }
+            }
+        }
+    }
 
     LaunchedEffect(filter, reloadKey) {
         loading = true
         error = false
         val result = ApiClient.adminSupportTickets(filter.status)
         currentCoroutineContext().ensureActive()
-        result.onSuccess { items = it }.onFailure { error = true }
-        loading = false
+        ApiClient.runIfCurrentSession(generation) {
+            result.onSuccess { items = it }.onFailure { error = true }
+            loading = false
+        }
     }
 
     Scaffold(
@@ -97,12 +144,16 @@ internal fun AdminSupportScreen(onBack: () -> Unit) {
             ScreenTopBar(
                 if (thread == null) appText("Обращения", "Мөрәжәғәттәр")
                 else appText("Обращение", "Мөрәжәғәт"),
-                onBack = { if (thread != null) thread = null else onBack() },
+                onBack = {
+                    opening = null
+                    if (thread != null) thread = null else onBack()
+                },
             )
         },
     ) { padding ->
         val open = thread
-        if (open == null) {
+        val openedAt = opening
+        if (open == null || openedAt == null) {
             AdminSupportList(
                 loading = loading,
                 error = error,
@@ -111,32 +162,37 @@ internal fun AdminSupportScreen(onBack: () -> Unit) {
                 onFilter = { filter = it },
                 onRetry = { reloadKey += 1 },
                 onOpen = { id ->
-                    scope.launch { ApiClient.adminSupportThread(id).onSuccess { thread = it } }
+                    ApiClient.runIfCurrentSession(generation) {
+                        if (scope.isActive && thread == null) {
+                            val requested = Any()
+                            opening = requested
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                currentCoroutineContext().ensureActive()
+                                val ticket = ApiClient.adminSupportThread(id).getOrNull()
+                                currentCoroutineContext().ensureActive()
+                                ApiClient.runIfCurrentSession(generation) {
+                                    if (opening === requested && ticket?.id == id) thread = ticket
+                                }
+                            }
+                        }
+                    }
                 },
                 modifier = Modifier.padding(padding),
             )
         } else {
-            AdminSupportThread(
-                ticket = open,
-                busy = busy,
-                onReply = { text ->
-                    busy = true
-                    scope.launch {
-                        ApiClient.adminSupportReply(open.id, text)
-                            .onSuccess { thread = it; reloadKey += 1 }
-                        busy = false
-                    }
-                },
-                onClose = {
-                    busy = true
-                    scope.launch {
-                        ApiClient.adminSupportClose(open.id)
-                            .onSuccess { thread = it; reloadKey += 1 }
-                        busy = false
-                    }
-                },
-                modifier = Modifier.padding(padding),
-            )
+            key(openedAt) {
+                AdminSupportThread(
+                    ticket = open,
+                    busy = busyOpening === openedAt,
+                    onReply = { text, onResult ->
+                        submit(open.id, openedAt, { ApiClient.adminSupportReply(open.id, text) }, onResult)
+                    },
+                    onClose = {
+                        submit(open.id, openedAt, { ApiClient.adminSupportClose(open.id) })
+                    },
+                    modifier = Modifier.padding(padding),
+                )
+            }
         }
     }
 }
@@ -248,11 +304,13 @@ private fun AdminSupportRow(t: AdminSupportTicketDto, onClick: () -> Unit) {
 internal fun AdminSupportThread(
     ticket: SupportTicketDto,
     busy: Boolean,
-    onReply: (String) -> Unit,
+    onReply: (String, (Boolean) -> Unit) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var text by remember(ticket.id) { mutableStateOf("") }
+    var revision by remember(ticket.id) { mutableIntStateOf(0) }
+    var replyError by remember(ticket.id) { mutableStateOf(false) }
 
     LazyColumn(
         modifier.padding(horizontal = 16.dp),
@@ -289,7 +347,13 @@ internal fun AdminSupportThread(
         item {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it.take(4000) },
+                onValueChange = {
+                    val next = it.take(4000)
+                    if (next != text) {
+                        text = next
+                        revision += 1
+                    }
+                },
                 placeholder = {
                     Text(
                         appText("Ответ человеку", "Кешегә яуап"),
@@ -299,10 +363,33 @@ internal fun AdminSupportThread(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        if (replyError) {
+            item {
+                Text(
+                    appText(
+                        "Ответ не отправлен. Текст сохранён — проверь сеть и попробуй ещё раз.",
+                        "Яуап ебәрелмәне. Текст һаҡланды — селтәрҙе тикшереп ҡабатла.",
+                    ),
+                    color = CanonRed, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold,
+                )
+            }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { if (text.isNotBlank()) { onReply(text.trim()); text = "" } },
+                    onClick = {
+                        if (!busy && text.isNotBlank()) {
+                            val sentRevision = revision
+                            replyError = false
+                            onReply(text.trim()) { confirmed ->
+                                if (confirmed) {
+                                    if (revision == sentRevision) text = ""
+                                } else {
+                                    replyError = true
+                                }
+                            }
+                        }
+                    },
                     enabled = !busy && text.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
