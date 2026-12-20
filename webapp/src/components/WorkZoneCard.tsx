@@ -102,6 +102,7 @@ export default function WorkZoneCard() {
     );
   }
 
+  const directionId = zone.work_direction_id;
   const summary = (() => {
     const head =
       zone.work_zone === "district"
@@ -150,6 +151,7 @@ export default function WorkZoneCard() {
         work_district: base === "district" ? district.trim() : null,
         work_intercity: intercity,
         work_regions: intercity && regions,
+        ...(intercity ? { work_direction_id: directionId } : {}),
       });
       applyZone(z);
       setOpen(false);
