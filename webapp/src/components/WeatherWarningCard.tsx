@@ -36,29 +36,28 @@ const TYPING_PAUSE_MS = 700;
  * одному на букву, причём четыре из них по несуществующим городам.
  */
 export function useRouteWeather(q: RouteWeatherQuery, enabled = true): RouteWeather | null {
-  const [data, setData] = useState<RouteWeather | null>(null);
+  const [reading, setReading] = useState<{ key: string; weather: RouteWeather } | null>(null);
   const key = JSON.stringify(q);
 
   useEffect(() => {
-    if (!enabled) {
-      setData(null);
-      return;
-    }
+    setReading(null);
+    if (!enabled) return;
     const query: RouteWeatherQuery = JSON.parse(key);
     const hasRoute =
       (query.fromLat != null && query.fromLng != null) ||
       (query.toLat != null && query.toLng != null) ||
       Boolean(query.fromCity?.trim()) ||
       Boolean(query.toCity?.trim());
-    if (!hasRoute) {
-      setData(null);
-      return;
-    }
+    if (!hasRoute) return;
     const ac = new AbortController();
     const timer = window.setTimeout(() => {
       fetchRouteWeather(query, ac.signal)
-        .then(setData)
-        .catch(() => setData(null)); // 404 (эндпоинта нет) / нет сети → молчим
+        .then(weather => {
+          if (!ac.signal.aborted) setReading({ key, weather });
+        })
+        .catch(() => {
+          if (!ac.signal.aborted) setReading(null); // 404 (эндпоинта нет) / нет сети → молчим
+        });
     }, TYPING_PAUSE_MS);
     return () => {
       window.clearTimeout(timer);
@@ -66,7 +65,7 @@ export function useRouteWeather(q: RouteWeatherQuery, enabled = true): RouteWeat
     };
   }, [key, enabled]);
 
-  return data;
+  return enabled && reading?.key === key ? reading.weather : null;
 }
 
 export default function WeatherWarningCard({ weather }: { weather: RouteWeather | null }) {
