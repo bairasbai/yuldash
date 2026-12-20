@@ -70,9 +70,12 @@ class TaxiPassengerJourneyTest {
                             json("""{"drivers":[{"lat":54.737,"lng":55.957,"eta_min":3,"category":"standard"}]}""")
                             else json("""{"drivers":[]}""")
                         path == "/instant/estimate" -> {
-                            estimates.add(request.body.readUtf8())
+                            val body = request.body.readUtf8()
+                            estimates.add(body)
+                            // Отличаем ответ с креслом от ещё видимого старого расчёта.
+                            val tripMinutes = if (JSONObject(body).optJSONArray("options")?.optString(0) == "seat_1_4") 13 else 12
                             json("""{
-                                "price":250,"distance_km":4.0,"eta_min":12.0,"pickup_eta_min":9,
+                                "price":250,"distance_km":4.0,"eta_min":$tripMinutes,"pickup_eta_min":9,
                                 "zone":"city","category":"standard","tariff_id":1,"pricing_version":"v2",
                                 "pickup_wait_hint":{"minutes":7,"save_rub":60,"ru":"Машина освободится рядом через 7 мин","ba":"Машина 7 минуттан бушай"},
                                 "options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]
@@ -278,7 +281,8 @@ class TaxiPassengerJourneyTest {
             estimates.size > oldEstimates && JSONObject(estimates.last()).optJSONArray("options")?.optString(0) == "seat_1_4"
         }
         checkFilter("seat")
-        waitForText("12 $trip", substring = true)
+        waitForText("13 $trip", substring = true)
+        checkFilter("seat after estimate")
         compose.onNodeWithText(orderLabel).assertIsEnabled()
         seat.performScrollTo().performClick().assertIsNotSelected()
         waitForText(savings)
