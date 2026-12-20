@@ -6,7 +6,7 @@
 //  снимается только после «Да, отклонить». Сервер сам узнаёт отказ (бронь ждала подтверждения,
 //  снимает водитель) и пишет пассажиру «Водитель отклонил бронь», а не «Бронь отменена».
 // ================================================================
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import AlertDialog from "./AlertDialog";
 import { useLang } from "../i18n/lang";
 
@@ -21,13 +21,16 @@ export default function DeclineBookingButton({
 }) {
   const { appText } = useLang();
   const [asking, setAsking] = useState(false);
+  useLayoutEffect(() => {
+    if (disabled) setAsking(false);
+  }, [disabled]);
   const who = passengerName || appText("Пассажир", "Пассажир");
   return (
     <>
       <button type="button" className="btn-ghost" disabled={disabled} onClick={() => setAsking(true)}>
         {appText("Отклонить", "Кире ҡағыу")}
       </button>
-      {asking && (
+      {asking && !disabled && (
         <AlertDialog
           title={appText("Отклонить бронь?", "Бронде кире ҡағырғамы?")}
           text={appText(
