@@ -48,7 +48,7 @@ function EditorForAd({ id, generation, userId }: { id?: string; generation: stri
   const activeRead = useRef<AbortController | null>(null);
   const activePackages = useRef<AbortController | null>(null);
   const running = useRef(false);
-  const saved = useRef<{ id: string; bodyKey: string } | null>(null);
+  const createdId = useRef<string | null>(null);
 
   const [view, setView] = useState<EditorView | null>(null);
   const [packages, setPackages] = useState<AdPackage[]>([]);
@@ -172,25 +172,19 @@ function EditorForAd({ id, generation, userId }: { id?: string; generation: stri
     setBusy(intent);
     setError(null);
     try {
-      const bodyKey = JSON.stringify(body);
-      const targetId = id ?? saved.current?.id;
-      let draft = saved.current;
-      if (!draft || draft.id !== targetId || draft.bodyKey !== bodyKey) {
-        const ad = targetId ? await updateAd(targetId, body) : await createAd(body);
-        if (!isCurrent(scope)) return;
-        if (typeof ad?.id !== "string" || !/^[1-9]\d*$/.test(ad.id) || (targetId && ad.id !== targetId)) {
-          setError(appText("Не удалось подтвердить сохранение.", "Һаҡлауҙы раҫлап булманы."));
-          return;
-        }
-        draft = { id: ad.id, bodyKey };
-        saved.current = draft;
-      }
-
+      const targetId = id ?? createdId.current;
+      const ad = targetId ? await updateAd(targetId, body) : await createAd(body);
       if (!isCurrent(scope)) return;
+      if (typeof ad?.id !== "string" || !/^[1-9]\d*$/.test(ad.id) || (targetId && ad.id !== targetId)) {
+        setError(appText("Не удалось подтвердить сохранение.", "Һаҡлауҙы раҫлап булманы."));
+        return;
+      }
+      if (id === undefined) createdId.current = ad.id;
+
       if (intent === "submit") {
-        const submitted = await submitAd(draft.id);
+        const submitted = await submitAd(ad.id);
         if (!isCurrent(scope)) return;
-        if (submitted?.id !== draft.id) {
+        if (submitted?.id !== ad.id) {
           setError(appText("Не удалось подтвердить отправку.", "Ебәреүҙе раҫлап булманы."));
           return;
         }
