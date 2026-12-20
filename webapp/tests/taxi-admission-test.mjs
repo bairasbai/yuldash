@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { all as zoneNodes, bundleComponent, button as zoneButton, langMock, mount, text as zoneText } from "./shallow-harness.mjs";
 
 const fixture = () => globalThis.taxiAdmissionFixture;
 const fixtureSource = "const f = () => globalThis.taxiAdmissionFixture;";
@@ -407,6 +408,155 @@ await check("старый вердикт без бейджа требует но
   const submit = find(f.tree, node => node.type === "button" && typeof node.props.disabled === "boolean");
   assert.equal(submit.props.disabled, false);
 });
+
+const zoneDraft = {
+  work_zone: "district", work_city: null, work_district: "", work_intercity: false, work_regions: false,
+};
+const zoneFixture = globalThis.__neonZoneFixture = {};
+const zoneCandidate = (district) => ({ district, region: "QA", count: 1 });
+
+for (const language of ["ru", "ba"]) {
+  const Card = await bundleComponent("src/components/WorkZoneCard.tsx", {
+    mocks: {
+      "/i18n/lang": langMock(language),
+      "/api/client": 'export class ApiError extends Error { constructor(status) { super("fixture response");this.status=status; } }',
+      "/api/instant": `import { ApiError } from '../api/client';
+        export async function fetchWorkZone(signal) {
+          const f = globalThis.__neonZoneFixture;
+          f.loads++;
+          const zone = await f.read(signal);
+          if (typeof zone === "number") throw new ApiError(zone);
+          return zone;
+        }
+        export function saveWorkZone(body) { return globalThis.__neonZoneFixture.save(body); }`,
+      "/api/geo": 'export const fetchDistricts = (query, signal) => globalThis.__neonZoneFixture.search(query, signal);',
+    },
+  });
+  const head = language === "ru" ? "Где работаю" : "Ҡайҙа эшләйем";
+  const retry = language === "ru" ? "Повторить" : "Ҡабатлау";
+  const saveLabel = language === "ru" ? "Сохранить зону" : "Зонаны һаҡларға";
+  const field = (view) => zoneNodes(view.tree).find((node) => node.type === "input" && node.props.autoComplete === "off");
+  const setField = (view, value) => field(view).props.onChange({ target: { value } });
+
+  await check(`${language}: work zone can retry a failed read`, async () => {
+    Object.assign(zoneFixture, { loads: 0, read: async () => {
+      if (zoneFixture.loads === 1) throw new TypeError("fixture offline");
+      return zoneDraft;
+    } });
+    const view = mount(Card);
+    try {
+      await view.settle();
+      assert.equal(zoneFixture.loads, 1);
+      assert.ok(zoneNodes(view.tree).some((node) => node.props?.role === "alert" && zoneText(node)));
+      zoneButton(view.tree, retry).props.onClick();
+      await view.settle();
+      assert.equal(zoneFixture.loads, 2);
+      assert.ok(zoneButton(view.tree, head));
+    } finally { view.unmount(); }
+  });
+
+  for (const status of [403, 404]) await check(`${language}: ${status} keeps the unavailable zone hidden`, async () => {
+    Object.assign(zoneFixture, { loads: 0, read: async () => status });
+    const view = mount(Card);
+    try {
+      await view.settle();
+      assert.equal(zoneFixture.loads, 1);
+      assert.equal(view.tree, null);
+    } finally { view.unmount(); }
+  });
+
+  for (const outcome of ["rejected", "resolved"]) await check(`${language}: ${outcome} old district request cannot replace current hints`, async () => {
+    let finishOld;
+    let oldSignal;
+    const old = new Promise((resolve, reject) => {
+      finishOld = outcome === "rejected"
+        ? () => reject(new DOMException("fixture aborted", "AbortError"))
+        : () => resolve([zoneCandidate("QA old candidate")]);
+    });
+    Object.assign(zoneFixture, { loads: 0, read: async () => zoneDraft, search: (query, signal) => {
+      if (query === "old") { oldSignal = signal; return old; }
+      return Promise.resolve(query === "new" ? [zoneCandidate("QA candidate")] : []);
+    } });
+    const view = mount(Card);
+    try {
+      await view.settle();
+      zoneButton(view.tree, head).props.onClick();
+      await view.settle();
+      setField(view, "old");
+      await view.settle();
+      setField(view, "new");
+      await view.settle();
+      assert.equal(oldSignal.aborted, true);
+      assert.ok(zoneButton(view.tree, "QA candidate"));
+      finishOld();
+      await view.settle();
+      assert.ok(zoneButton(view.tree, "QA candidate"));
+      assert.equal(zoneButton(view.tree, "QA old candidate"), undefined);
+    } finally { view.unmount(); }
+  });
+
+  for (const shouldFail of [false, true]) await check(`${language}: ${shouldFail ? "failed save preserves draft" : "saved form adopts the returned zone"}`, async () => {
+    window.setTimeout = () => 1;
+    const previous = { ...zoneDraft, work_zone: "city", work_city: "Уфа" };
+    const savedZone = { ...previous, work_city: "г. Сибай" };
+    const writes = [];
+    let finishSave;
+    const response = new Promise((resolve, reject) => {
+      finishSave = shouldFail ? () => reject(new Error("fixture offline")) : () => resolve(savedZone);
+    });
+    Object.assign(zoneFixture, { loads: 0, read: async () => previous, search: async () => [], save: (body) => {
+      writes.push(body);
+      return response;
+    } });
+    const view = mount(Card);
+    try {
+      await view.settle();
+      zoneButton(view.tree, head).props.onClick();
+      await view.settle();
+      setField(view, "  Сибай  ");
+      await view.settle();
+      const saving = zoneButton(view.tree, saveLabel).props.onClick();
+      await view.settle();
+      const editable = zoneNodes(view.tree).filter((node) =>
+        node.type === "input" || (node.type === "button" && node.props.className !== "workzone__head"));
+      const wasLocked = editable.every((node) => node.props.disabled);
+      finishSave();
+      await saving;
+      await view.settle();
+      assert.deepEqual(writes, [{ zone: "city", work_city: "Сибай", work_district: null, work_intercity: false, work_regions: false }]);
+      if (!shouldFail) {
+        assert.ok(zoneText(zoneButton(view.tree, head)).includes(savedZone.work_city));
+        zoneButton(view.tree, head).props.onClick();
+        await view.settle();
+      }
+      assert.equal(field(view).props.value, shouldFail ? "  Сибай  " : savedZone.work_city);
+      assert.equal(field(view).props.disabled, false);
+      assert.ok(wasLocked);
+    } finally { view.unmount(); }
+  });
+}
+delete globalThis.__neonZoneFixture;
+
+
+for (const [language, label] of [["ru", "Завершена"], ["ba", "Тамамланды"]]) {
+  const ArchiveRideRow = await bundleComponent("src/components/cabinetUi.tsx", {
+    exportName: "ArchiveRideRow",
+    real: ["/utils/format"],
+    mocks: { "/i18n/lang": langMock(language) },
+  });
+  await check(language + ": archive shows zero and correctly formats a price in whole rubles", async () => {
+    const view = mount(ArchiveRideRow, { from: "Уфа", to: "Сибай", when: "17 декабря", status: "done", price: 0 });
+    const renderedPrice = () => zoneText(zoneNodes(view.tree).find(node => node.props?.className === "archive-row__price"));
+    assert.match(zoneText(view.render()), new RegExp(label));
+    assert.equal(renderedPrice(), "0 ₽");
+    view.props.price = 1234;
+    view.render();
+    assert.equal(renderedPrice(), "1234 ₽");
+    view.props.price = -1;
+    view.render();
+    assert.equal(renderedPrice(), "");
+  });
+}
 
 console.log(String(total - failed) + "/" + String(total) + " checks passed");
 process.exitCode = failed ? 1 : 0;

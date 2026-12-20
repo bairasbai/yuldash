@@ -26,6 +26,8 @@ export default function WorkZoneCard() {
   const { appText } = useLang();
 
   const [zone, setZone] = useState<WorkZone | null>(null);
+  const [loadState, setLoadState] = useState<"loading" | "unavailable" | "error">("loading");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [open, setOpen] = useState(false);
   const [base, setBase] = useState<Base>("city");
   const [city, setCity] = useState("");
@@ -39,35 +41,66 @@ export default function WorkZoneCard() {
   // Подсказки районов — те же, что в приложении: опечатка в районе = тишина в офферах.
   const [districts, setDistricts] = useState<District[]>([]);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    fetchWorkZone(signal)
-      .then((z) => {
-        setZone(z);
-        setBase(z.work_zone === "district" ? "district" : "city");
-        setCity(z.work_city ?? "");
-        setDistrict(z.work_district ?? "");
-        setIntercity(z.work_intercity);
-        setRegions(z.work_regions);
-      })
-      .catch(() => setZone(null)); // 403/404 — не таксист или ручки нет → карточки нет
+  const applyZone = useCallback((value: WorkZone) => {
+    setZone(value);
+    setBase(value.work_zone === "district" ? "district" : "city");
+    setCity(value.work_city ?? "");
+    setDistrict(value.work_district ?? "");
+    setIntercity(value.work_intercity);
+    setRegions(value.work_regions);
   }, []);
 
   useEffect(() => {
     const ac = new AbortController();
-    load(ac.signal);
+    const { signal } = ac;
+    fetchWorkZone(signal)
+      .then((z) => {
+        if (!signal.aborted) applyZone(z);
+      })
+      .catch((failure: unknown) => {
+        if (signal.aborted) return;
+        const unavailable = failure instanceof ApiError && (failure.status === 403 || failure.status === 404);
+        setLoadState(unavailable ? "unavailable" : "error");
+      });
     return () => ac.abort();
-  }, [load]);
+  }, [applyZone, loadAttempt]);
 
   useEffect(() => {
     if (!open || base !== "district") return;
     const ac = new AbortController();
     fetchDistricts(district, ac.signal)
-      .then((rows) => setDistricts(rows.slice(0, 8)))
-      .catch(() => setDistricts([]));
+      .then((rows) => {
+        if (!ac.signal.aborted) setDistricts(rows.slice(0, 8));
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setDistricts([]);
+      });
     return () => ac.abort();
   }, [open, base, district]);
 
-  if (!zone) return null;
+  if (!zone) {
+    if (loadState === "unavailable") return null;
+    const failed = loadState === "error";
+    return (
+      <section className="workzone">
+        <div className="workzone__body">
+          <p className="workzone__note" role={failed ? "alert" : "status"}>
+            {failed
+              ? appText("Не удалось загрузить рабочую зону.", "Эш зонаһын йөкләп булманы.")
+              : appText("Загружаем рабочую зону…", "Эш зонаһын йөкләйбеҙ…")}
+          </p>
+          {failed && (
+            <button type="button" className="btn-soft" onClick={() => {
+              setLoadState("loading");
+              setLoadAttempt((attempt) => attempt + 1);
+            }}>
+              {appText("Повторить", "Ҡабатлау")}
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
 
   const summary = (() => {
     const head =
@@ -119,7 +152,7 @@ export default function WorkZoneCard() {
         work_regions: intercity && regions,
       });
       track("instant_zone_set");
-      setZone(z);
+      applyZone(z);
       setOpen(false);
       setSaved(true);
       window.setTimeout(() => setSaved(false), 2000);
@@ -167,6 +200,7 @@ export default function WorkZoneCard() {
             <button
               type="button"
               className={"seg__item" + (base === "city" ? " is-active" : "")}
+              disabled={busy}
               onClick={() => setBase("city")}
             >
               {appText("Мой город или село", "Минең ҡала йәки ауыл")}
@@ -174,6 +208,7 @@ export default function WorkZoneCard() {
             <button
               type="button"
               className={"seg__item" + (base === "district" ? " is-active" : "")}
+              disabled={busy}
               onClick={() => setBase("district")}
             >
               {appText("Мой район", "Минең район")}
@@ -187,6 +222,7 @@ export default function WorkZoneCard() {
                 <input
                   className="field__input"
                   value={city}
+                  disabled={busy}
                   onChange={(e) => setCity(e.target.value)}
                   placeholder={appText("Например, Сибай", "Мәҫәлән, Сибай")}
                   autoComplete="off"
@@ -203,6 +239,7 @@ export default function WorkZoneCard() {
                 <input
                   className="field__input"
                   value={district}
+                  disabled={busy}
                   onChange={(e) => setDistrict(e.target.value)}
                   placeholder={appText("Например, Абзелиловский", "Мәҫәлән, Әбйәлил")}
                   autoComplete="off"
@@ -215,6 +252,7 @@ export default function WorkZoneCard() {
                       key={d.district}
                       type="button"
                       className={"chip" + (district === d.district ? " chip--on" : "")}
+                      disabled={busy}
                       onClick={() => setDistrict(d.district)}
                       title={`${d.count} · ${d.region}`}
                     >
@@ -233,6 +271,7 @@ export default function WorkZoneCard() {
             <input
               type="checkbox"
               checked={intercity}
+              disabled={busy}
               onChange={(e) => {
                 setIntercity(e.target.checked);
                 if (!e.target.checked) setRegions(false);
@@ -252,6 +291,7 @@ export default function WorkZoneCard() {
                 <input
                   type="checkbox"
                   checked={regions}
+                  disabled={busy}
                   onChange={(e) => setRegions(e.target.checked)}
                 />
                 <span>{appText("Соседние регионы", "Күрше төбәктәр")}</span>
