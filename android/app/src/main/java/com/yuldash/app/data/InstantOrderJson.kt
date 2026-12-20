@@ -5,6 +5,18 @@ import org.json.JSONObject
 private fun JSONObject.pendingVersion() =
     (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null }
 
+// Старый ответ без явного for_other=false не разрешает водителю оценивать заказчика.
+internal fun JSONObject.allowsInstantRating(): Boolean =
+    opt("can_rate") == true && when (opt("role")) {
+        "driver" -> opt("for_other") == false
+        "passenger" -> true
+        else -> false
+    }
+
+// Лишь старый чек пассажира без поля допускает оценку. null и строки не разрешают её.
+internal fun JSONObject.allowsInstantReceiptRating(): Boolean =
+    (opt("role") == "passenger" && !has("can_rate")) || allowsInstantRating()
+
 internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     id = optInt("id"),
     status = optString("status"),
@@ -42,7 +54,7 @@ internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     reassigns = optInt("reassigns"),
     passengerCanClose = optBoolean("passenger_can_close"),
     myStars = optInt("my_stars"),
-    canRate = optBoolean("can_rate"),
+    canRate = opt("status") == "done" && optInt("id") > 0 && allowsInstantRating(),
     cancelReason = optString("cancel_reason"),
     contactThenCancel = optBoolean("contact_then_cancel"),
     surgeK = optDouble("surge_k", 1.0),

@@ -114,6 +114,16 @@ def _заказы(session: Session) -> list:
     ).all())
 
 
+def _стороны_заказа(_спр, order: InstantOrder) -> tuple:
+    from .instant_service import booked_for_guest
+
+    if order.driver_id is None:
+        return ()
+    if booked_for_guest(order):
+        return (order.passenger_id,)
+    return order.passenger_id, order.driver_id
+
+
 def _оценки_заказов(session: Session, items: list) -> set:
     if not items:
         return set()
@@ -168,7 +178,7 @@ def _оценки_посылок(session: Session, items: list) -> set:
                "Ничек барып еттегеҙ? Йондоҙҙарға бер нисә секунд — башҡаларға һайлау еңелерәк булыр."),
         найти=_заказы,
         справочник=lambda session, items: None,      # обе стороны лежат в самом заказе
-        стороны=lambda _спр, o: (o.passenger_id, o.driver_id),
+        стороны=_стороны_заказа,
         оценки=_оценки_заказов,
     ),
     Сервис(

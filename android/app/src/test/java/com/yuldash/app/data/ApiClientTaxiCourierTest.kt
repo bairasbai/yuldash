@@ -1,6 +1,7 @@
 package com.yuldash.app.data
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
@@ -35,6 +36,9 @@ class ApiClientTaxiCourierTest {
 
     @Before
     fun setup() {
+        ApiClient.resetForTest()
+        ApiClient.init(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>())
+        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
         server = MockWebServer()
         server.start()
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
@@ -42,11 +46,126 @@ class ApiClientTaxiCourierTest {
 
     @After
     fun teardown() {
+        ApiClient.resetForTest()
         ApiClient.testBaseUrl = null
         server.shutdown()
     }
 
     private fun json(body: String) = MockResponse().setResponseCode(200).setBody(body)
+
+    @Test
+    fun explicitLogoutClearsTaxiMarkersAndRejectsLateSubmission() = runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("taxi_attempt_v1", android.content.Context.MODE_PRIVATE)
+        TripPassStore.init(context)
+        val previous = ApiClient.queueSessionGeneration()
+        server.enqueue(json("""{"id":41,"role":"passenger","status":"expired"}"""))
+        val delivery = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).getOrThrow()
+        assertEquals(1, prefs.all.size)
+        server.enqueue(json("{}"))
+        ApiClient.logout()
+        assertTrue(prefs.all.isEmpty())
+        awaitOfflineWriteSnapshotReset02()
+        ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, expectedGeneration = previous).isFailure)
+        delivery.acknowledge()
+        assertTrue(prefs.all.isEmpty())
+    }
+
+    @Test
+    fun lostTaxiResponse_commitAndInterruptedLookup_neverReplayCreate() = runBlocking {
+        val result = """{"status":"committed","order_id":41}"""
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(json(result))
+        server.enqueue(json("""{"id":42,"role":"passenger","status":"accepted"}"""))
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).isFailure)
+        val sent = server.takeRequest()
+        assertEquals("/instant/orders/attempt/v1", sent.path)
+        val key = JSONObject(sent.body.readUtf8()).getString("request_key")
+        assertEquals(4, java.util.UUID.fromString(key).version())
+        fun verifyClose() {
+            val close = server.takeRequest()
+            assertEquals("/instant/orders/close-attempt/v1", close.path)
+            val body = JSONObject(close.body.readUtf8())
+            assertEquals(1, body.length())
+            assertEquals(key, body.getString("request_key"))
+            assertEquals("/instant/orders/41", server.takeRequest().path)
+        }
+        verifyClose()
+        val generation = ApiClient.queueSessionGeneration()
+        repeat(2) { handoff ->
+            server.enqueue(json(result))
+            server.enqueue(json("""{"id":41,"role":"passenger","passenger_id":11,"status":"expired"}"""))
+            val delivery = checkNotNull(ApiClient.restoreTaxiOrder(generation).getOrThrow())
+            assertEquals(41, delivery.order.id)
+            if (handoff == 1) delivery.acknowledge()
+            verifyClose()
+        }
+        server.enqueue(json("""{"items":[]}"""))
+        assertNull(ApiClient.restoreTaxiOrder(generation).getOrThrow())
+        assertEquals("/instant/orders/mine", server.takeRequest().requestUrl!!.encodedPath)
+        assertEquals(8, server.requestCount)
+    }
+
+    @Test
+    fun taxiCreateAndBootTimeout_recoverUntilScreenAccepts_onlyAckExactKey() = runBlocking {
+        val generation = ApiClient.queueSessionGeneration()
+        fun expired(id: Int) = json("""{"id":$id,"status":"expired","role":"passenger"}""")
+        server.enqueue(expired(41))
+        val first = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).getOrThrow()
+        val original = JSONObject(server.takeRequest().body.readUtf8()).getString("request_key")
+        suspend fun recover(id: Int, key: String): TaxiOrderAttempt.Delivery {
+            server.enqueue(json("""{"status":"committed","order_id":$id}"""))
+            server.enqueue(expired(id))
+            val delivery = checkNotNull(ApiClient.restoreTaxiOrder(generation).getOrThrow())
+            assertEquals(id, delivery.order.id)
+            val close = server.takeRequest()
+            assertEquals("/instant/orders/close-attempt/v1", close.path)
+            assertEquals(key, JSONObject(close.body.readUtf8()).getString("request_key"))
+            assertEquals("/instant/orders/$id", server.takeRequest().path)
+            return delivery
+        }
+        // GET завершился, но ожидающий доступности экран отменён до публикации.
+        val received = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val boot = launch {
+            val delivery = recover(41, original)
+            received.complete(Unit)
+            kotlinx.coroutines.delay(Long.MAX_VALUE)
+            delivery.acknowledge()
+        }
+        kotlinx.coroutines.withTimeout(5000) { received.await() }
+        boot.cancel()
+        boot.join()
+        assertTrue(boot.isCancelled)
+        recover(41, original).acknowledge()
+        server.enqueue(expired(42))
+        ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).getOrThrow()
+        val next = JSONObject(server.takeRequest().body.readUtf8()).getString("request_key")
+        assertTrue(original != next)
+        first.acknowledge()
+        recover(42, next).acknowledge()
+        assertEquals(8, server.requestCount)
+    }
+
+    @Test
+    fun unresolvedTaxiAttempt_survivesAccountChange_andClosedDoesNotSubmitAgain() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).isFailure)
+        val key = JSONObject(server.takeRequest().body.readUtf8()).getString("request_key")
+        assertEquals("/instant/orders/close-attempt/v1", server.takeRequest().path)
+        ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
+        server.enqueue(json("""{"items":[]}"""))
+        assertNull(ApiClient.restoreTaxiOrder(ApiClient.queueSessionGeneration()).getOrThrow())
+        assertEquals("/instant/orders/mine", server.takeRequest().requestUrl!!.encodedPath)
+        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
+        server.enqueue(json("""{"status":"closed","order_id":null}"""))
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).isFailure)
+        val close = server.takeRequest()
+        assertEquals("/instant/orders/close-attempt/v1", close.path)
+        assertEquals(key, JSONObject(close.body.readUtf8()).getString("request_key"))
+        assertEquals(4, server.requestCount)
+    }
 
     // ---------------------------- Такси: оценка цены ----------------------------
 
@@ -122,7 +241,7 @@ class ApiClientTaxiCourierTest {
         ).getOrThrow()
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
-        assertEquals("/instant/orders", recorded.path)
+        assertEquals("/instant/orders/attempt/v1", recorded.path)
         val body = recorded.body.readUtf8()
         // В селе адрес «Ленина 12» без ориентира бесполезен — комментарий обязан доехать до водителя.
         assertTrue(body.contains("за магазином, синие ворота"))

@@ -69,16 +69,31 @@ class TaxiDriverCompletedInstrumentedTest {
         composeRule.onNodeWithText("Сменаны тамамлау").assertIsDisplayed()
     }
 
-    private fun render(language: AppLanguage = AppLanguage.Ru) {
+    @Test fun guestRuLight() = verifyGuest(AppLanguage.Ru, false)
+    @Test fun guestRuDark() = verifyGuest(AppLanguage.Ru, true)
+    @Test fun guestBaLight() = verifyGuest(AppLanguage.Ba, false)
+    @Test fun guestBaDark() = verifyGuest(AppLanguage.Ba, true)
+
+    private fun verifyGuest(language: AppLanguage, dark: Boolean) {
+        render(language, dark, guest = true)
+        val ru = language == AppLanguage.Ru
+        composeRule.onNodeWithText(if (ru) "Заказ для другого человека" else "Икенсе кеше өсөн заказ")
+            .performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(if (ru) "5 звёзд" else "5 йондоҙ").assertDoesNotExist()
+        composeRule.onNodeWithText(if (ru) "Отправить оценку" else "Баһаны ебәреү").assertDoesNotExist()
+        composeRule.onNodeWithText("620 ₽").performScrollTo().assertIsDisplayed()
+    }
+
+    private fun render(language: AppLanguage = AppLanguage.Ru, dark: Boolean = false, guest: Boolean = false) {
         composeRule.setContent {
-            YuldashTheme {
-                CompositionLocalProvider(LocalAppLanguage provides language) {
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                YuldashTheme(darkTheme = dark) {
                     TaxiDriverCompletedScreen(
-                        order = previewOrder(),
+                        order = previewOrder().copy(forOther = guest),
                         onReturnToLine = {},
                         onShiftFinished = {},
                         onOpenReceipt = {},
-                        rateOrder = { _, _, _ -> Result.success(Unit) },
+                        rateOrder = { _, _, _ -> check(!guest); Result.success(Unit) },
                         finishShift = { Result.success(Unit) },
                     )
                 }
@@ -125,6 +140,7 @@ class TaxiDriverCompletedInstrumentedTest {
         waitFeeRubPerMin = 5,
         noShowAt = null,
         cancelFeeNowKop = 0,
+        canRate = true, // Недавно завершённая обычная поездка.
         passengerRating = 4.9,
         passengerTrips = 38,
         driverName = "Ильдар",

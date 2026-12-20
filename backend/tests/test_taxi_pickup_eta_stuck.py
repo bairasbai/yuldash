@@ -38,7 +38,8 @@ def _order(passenger_id: int, driver_id: int, status=S.onboard) -> int:
 
 def test_estimate_reports_pickup_eta_separately(client, user_factory, monkeypatch):
     """«Через сколько приедет» и «сколько ехать» — разные числа, и оба честные."""
-    monkeypatch.setattr(isv, "nearby_drivers", lambda lat, lng, limit=8, **kw: [{"lat": lat, "lng": lng, "eta_min": 4}])
+    monkeypatch.setattr(isv, "nearby_drivers", lambda lat, lng, limit=8, **kw: [{"lat": lat, "lng": lng, "eta_min": 2}])
+    monkeypatch.setattr(isv, "nearby_pickup_eta_by_category", lambda *_: {"standard": 4})
     monkeypatch.setattr(
         pricing,
         "route_metrics",

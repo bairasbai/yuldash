@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @OptIn(ExperimentalTestApi::class)
 class AuditDelta02RestorationTest {
-    private fun order(role: String, status: String = "done") = InstantOrderDto(
+    private fun order(role: String, status: String = "done", canRate: Boolean = false) = InstantOrderDto(
         id = 7202,
         status = status,
         role = role,
@@ -54,6 +54,7 @@ class AuditDelta02RestorationTest {
         waitFeeRubPerMin = 5,
         noShowAt = null,
         cancelFeeNowKop = 0,
+        canRate = canRate,
         passengerRating = null,
         passengerTrips = 0,
         driverName = "Водитель",
@@ -135,7 +136,8 @@ class AuditDelta02RestorationTest {
         restoration.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 TaxiDriverCompletedScreen(
-                    order = order("driver"),
+                    // Завершённая обычная поездка, сервер подтвердил открытое окно оценки.
+                    order = order("driver", canRate = true),
                     onReturnToLine = {},
                     onShiftFinished = {},
                     onOpenReceipt = {},

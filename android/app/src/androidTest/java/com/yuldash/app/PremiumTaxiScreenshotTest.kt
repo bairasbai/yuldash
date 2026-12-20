@@ -2,6 +2,8 @@ package com.yuldash.app
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -16,6 +19,11 @@ import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.ApiClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import com.yuldash.app.ui.theme.YuldashTheme
 import org.junit.Rule
 import org.junit.Test
@@ -75,6 +83,62 @@ class PremiumTaxiScreenshotTest {
             onCancel = {},
             embedded = false,
         )
+    }
+
+    @Test
+    fun searchAndCancellationHistory() {
+        check(!BuildConfig.YULDASH_NATIVE_QA_PINNED_API)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                "/instant/orders/mine" -> MockResponse().setBody(
+                    """[{"id":71,"role":"passenger","status":"cancelled","from_text":"А","to_text":"Б",
+                       "cancel_fee_now_kop":12300,"cancel_fee_kop":7550,"paid":false}]"""
+                )
+                "/instant/nearby-drivers" -> MockResponse().setBody("""{"drivers":[]}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        val previous = ApiClient.testBaseUrl
+        val mode = mutableStateOf(Triple(AppLanguage.Ru, false, false))
+        try {
+            ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
+            composeRule.setContent {
+                val (language, dark, history) = mode.value
+                CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                    YuldashTheme(darkTheme = dark) {
+                        if (history) {
+                            MyTaxiTripsScreen(onBack = {}, onOpenReceipt = { error("Unexpected receipt") })
+                        } else {
+                            TaxiSearchingScreen(
+                                order = заказ("searching", "passenger"), onCancel = {}, embedded = false,
+                                mapContent = { androidx.compose.foundation.layout.Box(it) },
+                            )
+                        }
+                    }
+                }
+            }
+            for (language in AppLanguage.entries) for (dark in listOf(false, true)) {
+                for (history in listOf(false, true)) {
+                    composeRule.runOnIdle { mode.value = Triple(language, dark, history) }
+                    val label = when {
+                        history && language == AppLanguage.Ru -> "Плата за отмену: 75,50 ₽"
+                        history -> "Кире алыу өсөн түләү: 75,50 ₽"
+                        language == AppLanguage.Ru -> "Подбираем водителя"
+                        else -> "Йөрөтөүсе эҙләйбеҙ"
+                    }
+                    composeRule.waitUntil(15000) {
+                        composeRule.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    composeRule.onNodeWithText(label).assertIsDisplayed()
+                    снимок("sync-$language-$dark-$history")
+                }
+            }
+        } finally {
+            ApiClient.testBaseUrl = previous
+            server.shutdown()
+        }
     }
 
     @Test
@@ -149,6 +213,7 @@ class PremiumTaxiScreenshotTest {
         id = 90_001,
         status = status,
         role = role,
+        canRate = status == "done",
         fromLat = 52.5931,
         fromLng = 58.3186,
         toLat = 52.6076,

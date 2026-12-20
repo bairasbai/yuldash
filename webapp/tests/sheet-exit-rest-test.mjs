@@ -643,6 +643,22 @@ await test("причина отмены заказа: «Не отменять» 
   assert.ok(!x.leaving(), "отмена не ждёт движения: экран меняется сам");
 });
 
+for (const lang of ["ru", "ba"]) {
+  await test(`такси ${lang}: при неизвестном исходе отмены старая плата и причины скрыты`, async () => {
+    reset();
+    h.lang = lang;
+    const x = open(Taxi.CancelSheet, {
+      retryRead: true, feeKop: 12043, details: "OLD FEE DETAILS",
+      busy: false, reason: "plans", onPick() {}, onConfirm: () => h.calls.push(["check"]),
+    });
+    assert.doesNotMatch(text(x.s.tree), /120,43|OLD FEE DETAILS|Переведи|күсер/);
+    assert.ok(!flat(x.s.tree).some(n => n.props?.className === "reason-list"));
+    assert.ok(x.button(lang === "ru" ? "Закрыть" : "Ябыу"));
+    x.button(lang === "ru" ? "Проверить заказ" : "Заказды тикшереү").props.onClick();
+    assert.equal(called("check").length, 1);
+  });
+}
+
 await test("код вручения: верный код уходит один раз; «Отмена» уводит шторку, не отправляя код", async () => {
   reset();
   const x = open(Parcel.CodeDialog, { busy: false, error: null, onSubmit: (code) => h.calls.push(["code", code]) });

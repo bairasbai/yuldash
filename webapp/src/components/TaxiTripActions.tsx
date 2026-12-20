@@ -727,20 +727,23 @@ export function WinterCheckAnswer({ orderId, onDone }: { orderId: number; onDone
  * Раньше отказ был мгновенным и окончательным: человек получал «никого нет» за две
  * секунды и уходил к конкуренту. Теперь заказ встаёт в очередь, а поиск продолжается сам.
  */
-export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
-  order: InstantOrder; onWaiting: () => void; onCancelled: () => void; onNewOrder: () => void;
+export function WaitForCarCard({ order, waiting, onWaiting, onCancelled, onNewOrder }: {
+  order: InstantOrder; waiting: boolean; onWaiting: (confirmedUntil?: string) => void; onCancelled: () => void; onNewOrder: () => void;
 }) {
   const { appText } = useLang();
   const [busy, setBusy] = useBusy();
   const [note, setNote] = useState("");
   const [generation] = useState(getSessionGeneration);
-  const [waitUntil, setWaitUntil] = useState(order.wait_until);
+  const [waitAck, setWaitAck] = useState<{ orderId: number; until: string } | null>(null);
   const inFlight = useRef(false);
-  useEffect(() => { setWaitUntil(order.wait_until); }, [order.wait_until]);
-  const waiting = serverMs(waitUntil) > Date.now();
+  const confirmation = waiting && waitAck?.orderId === order.id && serverMs(waitAck.until) === serverMs(order.wait_until)
+    ? appText("Ожидание подтверждено.", "Көтөү раҫланды.")
+    : "";
+  const status = note || confirmation;
 
   async function stopWaiting(after: () => void) {
     if (inFlight.current) return;
+    setWaitAck(null);
     inFlight.current = true;
     setBusy(true);
     setNote("");
@@ -754,7 +757,6 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
         onWaiting();
         return;
       }
-      setWaitUntil(null);
       after();
     } catch {
       if (generation !== getSessionGeneration()) return;
@@ -769,14 +771,15 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
 
   async function wait() {
     if (inFlight.current) return;
+    setWaitAck(null);
     inFlight.current = true;
     setBusy(true);
     setNote("");
     try {
       const result = await waitForDriver(order.id);
-      setWaitUntil(result.wait_until);
-      setNote(appText(`Ждём машину ещё ${result.wait_minutes} минут.`, `Машинаны тағы ${result.wait_minutes} минут көтәбеҙ.`));
-      onWaiting();
+      if (generation !== getSessionGeneration()) return;
+      setWaitAck({ orderId: order.id, until: result.wait_until });
+      onWaiting(result.wait_until);
     } catch {
       setNote(appText("Не получилось встать в очередь. Попробуй ещё раз.", "Сиратҡа баҫып булманы. Тағы ҡабатла."));
     } finally {
@@ -809,9 +812,9 @@ export function WaitForCarCard({ order, onWaiting, onCancelled, onNewOrder }: {
         if (waiting) return stopWaiting(onNewOrder);
         onNewOrder();
       }}>{appText("Попробовать снова", "Ҡабат ҡарау")}</button>
-      {note && (
+      {status && (
         <div className="notice" role="status">
-          {note}
+          {status}
         </div>
       )}
     </div>

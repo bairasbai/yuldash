@@ -244,14 +244,13 @@ private fun TaxiReceiptTopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
     )
 }
 
-
-// ─────────────────── Карточка чека ───────────────────
-
 @Composable
 private fun TaxiReceiptCard(r: InstantReceiptDto, generation: Long, isCurrentParent: () -> Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TaxiReceiptDocument(r, modifier = Modifier.appearIn(0))
-        TaxiReceiptCompactRating(r, generation, isCurrentParent, modifier = Modifier.appearIn(1))
+        if (r.ratingAllowed) {
+            TaxiReceiptCompactRating(r, generation, isCurrentParent, modifier = Modifier.appearIn(1))
+        }
     }
 }
 
@@ -579,7 +578,7 @@ private fun TaxiReceiptBreakdown(r: InstantReceiptDto) {
                 appText("Дорога водителя к тебе, ~$km км", "Йөрөтөүсенең һиңә тиклем юлы, ~$km км"),
                 "+" + kopToRub(r.pickupFeeKop), CanonGreen2,
                 hint = if (r.pickupEnroute)
-                    appText("Ему было по пути — вдвое дешевле", "Уға юл ыңғайы ине — ике тапҡыр арзаныраҡ")
+                    appText("Водителю было по пути", "Йөрөтөүсегә юл ыңғайы ине")
                 else appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара"),
             )
         }
