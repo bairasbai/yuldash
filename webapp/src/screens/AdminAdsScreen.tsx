@@ -9,7 +9,7 @@
 //  Зеркало AdminAdsScreen.kt: строка «Founder N/M» + «Создать», форма-карточка CreateAdForm,
 //  карточки AdAdminCard (пилюля статуса, «Нет erid», места · до · показы · клики, кнопки в ряд).
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -29,6 +29,7 @@ import {
 import { SubHeader } from "./ConsentsScreen";
 import { AdminFilterChips, ListedError } from "../components/adminUi";
 import { IconCheck } from "../components/Icons";
+import { parseWholeRubles } from "../utils/format";
 
 type State = "loading" | "error" | "ready";
 
@@ -353,15 +354,20 @@ function CreateAdForm({ founderFull, edit, onDone }: { founderFull: boolean; edi
   const [target, setTarget] = useState(edit?.target ?? "");
   const [city, setCity] = useState(edit?.cities.join(",") ?? "");
   const [price, setPrice] = useState("");
+  const priceErrorId = useId();
+  const priceDigits = price.trim();
+  const priceRubles = edit || !priceDigits ? 0
+    : priceDigits.length <= 7 ? parseWholeRubles(priceDigits, 9_999_999) : null;
   const [plan, setPlan] = useState<"founder" | "standard" | "premium">((edit?.plan as "founder" | "standard" | "premium") || "standard");
   const [places, setPlaces] = useState<string[]>(edit?.placements ?? []);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  const canSave = !!partner.trim() && !!title.trim() && text.trim().length >= 3 && !!erid.trim() && !sending;
+  const canSave = !!partner.trim() && !!title.trim() && text.trim().length >= 3 &&
+    !!erid.trim() && priceRubles !== null && !sending;
 
   async function submit() {
-    if (!canSave) return;
+    if (!canSave || priceRubles === null) return;
     setSending(true);
     setErr(null);
     const body: AdminAdInput = {
@@ -378,7 +384,7 @@ function CreateAdForm({ founderFull, edit, onDone }: { founderFull: boolean; edi
     };
     try {
       if (edit) await adminUpdateAd(edit.id, body);
-      else await adminCreateAd({ ...body, price: Number(price) || 0 });
+      else await adminCreateAd({ ...body, price: priceRubles });
       onDone();
     } catch (e) {
       setErr(e instanceof ApiError && e.message ? e.message : appText("Не удалось сохранить", "Һаҡлап булманы"));
@@ -428,8 +434,20 @@ function CreateAdForm({ founderFull, edit, onDone }: { founderFull: boolean; edi
       {!edit && (
         <label className="field">
           <span className="field__label">{appText("Цена партнёру, ₽ (0 — без оплаты)", "Партнёр хаҡы, ₽ (0 — түләүһеҙ)")}</span>
-          <input className="field__input" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value.replace(/\D/g, "").slice(0, 7))} />
+          <input
+            className="field__input"
+            inputMode="numeric"
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            aria-invalid={priceRubles === null}
+            aria-describedby={priceRubles === null ? priceErrorId : undefined}
+          />
         </label>
+      )}
+      {priceRubles === null && (
+        <p id={priceErrorId} className="auth__error" role="alert">
+          {appText("Введи цену целыми рублями, до семи цифр.", "Хаҡты бөтөн һум менән, ете цифрға тиклем индер.")}
+        </p>
       )}
 
       <span className="ads-form__label">{appText("Тариф", "Тариф")}</span>
