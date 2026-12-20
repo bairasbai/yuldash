@@ -37,6 +37,44 @@ from test_api import _ride
 КОРЕНЬ = pathlib.Path(__file__).resolve().parents[1] / "app" / "routers"
 
 
+@pytest.mark.parametrize(
+    ("outcome", "code", "reason"),
+    [(False, 1008, "Access ended"), (RuntimeError("test access data unavailable"), 1011, "Access check failed")],
+)
+def test_watch_ws_access_unsubscribes_before_close(monkeypatch, outcome, code, reason):
+    import asyncio
+    from contextlib import nullcontext
+
+    from app import ws_guard
+
+    events = []
+    permissions = iter((True, outcome))
+
+    def check_permission(_session):
+        events.append("check")
+        result = next(permissions, True)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    class WebSocketStub:
+        async def close(self, *, code, reason):
+            events.append(("close", code, reason))
+
+    monkeypatch.setattr(ws_guard, "Session", lambda _engine: nullcontext())
+    monkeypatch.setattr(ws_guard, "authenticate_ws", lambda _token, _session: None)
+
+    async def run_check():
+        watcher = await ws_guard.watch_ws_access(
+            WebSocketStub(), "fixture", check_permission,
+            on_close=lambda: events.append("unsubscribe"), interval=0,
+        )
+        await asyncio.wait_for(watcher, timeout=1)
+
+    asyncio.run(run_check())
+    assert events == ["check", "check", "unsubscribe", ("close", code, reason)]
+
+
 # ------------------------------ живые проверки ------------------------------
 @pytest.fixture
 def чужая_поездка(client, user_factory):

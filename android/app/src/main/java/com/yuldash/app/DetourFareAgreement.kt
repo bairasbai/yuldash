@@ -29,6 +29,8 @@ import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.DetourFareAgreement
 import com.yuldash.app.data.DetourFareBreakdown
 import com.yuldash.app.data.DetourFareReceipt
+import com.yuldash.app.data.acceptDetourFareAgreement
+import com.yuldash.app.data.getDetourFareAgreement
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive

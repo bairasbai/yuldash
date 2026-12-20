@@ -30,6 +30,20 @@ data class DetourFareReceipt(
 
 internal data class DetourFareAgreement(val quote: DetourFareQuote?, val receipt: DetourFareReceipt?)
 
+internal suspend fun ApiClient.getDetourFareAgreement(bookingId: Int, generation: Long): Result<DetourFareAgreement> =
+    detourFareRequest(bookingId, generation).mapCatching(::parseDetourFareAgreement)
+
+internal suspend fun ApiClient.acceptDetourFareAgreement(
+    bookingId: Int,
+    version: String,
+    generation: Long,
+): Result<DetourFareAgreement> =
+    detourFareRequest(bookingId, generation, JSONObject().put("version", version)).mapCatching { body ->
+        parseDetourFareAgreement(body).also { agreement ->
+            require(agreement.quote?.fare?.version == version || agreement.receipt?.fare?.version == version)
+        }
+    }
+
 private fun JSONObject.wholeNumber(key: String): Long = when (val value = get(key)) {
     is Int -> value.toLong()
     is Long -> value
