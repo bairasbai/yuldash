@@ -18,6 +18,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,6 +127,83 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
         assertEquals("Old timers must not revive a terminal subscription", 2, factory.connections.size)
         assertEquals(1, terminated)
     }
+
+    @Test
+    fun locationWaitsForAuthenticationOnEveryConnection() {
+        socket.connect()
+        assertFalse(socket.sendLoc(54.0, 56.0))
+        assertTrue(factory.latest.sent.isEmpty())
+        factory.latest.open()
+        assertFalse(socket.sendLoc(54.0, 56.0, null) { false })
+        assertEquals(listOf("auth"), factory.latest.sent.map { JSONObject(it).getString("type") })
+        assertTrue(socket.sendLoc(54.0, 56.0))
+        assertEquals(listOf("auth", "loc"), factory.latest.sent.map { JSONObject(it).getString("type") })
+
+        networkReturned()
+        assertFalse(socket.sendLoc(54.1, 56.1))
+        assertTrue(factory.latest.sent.isEmpty())
+        factory.latest.open()
+        assertTrue(socket.sendLoc(54.1, 56.1))
+        assertEquals(listOf("auth", "loc"), factory.latest.sent.map { JSONObject(it).getString("type") })
+    }
+
+    @Test
+    fun taxiReconnectCannotAuthenticateTheOldTripWithAReplacementSession() {
+        assumeTrue(channel == "taxi")
+        socket = newBoundTaxiSocket()
+        socket.connect()
+        factory.latest.open()
+        assertTrue(socket.sendLoc(54.0, 56.0))
+
+        networkReturned()
+        val pending = factory.latest
+        assertEquals(2, factory.connections.size)
+        ApiClient.saveToken("local-replacement-location-owner")
+        pending.open()
+        assertTrue("A stale channel must stay unauthenticated", pending.sent.isEmpty())
+        assertFalse(socket.sendLoc(54.1, 56.1))
+        networkReturned()
+        assertEquals("A stale channel must not reconnect", 2, factory.connections.size)
+    }
+
+    @Test
+    fun authorizedTaxiSocketStopsSendingWhenItsSessionChanges() {
+        assumeTrue(channel == "taxi")
+        socket = newBoundTaxiSocket()
+        socket.connect()
+        factory.latest.open()
+        assertTrue(socket.sendLoc(54.0, 56.0))
+
+        ApiClient.saveToken("local-replacement-location-owner")
+        assertFalse(socket.sendLoc(54.1, 56.1, null) { error("A stale socket must not reach the location guard") })
+        assertEquals(listOf("auth", "loc"), factory.latest.sent.map { JSONObject(it).getString("type") })
+    }
+
+    @Test
+    fun driverTransportCancelsQueuedFramesWhenReplacedOrClosed() {
+        assumeTrue(channel == "taxi")
+        socket = newBoundTaxiSocket()
+        socket.connect()
+        val replaced = factory.latest
+        replaced.open()
+        assertTrue(socket.sendLoc(54.0, 56.0))
+
+        networkReturned()
+        assertTrue("Reconnect must cancel the old driver's queue", replaced.canceled)
+        val current = factory.latest
+        current.open()
+        assertTrue(socket.sendLoc(54.1, 56.1))
+
+        socket.close()
+        assertTrue("Stopping tracking must cancel the driver's queue", current.canceled)
+        assertFalse(socket.sendLoc(54.1, 56.1))
+    }
+
+    private fun newBoundTaxiSocket() = InstantLocationSocket(
+        orderId = 42, onPeer = {}, socketFactory = factory,
+        ownerGeneration = ApiClient.queueSessionGeneration(),
+        scheduleTask = { task, _, _ -> scheduled.addLast(task) },
+    )
 
     @Test
     fun temporaryNetworkFailureStillReconnectsWhenNetworkReturns() {
@@ -272,6 +350,8 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
     ) : WebSocket {
         val sent = mutableListOf<String>()
         private var closed = false
+        var canceled = false
+            private set
         fun open() {
             listener.onOpen(this, Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(101).message("Switching Protocols").build())
@@ -292,6 +372,9 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
             closed = true
             return true
         }
-        override fun cancel() { closed = true }
+        override fun cancel() {
+            canceled = true
+            closed = true
+        }
     }
 }
