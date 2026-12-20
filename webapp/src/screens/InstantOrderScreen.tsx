@@ -57,6 +57,7 @@ import ShareTripCard from "../components/ShareTripCard";
 import TaxiTripActions, { WaitForCarCard } from "../components/TaxiTripActions";
 import PriceComplaint from "../components/PriceComplaint";
 import PriceFactors from "../components/PriceFactors";
+import TaxiPriceConsent from "../components/TaxiPriceConsent";
 import PayMethodPicker, { PAY_METHODS_OPEN, rememberedPayMethod } from "../components/PayMethodPicker";
 import { TaxiOptions, TaxiRoundTrip, TaxiStops, type OrderStop } from "../components/TaxiOrderExtras";
 import WaitlistForm from "../components/WaitlistForm";
@@ -492,6 +493,7 @@ export function ComposeView({
     input: EstimateInput; result: EstimateResult | null;
   } | null>(null);
   const [quoteRetry, setQuoteRetry] = useState(0);
+  const [changedQuote, setChangedQuote] = useState<EstimateInput | null>(null);
   // Положение шторки: пока нет назначения — развёрнута (адреса и подсказки), после выбора —
   // наполовину: карта важнее длинной формы. Тронул руками — больше не переключаем сами.
   const [sheetStop, setSheetStop] = useState<TaxiSheetStop>("full");
@@ -600,6 +602,7 @@ export function ComposeView({
 
   const currentQuote = quote?.input === quoteInput ? quote : null;
   const estimate = currentQuote?.result ?? null;
+  const payable = estimate?.price_with_discount ?? estimate?.price;
   const estimating = !!quoteInput && !currentQuote;
 
   useEffect(() => {
@@ -610,7 +613,10 @@ export function ComposeView({
     instantEstimate(quoteInput)
       .then((result) => {
         if (!alive) return;
-        if (!result || !Number.isFinite(result.price) || result.price < 0) {
+        const amount = result?.price_with_discount ?? result?.price;
+        if (!result || !Number.isSafeInteger(result.price) || !Number.isSafeInteger(amount)
+          || amount < 0 || amount > result.price || !Number.isSafeInteger(amount * 100)
+          || ((result.promo_discount_kop ?? 0) > 0 && result.price_with_discount == null)) {
           throw new Error("Missing taxi estimate price");
         }
         setQuote({ input: quoteInput, result });
@@ -644,7 +650,7 @@ export function ComposeView({
 
   function priceFor(cat: TaxiCategory): number | null {
     const opt = estimate?.options?.find((o) => o.category === cat);
-    return opt ? opt.price : cat === category ? estimate?.price ?? null : null;
+    return cat === category ? payable ?? null : opt?.price ?? null;
   }
 
   // «Подача уточняется» может быть частью успешного ответа; отсутствие цены — нет.
@@ -652,19 +658,21 @@ export function ComposeView({
   const canOrder = !!estimate && !classClosed(category) && !busy && (!roundTrip || estimate.round_trip_available === true);
 
   async function order() {
-    if (!canOrder || !quoteInput || submitting.current) return;
+    if (!canOrder || !quoteInput || payable == null || submitting.current) return;
     if (when === "later" && !(scheduledMs > Date.now())) {
       setSchedAt("");
       return;
     }
     if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
     submitting.current = true;
+    setChangedQuote(null);
     setBusy(true);
     setError(null);
     // Начало заказа такси — без координат/адресов, только безопасный контекст.
     track("taxi_order_start", { category, when });
     const body = {
       ...quoteInput,
+      max_price_kop: payable * 100,
       // «Как меня найти» и «для кого» уходят вместе с заказом: чат откроется
       // только после того, как водитель примет, — до этого сказать нечего.
       comment: comment.trim() || undefined,
@@ -696,6 +704,13 @@ export function ComposeView({
         return;
       }
       submitting.current = false;
+      if (e instanceof ApiError && e.status === 409 && e.code === "price_changed") {
+        setChangedQuote(quoteInput);
+        setQuote(null);
+        setQuoteRetry(n => n + 1);
+        setBusy(false);
+        return;
+      }
       setError(
         e instanceof ApiError && e.message
           ? e.message
@@ -822,12 +837,14 @@ export function ComposeView({
                     {closed ? appText("Недоступно", "Әлегә юҡ") : estimating && price == null
                       ? "…"
                       : price != null
-                        ? priceLabel(price, ru)
+                        ? kopExactLabel(price * 100)
                         : "—"}
                   </span>
                   {/* Чем классы отличаются — иначе выбор между ними вслепую */}
                   <span className="taxi-class__hint">
-                    {cat === "standard"
+                    {!active && !closed && (estimate?.promo_discount_kop ?? 0) > 0
+                      ? appText("до скидки", "ташламаға тиклем")
+                      : cat === "standard"
                       ? appText("обычная машина", "ғәҙәти машина")
                       : appText("новее и просторнее", "яңыраҡ һәм киңерәк")}
                   </span>
@@ -915,7 +932,7 @@ export function ComposeView({
           <div className="promo-hit__head">
             <span className="promo-hit__title">{appText("Промокод сработал", "Промокод эшләне")}</span>
             <span className="promo-hit__sum">
-              −{Math.round((estimate.promo_discount_kop ?? 0) / 100)} ₽
+              −{kopExactLabel(estimate.promo_discount_kop ?? 0)}
             </span>
           </div>
           {estimate.promo_code && (
@@ -1216,6 +1233,10 @@ export function ComposeView({
         footer={
           to ? (
             <>
+              {changedQuote && changedQuote === quoteInput && <div className="auth__error" role="alert">
+                {appText("Цена изменилась. Проверь новую сумму и нажми «Заказать» ещё раз.",
+                  "Хаҡ үҙгәрҙе. Яңы сумманы тикшер ҙә «Заказ итеү»гә тағы баҫ.")}
+              </div>}
               {error && <div className="auth__error" role="alert">{error}</div>}
               {currentQuote?.result === null && (
                 <button type="button" className="btn-soft" onClick={() => {
@@ -1246,8 +1267,8 @@ export function ComposeView({
                     ? appText("Отправляем…", "Ебәрәбеҙ…")
                     : estimating
                       ? appText("Считаем цену…", "Хаҡты иҫәпләйбеҙ…")
-                      : estimate
-                        ? appText(`Заказать · ≈ ${priceLabel(estimate.price, ru)}`, `≈ ${priceLabel(estimate.price, ru)} — заказ итеү`)
+                      : payable != null
+                        ? appText(`Заказать · до ${kopExactLabel(payable * 100)}`, `${kopExactLabel(payable * 100)} тиклем — заказ итеү`)
                         : when === "later" && !scheduledAt
                           ? appText("Выбери время подачи", "Килеү ваҡытын һайла")
                           : appText("Заказать", "Заказ итеү")}
@@ -1429,7 +1450,7 @@ function PlacePicker({
 // ================================================================
 //  Отслеживание заказа: поиск → водитель едет → в пути → завершено.
 // ================================================================
-function TrackingView({
+export function TrackingView({
   order,
   onSafety,
   from,
@@ -1459,9 +1480,13 @@ function TrackingView({
 
   const s = order.status;
   const hasRecordedWait = s === "onboard" && order.waiting_fee_kop > 0;
-  const discountedRideOnly = hasRecordedWait && order.promo_discount_kop > 0
+  const discountedRideOnly = order.promo_discount_kop > 0
     && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
+  const approved = order.role === "passenger" && order.price_consent_approved_kop != null
+    && Number.isSafeInteger(order.price_consent_approved_kop) && order.price_consent_approved_kop > 0
+    ? kopExactLabel(order.price_consent_approved_kop) : null;
+  const canSuggest = searching && !order.price_consent && !approved;
   const enRoute = s === "accepted" || s === "arriving";
   const unlocked = isUnlocked(s);
 
@@ -1472,7 +1497,7 @@ function TrackingView({
   // Пока ищем — спрашиваем сервер, есть ли что предложить в соседнем класcе.
   // Сервер сам решает, когда пора (after_sec); молчаливой подмены класса нет.
   useEffect(() => {
-    if (!searching) {
+    if (!canSuggest) {
       setAlts(null);
       return;
     }
@@ -1496,10 +1521,10 @@ function TrackingView({
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [searching, order.id]);
+  }, [canSuggest, order.id]);
 
   async function pickAlternative(category: string) {
-    if (altBusy) return;
+    if (altBusy || !canSuggest) return;
     setAltBusy(true);
     try {
       await addAlternative(order.id, category);
@@ -1545,6 +1570,14 @@ function TrackingView({
           }
           body={
             <div className="taxi-search">
+              {order.price_consent ? (
+                <TaxiPriceConsent key={order.price_consent.id} order={order} generation={generation}
+                  disabled={cancellation.busy || !!cancellation.sheet} refresh={onRefresh} />
+              ) : approved ? (
+                <p className="taxi-search__note" role="status">
+                  {appText(`Подтверждено до ${approved}, ждём водителя`, `${approved} тиклем раҫланды, йөрөтөүсене көтәбеҙ`)}
+                </p>
+              ) : <>
               <p>{appText("Подбираем водителя", "Йөрөтөүсе эҙләйбеҙ")}</p>
               <div className="taxi-search__bar" aria-hidden><span /></div>
               {/* Заказ вернулся в поиск после того, как назначенный водитель отменил. Без этой
@@ -1560,23 +1593,25 @@ function TrackingView({
                 </div>
               )}
               <div className="taxi-fare-line">
-                <span>{appText("Примерная цена", "Яҡынса хаҡ")}</span>
-                <b>{priceLabel(order.price_estimate, ru)}</b>
+                <span>{appText("Цена поездки", "Сәфәр хаҡы")}</span>
+                <b>{Number.isSafeInteger(order.passenger_price_kop)
+                  ? kopExactLabel(order.passenger_price_kop) : priceLabel(order.price_estimate, ru)}</b>
               </div>
+              </>}
             </div>
           }
           extra={
             /* Никого в выбранном классе — предлагаем соседний. Решает пассажир, цену видит заранее. */
-            alts && alts.length > 0 ? (
+            canSuggest && alts && alts.length > 0 ? (
           <div className="act-card act-card--warn">
             <div className="act-card__title">
               <IconCar size={18} /> {appText("В твоём классе пока никого", "Һайлаған класта әлегә бер кем юҡ")}
             </div>
             <p className="act-card__text">
-              {appText(
-                "Можем поискать шире. Цену увидишь до согласия — заплатишь ровно её.",
-                "Киңерәк эҙләй алабыҙ. Хаҡты алдан күрәһең — шуны ғына түләйһең."
-              )}
+              {order.promo_discount_kop > 0
+                ? appText("Указана цена до скидки. При смене класса скидку пересчитаем.",
+                    "Хаҡ ташламаға тиклем күрһәтелгән. Класты алмаштырғанда ташламаны яңынан иҫәпләйбеҙ.")
+                : appText("Можем поискать машину и в другом классе.", "Башҡа класта ла машина эҙләй алабыҙ.")}
             </p>
             {alts.map((o) => (
               <button
@@ -1588,7 +1623,7 @@ function TrackingView({
                 disabled={altBusy}
               >
                 {categoryLabel(o.category, appText)} · {priceLabel(o.price, ru)}
-                {o.price_diff !== 0 && (
+                {!(order.promo_discount_kop > 0) && o.price_diff !== 0 && (
                   <span className="money-row__op">
                     {" "}
                     {o.price_diff > 0

@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.confirmTaxiPrice
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.ScheduledOrdersDto
@@ -83,7 +84,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
 
     suspend fun refresh(generation: Long) {
         if (generation != ApiClient.queueSessionGeneration()) return
-        val scheduled = ApiClient.getScheduledOrders()
+        val scheduled = ApiClient.getScheduledOrders(generation)
         coroutineContext.ensureActive()
         if (generation != ApiClient.queueSessionGeneration()) return
         val loaded = scheduled.getOrNull()
@@ -104,7 +105,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                 shouldShowActivatedScheduled(it.status, it.scheduledAt, it.waitUntil)
             }
             data = mergeScheduledOrders(loaded, already, data.activated)
-            if (loaded.scheduled.none { it.id == actionNote?.first }) actionNote = null
+            if (loaded.scheduled.none { it.id == actionNote?.first && it.priceConsent == null }) actionNote = null
             stale = already == null
         } else {
             stale = true
@@ -144,13 +145,41 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
     }
 
     val pendingNote = appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.")
+    val checkConsent = taxiConsentCheckMessage()
+    fun confirm(snapshot: InstantOrderDto) {
+        fun current() = ApiClient.isCurrentSession(session) && !stale && snapshot.priceConsent != null &&
+            data.scheduled.any { it.id == snapshot.id && it.priceConsent == snapshot.priceConsent }
+        if (busyId != 0 || !current() || cancelTarget != null) return
+        actionNote = null
+        busyId = snapshot.id
+        scope.launch {
+            try {
+                if (!current()) return@launch
+                val result = confirmTaxiPrice(snapshot, session)
+                if (!isActive || !current()) return@launch
+                result.onSuccess { updated ->
+                    if (updated.status == "scheduled") {
+                        data = data.copy(scheduled = data.scheduled.map { if (it.id == updated.id) updated else it })
+                    } else if (updated.isSearching || updated.isActive) onActivated()
+                }.onFailure {
+                    stale = true
+                    actionNote = snapshot.id to checkConsent
+                }
+            } finally {
+                resumePollAt = 0L
+                busyId = 0
+                reload++
+            }
+        }
+    }
     fun activate(id: Int) {
         if (busyId != 0 || !ApiClient.isCurrentSession(session)) return
+        if (data.scheduled.none { it.id == id && it.priceConsent == null }) return
         actionNote = null
         busyId = id
         scope.launch {
             val generation = session
-            val result = ApiClient.activateScheduledOrder(id)
+            val result = ApiClient.activateScheduledOrder(id, generation)
             if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
             // GET списка тоже запускает поиск. После отказа даём маршруту время восстановиться.
             if (result.getOrNull()?.status == "scheduled" ||
@@ -158,7 +187,10 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
             ) resumePollAt = android.os.SystemClock.elapsedRealtime() + 30_000L
             busyId = 0
             result.onSuccess {
-                if (it.status == "scheduled") actionNote = id to pendingNote
+                if (it.priceConsent != null && it.status == "scheduled") {
+                    data = data.copy(scheduled = data.scheduled.map { row -> if (row.id == id) it else row })
+                    resumePollAt = 0L
+                } else if (it.status == "scheduled") actionNote = id to pendingNote
                 else onActivated()
             }.onFailure { actionNote = id to serverSaid(it, actionError) }
         }
@@ -169,7 +201,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
         busyId = id
         scope.launch {
             val generation = session
-            val result = ApiClient.cancelScheduledOrder(id)
+            val result = ApiClient.cancelScheduledOrder(id, generation)
             if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
             resumePollAt = 0L
             result
@@ -264,6 +296,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: () -> Unit) 
                                 actionNote = actionNote?.takeIf { it.first == order.id }?.second,
                                 anyBusy = busyId != 0,
                                 onActivate = { activate(order.id) },
+                                consentEnabled = !stale,
+                                onConsent = { confirm(order) },
                                 onCancel = { cancelTarget = order },
                             )
                         }
@@ -342,6 +376,8 @@ private fun ScheduledOrderCard(
     actionNote: String?,
     anyBusy: Boolean,
     onActivate: () -> Unit,
+    consentEnabled: Boolean,
+    onConsent: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val minutes = scheduledMinutesUntil(order.scheduledAt, nowMs)
@@ -363,15 +399,18 @@ private fun ScheduledOrderCard(
             }
             if (actionNote != null) {
                 Text(actionNote, color = CanonText)
-            } else if (minutes == 0L) {
+            } else if (minutes == 0L && order.priceConsent == null) {
                 Text(appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған."), color = CanonMuted)
             }
-            if (order.priceEstimate > 0) {
-                Text(appText("≈ ${order.priceEstimate} ₽ · цену уточним при подаче", "≈ ${order.priceEstimate} ₽ · хаҡты килгәндә асыҡлайбыҙ"),
+            if (order.priceConsent != null) {
+                TaxiPriceConsentBlock(order.priceConsent, busy, consentEnabled && !anyBusy, onConsent)
+            } else if (order.priceEstimate > 0) {
+                val total = formatTaxiKop(order.passengerPayKop)
+                Text(appText("К оплате $total", "Түләүгә $total"),
                     color = CanonMuted, fontSize = 14.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppButton(
+                if (order.priceConsent == null) AppButton(
                     text = appText("Начать поиск сейчас", "Хәҙер эҙләргә"),
                     onClick = onActivate,
                     enabled = !anyBusy,
@@ -410,7 +449,11 @@ private fun ActivatedOrderCard(order: InstantOrderDto, stale: Boolean, onOpen: (
             Box(Modifier.size(10.dp).alpha(a).background(CanonBg, CircleShape))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(if (stale) appText("Проверить заказ", "Заказды тикшерергә") else activatedScheduledTitle(order.status),
+                Text(when {
+                    stale -> appText("Проверить заказ", "Заказды тикшерергә")
+                    order.priceConsent != null -> appText("Проверить новую цену", "Яңы хаҡты тикшерергә")
+                    else -> activatedScheduledTitle(order.status)
+                },
                     color = CanonBg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("${order.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${order.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}",
                     color = CanonBg.copy(alpha = 0.9f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

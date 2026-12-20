@@ -55,6 +55,53 @@ def test_scheduled_order_activates_by_itself(client, user_factory, monkeypatch):
     assert _get(oid).status != S.scheduled
 
 
+def test_due_orders_interleave_and_stop_before_next_slow_calculation(client, user_factory, monkeypatch):
+    owner = user_factory("TwoLanes")["id"]
+    due = utcnow() - timedelta(minutes=5)
+    attempts = []
+    clock = [0]
+
+    def deferred(session, order, *, on_started, background):
+        assert background
+        attempts.append(order.id)
+        clock[0] += 30
+        return order
+
+    monkeypatch.setattr(tw, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tw.isv, "activate_scheduled", deferred)
+    with Session(engine) as session:
+        orders = [
+            M.InstantOrder(passenger_id=owner, status=S.scheduled, round_trip=i < 2,
+                           scheduled_at=due + timedelta(seconds=i), from_lat=52.59, from_lng=58.31,
+                           to_lat=52.60, to_lng=58.32, from_text="А", to_text="Б", price_estimate=200)
+            for i in range(3)
+        ]
+        session.add_all(orders)
+        session.flush()
+        first, second, ready = [o.id for o in orders]
+        assert tw.activate_due_scheduled(session, dry_run=True) == [first, ready, second]
+        assert tw.activate_due_scheduled(session) == []
+    assert attempts == [first, ready]
+
+
+def test_failed_returns_do_not_fill_next_batch(client, user_factory):
+    owner = user_factory("ReturnQueue")["id"]
+    due = utcnow() - timedelta(hours=1)
+    with Session(engine) as session:
+        orders = [M.InstantOrder(passenger_id=owner, status=S.scheduled, round_trip=True,
+                                 scheduled_at=due + timedelta(seconds=i), from_lat=52.59, from_lng=58.31,
+                                 to_lat=52.60, to_lng=58.32, from_text="А", to_text="Б", price_estimate=200)
+                  for i in range(201)]
+        session.add_all(orders)
+        session.flush()
+        last = orders[-1].id
+        assert last not in tw.activate_due_scheduled(session, dry_run=True)
+        for row in orders[:-1]:
+            row.search_round = 1
+        session.flush()
+        assert tw.activate_due_scheduled(session, dry_run=True)[0] == last
+
+
 def test_busy_passenger_cannot_fill_entire_scheduled_batch(client, user_factory):
     busy = user_factory("BusyScheduled")["id"]
     free = user_factory("ReadyScheduled")["id"]
@@ -240,6 +287,28 @@ def test_wait_retry_time_boundary(client, user_factory, monkeypatch, age, remain
         assert not s.get(M.InstantOrder, oid).retry_count
         s.get(M.InstantOrder, oid).wait_until = None
         s.commit()
+
+
+def test_wait_extended_after_batch_selection_survives(client, user_factory, monkeypatch):
+    pax = user_factory("WaitExtended")
+    oid = _order(pax["id"], status=S.expired, wait_until=utcnow() - timedelta(minutes=1))
+    with Session(engine) as s:
+        execute = s.exec
+        stale = execute(select(M.InstantOrder).where(M.InstantOrder.id == oid)).one()
+        stale.wait_until = utcnow() + timedelta(minutes=5)
+        s.commit()
+
+        class Batch:
+            def all(self):
+                return [stale]
+
+        def first_batch(*args, **kwargs):
+            monkeypatch.setattr(s, "exec", execute)
+            return Batch()
+
+        monkeypatch.setattr(s, "exec", first_batch)
+        assert oid not in tw.finish_expired_waits(s)
+    assert _get(oid).wait_until is not None
 
 
 def test_wait_expires_with_honest_message(client, user_factory):

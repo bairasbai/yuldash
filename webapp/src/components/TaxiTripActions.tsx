@@ -19,10 +19,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
+import { kopExactLabel } from "../utils/format";
 import {
   changeDestination,
   imComing,
   previewDestination,
+  previewWaypoints,
   setPaymentMethod,
   setWaypoints,
   waitForDriver,
@@ -150,9 +152,18 @@ function AddressSearch({
  * Одним нажатием менять нельзя — цена растёт молча, а узнаётся в конце поездки,
  * и это ровно тот случай, за который такси и не любят.
  */
-function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
-  const { appText, lang } = useLang();
-  const ru = lang !== "ba";
+function validTotal(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function priceChanged(e: unknown) {
+  return e instanceof ApiError && e.status === 409 && e.code === "price_changed";
+}
+
+export function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
+  const { appText } = useLang();
+  const [generation] = useState(getSessionGeneration);
+  const applying = useRef(false);
   const [open, setOpen] = useState(false);
   const [point, setPoint] = useState<Point | null>(null);
   const [preview, setPreview] = useState<DestinationPreview<Point, DestinationQuote> | null>(null);
@@ -160,7 +171,8 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
   const [busy, setBusy] = useBusy();
   const [note, setNote] = useState("");
 
-  async function ask(p: Point) {
+  async function ask(p: Point, changed = false) {
+    if (generation !== getSessionGeneration()) return;
     const revision = previewGate.current.begin(p);
     setPoint(p);
     setPreview(null);
@@ -168,7 +180,13 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
     setBusy(true);
     try {
       const next = previewGate.current.resolve(revision, await previewDestination(order.id, p));
-      if (next) setPreview(next);
+      if (!next || generation !== getSessionGeneration()) return;
+      if (!validTotal(next.quote?.total_kop)) {
+        setNote(appText("Не удалось проверить цену. Попробуй позже.", "Хаҡты тикшереп булманы. Һуңыраҡ ҡабатла."));
+        return;
+      }
+      setPreview(next);
+      if (changed) setNote(appText("Цена изменилась. Проверь новую сумму.", "Хаҡ үҙгәрҙе. Яңы сумманы тикшер."));
     } catch (e) {
       if (previewGate.current.isCurrent(revision)) {
         setNote(
@@ -184,10 +202,13 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
 
   async function apply() {
     if (!point || !preview || busy || !previewGate.current.canApply(point, preview)) return;
+    if (applying.current || !validTotal(preview.quote.total_kop) || generation !== getSessionGeneration()) return;
+    applying.current = true;
     setBusy(true);
     setNote("");
     try {
-      const r = await changeDestination(order.id, preview.point);
+      const r = await changeDestination(order.id, preview.point, preview.quote.total_kop, generation);
+      if (generation !== getSessionGeneration()) return;
       if (r.waiting_driver) {
         setNote(
           appText(
@@ -207,12 +228,18 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
       setPoint(null);
       onDone();
     } catch (e) {
-      setNote(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Адрес не сменился — нет связи.", "Адрес алышынманы — бәйләнеш юҡ.")
-      );
+      if (generation !== getSessionGeneration()) return;
+      if (priceChanged(e)) {
+        await ask(preview.point, true);
+        return;
+      }
+      previewGate.current.clear();
+      setPreview(null);
+      onDone();
+      setNote(e instanceof ApiError && e.status && e.message
+        ? e.message : appText("Проверь адрес в заказе. Ответ не пришёл.", "Заказдағы адресты тикшер. Яуап килмәне."));
     } finally {
+      applying.current = false;
       setBusy(false);
     }
   }
@@ -239,7 +266,7 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
 
       {!preview && <AddressSearch placeholder={appText("Куда теперь", "Хәҙер ҡайҙа")} onPick={ask} />}
 
-      {preview && point && (
+      {preview && point && validTotal(preview.quote.total_kop) && (
         <>
           <div className="info-list" style={{ marginTop: 0 }}>
             <div className="info-row">
@@ -247,18 +274,9 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
               <span className="info-row__v">{preview.point.text}</span>
             </div>
             <div className="info-row">
-              <span className="info-row__k">{appText("Станет", "Буласаҡ")}</span>
+              <span className="info-row__k">{appText("Без ожидания", "Көтөүһеҙ")}</span>
               <span className="info-row__v">
-                <b>{ru ? `${preview.quote.price} ₽` : `${preview.quote.price} һум`}</b>
-                {preview.quote.old_price > 0 && preview.quote.old_price !== preview.quote.price && (
-                  <span className="money-row__op">
-                    {" "}
-                    {appText(
-                      `вместо ${preview.quote.old_price} ₽`,
-                      `${preview.quote.old_price} һум урынына`
-                    )}
-                  </span>
-                )}
+                <b>{kopExactLabel(preview.quote.total_kop)}</b>
               </span>
             </div>
             <div className="info-row">
@@ -291,6 +309,7 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
               {preview.quote.needs_driver_ok
                 ? appText("Спросить водителя", "Йөрөтөүсенән һорау")
                 : appText("Едем сюда", "Бында китәбеҙ")}
+              {" · "}{kopExactLabel(preview.quote.total_kop)}
             </button>
             <button
               type="button"
@@ -328,37 +347,63 @@ function ChangeDestination({ order, onDone }: { order: InstantOrder; onDone: () 
  * и цена тогда падает. А вот порядок менять нельзя — водитель уже едет к первой точке,
  * и перестановка на ходу это путаница ради редкого случая. Проеденные точки не трогаем.
  */
-function Stops({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
+export function Stops({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useBusy();
   const [note, setNote] = useState("");
 
+  const [generation] = useState(getSessionGeneration);
+  const [preview, setPreview] = useState<{ stops: Point[]; total: number } | null>(null);
+  const pending = useRef(false);
   const all = order.stops ?? [];
   const done = all.filter((s) => s.done);
   const live = all.filter((s) => !s.done);
 
-  async function save(next: { lat: number; lng: number; text?: string }[]) {
-    if (busy) return;
+  async function ask(next: Point[], changed = false) {
+    if (pending.current || generation !== getSessionGeneration()) return;
+    pending.current = true;
     setBusy(true);
+    setPreview(null);
     setNote("");
     try {
-      const q = await setWaypoints(order.id, next);
-      setNote(
-        appText(
-          `Готово. Цена: ${q.price} ₽`,
-          `Әҙер. Хаҡ: ${q.price} һум`
-        )
-      );
+      const q = await previewWaypoints(order.id, next);
+      if (generation !== getSessionGeneration()) return;
+      if (!validTotal(q?.total_kop)) throw new Error("Missing route total");
+      setPreview({ stops: next, total: q.total_kop });
+      if (changed) setNote(appText("Цена изменилась. Проверь новую сумму.", "Хаҡ үҙгәрҙе. Яңы сумманы тикшер."));
+    } catch {
+      setNote(appText("Не удалось проверить цену. Попробуй позже.", "Хаҡты тикшереп булманы. Һуңыраҡ ҡабатла."));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function save() {
+    if (!preview || pending.current || generation !== getSessionGeneration()) return;
+    pending.current = true;
+    setBusy(true);
+    setNote("");
+    setPreview(null);
+    try {
+      await setWaypoints(order.id, preview.stops, preview.total, generation);
+      if (generation !== getSessionGeneration()) return;
+      setOpen(false);
       onDone();
     } catch (e) {
-      setNote(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось. Попробуй ещё раз.", "Килеп сыҡманы. Тағы ҡабатла.")
-      );
+      if (generation !== getSessionGeneration()) return;
+      if (priceChanged(e)) {
+        pending.current = false;
+        await ask(preview.stops, true);
+        return;
+      }
+      onDone();
+      setNote(e instanceof ApiError && e.status && e.message
+        ? e.message : appText("Проверь остановки в заказе. Ответ не пришёл.", "Заказдағы туҡтауҙарҙы тикшер. Яуап килмәне."));
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }
@@ -381,8 +426,8 @@ function Stops({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
       </div>
       <p className="act-card__text">
         {appText(
-          "Не больше трёх. Каждая удлиняет дорогу и цену — сумму пересчитаем сразу.",
-          "Өстән артыҡ түгел. Һәр береһе юлды ла, хаҡты ла оҙонайта — сумманы шунда уҡ иҫәпләйбеҙ."
+          "До трёх остановок. Покажем цену до подтверждения.",
+          "Өс туҡтауға тиклем. Раҫлағанға тиклем хаҡты күрһәтербеҙ."
         )}
       </p>
 
@@ -398,6 +443,15 @@ function Stops({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
         </ul>
       )}
 
+      {preview ? <>
+        <p className="act-card__text">{preview.stops.length
+          ? preview.stops.map(s => s.text || appText("Точка на карте", "Картала нөктә")).join(" → ")
+          : appText("Дальше без остановок", "Артабан туҡтамайбыҙ")}</p>
+        <p className="act-card__text">{appText("Цена без ожидания", "Көтөүһеҙ хаҡ")} · {kopExactLabel(preview.total)}</p>
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy}>
+          {appText("Подтвердить", "Раҫларға")} · {kopExactLabel(preview.total)}
+        </button>
+      </> : <>
       {live.length > 0 && (
         <ul className="trip-stops">
           {live.map((s, i) => (
@@ -409,7 +463,7 @@ function Stops({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
                 className="trip-stops__del"
                 disabled={busy}
                 onClick={() =>
-                  void save(
+                  void ask(
                     live
                       .filter((_, j) => j !== i)
                       .map((x) => ({ lat: x.lat, lng: x.lng, text: x.text }))
@@ -427,7 +481,7 @@ function Stops({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
         <AddressSearch
           placeholder={appText("Куда заехать", "Ҡайҙа инергә")}
           onPick={(p) =>
-            void save([
+            void ask([
               ...live.map((x) => ({ lat: x.lat, lng: x.lng, text: x.text })),
               { lat: p.lat, lng: p.lng, text: p.text },
             ])
@@ -439,13 +493,14 @@ function Stops({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
           {ru ? "Больше трёх остановок не получится" : "Өс туҡтауҙан артыҡ булмай"}
         </p>
       )}
+      </>}
 
       {note && (
         <div className="notice" role="status">
           {note}
         </div>
       )}
-      <button type="button" className="btn-ghost" onClick={() => setOpen(false)} disabled={busy}>
+      <button type="button" className="btn-ghost" onClick={() => { setPreview(null); setNote(""); setOpen(false); }} disabled={busy}>
         {appText("Закрыть", "Ябыу")}
       </button>
     </div>
@@ -917,6 +972,7 @@ export default function TaxiTripActions({
   const onboard = s === "onboard";
   const enRoute = s === "accepted" || arriving;
   const winterAsk = useWinterCheck(order);
+  const routeKey = JSON.stringify([order.id, order.destination_changes, order.stops, order.pending_destination?.to_text]);
 
   if (!enRoute && !onboard) return null;
 
@@ -937,8 +993,8 @@ export default function TaxiTripActions({
           </div>
           <p className="act-card__text">
             {appText(
-              `Предложили ехать на «${order.pending_destination.to_text}» за ${order.pending_destination.price} ₽. Пока он не согласится, едем по прежнему адресу.`,
-              `«${order.pending_destination.to_text}» тигән урынға ${order.pending_destination.price} һумға барырға тәҡдим иттек. Ул риза булғансы, элекке адрес буйынса барабыҙ.`
+              `Предложили ехать на «${order.pending_destination.to_text}». Пока водитель не согласится, едем по прежнему адресу.`,
+              `«${order.pending_destination.to_text}» тигән урынға барырға тәҡдим иттек. Йөрөтөүсе риза булғансы, элекке адрес буйынса барабыҙ.`
             )}
           </p>
         </div>
@@ -959,8 +1015,8 @@ export default function TaxiTripActions({
           </div>
         )}
 
-      {(onboard || enRoute) && <ChangeDestination order={order} onDone={onChanged} />}
-      {(onboard || enRoute) && <Stops order={order} onDone={onChanged} />}
+      {(onboard || enRoute) && <ChangeDestination key={"to" + routeKey} order={order} onDone={onChanged} />}
+      {(onboard || enRoute) && <Stops key={"stops" + routeKey} order={order} onDone={onChanged} />}
       <PayMethod order={order} onDone={onChanged} />
       {onboard && <RoadsideButton orderId={order.id} />}
     </div>

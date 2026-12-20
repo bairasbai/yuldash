@@ -157,6 +157,8 @@ import com.yandex.mapkit.map.MapObjectTapListener
 import com.yandex.mapkit.mapview.MapView
 import com.yandex.runtime.image.ImageProvider
 import com.yuldash.app.data.Analytics
+import com.yuldash.app.data.confirmTaxiPrice
+import com.yuldash.app.data.visiblePriceKop
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.GeocoderClient
@@ -1704,7 +1706,31 @@ private fun InstantOrderContent(
     // Запрос идёт ПЕРЕД паузой: вернулся на экран — данные свежие сразу, а не через три секунды.
     val activeId = order?.takeIf { !it.isTerminal || it.isWaitingQueue }?.id
     val pollLifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(generation, activeId, pollLifecycleOwner) {
+    var confirming by remember(activeId) { mutableStateOf(false) }
+    var consentError by remember(activeId, order?.priceConsent) { mutableStateOf(false) }
+    var consentRevision by remember(activeId) { mutableIntStateOf(0) }
+    fun confirmProposal(snapshot: InstantOrderDto) {
+        fun current() = isCurrentOrder(snapshot.id) && ApiClient.isCurrentSession(generation) &&
+            snapshot.priceConsent != null && order?.priceConsent == snapshot.priceConsent && order?.isSearching == true
+        if (!current() || confirming || cancelling || cancelQuote != null || pollOffline) return
+        confirming = true
+        consentError = false
+        consentRevision++
+        scope.launch {
+            try {
+                if (!current()) return@launch
+                val result = confirmTaxiPrice(snapshot, generation)
+                if (!isActive || !current()) return@launch
+                result.onSuccess { order = it }.onFailure { consentError = true; pollOffline = true }
+            } finally {
+                confirming = false
+                consentRevision++ // Перечитать статус даже при потере ответа, без повтора согласия.
+            }
+        }
+    }
+    LaunchedEffect(generation, activeId, pollLifecycleOwner, consentRevision) {
+        if (confirming) return@LaunchedEffect
+        val revision = consentRevision
         val id = activeId ?: return@LaunchedEffect
         pollLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
@@ -1712,7 +1738,8 @@ private fun InstantOrderContent(
                 ApiClient.getInstantOrder(id, expectedGeneration = generation)
                     .onSuccess { fresh ->
                         ApiClient.runIfCurrentSession(generation) {
-                            if (TaxiNavigationState.isScreenOwner(generation, publisher) && order?.id == id && fresh.id == id) {
+                            if (revision == consentRevision && TaxiNavigationState.isScreenOwner(generation, publisher) &&
+                                order?.id == id && fresh.id == id) {
                                 order = fresh
                                 pollOffline = false
                             }
@@ -1720,7 +1747,7 @@ private fun InstantOrderContent(
                     }
                     .onFailure {
                         ApiClient.runIfCurrentSession(generation) {
-                            if (TaxiNavigationState.isScreenOwner(generation, publisher)) pollOffline = true
+                            if (revision == consentRevision && TaxiNavigationState.isScreenOwner(generation, publisher)) pollOffline = true
                         }
                     }   // связь потеряна — не глотаем, показываем баннер
                 val o = order
@@ -1867,6 +1894,10 @@ private fun InstantOrderContent(
                         // радар вокруг точки подачи и реальные анонимные машины рядом.
                         TaxiSearchingScreen(
                             order = o,
+                            consentBusy = confirming,
+                            consentEnabled = !pollOffline && !cancelling,
+                            consentError = consentError,
+                            onConsent = { confirmProposal(o) },
                             onCancel = { if (!cancelling && isCurrentOrder(o.id)) cancelQuote = o.copy(cancelFeeNowKop = 0) },
                             embedded = embedded,
                             mapContent = if (renderNativeMap) null else { modifier -> Box(modifier) },
@@ -2359,10 +2390,23 @@ private fun InstantDestinationPicker(
     // Сравнение в композиции закрывает и окно до старта LaunchedEffect/дебаунса.
     val estimateInputs = listOf(
         effFrom?.latitude, effFrom?.longitude, toPoint?.latitude, toPoint?.longitude,
-        category, estimateTick, roundTrip, returnWaitMin, stops, scheduledAtMs,
+        category, estimateTick, roundTrip, returnWaitMin, stops, scheduledAtMs, orderOptions,
     )
     var acceptedEstimateInputs by remember { mutableStateOf<List<Any?>?>(null) }
-    val estimateCurrent = estimate != null && acceptedEstimateInputs == estimateInputs
+    val visibleKop = estimate?.takeIf { acceptedEstimateInputs == estimateInputs }?.visiblePriceKop(category)
+    val estimateCurrent = visibleKop != null
+    var priceChanged by remember(generation) { mutableStateOf(false) }
+    fun showCreationFailure(error: Throwable) {
+        if (!isCurrentAction()) return
+        if (error is ApiException && error.status == 409 && error.detailCode == "price_changed") {
+            acceptedEstimateInputs = null
+            priceChanged = true
+            estimateTick++
+        } else {
+            errorText = if (error is com.yuldash.app.data.TaxiOrderAttempt.Unresolved) verifyMsg
+                else (error as? ApiException)?.message ?: createFailMsg
+        }
+    }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     // Отдельный возраст подсказки: истечение не трогает цену и не делает новый POST.
@@ -2380,7 +2424,7 @@ private fun InstantDestinationPicker(
         val pickupStarted = SystemClock.elapsedRealtime()
         ApiClient.instantEstimate(f.latitude, f.longitude, t.latitude, t.longitude, fromText, toText, category,
             roundTrip = roundTrip, returnWaitMin = returnWaitMin, stops = stops,
-            scheduledAtIso = scheduledAtMs?.let(::isoFromMillis))
+            scheduledAtIso = scheduledAtMs?.let(::isoFromMillis), options = orderOptions.toList())
             .onSuccess {
                 estimate = it
                 acceptedEstimateInputs = estimateInputs
@@ -3055,6 +3099,14 @@ private fun InstantDestinationPicker(
                         )
                     }
                 }
+                if (priceChanged) {
+                    Text(appText("Цена изменилась. Проверь сумму и нажми ещё раз.",
+                        "Хаҡ үҙгәрҙе. Сумманы тикшер ҙә тағы баҫ."), style = CanonCaption, color = CanonText)
+                }
+                if (visibleKop != null) {
+                    val amount = formatTaxiKop(visibleKop)
+                    Text(appText("К оплате $amount", "Түләүгә $amount"), style = CanonBody, color = CanonText)
+                }
                 val scheduled = scheduledAtMs != null
                 Row(
                     Modifier.fillMaxWidth(),
@@ -3096,6 +3148,9 @@ private fun InstantDestinationPicker(
                     Button(
                         onClick = {
                             if (!isCurrentAction() || !estimateCurrent || creating || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
+                            val cap = visibleKop ?: return@Button
+                            if (acceptedEstimateInputs != estimateInputs || estimate?.visiblePriceKop(category) != cap) return@Button
+                            priceChanged = false
                             val f = effFrom ?: return@Button
                             val t = toPoint ?: return@Button
                             creating = true; errorText = null
@@ -3116,6 +3171,7 @@ private fun InstantDestinationPicker(
                                         returnWaitMin = if (roundTrip) returnWaitMin else 0,
                                         stops = stops,
                                         paymentMethod = payMethod,
+                                        maxPriceKop = cap,
                                         expectedGeneration = generation,
                                     )
                                         .onSuccess {
@@ -3127,7 +3183,7 @@ private fun InstantDestinationPicker(
                                                 }
                                             }
                                         }
-                                        .onFailure { error -> ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) errorText = (error as? ApiException)?.message ?: createFailMsg } }
+                                        .onFailure(::showCreationFailure)
                                 } else {
                                     ApiClient.createInstantOrder(
                                         f.latitude, f.longitude, t.latitude, t.longitude, fText, tText, category,
@@ -3141,6 +3197,7 @@ private fun InstantDestinationPicker(
                                         stops = stops,
                                         // Чем рассчитаются — водитель увидит это вместе с оффером.
                                         paymentMethod = payMethod,
+                                        maxPriceKop = cap,
                                         expectedGeneration = generation,
                                     )
                                         .onSuccess {
@@ -3152,8 +3209,7 @@ private fun InstantDestinationPicker(
                                                 }
                                             }
                                         }
-                                        .onFailure { error -> ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) errorText =
-                                            if (error is com.yuldash.app.data.TaxiOrderAttempt.Unresolved) verifyMsg else (error as? ApiException)?.message ?: createFailMsg } }
+                                        .onFailure(::showCreationFailure)
                                 }
                                 if (isCurrentAction()) creating = false
                             }
@@ -3975,7 +4031,8 @@ internal fun InstantDriverEnRouteCard(
     var showChangeDestination by remember { mutableStateOf(false) }
     // Правка остановок на ходу: «заедем ещё в аптеку» или «мама сама доехала».
     var addingStopEnRoute by remember { mutableStateOf(false) }
-    val stopsScope = rememberCoroutineScope()
+    val stopsSession = remember(order.id) { ApiClient.queueSessionGeneration() }
+    val changeStops = rememberStopChange(order, stopsSession, { true }) {}
     // Семантика фаз (§5, структура как Яндекс): accepted = водитель едет к тебе,
     // arriving = «Я на месте» (машина ждёт — тикает ожидание), onboard = в пути.
     val phaseTitle = when (order.status) {
@@ -4259,13 +4316,9 @@ internal fun InstantDriverEnRouteCard(
                                         Surface(
                                             modifier = Modifier.minimumInteractiveComponentSize(),
                                             onClick = {
-                                                stopsScope.launch {
-                                                    ApiClient.setWaypoints(
-                                                        order.id,
-                                                        order.stops.filter { !it.done }
-                                                            .filterIndexed { j, _ -> j != i },
-                                                    )
-                                                }
+                                                changeStops(order.stops.filterIndexed { j, item ->
+                                                    !item.done && j != i
+                                                }, order.stops)
                                             },
                                             shape = CircleShape, color = CanonSurface,
                                         ) {
@@ -4297,13 +4350,8 @@ internal fun InstantDriverEnRouteCard(
                         onDismiss = { addingStopEnRoute = false },
                         onPicked = { hit ->
                             addingStopEnRoute = false
-                            stopsScope.launch {
-                                ApiClient.setWaypoints(
-                                    order.id,
-                                    order.stops.filter { !it.done } +
-                                        com.yuldash.app.data.TaxiStop(hit.lat, hit.lon, hit.title),
-                                )
-                            }
+                            changeStops(order.stops.filter { !it.done } +
+                                com.yuldash.app.data.TaxiStop(hit.lat, hit.lon, hit.title), order.stops)
                         },
                     )
                 }
@@ -5683,8 +5731,9 @@ internal fun InstantDriverOnlineController(
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val locationFix by rememberMyLocationFix(active = online, stationary = true)
-    var offer by remember { mutableStateOf<InstantOrderDto?>(null) }
-    var accepting by remember { mutableStateOf(false) }
+    val offerSession = ApiClient.sessionChanges.collectAsState().value
+    var offer by remember(offerSession) { mutableStateOf<InstantOrderDto?>(null) }
+    var accepting by remember(offerSession) { mutableStateOf(false) }
     var presenceFails by remember { mutableIntStateOf(0) }   // подряд-неудачи heartbeat → «нет связи»
     var demandZones by remember { mutableStateOf<List<com.yuldash.app.data.DemandZoneDto>>(emptyList()) }
     var demandLoading by remember { mutableStateOf(false) }
@@ -5716,14 +5765,18 @@ internal fun InstantDriverOnlineController(
     // Поллинг входящего оффера (пока нет активного на экране) — только пока экран перед глазами.
     // Со свёрнутым приложением офферы ловит фоновый сервис линии и показывает полноэкранное
     // уведомление: это водителю полезнее, чем обновлённый экран, которого он не видит.
-    RepeatWhileVisible(online) {
+    RepeatWhileVisible(online, offerSession) {
         if (!online) { offer = null; return@RepeatWhileVisible }
         while (isActive) {
-            if (offer == null) {
+            val previous = offer
+            if (previous == null || previous.priceConsentWaiting) {
                 // Спрашиваем СОСТОЯНИЕ, а не только оффер: в том же ответе приходит
                 // причина, почему заказов не будет. Без неё полоса-объяснение молчит
                 // и экран снова обещает заказ, которого не дождаться.
-                val состояние = ApiClient.getDriverOfferState().getOrNull()
+                val состояние = ApiClient.getDriverOfferState(offerSession).getOrNull()
+                if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@RepeatWhileVisible
+                if (previous !== offer) continue
+                if (состояние != null && previous != null) offer = null
                 offerBlocked = состояние?.blocked
                 val incoming = состояние?.offer
                 if (incoming != null && incoming.status == "offered") {
@@ -5793,7 +5846,8 @@ internal fun InstantDriverOnlineController(
             accepting = accepting,
             mapContent = mapContent,
             onAccept = {
-                if (accepting) return@InstantOfferOverlay
+                if (accepting || current.priceConsentWaiting || current !== offer ||
+                    !ApiClient.isCurrentSession(offerSession)) return@InstantOfferOverlay
                 if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
                     scope.launch { ApiClient.instantDecline(current.id) }
                     offer = null
@@ -5801,13 +5855,16 @@ internal fun InstantDriverOnlineController(
                 }
                 accepting = true
                 scope.launch {
-                    ApiClient.instantAccept(current.id)
-                        .onSuccess { offer = null; onOpenTrip(it.id) }
+                    val result = ApiClient.instantAccept(current.id, offerSession)
+                    if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@launch
+                    result.onSuccess { offer = null; onOpenTrip(it.id) }
                         .onFailure { e ->
                             // Заказ мог уйти другому водителю или перестать подходить машине.
                             // Сеть/5xx — не молчим: говорим, что не взяли, оффер оставляем на повтор.
                             val st = (e as? ApiException)?.status
-                            if (st == 409 || st == 410) {
+                            if (st == 409 && (e as? ApiException)?.detailCode == "price_consent_required") {
+                                if (offer === current) offer = current.copy(priceConsentWaiting = true)
+                            } else if (st == 409 || st == 410) {
                                 Toast.makeText(ctx, serverSaid(e, offerEndedMsg), Toast.LENGTH_LONG).show(); offer = null
                             } else {
                                 // Сервер уже объяснил отказ на двух языках — своё
@@ -6523,7 +6580,11 @@ internal fun InstantOfferOverlay(
                     Spacer(Modifier.height(CanonSpace.xs))
                 }
 
-                if (order.pickupPending) Text(
+                if (order.priceConsentWaiting) Text(
+                    appText("Ждём согласия пассажира с ценой. Потом нажми «Принять» ещё раз.",
+                        "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ."),
+                    style = CanonBody, color = CanonText,
+                ) else if (order.pickupPending) Text(
                     appText(
                         "Доплата за подачу ещё не рассчитана и не входит в сумму.",
                         "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
@@ -6548,11 +6609,11 @@ internal fun InstantOfferOverlay(
                     )
                     AppButton(
                         text = appText("Принять", "Ҡабул итеү"),
-                        onClick = { if (canAccept) onAccept() },
+                        onClick = { if (canAccept && !order.priceConsentWaiting) onAccept() },
                         modifier = Modifier.weight(1f),
                         style = AppButtonStyle.Primary,
                         loading = accepting,
-                        enabled = !accepting && canAccept,
+                        enabled = !accepting && canAccept && !order.priceConsentWaiting,
                         fillWidth = false,
                         height = 56.dp,
                     )
@@ -6785,6 +6846,10 @@ internal fun InstantDriverTripScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var order by remember(orderId, initialOrder) { mutableStateOf(initialOrder) }
+    val driverSession = remember(orderId) { ApiClient.queueSessionGeneration() }
+    val latestOrder by rememberUpdatedState(order)
+    var decidingRoute by remember(orderId) { mutableStateOf(false) }
+    var routeRevision by remember(orderId) { mutableIntStateOf(0) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
     var busy by remember { mutableStateOf(false) }
     var confirmNoShow by remember { mutableStateOf(false) }
@@ -6806,8 +6871,9 @@ internal fun InstantDriverTripScreen(
             return@LaunchedEffect
         }
         loading = true; loadError = false
-        ApiClient.getInstantOrder(orderId)
-            .onSuccess { order = it }
+        val revision = routeRevision
+        ApiClient.getInstantOrder(orderId, driverSession)
+            .onSuccess { if (revision == routeRevision && !decidingRoute) order = it }
             .onFailure { e -> loadError = (e as? ApiException)?.status?.let { it >= 500 } ?: true }
         loading = false
     }
@@ -6819,11 +6885,15 @@ internal fun InstantDriverTripScreen(
     // Первичная загрузка осталась выше отдельно: иначе при каждом возврате мигал бы спиннер.
     RepeatWhileVisible(orderId, reloadTick, observeRemote) {
         if (!observeRemote) return@RepeatWhileVisible
-        ApiClient.getInstantOrder(orderId).onSuccess { order = it }
         while (isActive) {
+            if (!decidingRoute) {
+                val revision = routeRevision
+                ApiClient.getInstantOrder(orderId, driverSession).onSuccess {
+                    if (isActive && revision == routeRevision && !decidingRoute) order = it
+                }
+            }
             if (order?.status == "done" || order?.status == "cancelled" || order?.status == "expired") break
             delay(5_000)
-            ApiClient.getInstantOrder(orderId).onSuccess { order = it }
         }
     }
 
@@ -6846,24 +6916,32 @@ internal fun InstantDriverTripScreen(
             openNavigator(ctx, ord.toLat, ord.toLng)
         }
     }
-    val acceptDestination: (InstantOrderDto) -> Unit = { ord ->
+    fun decideDestination(shown: InstantOrderDto, declineReason: String? = null) {
+        // Пустая версия допустима только для явного завершения, когда предложения нет.
+        val askedAt = shown.destinationDeclineAskedAt() ?: return
+        if (declineReason == null && askedAt.isBlank()) return
+        fun current() = scope.isActive && ApiClient.isCurrentSession(driverSession) &&
+            latestOrder?.id == shown.id && latestOrder?.destinationDeclineAskedAt() == askedAt &&
+            order?.id == shown.id && order?.destinationDeclineAskedAt() == askedAt && order?.isActive == true
+        if (decidingRoute || !current()) return
+        decidingRoute = true
+        routeRevision++
         scope.launch {
-            ApiClient.acceptDestination(ord.id)
-                .onSuccess { accepted ->
-                    order = accepted
-                    actionError = null
-                    openNavigator(ctx, accepted.toLat, accepted.toLng)
+            try {
+                if (!current()) return@launch
+                val result = if (declineReason == null) {
+                    ApiClient.acceptDestination(shown.id, askedAt, driverSession)
+                } else {
+                    ApiClient.declineDestination(shown.id, declineReason, askedAt, driverSession)
                 }
-                .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
-        }
-    }
-    val declineDestination: (InstantOrderDto, String) -> Unit = { ord, reason ->
-        val askedAt = ord.destinationDeclineAskedAt()
-        if (askedAt != null && order?.id == ord.id && order?.destinationDeclineAskedAt() == askedAt) {
-            scope.launch {
-                ApiClient.declineDestination(ord.id, reason, askedAt)
-                    .onSuccess { if (order === ord) order = it; actionError = null }
-                    .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
+                if (!isActive || !current()) return@launch
+                result.onSuccess { updated ->
+                    order = updated
+                    actionError = null
+                    if (declineReason == null) openNavigator(ctx, updated.toLat, updated.toLng)
+                }.onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
+            } finally {
+                decidingRoute = false
             }
         }
     }
@@ -6937,8 +7015,8 @@ internal fun InstantDriverTripScreen(
                         DriverMutableTripControls(
                             order = current,
                             onDestinationAck = { acknowledgeDestination(current) },
-                            onDestinationAccept = { acceptDestination(current) },
-                            onDestinationDecline = { reason -> declineDestination(current, reason) },
+                            onDestinationAccept = { decideDestination(current) },
+                            onDestinationDecline = { reason -> decideDestination(current, reason) },
                             onPaymentAck = { acknowledgePayment(current) },
                             onStopToggle = { toggleStop(current) },
                         )
@@ -6979,8 +7057,8 @@ internal fun InstantDriverTripScreen(
                             DriverMutableTripControls(
                                 order = current,
                                 onDestinationAck = { acknowledgeDestination(current) },
-                                onDestinationAccept = { acceptDestination(current) },
-                                onDestinationDecline = { reason -> declineDestination(current, reason) },
+                                onDestinationAccept = { decideDestination(current) },
+                                onDestinationDecline = { reason -> decideDestination(current, reason) },
                                 onPaymentAck = { acknowledgePayment(current) },
                                 onStopToggle = { toggleStop(current) },
                             )
@@ -7377,132 +7455,6 @@ private fun RoundTripWaitChip(
 }
 
 
-// ------------------------------ смена адреса: экран водителя ------------------------------
-// Почему карточку нельзя пролистать. До сих пор водитель не получал по заказу НИ ОДНОГО
-// уведомления: все пуши шли пассажиру, а он узнавал новости, переспрашивая сервер раз в пять
-// секунд — и только пока держал экран открытым. За рулём он его не держит.
-//
-// А главное — маршрут он ведёт во ВНЕШНЕМ навигаторе. Мы запускаем его один раз, передав
-// координаты, и связь на этом кончается: поменяется точка Б — навигатор об этом не узнает
-// никогда. Поэтому «Понял» здесь не вежливость, а единственный момент, когда мы точно знаем,
-// что человек видел новый адрес. И сразу за ним открываем навигатор заново — водитель за
-// рулём, лишний тап это лишний взгляд в телефон вместо дороги.
-
-/** Причины, по которым водитель может сойти с маршрута. Список закрытый: свободный текст
- *  никто не читает, а выбор из четырёх — это данные о том, что чинить. */
-private data class DeclineReason(val code: String, val ru: String, val ba: String)
-
-private val DECLINE_REASONS = listOf(
-    DeclineReason("shift_end", "Заканчивается смена", "Сменам бөтә"),
-    DeclineReason("out_of_zone", "Далеко от моей зоны", "Минең зонанан алыҫ"),
-    DeclineReason("no_fuel", "Не хватит топлива", "Яғыулыҡ етмәй"),
-    DeclineReason("other", "Другая причина", "Башҡа сәбәп"),
-)
-
-@Composable
-internal fun DriverDestinationCard(
-    order: com.yuldash.app.data.InstantOrderDto,
-    onAck: () -> Unit,
-    onAccept: () -> Unit,
-    onDecline: (String) -> Unit,
-) {
-    val pending = order.hasPendingDestination
-    val changed = order.destinationChanges > 0 && !order.destinationAck
-    if (!pending && !changed) return
-
-    // Сменился запрос или вместо отказа теперь доступно завершение — нужен новый тап.
-    var askReason by remember(order.id, pending, order.pendingAskedAt, order.destinationChanges) {
-        mutableStateOf(false)
-    }
-
-    Surface(color = CanonWarnBg, shape = CanonCardShape, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = CanonWarn)
-                Text(
-                    if (pending) appText("Пассажир просит изменить маршрут",
-                                         "Юлсы маршрутты үҙгәртеүҙе һорай")
-                    else appText("Адрес изменился", "Адрес үҙгәрҙе"),
-                    style = CanonBodyStrong, color = CanonText,
-                )
-            }
-
-            val where = if (pending) order.pendingToText else order.toText
-            if (where.isNotBlank()) Text(where, style = CanonBody, color = CanonText)
-
-            val price = if (pending) order.pendingPrice else order.priceEstimate
-            if (price > 0) {
-                Text(
-                    if (pending) appText("Станет $price ₽", "$price һум була")
-                    else appText("Цена — $price ₽", "Хаҡ — $price һум"),
-                    style = CanonBodyStrong, color = CanonText,
-                )
-            }
-
-            // Крупная смена: объясняем, почему вообще спрашиваем. Пять часов за руль и
-            // ночёвка в чужом городе — это не «поменял адрес», это другая работа.
-            if (pending) {
-                Text(
-                    when (order.pendingReason) {
-                        "zone" -> appText("Поездка станет междугородной — это другая работа, поэтому спрашиваем тебя.",
-                                          "Сәфәр ҡалалар-ара була — был башҡа эш, шуға һинән һорайбыҙ.")
-                        else -> appText("Цена вырастет втрое — решать тебе.",
-                                        "Хаҡ өс тапҡырға арта — үҙең хәл ит.")
-                    },
-                    style = CanonMicro, color = CanonMuted,
-                )
-            }
-
-            if (askReason) {
-                Text(appText("Почему не сможешь?", "Ниңә бара алмайһың?"),
-                     style = CanonCaption, color = CanonMuted)
-                DECLINE_REASONS.forEach { r ->
-                    Surface(
-                        color = CanonSurface, shape = CanonItemShape,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clickable { askReason = false; onDecline(r.code) },
-                    ) {
-                        Box(Modifier.padding(horizontal = CanonSpace.md), contentAlignment = Alignment.CenterStart) {
-                            Text(appText(r.ru, r.ba), style = CanonBody, color = CanonText)
-                        }
-                    }
-                }
-                TextButton(onClick = { askReason = false }) {
-                    Text(appText("Назад", "Артҡа"), color = CanonMuted)
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-                    Button(
-                        onClick = { if (pending) onAccept() else onAck() },
-                        colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(if (pending) appText("Согласен", "Риза") else appText("Понял", "Аңланым"),
-                             style = CanonButton, color = CanonOnAccent)
-                    }
-                    OutlinedButton(
-                        enabled = order.destinationDeclineAskedAt() != null,
-                        onClick = { askReason = true },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(appText("Не смогу", "Бара алмайым"), style = CanonButton, color = CanonRed)
-                    }
-                }
-                // Отказ от НОВОГО маршрута не рвёт тот, на который человек соглашался.
-                Text(
-                    if (pending) appText("Откажешься — поедете по прежнему адресу за прежнюю цену.",
-                                         "Баш тартһаң, элекке адрес буйынса элекке хаҡҡа барабыҙ.")
-                    else appText("Не сможешь — поездка завершится здесь, деньги за проеденное твои.",
-                                 "Бара алмаһаң, сәфәр ошонда тамамлана, үтелгән юл аҡсаһы һинеке."),
-                    style = CanonMicro, color = CanonMuted,
-                )
-            }
-        }
-    }
-}
-
-
 // ------------------------------ смена адреса: экран пассажира ------------------------------
 // Пассажир — хозяин маршрута: меняет сам, без разрешения. Но цену он должен увидеть ДО
 // того, как согласится, и увидеть, ИЗ ЧЕГО она сложилась: «проехали 6 км · осталось 9».
@@ -7567,14 +7519,22 @@ private fun ChangeDestinationContent(
     }
 
     // Выбрали адрес — сразу считаем, во что это обойдётся. Ничего пока не меняя.
-    LaunchedEffect(picked) {
+    val newQuote = appText("Цена изменилась. Проверь новый расчёт.", "Хаҡ үҙгәрҙе. Яңы иҫәпте тикшер.")
+    var revision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(picked, revision) {
         val place = picked ?: return@LaunchedEffect
         if (!isCurrent()) return@LaunchedEffect
         busy = true; error = null; quote = null
         val result = ApiClient.previewDestination(target, place.lat, place.lon, place.title, expectedGeneration = generation)
         commit {
             if (picked == place) {
-                result.onSuccess { quote = it }
+                result.onSuccess {
+                    if (it.totalKop == null) error = failCount
+                    else {
+                        quote = it
+                        if (revision > 0) error = newQuote
+                    }
+                }
                     .onFailure { quote = null; error = (it as? ApiException)?.message ?: failCount }
                 busy = false
             }
@@ -7621,15 +7581,19 @@ private fun ChangeDestinationContent(
 
             error?.let { Text(it, style = CanonCaption, color = CanonRed) }
 
-            quote?.let { q ->
+            val displayed = quote
+            displayed?.let { q ->
+                val previous = formatTaxiKop(order.passengerPayKop)
+                val total = formatTaxiKop(checkNotNull(q.totalKop))
                 Surface(color = CanonMint, shape = CanonItemShape) {
                     Column(Modifier.fillMaxWidth().padding(CanonSpace.md),
                            verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
                         Text(
-                            appText("Было ${q.oldPrice} ₽ → станет ${q.price} ₽",
-                                    "${q.oldPrice} һум ине → ${q.price} һум була"),
+                            appText("Было $previous → станет $total", "$previous ине → $total була"),
                             style = CanonBodyStrong, color = CanonText,
                         )
+                        Text(appText("Ожидание оплачивается отдельно", "Көтөү өсөн айырым түләнә"),
+                            style = CanonCaption, color = CanonMutedStrong)
                         // Показываем, из чего цена. Проеденное водителю платят в любом
                         // случае — это не «накрутка», а уже сделанная работа.
                         Text(
@@ -7654,14 +7618,21 @@ private fun ChangeDestinationContent(
             Button(
                 onClick = {
                     val place = picked ?: return@Button
-                    if (!isCurrent() || busy || quote == null) return@Button
+                    val cap = displayed?.totalKop ?: return@Button
+                    if (!isCurrent() || busy || quote !== displayed) return@Button
                     busy = true; error = null
                     scope.launch {
                         if (!isCurrent() || picked != place) return@launch
-                        val result = ApiClient.changeDestination(target, place.lat, place.lon, place.title, expectedGeneration = generation)
+                        val result = ApiClient.changeDestination(target, place.lat, place.lon, place.title,
+                            expectedGeneration = generation, maxPriceKop = cap)
                         commit {
                             result.onSuccess { onChanged(); onDismiss() }
-                                .onFailure { error = (it as? ApiException)?.message ?: failChange }
+                                .onFailure {
+                                    if (it is ApiException && it.status == 409 && it.detailCode == "price_changed") {
+                                        quote = null
+                                        revision++
+                                    } else error = (it as? ApiException)?.message ?: failChange
+                                }
                             busy = false
                         }
                     }
