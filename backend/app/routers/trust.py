@@ -6,7 +6,7 @@ from typing import List
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy import update
+from sqlalchemy import func, insert, literal, update
 from sqlmodel import Session, select
 
 from ..db import get_session
@@ -46,10 +46,20 @@ def _invite_out(inv: InviteCode) -> InviteOut:
 def create_invite(user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Создать пригласительный код в круг «своих». Может только проверенный участник (L2+).
     Запас кодов на пользователя ограничен (анти-абьюз)."""
-    if not can_invite(session, user):
+    owner_id = user.id
+    uses_owner_lock = session.get_bind().dialect.name == "postgresql"
+    owner = user
+    if uses_owner_lock:
+        # Параллельная выдача ждёт владельца, затем сверяет актуальное право и квоту.
+        owner = session.exec(
+            select(User).where(User.id == owner_id)
+            .with_for_update(key_share=True).execution_options(populate_existing=True)
+        ).one_or_none()
+    # Пересчёт отметки при чтении может фиксировать транзакцию и отпускать замок.
+    if owner is None or not can_invite(session, owner, refresh=not uses_owner_lock):
         raise herr(403, "Приглашать в круг своих может только проверенный участник", "Ышаныс түңәрәгенә тик тикшерелгән ҡатнашыусы саҡыра ала")
-    mine = session.exec(select(InviteCode).where(InviteCode.owner_id == user.id)).all()
-    if len(mine) >= MAX_INVITES_PER_USER:
+    count = select(func.count()).select_from(InviteCode).where(InviteCode.owner_id == owner_id)
+    if session.exec(count).one() >= MAX_INVITES_PER_USER:
         raise herr(400, "Закончились приглашения", "Саҡырыуҙар бөттө")
     # Уникальный код (не путается с реферальным — своя таблица, свой namespace).
     code = ""
@@ -60,8 +70,14 @@ def create_invite(user: User = Depends(current_user), session: Session = Depends
             break
     if not code:
         raise herr(500, "Не удалось создать код, попробуй ещё раз", "Код булдырып булманы, тағы ҡабатла")
-    inv = InviteCode(code=code, owner_id=user.id, uses_left=INVITE_CODE_USES)
-    session.add(inv)
+    # SQLite сериализует запись. Счётчик внутри INSERT видит уже сохранённые приглашения.
+    inv = session.execute(insert(InviteCode).from_select(
+        [InviteCode.code, InviteCode.owner_id, InviteCode.uses_left],
+        select(literal(code), literal(owner_id), literal(INVITE_CODE_USES))
+        .where(count.scalar_subquery() < MAX_INVITES_PER_USER),
+    ).returning(InviteCode)).scalar_one_or_none()
+    if inv is None:
+        raise herr(400, "Закончились приглашения", "Саҡырыуҙар бөттө")
     session.commit()
     session.refresh(inv)
     return _invite_out(inv)

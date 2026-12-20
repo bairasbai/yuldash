@@ -1,13 +1,15 @@
-"""Renewing readiness after rest must reopen the current day's shift."""
+"""Readiness confirmation respects rest and concurrent first submissions."""
 from datetime import datetime, timedelta
 
 import pytest
-from sqlmodel import Session, select
+from sqlalchemy import event
+from sqlalchemy.pool import QueuePool
+from sqlmodel import Session, create_engine, select
 
 from app import pretrip, workday
 from app.config import settings
 from app.db import engine
-from app.models import PreTripCheck, TaxiWorkDay, UserRole
+from app.models import PreTripCheck, TaxiWorkDay, User, UserRole
 
 
 @pytest.mark.parametrize("hours_ago", [10, 8])
@@ -71,3 +73,48 @@ def test_repeated_confirmation_in_current_shift_keeps_original_timestamp(
         rows = session.exec(select(PreTripCheck).where(PreTripCheck.driver_id == driver["id"])).all()
         assert len(rows) == 1
         assert rows[0].note == "updated note"
+
+
+def test_concurrent_first_confirmations_share_the_same_row(monkeypatch):
+    now = datetime(2026, 9, 20, 14, 0)
+    first_at = now - timedelta(minutes=1)
+    times = iter((now, first_at))
+    monkeypatch.setattr(pretrip, "utcnow", lambda: next(times))
+    monkeypatch.setattr(pretrip, "wd_last_online", lambda *_: None)
+    monkeypatch.setattr(settings, "rest_hours", 8)
+    isolated = create_engine(
+        "sqlite:///file:pretrip_first_confirmation?mode=memory&cache=shared&uri=true",
+        poolclass=QueuePool,
+    )
+    try:
+        User.__table__.create(isolated)
+        PreTripCheck.__table__.create(isolated)
+        with Session(isolated) as setup:
+            setup.add(User(id=1, phone="synthetic-pretrip-driver", role=UserRole.driver))
+            setup.commit()
+        with Session(isolated) as session:
+            original_connection = session.connection()
+            first_id = None
+
+            @event.listens_for(isolated, "before_cursor_execute")
+            def commit_first_confirmation(conn, cursor, statement, parameters, context, executemany):
+                nonlocal first_id
+                if conn is original_connection and context.isinsert:
+                    # Insert the winner immediately before the other request writes to SQLite.
+                    with Session(isolated) as other_session:
+                        first_id = pretrip.confirm(other_session, 1, True, True, True, "first").id
+
+            updated = pretrip.confirm(session, 1, True, True, True, "  " + "x" * 301 + "  ")
+            assert first_id is not None
+            assert updated.id == first_id
+            assert updated.created_at == first_at
+            assert updated.health_ok and updated.car_ok and updated.no_alcohol
+            assert updated.note == "x" * 300
+
+        with Session(isolated) as session:
+            row = session.exec(select(PreTripCheck)).one()
+            assert row.id == first_id
+            assert row.created_at == first_at
+            assert row.note == "x" * 300
+    finally:
+        isolated.dispose()

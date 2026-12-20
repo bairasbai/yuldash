@@ -24,6 +24,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -84,8 +89,23 @@ internal fun MeetingPointSheet(
             authority.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(CanonSpace.lg),
             verticalArrangement = Arrangement.spacedBy(CanonSpace.md),
         ) {
-            Text(title, style = CanonTitle, color = CanonText)
-            error?.let { Text(it, style = CanonCaption, color = CanonText) }
+            Text(
+                title,
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    if (error != null) stateDescription = error
+                },
+                style = CanonTitle,
+                color = CanonText,
+            )
+            error?.let {
+                Text(
+                    it,
+                    modifier = Modifier.semantics { hideFromAccessibility() },
+                    style = CanonCaption,
+                    color = CanonText,
+                )
+            }
             detourFallback?.let { stop ->
                 val label = appText("Запасная остановка", "Запас туҡталыш")
                 Text("$label · $stop", style = CanonBody, color = CanonText)
