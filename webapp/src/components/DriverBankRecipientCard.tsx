@@ -12,7 +12,12 @@ import {
 
 type SetupOwner = NonNullable<ReturnType<typeof currentRecipientSetupOwner>>;
 type Notice = "load-error" | "action-unknown" | "ready" | "confirmed" | "revoked";
-type Revocation = { owner: SetupOwner; previousVersion: string; expectedVersion: string | null };
+type Revocation = {
+  owner: SetupOwner;
+  previousVersion: string;
+  expectedVersion: string | null;
+  checkedActive: boolean;
+};
 
 export function DriverBankRecipientCard({ userId, generation, onRecipientChanged }: RecipientRequestOwner & {
   onRecipientChanged?: () => void;
@@ -52,7 +57,7 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
   }, [userId, generation]);
 
   const sync = useCallback(async (owner: SetupOwner, signal: AbortSignal, fallback: Notice = "ready",
-    rejectedSetup = false, confirmedVersion: string | null = null) => {
+    rejectedSetup = false, confirmedVersion: string | null = null, manualCheck = false) => {
     if (signal.aborted || !recipientSetupOwnerActive(owner)) return;
     const stored = readRecipientSetup(owner);
     let receiptVersion: string | null = null;
@@ -90,6 +95,11 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
           setNotice("revoked");
           return;
         }
+        if (current.version === revocation.previousVersion && current.can_revoke === true) {
+          revocation.checkedActive ||= manualCheck;
+          setNotice(revocation.checkedActive ? "ready" : "action-unknown");
+          return;
+        }
         if (!changed || current.can_revoke !== true) {
           setNotice("action-unknown");
           return;
@@ -103,6 +113,9 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
   }, [onRecipientChanged]);
 
   const refresh = useCallback(() => { void run(sync, "load-error"); }, [run, sync]);
+  const checkStatus = useCallback(() => {
+    void run((owner, signal) => sync(owner, signal, "ready", false, null, true), "load-error");
+  }, [run, sync]);
 
   useEffect(() => {
     refresh();
@@ -173,7 +186,7 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
     const version = revokeVersion;
     setRevokeVersion(null);
     void run(async (owner, signal) => {
-      const revocation: Revocation = { owner, previousVersion: version, expectedVersion: null };
+      const revocation: Revocation = { owner, previousVersion: version, expectedVersion: null, checkedActive: false };
       pendingRevocation.current = revocation;
       try {
         const result = await revokeDriverBankRecipient(owner, version, signal);
@@ -198,7 +211,7 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
         <p role="alert">{notice === "load-error"
           ? appText("Не удалось загрузить реквизит.", "Реквизитты йөкләп булманы.")
           : appText("Не получили подтверждение. Проверь статус.", "Раҫлау килмәне. Торошон тикшер.")}</p>
-        <button type="button" className="btn-ghost" onClick={refresh} disabled={busy}>
+        <button type="button" className="btn-ghost" onClick={checkStatus} disabled={busy}>
           {appText("Проверить статус", "Торошон тикшерергә")}
         </button>
       </>}

@@ -225,20 +225,45 @@ await withCard((fixture) => {
   await revokeThroughCard(ui);
   assert.match(text(ui.tree), /Не получили подтверждение/);
   assert.doesNotMatch(text(ui.tree), /Реквизит отключён/);
-  await click(ui, "Проверить статус");
-  assert.match(text(ui.tree), /Не получили подтверждение/);
+  assert.equal(button(ui.tree, "Отключить реквизит")?.props.disabled, true);
   fixture.state = { state: "disabled", version: null, can_revoke: false };
   await click(ui, "Проверить статус");
   assert.match(text(ui.tree), /Не получили подтверждение/);
   assert.doesNotMatch(text(ui.tree), /Реквизит отключён/);
+
+  fixture.state = connected;
+  await click(ui, "Проверить статус");
+  assert.doesNotMatch(text(ui.tree), /Реквизит отключён|Не получили подтверждение/);
+  assertOneRevoke(calls);
+  await click(ui, "Отключить реквизит");
+  assertOneRevoke(calls);
+
+  fixture.revoke = async () => {
+    fixture.state = { state: "unconfigured", version: revokeVersion, can_revoke: false };
+    return fixture.state;
+  };
+  await click(ui, "Подтвердить отключение");
+  assert.match(text(ui.tree), /Реквизит отключён/);
+  const retries = calls.filter((call) => call.method === "POST");
+  assert.equal(retries.length, 2);
+  assert.deepEqual(retries.map((call) => JSON.parse(call.body)), [
+    { version: connected.version }, { version: connected.version },
+  ]);
+});
+console.log("✓ Скрытый реквизит не подтверждает отзыв, явное чтение активной версии возвращает кнопку");
+
+await withCard((fixture) => {
+  fixture.state = connected;
+  fixture.revoke = async () => { throw new Error("revoke outcome not known"); };
+}, async (ui, fixture, calls) => {
+  await revokeThroughCard(ui);
   fixture.state = { ...connected, version: "d".repeat(32) };
   await click(ui, "Проверить статус");
   assert.doesNotMatch(text(ui.tree), /Реквизит отключён|Не получили подтверждение/);
-  assert.notEqual(button(ui.tree, "Заменить тестовый реквизит")?.props.disabled, true);
-  assert.ok(button(ui.tree, "Заменить тестовый реквизит"));
+  assert.equal(button(ui.tree, "Заменить тестовый реквизит")?.props.disabled, false);
   assertOneRevoke(calls);
 });
-console.log("✓ Старая, скрытая и новая активная версии не подтверждают отзыв");
+console.log("✓ Новая активная версия не подтверждает прежнее отключение");
 
 await withCard((fixture) => {
   fixture.state = connected;
