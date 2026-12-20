@@ -198,9 +198,16 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
   const stages = useDriverStages();
   useVisibleInterval(10000, reload, rows.some(row => row.status === "pending" || row.status === CONFIRMED || row.status === ONBOARD || Boolean(row.traveler_name)));
 
-  const actionSending = useRef(false);
-  const pendingClick = useRef<ReturnType<typeof beginDriverClick>>(null);
-  useEffect(() => () => { finishDriverClick(pendingClick.current, false); pendingClick.current = null; }, []);
+  const pendingAction = useRef<{ ticket: ReturnType<typeof beginDriverClick> } | null>(null);
+  useEffect(() => {
+    setBusyId(null);
+    setNote("");
+    return () => {
+      const action = pendingAction.current;
+      pendingAction.current = null;
+      finishDriverClick(action?.ticket, false);
+    };
+  }, [session]);
   const [rideOn, setRideOn] = useState<string | null>(null);
   useEffect(() => subscribeRideShare((s) => setRideOn(s.ride && s.bookingId !== null ? s.grantId ?? String(s.bookingId) : null)), []);
   useEffect(() => {
@@ -220,29 +227,37 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
     done?: { ru: string; ba: string }, gps?: { rideId: number; closing: boolean },
     accepted: (result: T) => boolean = () => true,
   ) {
-    if (actionSending.current || busyId) return;
-    actionSending.current = true;
-    const click = gps ? beginDriverClick(id, gps.rideId, gps.closing) : null;
-    pendingClick.current = click;
+    if (pendingAction.current || busyId || session !== getSessionGeneration()) return;
+    const action = { ticket: gps ? beginDriverClick(id, gps.rideId, gps.closing) : null };
+    pendingAction.current = action;
+    const isCurrent = () => pendingAction.current === action && session === getSessionGeneration();
+    const finish = (succeeded: boolean) => {
+      const ticket = action.ticket;
+      action.ticket = null;
+      finishDriverClick(ticket, succeeded);
+    };
     setBusyId(id);
     setNote("");
     try {
-      const succeeded = accepted(await fn());
-      if (pendingClick.current !== click) return;
-      finishDriverClick(click, succeeded);
-      pendingClick.current = null;
+      const result = await fn();
+      if (!isCurrent()) return;
+      const succeeded = accepted(result);
+      finish(succeeded);
       if (succeeded && done) setNote(appText(done.ru, done.ba));
       load();
     } catch (e) {
-      finishDriverClick(click, false);
-      pendingClick.current = null;
+      if (!isCurrent()) return;
+      finish(false);
       setNote(e instanceof ApiError && e.message ? e.message : appText(fail.ru, fail.ba));
       // 409 — состояние брони ушло вперёд (посадку отметили с другого телефона, пока список
       // висел): перечитываем, и вместо «Не вышел» появляется «Пассажир в машине».
       if (e instanceof ApiError && e.status === 409) load();
     } finally {
-      actionSending.current = false;
-      setBusyId(null);
+      if (pendingAction.current === action) {
+        finish(false);
+        pendingAction.current = null;
+        setBusyId(null);
+      }
     }
   }
 
@@ -306,7 +321,12 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
           </span>
         )}
       </div>
-      <BookingTraveler name={b.traveler_name} bookedBy={b.passenger_name} deadline={b.travelerNameDeadline} />
+      <BookingTraveler
+        name={b.traveler_name}
+        bookedBy={b.passenger_name}
+        deadline={b.travelerNameDeadline}
+        fallback={b.traveler_name && b.passenger_name ? <p className="list-row__sub">{b.passenger_name}</p> : null}
+      />
       <div className="list-row__sub">{b.route}</div>
       {/* RS-02 А: сколько мест и за сколько — водитель видит до подтверждения («1 место · 300 ₽»). */}
       {(b.seats ?? 0) > 0 && (
@@ -415,7 +435,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                       bookingId={b.booking_id}
                       rideId={b.ride_id}
                       status={st}
-                      undoSec={b.boarding_undo_sec ?? 0} undoPending={b.boarding_undo_pending}
+                      undoSec={b.boarding_undo_sec ?? 0} undoTerms={b}
                       onChanged={reload}
                       onError={setNote}
                     >

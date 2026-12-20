@@ -7,34 +7,40 @@
 //  Число новых берём у сервера. Для старого режима остаётся локальная метка.
 //  Свежее подтягиваем редким опросом, пока экран виден, — сокет карточке не нужен.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLang } from "../i18n/lang";
-import { getSessionGeneration } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchConversations, fetchMessages, IMG_PREFIX, type ChatMessage } from "../api/chat";
 import { YuChat } from "./BrandIcons";
 import { IconChevron } from "./Icons";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { NO_MARK, getSeen, lastVisible, newestId, previewKind, setSeen, unreadCount } from "../utils/tripChat.js";
 
-export default function TripChatCard({
-  bookingId,
-  myId,
-  onOpen,
-}: {
+type TripChatCardProps = {
   bookingId: number;
   myId: number;
   onOpen: () => void;
-}) {
+};
+
+export default function TripChatCard(props: TripChatCardProps) {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <TripChatPreview key={`${generation}:${props.bookingId}`} generation={generation} {...props} />;
+}
+
+function TripChatPreview({ bookingId, myId, onOpen, generation }: TripChatCardProps & { generation: string }) {
   const { appText } = useLang();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [state, setState] = useState<"loading" | "error" | "ready">("loading");
-  const generation = getSessionGeneration();
   const [seenId, setSeenId] = useState<number>(() => getSeen(generation, bookingId));
-  const [serverUnread, setServerUnread] = useState<number | null>(null);
+  // null допускает локальный счёт для старого формата, undefined означает сбой или ожидание.
+  const [serverUnread, setServerUnread] = useState<number | null>();
   const request = useRef<AbortController | null>(null);
+  const historyFailed = useRef(false);
 
   const refresh = useCallback(() => {
-    if (!bookingId) return;
+    if (!bookingId || generation !== getSessionGeneration()) return;
+    if (historyFailed.current) setServerUnread(undefined);
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -42,6 +48,7 @@ export default function TripChatCard({
     fetchMessages(bookingId, controller.signal)
       .then((list) => {
         if (!active()) return;
+        historyFailed.current = false;
         setMessages(list);
         setState("ready");
         // Первый показ: уже загруженная история считается прочитанной.
@@ -51,26 +58,29 @@ export default function TripChatCard({
       })
       .catch(() => {
         if (!active()) return;
-        // Старое превью лучше пустого места: ошибку показываем, только если показывать нечего.
-        setState((prev) => (prev === "ready" ? prev : "error"));
+        historyFailed.current = true;
+        setState("error");
       });
     void fetchConversations(controller.signal).then(rows => {
-      if (active()) setServerUnread(rows.find(row => row.booking_id === bookingId)?.unread ?? null);
-    }).catch(() => {});
+      if (!active()) return;
+      const conversation = rows.find(row => row.booking_id === bookingId);
+      setServerUnread(conversation ? conversation.unread ?? null : undefined);
+    }).catch((error) => {
+      if (active()) setServerUnread(error instanceof ApiError && error.status === 404 ? null : undefined);
+    });
   }, [bookingId, generation]);
 
+  useLayoutEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
-    setMessages([]);
-    setState("loading");
-    setServerUnread(null);
-    setSeenId(getSeen(generation, bookingId));
     refresh();
-    return () => request.current?.abort();
-  }, [bookingId, generation, refresh]);
+  }, [refresh]);
 
   useVisibleInterval(10000, refresh, !!bookingId);
 
-  const unread = serverUnread ?? unreadCount(messages, seenId, myId);
+  let unread = 0;
+  if (state === "ready") {
+    unread = serverUnread === null ? unreadCount(messages, seenId, myId) : serverUnread ?? 0;
+  }
   const last = lastVisible(messages);
   const prev = previewKind(last, IMG_PREFIX);
 

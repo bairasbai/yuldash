@@ -33,7 +33,11 @@ export default function InstallPrompt({ hidden = false }: { hidden?: boolean }) 
 
   useEffect(() => {
     if (isStandalone()) return;
-    if (localStorage.getItem(DISMISS_KEY) === "1") return;
+    try {
+      if (localStorage.getItem(DISMISS_KEY) === "1") return;
+    } catch {
+      // Установка доступна и без сохранённой настройки подсказки.
+    }
 
     // Android/Chrome — реальное событие установки
     const onБip = (e: Event) => {
@@ -57,7 +61,12 @@ export default function InstallPrompt({ hidden = false }: { hidden?: boolean }) 
 
   // Показали подсказку установки — важный шаг «дороги к айфонам». Раз за сессию.
   useEffect(() => {
-    if (show && !hidden) trackOnce("install_prompt_shown", "install_prompt_shown");
+    if (!show || hidden) return;
+    try {
+      trackOnce("install_prompt_shown", "install_prompt_shown");
+    } catch {
+      // Необязательная аналитика не должна прерывать показ подсказки.
+    }
   }, [show, hidden]);
 
   // Сохраняем событие установки, пока экран скрывает подсказку.
@@ -65,7 +74,11 @@ export default function InstallPrompt({ hidden = false }: { hidden?: boolean }) 
   if (!show || hidden) return null;
 
   const dismiss = () => {
-    localStorage.setItem(DISMISS_KEY, "1");
+    try {
+      localStorage.setItem(DISMISS_KEY, "1");
+    } catch {
+      // Скрываем подсказку и когда браузер не сохраняет отметку.
+    }
     setShow(false);
   };
 
@@ -73,7 +86,13 @@ export default function InstallPrompt({ hidden = false }: { hidden?: boolean }) 
     if (!deferred) return;
     await deferred.prompt();
     const choice = await deferred.userChoice;
-    if (choice?.outcome === "accepted") track("install_accepted");
+    if (choice?.outcome === "accepted") {
+      try {
+        track("install_accepted");
+      } catch {
+        // Результат установки не зависит от аналитики.
+      }
+    }
     setDeferred(null);
     dismiss();
   };

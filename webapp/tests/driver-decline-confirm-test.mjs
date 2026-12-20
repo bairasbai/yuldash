@@ -51,6 +51,29 @@ for (const lang of ["ru", "ba"]) {
     assert.equal(ofType(h.tree, "AlertDialog").length, 0);
   });
 
+  await t.test(`${lang}: занятая бронь блокирует уже открытое подтверждение`, async () => {
+    const { h, declined } = await open(lang);
+    button(h.tree, L("Отклонить", "Кире ҡағыу")).props.onClick();
+    await h.settle();
+
+    h.props.disabled = true;
+    h.render();
+    assert.equal(button(h.tree, L("Отклонить", "Кире ҡағыу")).props.disabled, true);
+    await h.settle();
+    assert.equal(ofType(h.tree, "AlertDialog").length, 0, "старое окно закрыто");
+    assert.deepEqual(declined, []);
+
+    h.props.disabled = false;
+    h.render();
+    assert.equal(ofType(h.tree, "AlertDialog").length, 0, "старое окно не открылось снова");
+    button(h.tree, L("Отклонить", "Кире ҡағыу")).props.onClick();
+    await h.settle();
+    ofType(h.tree, "AlertDialog")[0].props.confirm.onClick();
+    await h.settle();
+    assert.deepEqual(declined, [1]);
+    assert.equal(ofType(h.tree, "AlertDialog").length, 0);
+  });
+
   await t.test(`${lang}: «Не отклонять» и тап мимо окна бронь не трогают`, async () => {
     const { h, declined } = await open(lang);
     for (const close of [(d) => d.props.dismiss.onClick(), (d) => d.props.onClose()]) {

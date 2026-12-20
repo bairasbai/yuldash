@@ -1706,13 +1706,14 @@ export function TrackingView({
   // --- Отменён: InstantFinalCard (красный круг, честный текст про плату/страйки, «Новый заказ») ---
   if (s === "cancelled") {
     const { passengerNote, details } = taxiCancellation(order, appText);
+    const cancelledTitle = appText("Заказ отменён", "Заказ кире алынды");
     return (
       <>
-        <SubHeader title={appText("Заказ отменён", "Заказ кире алынды")} onBack={() => navigate(-1)} />
+        <SubHeader title={cancelledTitle} onBack={() => navigate(-1)} />
         <div className="ifinal ifinal--bad">
           <span className="ifinal__icon appear" style={{ "--i": 0 } as React.CSSProperties} aria-hidden><IconClose size={40} /></span>
           <h2 className="appear" style={{ "--i": 1 } as React.CSSProperties}>
-            {order.no_show ? appText("Поездка не состоялась", "Сәфәр булманы") : appText("Заказ отменён", "Заказ ҡабул ителмәне")}
+            {order.no_show ? appText("Поездка не состоялась", "Сәфәр булманы") : cancelledTitle}
           </h2>
           <p className="appear" style={{ "--i": 3 } as React.CSSProperties}>{passengerNote}</p>
           {details && <p className="ifinal__soft">{details}</p>}
@@ -2040,6 +2041,7 @@ export function CancelSheet({
                 key={r.id}
                 type="button"
                 className={"reason-chip" + (reason === r.id ? " is-active" : "")}
+                aria-pressed={reason === r.id}
                 onClick={() => onPick(r.id)}
               >
                 {ru ? r.ru : r.ba}

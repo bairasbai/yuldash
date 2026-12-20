@@ -26,7 +26,7 @@ const SEEN_KEY = "yuldash.chatSafetySeen";
  */
 export function ChatFlagPlate({ flag, mine }: { flag?: string; mine: boolean }) {
   const { appText } = useLang();
-  if (!flag) return null;
+  if (flag !== "warn" && flag !== "contact" && flag !== "abuse") return null;
 
   const forMe = flag === "contact" ? mine : !mine; // contact — отправителю, остальное — получателю
   if (!forMe) return null;

@@ -390,9 +390,11 @@ object Outbox {
                 if (generation != queueGeneration || session != ApiClient.queueSessionGeneration()) return changed
                 val current = readAll(context) ?: return changed
                 val now = System.currentTimeMillis()
+                val ratingOwner = OfflineTripSnapshots.currentOwner()?.takeIf { it.generation == session }?.namespace
                 val fresh = current.filter {
                     if (it.kind == "rate") QueuedRating.read(it)?.let { rating ->
-                        rating.fresh() && rating.owner == OfflineTripSnapshots.currentOwner()?.namespace
+                        // Пока владелец неизвестен, оценка ждёт на диске без отправки.
+                        rating.fresh() && rating.owner.isNotBlank() && (ratingOwner == null || rating.owner == ratingOwner)
                     } == true else if (it.kind == "trip_status") isLegacyPassengerStatus(it)
                     else it.kind == "message" || it.needsDriverStageReview() || now - it.createdAt <= STATUS_MAX_AGE_MS
                 }
@@ -401,7 +403,7 @@ object Outbox {
                     changed = true
                 }
                 fresh.firstOrNull { it.kind != "trip_status" && it.id !in reviewedLegacy && (ratingId == null || (it.id == ratingId && it.kind == "rate")) &&
-                    (it.kind != "rate" || (it.id !in attemptedRatings && !RateNotificationAction.locked(context))) }
+                    (it.kind != "rate" || (ratingOwner != null && it.id !in attemptedRatings && !RateNotificationAction.locked(context))) }
             } ?: break
             if (!shouldContinue()) return changed
             val result = if (action.kind == "rate") sendRating(context, action, session, refreshIfUnauthorized = ratingId == null)

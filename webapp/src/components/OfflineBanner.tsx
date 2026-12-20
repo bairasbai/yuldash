@@ -29,20 +29,31 @@ export default function OfflineBanner() {
   }, [online, justBack]);
 
   useEffect(() => {
+    let backTimer: number | undefined;
+    const cancelTimer = () => {
+      if (backTimer !== undefined) window.clearTimeout(backTimer);
+      backTimer = undefined;
+    };
     const goOffline = () => {
+      cancelTimer();
       setOnline(false);
       setJustBack(false);
     };
     const goOnline = () => {
+      cancelTimer();
       setOnline(true);
       setJustBack(true);
-      // Короткое подтверждение и прячемся.
-      const t = window.setTimeout(() => setJustBack(false), 2200);
-      return () => window.clearTimeout(t);
+      const timer = window.setTimeout(() => {
+        if (backTimer !== timer) return;
+        backTimer = undefined;
+        setJustBack(false);
+      }, 2200);
+      backTimer = timer;
     };
     window.addEventListener("offline", goOffline);
     window.addEventListener("online", goOnline);
     return () => {
+      cancelTimer();
       window.removeEventListener("offline", goOffline);
       window.removeEventListener("online", goOnline);
     };
