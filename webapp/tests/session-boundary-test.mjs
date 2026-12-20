@@ -748,5 +748,45 @@ await check("notification language gives a new account its own queue and rejects
   }
 });
 
+await check("returning to a failed language hides its superseded error during the new write", async api => {
+  const { fixture, view, signIn } = await mountNotificationLanguage(api, "ru");
+  await signIn(19);
+  const heldBa = deferred();
+  const heldRu = deferred();
+  const requested = [];
+  globalThis.fetch = (_, opts) => {
+    requested.push(JSON.parse(opts.body).language);
+    if (requested.length === 1) return response(503);
+    return requested.length === 2 ? heldBa.promise : heldRu.promise;
+  };
+  try {
+    view.render();
+    await view.settle();
+    const staleRetry = button(view.tree, "Повторить").props.onClick;
+    fixture.lang = "ba";
+    view.render();
+    await view.settle();
+    assert.deepEqual(requested, ["ru", "ba"]);
+    fixture.lang = "ru";
+    view.render();
+    assert.equal(button(view.tree, "Повторить"), undefined);
+    staleRetry();
+    heldBa.resolve(response(200, { ok: true, language: "ba" }));
+    await view.settle();
+    assert.deepEqual(requested, ["ru", "ba", "ru"]);
+    assert.equal(button(view.tree, "Повторить"), undefined);
+    staleRetry();
+    heldRu.resolve(response(200, { ok: true, language: "ru" }));
+    await view.settle();
+    assert.deepEqual(requested, ["ru", "ba", "ru"]);
+    assert.equal(button(view.tree, "Повторить"), undefined);
+  } finally {
+    heldBa.resolve(response(200, { ok: true, language: "ba" }));
+    heldRu.resolve(response(200, { ok: true, language: "ru" }));
+    view.unmount();
+    delete globalThis.__notificationLanguage;
+  }
+});
+
 console.log(`Session boundary cases: ${serial - failed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

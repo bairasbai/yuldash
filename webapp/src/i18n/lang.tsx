@@ -33,17 +33,19 @@ export function LangProvider({ children }: { children: ReactNode }) {
   const { user, isAuthed } = useAuth();
   const userId = isAuthed ? user?.id : undefined;
   const generation = getSessionGeneration();
-  const queue = useRef<{ generation: string; pending: Promise<void> } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [failedSync, setFailedSync] = useState<{ lang: Lang; generation: string; attempt: number } | null>(null);
+  const intent = useMemo(() => ({ lang, generation, userId, attempt }), [lang, generation, userId, attempt]);
+  const queue = useRef<{ intent: typeof intent; pending: Promise<void> } | null>(null);
+  const [failedSync, setFailedSync] = useState<typeof intent | null>(null);
 
   useEffect(() => {
+    const { lang, generation, userId } = intent;
     const owner = getAccountSession();
     if (!owner || owner.userId !== userId || owner.generation !== generation) return;
     let retired = false;
     const current = () => !retired && isAccountSession(owner) && getLanguage() === lang;
     // Меняем язык по порядку в пределах одного аккаунта.
-    const previous = queue.current?.generation === generation ? queue.current.pending : Promise.resolve();
+    const previous = queue.current?.intent.generation === generation ? queue.current.pending : Promise.resolve();
     const pending = previous.then(async () => {
       if (!current()) return;
       let confirmed = false;
@@ -54,11 +56,11 @@ export function LangProvider({ children }: { children: ReactNode }) {
         });
         confirmed = reply?.ok === true && reply.language === lang;
       } catch { /* Выбор на устройстве уже сохранён. */ }
-      if (current()) setFailedSync(confirmed ? null : { lang, generation, attempt });
+      if (current()) setFailedSync(confirmed ? null : intent);
     });
-    queue.current = { generation, pending };
+    queue.current = { intent, pending };
     return () => { retired = true; };
-  }, [lang, generation, userId, attempt]);
+  }, [intent]);
 
   const toggle = useCallback(() => {
     void saveLanguage(getLanguage() === "ru" ? "ba" : "ru");
@@ -89,14 +91,13 @@ export function LangProvider({ children }: { children: ReactNode }) {
           {value.appText("Не получилось сохранить язык. Попробуй ещё раз.", "Телде һаҡлап булманы. Ҡабатлап ҡара.")}
         </p>
       )}
-      {saveStatus === "idle" && userId !== undefined && failedSync?.lang === lang &&
-        failedSync.generation === generation && failedSync.attempt === attempt && (
+      {saveStatus === "idle" && failedSync === intent && (
         <div className="language-save-status">
           <span role="alert">
             {value.appText("Не получилось обновить язык уведомлений.", "Белдереүҙәрҙең телен яңыртып булманы.")}
           </span>{" "}
           <button type="button" className="btn-soft" style={{ pointerEvents: "auto" }} onClick={() => {
-            if (getLanguage() !== lang || getSessionGeneration() !== generation) return;
+            if (queue.current?.intent !== intent || getLanguage() !== lang || getSessionGeneration() !== generation) return;
             setAttempt(value => value === attempt ? value + 1 : value);
           }}>
             {value.appText("Повторить", "Ҡабатлау")}
