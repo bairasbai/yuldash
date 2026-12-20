@@ -271,15 +271,17 @@ export function useSheetExit(
 
   /** Esc — уход вниз; Tab и Shift+Tab — по кругу внутри шторки, наружу не выпускают. */
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    const sheet = sheetRef.current;
+    const top = backgroundRef.current?.sheets.at(-1);
+    if (top && top !== sheet) return;
+
     if (event.key === "Escape") {
       event.stopPropagation();
       event.preventDefault();
       if (optionsRef.current.canClose?.() !== false) close();
       return;
     }
-    if (event.key !== "Tab") return;
-    const sheet = sheetRef.current;
-    if (!sheet) return;
+    if (event.key !== "Tab" || !sheet) return;
     const controls = focusControls(sheet);
     if (!controls.length) {
       event.preventDefault();

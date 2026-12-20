@@ -966,6 +966,13 @@ await test("хук: Tab от body ведёт в верхнюю шторку, п�
     ownerDocument.dispatchEvent(tab);
     assert.equal(tab.defaultPrevented, true);
     assert.equal(globalThis.document.activeElement, upper.sheet);
+    let lowerPrevented = false;
+    lower.exit().dialogProps.onKeyDown({
+      key: "Tab",
+      preventDefault: () => { lowerPrevented = true; },
+    });
+    assert.equal(lowerPrevented, false, "нижняя шторка не обрабатывает событие вложенного портала");
+    assert.equal(globalThis.document.activeElement, upper.sheet);
     lower.host.unmount();
     lowerUnmounted = true;
     nestedOpener.isConnected = false;
