@@ -254,6 +254,91 @@ for (const lang of ["ru", "ba"]) {
   h.unmount();
 }
 delete globalThis.__tripChatPageNavigation;
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+const context = globalThis.__tripChatScope = { bookingId: 42, generation: "A" };
+const booking = (id, name = `Собеседник ${id}`) => ({
+  booking_id: id, role: "passenger", driver_name: name, from_city: `Город ${id}`, to_city: "Точка",
+});
+function openScope(Component, props) {
+  const view = mount(Component, props);
+  const render = view.render;
+  view.render = () => { globalThis.__sh = view.state; return render(); };
+  return view;
+}
+for (const lang of ["ru", "ba"]) {
+  context.bookingId = 42;
+  context.generation = "A";
+  const common = {
+    "/i18n/lang": langMock(lang),
+    "/auth/AuthProvider": `export const useAuth=()=>({status:'authed',user:{id:7}});`,
+    "/api/client": `export const getSessionGeneration=()=>globalThis.__tripChatScope.generation;export class ApiError extends Error{};`,
+    "react-router-dom": `export const useNavigate=()=>()=>{},useLocation=()=>({key:'default'}),useParams=()=>({id:String(globalThis.__tripChatScope.bookingId)});`,
+  };
+  const Header = await bundleComponent("src/screens/TripChatScreen.tsx", { mocks: {
+    ...common,
+    "/api/bookings": `export const fetchBookingDetails=(id,signal)=>globalThis.__tripChatScope.details(id,signal);`,
+  } });
+  context.details = async id => booking(id);
+  const header = openScope(Header);
+  await header.settle();
+  check(header.tree.props.peer === "Собеседник 42", `${lang}: текущая шапка получает собеседника своего заказа`);
+  const earlier = deferred();
+  let earlierSignal;
+  context.bookingId = 43;
+  context.details = (_id, signal) => { earlierSignal = signal; return earlier.promise; };
+  header.render();
+  check(header.tree.props.peer === "" && header.tree.props.route === "", `${lang}: первый кадр новой брони скрывает прежнюю шапку`);
+  context.generation = "B";
+  context.details = async id => booking(id, "Собеседник нового сеанса");
+  header.render();
+  await header.settle();
+  earlier.resolve(booking(43, "Устаревший собеседник"));
+  await header.settle();
+  check(earlierSignal.aborted && header.tree.props.peer === "Собеседник нового сеанса",
+    `${lang}: прежний запрос шапки отменяется после смены входа`);
+  context.bookingId = 44;
+  context.details = async () => booking(45, "Собеседник другой брони");
+  header.render();
+  await header.settle();
+  check(header.tree.props.peer === "" && header.tree.props.route === "", `${lang}: шапка отклоняет несовпадающий номер брони`);
+  header.unmount();
+
+  const Inbox = await bundleComponent("src/screens/ChatInboxScreen.tsx", { mocks: {
+    ...common,
+    "/api/chat": `export const fetchConversations=signal=>globalThis.__tripChatScope.list(signal);`,
+    "/api/requests": `export const fetchMyRequests=async()=>[];`,
+    "/api/notifications": `export const fetchNotifUnread=async()=>0;`,
+  } });
+  context.generation = "A";
+  const inbox = openScope(Inbox);
+  const content = view => all(view).find(node => typeof node.type === "function");
+  const oldInbox = content(inbox.render());
+  const held = deferred();
+  let listSignal;
+  context.list = signal => { listSignal = signal; return held.promise; };
+  const oldList = openScope(oldInbox.type, oldInbox.props);
+  await oldList.settle();
+  context.generation = "B";
+  const newInbox = content(inbox.render());
+  check(oldInbox.key !== newInbox.key, `${lang}: тот же аккаунт после нового входа получает отдельный список чатов`);
+  oldList.unmount();
+  check(listSignal.aborted, `${lang}: уход со списка отменяет запрос диалогов прежнего сеанса`);
+  context.list = async () => [{ booking_id: 43, peer_name: "Текущий диалог", route: "Новый путь" }];
+  const newList = openScope(newInbox.type, newInbox.props);
+  held.resolve([{ booking_id: 42, peer_name: "Устаревший диалог", route: "Старый путь" }]);
+  await newList.settle();
+  check(all(newList.tree).some(node => node.props.name === "Текущий диалог") &&
+    !all(newList.tree).some(node => node.props.name === "Устаревший диалог"),
+  `${lang}: список нового сеанса показывает только свои текущие диалоги`);
+  newList.unmount();
+  inbox.unmount();
+}
+delete globalThis.__tripChatScope;
 {
   const cardCode = strip(card);
   check(/onClick=\{onOpen\}/.test(cardCode) && (cardCode.match(/onClick=\{onOpen\}/g) || []).length === 2, "карточка и «Написать» открывают чат (два входа)");

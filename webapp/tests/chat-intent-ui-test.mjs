@@ -14,7 +14,8 @@ mocks.react=`const h=()=>globalThis.intentUI;const same=(a,b)=>a&&b&&a.length===
  export function useRef(initial){const s=h(),i=s.cursor++;return s.slots[i]??={current:initial};}
  export function useCallback(fn,deps){const s=h(),i=s.cursor++;if(!same(s.slots[i]?.deps,deps))s.slots[i]={fn,deps};return s.slots[i].fn;}
  export function useEffect(fn,deps){const s=h(),i=s.cursor++;if(fn.toString().includes('openBookingChat')&&!same(s.slots[i]?.deps,deps)){s.effects.push(()=>{s.slots[i]?.stop?.();s.slots[i]={deps,stop:fn()};});}}
- export function useLayoutEffect(){h().cursor++;}`;
+ export function useLayoutEffect(){h().cursor++;}
+ export function useSyncExternalStore(_subscribe,snapshot){return snapshot();}`;
 mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang']=`export const useLang=()=>({appText:ru=>ru});`;
 mocks['../api/client']=`export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}globalThis.intentErrorClass=ApiError;export const getSessionGeneration=()=>globalThis.intentUI.generation;`;
