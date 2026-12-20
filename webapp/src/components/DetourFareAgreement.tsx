@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, isAccountSession } from "../api/client";
 import {
   acceptFareAgreement, isFareReceipt, readFareAgreement, type FareBreakdown,
@@ -7,24 +7,28 @@ import { useLang } from "../i18n/lang";
 import { formatWhen, payMethodLabel, rideshareFareLabel } from "../utils/format";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 
-function FareRow({ label, value }: { label: string; value: string | number }) {
-  return <div className="info-row">
+function FareRow({ label, value }: { label: string; value: ReactNode }) {
+  return <div className="info-row detour-fare-row">
     <span className="info-row__k">{label}</span>
     <span className="info-row__v">{value}</span>
   </div>;
 }
 
+function FareAmount({ rubles }: { rubles: number }) {
+  return <span className="detour-fare-amount">{rideshareFareLabel(rubles)}</span>;
+}
+
 function FareTerms({ fare }: { fare: FareBreakdown }) {
   const { appText, lang } = useLang();
   return <>
-    <FareRow label={appText("Цена за место", "Бер урын хаҡы")} value={rideshareFareLabel(fare.unit_rubles)} />
+    <FareRow label={appText("Цена за место", "Бер урын хаҡы")} value={<FareAmount rubles={fare.unit_rubles} />} />
     <FareRow label={appText("Оплачиваемых мест", "Түләүле урындар")} value={fare.paid_seats} />
     {fare.traveler_count !== null &&
       <FareRow label={appText("Пассажиров", "Юлсылар")} value={fare.traveler_count} />}
     {fare.baggage_seats !== null &&
       <FareRow label={appText("Мест для багажа", "Йөк өсөн урындар")} value={fare.baggage_seats} />}
-    <FareRow label={appText("Стоимость участка", "Юл өлөшө хаҡы")} value={rideshareFareLabel(fare.section_rubles)} />
-    <FareRow label={appText("Доля заезда", "Өҫтәмә инеү өлөшө")} value={rideshareFareLabel(fare.detour_rubles)} />
+    <FareRow label={appText("Стоимость участка", "Юл өлөшө хаҡы")} value={<FareAmount rubles={fare.section_rubles} />} />
+    <FareRow label={appText("Доля заезда", "Өҫтәмә инеү өлөшө")} value={<FareAmount rubles={fare.detour_rubles} />} />
     <FareRow label={appText("Способ расчёта", "Түләү ысулы")} value={fare.pay_method === null
       ? appText("Не указан", "Күрсәтелмәгән") : payMethodLabel(fare.pay_method, lang !== "ba")} />
   </>;
@@ -40,7 +44,7 @@ export function DetourFareReceipt({ receipt }: { receipt: unknown }) {
     <FareTerms fare={receipt} />
     <FareRow label={receipt.current
       ? appText("Согласованная сумма", "Килешелгән сумма")
-      : appText("Прежняя сумма", "Элекке сумма")} value={rideshareFareLabel(receipt.total_rubles)} />
+      : appText("Прежняя сумма", "Элекке сумма")} value={<FareAmount rubles={receipt.total_rubles} />} />
     <FareRow label={appText("Дата согласования", "Килешеү көнө")} value={formatWhen(receipt.agreed_at, lang !== "ba")} />
     {receipt.current && <p className="act-card__text">
       {appText("Водитель и пассажир подтвердили стоимость.", "Йөрөтөүсе менән юлсы хаҡты раҫланы.")}
@@ -143,7 +147,7 @@ export function DetourFareAgreement({ bookingId, userId, generation, role, expec
       <h3 className="act-card__title">{title}</h3>
       <FareTerms fare={quote} />
       <FareRow label={appText("Итого к согласованию", "Килешеү өсөн бөтәһе")}
-        value={rideshareFareLabel(quote.total_rubles)} />
+        value={<FareAmount rubles={quote.total_rubles} />} />
       {accepted && beforeBoarding && <p className="act-card__text" role="status">{role === "driver"
         ? appText("Ждём согласия пассажира.", "Юлсының ризалығын көтәбеҙ.")
         : appText("Ждём согласия водителя.", "Йөрөтөүсенең ризалығын көтәбеҙ.")}</p>}
