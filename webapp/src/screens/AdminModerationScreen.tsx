@@ -6,10 +6,11 @@
 //  и купоны без решения. Порядок задаёт сервер: задержанные
 //  автопроверкой (их не видят люди) → с жалобами → просто новые.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   approveCoupon,
   blockCoupon,
@@ -21,9 +22,14 @@ import { SubHeader } from "./ConsentsScreen";
 import { RideCardSkeleton } from "../components/States";
 import { AdminIntro, ListedEmpty, ListedError } from "../components/adminUi";
 
-type State = "loading" | "error" | "ready";
+type State = "loading" | "error" | "unavailable" | "forbidden" | "ready";
 
 export default function AdminModerationScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminModerationQueue key={generation} generation={generation} />;
+}
+
+function AdminModerationQueue({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
 
@@ -31,46 +37,88 @@ export default function AdminModerationScreen() {
   const [partners, setPartners] = useState<AdminPartner[]>([]);
   const [coupons, setCoupons] = useState<AdminCoupon[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionUnconfirmed, setActionUnconfirmed] = useState(false);
   const [rejectFor, setRejectFor] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const activeRead = useRef<{ controller: AbortController; generation: string } | null>(null);
+  const activeAction = useRef<symbol | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const load = useCallback(async () => {
+    activeRead.current?.controller.abort();
+    const controller = new AbortController();
+    if (generation !== getSessionGeneration()) return;
+    const { signal } = controller;
+    activeRead.current = { controller, generation };
+    const isCurrent = () => !signal.aborted && generation === getSessionGeneration();
     setState("loading");
-    fetchModerationQueue(100, signal)
-      .then((q) => {
-        setPartners(q.partners);
-        setCoupons(q.coupons);
-        setState("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        if (e instanceof ApiError && e.status === 404) {
-          setPartners([]);
-          setCoupons([]);
-          setState("ready");
-        } else setState("error");
-      });
-  }, []);
+    try {
+      const q = await fetchModerationQueue(100, signal);
+      if (!isCurrent()) return;
+      if (!Array.isArray(q?.partners) || !Array.isArray(q?.coupons)) {
+        setState("error");
+        return;
+      }
+      setPartners(q.partners);
+      setCoupons(q.coupons);
+      setRejectFor((current) => q.coupons.some((coupon) => `c${coupon.id}` === current) ? current : null);
+      setState("ready");
+    } catch (e) {
+      if (!isCurrent() || (e instanceof Error && e.name === "AbortError")) return;
+      const status = e instanceof ApiError ? e.status : 0;
+      setState(status === 404 ? "unavailable" : status === 403 ? "forbidden" : "error");
+    }
+  }, [generation]);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+    void load();
+    return () => {
+      activeRead.current?.controller.abort();
+      activeRead.current = null;
+      activeAction.current = null;
+    };
   }, [load]);
 
-  async function act(key: string, fn: () => Promise<unknown>) {
+  async function act(id: number, expectedReview: "approved" | "blocked", fn: () => Promise<AdminCoupon>) {
+    const key = "c" + id;
+    const read = activeRead.current;
+    if (state !== "ready" || activeAction.current || !read ||
+      read.controller.signal.aborted || read.generation !== generation || generation !== getSessionGeneration()) return;
+    const operation = Symbol(key);
+    activeAction.current = operation;
+    const isCurrent = () => activeAction.current === operation && generation === getSessionGeneration();
     setBusyId(key);
+    setActionUnconfirmed(false);
     try {
-      await fn();
-      setRejectFor(null);
-      setReason("");
-      load();
+      const confirmed = await fn().then((coupon) => coupon?.id === id && coupon.review === expectedReview, () => false);
+      if (!isCurrent()) return;
+      if (confirmed && rejectFor === key) {
+        setRejectFor(null);
+        setReason("");
+      }
+      if (!confirmed) {
+        setActionUnconfirmed(true);
+      }
+      // При потере ответа сверяем очередь: прежнее решение могло сохраниться.
+      await load();
     } finally {
-      setBusyId(null);
+      if (activeAction.current === operation) {
+        if (isCurrent()) setBusyId(null);
+        activeAction.current = null;
+      }
     }
   }
 
   const total = partners.length + coupons.length;
+  const readError = state === "unavailable"
+    ? appText("Очередь сейчас недоступна. Попробуй ещё раз.", "Сиратты әлегә асып булмай. Ҡабатлап ҡара.")
+    : state === "forbidden"
+      ? appText("Доступ к очереди ограничен.", "Сиратҡа инеү сикләнгән.")
+      : undefined;
+  const actionError = actionUnconfirmed
+    ? appText("Не удалось подтвердить действие. Проверь очередь перед повтором.",
+        "Ғәмәлде раҫлап булманы. Ҡабатлау алдынан сиратты тикшер.")
+    : undefined;
+  const queueError = [actionError, readError].filter(Boolean).join(" ") || undefined;
 
   /** Метка автопроверки → слово, понятное человеку. */
   function flagLabel(flag: string): string {
@@ -107,7 +155,7 @@ export default function AdminModerationScreen() {
         </AdminIntro>
 
         {/* Бизнесы одобряются на своём экране — здесь только плашка-счётчик с переходом, как в приложении. */}
-        {partners.length > 0 && (
+        {state === "ready" && partners.length > 0 && (
           <div className="queue-section">
             <strong>
               {appText(`Бизнесы ждут первого одобрения: ${partners.length}`, `Бизнестар беренсе раҫлауҙы көтә: ${partners.length}`)}
@@ -124,7 +172,11 @@ export default function AdminModerationScreen() {
             <RideCardSkeleton />
           </>
         )}
-        {state === "error" && <ListedError onRetry={() => load()} />}
+        {state !== "loading" && state !== "ready" &&
+          <ListedError message={queueError} onRetry={() => void load()} />}
+        {(state === "loading" || state === "ready") && actionError && (
+          <p className="dl-hint" role="alert">{actionError}</p>
+        )}
 
         {state === "ready" && total === 0 && (
           <ListedEmpty
@@ -138,7 +190,8 @@ export default function AdminModerationScreen() {
             const key = `c${c.id}`;
             const why = reviewReason(c);
             return (
-              <article key={key} className="acard" style={{ animationDelay: `calc(var(--cascade-in) * ${Math.min(i, 6)})` }}>
+              <article key={key} className="acard" aria-busy={busyId === key}
+                style={{ animationDelay: `calc(var(--cascade-in) * ${Math.min(i, 6)})` }}>
                 <span className={`atag atag--${why.tone} atag--wrap`}>{why.text}</span>
                 <strong className="acard__title">{c.title}</strong>
                 {c.discount_text && <span className="atext atext--green acard__caption">{c.discount_text}</span>}
@@ -161,6 +214,7 @@ export default function AdminModerationScreen() {
                         className="field__input"
                         value={reason}
                         onChange={(e) => setReason(e.target.value.slice(0, 500))}
+                        disabled={busyId !== null}
                         placeholder={appText("Например: скидки на деле нет", "Мәҫәлән: ташлама ысынында юҡ")}
                         autoFocus
                       />
@@ -169,6 +223,7 @@ export default function AdminModerationScreen() {
                       <button
                         type="button"
                         className="btn-ghost settings-confirm__muted"
+                        disabled={busyId !== null}
                         onClick={() => {
                           setRejectFor(null);
                           setReason("");
@@ -179,8 +234,8 @@ export default function AdminModerationScreen() {
                       <button
                         type="button"
                         className="btn-ghost settings-confirm__danger"
-                        onClick={() => act(key, () => blockCoupon(c.id, reason.trim()))}
-                        disabled={busyId === key || !reason.trim()}
+                        onClick={() => act(c.id, "blocked", () => blockCoupon(c.id, reason.trim()))}
+                        disabled={busyId !== null || !reason.trim()}
                       >
                         {appText("Снять", "Алыу")}
                       </button>
@@ -188,7 +243,7 @@ export default function AdminModerationScreen() {
                   </div>
                 ) : (
                   <div className="acard__actions">
-                    <button type="button" className="abtn abtn--tiny" onClick={() => act(key, () => approveCoupon(c.id))} disabled={busyId === key}>
+                    <button type="button" className="abtn abtn--tiny" onClick={() => act(c.id, "approved", () => approveCoupon(c.id))} disabled={busyId !== null}>
                       {appText("Всё в порядке", "Бөтәһе яҡшы")}
                     </button>
                     <button
@@ -198,7 +253,7 @@ export default function AdminModerationScreen() {
                         setRejectFor(key);
                         setReason("");
                       }}
-                      disabled={busyId === key}
+                      disabled={busyId !== null}
                     >
                       {appText("Снять", "Алыу")}
                     </button>

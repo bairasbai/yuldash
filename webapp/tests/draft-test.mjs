@@ -19,10 +19,33 @@ const check = (ok, label, extra = "") => {
 const KEY = "taxi-application";
 const P = "yuldash.draft." + KEY;
 
-// --- 1. Записал → прочитал ---
-d.writeDraft(KEY, { inn: "027812345678", permit: "АА-123", carClass: "comfort" });
-let got = d.readDraft(KEY);
-check(got?.inn === "027812345678" && got?.permit === "АА-123", "анкета вернулась целиком", JSON.stringify(got));
+// --- 1. Текущая анкета хранит только характеристики машины ---
+const privateValues = {
+  inn: "027812345678", permit: "АА-123", birth: "1980-02-01", permitUrl: "/secure/docs/fixture",
+  osagoUrl: "/secure/docs/another", selfieUrl: "/secure/docs/selfie", draftReview: "fake-review",
+};
+d.writeDraft(KEY, { ...privateValues, carClass: "comfort", carAc: false, unresolvedUploads: ["selfie", "/secure/docs/fixture"] });
+const written = JSON.parse(store.get(P));
+check(JSON.stringify(written.data) === JSON.stringify({ carClass: "comfort", carAc: false, unresolvedUploads: ["selfie"] }),
+  "сохраняются характеристики и признак незавершённой загрузки, без личных полей и ссылок");
+check(JSON.stringify(d.readDraft(KEY)) === JSON.stringify(written.data),
+  "чтение возвращает только записанные характеристики");
+
+// Старый формат очищается без продления срока и без переноса в другой сеанс.
+const at = Date.now() - 2 * 24 * 3600 * 1000;
+store.set(P, JSON.stringify({ at, session: "", data: { ...privateValues, carClass: "economy", carYear: "2020" } }));
+check(JSON.stringify(d.readDraft(KEY)) === JSON.stringify({ carClass: "economy", carYear: "2020" }),
+  "старый черновик восстанавливает только характеристики машины");
+const migrated = JSON.parse(store.get(P));
+check(migrated.at === at && migrated.session === "" && !("inn" in migrated.data) && !("permitUrl" in migrated.data),
+  "лишние поля удалены без изменения срока и сеанса");
+for (const session of ["another-session", undefined]) {
+  store.set(P, JSON.stringify({ at, session, data: { ...privateValues, carClass: "economy" } }));
+  check(d.readDraft(KEY) === null, "черновик другого сеанса или без сеанса не восстанавливается");
+  const stripped = JSON.parse(store.get(P));
+  check(stripped.at === at && stripped.session === session && JSON.stringify(stripped.data) === '{"carClass":"economy"}',
+    "старые личные поля удаляются без присвоения чужого черновика");
+}
 
 // --- 2. Пустого черновика нет ---
 check(d.readDraft("никогда-не-было") === null, "пустой ключ → null");
@@ -34,12 +57,26 @@ check(!store.has(P), "и он сразу вычищен из хранилища"
 
 // --- 4. Повреждённый черновик не роняет форму ---
 store.set(P, "{это не json");
-check(d.readDraft(KEY) === null, "мусор в хранилище → null, без падения");
+check(d.readDraft(KEY) === null && !store.has(P), "повреждённый черновик удаляется и не мешает форме");
 store.set(P, JSON.stringify({ data: { inn: "без метки времени" } }));
-check(d.readDraft(KEY) === null, "запись без метки времени → не доверяем");
+check(d.readDraft(KEY) === null && !store.has(P), "черновик без метки времени удаляется");
+
+const unfiltered = JSON.stringify({ at, session: "", data: { ...privateValues, carYear: "2010" } });
+const replaced = JSON.stringify({ at, session: "another-session", data: { carYear: "2024" } });
+store.set(P, unfiltered);
+const normalStorage = globalThis.localStorage;
+let reads = 0;
+globalThis.localStorage = { ...normalStorage, getItem(name) {
+  if (name === P && ++reads === 2) store.set(P, replaced);
+  return normalStorage.getItem(name);
+} };
+const discarded = d.readDraft(KEY);
+globalThis.localStorage = normalStorage;
+check(discarded === null && store.get(P) === replaced,
+  "очистка не восстанавливает и не перезаписывает уже изменённый в другой вкладке черновик");
 
 // --- 5. clearDraft стирает своё и только своё ---
-d.writeDraft(KEY, { inn: "1" });
+d.writeDraft(KEY, { carYear: "2020" });
 d.writeDraft("create-ride", { from: "Уфа" });
 store.set("yuldash.token", "не-трогать");
 d.clearDraft(KEY);
@@ -48,7 +85,7 @@ check(d.readDraft("create-ride") !== null, "чужой черновик уцел
 check(store.get("yuldash.token") === "не-трогать", "токен не тронут");
 
 // --- 6. Выход из аккаунта стирает ВСЕ черновики, но не токен ---
-d.writeDraft(KEY, { inn: "чужой инн" });
+d.writeDraft(KEY, { carColor: "Белый" });
 d.writeDraft("courier-application", { fullName: "чужое имя" });
 d.clearAllDrafts();
 check(
@@ -69,7 +106,7 @@ const real = globalThis.localStorage;
 globalThis.localStorage = broken;
 let crashed = false;
 try {
-  d.writeDraft(KEY, { inn: "1" });
+  d.writeDraft(KEY, { carYear: "2020" });
   d.readDraft(KEY);
   d.clearDraft(KEY);
   d.clearAllDrafts();
@@ -78,6 +115,13 @@ try {
 }
 globalThis.localStorage = real;
 check(!crashed, "запрет хранилища не роняет экран");
+
+const beforeMigration = JSON.stringify({ at, session: "", data: { ...privateValues, carYear: "2020" } });
+store.set(P, beforeMigration);
+globalThis.localStorage = { ...real, setItem() { throw new Error("SecurityError"); } };
+check(d.readDraft(KEY) === null && store.get(P) === beforeMigration,
+  "отказ записи при очистке не выдаёт личные данные форме");
+globalThis.localStorage = real;
 
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);
