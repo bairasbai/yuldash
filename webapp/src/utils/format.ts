@@ -112,6 +112,13 @@ export function priceLabel(price: number, ru = true): string {
   return ru ? "Договорная" : "Килешеү буйынса";
 }
 
+export function parseWholeRubles(input: string, maximum: number): number | null {
+  const digits = input.trim();
+  if (!/^\d+$/.test(digits)) return null;
+  const amount = Number(digits);
+  return Number.isSafeInteger(amount) && amount <= maximum ? amount : null;
+}
+
 /** Копейки → «1 200 ₽» (деньги на бэке хранятся в копейках). */
 export function rubLabel(kop: number, useGrouping = true): string {
   return `${Math.round((kop || 0) / 100).toLocaleString("ru-RU", { useGrouping })} ₽`;
