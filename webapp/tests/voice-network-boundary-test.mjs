@@ -15,7 +15,8 @@ export function useState(initial){const x=h.current,i=x.cursor++;if(!(i in x.slo
 export function useRef(initial){const x=h.current,i=x.cursor++;return x.slots[i]??={current:initial};}
 export function useCallback(fn,deps){const x=h.current,i=x.cursor++;if(!same(x.slots[i]?.deps,deps))x.slots[i]={fn,deps};return x.slots[i].fn;}
 export function useEffect(fn,deps){const x=h.current,i=x.cursor++,old=x.slots[i];if(!same(old?.deps,deps)){x.slots[i]={deps};h.effects.push(()=>{x.cleanup[i]?.();x.cleanup[i]=fn();});}}
-export const useLayoutEffect=useEffect;export const useMemo=(fn)=>fn();`;
+export const useLayoutEffect=useEffect;export const useMemo=(fn)=>fn();
+export function useSyncExternalStore(_subscribe,snapshot){return snapshot();}`;
 const jsx = `export const Fragment='fragment';export const jsx=(type,props,key)=>({type,props,key}),jsxs=jsx;`;
 const lang = `export const useLang=()=>({appText:(ru,ba)=>globalThis.__voiceBoundary.lang==='ba'?ba:ru});`;
 const iconNames = ['IconMic', 'IconCheck', 'IconCheckDouble', 'IconArrow', 'IconCar', 'IconChevron', 'IconWarn'];
@@ -34,7 +35,7 @@ const buttonModule = await bundle(`export{ChatVoiceButton}from'./components/Chat
 const screenSource = await readFile(new URL('../src/screens/TripChatScreen.tsx', import.meta.url), 'utf8');
 const parentMocks = { ...basic, '../components/Icons': iconModule };
 for (const [, clause, path] of screenSource.matchAll(/import\s+([\s\S]*?)\s+from\s+"([^"]+)";/g)) {
-  if (path in parentMocks || ['../api/client', '../api/chat', '../api/chatMedia'].includes(path)) continue;
+  if (path in parentMocks || ['../api/client', '../api/chat', '../api/chatMedia', '../utils/sessionCredentials'].includes(path)) continue;
   const names = (clause.match(/\{([\s\S]*?)\}/)?.[1] ?? '').split(',').map(s => s.trim()).filter(s => s && !s.startsWith('type ')).map(s => s.split(/\s+as\s+/)[0]);
   parentMocks[path] = 'export default function Stub(){return null;}\n' + names.map(name => `export function ${name}(){return null;}`).join('\n');
 }
