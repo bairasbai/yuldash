@@ -3,7 +3,7 @@
 //  Отклик на заявку (POST /requests/{id}/respond) — цена + комментарий.
 //  Водительская зона, но по контракту requests.py — доступна вошедшим.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { useAuth } from "../auth/AuthProvider";
@@ -29,7 +29,7 @@ import { RequestFeedIcon, type RequestFeedIconName } from "../components/Request
 import { RequestFeedPassengerAvatar } from "../components/RequestFeedPassengerAvatar";
 import { AmenityIcon } from "../components/amenityIcons";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
-import { dayMonthClock, formatWhen, pluralRu, rideshareFareLabel, routeCityNames } from "../utils/format";
+import { dayMonthClock, formatWhen, parseWholeRubles, pluralRu, rideshareFareLabel, routeCityNames } from "../utils/format";
 import { useScrollMemory } from "../utils/useScrollMemory";
 import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
@@ -437,6 +437,8 @@ export function RespondSheet({
   const { appText, lang } = useLang();
   const generation = getSessionGeneration();
   const [price, setPrice] = useState("");
+  const priceErrorId = useId();
+  const offerPrice = price.trim() ? parseWholeRubles(price, 1_000_000) : 0;
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -461,7 +463,7 @@ export function RespondSheet({
   }, [generation, item.id]);
 
   async function submit() {
-    if (exit.leaving || inFlight.current || !mounted.current || generation !== getSessionGeneration() ||
+    if (offerPrice === null || exit.leaving || inFlight.current || !mounted.current || generation !== getSessionGeneration() ||
         identity.current !== `${generation}:${item.id}` || !isRideCategoryOpen(item.category, getFeatures())) return;
     if (matched && tripChoice === null) {
       setError(appText("Выбери свой рейс или отдельную поездку.", "Үҙ сәфәреңде йәки айырым сәфәрҙе һайла.")); return;
@@ -473,7 +475,7 @@ export function RespondSheet({
     try {
       const res = await respondToRequest(
         item.id,
-        price ? Math.max(0, parseInt(price, 10) || 0) : 0,
+        offerPrice,
         comment.trim(),
         matched && tripChoice === "ride" ? item.matched_ride_id! : undefined,
         ac.signal
@@ -537,16 +539,22 @@ export function RespondSheet({
           <p className="sheet__note">{appText("Время посадки уточни в чате.", "Ултырыу ваҡытын чатта асыҡла.")}</p>
         </fieldset>}
         <label className="field" style={{ marginTop: 12 }}>
-          <span className="field__label">{appText("Цена, ₽", "Хаҡ, ₽")}</span>
+          <span className="field__label">{appText("Цена, ₽ (необязательно)", "Хаҡ, ₽ (мотлаҡ түгел)")}</span>
           <input
             className="field__input"
-            type="number"
             inputMode="numeric"
             value={price}
             onChange={(e) => setPrice(e.target.value)}
             placeholder={appText("например 500", "мәҫәлән 500")}
+            aria-invalid={offerPrice === null}
+            aria-describedby={offerPrice === null ? priceErrorId : undefined}
           />
         </label>
+        {offerPrice === null && (
+          <p id={priceErrorId} className="auth__error" role="alert">
+            {appText("Введи целую сумму до 1 000 000 ₽.", "Бөтөн сумманы 1 000 000 һумға тиклем индер.")}
+          </p>
+        )}
         <label className="field" style={{ marginTop: 12 }}>
           <span className="field__label">{appText("Комментарий", "Аңлатма")}</span>
           <textarea
@@ -559,7 +567,7 @@ export function RespondSheet({
         </label>
         {error && <div className="auth__error">{error}</div>}
         {needsRefresh && <button type="button" className="btn-soft" onClick={() => { if (!inFlight.current) { if (onRefresh) onRefresh(); else onClose(); } }}>{appText("Обновить заявки", "Заявкаларҙы яңыртыу")}</button>}
-        <button type="button" className="btn-primary sheet__cta" onClick={submit} disabled={busy || exit.leaving || (matched && tripChoice === null)}>
+        <button type="button" className="btn-primary sheet__cta" onClick={submit} disabled={busy || offerPrice === null || exit.leaving || (matched && tripChoice === null)}>
           {busy ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Отправить отклик", "Яуап ебәрергә")}
         </button>
       </div>
