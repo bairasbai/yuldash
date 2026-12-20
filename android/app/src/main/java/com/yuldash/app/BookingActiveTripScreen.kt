@@ -915,6 +915,7 @@ internal fun BookingScreen(
                     options = payChoices,
                     enabled = !bookingBusy,
                     showAmount = onGuestBooking == null,
+                    tripRecord = details?.routeDetour == true && bookingId != null,
                 )
             }
             if (!canRepeatOriginal) bookingSeatAndTermsItems(ride, bookingId, details, frontSeat, onFrontSeatChange, canCreateBooking, onGuestBooking != null)
