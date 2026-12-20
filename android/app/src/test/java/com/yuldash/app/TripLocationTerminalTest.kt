@@ -137,10 +137,17 @@ class TripLocationTerminalTest {
             assertEquals(ts, TripLocationBus.peer?.ts)
         }
 
-        receivePoint("""{"type":"loc","role":"driver","lat":54.0,"lng":56.0,"ts":1,"visible_for_ms":5000}""", 1)
+        val openUntil = serverAt + 5_000
+        receivePoint(
+            """{"type":"loc","role":"driver","lat":54.0,"lng":56.0,"ts":1,"visible_for_ms":5000,"visible_until_ms":$openUntil}""",
+            1,
+        )
         assertEquals(54.0, requireNotNull(TripLocationBus.peer).lat, 0.0)
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
-        receivePoint("""{"type":"loc","role":"driver","lat":54.01,"lng":56.0,"ts":2,"visible_for_ms":4000}""", 2)
+        receivePoint(
+            """{"type":"loc","role":"driver","lat":54.01,"lng":56.0,"ts":2,"visible_for_ms":4000,"visible_until_ms":$openUntil}""",
+            2,
+        )
         assertEquals(54.01, requireNotNull(TripLocationBus.peer).lat, 0.0)
         ShadowSystemClock.advanceBy(Duration.ofMillis(3999))
         assertNotNull(TripLocationBus.peer)
