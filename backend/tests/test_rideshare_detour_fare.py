@@ -36,7 +36,9 @@ def fare_case(monkeypatch):
         _revision(migration).upgrade()
     with Session(engine) as db, db.begin():
         db.add_all(User(id=i, phone=f"test-{i}") for i in (1, 2, 3))
+        db.flush()
         db.add(Ride(id=1, driver_id=1, from_city="A", to_city="B", depart_at=_STOP_TIME))
+        db.flush()
         terms = {
             side: {"proposal_id": side, "proposal_version": version, "shared_branch": _PASSAGE}
             for version, side in enumerate(("pickup", "dropoff"), start=1)
