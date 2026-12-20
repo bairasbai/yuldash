@@ -2,8 +2,8 @@
 //  Клиники-партнёры и «поездки к клинике» (зеркало
 //  backend/app/routers/medical.py). Это ЛОГИСТИКА, не медуслуга:
 //  клиника — публичная точка назначения, к которой можно подъехать
-//  вместе. Никаких мед.данных пациента. Витрина публичная (без
-//  телефона/точной точки — они открываются только участникам брони).
+//  вместе. Справочник открыт, поездки доступны после входа.
+//  Телефон и точная точка доступны только участникам брони.
 // ================================================================
 import { apiGet } from "./client";
 import type { Ride } from "./rides";
@@ -24,7 +24,7 @@ export interface MedicalPartner {
 export interface ClinicRides {
   partner: MedicalPartner;
   count: number;
-  items: Ride[]; // публичная витрина (public_rides_payload)
+  items: Ride[];
 }
 
 export function fetchMedicalPartners(
@@ -39,8 +39,5 @@ export function fetchClinicRides(
   id: number,
   signal?: AbortSignal
 ): Promise<ClinicRides> {
-  return apiGet<ClinicRides>(`/medical-partners/${id}/rides`, {
-    auth: false,
-    signal,
-  });
+  return apiGet<ClinicRides>(`/medical-partners/${id}/rides`, { signal });
 }
