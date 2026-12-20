@@ -2,13 +2,13 @@
 //  Лист ожидания → /admin/waitlist (RequireAdmin).
 //  GET /admin/waitlist?role=&invited= — счётчики (по всей базе) + список по фильтрам.
 //  Отметить волну: POST /admin/waitlist/invite {ids} (проставит invited_at).
-//  CSV-экспорт: GET /admin/waitlist.csv (с токеном → скачивание).
+//  CSV-экспорт показанных строк: GET /admin/waitlist/page.csv?ids=... (с токеном → скачивание).
 //  Телефоны видит только админ (152-ФЗ). Двуязычно, все состояния, тач-цели ≥48px.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { API_BASE, ApiError, getToken } from "../api/client";
+import { API_BASE, ApiError, getSessionGeneration, getToken } from "../api/client";
 import {
   fetchWaitlist,
   inviteWaitlist,
@@ -19,6 +19,7 @@ import { SubHeader } from "./ConsentsScreen";
 import { RideCardSkeleton } from "../components/States";
 import { AdminIntro, AdminStatCard, ListedEmpty, ListedError } from "../components/adminUi";
 import { IconShare } from "../components/Icons";
+import { reconcileSession, subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type State = "loading" | "error" | "ready";
 
@@ -31,32 +32,52 @@ export default function AdminWaitlistScreen() {
 
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("");
   const [invitedFilter, setInvitedFilter] = useState<boolean | null>(false);
-  const [state, setState] = useState<State>("loading");
+  const [reloadKey, setReloadKey] = useState(0);
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const [loadState, setLoadState] = useState<{
+    role: RoleFilter; invited: boolean | null; reload: number; generation: string; phase: State;
+  }>({
+    role: roleFilter, invited: invitedFilter, reload: reloadKey, generation, phase: "loading",
+  });
   const [data, setData] = useState<WaitlistResponse | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [inviting, setInviting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const exportRequest = useRef<AbortController | null>(null);
+  const viewKey = JSON.stringify([generation, roleFilter, invitedFilter, reloadKey]);
+  const currentView = useRef(viewKey);
+  currentView.current = viewKey;
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback((role: RoleFilter, invited: boolean | null, signal?: AbortSignal) => {
-    setState("loading");
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const filters = { role: roleFilter, invited: invitedFilter, reload: reloadKey, generation };
+    setLoadState({ ...filters, phase: "loading" });
     setSelected(new Set());
-    fetchWaitlist({ role: role || undefined, invited: invited ?? undefined, limit: 500, signal })
+    setExporting(false);
+    fetchWaitlist({
+      role: roleFilter || undefined,
+      invited: invitedFilter ?? undefined,
+      limit: 500,
+      signal,
+    })
       .then((res) => {
+        if (signal.aborted || generation !== getSessionGeneration()) return;
         setData(res);
-        setState("ready");
+        setLoadState({ ...filters, phase: "ready" });
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setState("error");
+        if (signal.aborted || generation !== getSessionGeneration() || e?.name === "AbortError") return;
+        setLoadState({ ...filters, phase: "error" });
       });
-  }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    load(roleFilter, invitedFilter, ac.signal);
-    return () => ac.abort();
-  }, [roleFilter, invitedFilter, load]);
+    return () => {
+      controller.abort();
+      exportRequest.current?.abort();
+      exportRequest.current = null;
+    };
+  }, [roleFilter, invitedFilter, reloadKey, generation]);
 
   function toggle(id: number) {
     setSelected((prev) => {
@@ -75,7 +96,7 @@ export default function AdminWaitlistScreen() {
     try {
       const res = await inviteWaitlist([...selected]);
       setNotice(appText(`Волна помечена: ${res.invited}`, `Тулҡын билдәләнде: ${res.invited}`)); // DRAFT
-      load(roleFilter, invitedFilter);
+      setReloadKey((key) => key + 1);
     } catch (e) {
       setError(e instanceof ApiError && e.message ? e.message : appText("Не получилось отметить волну.", "Тулҡынды билдәләп булманы.") /* DRAFT */);
     } finally {
@@ -83,29 +104,70 @@ export default function AdminWaitlistScreen() {
     }
   }
 
+  const state = loadState.role === roleFilter && loadState.invited === invitedFilter
+    && loadState.reload === reloadKey && loadState.generation === generation
+    ? loadState.phase
+    : "loading";
+  const rows = state === "ready" ? data?.items ?? [] : [];
+  const canExport = state === "ready" && rows.length > 0 && !exporting;
+
   async function exportCsv() {
+    if (!canExport || exportRequest.current || viewKey !== currentView.current || generation !== getSessionGeneration()) return;
+    const request = new AbortController();
+    exportRequest.current = request;
+    const current = () => !request.signal.aborted && viewKey === currentView.current && generation === getSessionGeneration();
+    setExporting(true);
     setError(null);
     try {
+      const query = new URLSearchParams({ ids: rows.map((entry) => entry.id).join(",") });
+      if (roleFilter) query.set("role", roleFilter);
+      if (invitedFilter !== null) query.set("invited", String(invitedFilter));
+      await reconcileSession();
+      if (!current()) return;
       const token = getToken();
-      const res = await fetch(`${API_BASE}/admin/waitlist.csv`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      if (!token) throw new Error("csv authorization unavailable");
+      const res = await fetch(`${API_BASE}/admin/waitlist/page.csv?${query}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: request.signal,
+        cache: "no-store",
       });
-      if (!res.ok) throw new Error(`csv ${res.status}`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
+      if (!res.ok || res.headers.get("content-type")?.split(";")[0] !== "text/csv") {
+        throw new Error(`csv ${res.status}`);
+      }
+      const csv = await res.text();
+      const lines = csv.split("\r\n");
+      const phones = new Set(rows.map((entry) => entry.phone));
+      if (lines.shift() !== '"phone"' || lines.pop() !== "" || lines.length !== rows.length ||
+          lines.some((line) => {
+            const cell = /^"(\+?\p{Decimal_Number}{10,15})"$/u.exec(line);
+            return !cell || !phones.delete(cell[1]);
+          }) || phones.size !== 0) {
+        throw new Error("unexpected csv rows");
+      }
+      await reconcileSession();
+      if (!current()) return;
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
       const a = document.createElement("a");
-      a.href = url;
-      a.download = "waitlist.csv";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      try {
+        a.href = url;
+        a.download = "waitlist.csv";
+        document.body.appendChild(a);
+        a.click();
+      } finally {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
     } catch {
-      setError(appText("Не удалось выгрузить CSV.", "CSV-ны төшөрөп булманы.")); // DRAFT
+      if (current()) {
+        setError(appText("Не удалось выгрузить CSV.", "CSV-ны төшөрөп булманы.")); // DRAFT
+      }
+    } finally {
+      if (exportRequest.current === request) {
+        exportRequest.current = null;
+        setExporting(false);
+      }
     }
   }
-
-  const rows = data?.items ?? [];
 
   return (
     <>
@@ -183,13 +245,13 @@ export default function AdminWaitlistScreen() {
         {notice && <p className="dl-hint">{notice}</p>}
         {error && <div className="auth__error">{error}</div>}
 
-        {state === "loading" && rows.length === 0 && (
+        {state === "loading" && (
           <>
             <RideCardSkeleton />
             <RideCardSkeleton />
           </>
         )}
-        {state === "error" && <ListedError onRetry={() => load(roleFilter, invitedFilter)} />}
+        {state === "error" && <ListedError onRetry={() => setReloadKey((key) => key + 1)} />}
 
         {state === "ready" && rows.length === 0 && (
           <ListedEmpty
@@ -198,10 +260,10 @@ export default function AdminWaitlistScreen() {
           />
         )}
 
-        {state !== "error" && rows.map((e) => <WaitRow key={e.id} entry={e} selected={selected.has(e.id)} onToggle={() => toggle(e.id)} />)}
+        {rows.map((e) => <WaitRow key={e.id} entry={e} selected={selected.has(e.id)} onToggle={() => toggle(e.id)} />)}
 
         {/* Пометить волну — появляется, когда что-то выбрано. */}
-        {selected.size > 0 && (
+        {state === "ready" && selected.size > 0 && (
           <button type="button" className="abtn abtn--tall" onClick={invite} disabled={inviting}>
             {inviting
               ? appText("…", "…")
@@ -210,9 +272,15 @@ export default function AdminWaitlistScreen() {
         )}
 
         {/* Есть только в вебе: выгрузка CSV для рассылки. */}
-        <button type="button" className="abtn abtn--text" onClick={exportCsv}>
-          <IconShare size={18} /> {appText("Выгрузить CSV", "CSV төшөрөү")}
+        <button type="button" className="abtn abtn--text" onClick={exportCsv} disabled={!canExport}
+          aria-busy={exporting} aria-describedby="waitlist-csv-fields">
+          <IconShare size={18} />{state === "ready"
+            ? appText(`Выгрузить CSV (${rows.length})`, `CSV төшөрөү (${rows.length})`)
+            : appText("Выгрузить CSV", "CSV төшөрөү")}
         </button>
+        <p className="dl-hint" id="waitlist-csv-fields">
+          {appText("В файле только номера телефонов.", "Файлда тик телефон номерҙары.")}
+        </p>
       </div>
     </>
   );

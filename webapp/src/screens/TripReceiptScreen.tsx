@@ -65,6 +65,7 @@ export default function TripReceiptScreen() {
       const signal = ac.signal;
       readyReceipt.current = null; thanksRequest.current = null; lostRequest.current = null;
       setTip(null); setThanked(false); setThanksBusy(false); setShared(false);
+      setShareOpen(false); setShareError("");
       setLostOpened(false); setLostBusy(false); setLostError(""); setRatedStars(0);
       if (shareTimer.current !== null) window.clearTimeout(shareTimer.current);
       if (!Number.isSafeInteger(bookingId) || bookingId <= 0) {
@@ -108,6 +109,8 @@ export default function TripReceiptScreen() {
    * человек часто пересылает её в рабочий чат, а там лишние глаза.
    */
   const [shared, setShared] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareError, setShareError] = useState("");
   // Чем поблагодарить водителя попутки. null = чаевые выключены или ручки нет.
   const [tip, setTip] = useState<TipInfo | null>(null);
   const [thanked, setThanked] = useState(false);
@@ -199,10 +202,8 @@ export default function TripReceiptScreen() {
     }
   }
 
-  async function shareReceipt() {
-    if (state.kind !== "ready" || !currentReceipt(state.r)) return;
-    const r = state.r;
-    const text = appText(
+  function receiptShareText(r: TripReceipt): string {
+    return appText(
       `Юлдаш · Квитанция поездки
 ${r.from_city} → ${r.to_city}
 ${formatWhen(r.depart_at, true)}
@@ -212,15 +213,23 @@ ${r.from_city} → ${r.to_city}
 ${formatWhen(r.depart_at, false)}
 ${priceLabel(r.amount, false)}`
     );
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: "Юлдаш", text });
-        return;
-      } catch {
-        /* отменил — не ошибка */
+  }
+
+  async function shareReceipt(r: TripReceipt, text: string) {
+    if (!currentReceipt(r) || typeof navigator.share !== "function") return;
+    setShareError("");
+    try {
+      await navigator.share({ title: "Юлдаш", text });
+    } catch (error) {
+      if (currentReceipt(r) && (error as Error)?.name !== "AbortError") {
+        setShareError(appText("Не удалось открыть меню отправки.", "Ебәреү менюһын асып булманы."));
       }
     }
+  }
+
+  async function copyReceipt(r: TripReceipt, text: string) {
     if (!currentReceipt(r)) return;
+    setShareError("");
     try {
       await navigator.clipboard.writeText(text);
       if (!currentReceipt(r)) return;
@@ -228,9 +237,11 @@ ${priceLabel(r.amount, false)}`
       if (shareTimer.current !== null) window.clearTimeout(shareTimer.current);
       shareTimer.current = window.setTimeout(() => { if (currentReceipt(r)) setShared(false); }, 1600);
     } catch {
-      /* буфер недоступен — цифры на экране, их видно */
+      if (currentReceipt(r)) setShareError(appText("Не удалось скопировать квитанцию.", "Квитанцияны күсереп булманы."));
     }
   }
+
+  const previewText = shareOpen && r ? receiptShareText(r) : null;
 
   return (
     <>
@@ -326,19 +337,35 @@ ${priceLabel(r.amount, false)}`
             <ReceiptRateDriver bookingId={r.booking_id} canAct={() => currentReceipt(r)} onRated={setRatedStars} />
           )}
 
-          {/* Квитанцию просят на работе и в бухгалтерии — пусть уходит одной кнопкой,
-              а не переписыванием цифр с экрана. Телефонов в ней нет. */}
-          <button
-            type="button"
-            className="btn-soft"
-            style={{ marginTop: 12 }}
-            onClick={() => void shareReceipt()}
-          >
-            <IconShare size={18} />{" "}
-            {shared
-              ? appText("Скопировано", "Күсерелде")
-              : appText("Поделиться квитанцией", "Квитанция менән бүлешеү")}
-          </button>
+          {r && (
+            <>
+              <button type="button" className="btn-soft" style={{ marginTop: 12 }} aria-expanded={shareOpen}
+                onClick={() => {
+                  if (!currentReceipt(r)) return;
+                  setShareError("");
+                  setShareOpen((open) => !open);
+                }}>
+                <IconShare size={18} />{" "}
+                {appText("Поделиться квитанцией", "Квитанция менән бүлешеү")}
+              </button>
+              {previewText !== null && (
+                <div className="alist">
+                  <p className="inc-hint" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{previewText}</p>
+                  <div className="settings-confirm__row">
+                    {typeof navigator.share === "function" && (
+                      <button type="button" className="btn-soft" onClick={() => void shareReceipt(r, previewText)}>
+                        {appText("Отправить", "Ебәреү")}
+                      </button>
+                    )}
+                    <button type="button" className="btn-soft" onClick={() => void copyReceipt(r, previewText)}>
+                      {shared ? appText("Скопировано", "Күсерелде") : appText("Копировать квитанцию", "Квитанцияны күсереү")}
+                    </button>
+                  </div>
+                  {shareError && <p className="inc-hint" role="status">{shareError}</p>}
+                </div>
+              )}
+            </>
+          )}
 
           {/* Неоплаченная поездка — способ рассчитаться. Оплачено: блока нет. */}
           {showBank ? (

@@ -473,7 +473,14 @@ async function request<T>(
 
   if (res.status === 204) return undefined as T;
   const body = await res.json();
-  if (auth) await reconcileSession();
+  if (auth) {
+    try {
+      await reconcileSession();
+    } catch (error) {
+      // Сбой локального чтения уже ограничил сессию. Подтверждение нужно для очистки исходного владельца.
+      if (!_deletionConfirmation || body?.ok !== true) throw error;
+    }
+  }
   if (!_deletionConfirmation) checkSession();
   onResponse?.(res);
   return body as T;

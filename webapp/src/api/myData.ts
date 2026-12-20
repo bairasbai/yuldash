@@ -26,8 +26,8 @@ export function fetchMyData(signal?: AbortSignal): Promise<MyData> {
   return apiGet<MyData>("/me/data", { signal });
 }
 
-export function exportMyData(lang: "ru" | "ba"): Promise<MyDataExport> {
-  return apiGet<MyDataExport>(`/me/export?lang=${lang}`);
+export function exportMyData(lang: "ru" | "ba", signal?: AbortSignal): Promise<MyDataExport> {
+  return apiGet<MyDataExport>(`/me/export?lang=${lang}`, { signal, cache: "no-store" });
 }
 
 export function deleteDriverDocs(): Promise<void> {

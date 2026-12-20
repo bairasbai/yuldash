@@ -21,6 +21,7 @@ mocks.react = `const h=()=>globalThis.__outboxUI;
   export function useCallback(fn){h().cursor++;return fn;}
   export function useEffect(){h().cursor++;}
   export function useLayoutEffect(){h().cursor++;}
+  export function useSyncExternalStore(_subscribe,snapshot){return snapshot();}
 `;
 mocks['react/jsx-runtime'] = `export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang'] = `export const useLang=()=>({appText:ru=>ru});`;

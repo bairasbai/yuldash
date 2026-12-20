@@ -11,7 +11,7 @@
 //                   GET /admin/payments/summary
 //  Все ручки требуют role == "admin" (иначе 403). До мержа release на прод — 404/405 (мягко).
 // ================================================================
-import { apiGet, apiPost, apiDelete, getToken, isOwnApiUrl } from "./client";
+import { API_BASE, apiGet, apiPost, apiDelete, getSessionGeneration, getToken, isOwnApiUrl } from "./client";
 import type { DetourContext } from "./incidents";
 import type { DetourDutyQueue, DetourFollowup, DetourFollowupAdmin } from "./detourDuty";
 import type { DetourOwnerCaseAnswer } from "./detourOwnerAnswers";
@@ -92,7 +92,11 @@ export function moderateDriver(
  * <img src> не умеет слать заголовок Authorization, поэтому тянем сами → objectURL.
  * URL из бэка абсолютный (secure_docs_url). Вызывающий обязан URL.revokeObjectURL при размонтировании.
  */
-export async function fetchSecureDoc(url: string, signal?: AbortSignal): Promise<string> {
+export async function fetchSecureDoc(
+  url: string,
+  signal?: AbortSignal,
+  imagePreview = false,
+): Promise<string> {
   // Токен подставляем только своему серверу — иначе ссылка из чужой заявки увела бы
   // доступ администратора на чужой домен (см. isOwnApiUrl).
   if (!isOwnApiUrl(url)) throw new Error("doc host not allowed");
@@ -100,10 +104,55 @@ export async function fetchSecureDoc(url: string, signal?: AbortSignal): Promise
   const res = await fetch(url, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     signal,
+    cache: imagePreview ? "no-store" : undefined,
   });
   if (!res.ok) throw new Error(`doc ${res.status}`);
   const blob = await res.blob();
-  return URL.createObjectURL(blob);
+  return URL.createObjectURL(imagePreview ? await rasterPreview(blob) : blob);
+}
+
+async function rasterPreview(blob: Blob): Promise<Blob> {
+  // Объектное хранилище может вернуть общий Content-Type. Открываем только растровые снимки.
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const typeCode = String.fromCharCode(...head);
+  let mime: string;
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) mime = "image/jpeg";
+  else if (typeCode.startsWith("\x89PNG\r\n\x1a\n")) mime = "image/png";
+  else if (typeCode.startsWith("RIFF") && typeCode.slice(8) === "WEBP") mime = "image/webp";
+  else if (typeCode.startsWith("GIF87a") || typeCode.startsWith("GIF89a")) mime = "image/gif";
+  else if (typeCode.slice(4, 8) === "ftyp" && /^(?:hei[cxms]|hev[cms]|mif1|msf1)$/.test(typeCode.slice(8))) mime = "image/heic";
+  else throw new Error("doc is not a supported image");
+  return blob.slice(0, blob.size, mime);
+}
+
+/** Предпросмотр принадлежит сессии и живёт до закрытия карточки. */
+export function loadSecureDocPreview(
+  url: string,
+  generation: string,
+  onReady: (src: string) => void,
+  onError: () => void,
+): () => void {
+  const controller = new AbortController();
+  const current = () => !controller.signal.aborted && generation === getSessionGeneration() && Boolean(getToken());
+  const target = url.startsWith("/") && !url.startsWith("//") ? `${API_BASE}${url}` : url;
+  let preview: string | null = null;
+  if (current()) {
+    void fetchSecureDoc(target, controller.signal, true)
+      .then((src) => {
+        if (!current()) {
+          URL.revokeObjectURL(src);
+          return;
+        }
+        preview = src;
+        onReady(src);
+      })
+      .catch(() => { if (current()) onError(); });
+  }
+  return () => {
+    controller.abort();
+    if (preview) URL.revokeObjectURL(preview);
+    preview = null;
+  };
 }
 
 // ----------------------------- 5. Жалобы -----------------------------
@@ -721,7 +770,7 @@ export function fetchModerationQueue(
   limit = 100,
   signal?: AbortSignal
 ): Promise<ModerationQueue> {
-  return apiGet<ModerationQueue>(`/admin/moderation?limit=${limit}`, { signal });
+  return apiGet<ModerationQueue>(`/admin/moderation?limit=${limit}`, { signal, cache: "no-store" });
 }
 
 /** «Посмотрел, всё в порядке» — купон уходит из очереди и виден людям. */
@@ -756,11 +805,17 @@ export function fetchSosEvents(
   status: "open" | "handled" | "all" = "open",
   signal?: AbortSignal
 ): Promise<AdminSosEvent[]> {
-  return apiGet<AdminSosEvent[]>(`/admin/sos?status=${status}`, { signal });
+  return apiGet<AdminSosEvent[]>(`/admin/sos?status=${status}`, { signal, cache: "no-store" });
 }
 
 /** «Принял» — сигнал взят в работу: кто, когда, что сделал. */
-export function handleSos(id: number, note = ""): Promise<{ ok: boolean; status: string }> {
+export function handleSos(id: number, note = ""): Promise<{
+  ok: boolean;
+  status: string;
+  already?: boolean;
+  handled_at?: string;
+  closed_with?: number[];
+}> {
   return apiPost(`/admin/sos/${id}/handle`, { note });
 }
 
@@ -1068,8 +1123,45 @@ export interface CarPhotoCheckRow {
   clean_rules: { ru: string; ba: string }[];
 }
 
-export function fetchCarPhotoQueue(signal?: AbortSignal): Promise<CarPhotoCheckRow[]> {
-  return apiGet<CarPhotoCheckRow[]>("/admin/carphoto", { signal });
+type CarPhotoQueueRow = Omit<CarPhotoCheckRow, "photos"> & {
+  photos: CarPhotoAdminSlot[] | Record<string, string | null> | null;
+};
+
+const CAR_PHOTO_LABELS = new Map([
+  ["front", { ru: "Спереди", ba: "Алдан" }],
+  ["back", { ru: "Сзади", ba: "Арттан" }],
+  ["left", { ru: "Левый бок", ba: "Һул яҡ" }],
+  ["right", { ru: "Правый бок", ba: "Уң яҡ" }],
+  ["trunk", { ru: "Багажник", ba: "Багажник" }],
+  ["salon", { ru: "Салон", ba: "Салон" }],
+]);
+
+function normalizeCarPhotoRow(row: CarPhotoQueueRow): CarPhotoCheckRow {
+  if (Array.isArray(row.photos)) return { ...row, photos: row.photos };
+  // Серверная очередь отдаёт ссылки по коду слота. Полные карточки оставляем совместимыми.
+  const uploaded = new Map(Object.entries(row.photos ?? {}));
+  const expected = row.mode === "taxi"
+    ? (row.kind === "complaint" ? ["salon"] : [...CAR_PHOTO_LABELS.keys()])
+    : row.mode === "courier"
+      ? (row.kind === "complaint" ? ["trunk"] : ["front", "back", "trunk"])
+      : [];
+  const codes = new Set([...expected, ...uploaded.keys()]);
+  return {
+    ...row,
+    photos: [...codes].map((code) => ({
+      code,
+      ...(CAR_PHOTO_LABELS.get(code) ?? { ru: "Фото", ba: "Фото" }),
+      hint_ru: "",
+      hint_ba: "",
+      url: uploaded.get(code) || null,
+      verdict: "",
+    })),
+  };
+}
+
+export async function fetchCarPhotoQueue(signal?: AbortSignal): Promise<CarPhotoCheckRow[]> {
+  const rows = await apiGet<CarPhotoQueueRow[]>("/admin/carphoto", { signal, cache: "no-store" });
+  return rows.map(normalizeCarPhotoRow);
 }
 
 /**

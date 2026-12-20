@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore,
+  type CSSProperties, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration, reconcileSession } from "../api/client";
 import {
   deleteDriverDocs,
   exportMyData,
@@ -23,6 +24,7 @@ import {
 } from "../components/Icons";
 import { SubHeader } from "./ConsentsScreen";
 import { pluralRu } from "../utils/format";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type IconType = (props: { size?: number }) => JSX.Element;
 type ViewState = "loading" | "error" | "ready";
@@ -61,6 +63,11 @@ function LoadingState({ text }: { text: string }) {
 }
 
 export default function MyDataScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <MyDataContent key={generation} generation={generation} />;
+}
+
+function MyDataContent({ generation }: { generation: string }) {
   const { appText, lang } = useLang();
   const navigate = useNavigate();
   const [state, setState] = useState<ViewState>("loading");
@@ -70,9 +77,20 @@ export default function MyDataScreen() {
   const [docsError, setDocsError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
+  const exportRequest = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      exportRequest.current?.abort();
+      exportRequest.current = null;
+    };
+  }, []);
 
   const load = useCallback((signal?: AbortSignal) => {
     setState("loading");
@@ -152,11 +170,20 @@ export default function MyDataScreen() {
   }
 
   async function downloadExport() {
-    if (exporting) return;
+    if (!mounted.current || generation !== getSessionGeneration() || exportRequest.current) return;
+    const request = new AbortController();
+    const route = window.location.pathname;
+    exportRequest.current = request;
+    const ownRequest = () => mounted.current && exportRequest.current === request &&
+      !request.signal.aborted && generation === getSessionGeneration();
+    const current = () => ownRequest() && window.location.pathname === route;
     setExporting(true);
     setExportError("");
     try {
-      const dump = await exportMyData(lang === "ba" ? "ba" : "ru");
+      const dump = await exportMyData(lang === "ba" ? "ba" : "ru", request.signal);
+      if (!current()) return;
+      await reconcileSession();
+      if (!current()) return;
       const filename = dump.filename.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) || "yuldash-data.txt";
       const file = new File([dump.text], filename, { type: "text/plain;charset=utf-8" });
       let shared = false;
@@ -172,19 +199,24 @@ export default function MyDataScreen() {
           // собран — теперь просто скачиваем его обычным способом.
         }
       }
-      if (!shared) {
+      if (!shared && current()) {
+        await reconcileSession();
+        if (!current()) return;
         const url = URL.createObjectURL(file);
         const anchor = document.createElement("a");
         anchor.href = url;
         anchor.download = filename;
         anchor.hidden = true;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        try {
+          document.body.appendChild(anchor);
+          anchor.click();
+        } finally {
+          anchor.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        }
       }
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (!current() || (error instanceof DOMException && error.name === "AbortError")) return;
       setExportError(
         error instanceof ApiError
           ? error.message
@@ -194,7 +226,10 @@ export default function MyDataScreen() {
             )
       );
     } finally {
-      setExporting(false);
+      if (ownRequest()) {
+        exportRequest.current = null;
+        setExporting(false);
+      }
     }
   }
 
