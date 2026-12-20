@@ -508,5 +508,265 @@
         "sha256": "779d04e715a16ec477a33d8a2833516e3124b6909fce740e16f0512c4f0dac88"
       }
     ]
+  },
+  "location_marker_pwa_mock_sdk_dec18": {
+    "review": {
+      "model": "gpt-6.2-sol",
+      "scope": "Сценарий и результат компонента приняты. Компонент получает me напрямую. Отдельная проверка связи ActiveTripScreen и метки добавлена в location_marker_pwa_browser_mock_ws_and_sdk_dec18."
+    },
+    "platform": "PWA",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-map-peer-sdk-local.mjs",
+        "sha256": "20c87c9eac8f46c157590f29a2d0cac17bb6379667488f17760adb802e032557"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-map-peer-sdk-local.log",
+        "sha256": "765784dec14aed051010a1a08ee439e8e8063b8bf9a243be7ce53cb29f9c5809"
+      }
+    ],
+    "scope": "Реальный компонент YandexMap.tsx с подменой React, DOM и картографического SDK",
+    "head": "23337cdd7354b11f7731d08b5fe3185360d61b13",
+    "checks_passed": 4,
+    "external_script_requests_for_marker": 0,
+    "sequence": [
+      "Без me метки водителя нет",
+      "Первая точка создаёт одну метку",
+      "Вторая точка заменяет первую",
+      "me=null снимает метку"
+    ]
+  },
+  "location_marker_pwa_browser_mock_ws_and_sdk_dec18": {
+    "source_checkout": "4606ecf972ece5ab86718ea2886264019f1620f9",
+    "same_pwa_sources": "23337cdd7354b11f7731d08b5fe3185360d61b13",
+    "pwa_git_tree": "12d1c22ba83cdabc612401351084bcbead7efb85",
+    "browser": "Chromium 139.0.7258.5",
+    "vite": "5.4.21",
+    "independent_review": {
+      "model": "gpt-6.3-astra",
+      "scope": "Принята цепочка от синтетического кадра WebSocket до вызовов имитатора SDK в настоящем браузерном экране пассажира."
+    },
+    "scope": "Настоящие маршрут PWA, экран поездки, React и обработка WebSocket. Сессия, HTTP, WebSocket и SDK подставлены локально. Service Worker выключен.",
+    "result": "Метка водителя появилась один раз, переместилась без дубля, восстановилась после переподключения и исчезла после done. Маркер маршрута остался. Некорректный JSON, точка пассажира и подтверждение качества метку не создали.",
+    "limits": "Реальный транспорт WebSocket, действующий картографический SDK, серверные интервалы, Android и GPS вне этого прогона. Хеши фиксируют текущие файл сценария и протокол, в журнале замер хеша сценария отсутствует.",
+    "external_attempts": 0,
+    "page_errors": 0,
+    "unhandled_http": 0,
+    "exit_code": 0,
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-browser-socket-map-4606ecf-local/run.mjs",
+        "sha256": "0d998c647ab47b3c8ef8a5cd750d67b17f0a9f0d1cdfa017ee89e9b9ee983be4"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-browser-socket-map-4606ecf-local/run.log",
+        "sha256": "f42799ee2c110ff0847fdd9d8abb6c8a7ae080915e212fc499f1a6f8c13c6254",
+        "lines": "33–43"
+      }
+    ]
+  },
+  "rule7_android_marker_window_dec20": {
+    "candidate": "414beb0b3272ecbe2a0924449d9e0397f705e8c3",
+    "scope": "V52-04, правило 7. Локальная поездка на синтетических данных. Сервер сообщает срок показа точки согласованной промежуточной посадки. Android берёт консервативную границу по серверным часам и скрывает точку на дедлайне, даже когда WebSocket ещё открыт.",
+    "android_unit": {
+      "reports": 53,
+      "passed": 215,
+      "failed": 0,
+      "skipped": 0
+    },
+    "android_unsigned_release": {
+      "task": ":app:assembleRelease -Pyuldash.unsignedRelease",
+      "exit_code": 0,
+      "r8_and_lint": "passed",
+      "apk_sha256": "2a3dd7064a2eef1a82cf4fafc7851fc671cca077246e7801f65e8a1280ace373"
+    },
+    "android_device": {
+      "r3_passed": 2,
+      "r4_passed": 6,
+      "exit_code": 0,
+      "checks": "RU и BA открыли локальный компонент маршрута в светлом и тёмном режимах. В обоих режимах MapKit создал одну метку, переместил её по новой точке, скрыл на дедлайне и удалил при уходе с карты.",
+      "earlier_attempts": "R1 и R2 сообщили Process crashed до первого результата. Журналы не позволяют установить причину раннего выхода. R3 прошёл контроль и метку на той же паре APK. R4 повторил тесты на APK с закреплённым локальным API."
+    },
+    "backend": {
+      "sqlite_passed": 72,
+      "sqlite_skipped": 1,
+      "postgres_16_15_passed": 1,
+      "notes": "Отдельный проход PostgreSQL закрыл сценарий блокировки, пропущенный SQLite. До исправления два теста реального WebSocket не получили метаданные срока."
+    },
+    "pwa": {
+      "sets": 192,
+      "checks": 3547,
+      "build_exit": 0,
+      "source_proof": "Дерево webapp, web и tools совпадает с деревом исходной сборки 260768ea73a5e17a4df25432822a4719da4785ce."
+    },
+    "review": "v5504_receipt_independent_review сверил 414beb0b3, положительную границу дедлайна, штатный вызов и цикл метки. Отдельно принял нативный прогон R4 и пересчитал SHA-256 обоих APK.",
+    "field": "Тайлы и сетевые службы MapKit, полевой GPS, визуальная сверка оформления и дорожная геометрия пилота относятся к полевой проверке. Эмуляторы отключены от внешней сети.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-android-marker-red.xml",
+        "sha256": "9666e211f96d59e654dae66920c017fbd57910eb360b143f503381ae94620b3c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-android-marker-green-r2.log",
+        "sha256": "73f8b93547abf13b32b509eed67d8e3fb57f7cfbfad647f27abbfe6afd65f75b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-android-marker-unsigned-release-r2.log",
+        "sha256": "2f2db600931e60f4161d293caadfca74435812141b4fe7f5d563edf6f0271642"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-android-marker-build.json",
+        "sha256": "d70c3334d813206762bae65d0de619dae2cb174ad0ecec8711e8773cba0fa781"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-android-marker-device-20261220-r1/instrumented.log",
+        "sha256": "8bc2e9e0fa1dda51970e128473de5c89d1dd9b9220f70a290b0a4922db95620f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-android-marker-device-20261220-r2/instrumented.log",
+        "sha256": "8bc2e9e0fa1dda51970e128473de5c89d1dd9b9220f70a290b0a4922db95620f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-android-marker-device-20261220-r3/instrumented.log",
+        "sha256": "05f91d93449b33b0bdf5d54ff5a69686c14fc70f62e2073f7a49a56d7bd52ba4"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-android-marker-device-20261220-r4/instrumented.log",
+        "sha256": "8b2ec187b0ef4509d2bd567050df312bfd001711ac8aa79a70403cfba0b8d2b7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-android-marker-device-20261220-r4/device-test-artifacts.json",
+        "sha256": "49cfbd99903ef9f4ac6e46a16177f1d093b11d5eb416d2f6ba6333e43f49ba93"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-rule7-pinned-android-artifacts/build.json",
+        "sha256": "40dec8ed0cc962ed683346156c953a1fb81f8dc0a2799cb1e6157b4f9078ac83"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-rule7-clock-backend-checks/pytest.log",
+        "sha256": "b4ae4592600f8aa664438db00bd64785fde3c65499ab44ead47f48de0f4d1a5d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-ws-ttl-red-20261220-worker/pytest-addressed.stdout.txt",
+        "sha256": "38ce58e99e90c052bc3f01a36e668a8fcaade8ac03e99f571d7246b1ba0118bb"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-rule7-boarding-rowlock-pg-20261220/proof.log",
+        "sha256": "15d5af426222c153cbc3a2f5fd1d6fdfbdb67e85f0ce22a196813f5dfa01d5f0"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-rule7-current-pwa-artifacts/check.log",
+        "sha256": "6feac10451195c1083d0e95850b667a9164243920a2e7d2601dd059df692ef61"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-rule7-current-pwa-artifacts/build-exit.log",
+        "sha256": "9daf95f4258b562f28b436a47425fc1fcfb289f680ad4c5ecd3d62adc755c58b"
+      }
+    ]
+  },
+  "rule7_mixed_marker_r4_dec20": {
+    "candidate": "414beb0b3272ecbe2a0924449d9e0397f705e8c3",
+    "pair": "A, пассажир Android и водитель PWA",
+    "checks_passed": 18,
+    "status": "остановлен до первого кадра живой точки",
+    "diagnostic": "Подтверждённый заезд и доставка ручного ориентира в чат прошли. Android вновь открыл поездку. Прокси зафиксировал подключение чата, но не увидел WebSocket живых координат. Серверный журнал кадров пуст.",
+    "cause_unconfirmed": "Разрешение на точное местоположение было выдано после открытия приложения. Считывание нового разрешения на ON_RESUME в этом проходе не замерялось. При повторе с выдачей разрешения до запуска Android открыл канал. См. результаты обеих связок в rule7_mixed_marker_r5_dec20.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r4/evidence/runs/V52-04-A-v5204-rule7-marker-mixed-20261220-r4/result.json",
+        "sha256": "be1f325ff76e5af6d877c8d0f3c9c2619fabcdffb65e276f808398b870e5cefa"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r4/evidence/runs/V52-04-A-v5204-rule7-marker-mixed-20261220-r4/steps.jsonl",
+        "sha256": "4e75d1b63e9b0e5a95d4a84afbfec736102fe3b5501f1ba2f9249159e1f4dac4"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r4/wire.jsonl",
+        "sha256": "106f2e14557e3eafd098f97e73af603c660cfab3bdcbaa7991f8519c9ab8c57e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r4/rule7-ws.jsonl",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ]
+  },
+  "rule7_mixed_marker_r5_dec20": {
+    "candidate": "414beb0b3272ecbe2a0924449d9e0397f705e8c3",
+    "exit_code": 0,
+    "scope": "Android, PWA и локальный сервер обменивались через реальные HTTP и WebSocket на синтетических бронированиях. Права на точное и приблизительное местоположение выданы до первого запуска приложения и после сброса между связками. В производственный предикат окна поданы моменты до открытия, ровно при открытии и ровно при закрытии.",
+    "apk_sha256": "088eb8bdb60afee8b497df8f5af0dc417328bfd56613f54b252a236d333461ff",
+    "pwa_index_sha256": "6d6f119a16a4e3e60df3aef5c456b4c1bd7d86d7958bdac52b86ed16a4893614",
+    "pair_A": {
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 29,
+      "checks_failed": 0,
+      "result": "Пассажир Android получил в своём WebSocket время сервера и кадр точки с остатком окна и абсолютной границей. До открытия и на границе закрытия координаты не переданы. Ориентир при неточном GPS дошёл от PWA в чат Android."
+    },
+    "pair_B": {
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 31,
+      "checks_failed": 0,
+      "result": "Рейс Android опубликован, выезд подтверждён сервером. PWA получила реальный кадр водителя в открытом окне. До открытия и на границе закрытия новых кадров не было. Скачок Android отклонён, ручной ориентир получен в чате PWA."
+    },
+    "android_renderer": "Появление, движение без дубля, скрытие и удаление нативной метки отдельно подтверждены на том же APK в rule7_android_marker_window_dec20.",
+    "field": "Проверка внешних тайлов карты, полевого GPS, визуального оформления живой карты и рабочей геометрии пилота относится к полевому выпуску.",
+    "cleanup": "Эмулятор, adb, API, PWA и прокси данного прогона остановлены. Освобождены все порты стенда и его замок. Журналы и тестовые образы сохранены.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/candidate.json",
+        "sha256": "fa639857dadb8195e3038a1f66376b30ef28e56aa8b7123aef3e524652f8b367"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/permissions-before-A.log",
+        "sha256": "d88aaeac3ceea55cc9b72ee885f54f4da720b74cd44ac85f2cb87e0154c0a144"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/permissions-before-B.log",
+        "sha256": "d88aaeac3ceea55cc9b72ee885f54f4da720b74cd44ac85f2cb87e0154c0a144"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/rule7-qa-server.py",
+        "sha256": "fb3a1af733ab6cb783148947ec594f48f61a767d73cc0b745cfb429583c3c401"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/rule7-real-clients.mjs",
+        "sha256": "2b6d28d32884e68e67720226ab71bc2f0f7537d16c51ae2204a63bbaa0a4e5c5"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/rule7-ws.jsonl",
+        "sha256": "bd2e25163e7719b017dd19774487dc400b0fd4a8efc952f94a9e186f01a7f608"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/wire.jsonl",
+        "sha256": "631ef35784a0c6994bb3e0e290e77decfc2070b3a82a771b252bc2752353e61f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/evidence/runs/V52-04-A-v5204-rule7-marker-mixed-20261220-r5/result.json",
+        "sha256": "9e8b30e6acf02f48422b14e79d5196bfc59f7b177e2f519f04dce4dbd06a7dff"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/evidence/runs/V52-04-A-v5204-rule7-marker-mixed-20261220-r5/steps.jsonl",
+        "sha256": "03c82d8d63c2b848a72ef9ec760017d5e2a795dca9d8a401d5c129da01798b17"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/evidence/runs/V52-04-B-v5204-rule7-marker-mixed-20261220-r5/result.json",
+        "sha256": "d8aa2da63cf5741cf642d6d32f78da99fd1f43064bdaf979ed614b7f7592eba6"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule7-marker-mixed-20261220-r5/evidence/runs/V52-04-B-v5204-rule7-marker-mixed-20261220-r5/steps.jsonl",
+        "sha256": "ffa438bf8e16da4000747d0eb1253c4fda7ec28be552f365f3483413d4276e1c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-marker-mixed-scenario.mjs",
+        "sha256": "748dc7b287cb850a39073f317ae71351cdcd2dc08a5e865c7b24d3ea777da793"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule7-marker-mixed-stand.log",
+        "sha256": "592342a071d15e92b2a3287fce7676d1e10363250d5557b4348b6af5cf5b1917"
+      }
+    ],
+    "review": "v5504_receipt_independent_review независимо принял А 29/29, Б 31/31 и нативную проверку Android на том же APK. Сверил хеши APK и PWA, три серверных момента обеих броней, передачу только разрешённого образца, отказ на скачке GPS, чат и закрытие стенда."
   }
 }
