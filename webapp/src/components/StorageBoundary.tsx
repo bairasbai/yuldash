@@ -1,7 +1,8 @@
 import { Component, useState, type ReactNode } from "react";
 import { activateStorageFence, probeStorage, reportStorageFailure, storageFenced, subscribeStorageFailure } from "../utils/storageHealth";
 import { recoverStorage } from "../utils/storageRecovery";
-import { initializeSessionStorage } from "../api/client";
+import { pendingDeletedAccountCleanup, retryDeletedAccountCleanup } from "../utils/bookingCommandStore";
+import { getSessionGeneration, initializeSessionStorage } from "../api/client";
 import { saveLanguage } from "../i18n/languagePreference";
 import { resetOutboxMemory } from "../utils/outbox";
 import { IconShield } from "./Icons";
@@ -43,21 +44,33 @@ export default class StorageBoundary extends Component<{ children: ReactNode }, 
   componentDidCatch() { reportStorageFailure(); resetOutboxMemory(); }
   private failed = () => { resetOutboxMemory(); this.setState({ blocked: true }); };
   private check = () => { if (!probeStorage(false)) this.failed(); };
+  private resumeCleanup = () => {
+    this.check();
+    if (!storageFenced()) void retryDeletedAccountCleanup();
+  };
   private asyncError = (event: ErrorEvent | PromiseRejectionEvent) => {
     if (storageFenced() || !probeStorage(false)) { this.failed(); event.preventDefault(); }
   };
   componentDidMount() {
     this.unsubscribe = subscribeStorageFailure(this.failed);
-    if (!this.state.blocked) void initializeSessionStorage().then(() => {
+    if (!this.state.blocked) void initializeSessionStorage().then(async () => {
+      const pending = await pendingDeletedAccountCleanup();
+      if (pending.some(owner => owner.generation === getSessionGeneration())) {
+        reportStorageFailure();
+        return;
+      }
       if (this.unsubscribe) this.setState({ initialized: true });
+      if (pending.length) void retryDeletedAccountCleanup();
     }).catch(() => { if (this.unsubscribe) this.failed(); });
     window.addEventListener("error", this.asyncError); window.addEventListener("unhandledrejection", this.asyncError);
-    window.addEventListener("focus", this.check); document.addEventListener("visibilitychange", this.check);
+    window.addEventListener("focus", this.resumeCleanup); window.addEventListener("online", this.resumeCleanup);
+    document.addEventListener("visibilitychange", this.resumeCleanup);
     document.addEventListener("pointerdown", this.check, true); document.addEventListener("keydown", this.check, true);
   }
   componentWillUnmount() {
     this.unsubscribe?.(); this.unsubscribe = undefined; window.removeEventListener("error", this.asyncError); window.removeEventListener("unhandledrejection", this.asyncError);
-    window.removeEventListener("focus", this.check); document.removeEventListener("visibilitychange", this.check);
+    window.removeEventListener("focus", this.resumeCleanup); window.removeEventListener("online", this.resumeCleanup);
+    document.removeEventListener("visibilitychange", this.resumeCleanup);
     document.removeEventListener("pointerdown", this.check, true); document.removeEventListener("keydown", this.check, true);
   }
   private retry = async (language?: "ru" | "ba") => {
