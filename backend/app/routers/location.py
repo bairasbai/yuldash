@@ -419,6 +419,18 @@ def _trip_location_has_valid_accuracy(payload: dict) -> bool:
     return type(accuracy) in (int, float) and 0 <= accuracy <= TRIP_LOCATION_MAX_ACCURACY_M
 
 
+def _trip_location_frame(пора: _Пора, role: str, lat, lng, bearing, ts) -> dict | None:
+    frame = {"type": "loc", "role": role, "lat": lat, "lng": lng, "bearing": bearing, "ts": ts}
+    if пора._закрыть_в is not None:
+        # Обе стороны используют одно окно сервера. Остаток не зависит от часов телефона.
+        remaining_ms = int((пора._закрыть_в - _wall()) * 1000)
+        if remaining_ms <= 0:
+            return None
+        frame["visible_for_ms"] = remaining_ms
+        frame["visible_until_ms"] = int(пора._закрыть_в * 1000)
+    return frame
+
+
 @router.websocket("/ws/trip/{booking_id}/location")
 async def trip_location(websocket: WebSocket, booking_id: int):
     """Токен — первым сообщением {"type":"auth","token":...} (как в чате; query-string не берём).
@@ -426,10 +438,12 @@ async def trip_location(websocket: WebSocket, booking_id: int):
     сервер ретранслирует другому участнику с полем role (driver/passenger)."""
     await websocket.accept()
     token = None
+    wants_clock = False
     try:
         first = json.loads(await websocket.receive_text())
         if first.get("type") == "auth":
             token = first.get("token")
+            wants_clock = first.get("location_clock") is True
     except WebSocketDisconnect:
         return
     except Exception:
@@ -461,6 +475,11 @@ async def trip_location(websocket: WebSocket, booking_id: int):
         initial_undo_id = booking.boarding_undo_request_id if booking.status == BookingStatus.confirmed and booking.boarding_undo_answer is True else None
 
     role = "driver" if user_id == driver_id else "passenger"
+    if wants_clock:
+        try:
+            await websocket.send_json({"type": "location_clock", "server_at_ms": int(_wall() * 1000)})
+        except (WebSocketDisconnect, RuntimeError):
+            return
     # Два ключа-НАПРАВЛЕНИЯ, чтобы НЕ возвращать отправителю его же позицию (эхо → стрелка попутчика
     # мигала бы на своей точке). Каждый слушает свой inbox, шлёт в inbox ДРУГОГО.
     # -bid*2 = inbox водителя (туда шлёт пассажир), -bid*2-1 = inbox пассажира (туда шлёт водитель).
@@ -552,14 +571,9 @@ async def trip_location(websocket: WebSocket, booking_id: int):
                         if write_ride:
                             ride_driver_set(ride_id, lat, lng, bearing)
                     if is_live and not пора.только_запись:
-                        await manager.broadcast(send_key, {
-                            "type": "loc",
-                            "role": role,
-                            "lat": lat,
-                            "lng": lng,
-                            "bearing": bearing,
-                            "ts": payload.get("ts"),
-                        })
+                        frame = _trip_location_frame(пора, role, lat, lng, bearing, payload.get("ts"))
+                        if frame is not None:
+                            await manager.broadcast(send_key, frame)
                 # Ответ отправителю описывает только качество точки.
                 seq = payload.get("seq")
                 if type(seq) is int and 1 <= seq <= LOCATION_MAX_SEQ:
@@ -604,14 +618,17 @@ async def _машина_пассажиру(websocket: WebSocket, booking_id: int
             if пора.кончилась:
                 await websocket.close(code=1008, reason=пора.причина)
                 return
-            if not поз or поз.get("ts") == последняя:
+            if not поз:
                 continue
-            последняя = поз.get("ts")
-            await websocket.send_text(json.dumps({
-                "type": "loc", "role": "driver",
-                "lat": поз.get("lat"), "lng": поз.get("lng"), "bearing": поз.get("bearing"),
-                "ts": _epoch(поз.get("ts")),
-            }))
+            метка = (поз.get("ts"), пора._закрыть_в)
+            if метка == последняя:
+                continue
+            frame = _trip_location_frame(
+                пора, "driver", поз.get("lat"), поз.get("lng"), поз.get("bearing"), _epoch(поз.get("ts")),
+            )
+            if frame is not None:
+                последняя = метка
+                await websocket.send_text(json.dumps(frame))
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — поток машины вторичен: канал и его сторож живут дальше

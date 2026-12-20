@@ -159,12 +159,23 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
     // Строки для шеринга считаем ЗАРАНЕЕ (appText — @Composable, внутри buildString его звать нельзя).
     val shTitle = appText("Юлдаш · Квитанция поездки", "Юлдаш · Сәфәр квитанцияһы")
     val shAmount = appText("Сумма", "Сумма")
+    val shFare = appText("Согласованная сумма", "Килешелгән сумма")
+    val shPastFare = appText("Прежняя согласованная сумма", "Элекке килешелгән сумма")
+    val recordedAmountLabel = appText("Сумма в записи о поездке", "Сәфәр яҙмаһындағы сумма")
+    val recordedAmount = if (r.amount > 0) fareAmount(r.amount.toLong()) else appText("Договорная", "Килешеү буйынса")
     val shDriver = appText("Водитель", "Йөрөтөүсе")
+    val fare = r.detourFareAgreement
     val shareText = buildString {
         appendLine(shTitle)
         appendLine("${r.fromCity} → ${r.toCity}")
         appendLine(formatDepart(r.departAt))
-        appendLine("$shAmount: ${r.amount} ₽ · $payLabel")
+        if (fare == null) {
+            appendLine("$shAmount: ${r.amount} ₽ · $payLabel")
+        } else {
+            val fareLabel = if (fare.current) shFare else shPastFare
+            appendLine("$recordedAmountLabel · $recordedAmount")
+            appendLine("$fareLabel: ${fareAmount(fare.fare.totalRubles)}")
+        }
         if (r.driverName.isNotBlank()) appendLine("$shDriver: ${r.driverName}")
     }
 
@@ -187,15 +198,19 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
             RideshareCardCheckoutActions(cardCheckout, insideSummary = true)
         } else RideshareCardCheckoutActions(cardCheckout, insideSummary = false)
 
-        // Сумма + способ расчёта напрямую
-        if (!bankReplacesDirect) AppCard {
+        if (!bankReplacesDirect || fare != null) AppCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(appText("Сумма поездки", "Сәфәр суммаһы"), color = CanonMuted, fontSize = 14.sp)
-                        Text("${r.amount} ₽", color = CanonText, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                        if (fare == null) {
+                            Text(appText("Сумма поездки", "Сәфәр суммаһы"), color = CanonMuted, fontSize = 14.sp)
+                            Text("${r.amount} ₽", color = CanonText, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Text(recordedAmountLabel, color = CanonMutedStrong, style = CanonCaption)
+                            Text(recordedAmount, color = CanonText, style = CanonBodyStrong)
+                        }
                     }
-                    if (r.paid) {
+                    if (r.paid && !bankReplacesDirect) {
                         Surface(shape = RoundedCornerShape(999.dp), color = CanonMint) {
                             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(16.dp))
@@ -205,18 +220,22 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Payments, contentDescription = null, tint = CanonMuted, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(payLabel, color = CanonMutedStrong, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                if (!bankReplacesDirect) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Payments, contentDescription = null, tint = CanonMuted, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(payLabel, color = CanonMutedStrong, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Text(
+                        appText("Это запись о поездке, как вы договорились. Оплата — напрямую между вами.",
+                            "Был — килешкәнсә сәфәр яҙмаһы. Түләү — туранан-тура араларҙа."),
+                        color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp,
+                    )
                 }
-                Text(
-                    appText("Это запись о поездке, как вы договорились. Оплата — напрямую между вами.",
-                        "Был — килешкәнсә сәфәр яҙмаһы. Түләү — туранан-тура араларҙа."),
-                    color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp,
-                )
             }
         }
+
+        fare?.let { DetourFareReceiptCard(it) }
 
         // Забытая вещь — обеим сторонам, ровно как в такси. Пока чат попутки не закрывался,
         // выход был не нужен; после того как мы закрыли его через сутки после поездки, телефон

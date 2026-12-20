@@ -22,7 +22,7 @@ const mocks = lang => ({
   "/api/bookings": `export const fetchReceipt=(id,signal)=>globalThis.__receiptLostItem.receipt(id,signal);
     export const reportBookingLostItem=id=>{const h=globalThis.__receiptLostItem;h.posts.push({id,generation:h.generation});return h.lost(id);};`,
   "/api/family": `export const fetchBookingTip=async()=>({already_thanked:false,money:null}),thankBooking=async()=>({});`,
-  "/utils/format": `export const formatWhen=v=>v,priceLabel=v=>String(v)+' ₽',payMethodLabel=v=>v;`,
+  "/utils/format": `export const formatWhen=v=>v,priceLabel=v=>String(v)+' ₽',payMethodLabel=v=>v,rideshareFareLabel=priceLabel;`,
   "/utils/useRideshareCardPayment": `export const useRideshareCardPayment=()=>({payment:null,phase:'idle',refresh() {}});`,
   "/auth/AuthProvider": `export const useAuth=()=>({user:null});`,
   "/utils/useRideshareCardCheckout": `export const useRideshareCardCheckout=(_id,_owner,_check,bank)=>({holdsDirect:false,refresh:bank.refresh});`,

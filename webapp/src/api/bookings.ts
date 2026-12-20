@@ -10,6 +10,7 @@ import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPas
 import type { TripPassOwner } from "../utils/tripPass";
 import type { DetourReference } from "./incidents";
 import type { CodriverSummary } from "./rides";
+import type { FareReceipt } from "./detourFareAgreement";
 import { emitDriverAction } from "../utils/driverActions";
 import { readContactClock, setCompletedContactDeadline, type CompletedContactWindow } from "../utils/completedBookingPrivacy";
 
@@ -259,6 +260,7 @@ export interface TripState extends BoardingUndoTerms, ControlCallTerms {
 
 /** Квитанция завершённой поездки (GET /trips/{id}/receipt). */
 export interface TripReceipt extends CompletedContactWindow {
+  detour_fare_agreement?: FareReceipt | null;
   card_payment?: false;
   pickup_stop?: string | null;
   dropoff_stop?: string | null;

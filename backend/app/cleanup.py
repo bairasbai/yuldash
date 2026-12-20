@@ -79,6 +79,7 @@ CLEANED_BY_CASCADE = {
     "ridecodriverinvitation": {"ride_id": "ride.id"},  # приглашение живёт до очистки рейса
     "detourcapreceipt": {"booking_id": "booking.id"},
     "jointdetourcapreceipt": {"booking_id": "booking.id"},
+    "detourfareagreement": {"booking_id": "booking.id"},
     "pendingjointdetourcap": {"booking_id": "booking.id"},
     "pendingdetourcap": {"booking_id": "booking.id"},
     "detourgroupsnapshot": {"ride_id": "ride.id"},
