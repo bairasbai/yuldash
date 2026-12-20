@@ -9,10 +9,11 @@
 //  в одной строке с датой, «кто → на кого», текст, кнопки разбора, меры.
 //  Фильтр по статусу есть только в вебе — оставлен рядом чипами.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchAdminReports,
   resolveReport,
@@ -24,7 +25,8 @@ import {
 import { SubHeader } from "./ConsentsScreen";
 import { AdminFilterChips, AdminIntro, AdminTag, ListedEmpty, ListedError, ListedLoading } from "../components/adminUi";
 
-type State = "loading" | "error" | "ready";
+type ReportQuery = { status: string };
+type ReportLoad = { query: ReportQuery; reports: AdminReport[] | null };
 
 const FILTERS: { key: string; ru: string; ba: string }[] = [
   { key: "new", ru: "Новые", ba: "Яңы" },
@@ -53,38 +55,54 @@ const CAT_LABEL: Record<string, [string, string]> = {
 const SEVERE = new Set(["safety_threat", "kicked_out", "dangerous_driving"]);
 
 export default function AdminReportsScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminReportsForSession key={generation} generation={generation} />;
+}
+
+function AdminReportsForSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
 
-  const [filter, setFilter] = useState<string>("new");
-  const [state, setState] = useState<State>("loading");
-  const [reports, setReports] = useState<AdminReport[]>([]);
-
-  const load = useCallback(
-    (status: string, signal?: AbortSignal) => {
-      setState("loading");
-      fetchAdminReports({ status: status || undefined, signal })
-        .then((list) => {
-          setReports(list);
-          setState("ready");
-        })
-        .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
-          setState("error");
-        });
-    },
-    []
-  );
+  const [query, setQuery] = useState<ReportQuery>({ status: "new" });
+  const [result, setResult] = useState<ReportLoad | null>(null);
+  const selected = useRef(query);
+  const activeRead = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(filter, ac.signal);
-    return () => ac.abort();
-  }, [filter, load]);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-  function patch(updated: AdminReport) {
-    setReports((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+  function reload(status = selected.current.status) {
+    if (!mounted.current || !generation || generation !== getSessionGeneration()) return;
+    const next = { status };
+    selected.current = next;
+    activeRead.current?.abort();
+    setQuery(next);
   }
+
+  useEffect(() => {
+    if (!generation || generation !== getSessionGeneration() || selected.current !== query) return;
+    const controller = new AbortController();
+    activeRead.current = controller;
+    const { signal } = controller;
+    const current = () => activeRead.current === controller && !signal.aborted &&
+      selected.current === query && generation === getSessionGeneration();
+
+    fetchAdminReports({ status: query.status || undefined, signal })
+      .then((reports) => {
+        if (current()) setResult({ query, reports });
+      })
+      .catch((error) => {
+        if (current() && error?.name !== "AbortError") setResult({ query, reports: null });
+      });
+
+    return () => controller.abort();
+  }, [generation, query]);
+
+  const visible = result?.query === query ? result : null;
+  const reports = visible?.reports;
 
   return (
     <>
@@ -100,27 +118,31 @@ export default function AdminReportsScreen() {
         <AdminFilterChips
           label={appText("Фильтр жалоб", "Ялыу фильтры")}
           options={FILTERS.map((f) => ({ key: f.key, label: appText(f.ru, f.ba) }))}
-          value={filter}
-          onChange={setFilter}
+          value={query.status}
+          onChange={(status) => {
+            if (selected.current.status !== status) reload(status);
+          }}
         />
 
-        {state === "loading" && <ListedLoading />}
-        {state === "error" && <ListedError onRetry={() => load(filter)} />}
+        {!visible && <ListedLoading />}
+        {reports === null && <ListedError onRetry={() => {
+          if (selected.current === query) reload();
+        }} />}
 
-        {state === "ready" && reports.length === 0 && (
+        {reports?.length === 0 && (
           <ListedEmpty
             title={appText("Жалоб нет", "Ялыу юҡ")}
             subtitle={appText("Хороший знак — пользователи довольны.", "Яҡшы билдә — ҡулланыусылар риза.")}
           />
         )}
 
-        {state === "ready" && reports.map((r) => <ReportCard key={r.id} report={r} onPatch={patch} />)}
+        {reports?.map((r) => <ReportCard key={r.id} report={r} onDecision={reload} />)}
       </div>
     </>
   );
 }
 
-function ReportCard({ report, onPatch }: { report: AdminReport; onPatch: (r: AdminReport) => void }) {
+function ReportCard({ report, onDecision }: { report: AdminReport; onDecision: () => void }) {
   const { appText } = useLang();
   const [busy, setBusy] = useState<null | "resolve" | "reject" | "pause" | "unpause">(null);
   const [error, setError] = useState<string | null>(null);
@@ -143,11 +165,10 @@ function ReportCard({ report, onPatch }: { report: AdminReport; onPatch: (r: Adm
     setBusy(kind);
     setError(null);
     try {
-      const updated =
-        kind === "resolve"
-          ? await resolveReport(report.id, { keep_pause: keepPause })
-          : await rejectReport(report.id);
-      onPatch(updated);
+      await (kind === "resolve"
+        ? resolveReport(report.id, { keep_pause: keepPause })
+        : rejectReport(report.id));
+      onDecision();
     } catch (e) {
       setError(
         e instanceof ApiError && e.message
