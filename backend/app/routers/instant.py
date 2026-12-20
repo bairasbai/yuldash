@@ -1635,6 +1635,61 @@ class PriceComplaintIn(BaseModel):
     breakdown: dict = Field(default_factory=dict)
 
 
+_PRICE_BREAKDOWN_JSON_LIMIT = 2000
+
+
+def _is_price_breakdown_amount(value: object) -> bool:
+    import math
+    import re
+
+    if isinstance(value, str):
+        if len(value) > _PRICE_BREAKDOWN_JSON_LIMIT:
+            return False
+        number = value.strip()
+        if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", number):
+            value = float(number)
+        elif re.fullmatch(r"0(?:[xX][0-9a-fA-F]+|[oO][0-7]+|[bB][01]+)", number):
+            value = int(number, 0)
+        else:
+            return False
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _serialize_price_breakdown(breakdown: dict) -> str:
+    fields = []
+    length = 2  # Открывающая и закрывающая фигурные скобки.
+    for key, value in breakdown.items():
+        if not isinstance(key, str) or len(key) > 32:
+            continue
+        if any("\ud800" <= char <= "\udfff" for char in key) or not _is_price_breakdown_amount(value):
+            continue
+        field = json.dumps({key: value}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))[1:-1]
+        extra = len(field) + (1 if fields else 0)
+        if length + extra <= _PRICE_BREAKDOWN_JSON_LIMIT:
+            fields.append(field)
+            length += extra
+    return "{" + ",".join(fields) + "}"
+
+
+def _read_price_breakdown(raw: str) -> str:
+    if not isinstance(raw, str):
+        return "{}"
+
+    def reject_constant(constant: str) -> None:
+        raise ValueError(f"Non-JSON number: {constant}")
+
+    try:
+        breakdown = json.loads(raw, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        return "{}"
+    return _serialize_price_breakdown(breakdown) if isinstance(breakdown, dict) else "{}"
+
+
 @router.post("/instant/price-complaint")
 def price_complaint(body: PriceComplaintIn, user: User = Depends(current_user),
                     session: Session = Depends(get_session)):
@@ -1655,13 +1710,11 @@ def price_complaint(body: PriceComplaintIn, user: User = Depends(current_user),
         if order is not None and user.id in (order.passenger_id, order.driver_id):
             order_id = order.id
     try:
-        safe = {k: v for k, v in (body.breakdown or {}).items()
-                if isinstance(v, (int, float, str, bool)) and len(str(k)) <= 32}
         session.add(PriceComplaint(
             kind=body.kind,
             user_id=user.id, order_id=order_id, price=int(body.price or 0),
             reason=reason, comment=(body.comment or "").strip()[:500],
-            breakdown_json=json.dumps(safe, ensure_ascii=False)[:2000],
+            breakdown_json=_serialize_price_breakdown(body.breakdown),
         ))
         session.commit()
     except SQLAlchemyError as exc:
@@ -1685,7 +1738,7 @@ def admin_price_complaints(limit: int = 50, user: User = Depends(require_telegra
         "id": r.id, "order_id": r.order_id, "price": r.price, "reason": r.reason,
         # На чью цену пожаловались: без этого жалобы такси и доставки слиплись бы в кучу.
         "kind": getattr(r, "kind", "taxi") or "taxi",
-        "comment": r.comment, "breakdown": r.breakdown_json,
+        "comment": r.comment, "breakdown": _read_price_breakdown(r.breakdown_json),
         "created_at": r.created_at.isoformat() if r.created_at else "",
         "handled": r.handled_at is not None,
     } for r in rows]}

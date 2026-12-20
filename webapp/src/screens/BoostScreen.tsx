@@ -7,10 +7,10 @@
 //   • sbp_manual → реквизиты СБП «на доверии», админ подтвердит;
 //   • mock/dev → сразу succeeded.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchBoostPlans,
   createBoost,
@@ -26,10 +26,23 @@ import SbpPay from "../components/SbpPay";
 import { formatWhen } from "../utils/format";
 import { IconArrow, IconRocket, IconCheck, IconClock, IconWarn, IconCar } from "../components/Icons";
 import { rememberPayment } from "../utils/pendingPayment";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type Status = "loading" | "error" | "soon" | "ready";
+type RidesStatus = "loading" | "error" | "ready";
+type ObservedPaymentStatus = "pending" | "canceled" | "refund_due";
+type PaymentCheck = {
+  phase: "idle" | "checking" | "unknown" | "error";
+  status: ObservedPaymentStatus | null;
+};
+const initialPaymentCheck: PaymentCheck = { phase: "idle", status: null };
 
 export default function BoostScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <BoostSessionScreen key={generation} generation={generation} />;
+}
+
+function BoostSessionScreen({ generation }: { generation: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
@@ -45,31 +58,71 @@ export default function BoostScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BoostCreateResult | null>(null);
-  const [checking, setChecking] = useState(false);
+  const [ridesStatus, setRidesStatus] = useState<RidesStatus>("loading");
+  const [paymentCheck, setPaymentCheck] = useState(initialPaymentCheck);
+  const mounted = useRef(false);
+  const plansRequest = useRef<AbortController | null>(null);
+  const ridesRequest = useRef<AbortController | null>(null);
+  const statusRequest = useRef<AbortController | null>(null);
+  const currentPayment = useRef<BoostCreateResult | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const isCurrent = useCallback(
+    () => mounted.current && generation === getSessionGeneration(),
+    [generation],
+  );
+
+  const loadRides = useCallback(() => {
+    if (!isCurrent()) return;
+    ridesRequest.current?.abort();
+    const request = new AbortController();
+    ridesRequest.current = request;
+    setRidesStatus("loading");
+
+    const current = () => isCurrent() && ridesRequest.current === request && !request.signal.aborted;
+    fetchDriverRides("active", request.signal)
+      .then((list) => {
+        if (!current()) return;
+        setRides(list);
+        setRidesStatus("ready");
+      })
+      .catch((e) => {
+        if (!current() || e?.name === "AbortError") return;
+        setRides([]);
+        setRidesStatus("error");
+      });
+  }, [isCurrent]);
+
+  const load = useCallback(() => {
+    if (!isCurrent()) return;
+    plansRequest.current?.abort();
+    const request = new AbortController();
+    plansRequest.current = request;
     setStatus("loading");
-    Promise.all([
-      fetchBoostPlans(signal),
-      fetchDriverRides("active", signal).catch(() => [] as Ride[]),
-    ])
-      .then(([pl, rd]) => {
-        setPlans(pl);
-        setRides(rd);
-        if (pl.length && !tier) setTier(pl[0].tier);
+    loadRides();
+
+    const current = () => isCurrent() && plansRequest.current === request && !request.signal.aborted;
+    fetchBoostPlans(request.signal)
+      .then((list) => {
+        if (!current()) return;
+        setPlans(list);
+        if (list.length) setTier((selected) => selected ?? list[0].tier);
         setStatus("ready");
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+        if (!current() || e?.name === "AbortError") return;
         setStatus(e instanceof ApiError && e.status === 404 ? "soon" : "error");
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isCurrent, loadRides]);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+    mounted.current = true;
+    load();
+    return () => {
+      mounted.current = false;
+      plansRequest.current?.abort();
+      ridesRequest.current?.abort();
+      statusRequest.current?.abort();
+    };
   }, [load]);
 
   // Предвыбор поездки из state (после публикации) — когда список подгрузился.
@@ -85,7 +138,13 @@ export default function BoostScreen() {
     setError(null);
     try {
       const res = await createBoost(rideId, tier);
-      setResult(res);
+      if (isCurrent()) {
+        statusRequest.current?.abort();
+        statusRequest.current = null;
+        currentPayment.current = res;
+        setResult(res);
+        setPaymentCheck(initialPaymentCheck);
+      }
       // ЮKassa: уводим в браузерную оплату.
       if (res.status === "pending" && res.method === "yookassa" && res.confirmation_url) {
         // Уходим в банк целиком — номер платежа в памяти не переживёт возврата.
@@ -94,30 +153,81 @@ export default function BoostScreen() {
         return;
       }
     } catch (e) {
+      if (!isCurrent()) return;
       setError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось создать оплату. Попробуй снова.", "Түләү булдырырға булманы. Ҡабат ҡара.") // DRAFT
       );
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   }
 
   async function recheck() {
-    if (!result) return;
-    setChecking(true);
+    if (!result || !isCurrent() || currentPayment.current !== result || statusRequest.current) return;
+    const request = new AbortController();
+    statusRequest.current = request;
+    setPaymentCheck((previous) => ({ ...previous, phase: "checking" }));
+
+    const current = () => isCurrent() && currentPayment.current === result &&
+      statusRequest.current === request && !request.signal.aborted;
     try {
-      const s = await fetchPaymentStatus(result.payment_id);
-      if (s.status === "succeeded") {
-        setResult({ ...result, status: "succeeded", boosted_until: s.boosted_until ?? null });
+      const reply = await fetchPaymentStatus(result.payment_id, request.signal);
+      if (!current()) return;
+      if (!reply || reply.payment_id !== result.payment_id || reply.purpose !== "boost") {
+        setPaymentCheck((previous) => ({ ...previous, phase: "unknown" }));
+        return;
+      }
+
+      switch (reply.status) {
+        case "succeeded": {
+          const confirmed = { ...result, status: "succeeded", boosted_until: reply.boosted_until ?? null };
+          currentPayment.current = confirmed;
+          setResult(confirmed);
+          setPaymentCheck(initialPaymentCheck);
+          break;
+        }
+        case "pending":
+          setPaymentCheck((previous) => ({ phase: "idle", status: previous.status ?? "pending" }));
+          break;
+        case "canceled":
+        case "refund_due":
+          setPaymentCheck({ phase: "idle", status: reply.status });
+          break;
+        default:
+          setPaymentCheck((previous) => ({ ...previous, phase: "unknown" }));
       }
     } catch {
-      /* оставим как есть, пользователь повторит */
+      if (current()) setPaymentCheck((previous) => ({ ...previous, phase: "error" }));
     } finally {
-      setChecking(false);
+      if (statusRequest.current === request) statusRequest.current = null;
     }
   }
+
+  const checking = paymentCheck.phase === "checking";
+  const observedPaymentText = {
+    pending: appText("Платёж ещё не подтверждён.", "Түләү әле раҫланмаған."),
+    canceled: appText("Платёж отменён.", "Түләү кире ҡағылды."),
+    refund_due: appText("По платежу требуется возврат.", "Түләүҙе кире ҡайтарырға кәрәк."),
+  };
+  const checkFeedback = (
+    <>
+      {paymentCheck.status && (
+        <p className="receipt__foot" role="status">{observedPaymentText[paymentCheck.status]}</p>
+      )}
+      {paymentCheck.phase === "error" && (
+        <p className="auth__error" role="status">
+          {appText("Не получилось проверить оплату. Повтори проверку.", "Түләүҙе тикшереп булманы. Ҡабат тикшер.")}
+        </p>
+      )}
+      {paymentCheck.phase === "unknown" && (
+        <p className="auth__error" role="status">
+          {appText("Не удалось распознать ответ проверки.", "Тикшереү яуабын танып булманы.")}
+        </p>
+      )}
+    </>
+  );
 
   // ---- Успех ----
   if (result?.status === "succeeded") {
@@ -135,6 +245,22 @@ export default function BoostScreen() {
           </p>
           <button type="button" className="btn-primary" onClick={() => navigate("/driver")}>
             {appText("В кабинет водителя", "Йөрөтөүсе кабинетына")}
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  if (result?.status === "pending" &&
+      (paymentCheck.status === "canceled" || paymentCheck.status === "refund_due")) {
+    return (
+      <>
+        <SubHeader title={appText("Статус платежа", "Түләү торошо")} onBack={() => navigate("/driver")} />
+        <div className="state">
+          <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
+          {checkFeedback}
+          <button type="button" className="btn-primary" onClick={recheck} disabled={checking}>
+            {checking ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить статус", "Торошон тикшереү")}
           </button>
         </div>
       </>
@@ -160,6 +286,7 @@ export default function BoostScreen() {
             name={result.payee.name}
             amountRub={result.amount}
           />
+          {checkFeedback}
           <button type="button" className="btn-primary submit-btn" onClick={recheck} disabled={checking}>
             {checking ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Я оплатил", "Түләнем")}
           </button>
@@ -188,6 +315,7 @@ export default function BoostScreen() {
               "Түләнең икән — «Тикшереү»гә баҫ. Раҫланғас күтәреү шунда уҡ эшләй."
             )}
           </p>
+          {checkFeedback}
           <button type="button" className="btn-primary" onClick={recheck} disabled={checking}>
             {checking ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить оплату", "Түләүҙе тикшереү")}
           </button>
@@ -204,7 +332,8 @@ export default function BoostScreen() {
         onBack={() => navigate(-1)}
       />
 
-      {status === "loading" && <LoadingList count={2} />}
+      {(status === "loading" || (status === "ready" && ridesStatus === "loading")) &&
+        <LoadingList count={2} />}
 
       {status === "soon" && (
         <div className="state" style={{ paddingTop: 28 }}>
@@ -224,7 +353,17 @@ export default function BoostScreen() {
         </div>
       )}
 
-      {status === "ready" && (
+      {status === "ready" && ridesStatus === "error" && (
+        <div className="state" style={{ paddingTop: 12 }}>
+          <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
+          <p>{appText("Не получилось загрузить активные поездки.", "Әүҙем сәфәрҙәрҙе йөкләп булманы.")}</p>
+          <button type="button" className="btn-primary" onClick={loadRides}>
+            {appText("Повторить", "Ҡабатлау")}
+          </button>
+        </div>
+      )}
+
+      {status === "ready" && ridesStatus === "ready" && (
         <>
           {/* Выбор поездки */}
           <h2 className="section-title">{appText("Какую поездку поднять", "Ниндәй сәфәр күтәрергә")}</h2>

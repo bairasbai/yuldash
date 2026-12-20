@@ -164,6 +164,94 @@ def test_price_complaint_works_without_an_order(client, user_factory):
     assert json.loads(row.breakdown_json)["pickup_fee"] == 190
 
 
+def test_price_complaint_breakdown_keeps_finite_numbers_and_numeric_strings(client, user_factory):
+    pax = user_factory("NumericBreakdownPax")
+    expected = {
+        "fare": 450,
+        "adjustment": -12.5,
+        "free_option": 0,
+        "legacy_decimal": " -2.50e1 ",
+        "legacy_hex": "0x10",
+        "legacy_octal": "0O17",
+        "legacy_binary": "0b101",
+    }
+    breakdown = {
+        **expected,
+        "flag": True,
+        "text": "any text",
+        "nested": {"amount": 7},
+        "list": [7],
+        "null": None,
+        "empty": " ",
+        "signed_radix": "-0x10",
+        "wrong_radix": "0b2",
+        "non_ascii": "0o７",
+        "overflow_text": "1e309",
+        "overflow_integer": 10**800,
+        "x" * 33: 2,
+        f"invalid_{chr(0xD800)}": 5,
+    }
+    resp = client.post("/instant/price-complaint", headers={**pax["auth"], "Content-Type": "application/json"},
+                       content=json.dumps({"price": 450, "breakdown": breakdown}))
+    assert resp.status_code == 200, resp.text
+    with Session(engine) as session:
+        row = session.exec(select(PriceComplaint).where(PriceComplaint.user_id == pax["id"])).one()
+        assert json.loads(row.breakdown_json) == expected
+
+
+def test_price_complaint_breakdown_keeps_whole_fields_within_unicode_budget(client, user_factory):
+    pax = user_factory("BoundedBreakdownPax")
+    label = 'Строка "расчёта"'
+    overhead = len(json.dumps({label: ""}, ensure_ascii=False, separators=(",", ":")))
+    exact_value = "0" * (2000 - overhead - 1) + "1"
+
+    exact = client.post("/instant/price-complaint", headers=pax["auth"], json={
+        "breakdown": {label: exact_value, "would_overflow": 10},
+    })
+    skipped = client.post("/instant/price-complaint", headers=pax["auth"], json={
+        "breakdown": {"prefix": -1, "too_large": "0" * 1999 + "1", "tail": 2},
+    })
+    assert exact.status_code == skipped.status_code == 200
+    with Session(engine) as session:
+        exact_row, skipped_row = session.exec(select(PriceComplaint).where(
+            PriceComplaint.user_id == pax["id"]).order_by(PriceComplaint.id)).all()
+        assert len(exact_row.breakdown_json) == 2000
+        assert len(exact_row.breakdown_json.encode("utf-8")) > 2000
+        assert json.loads(exact_row.breakdown_json) == {label: exact_value}
+        assert json.loads(skipped_row.breakdown_json) == {"prefix": -1, "tail": 2}
+
+
+def test_admin_price_complaints_sanitizes_legacy_breakdowns_without_rewriting(client, user_factory):
+    pax = user_factory("LegacyBreakdownPax")
+    cases = [
+        ('{"fare":42,"discount":"-4.2","legacy":"0x10","unused":false}', {
+            "fare": 42, "discount": "-4.2", "legacy": "0x10",
+        }),
+        ('{"fare":42,"overflow":1e309}', {"fare": 42}),
+        ('{"fare":42,"bad":NaN}', {}),
+        ('{"fare":42,"bad":Infinity}', {}),
+        ('{"fare":42,"bad":-Infinity}', {}),
+        ('{"fare":42,', {}),
+        ('[{"fare":42}]', {}),
+        ("", {}),
+    ]
+    with Session(engine) as session:
+        rows = [PriceComplaint(user_id=pax["id"], breakdown_json=raw) for raw, _ in cases]
+        session.add_all(rows)
+        session.commit()
+        row_ids = [row.id for row in rows]
+
+    admin = user_factory("LegacyBreakdownAdmin", role=UserRole.admin)
+    received = client.get("/admin/price-complaints?limit=20", headers=admin["auth"])
+    assert received.status_code == 200, received.text
+    by_id = {row["id"]: row["breakdown"] for row in received.json()["items"]}
+    with Session(engine) as session:
+        for row_id, (raw, expected) in zip(row_ids, cases):
+            assert isinstance(by_id[row_id], str)
+            assert json.loads(by_id[row_id]) == expected
+            assert session.get(PriceComplaint, row_id).breakdown_json == raw
+
+
 def test_price_complaint_reports_a_failed_write(client, user_factory, monkeypatch):
     pax = user_factory("FailedComplainPax")
     original_commit = Session.commit
