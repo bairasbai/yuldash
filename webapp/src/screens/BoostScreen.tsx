@@ -189,6 +189,8 @@ function BoostSessionScreen({ generation }: { generation: string }) {
           break;
         }
         case "pending":
+          setPaymentCheck((previous) => ({ phase: "idle", status: previous.status ?? "pending" }));
+          break;
         case "canceled":
         case "refund_due":
           setPaymentCheck({ phase: "idle", status: reply.status });
@@ -243,6 +245,22 @@ function BoostSessionScreen({ generation }: { generation: string }) {
           </p>
           <button type="button" className="btn-primary" onClick={() => navigate("/driver")}>
             {appText("В кабинет водителя", "Йөрөтөүсе кабинетына")}
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  if (result?.status === "pending" &&
+      (paymentCheck.status === "canceled" || paymentCheck.status === "refund_due")) {
+    return (
+      <>
+        <SubHeader title={appText("Статус платежа", "Түләү торошо")} onBack={() => navigate("/driver")} />
+        <div className="state">
+          <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
+          {checkFeedback}
+          <button type="button" className="btn-primary" onClick={recheck} disabled={checking}>
+            {checking ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить статус", "Торошон тикшереү")}
           </button>
         </div>
       </>

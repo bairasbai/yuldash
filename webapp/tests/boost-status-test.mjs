@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { bundleComponent, button, checker, langMock, mount, text } from "./shallow-harness.mjs";
+import { bundleComponent, button, checker, langMock, mount, ofType, text } from "./shallow-harness.mjs";
 
 const checks = checker();
 const plan = { tier: "quick", title: "Синтетический тариф", price: 20, hours: 2 };
@@ -132,20 +132,47 @@ await checks.test("404 тарифов сохраняет заглушку Под
   });
 });
 
-await checks.test("ручная проверка различает ожидание, отмену, возврат, ошибку и подтверждение", async () => {
+function assertOnlyReadback(view, fixture) {
+  assert.equal(ofType(view.tree, "SbpPay").length, 0, "Реквизиты СБП скрыты");
+  assert.doesNotMatch(text(view.tree), /Переведи|20 ₽|Я оплатил|Оплатить и поднять/);
+  assert.deepEqual(ofType(view.tree, "button").map(text), ["Проверить статус"]);
+  const [header] = ofType(view.tree, "SubHeader");
+  assert.equal(typeof header?.props.onBack, "function");
+  assert.equal(fixture.requests.create.length, 1);
+}
+
+await checks.test("отмена скрывает реквизиты и сохраняет только проверку статуса", async () => {
+  await withScreen(async (view, fixture) => {
+    await openPayment(view, fixture);
+    assert.equal(ofType(view.tree, "SbpPay").length, 1);
+    await readPayment(view, fixture, { status: "canceled" });
+    assert.match(text(view.tree), /Платёж отменён/);
+    assertOnlyReadback(view, fixture);
+    await readPayment(view, fixture, { status: "pending" }, "Проверить статус");
+    assert.match(text(view.tree), /Платёж отменён/);
+    assertOnlyReadback(view, fixture);
+  });
+});
+
+await checks.test("необходимость возврата не предлагает оплату и сохраняется при сбое проверки", async () => {
+  await withScreen(async (view, fixture) => {
+    await openPayment(view, fixture);
+    assert.equal(ofType(view.tree, "SbpPay").length, 1);
+    await readPayment(view, fixture, { status: "refund_due" });
+    assert.match(text(view.tree), /По платежу требуется возврат/);
+    assertOnlyReadback(view, fixture);
+    await readPayment(view, fixture, new TestApiError(503), "Проверить статус");
+    assert.match(text(view.tree), /Не получилось проверить оплату/);
+    assert.match(text(view.tree), /По платежу требуется возврат/);
+    assertOnlyReadback(view, fixture);
+  });
+});
+
+await checks.test("ручная проверка показывает ожидание и подтверждение уже созданного платежа", async () => {
   await withScreen(async (view, fixture) => {
     await openPayment(view, fixture);
     await readPayment(view, fixture, { status: "pending" });
     assert.match(text(view.tree), /Платёж ещё не подтверждён/);
-    await readPayment(view, fixture, { status: "canceled" });
-    assert.match(text(view.tree), /Платёж отменён/);
-    assert.ok(button(view.tree, "Я оплатил"));
-    assert.equal(button(view.tree, "Оплатить и поднять"), undefined);
-    await readPayment(view, fixture, { status: "refund_due" });
-    assert.match(text(view.tree), /По платежу требуется возврат/);
-    await readPayment(view, fixture, new TestApiError(503));
-    assert.match(text(view.tree), /Не получилось проверить оплату/);
-    assert.match(text(view.tree), /По платежу требуется возврат/);
     await readPayment(view, fixture, { status: "succeeded" });
     assert.ok(button(view.tree, "В кабинет водителя"));
     assert.equal(fixture.requests.create.length, 1);
@@ -205,7 +232,7 @@ await checks.test("башкирская панель ожидания показ
     await openPayment(view, fixture, returned, "Түләп күтәреү");
     await readPayment(view, fixture, { status: "canceled" }, "Түләүҙе тикшереү");
     assert.match(text(view.tree), /Түләү кире ҡағылды/);
-    assert.ok(button(view.tree, "Түләүҙе тикшереү"));
+    assert.deepEqual(ofType(view.tree, "button").map(text), ["Торошон тикшереү"]);
     assert.equal(fixture.requests.create.length, 1);
   }, "ba");
 });
