@@ -9,16 +9,19 @@
   • сбой Redis гасит метрику, но не роняет ни оценку, ни заказ — деньги важнее статистики;
   • координаты человека в ключи не утекают.
 """
-from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from threading import Barrier
 
 import fakeredis
 import pytest
+from redis.exceptions import WatchError
 
 from app import funnel
 from app import instant_service as isv
 from app.config import settings
 from app.models import UserRole
-from app.timeutil import local_date, utcnow
+from app.timeutil import local_date, local_day_bounds_utc, utcnow
 
 from test_instant import _order_body, fake_redis  # noqa: F401 — фикстура реэкспортом
 
@@ -102,7 +105,7 @@ def test_attribution_window_is_longer_than_the_dedupe_window(rds):
     """
     assert settings.funnel_attribution_min > settings.funnel_view_dedupe_min
     funnel.note_price_view(rds, 7, ORIG, DEST)
-    assert rds.ttl(f"funnel:eye:{funnel.TAXI}:7") == settings.funnel_attribution_min * 60
+    assert rds.ttl(funnel._pending_views_key(7, funnel.TAXI)) == settings.funnel_attribution_min * 60
 
 
 def test_conversion_is_none_when_nobody_looked(rds):
@@ -114,6 +117,114 @@ def test_conversion_is_none_when_nobody_looked(rds):
     """
     s = funnel.stats(rds)
     assert s["views_today"] == 0 and s["percent_today"] is None
+
+
+def test_two_orders_from_one_price_view_count_only_once(rds):
+    now, _ = local_day_bounds_utc(date(2026, 11, 17))
+    assert funnel.note_price_view(rds, 1, ORIG, DEST, now=now)
+    assert not funnel.note_price_view(rds, 1, ORIG, DEST, now=now)
+    assert funnel.note_order(rds, 1, now=now + timedelta(minutes=1))
+    assert not funnel.note_order(rds, 1, now=now + timedelta(minutes=2))
+    actual = funnel.stats(rds, now=now)
+    assert (actual["views_today"], actual["orders_today"], actual["percent_today"]) == (1, 1, 100.0)
+
+
+@pytest.mark.parametrize("view_count", [1, 2])
+def test_simultaneous_orders_can_only_use_the_available_views(rds, view_count):
+    now, _ = local_day_bounds_utc(date(2026, 11, 17))
+    for destination in [DEST, (53.9, 58.9)][:view_count]:
+        assert funnel.note_price_view(rds, 1, ORIG, destination, now=now)
+    start = Barrier(2, timeout=5)
+
+    def place_order(_):
+        start.wait()
+        return funnel.note_order(rds, 1, now=now + timedelta(minutes=1))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sum(pool.map(place_order, range(2))) == view_count
+    assert not funnel.note_order(rds, 1, now=now + timedelta(minutes=2))
+    assert funnel.stats(rds, now=now)["orders_today"] == view_count
+
+
+def test_order_after_local_midnight_counts_on_the_day_of_the_view(rds):
+    _, midnight = local_day_bounds_utc(date(2026, 11, 17))
+    assert funnel.note_price_view(rds, 1, ORIG, DEST, now=midnight - timedelta(minutes=1))
+    assert funnel.note_price_view(rds, 1, ORIG, (53.9, 58.9), now=midnight + timedelta(minutes=1))
+    assert funnel.note_order(rds, 1, now=midnight + timedelta(minutes=2))
+    assert funnel.stats(rds, days=2, now=midnight)["by_day"] == [
+        {"day": "2026-11-18", "views": 1, "orders": 0},
+        {"day": "2026-11-17", "views": 1, "orders": 1},
+    ]
+    assert funnel.note_order(rds, 1, now=midnight + timedelta(minutes=3))
+    assert not funnel.note_order(rds, 1, now=midnight + timedelta(minutes=4))
+    assert funnel.stats(rds, days=2, now=midnight)["percent_period"] == 100.0
+
+
+def test_attribution_keeps_only_unexpired_views_of_the_same_user_and_service(rds, monkeypatch):
+    monkeypatch.setattr(settings, "funnel_attribution_min", 30)
+    t, _ = local_day_bounds_utc(date(2026, 11, 17))
+    assert funnel.note_price_view(rds, 1, ORIG, DEST, now=t)
+    assert funnel.note_price_view(rds, 1, ORIG, (53.9, 58.9), now=t + timedelta(minutes=10))
+    assert not funnel.note_order(rds, 2, now=t + timedelta(minutes=15))
+    assert not funnel.note_order(rds, 1, now=t + timedelta(minutes=15), kind=funnel.COURIER)
+    assert funnel.note_order(rds, 1, now=t + timedelta(minutes=30))
+    assert not funnel.note_order(rds, 1, now=t + timedelta(minutes=31))
+    assert funnel.stats(rds, now=t)["orders_today"] == 1
+
+
+def test_view_after_the_order_does_not_supply_its_credit(rds):
+    t, _ = local_day_bounds_utc(date(2026, 11, 17))
+    assert funnel.note_price_view(rds, 1, ORIG, DEST, now=t + timedelta(seconds=1))
+    assert not funnel.note_order(rds, 1, now=t)
+    assert funnel.note_order(rds, 1, now=t + timedelta(seconds=2))
+    assert funnel.stats(rds, now=t)["orders_today"] == 1
+
+
+def test_retry_after_lost_redis_receipt_does_not_consume_second_credit(rds, monkeypatch):
+    t, _ = local_day_bounds_utc(date(2026, 11, 17))
+    assert funnel.note_price_view(rds, 1, ORIG, DEST, now=t)
+    assert funnel.note_price_view(rds, 1, ORIG, (53.9, 58.9), now=t)
+    original_pipeline = rds.pipeline
+    lost = False
+
+    def lose_one_receipt(*args, **kwargs):
+        pipe = original_pipeline(*args, **kwargs)
+        execute = pipe.execute
+
+        def execute_then_drop(*exec_args, **exec_kwargs):
+            nonlocal lost
+            result = execute(*exec_args, **exec_kwargs)
+            if not lost:
+                lost = True
+                raise WatchError("synthetic lost EXEC reply")
+            return result
+
+        pipe.execute = execute_then_drop
+        return pipe
+
+    monkeypatch.setattr(rds, "pipeline", lose_one_receipt)
+    assert funnel.note_order(rds, 1, now=t + timedelta(seconds=1))
+    assert lost
+    assert funnel.stats(rds, now=t)["orders_today"] == 1
+    assert funnel.note_order(rds, 1, now=t + timedelta(seconds=2))
+    assert funnel.stats(rds, now=t)["orders_today"] == 2
+
+
+def test_legacy_views_do_not_supply_credits_and_legacy_totals_are_displayed_within_bounds(rds):
+    t, _ = local_day_bounds_utc(date(2026, 11, 17))
+    rds.set("funnel:eye:taxi:1", "1", ex=60)
+    rds.set("funnel:view:2026-11-17", 1)
+    rds.set("funnel:order:2026-11-17", 3)
+    rds.set("funnel:view:2026-11-16", 2)
+    assert not funnel.note_order(rds, 1, now=t)
+    stats = funnel.stats(rds, days=2, now=t)
+    assert stats["by_day"] == [
+        {"day": "2026-11-17", "views": 1, "orders": 1},
+        {"day": "2026-11-16", "views": 2, "orders": 0},
+    ]
+    assert stats["percent_today"] == 100
+    assert stats["percent_period"] == 33.3
+    assert rds.get("funnel:order:2026-11-17") == "3"
 
 
 # ============================ 3. Сбои не роняют деньги ============================
