@@ -2654,13 +2654,11 @@ object ApiClient {
             )
         }
 
-    suspend fun instantPresence(lat: Double, lng: Double): Result<Boolean> =
-        call("POST", "/instant/presence", JSONObject().put("lat", lat).put("lng", lng), auth = true).map { it.optBoolean("ok") }
-
-    /** Fire-and-forget heartbeat (для таймера presence — не ждём ответа, не роняем экран при сбое сети). */
-    fun fireInstantPresence(lat: Double, lng: Double) {
-        bg.launch { call("POST", "/instant/presence", JSONObject().put("lat", lat).put("lng", lng), auth = true) }
-    }
+    suspend fun instantPresence(lat: Double, lng: Double, canSend: () -> Boolean): Result<Boolean> =
+        call(
+            "POST", "/instant/presence", JSONObject().put("lat", lat).put("lng", lng), auth = true,
+            retryOnNetwork = false, singleAttemptMutation = true, admitWire = canSend,
+        ).map { it.optBoolean("ok") }
 
     /**
      * Карта спроса для водителя — «где сейчас ищут». Анонимно: сервер отдаёт только агрегированные

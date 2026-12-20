@@ -14,23 +14,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchMyParcels,
   cancelParcel,
   parcelRedeliverRequest,
-  fetchAvailableParcels,
-  acceptParcel,
   setParcelStatus,
   fetchCarrying,
   type Parcel,
 } from "../api/parcels";
 import { SubHeader } from "./ConsentsScreen";
 import { LoadingList, ErrorState } from "../components/States";
+import AvailableList from "../components/AvailableParcels";
 import {
   StatusPillParcel,
   sizeLabel,
-  AvailableParcelCard,
   CarryParcelCard,
   CodeDialog,
 } from "../components/parcelUi";
@@ -53,7 +51,7 @@ import {
 } from "../components/parcelForm";
 import { CourierDeliveryProgress } from "../components/TaxiTripProgress";
 import { kopExactLabel } from "../utils/format";
-import { IconBox, IconCheck, IconChat, IconProfile, IconShield } from "../components/Icons";
+import { IconBox, IconCheck, IconChat, IconProfile } from "../components/Icons";
 import { useAuth } from "../auth/AuthProvider";
 import { canOpenParcelDispute } from "../utils/parcelDispute.js";
 import ComingSoon from "../components/ComingSoon";
@@ -397,74 +395,12 @@ function CarryTab() {
         </button>
       </div>
       {sub === "available" ? (
-        carryOpen ? <AvailableList /> : <ComingSoon kind="delivery" variant="inline" />
+        carryOpen ? <AvailableList key={getSessionGeneration()} /> : <ComingSoon kind="delivery" variant="inline" />
       ) : (
         carryOpen ? <CarryingList onGoAvailable={() => setPicked("available")} /> :
           <CarryOrders onGoAvailable={() => setPicked("available")} emptyContent={<ComingSoon kind="delivery" variant="inline" />} />
       )}
     </>
-  );
-}
-
-function AvailableList() {
-  const { appText } = useLang();
-  const [boot, setBoot] = useState<Boot>("loading");
-  const [items, setItems] = useState<Parcel[]>([]);
-  const [busyId, setBusyId] = useState<number | null>(null);
-
-  const load = useCallback((signal?: AbortSignal) => {
-    setBoot("loading");
-    fetchAvailableParcels({}, signal)
-      .then((rows) => {
-        setItems(rows);
-        setBoot("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        if (e instanceof ApiError && e.status === 404) {
-          setItems([]);
-          setBoot("ready");
-        } else setBoot("error");
-      });
-  }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
-
-  async function onTake(id: number) {
-    setBusyId(id);
-    try {
-      await acceptParcel(id);
-      setItems((prev) => prev.filter((x) => x.id !== id));
-    } catch {
-      // 409 — уже взяли; просто убираем из списка.
-      setItems((prev) => prev.filter((x) => x.id !== id));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  if (boot === "loading") return <LoadingList count={3} />;
-  if (boot === "error") return <ErrorState onRetry={() => load()} />;
-  if (items.length === 0) {
-    return (
-      <div className="state" style={{ paddingTop: 28 }}>
-        <div className="state__icon"><IconShield size={34} /></div>
-        <h2>{appText("Пока нет посылок «по пути»", "Әле «юл ыңғайы» бандеролдәр юҡ")}</h2>
-        <p>{appText("Как появятся заявки на твоём маршруте — покажем здесь. Помоги соседу по пути.", "Маршрутыңда заявка сыҡһа — бында күрһәтәбеҙ. Юл ыңғайы күршегә ярҙам ит.")}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ marginTop: 4 }}>
-      {items.map((p) => (
-        <AvailableParcelCard key={p.id} p={p} busy={busyId === p.id} onTake={() => onTake(p.id)} />
-      ))}
-    </div>
   );
 }
 

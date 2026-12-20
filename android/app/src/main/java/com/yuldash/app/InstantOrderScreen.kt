@@ -816,10 +816,16 @@ internal fun reliableTaxiHeading(
 
 /** GPS-фикс для умной метки: координаты, реальная погрешность и курс только при движении. */
 @Composable
-internal fun rememberMyLocationFix(active: Boolean = true, stationary: Boolean = false): State<TaxiLocationFix?> {
+internal fun rememberMyLocationFix(
+    active: Boolean = true,
+    stationary: Boolean = false,
+    onLiveFix: ((TaxiLocationFix?, Long) -> Unit)? = null,
+): State<TaxiLocationFix?> {
     val context = LocalContext.current
-    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+    val precise = context.hasPreciseTaxiLocation()
+    val granted = precise ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val liveSink by rememberUpdatedState(onLiveFix)
     val state = remember {
         mutableStateOf<TaxiLocationFix?>(
             LocationPrefs.lastLat?.let { la ->
@@ -829,9 +835,15 @@ internal fun rememberMyLocationFix(active: Boolean = true, stationary: Boolean =
     }
     // Разрешение может быть выдано, пока экран уже открыт. Поэтому оно — ключ эффекта:
     // после системного диалога GPS-listener запускается сразу, без перезапуска экрана.
-    DisposableEffect(active, granted, stationary) {
+    DisposableEffect(active, granted, precise, stationary) {
         if (!active) return@DisposableEffect onDispose { }
+        if (!precise) {
+            state.value = state.value?.copy(measuredNanos = 0L)
+            liveSink?.invoke(null, 0L)
+        }
         if (!granted) return@DisposableEffect onDispose { }
+        val requiredPermission = if (precise) Manifest.permission.ACCESS_FINE_LOCATION else Manifest.permission.ACCESS_COARSE_LOCATION
+        var registered = true
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
         val rotationSensor = sensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR)
@@ -863,14 +875,22 @@ internal fun rememberMyLocationFix(active: Boolean = true, stationary: Boolean =
             )
         }
         val listener = object : android.location.LocationListener {
-            override fun onLocationChanged(loc: android.location.Location) {
+            override fun onLocationChanged(loc: android.location.Location) = updateLocation(loc, live = true)
+
+            fun updateLocation(loc: android.location.Location, live: Boolean) {
+                if (!registered) return
+                if (ContextCompat.checkSelfPermission(context, requiredPermission) != PackageManager.PERMISSION_GRANTED) {
+                    if (live && precise) liveSink?.invoke(null, loc.elapsedRealtimeNanos)
+                    return
+                }
                 val accuracy = loc.accuracy.takeIf { loc.hasAccuracy() && it.isFinite() && it > 0f }
                 val bearingAccuracy = if (
                     android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
                     loc.hasBearingAccuracy()
                 ) loc.bearingAccuracyDegrees else null
-                state.value = TaxiLocationFix(
-                    point = Point(loc.latitude, loc.longitude), measuredNanos = loc.elapsedRealtimeNanos,
+                val fix = TaxiLocationFix(
+                    point = Point(loc.latitude, loc.longitude),
+                    measuredNanos = if (precise) loc.elapsedRealtimeNanos else 0L,
                     accuracyMeters = accuracy,
                     headingDegrees = reliableTaxiHeading(
                         hasBearing = loc.hasBearing(),
@@ -882,7 +902,9 @@ internal fun rememberMyLocationFix(active: Boolean = true, stationary: Boolean =
                     ),
                     deviceHeadingDegrees = latestDeviceHeading,
                 )
+                state.value = fix
                 LocationPrefs.lastLat = loc.latitude; LocationPrefs.lastLng = loc.longitude
+                if (live && precise) liveSink?.invoke(fix, loc.elapsedRealtimeNanos)
             }
             override fun onProviderEnabled(provider: String) {}
             override fun onProviderDisabled(provider: String) {}
@@ -892,11 +914,13 @@ internal fun rememberMyLocationFix(active: Boolean = true, stationary: Boolean =
             lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
             lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
             (lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
-                ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER))?.let(listener::onLocationChanged)
+                ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER))
+                ?.let { listener.updateLocation(it, live = false) }
         } catch (e: SecurityException) {
         } catch (e: IllegalArgumentException) {
         }
         onDispose {
+            registered = false
             runCatching { lm.removeUpdates(listener) }
             runCatching { sensorManager.unregisterListener(compassListener) }
         }
@@ -5728,8 +5752,10 @@ internal fun InstantDriverOnlineController(
         if (!online) { presenceFails = 0; return@LaunchedEffect }
         while (isActive) {
             val fix = locationFix
-            if (fix != null && freshTaxiPresence(fix.measuredNanos, android.os.SystemClock.elapsedRealtimeNanos())) {
-                ApiClient.instantPresence(fix.point.latitude, fix.point.longitude)
+            if (fix != null && ctx.canSendTaxiPresence(fix.measuredNanos)) {
+                ApiClient.instantPresence(fix.point.latitude, fix.point.longitude) {
+                    ctx.canSendTaxiPresence(fix.measuredNanos)
+                }
                     .onSuccess { presenceFails = 0 }
                     .onFailure { presenceFails = (presenceFails + 1).coerceAtMost(99) }
             } else presenceFails = (presenceFails + 1).coerceAtMost(99)
@@ -6877,37 +6903,10 @@ internal fun InstantDriverTripScreen(
     // поздний callback старого канала не должен выключать GPS следующего.
     val trackingTerminated = remember(orderId) { mutableStateOf(false) }
     val isOrderActive = observeRemote && order?.isActive == true && !trackingTerminated.value
-    val trackSocket = remember { mutableStateOf<com.yuldash.app.data.InstantLocationSocket?>(null) }
-    DisposableEffect(orderId, isOrderActive) {
-        if (!isOrderActive) return@DisposableEffect onDispose { }
-        val s = com.yuldash.app.data.InstantLocationSocket(
-            orderId,
-            onPeer = { },
-            onTerminated = { trackingTerminated.value = true },
-        ).also { it.connect() }
-        trackSocket.value = s
-        onDispose { s.close(); trackSocket.value = null }
+    val publishLocation = rememberTaxiTripLocationPublisher(orderId, isOrderActive) {
+        trackingTerminated.value = true
     }
-    val myLocationFix by rememberMyLocationFix(active = isOrderActive)
-    val myLivePoint = myLocationFix?.point
-    var lastLocSentMs by remember { mutableStateOf(0L) }
-    var prevSentPoint by remember { mutableStateOf<Point?>(null) }
-    LaunchedEffect(myLivePoint, isOrderActive) {
-        val p = myLivePoint ?: return@LaunchedEffect
-        if (!isOrderActive) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        if (now - lastLocSentMs < 5_000) return@LaunchedEffect
-        lastLocSentMs = now
-        // Курс из двух последних фиксов (нос стрелки по движению); стоим на месте → без поворота.
-        val bearing = myLocationFix?.headingDegrees?.toDouble() ?: prevSentPoint?.let { q ->
-            val dLat = p.latitude - q.latitude
-            val dLng = p.longitude - q.longitude
-            if (kotlin.math.abs(dLat) + kotlin.math.abs(dLng) < 0.00005) null
-            else (Math.toDegrees(kotlin.math.atan2(dLng * kotlin.math.cos(Math.toRadians(p.latitude)), dLat)) + 360) % 360
-        }
-        prevSentPoint = p
-        trackSocket.value?.sendLoc(p.latitude, p.longitude, bearing)
-    }
+    val myLocationFix by rememberMyLocationFix(active = isOrderActive, onLiveFix = publishLocation)
 
     // Одни и те же действия нужны до посадки и в новом onboard-навигаторе.
     // API-вызовы определены один раз, чтобы ветки экрана не расходились снова.

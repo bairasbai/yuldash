@@ -428,7 +428,7 @@ for (const tag of ["CouponsScreen", "PartnerCabinetScreen", "AdsCabinetScreen", 
   check(parcels.includes('picked ?? (canSend ? "send" : "mine")'), "при закрытой доставке /parcels открывается на «Мои»");
   check(parcels.includes("deliveryTypes(features)") && parcels.includes('<ComingSoon kind="delivery" variant="inline" />'),
     "«Отправить» при закрытой доставке показывает заглушку, при открытой — мастер с доступными способами");
-  check(parcels.includes("isCarryOpen(features)") && /carryOpen \? <AvailableList \/> : <ComingSoon/.test(parcels),
+  check(parcels.includes("isCarryOpen(features)") && /carryOpen \? <AvailableList key=\{getSessionGeneration\(\)\} \/> : <ComingSoon/.test(parcels),
     "«Возить → Доступные» при выключенных посылках — заглушка (запрос вернул бы 403)");
 }
 

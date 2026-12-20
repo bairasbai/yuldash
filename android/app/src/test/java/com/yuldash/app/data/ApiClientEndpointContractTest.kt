@@ -345,7 +345,7 @@ class ApiClientEndpointContractTest {
         Ep("confirmDebt", "POST", "/admin/debts/1/confirm") { ApiClient.confirmDebt(debtId = 1, amountKop = 50_000) },
         Ep("rejectDebt", "POST", "/admin/debts/1/reject") { ApiClient.rejectDebt(debtId = 1, amountKop = 50_000) },
         Ep("getTaxiPulse", "GET", "/admin/taxi/pulse") { ApiClient.getTaxiPulse() },
-        Ep("instantPresence", "POST", "/instant/presence") { ApiClient.instantPresence(lat = 1.0, lng = 1.0) },
+        Ep("instantPresence", "POST", "/instant/presence") { ApiClient.instantPresence(lat = 1.0, lng = 1.0) { true } },
         Ep("getInstantDemand", "GET", "/instant/demand") { ApiClient.getInstantDemand() },
         Ep("getDriverOffer", "GET", "/instant/driver/offer") { ApiClient.getDriverOffer() },
         Ep("instantAccept", "POST", "/instant/orders/1/accept",

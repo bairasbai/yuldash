@@ -12,6 +12,7 @@
 import csv
 import io
 import re
+import unicodedata
 from collections import Counter
 from typing import List, Literal, Optional
 
@@ -20,7 +21,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ..db import get_session
 from ..logs import admin_action
@@ -33,6 +34,9 @@ router = APIRouter(tags=["waitlist"])
 
 _PHONE_RE = re.compile(r"^\+?\d{10,15}$")   # как в family.py: 10–15 цифр, опц. ведущий +
 MAX_INVITE_IDS = 500                        # потолок одной «волны» (анти-случайный гигантский запрос)
+MAX_WAITLIST_ROWS = 500
+_CSV_ID_RE = re.compile(r"[1-9][0-9]{0,9}")
+_MAX_ENTRY_ID = 2**31 - 1  # Integer в схеме waitlistentry.
 
 
 def _normalize_phone(raw: str) -> str:
@@ -82,8 +86,10 @@ def join_waitlist(body: WaitlistIn, session: Session = Depends(get_session)):
 # ------------------------------ админ ------------------------------
 def _filtered(session: Session, city: Optional[str], role: Optional[str],
               invited: Optional[bool], limit: Optional[int] = None,
-              offset: int = 0) -> List[WaitlistEntry]:
+              offset: int = 0, ids: Optional[List[int]] = None) -> List[WaitlistEntry]:
     q = select(WaitlistEntry)
+    if ids is not None:
+        q = q.where(col(WaitlistEntry.id).in_(ids))
     if city:
         q = q.where(WaitlistEntry.city == city.strip())
     if role:
@@ -115,7 +121,7 @@ def admin_waitlist(city: Optional[str] = None, role: Optional[str] = None, invit
     """Список ожидающих + счётчики. Счётчики (total/invited/by_city/by_role) — по ВСЕЙ базе
     (общая картина набора), items — по фильтрам city/role/invited. by_city отсортирован по
     убыванию (JSON-массив: порядок важен для UI, объект его не гарантирует)."""
-    limit = max(1, min(limit, 500))
+    limit = max(1, min(limit, MAX_WAITLIST_ROWS))
     offset = max(0, offset)
     # Счётчики — агрегатами в БД (было: вся таблица в память + Counter на каждый запрос).
     total = session.exec(select(func.count()).select_from(WaitlistEntry)).one()
@@ -139,29 +145,60 @@ def admin_waitlist(city: Optional[str] = None, role: Optional[str] = None, invit
     }
 
 
-@router.get("/admin/waitlist.csv")
-def admin_waitlist_csv(city: Optional[str] = None, role: Optional[str] = None, invited: Optional[bool] = None,
-                       user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
-    """CSV-экспорт (те же фильтры, что и список) — для рассылки/таблицы у Александра."""
-    rows = _filtered(session, city, role, invited)
-    # След обязателен (волна 167). Это не просмотр карточки, а вынос файла с телефонами живых
-    # людей за пределы приложения: список ожидания — единственное место, где номер лежит
-    # у человека, который сервисом ещё даже не пользуется. Журнал стерёг изменения данных
-    # и не видел массового чтения, хотя утечка выгрузкой опаснее любой правки.
-    # Пишем сколько и по какому фильтру — самих номеров в журнале быть не должно (§8).
-    admin_action(user.id, "waitlist.export", rows=len(rows), city=city, role=role,
-                 invited=invited)
+def _csv_cell_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value)
+    if normalized.startswith(("\t", "\r", "\n")) or normalized.lstrip().startswith(("=", "+", "-", "@")):
+        # Видимый текстовый префикс сохраняется и при повторном сохранении таблицы.
+        return "· " + value
+    return value
+
+
+def _csv_entry_ids(value: str) -> List[int]:
+    parts = value.split(",", MAX_WAITLIST_ROWS)
+    if len(parts) <= MAX_WAITLIST_ROWS and all(_CSV_ID_RE.fullmatch(part) for part in parts):
+        ids = [int(part) for part in parts]
+        if all(entry_id <= _MAX_ENTRY_ID for entry_id in ids):
+            return ids
+    raise herr(422, "Неверный список записей для CSV", "CSV өсөн яҙмалар исемлеге дөрөҫ түгел")
+
+
+def _export_waitlist_csv(rows: List[WaitlistEntry], *, page_export: bool) -> PlainTextResponse:
     buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(["id", "phone", "city", "role", "created_at", "invited_at"])
+    w = csv.writer(buf, quoting=csv.QUOTE_ALL)
+    w.writerow(["phone"] if page_export else ["id", "phone", "city", "role", "created_at", "invited_at"])
     for r in rows:
-        w.writerow([r.id, r.phone, r.city or "", r.role, r.created_at.isoformat(),
-                    r.invited_at.isoformat() if r.invited_at else ""])
+        # Для номера только цифры и необязательный ведущий плюс допустимы по контракту CSV.
+        phone = r.phone if _PHONE_RE.fullmatch(r.phone) else _csv_cell_text(r.phone)
+        if page_export:
+            w.writerow([phone])
+        else:
+            w.writerow([r.id, phone, _csv_cell_text(r.city or ""), _csv_cell_text(r.role), r.created_at.isoformat(),
+                        r.invited_at.isoformat() if r.invited_at else ""])
     return PlainTextResponse(
         buf.getvalue(),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="waitlist.csv"'},
+        headers={"Content-Disposition": 'attachment; filename="waitlist.csv"', "Cache-Control": "private, no-store"},
     )
+
+
+@router.get("/admin/waitlist.csv")
+def admin_waitlist_csv(city: Optional[str] = None, role: Optional[str] = None, invited: Optional[bool] = None,
+                       user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
+    """CSV с фильтрами списка для прежних клиентов."""
+    rows = _filtered(session, city, role, invited)
+    # Журналируем количество и фильтры без номеров.
+    admin_action(user.id, "waitlist.export", rows=len(rows), city=city, role=role, invited=invited)
+    return _export_waitlist_csv(rows, page_export=False)
+
+
+@router.get("/admin/waitlist/page.csv")
+def admin_waitlist_page_csv(ids: str, city: Optional[str] = None, role: Optional[str] = None,
+                            invited: Optional[bool] = None, user: User = Depends(require_telegram_admin),
+                            session: Session = Depends(get_session)):
+    """Номера телефонов из показанных записей. ids — обязательный список через запятую."""
+    rows = _filtered(session, city, role, invited, ids=_csv_entry_ids(ids))
+    admin_action(user.id, "waitlist.export", rows=len(rows), city=city, role=role, invited=invited)
+    return _export_waitlist_csv(rows, page_export=True)
 
 
 class InviteIn(BaseModel):

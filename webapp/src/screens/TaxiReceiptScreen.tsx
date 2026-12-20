@@ -10,7 +10,7 @@
 // ================================================================
 import { fetchReceiptAfterRating } from "../utils/useTaxiRating";
 import TaxiReceiptRating from "../components/TaxiReceiptRating";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
@@ -39,6 +39,7 @@ import {
   IconWarn,
 } from "../components/Icons";
 import { formatWhen, kopExactLabel, payMethodLabel } from "../utils/format";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type State =
   | { kind: "loading" }
@@ -90,10 +91,11 @@ function ActionRow({
 
 export default function TaxiReceiptScreen() {
   const { orderId } = useParams();
-  return <Receipt key={orderId} id={Number(orderId)} />;
+  const owner = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <Receipt key={`${owner}:${orderId}`} id={Number(orderId)} owner={owner} />;
 }
 
-function Receipt({ id }: { id: number }) {
+function Receipt({ id, owner }: { id: number; owner: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
@@ -108,23 +110,30 @@ function Receipt({ id }: { id: number }) {
   // Чем поблагодарить: тёплое «рәхмәт» всегда, деньги — только если водитель
   // сам их включил. null = сервер ещё не ответил или чаевые выключены.
   const [tip, setTip] = useState<TipInfo | null>(null);
-  // Оценка второй стороны прямо из чека (TaxiReceiptCompactRating).
-  const [owner] = useState(getSessionGeneration);
+  const mounted = useRef(false);
+  const receiptRequest = useRef<AbortController | null>(null);
+  const currentReceipt = useCallback(() => mounted.current && owner === getSessionGeneration(), [owner]);
+
   const load = useCallback(
-    (signal?: AbortSignal) => {
+    () => {
+      if (!currentReceipt()) return;
+      receiptRequest.current?.abort();
       if (!id) {
         setState({ kind: "error" });
         return;
       }
+      const controller = new AbortController();
+      receiptRequest.current = controller;
+      const currentRequest = () => currentReceipt() && !controller.signal.aborted;
       setState({ kind: "loading" });
-      fetchReceiptAfterRating(id, owner, signal)
+      fetchReceiptAfterRating(id, owner, controller.signal)
         .then((r) => {
-          if (!r || signal?.aborted || owner !== getSessionGeneration()) return;
+          if (!r || !currentRequest()) return;
           if (r.order_id !== id) return setState({ kind: "error" });
           setState({ kind: "ready", r });
         })
         .catch((e) => {
-          if (owner !== getSessionGeneration() || signal?.aborted || e?.name === "AbortError") return;
+          if (!currentRequest() || e?.name === "AbortError") return;
           if (e instanceof ApiError) {
             if (e.status === 409) return setState({ kind: "soft", reason: "pending" });
             if (e.status === 404) return setState({ kind: "soft", reason: "notyet" });
@@ -132,14 +141,17 @@ function Receipt({ id }: { id: number }) {
           setState({ kind: "error" });
         });
     },
-    [id, owner]
+    [currentReceipt, id, owner]
   );
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      receiptRequest.current?.abort();
+    };
+  }, []);
+  useEffect(() => { load(); }, [load]);
 
   // Чаевые — отдельным запросом и только пассажиру (водителю сервер отвечает 403):
   // их отсутствие не должно ломать чек.
@@ -149,12 +161,13 @@ function Receipt({ id }: { id: number }) {
     const ac = new AbortController();
     fetchOrderTip(id, ac.signal)
       .then((t) => {
+        if (!currentReceipt() || ac.signal.aborted) return;
         setTip(t);
         if (t.already_thanked) setThanked(true);
       })
-      .catch(() => setTip(null));
+      .catch(() => { if (currentReceipt() && !ac.signal.aborted) setTip(null); });
     return () => ac.abort();
-  }, [id, role]);
+  }, [currentReceipt, id, role]);
 
   const fail = (e: unknown, fallback: string) => setErrText(e instanceof ApiError && e.message ? e.message : fallback);
   const netFail = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.");
@@ -166,7 +179,7 @@ function Receipt({ id }: { id: number }) {
    * без цифр, идемпотентный.
    */
   async function sayThanks() {
-    if (busy || thanked) return;
+    if (!currentReceipt() || busy || thanked) return;
     setBusy("thanks");
     try {
       await thankOrder(id);
@@ -181,7 +194,7 @@ function Receipt({ id }: { id: number }) {
   }
 
   async function cashReceived() {
-    if (busy) return;
+    if (!currentReceipt() || busy) return;
     setBusy("cash");
     try {
       await markCashReceived(id);
@@ -195,6 +208,7 @@ function Receipt({ id }: { id: number }) {
   }
 
   async function lostItem(r: TaxiReceipt) {
+    if (!currentReceipt()) return;
     if (lostOpened) {
       navigate(`/taxi-chat/${r.order_id}`);
       return;
@@ -203,6 +217,7 @@ function Receipt({ id }: { id: number }) {
     setBusy("lost");
     try {
       await reportLostItem(id);
+      if (!currentReceipt()) return;
       setLostOpened(true);
       setErrText("");
       navigate(`/taxi-chat/${r.order_id}`);
@@ -225,6 +240,7 @@ function Receipt({ id }: { id: number }) {
   }
 
   function shareReceipt(r: TaxiReceipt) {
+    if (!currentReceipt()) return;
     const text = shareText(r);
     if (navigator.share) {
       navigator.share({ title: appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы"), text }).catch(() => {});
@@ -485,7 +501,9 @@ function Receipt({ id }: { id: number }) {
             )}
 
             {/* Пассажир может завершить оплату прямо из чека, если закрыл финальный экран. */}
-            {!isDriver && !r.paid && <PayTripCard kind="order" id={id} amountLabel={kopExactLabel(r.amount_kop)} onPaid={() => load()} />}
+            {!isDriver && !r.paid && (
+              <PayTripCard kind="order" id={id} amountLabel={kopExactLabel(r.amount_kop)} canAct={currentReceipt} onPaid={load} />
+            )}
 
             {successText && <p className="rcpt-msg rcpt-msg--ok">{successText}</p>}
             {errText && <p className="rcpt-msg rcpt-msg--err">{errText}</p>}

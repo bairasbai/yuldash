@@ -8,7 +8,7 @@ import { IDBFactory } from "fake-indexeddb";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const compiled = await build({
   stdin: {
-    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession} from './src/api/client';export * from './src/api/bookingCommands';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';export {answerCodriver} from './src/api/codriver';",
+    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession,getToken} from './src/api/client';export {activateStorageFence,storageFenced} from './src/utils/storageHealth';export * from './src/api/bookingCommands';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';export {answerCodriver} from './src/api/codriver';",
     resolveDir: root, loader: "ts",
   },
   bundle: true, write: false, format: "esm", platform: "node",
@@ -401,3 +401,32 @@ globalThis.fetch = async (url, options) => {
 };
 assert.deepEqual(await api.deleteAccount(ownerA()), { ok: true });
 console.log("PASS deletion uses original credentials and returns only its own confirmation after a session switch");
+
+async function deleteWithFailedSessionRead(confirmed) {
+  await restore();
+  api.activateStorageFence();
+  const database = globalThis.indexedDB;
+  const storageError = new Error("synthetic session storage read failure");
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(url).pathname, "/me/delete");
+    assert.equal(options.headers.Authorization, `Bearer ${token(user.id)}`);
+    globalThis.indexedDB = { open() { throw storageError; } };
+    return reply({ ok: confirmed });
+  };
+  try {
+    if (confirmed) {
+      assert.deepEqual(await api.deleteAccount(ownerA()), { ok: true });
+    } else {
+      await assert.rejects(api.deleteAccount(ownerA()), error => error === storageError);
+    }
+    assert.equal(api.storageFenced(), true);
+    assert.equal(api.getToken(), null);
+  } finally {
+    globalThis.indexedDB = database;
+  }
+}
+
+await deleteWithFailedSessionRead(true);
+console.log("PASS confirmed deletion survives a local session read failure");
+await deleteWithFailedSessionRead(false);
+console.log("PASS unconfirmed deletion does not suppress a local session read failure");

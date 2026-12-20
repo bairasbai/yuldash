@@ -1,9 +1,10 @@
 import { setSession } from "../api/client";
 import { sessionForRecovery } from "./sessionCredentials";
-import { closeOutboxStore } from "./outboxStore";
+import { closeOutboxStore, withLegacyOutboxEdit } from "./outboxStore";
 import { resetOutboxMemory } from "./outbox";
 import { clearSessionCaches } from "./sessionCaches";
 import { finishStorageRecovery, canKeepRecoveredSession, probeStorage, sessionEpoch, storageOperation, storageRecoveryMutation } from "./storageHealth";
+import { finishDeletedAccountCleanup, pendingDeletedAccountCleanup, retryDeletedAccountCleanup } from "./bookingCommandStore";
 
 const DEVICE = new Set(["yuldash.lang", "yuldash.theme", "yuldash.fontScale", "yuldash.introSeen", "yuldash.onboarded", "yuldash.simpleMode", "yuldash.install.dismissed", "yuldash.chatSafetySeen", "yuldash.chunkReload", "yuldash.pref.notifications", "yuldash.pref.sounds", "yuldash.features"]);
 let flight: Promise<void> | null = null;
@@ -30,20 +31,30 @@ export function recoverStorage(): Promise<void> {
     const record = await sessionForRecovery();
     const active = () => sessionEpoch() === attempt;
     if (!active()) throw new Error("Recovery superseded");
-    if (record.access && canKeepRecoveredSession(record.generation)) {
+    const pending = await pendingDeletedAccountCleanup();
+    if (!active()) throw new Error("Recovery superseded");
+    const currentDeletion = pending.find(owner => owner.generation === record.generation);
+    if (record.access && !currentDeletion && canKeepRecoveredSession(record.generation)) {
       finishStorageRecovery(record.generation);
+      if (pending.length) void retryDeletedAccountCleanup();
       return;
     }
     const guest = await setSession(null, null, permit, record.generation);
     if (!guest || !active()) throw new Error("Recovery superseded");
+    if (currentDeletion) {
+      await finishDeletedAccountCleanup(currentDeletion);
+      if (!active()) throw new Error("Recovery superseded");
+    }
     resetOutboxMemory();
-    storageOperation(() => { purge(localStorage, true); purge(sessionStorage, false); });
+    await withLegacyOutboxEdit(() => storageOperation(() => { purge(localStorage, true); purge(sessionStorage, false); }));
+    if (!active()) throw new Error("Recovery superseded");
     await closeOutboxStore(); if (!active()) throw new Error("Recovery superseded");
     for (const name of ["yuldash-outbox-v1", "yuldash-refresh-intents"]) {
       await deleteDatabase(name); if (!active()) throw new Error("Recovery superseded");
     }
     await clearSessionCaches(active); if (!active()) throw new Error("Recovery superseded");
     finishStorageRecovery(guest);
+    if (pending.length) void retryDeletedAccountCleanup();
   })).then(() => {}).finally(() => { flight = null; });
   return flight;
 }

@@ -5,11 +5,11 @@
 //  ChatCard → отклики), внизу карточка «Телефон открывается только после
 //  подтверждения поездки». Все состояния честные: скелетон / ошибка / пусто.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { useAuth } from "../auth/AuthProvider";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchConversations, type Conversation } from "../api/chat";
 import { fetchMyRequests, type RideRequestRow } from "../api/requests";
 import { fetchNotifUnread } from "../api/notifications";
@@ -19,6 +19,7 @@ import ScreenHeader from "../components/ScreenHeader";
 import { IconChat, IconRequest, IconSettings, IconShield } from "../components/Icons";
 import { YuChat } from "../components/BrandIcons";
 import { pluralRu } from "../utils/format";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { formatDepart } from "../components/NearbyRideCard";
 
 type Status = "loading" | "error" | "soon" | "ready";
@@ -80,6 +81,7 @@ export default function ChatInboxScreen() {
   const { appText, t } = useLang();
   const navigate = useNavigate();
   const { status, user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
 
   return (
     <>
@@ -102,14 +104,14 @@ export default function ChatInboxScreen() {
         </div>
       ) : (
         <RequireAuth>
-          <ChatInboxContent key={user?.id} />
+          <ChatInboxContent key={`${user?.id ?? ""}:${generation}`} generation={generation} />
         </RequireAuth>
       )}
     </>
   );
 }
 
-function ChatInboxContent() {
+function ChatInboxContent({ generation }: { generation: string }) {
   const { appText, t } = useLang();
   const navigate = useNavigate();
 
@@ -123,39 +125,57 @@ function ChatInboxContent() {
   /** Бейдж непрочитанных на кнопке «Система». */
   const [notifUnread, setNotifUnread] = useState(0);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const loading = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+  const load = useCallback(() => {
+    if (!mounted.current || generation !== getSessionGeneration()) return;
+    loading.current?.abort();
+    const controller = new AbortController();
+    loading.current = controller;
+    const { signal } = controller;
+    const current = () => !signal.aborted && generation === getSessionGeneration();
+
     setStatus("loading");
+    setReqLoading(true);
     fetchConversations(signal)
       .then((list) => {
+        if (!current()) return;
         setRows(list);
         setStatus("ready");
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+        if (!current() || e?.name === "AbortError") return;
         // 401 разберёт слой авторизации; 404 = эндпоинта ещё нет → мягко «скоро».
         setStatus(e instanceof ApiError && e.status === 404 ? "soon" : "error");
       });
-    setReqLoading(true);
     fetchMyRequests(signal)
       .then((list) => {
+        if (!current()) return;
         setRequests(list);
         setReqError(false);
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+        if (!current() || e?.name === "AbortError") return;
         // 401 → не вошёл (обычное «пусто»); иначе сеть упала → ошибка + «Повторить».
         setReqError(!(e instanceof ApiError && (e.status === 401 || e.status === 404)));
       })
-      .finally(() => setReqLoading(false));
+      .finally(() => {
+        if (current()) setReqLoading(false);
+      });
     fetchNotifUnread(signal)
-      .then(setNotifUnread)
+      .then((count) => {
+        if (current()) setNotifUnread(count);
+      })
       .catch(() => {});
-  }, []);
+  }, [generation]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+  useLayoutEffect(() => {
+    mounted.current = true;
+    load();
+    return () => {
+      mounted.current = false;
+      loading.current?.abort();
+    };
   }, [load]);
 
   const tabs: { key: Tab | "system"; label: string; icon: React.ReactNode }[] = [
@@ -212,7 +232,7 @@ function ChatInboxContent() {
                 title={appText("Не удалось загрузить заявки", "Заявкаларҙы йөкләп булманы")}
                 text={appText("Проверь интернет и повтори", "Интернетты тикшереп ҡабатла")}
                 action={appText("Повторить", "Ҡабатлау")}
-                onAction={() => load()}
+                onAction={load}
               />
             ) : requests.length === 0 ? (
               <div className="info-card chat-inbox__info">
@@ -271,7 +291,7 @@ function ChatInboxContent() {
               title={appText("Не удалось загрузить диалоги", "Диалогтарҙы йөкләп булманы")}
               text={appText("Проверь интернет и повтори", "Интернетты тикшереп ҡабатла")}
               action={appText("Повторить", "Ҡабатлау")}
-              onAction={() => load()}
+              onAction={load}
             />
           ) : status === "soon" ? (
             <EmptyStateCard icon={<YuChat size={36} />} title={t("soon")} text={t("soonHint")} />
