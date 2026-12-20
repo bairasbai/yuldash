@@ -37,7 +37,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 
-private const val FARE_REFRESH_MS = 10_000L
+internal const val FARE_REFRESH_MS = 10_000L
 
 private data class FareContext(
     val role: String,

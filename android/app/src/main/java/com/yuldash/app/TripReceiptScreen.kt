@@ -165,11 +165,24 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
     val recordedAmount = if (r.amount > 0) fareAmount(r.amount.toLong()) else appText("Договорная", "Килешеү буйынса")
     val shDriver = appText("Водитель", "Йөрөтөүсе")
     val fare = r.detourFareAgreement
+    val baggageFare = r.baggageFareAgreement
+    val baggageSectionLabel = appText("Цена участка", "Юл өлөшө хаҡы")
+    val baggageExtraLabel = appText("Доплата за багаж", "Багаж өсөн өҫтәмә хаҡ")
+    val baggageDetourLabel = appText("Доля заезда", "Өҫтәмә инеү өлөшө")
+    val baggageTotalLabel = if (baggageFare?.current == true) appText("Согласованная сумма с багажом", "Багаж менән килешелгән сумма")
+        else appText("Ранее согласованная сумма с багажом", "Багаж менән алдан килешелгән сумма")
     val shareText = buildString {
         appendLine(shTitle)
         appendLine("${r.fromCity} → ${r.toCity}")
         appendLine(formatDepart(r.departAt))
-        if (fare == null) {
+        if (baggageFare != null) {
+            val prices = baggageFare.fare
+            appendLine("$recordedAmountLabel · $recordedAmount")
+            appendLine("$baggageSectionLabel · ${fareAmount(prices.sectionRubles)}")
+            appendLine("$baggageExtraLabel · ${fareAmount(prices.baggageRubles)}")
+            prices.detourRubles?.let { appendLine("$baggageDetourLabel · ${fareAmount(it)}") }
+            prices.totalRubles?.let { appendLine("$baggageTotalLabel · ${fareAmount(it)}") }
+        } else if (fare == null) {
             appendLine("$shAmount: ${r.amount} ₽ · $payLabel")
         } else {
             val fareLabel = if (fare.current) shFare else shPastFare
@@ -198,11 +211,11 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
             RideshareCardCheckoutActions(cardCheckout, insideSummary = true)
         } else RideshareCardCheckoutActions(cardCheckout, insideSummary = false)
 
-        if (!bankReplacesDirect || fare != null) AppCard {
+        if (!bankReplacesDirect || fare != null || baggageFare != null) AppCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        if (fare == null) {
+                        if (fare == null && baggageFare == null) {
                             Text(appText("Сумма поездки", "Сәфәр суммаһы"), color = CanonMuted, fontSize = 14.sp)
                             Text("${r.amount} ₽", color = CanonText, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                         } else {
@@ -236,6 +249,7 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
         }
 
         fare?.let { DetourFareReceiptCard(it) }
+        baggageFare?.let { BaggageFareReceiptCard(it) }
 
         // Забытая вещь — обеим сторонам, ровно как в такси. Пока чат попутки не закрывался,
         // выход был не нужен; после того как мы закрыли его через сутки после поездки, телефон

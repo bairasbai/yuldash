@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BOOKING_COMPOSITION_UNAVAILABLE
+import com.yuldash.app.data.BOOKING_BAGGAGE_UNAVAILABLE
 import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.BookingCommandOutcome
 import com.yuldash.app.data.BookingCreatedDto
@@ -157,6 +158,7 @@ internal fun BookingRecoveryActions(
     val current by rememberUpdatedState(isCurrent)
     val slot = state.slot
     val prepared = state.preparedRetry
+    val baggageFare = remember(prepared) { prepared?.wireBody?.let(::bookingBaggageFarePreview) }
     val originalSelection = remember(prepared) {
         prepared?.let {
             val payload = JSONObject(it.wireBody)
@@ -204,6 +206,7 @@ internal fun BookingRecoveryActions(
                 Text(appText("Количество мест", "Урындар һаны") + " · " + seats, color = CanonText, style = CanonBody)
                 composition?.let { (travelers, baggage) -> BookingCompositionSummary(travelers, baggage) }
             }
+            baggageFare?.let { BaggageFareAmounts(it.sectionRubles, it.baggageRubles, it.detourRubles, it.totalRubles) }
             state.knownBooking?.let { booking ->
                 TextButton(onClick = { ApiClient.runIfCurrentSession(state.generation) { if (active()) onOpen(booking) } },
                     modifier = Modifier.heightIn(min = 48.dp), enabled = !busy && !state.loading) {
@@ -283,6 +286,8 @@ internal fun guardianPhoneBookingError(): String =
 
 @Composable
 private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? = null): String = if (
+    code == BOOKING_BAGGAGE_UNAVAILABLE
+) appText("Согласование доплаты за багаж пока недоступно.", "Багаж өсөн өҫтәмә хаҡты килешеү әлегә мөмкин түгел.") else if (
     code == BOOKING_COMPOSITION_UNAVAILABLE
 ) bookingCompositionUnavailableText() else if (
     code == "booking_boarding_assistance_unavailable"
@@ -301,6 +306,10 @@ private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? 
     CommandIntent.Problem.Closed -> appText("Запрос закрыт. Бронь по нему не создана.", "Һорау ябылды. Уның буйынса бронь яһалманы.")
     CommandIntent.Problem.Rejected -> when (code) {
         "price_changed" -> appText("Цена поездки изменилась.", "Сәфәр хаҡы үҙгәрҙе.")
+        "baggage_fare_changed" -> appText("Сумма или условия багажа изменились. Проверь итог.",
+            "Багаж суммаһы йәки шарттары үҙгәрҙе. Йомғаҡты тикшер.")
+        "baggage_detour_fare_unavailable" -> appText("Доплата вместе с заездом пока недоступна.",
+            "Өҫтәмә инеү менән бергә өҫтәмә хаҡ әлегә мөмкин түгел.")
         "ride_terms_changed", "booking_mode_changed" -> appText("Условия поездки изменились.", "Сәфәр шарттары үҙгәрҙе.")
         "codriver_confirmation_required" -> appText("Проверь, кто будет за рулём, и подтверди бронь снова.",
             "Кем йөрөтәсәген тикшер ҙә бронде ҡабат раҫла.")

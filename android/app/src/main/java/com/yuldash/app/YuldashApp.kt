@@ -1462,6 +1462,59 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     }
                 }
                 val bookingFormKey = if (displayedBookingId == null) displayedRide?.id else displayedRide
+                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?) -> Unit =
+                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge ->
+                        val pickupStop = meetingDraft.pickup
+                        val dropoffStop = meetingDraft.dropoff
+                        val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
+                        fun canSubmitShownTerms() = isDisplayedBookingCurrent() && baggageSurcharge?.matches(displayedRide,
+                            selectedSeats, meetingDraft, largeBaggage, routeDetour, boardingAssistance, selectedBaggageSeats) != false
+                        if (needsGuestReview || !canSubmitShownTerms()) return@submitBooking
+                        if (displayedBookingId != null) {
+                            ApiClient.runIfCurrentSession(displayedSession) {
+                                if (isDisplayedBookingCurrent()) vm.navigateLocally {
+                                    activeTrip = displayedRide.takeIf { bookingStatusAllowsBoarding(displayedStatus) && com.yuldash.app.data.OfflineTripSnapshots.allowsLive(displayedBookingId) }
+                                    screen = Screen.ActiveTrip
+                                }
+                            }
+                        } else {
+                            val rid = bookingRideIdOrNotify(displayedRide, context, language)
+                            val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
+                            if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
+                                (original != null || (!rideCategoryClosed(displayedRide.category) &&
+                                    (!routeDetour || travelerName == null) &&
+                                    (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
+                                    (travelerName != null || baggageSeats == 0 || displayedRide.travelerCountAvailable) &&
+                                    selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
+                                        segmentReady(displayedRide, pickupStop, dropoffStop)))) {
+                                bookingInFlight = true
+                                appScope.launch {
+                                    try {
+                                        if (!canSubmitShownTerms()) return@launch
+                                        var prepared: PreparedBookingRequest? = null
+                                        val result = submitDisplayedBooking(displayedRide, rid, displayedSession, recovery, original,
+                                            selectedSeats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat,
+                                            pickupStop, dropoffStop, meetPickup, meetDropoff, travelerName, largeBaggage,
+                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode, baggageSurcharge, ::canSubmitShownTerms,
+                                        ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
+                                        if (!isDisplayedBookingCurrent()) return@launch
+                                        ApiClient.runIfCurrentSession(displayedSession) {
+                                            result.onSuccess { booking ->
+                                                vm.navigateLocally {
+                                                    activeBookingId = booking.id
+                                                    selectedBookingStatus = booking.status
+                                                    activeTrip = displayedRide.takeIf { bookingStatusAllowsBoarding(booking.status) && com.yuldash.app.data.OfflineTripSnapshots.allowsLive(booking.id) }
+                                                    screen = if (bookingStatusAllowsActiveTrip(booking.status)) Screen.ActiveTrip else Screen.Booking
+                                                }
+                                            }.onFailure { e ->
+                                                recovery.failed(e, prepared)
+                                            }
+                                        }
+                                    } finally { bookingInFlight = false }
+                                }
+                            }
+                        }
+                    }
                 key(bookingFormKey, displayedBookingId, displayedSession, displayedOwner, displayedRevision) {
                     BookingScreen(
                     ride = selectedRide ?: rides.firstOrNull(),
@@ -1518,56 +1571,12 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }
                     } else null,
+                    onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone ->
+                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent)
+                    },
                     onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode ->
-                        val pickupStop = meetingDraft.pickup
-                        val dropoffStop = meetingDraft.dropoff
-                        val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
-                        if (needsGuestReview || !isDisplayedBookingCurrent()) return@BookingScreen
-                        if (displayedBookingId != null) {
-                            ApiClient.runIfCurrentSession(displayedSession) {
-                                if (isDisplayedBookingCurrent()) vm.navigateLocally {
-                                    activeTrip = displayedRide.takeIf { bookingStatusAllowsBoarding(displayedStatus) && com.yuldash.app.data.OfflineTripSnapshots.allowsLive(displayedBookingId) }
-                                    screen = Screen.ActiveTrip
-                                }
-                            }
-                        } else {
-                            val rid = bookingRideIdOrNotify(displayedRide, context, language)
-                            val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
-                            if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
-                                (original != null || (!rideCategoryClosed(displayedRide.category) &&
-                                    (!routeDetour || travelerName == null) &&
-                                    (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
-                                    (travelerName != null || baggageSeats == 0 || displayedRide.travelerCountAvailable) &&
-                                    selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
-                                        segmentReady(displayedRide, pickupStop, dropoffStop)))) {
-                                bookingInFlight = true
-                                appScope.launch {
-                                    try {
-                                        if (!isDisplayedBookingCurrent()) return@launch
-                                        var prepared: PreparedBookingRequest? = null
-                                        val result = submitDisplayedBooking(displayedRide, rid, displayedSession, recovery, original,
-                                            selectedSeats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat,
-                                            pickupStop, dropoffStop, meetPickup, meetDropoff, travelerName, largeBaggage,
-                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode,
-                                        ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
-                                        if (!isDisplayedBookingCurrent()) return@launch
-                                        ApiClient.runIfCurrentSession(displayedSession) {
-                                            result.onSuccess { booking ->
-                                                vm.navigateLocally {
-                                                    activeBookingId = booking.id
-                                                    selectedBookingStatus = booking.status
-                                                    activeTrip = displayedRide.takeIf { bookingStatusAllowsBoarding(booking.status) && com.yuldash.app.data.OfflineTripSnapshots.allowsLive(booking.id) }
-                                                    screen = if (bookingStatusAllowsActiveTrip(booking.status)) Screen.ActiveTrip else Screen.Booking
-                                                }
-                                            }.onFailure { e ->
-                                                recovery.failed(e, prepared)
-                                            }
-                                        }
-                                    } finally { bookingInFlight = false }
-                                }
-                            }
-                        }
-                    }
+                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null)
+                    },
                 )
                 }
                 }

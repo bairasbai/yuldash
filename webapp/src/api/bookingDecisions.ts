@@ -1,4 +1,5 @@
 import { ApiError, apiCommand } from "./client";
+import { readBaggageSurchargeCapability } from "./baggageFareAgreement";
 import { CANCEL_REASONS, type BookingDetails, type BookingRow, type CancelReason } from "./bookings";
 import type { DetourKind } from "./bookingDetour";
 import { commandFingerprint } from "../utils/commandFingerprint";
@@ -11,7 +12,8 @@ import {
 const RETRY_WINDOW = 24 * 60 * 60 * 1000;
 const statuses = ["pending", "confirmed", "onboard", "done", "cancelled"];
 const passengerCancellation = (action: BookingDecisionAction) => action === "passenger_cancel" || action === "passenger_cancel_shortfall";
-const scopeOf = (action: BookingDecisionAction) => action === "confirm" || action === "confirm_assisted" ? "booking.confirm"
+const scopeOf = (action: BookingDecisionAction) => action === "confirm" || action === "confirm_assisted" ||
+  action === "confirm_baggage_surcharge" ? "booking.confirm"
   : action === "passenger_cancel_shortfall" ? "booking.detour_shortfall_cancel"
   : action === "passenger_shortfall_junction" ? "booking.detour_shortfall_junction" : "booking.cancel";
 const termsPattern = /^[a-f0-9]{64}$/;
@@ -42,7 +44,7 @@ export type BookingDecisionOutcome = (
 ) & { junctionDetails?: BookingDetails | null };
 
 export class BookingDecisionProblem extends Error {
-  constructor(readonly kind: "pending" | "expired" | "changed" | "stale" | "storage",
+  constructor(readonly kind: "pending" | "expired" | "changed" | "stale" | "storage" | "unsupported",
     readonly original?: ApiError) { super(kind); }
 }
 
@@ -54,6 +56,9 @@ function bookingState(row: DecisionBookingRow, decision: BookingDecision, owner:
   if (decision.action === "passenger_cancel_shortfall" && (row.status !== "cancelled" || row.cancel_reason !== "detour_shortfall")) {
     throw new Error("Unexpected shortfall cancellation result");
   }
+  if (decision.action === "confirm_baggage_surcharge" && row.baggage_surcharge_requested !== true) {
+    throw new Error("Unexpected baggage confirmation result");
+  }
   return { id: row.id, status: row.status, declined: row.declined,
     ...(decision.action === "passenger_shortfall_junction" ? { meeting_version: row.meeting_version } : {}),
     ...(passenger ? { contact_then_cancel: decision.action === "passenger_cancel_shortfall" ? false : row.contact_then_cancel === true } : {}) };
@@ -63,6 +68,7 @@ function requestBody(decision: Pick<BookingDecision, "action" | "termsKey" | "re
   if (decision.action === "confirm") return undefined;
   if (decision.action === "confirm_assisted") return { boarding_assistance_seen: true };
   if (!decision.termsKey || !termsPattern.test(decision.termsKey)) throw new BookingDecisionProblem("storage");
+  if (decision.action === "confirm_baggage_surcharge") return { version: decision.termsKey, capacity_confirmed: true };
   if (decision.action === "passenger_shortfall_junction") {
     const side = decision.side;
     if (side !== undefined && side !== "pickup" && side !== "dropoff") throw new BookingDecisionProblem("storage");
@@ -175,7 +181,8 @@ async function sendDecision(
     if (hold !== "held") throw new BookingDecisionProblem("storage");
     signal.throwIfAborted();
   }
-  const endpoint = decision.action === "confirm_assisted" ? "confirm-boarding-assistance"
+  const endpoint = decision.action === "confirm_baggage_surcharge" ? "confirm-baggage-surcharge"
+    : decision.action === "confirm_assisted" ? "confirm-boarding-assistance"
     : decision.action === "confirm" ? "confirm" : decision.action === "passenger_cancel_shortfall" ? "cancel-detour-shortfall"
     : decision.action === "passenger_shortfall_junction" ? "choose-detour-shortfall-junction" : "cancel";
   const path = "/bookings/" + decision.bookingId + "/commands/v1/" + endpoint;
@@ -183,7 +190,8 @@ async function sendDecision(
   try {
     booking = bookingState(await apiCommand<DecisionBookingRow>(path, owner, {
       method: "POST", signal, body: snap.wireBody, key: decision.key,
-      ...(decision.action === "passenger_cancel_shortfall" || decision.action === "passenger_shortfall_junction" ? { oneShot: true } : {}),
+      oneShot: decision.action === "confirm_baggage_surcharge" || decision.action === "passenger_cancel_shortfall" ||
+        decision.action === "passenger_shortfall_junction",
     }), decision, owner);
   } catch (error) {
     if (signal.aborted) throw error;
@@ -210,7 +218,7 @@ export async function repeatDriverDecision(
 }
 
 export async function decideDriverBooking(
-  owner: BookingCommandOwner, bookingId: number, action: DriverBookingDecisionAction, signal: AbortSignal,
+  owner: BookingCommandOwner, bookingId: number, action: DriverBookingDecisionAction, signal: AbortSignal, baggageVersion?: string,
 ): Promise<BookingDecisionOutcome> {
   if (!Number.isSafeInteger(bookingId) || bookingId <= 0) throw new BookingDecisionProblem("storage");
   const saved = (await readDriverDecisions(owner)).find(row => row.bookingId === bookingId);
@@ -218,7 +226,11 @@ export async function decideDriverBooking(
   if (saved?.state === "unknown" || saved?.state === "applied") return checkDriverDecision(owner, saved, false, signal);
 
   let termsKey: string | undefined;
-  if (action === "decline") {
+  if (action === "confirm_baggage_surcharge") {
+    if (baggageVersion === undefined || !termsPattern.test(baggageVersion)) throw new BookingDecisionProblem("changed");
+    if (!await readBaggageSurchargeCapability(owner, signal)) throw new BookingDecisionProblem("unsupported");
+    termsKey = baggageVersion;
+  } else if (action === "decline") {
     const actor = await apiCommand<{ role: string }>(
       "/bookings/" + bookingId + "/role", owner, { method: "GET", signal },
     );

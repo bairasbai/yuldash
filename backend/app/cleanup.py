@@ -80,6 +80,7 @@ CLEANED_BY_CASCADE = {
     "detourcapreceipt": {"booking_id": "booking.id"},
     "jointdetourcapreceipt": {"booking_id": "booking.id"},
     "detourfareagreement": {"booking_id": "booking.id"},
+    "bookingbaggagefareagreement": {"booking_id": "booking.id"},
     "pendingjointdetourcap": {"booking_id": "booking.id"},
     "pendingdetourcap": {"booking_id": "booking.id"},
     "detourgroupsnapshot": {"ride_id": "ride.id"},

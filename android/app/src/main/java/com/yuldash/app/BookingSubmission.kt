@@ -6,7 +6,9 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.BookingCreatedDto
+import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.MeetingPointInput
+import com.yuldash.app.data.bookingPayload
 
 /** Демо-поездка не бронируется; человек видит причину вместо молчащей кнопки. */
 internal fun bookingRideIdOrNotify(ride: Ride?, context: Context, language: AppLanguage): Int? {
@@ -36,17 +38,31 @@ internal suspend fun submitDisplayedBooking(
     seats: Int, payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
     frontSeat: Boolean, pickupStop: String?, dropoffStop: String?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String?, largeBaggage: Boolean, routeDetour: Boolean, boardingAssistance: Boolean, baggageSeats: Int,
-    expectedBookingMode: String?,
+    expectedBookingMode: String?, baggageSurcharge: BookingBaggageConsent?, canSend: () -> Boolean,
     onPrepared: (String, String) -> Unit,
 ): Result<BookingCreatedDto> {
     if (original != null) return BookingCommandApi.repeatPrepared(rideId, original.wireBody, generation, original.key)
+    val expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price
+    val expectedCodriverVersion = ride.codriverCrewVersion.takeIf { ride.codriver != null }
+    if (baggageSurcharge != null) {
+        val shown = baggageSurcharge.terms
+        if (!canSend() || shown != bookingBaggageTerms(ride, seats, pickupStop, dropoffStop, meeting, alighting,
+                routeDetour, payMethod)) return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
+        val body = bookingPayload(rideId, shown.seats, shown.payMethod, null, minor, guardianName, guardianPhone,
+            frontSeat, shown.pickupStop, shown.dropoffStop, shown.pricePerSeat, shown.termsVersion, shown.meeting, shown.alighting,
+            travelerName, largeBaggage, shown.routeDetour, boardingAssistance, baggageSeats, expectedBookingMode, shown.codriverVersion)
+        body.remove("pay_amount")
+        body.put("baggage_surcharge_rubles", baggageSurcharge.rubles).put("baggage_fare_accepted", true)
+        return BookingCommandApi.book(rideId, body, generation, recovery.slot?.key, recovery.retry, onPrepared,
+            routePlaces(ride), canSend = canSend)
+    }
     return ApiClient.bookWithStatus(
         rideId, seats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat, pickupStop, dropoffStop,
         // RS-02 А/Б: цена участка и версия условий, которые человек видел на экране.
-        expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price,
+        expectedPrice = expectedPrice,
         expectedTermsVersion = ride.termsVersion,
         expectedBookingMode = expectedBookingMode,
-        expectedCodriverVersion = ride.codriverCrewVersion.takeIf { ride.codriver != null },
+        expectedCodriverVersion = expectedCodriverVersion,
         meeting = meeting, alighting = alighting, expectedGeneration = generation,
         previousKey = recovery.slot?.key, retry = recovery.retry, onPrepared = onPrepared, travelerName = travelerName,
         largeBaggage = ride.directBookingPolicyV52 && largeBaggage,

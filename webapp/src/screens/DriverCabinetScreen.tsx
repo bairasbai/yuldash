@@ -51,6 +51,7 @@ import CodriverInvitations from "../components/CodriverInvitations";
 import RideCodriverAction from "../components/RideCodriverAction";
 import DeclineBookingButton from "../components/DeclineBookingButton";
 import { BookingCompositionSummary } from "../components/BookingComposition";
+import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { SubHeader } from "./ConsentsScreen";
 import { useAuth } from "../auth/AuthProvider";
@@ -442,7 +443,8 @@ export default function DriverCabinetScreen() {
       {decisions.pending.map(decision => (
         <div className="act-card" key={decision.key}>
           <p>
-            {decision.action === "confirm" || decision.action === "confirm_assisted"
+            {decision.action === "confirm_baggage_surcharge" ? appText("Подтверждение багажа и заявки", "Йөктө һәм заявканы раҫлау")
+              : decision.action === "confirm" || decision.action === "confirm_assisted"
               ? appText("Подтверждение брони", "Бронды раҫлау")
               : appText("Отклонение брони", "Бронды кире ҡағыу")} №{decision.bookingId}
           </p>
@@ -670,6 +672,11 @@ export default function DriverCabinetScreen() {
                     </p>
                   )}
                   {b.large_baggage && <p className="act-card__text">{appText("Крупный багаж", "Ҙур багаж")}</p>}
+                  {b.baggage_surcharge_requested === true && <BaggageFareAgreement
+                    key={JSON.stringify([decisionOwner?.generation, b.booking_id, passengersReload])} bookingId={b.booking_id}
+                    owner={decisionOwner} role="driver" phase="pending"
+                    blocked={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id)}
+                    onConfirmCapacity={version => decisions.answer(b.booking_id, "confirm_baggage_surcharge", version)} />}
                   {b.route_detour && <p className="act-card__text">{appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк")}</p>}
                   {b.boarding_assistance && (
                     <p className="act-card__text">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
@@ -690,7 +697,7 @@ export default function DriverCabinetScreen() {
                     </p>
                   )}
                   <div className="act-card__actions">
-                    <button
+                    {b.baggage_surcharge_requested !== true && <button
                       type="button"
                       className="btn-primary"
                       disabled={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id)}
@@ -699,7 +706,7 @@ export default function DriverCabinetScreen() {
                       {b.boarding_assistance
                         ? appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
                         : appText("Подтвердить", "Раҫлау")}
-                    </button>
+                    </button>}
                     {/* Сперва «Отклонить бронь?» — одним касанием отказ больше не уходит (приёмка 18.10, п.6). */}
                     <DeclineBookingButton
                       passengerName={b.passenger_name}

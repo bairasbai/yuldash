@@ -1749,6 +1749,7 @@ internal fun DriverCabinetScreen(
             onRetryArchive = { loadArchive() },
             onConfirmBooking = bookingDecision.confirm,
             onConfirmAssistedBooking = bookingDecision.confirmAssisted,
+            onConfirmBaggageBooking = bookingDecision.confirmBaggage,
             onRejectBooking = bookingDecision.decline,
             bookingDecisionBlocked = bookingDecision.blocked,
             driverStageDecisions = bookingDecision,
@@ -2941,6 +2942,7 @@ internal fun DriverCabinetContent(
     onRetryArchive: () -> Unit = {},
     onConfirmBooking: (Int) -> Unit = {},   // F2: подтвердить бронь (id) — пассажиру откроются телефон/точка
     onConfirmAssistedBooking: (Int) -> Unit = {},
+    onConfirmBaggageBooking: (Int, String) -> Unit = { _, _ -> },
     onRejectBooking: (Int) -> Unit = {},    // F2: отклонить бронь (id) — места вернутся в поездку
     bookingDecisionBlocked: (Int) -> Boolean = { false },
     driverStageDecisions: DriverDecisionUi? = null,
@@ -3304,13 +3306,13 @@ internal fun DriverCabinetContent(
                                 color = CanonText, fontSize = 14.sp,
                             )
                         }
-                        ManualBookingDriverActions(
-                            passengerName = b.passengerName,
-                            assisted = b.boardingAssistance,
+                        PendingDriverBookingActions(
+                            booking = b, generation = boardingOwner,
                             enabled = !bookingDecisionBlocked(b.bookingId),
                             onConfirm = {
                                 if (b.boardingAssistance) onConfirmAssistedBooking(b.bookingId) else onConfirmBooking(b.bookingId)
                             },
+                            onConfirmBaggage = { onConfirmBaggageBooking(b.bookingId, it) },
                             onDecline = { onRejectBooking(b.bookingId) },
                         )
                     }

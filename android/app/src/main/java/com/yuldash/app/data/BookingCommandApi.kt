@@ -31,12 +31,17 @@ internal object BookingCommandApi {
     suspend fun book(rideId: Int, body: JSONObject, expectedGeneration: Long,
                      previousKey: String?, retry: Boolean,
                      onPrepared: ((String, String) -> Unit)? = null,
-                     publishedRoute: List<String>? = null): Result<BookingCreatedDto> {
+                     publishedRoute: List<String>? = null,
+                     canSend: (() -> Boolean)? = null): Result<BookingCreatedDto> {
         val owner = commandOwner(expectedGeneration).getOrElse { return Result.failure(it) }
         val forAnother = body.has("traveler_name")
         val boardingAssistance = body.opt("boarding_assistance") == true
         val hasComposition = body.has("traveler_count") || body.has("baggage_seats")
-        if ((forAnother || boardingAssistance || hasComposition) && !retry) {
+        val baggageSurcharge = isBaggageSurchargeBody(body)
+        if (baggageSurcharge && !validBaggageSurchargeBody(body)) {
+            return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
+        }
+        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge) && !retry) {
             val capability = ApiClient.bookingCommandRequest("GET", "/bookings/capabilities", null,
                 owner.generation, owner.base)
             val error = capability.exceptionOrNull()
@@ -47,7 +52,11 @@ internal object BookingCommandApi {
                 return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected,
                     rejectionCode = "booking_traveler_unsupported"))
             }
-            if (hasComposition && capability.getOrNull()?.opt("traveler_count") != true) {
+            if (baggageSurcharge && capability.getOrNull()?.opt("baggage_surcharge") != true) {
+                return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected,
+                    rejectionCode = BOOKING_BAGGAGE_UNAVAILABLE))
+            }
+            if (hasComposition && !baggageSurcharge && capability.getOrNull()?.opt("traveler_count") != true) {
                 return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected,
                     rejectionCode = BOOKING_COMPOSITION_UNAVAILABLE))
             }
@@ -56,6 +65,7 @@ internal object BookingCommandApi {
                     rejectionCode = "booking_boarding_assistance_unavailable"))
             }
         }
+        if (canSend?.invoke() == false) return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
         val (snapshot, slot) = withBookingCommands(owner) {
             if (deletingGeneration == owner.generation) throw stale()
             // Reserving or returning a seat advances the public version of the ride.
@@ -71,12 +81,14 @@ internal object BookingCommandApi {
                 forAnother, boardingAssistance, hasComposition, publicWire,
                 expectedMode = body.opt("expected_booking_mode") as? String,
                 expectedCodriverVersion = body.readExpectedCodriverVersion(),
+                baggageSurcharge = baggageSurcharge,
             )
             snapshot to prepare(owner.account, rideId, snapshot.payloadHash, previousKey, retry, currentTerms)
         }.getOrElse { return Result.failure(it) }
         val wireBody = checkNotNull(snapshot.wireBody)
         onPrepared?.invoke(slot.key, wireBody)
         val path = when {
+            slot.bookingTerms?.baggageSurcharge == true -> BOOKING_BAGGAGE_PATH
             slot.bookingTerms?.hasComposition == true && slot.bookingTerms.boardingAssistance -> ASSISTED_BOOKING_COMPOSITION_PATH
             slot.bookingTerms?.hasComposition == true -> BOOKING_COMPOSITION_PATH
             slot.bookingTerms?.boardingAssistance == true -> BookingCommandOutcome.BOARDING_ASSISTANCE_PATH
@@ -84,8 +96,9 @@ internal object BookingCommandApi {
             else -> BookingCommandOutcome.PATH
         }
         val response = ApiClient.bookingCommandRequest("POST", path, wireBody,
-            owner.generation, owner.base, slot.key)
-            .mapCatching { BookingCommandOutcome.booking(it, rideId, owner.userId) }
+            owner.generation, owner.base, slot.key, blockDuringDeletion = baggageSurcharge,
+            withoutAuthReplay = baggageSurcharge, canSend = canSend)
+            .mapCatching { BookingCommandOutcome.booking(it, rideId, owner.userId, baggageSurcharge) }
         val booking = response.getOrNull()
         if (booking != null) {
             val accepted = withBookingCommands(owner) { settle(owner.account, slot, CommandIntent.State.Applied) }
@@ -96,8 +109,9 @@ internal object BookingCommandApi {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Unknown, slot))
         }
         val refusal = response.exceptionOrNull() as? ApiException
-        if ((forAnother || boardingAssistance || hasComposition) && refusal?.status in setOf(404, 405)) {
+        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge) && refusal?.status in setOf(404, 405)) {
             val code = when {
+                baggageSurcharge -> BOOKING_BAGGAGE_UNAVAILABLE
                 hasComposition -> BOOKING_COMPOSITION_UNAVAILABLE
                 boardingAssistance -> "booking_boarding_assistance_unavailable"
                 else -> "booking_traveler_unsupported"
@@ -247,8 +261,11 @@ internal object BookingCommandApi {
         val body = if (close) JSONObject().put("scope", BookingCommandOutcome.SCOPE)
             .put("target_id", slot.rideId).put("payload_hash", slot.hash) else null
         val response = ApiClient.bookingCommandRequest(if (close) "POST" else "GET", "/command-intents/${slot.key}" + if (close) "/close" else "",
-            body?.toString(), owner.generation, owner.base).getOrElse { return Result.failure(it) }
-        val parsed = runCatching { BookingCommandOutcome.fromReceipt(response, slot.rideId, owner.userId, close) }
+            body?.toString(), owner.generation, owner.base, withoutAuthReplay = close && slot.bookingTerms?.baggageSurcharge == true)
+            .getOrElse { return Result.failure(it) }
+        val parsed = runCatching {
+            BookingCommandOutcome.fromReceipt(response, slot.rideId, owner.userId, close, slot.bookingTerms?.baggageSurcharge == true)
+        }
             .getOrElse { return Result.failure(it) }
         val conflictId = response.optInt("booking_id").takeIf { it > 0 && parsed.rejectionCode == "booking_traveler_conflict" }
         val existing = conflictId?.let { id ->

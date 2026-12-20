@@ -36,6 +36,7 @@ internal class CommandIntent(
         val publicCompositionWire: String? = null,
         val expectedMode: String? = null,
         val expectedCodriverVersion: Long? = null,
+        val baggageSurcharge: Boolean = false,
     )
     data class DetourOwnerTerms(val outcome: DetourOwnerOutcome, val replyVersion: Int)
     data class Slot(
@@ -119,7 +120,8 @@ internal class CommandIntent(
                     item.optBoolean("for_another"), item.optBoolean("boarding_assistance"),
                     item.opt("has_composition") == true, item.opt("public_composition_wire") as? String,
                     expectedMode = item.opt("expected_booking_mode") as? String,
-                    expectedCodriverVersion = item.readExpectedCodriverVersion())
+                    expectedCodriverVersion = item.readExpectedCodriverVersion(),
+                    baggageSurcharge = item.opt("baggage_surcharge") == true)
             } else null
             val detourOwnerTerms = if (item.has("detour_owner_outcome") || item.has("detour_owner_reply_version")) {
                 val outcome = DetourOwnerOutcome.entries.single { it.wire == item.get("detour_owner_outcome") }
@@ -150,6 +152,7 @@ internal class CommandIntent(
                 if (it.forAnother) item.put("for_another", true)
                 if (it.boardingAssistance) item.put("boarding_assistance", true)
                 if (it.hasComposition) item.put("has_composition", true)
+                if (it.baggageSurcharge) item.put("baggage_surcharge", true)
                 it.publicCompositionWire?.let { wire -> item.put("public_composition_wire", wire) }
                 it.expectedMode?.let { mode -> item.put("expected_booking_mode", mode) }
                 it.expectedCodriverVersion?.let { version -> item.put("expected_codriver_version", version) }
