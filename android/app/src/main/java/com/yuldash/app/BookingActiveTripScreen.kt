@@ -862,6 +862,15 @@ internal fun BookingScreen(
             // RS-03 Б: смена/предложение места и отзыв — у живой брони пассажира.
             if (details != null && bookingId != null) {
                 item(key = "booking-meeting-$bookingId") {
+                    if (isBookingDisplayCurrent() && details.role == "passenger") {
+                        currentOwnBookingDetails(details)?.let { fareDetails ->
+                            DetourFareAgreementCard(fareDetails, detailsSession) {
+                                if (!isBookingDisplayCurrent()) null else currentOwnBookingDetails(currentBookingParentDetails(
+                                    OfflineTripSnapshots.projection(bookingId)?.details, bookingId, ride,
+                                ))
+                            }
+                        }
+                    }
                     PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
                         completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
                     if (!bookingCancelled) driverRefusal?.content?.invoke()
@@ -2027,6 +2036,14 @@ internal fun ActiveTripContent(
                 item(key = "trip-contacts") { ActiveTripContactsCard(c, Modifier.appearIn(1), showMeeting = !hasOwnPickup(pickupDetails), isCurrent = { isTripChatActive() && currentTripPrivateDetails(bookingId)?.let(::passengerContacts) == c }) }
             }
             item(key = "trip-meeting-points") {
+                fun currentFareDetails() = currentTripPrivateDetails(bookingId)?.takeIf {
+                    it.role == role && (bookingStatus.isBlank() || it.status == bookingStatus)
+                }
+                authorityRevision.let { currentFareDetails() }?.let { fareDetails ->
+                    DetourFareAgreementCard(fareDetails, tripSession) {
+                        if (showChat || !isTripChatActive()) null else currentFareDetails()
+                    }
+                }
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 detourUi?.driverCard?.invoke()

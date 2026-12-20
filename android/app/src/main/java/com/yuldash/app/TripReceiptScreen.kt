@@ -159,12 +159,20 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
     // Строки для шеринга считаем ЗАРАНЕЕ (appText — @Composable, внутри buildString его звать нельзя).
     val shTitle = appText("Юлдаш · Квитанция поездки", "Юлдаш · Сәфәр квитанцияһы")
     val shAmount = appText("Сумма", "Сумма")
+    val shFare = appText("Согласованная сумма", "Килешелгән сумма")
+    val shPastFare = appText("Прежнее согласование суммы", "Сумма буйынса элекке килешеү")
     val shDriver = appText("Водитель", "Йөрөтөүсе")
+    val fare = r.detourFareAgreement
     val shareText = buildString {
         appendLine(shTitle)
         appendLine("${r.fromCity} → ${r.toCity}")
         appendLine(formatDepart(r.departAt))
-        appendLine("$shAmount: ${r.amount} ₽ · $payLabel")
+        if (fare == null) {
+            appendLine("$shAmount: ${r.amount} ₽ · $payLabel")
+        } else {
+            val fareLabel = if (fare.current) shFare else shPastFare
+            appendLine("$fareLabel: ${fareAmount(fare.fare.totalRubles)}")
+        }
         if (r.driverName.isNotBlank()) appendLine("$shDriver: ${r.driverName}")
     }
 
@@ -187,13 +195,22 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
             RideshareCardCheckoutActions(cardCheckout, insideSummary = true)
         } else RideshareCardCheckoutActions(cardCheckout, insideSummary = false)
 
+        fare?.let { DetourFareReceiptCard(it) }
+
         // Сумма + способ расчёта напрямую
         if (!bankReplacesDirect) AppCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(appText("Сумма поездки", "Сәфәр суммаһы"), color = CanonMuted, fontSize = 14.sp)
-                        Text("${r.amount} ₽", color = CanonText, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                        if (fare == null) {
+                            Text(appText("Сумма поездки", "Сәфәр суммаһы"), color = CanonMuted, fontSize = 14.sp)
+                            Text("${r.amount} ₽", color = CanonText, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                        } else if (r.paid) {
+                            Text(appText("По записи об оплате", "Түләү яҙмаһы буйынса"), color = CanonMutedStrong, style = CanonCaption)
+                            Text(fareAmount(r.amount.toLong()), color = CanonText, style = CanonBodyStrong)
+                        } else {
+                            Text(appText("Запись о расчёте", "Иҫәпләшеү яҙмаһы"), color = CanonText, style = CanonBodyStrong)
+                        }
                     }
                     if (r.paid) {
                         Surface(shape = RoundedCornerShape(999.dp), color = CanonMint) {

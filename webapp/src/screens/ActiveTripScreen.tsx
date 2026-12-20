@@ -35,6 +35,7 @@ import { MeetingActions } from "../components/MeetingActions";
 import { PassengerDetourActions } from "../components/PassengerDetourActions";
 import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
 import { JointDetourCapActions } from "../components/JointDetourCapActions";
+import { DetourFareAgreement } from "../components/DetourFareAgreement";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
 import { DriverDetourRefusal } from "../components/DriverDetourRefusal";
@@ -1126,6 +1127,13 @@ export default function ActiveTripScreen() {
           role="driver" revision={JSON.stringify([st, details.meeting_version, trip?.driver_phase])}
           showFixedShares={st === "confirmed" && !trip?.driver_phase && !(trip?.onboard_at || details.onboard_at)}
           canCheckCurrent={details.route_detour === true} />}
+
+      {active && user?.id && (!trip || details.role === trip.role) &&
+        <DetourFareAgreement
+          key={JSON.stringify([sessionGeneration, bookingId, user.id, details.role, st, details.meeting_version, details.pay_method])}
+          bookingId={bookingId} userId={user.id} generation={sessionGeneration} role={details.role}
+          expected={details.route_detour === true}
+          beforeBoarding={st === "confirmed" && !(trip?.onboard_at || details.onboard_at)} />}
 
       {details.role === "passenger" && trip?.status === "onboard" && <PassengerBoardingUndo key={bookingId} bookingId={bookingId} terms={trip} onChanged={applyBoarding} />}
 

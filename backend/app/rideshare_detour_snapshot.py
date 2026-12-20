@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 
 from . import geo, rideshare_detour
 from .config import Settings
-from .models import Booking, BookingStatus, PickupPoint, Ride, RideCategory
+from .models import Booking, BookingStatus, PickupPoint, Ride, RideCategory, RideStatus
 from .ride_reschedule import lock_sqlite_ride
 from .rideshare_detour_group import OpenDetourMember, PassageVerifier, iter_open_detour_members
 from .rideshare_detour_measurement import read_address_measurement_policy
@@ -91,11 +91,17 @@ class LockedDetourGroupInputs:
 
 def lock_detour_group_inputs(
     session: Session, ride: Ride, *, config: Settings, locked_detours: Sequence[Booking] | None = None,
-    catalog: dict | None = None,
+    catalog: dict | None = None, allow_departed_read: bool = False,
 ) -> LockedDetourGroupInputs | None:
     """Read group inputs after locking the ride and before any writes or landmark locks."""
+    departed_read = (allow_departed_read and ride.status == RideStatus.active
+                     and ride.actual_departed_at is not None and locked_detours is not None
+                     and len(locked_detours) == 1 and locked_detours[0].ride_id == ride.id
+                     and locked_detours[0].status == BookingStatus.confirmed
+                     and locked_detours[0].onboard_at is None)
     if (type(ride.id) is not int or ride.id <= 0
-            or ride.category not in DETOUR_PASSENGER_CATEGORIES or not rideshare_detour.before_departure(ride)
+            or ride.category not in DETOUR_PASSENGER_CATEGORIES
+            or not (rideshare_detour.before_departure(ride) or departed_read)
             or type(ride.seats_total) is not int or ride.seats_total < 1
             or type(ride.terms_version) is not int or ride.terms_version < 0
             or not isinstance(ride.depart_at, datetime) or ride.depart_at.tzinfo is not None
