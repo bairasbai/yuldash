@@ -248,8 +248,8 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
             }
         }
 
-        fare?.let { DetourFareReceiptCard(it) }
-        baggageFare?.let { BaggageFareReceiptCard(it) }
+        if (baggageFare != null) BaggageFareReceiptCard(baggageFare)
+        else fare?.let { DetourFareReceiptCard(it) }
 
         // Забытая вещь — обеим сторонам, ровно как в такси. Пока чат попутки не закрывался,
         // выход был не нужен; после того как мы закрыли его через сутки после поездки, телефон

@@ -358,8 +358,7 @@ ${amounts}`
             <b>{priceLabel(state.r.amount, ru)}</b>
           </div>
 
-          <DetourFareReceipt receipt={fareReceipt} />
-          {baggageReceipt && <BaggageFareReceiptCard receipt={baggageReceipt} />}
+          {baggageReceipt ? <BaggageFareReceiptCard receipt={baggageReceipt} /> : <DetourFareReceipt receipt={fareReceipt} />}
 
           {r && passengerReceipt && r.can_rate && ownStars === null && (
             <ReceiptRateDriver bookingId={r.booking_id} canAct={() => currentReceipt(r)} onRated={setRatedStars} />

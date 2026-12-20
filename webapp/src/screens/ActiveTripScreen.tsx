@@ -1142,14 +1142,14 @@ export default function ActiveTripScreen() {
           showFixedShares={st === "confirmed" && !trip?.driver_phase && !(trip?.onboard_at || details.onboard_at)}
           canCheckCurrent={details.route_detour === true} />}
 
-      {active && user?.id && (!trip || details.role === trip.role) &&
+      {active && user?.id && !baggageFareRequested && (!trip || details.role === trip.role) &&
         <DetourFareAgreement
           key={JSON.stringify([sessionGeneration, bookingId, user.id, details.role, st, details.meeting_version, details.pay_method])}
           bookingId={bookingId} userId={user.id} generation={sessionGeneration} role={details.role}
           expected={details.route_detour === true}
           beforeBoarding={st === "confirmed" && !(trip?.onboard_at || details.onboard_at)} />}
 
-      {active && user?.id && details.baggage_surcharge_requested === true && (!trip || details.role === trip.role) &&
+      {active && user?.id && baggageFareRequested && (!trip || details.role === trip.role) &&
         <BaggageFareAgreement key={JSON.stringify([sessionGeneration, bookingId, user.id, details.role, st, details.meeting_version, details.pay_method])}
           bookingId={bookingId} owner={{ userId: user.id, generation: sessionGeneration }} role={details.role}
           phase={st === "confirmed" && !(trip?.onboard_at || details.onboard_at) ? "confirmed" : "history"} />}

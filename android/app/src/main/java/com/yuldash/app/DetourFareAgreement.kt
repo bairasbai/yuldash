@@ -61,6 +61,7 @@ internal fun DetourFareAgreementCard(
     generation: Long,
     currentDetails: () -> BookingDetailsDto?,
 ) {
+    if (details.baggageSurchargeRequested) return
     val terms = details.fareContext()
     if (terms.status != "confirmed" && terms.status != "onboard") return
     key(details.bookingId, generation, terms) {
