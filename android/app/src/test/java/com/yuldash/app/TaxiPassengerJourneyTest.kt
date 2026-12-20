@@ -133,7 +133,7 @@ class TaxiPassengerJourneyTest {
         assertEquals(56.001, recalculated.getDouble("to_lng"), 0.000001)
         assertFalse(recalculated.has("options"))
         compose.onNodeWithContentDescription("Детали заказа").performClick()
-        seatOptionRu().assertIsSelected()
+        seatOptionRu("Выбрано: 1").assertIsSelected()
         draft.performScrollTo().assertIsOn()
         compose.onNodeWithText("Изменить").assertIsDisplayed().performClick()
         waitForText("Дом")
@@ -147,8 +147,8 @@ class TaxiPassengerJourneyTest {
 
     private fun hasRoleSwitch() = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
 
-    private fun seatOptionRu(): SemanticsNodeInteraction {
-        compose.onNode(hasText("Нужно кресло, коляска, животное?") and hasClickAction())
+    private fun seatOptionRu(header: String = "Нужно кресло, коляска, животное?"): SemanticsNodeInteraction {
+        compose.onNode(hasText(header) and hasClickAction())
             .performScrollTo().performClick()
         return compose.onNode(hasText("Кресло 1–4") and
             SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)).performScrollTo()
