@@ -644,6 +644,19 @@ def pickup_enabled(t: Optional[Tariff]) -> bool:
                 and int(getattr(t, "pickup_max_rub", 0) or 0) > 0)
 
 
+def _pending_pickup_text(max_rub: int) -> dict[str, tuple[str, str]]:
+    """Неизвестное расстояние до машины не доказывает, что рядом никого нет."""
+    minutes = settings.cancel_free_minutes
+    return {
+        "ru": ("Стоимость подачи уточняется",
+               f"Если машина поедет издалека, подача может стоить до {max_rub} ₽. "
+               f"В первые {minutes} мин после принятия заказа отмена бесплатна."),
+        "ba": ("Килеп алыу хаҡы асыҡлана",
+               f"Машина алыҫтан килһә, килеп алыу хаҡы {max_rub} һумға тиклем булыуы мөмкин. "
+               f"Водитель заказды ҡабул иткәндән һуң тәүге {minutes} минутта бушлай кире алырға була."),
+    }
+
+
 def pickup_note(fee_rub: int, road_km: float, pending: bool, max_rub: int,
                 enroute: bool = False, full_fee: int = 0) -> Optional[dict]:
     """Что написать человеку про эту строку (RU + черновой BA). Нечего сказать → None.
@@ -654,14 +667,7 @@ def pickup_note(fee_rub: int, road_km: float, pending: bool, max_rub: int,
     водитель согласится: обещать точную цену, которой у нас нет, значит соврать в первом же заказе.
     """
     if pending and max_rub > 0:
-        return {
-            "ru": f"Рядом свободных машин нет. Если машина поедет издалека, добавится "
-                  f"до {max_rub} ₽ — точную сумму покажем, когда водитель согласится. "
-                  f"Отменить в первые {settings.cancel_free_minutes} мин можно бесплатно.",
-            "ba": f"Яҡында буш машина юҡ. Машина алыҫтан килһә, {max_rub} һумға тиклем "
-                  f"өҫтәлә — водитель ризалашҡас, теүәл һумды күрһәтербеҙ. "
-                  f"Тәүге {settings.cancel_free_minutes} минутта бушлай кире алып була.",
-        }
+        return {lang: f"{title}. {detail}" for lang, (title, detail) in _pending_pickup_text(max_rub).items()}
     if fee_rub <= 0:
         return None
     km = int(round(road_km))
@@ -1216,16 +1222,11 @@ def _price_factors(route: pricing.RouteMetrics, surge: float, pickup: float,
                               "бара — ултырғысты ул һатып алған һәм үҙе менән йөрөтә.",
         })
     if pickup_pending and pickup_max_rub > 0 and pickup_fee <= 0:
+        copy = _pending_pickup_text(pickup_max_rub)
         factors.append({
             "code": "pickup_pending", "kind": "notice", "k": 1.0, "amount_rub": 0, "active": True,
-            "title_ru": "Рядом свободных машин нет",
-            "title_ba": "Яҡында буш машина юҡ",
-            "description_ru": f"Если машина поедет издалека, добавится до {pickup_max_rub} ₽. "
-                              f"Точную сумму покажем, когда водитель согласится, — "
-                              f"отменить в первые {settings.cancel_free_minutes} мин можно бесплатно.",
-            "description_ba": f"Машина алыҫтан килһә, {pickup_max_rub} һумға тиклем өҫтәлә. "
-                              f"Водитель ризалашҡас, теүәл һумды күрһәтербеҙ — тәүге "
-                              f"{settings.cancel_free_minutes} минутта бушлай кире алып була.",
+            "title_ru": copy["ru"][0], "title_ba": copy["ba"][0],
+            "description_ru": copy["ru"][1], "description_ba": copy["ba"][1],
         })
     if weather.available and weather.k > 1.0:
         factors.append({
