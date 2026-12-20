@@ -2,6 +2,7 @@ package com.yuldash.app
 
 import android.app.Application
 import android.os.Looper
+import android.view.ViewGroup
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
@@ -32,6 +33,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -289,6 +291,21 @@ class AdminPaymentRequestsReadTest {
         assertEquals(listOf(firstPath, secondPath).sorted(), writes.sorted())
     }
 
+    private fun openForgiveDialog() {
+        val previous = ShadowDialog.getLatestDialog()
+        compose.onNodeWithText("Списать долг").performClick()
+        repeat(10) {
+            val dialog = ShadowDialog.getLatestDialog()
+            if (dialog != null && dialog !== previous && dialog.isShowing) {
+                // Robolectric may keep measuring a platform-width dialog with a text field (QA-B04-002).
+                checkNotNull(dialog.window).setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                return
+            }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        error("Диалог списания долга не открылся")
+    }
+
     @Test
     fun pendingDebtReadAndChangedDebtInvalidateAConfirmationAlreadyOpen() {
         val action = gate()
@@ -307,7 +324,7 @@ class AdminPaymentRequestsReadTest {
         await { controls.fetchSemanticsNodes().size == 2 }
         controls[1].performClick()
         await { writes.size == 1 }
-        compose.onNodeWithText("Списать долг").performClick()
+        openForgiveDialog()
         waitText("Списать долг?")
         compose.onNode(hasSetTextAction()).performTextReplacement("Синтетическая причина")
         val oldConfirmation = requireNotNull(
