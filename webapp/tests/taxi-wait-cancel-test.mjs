@@ -1,4 +1,3 @@
-import "./taxi-history-search-status-test.mjs";
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
@@ -237,15 +236,18 @@ await historyCheck.test("Предзаказ остаётся в списке п�
         "react-router-dom": "export const useNavigate = () => path => globalThis.__scheduled.routes.push(path);",
         "client": `
           const h = globalThis.__scheduled;
+          export function apiCommand() { throw new Error("Unexpected command"); }
+          export const getAccountSession = () => ({ generation: h.owner, userId: 5 }), isAccountSession = () => false;
           export const getSessionGeneration = () => h.owner;
           export class ApiError extends Error {}
           export const apiGet = async path => h.get(path);
-          export const apiPost = async path => {
+          export const apiPost = async (path, body, opts) => {
+            if (!opts?.oneShot) throw new Error("Automatic retry of activation");
             h.posts.push(path);
             if (h.posts.length === 1) throw Object.assign(new ApiError("Поиск не начат"), {
               status: 409, code: "scheduled_return_unavailable"
             });
-            return { status: h.posts.length === 2 ? "scheduled" : "searching" };
+            return h.proposal || { status: h.posts.length === 2 ? "scheduled" : "searching" };
           };
         `,
       },
@@ -281,6 +283,19 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     advance(30_000);
     await view.settle();
     assert.doesNotMatch(historyText(view.tree), /пока не подтверждён/);
+    h.proposal = { ...row, role: "passenger", passenger_id: 5, price_consent: {
+      id: "offer", reason: "scheduled", previous_kop: 10000, total_kop: 13000,
+    } };
+    start().props.onClick();
+    await view.settle();
+    assert.equal(start(), undefined);
+    const consent = historyNodes(view.tree).find(n => n.type === "TaxiPriceConsent");
+    assert.equal(consent.props.order.price_consent.total_kop, 13000);
+    assert.ok(historyNodes(view.tree).some(n => n.type === "button" && historyText(n) === "Отменить"));
+    assert.deepEqual(h.routes, []);
+    h.proposal = null;
+    advance(30_000);
+    await view.settle();
     start().props.onClick();
     await view.settle();
     assert.deepEqual(h.routes, ["/taxi"]);

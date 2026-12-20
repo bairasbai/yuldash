@@ -26,7 +26,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import update
+from sqlalchemy import case, or_, update
 from sqlmodel import Session, select
 
 from . import compensation as comp_mod
@@ -169,7 +169,8 @@ def available(session: Session, user_id: int, *, lock: bool = False):
         used = session.get(InstantOrder, red.used_order_id)
         # Заказа нет (следов не осталось) → считаем потраченной: лучше не выдать вторую скидку,
         # чем выдать её дважды. Живой/состоявшийся заказ скидку держит.
-        if used is None or used.status not in _DEAD:
+        if (used is None or used.status not in _DEAD
+                or (used.status == InstantOrderStatus.expired and used.wait_until is not None)):
             return None, None
     elif red.used_at is not None:
         # Ссылку на заказ сняли, а отметку о трате — нет. Так бывает ровно в одном месте:
@@ -212,7 +213,23 @@ def preview(session: Session, user_id: int, price_rub: int, discountable_rub: Op
 
 # ---------- списание / возврат скидки ----------
 
-def consume(session: Session, user_id: int, order: InstantOrder) -> int:
+def _can_release():
+    # expired с очередью ещё может вернуться в поиск с прежней ценой.
+    return or_(InstantOrder.status == InstantOrderStatus.cancelled,
+               (InstantOrder.status == InstantOrderStatus.expired) & InstantOrder.wait_until.is_(None))
+
+
+def _without_discount():
+    # После возврата скидки v2 нельзя оживить дороже из устаревшего экрана.
+    return dict(promo_discount_kop=0, fare_consent=case(
+        (InstantOrder.fare_consent.is_not(None), '{"discount_released":true}'), else_=None))
+
+
+class PromoConflict(Exception):
+    """Изменилась скидка при создании заказа с пределом цены."""
+
+
+def consume(session: Session, user_id: int, order: InstantOrder, *, commit: bool = True) -> int:
     """Списать скидку на заказ и зафиксировать её в нём. Возврат: скидка в копейках (0 — нет).
 
     Захват ресурса — под row-lock И атомарным CAS-UPDATE: Postgres в проде держит строку
@@ -242,10 +259,12 @@ def consume(session: Session, user_id: int, order: InstantOrder) -> int:
         # searching → done). Тогда скидка занята, и второй раз её тратить нельзя.
         freed = session.execute(
             update(InstantOrder)
-            .where(InstantOrder.id == stale_id, InstantOrder.status.in_(_DEAD))
-            .values(promo_discount_kop=0)
+            .where(InstantOrder.id == stale_id, _can_release())
+            .values(**_without_discount())
         )
         if freed.rowcount == 0:
+            if not commit:
+                raise PromoConflict()
             session.rollback()
             return 0
     still_free = (PromoRedemption.used_order_id.is_(None) if stale_id is None
@@ -256,12 +275,15 @@ def consume(session: Session, user_id: int, order: InstantOrder) -> int:
         .values(used_order_id=order.id, used_at=utcnow())
     )
     if taken.rowcount == 0:                                    # гонку проиграли — едем без скидки
+        if not commit:
+            raise PromoConflict()
         session.rollback()
         return 0
     session.execute(
         update(InstantOrder).where(InstantOrder.id == order.id).values(promo_discount_kop=disc)
     )
-    session.commit()
+    if commit:
+        session.commit()
     return disc
 
 
@@ -281,9 +303,9 @@ def release(session: Session, order: InstantOrder) -> bool:
     cleared = session.execute(
         update(InstantOrder).where(
             InstantOrder.id == order.id,
-            InstantOrder.status.in_(_DEAD),
+            _can_release(),
             InstantOrder.promo_discount_kop > 0,
-        ).values(promo_discount_kop=0)
+        ).values(**_without_discount())
     )
     if cleared.rowcount == 0:
         session.rollback()

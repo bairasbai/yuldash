@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { bundleComponent, checker, langMock, mount, ofType, text } from "./shallow-harness.mjs";
 
 const checks = checker();
+class QuoteError extends Error {}
 const screenPath = "src/screens/InstantOrderScreen.tsx";
 const from = { lat: 54.73, lng: 55.95, text: "Подача" };
 const to = { lat: 54.76, lng: 56, text: "Назначение" };
@@ -24,6 +25,7 @@ async function run(lang, scenario) {
   const requests = [], orders = [], scheduled = [];
   let view;
   globalThis.__taxiQuote = {
+    ApiError: QuoteError,
     estimate: input => new Promise((resolve, reject) => requests.push({ input, resolve, reject })),
     order: async body => (orders.push(body), { id: 8 }),
     schedule: async body => (scheduled.push(body), { id: 9 }),
@@ -35,7 +37,7 @@ async function run(lang, scenario) {
       mocks: {
         "/i18n/lang": langMock(lang),
         "/useTaxiNearbyMap": "export const useTaxiNearbyMap = () => [];",
-        "/api/client": "export class ApiError extends Error {} export const getSessionGeneration = () => 1;",
+        "/api/client": "export const ApiError = globalThis.__taxiQuote.ApiError; export const getSessionGeneration = () => 1;",
         "react-router-dom": "export const useNavigate = () => () => {};",
         "/components/PayMethodPicker": `
           export default "PayMethodPicker";
@@ -89,6 +91,147 @@ await checks.test("Нет расчёта — нет POST; нулевая цен�
     assert.equal(orders.length, 1);
     assert.equal(orders[0].from_text, requests[0].input.from_text);
   }));
+
+for (const lang of ["ru", "ba"]) {
+  await checks.test(`${lang}: новая цена после скидки требует отдельного нажатия`, () =>
+    run(lang, async ({ view, sheet, cta, requests, orders }) => {
+      const h = globalThis.__taxiQuote;
+      const send = h.order;
+      h.order = async body => {
+        await send(body);
+        throw Object.assign(new h.ApiError(), { status: 409, code: "price_changed" });
+      };
+      requests[0].resolve(quote(390, { ...pickup, price_with_discount: 290, promo_discount_kop: 10000 }));
+      await view.settle();
+      assert.match(text(cta()), /290/);
+      await cta().props.onClick();
+      await view.settle();
+      assert.equal(orders[0].max_price_kop, 29000);
+      assert.equal(cta().props.disabled, true);
+      assert.equal(requests.length, 2);
+      requests[1].resolve(quote(412));
+      await view.settle();
+      assert.match(text(sheet().footer), lang === "ru" ? /Цена изменилась/ : /Хаҡ үҙгәрҙе/);
+      assert.match(text(cta()), /412/);
+      assert.equal(orders.length, 1);
+      h.order = send;
+      await cta().props.onClick();
+      assert.equal(orders[1].max_price_kop, 41200);
+    }));
+
+  await checks.test(`${lang}: согласие только владельца, один запрос и перечитывание после потери ответа`, async () => {
+    const owner = { generation: "active", userId: 5 };
+    const calls = [];
+    const previousWindow = globalThis.window;
+    globalThis.window = { setTimeout, clearTimeout };
+    globalThis.__consent = { owner, calls };
+    const Card = await bundleComponent("src/components/TaxiPriceConsent.tsx", {
+      real: ["/utils/format"],
+      mocks: {
+        "/i18n/lang": langMock(lang),
+        "/api/client": `
+          const h = globalThis.__consent;
+          export const getAccountSession = () => h.owner;
+          export const isAccountSession = o => h.owner === o;
+          export const apiGet = async path => { h.read = path; return h.active; };
+          export const apiCommand = async (...args) => { h.calls.push(args); throw Error("lost"); };
+        `,
+      },
+    });
+    const order = { id: 7, role: "passenger", status: lang === "ru" ? "offered" : "scheduled", passenger_id: 5,
+      price_consent: { id: "proposal", reason: lang === "ru" ? "pickup" : "scheduled", previous_kop: 15000, total_kop: 17250 } };
+    let reads = 0;
+    const card = mount(Card, { order, generation: owner.generation, refresh: () => reads++ });
+    try {
+      card.render();
+      const button = () => ofType(card.tree, "button")[0];
+      assert.match(text(card.tree), /150.*172,50/);
+      assert.match(text(button()), /172,50/);
+      const confirm = button().props.onClick;
+      globalThis.__consent.owner = { ...owner, generation: "other" };
+      await confirm();
+      globalThis.__consent.owner = { ...owner, userId: 8 };
+      await confirm();
+      assert.equal(calls.length, 0);
+      globalThis.__consent.owner = owner;
+      await Promise.all([confirm(), confirm()]);
+      await card.settle();
+      assert.equal(reads, 1);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], "/instant/orders/7/price-consent");
+      assert.equal(calls[0][1], owner);
+      assert.equal(calls[0][2].oneShot, true);
+      assert.equal(calls[0][2].method, "POST");
+      assert.deepEqual(JSON.parse(calls[0][2].body), { proposal_id: "proposal", max_price_kop: 17250 });
+      assert.equal(button().props.disabled, true);
+      card.props.order = { ...order };
+      card.render();
+      await card.settle();
+      assert.equal(button().props.disabled, false);
+      await confirm();
+      assert.equal(calls.length, 1);
+      const h = globalThis.__consent;
+      h.active = { ...order, status: "searching" };
+      let opened = 0;
+      card.props.onActivated = () => opened++;
+      card.render();
+      await button().props.onClick();
+      assert.equal(h.read, "/instant/orders/7");
+      assert.equal(opened, 1);
+      assert.equal(reads, 1);
+    } finally {
+      card.unmount();
+      globalThis.window = previousWindow;
+      delete globalThis.__consent;
+    }
+  });
+}
+
+await checks.test("Отмена доступна до и после согласия, истёкшее предложение не сохраняет сумму", async () => {
+  const Tracking = await bundleComponent(screenPath, {
+    exportName: "TrackingView",
+    real: ["/utils/format"],
+    mocks: {
+      "/i18n/lang": langMock("ru"),
+      "/api/instant": `
+        export const isUnlocked = () => false, fetchAlternatives = async () => ({options:[{}]});
+        export const ACTIVE_PASSENGER_STATUSES = [], fetchTaxiAvailability = unexpected, instantEstimate = unexpected,
+          createInstantOrder = unexpected, pendingTaxiAttempt = unexpected, acknowledgeTaxiAttempt = unexpected,
+          createScheduledOrder = unexpected, fetchNearbyDrivers = unexpected, fetchMyOrders = unexpected,
+          fetchInstantOrder = unexpected, cancelInstantOrder = unexpected, addAlternative = unexpected;
+        export class TaxiAttemptUnknown extends Error {}
+        function unexpected() { throw new Error("Unexpected taxi API"); }
+      `,
+      "react-router-dom": "export const useNavigate = () => () => {};",
+      "/components/usePassengerCancellation": "export const usePassengerCancellation = ({ enabled }) => ({ open: () => enabled, busy:false });",
+    },
+  });
+  const base = { id: 7, role: "passenger", status: "offered", passenger_price_kop: 15000 };
+  const view = mount(Tracking, { order: { ...base, price_consent: { id: "proposal" } } });
+  const sheet = () => ofType(view.tree, "TaxiSheet")[0].props;
+  const cancel = () => ofType(sheet().footer, "button")[0];
+  const previousWindow = globalThis.window;
+  globalThis.window = { clearTimeout };
+  try {
+    view.render();
+    assert.equal(ofType(sheet().body, "TaxiPriceConsent").length, 1);
+    assert.equal(cancel().props.disabled, false);
+    assert.equal(cancel().props.onClick(), true);
+    view.props.order = { ...base, price_consent_approved_kop: 17500 };
+    view.render();
+    assert.match(text(sheet().body), /Подтверждено до 175 ₽, ждём водителя/);
+    assert.doesNotMatch(text(sheet().body), /150/);
+    assert.equal(cancel().props.onClick(), true);
+    view.props.order = { ...base, status: "searching" };
+    view.render();
+    assert.equal(ofType(sheet().body, "TaxiPriceConsent").length, 0);
+    assert.doesNotMatch(text(sheet().body), /175/);
+    assert.match(text(sheet().body), /150/);
+  } finally {
+    view.unmount();
+    globalThis.window = previousWindow;
+  }
+});
 
 await checks.test("Закрытый класс нельзя выбрать или отправить", () =>
   run("ru", async ({ view, sheet, update, blocked, requests }) => {
@@ -153,7 +296,8 @@ for (const lang of ["ru", "ba"]) {
       assert.match(text(cta()), /487/);
       assert.doesNotMatch(text(cta()), /338/);
       await cta().props.onClick();
-      const { payment_method, ...body } = JSON.parse(JSON.stringify(orders[0]));
+      const { payment_method, max_price_kop, ...body } = JSON.parse(JSON.stringify(orders[0]));
+      assert.equal(max_price_kop, 48700);
       assert.equal(payment_method, "cash");
       assert.deepEqual(body, final.input);
     }));
@@ -211,6 +355,7 @@ await checks.test("Предзаказ ждёт расчёт именно на в
     await cta().props.onClick();
     assert.equal(orders.length, 0);
     assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].max_price_kop, 45600);
     assert.equal(scheduled[0].scheduled_at, last.input.scheduled_at);
     assert.equal(last.input.scheduled_at, new Date("2030-03-01T19:30").toISOString());
   }));

@@ -47,6 +47,9 @@ class TaxiPassengerJourneyTest {
     private val polls = CopyOnWriteArrayList<String>()
     @Volatile private var status = "searching"
     private var rejectFirst = false
+    @Volatile private var changedPrice = false
+    @Volatile private var proposal = false
+    private val consents = CopyOnWriteArrayList<String>()
     @Volatile private var nearbyPickupFixture = false
 
     @Before fun setup() {
@@ -64,25 +67,38 @@ class TaxiPassengerJourneyTest {
                     return when {
                         path == "/instant/availability" -> json("""{"enabled":true}""")
                         path == "/instant/orders/mine" -> json("""{"items":[]}""")
+                        path == "/instant/scheduled" -> json("""{"scheduled":[${order()}],"activated":[]}""")
                         path == "/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Уфа, Ленина 10","lat":54.751,"lng":56.001}]}""")
                         path == "/places/recent" -> json("""{"items":[]}""")
                         path == "/instant/nearby-drivers" -> if (nearbyPickupFixture)
                             json("""{"drivers":[{"lat":54.737,"lng":55.957,"eta_min":3,"category":"standard"}]}""")
                             else json("""{"drivers":[]}""")
                         path == "/instant/estimate" -> {
-                            estimates.add(request.body.readUtf8())
+                            val body = request.body.readUtf8()
+                            estimates.add(body)
+                            // Отличаем ответ с креслом от ещё видимого старого расчёта.
+                            val tripMinutes = if (JSONObject(body).optJSONArray("options")?.optString(0) == "seat_1_4") 13 else 12
                             json("""{
-                                "price":250,"distance_km":4.0,"eta_min":12.0,"pickup_eta_min":9,
+                                "price":${if (changedPrice && creates.isNotEmpty()) 275 else 250},"distance_km":4.0,"eta_min":$tripMinutes,"pickup_eta_min":9,
                                 "zone":"city","category":"standard","tariff_id":1,"pricing_version":"v2",
                                 "pickup_wait_hint":{"minutes":7,"save_rub":60,"ru":"Машина освободится рядом через 7 мин","ba":"Машина 7 минуттан бушай"},
                                 "options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]
                             }""")
                         }
                         path == "/instant/orders/close-attempt/v1" -> json("""{"status":"closed","order_id":null}""")
-                        path == "/instant/orders/attempt/v1" && request.method == "POST" -> {
+                        path == "/instant/orders/attempt/v2" && request.method == "POST" -> {
                             creates.add(request.body.readUtf8())
-                            if (rejectFirst && creates.size == 1) json("""{"detail":"Тестовый временный отказ заказа"}""", 503)
+                            if (changedPrice && creates.size == 1) json("""{"detail":{"code":"price_changed"}}""", 409)
+                            else if (rejectFirst && creates.size == 1) json("""{"detail":"Тестовый временный отказ заказа"}""", 503)
                             else json(order(), 201)
+                        }
+                        path == "/instant/orders/71/price-consent" && request.method == "POST" -> {
+                            consents.add(request.body.readUtf8())
+                            proposal = false
+                            if (status == "scheduled") {
+                                status = "searching"
+                                json(order())
+                            } else json("{}", 503)
                         }
                         path == "/instant/orders/71" -> { polls.add(status); json(order()) }
                         path == "/instant/orders/71/rate" -> { ratings.add(request.body.readUtf8()); json("{}") }
@@ -118,7 +134,13 @@ class TaxiPassengerJourneyTest {
         val label = draftTitle(AppLanguage.Ru)
         val draft = compose.onNode(hasText(label) and hasRoleSwitch())
         draft.performScrollTo().assertIsOff().performClick().assertIsOn()
-        seatOptionRu().performClick().assertIsSelected()
+        compose.onNode(hasText("Нужно кресло, коляска, животное?") and hasClickAction())
+            .performScrollTo().performClick()
+        compose.onNode(hasText("Кресло 1–4") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            .performScrollTo().performClick().assertIsSelected()
+        compose.waitUntil(15000) {
+            JSONObject(estimates.last()).optJSONArray("options")?.optString(0) == "seat_1_4"
+        }
         fun reopen() {
             compose.runOnIdle { mounted.value = false }
             compose.waitForIdle()
@@ -131,9 +153,11 @@ class TaxiPassengerJourneyTest {
         val recalculated = JSONObject(estimates.last())
         assertEquals(54.751, recalculated.getDouble("to_lat"), 0.000001)
         assertEquals(56.001, recalculated.getDouble("to_lng"), 0.000001)
-        assertFalse(recalculated.has("options"))
+        assertEquals("seat_1_4", recalculated.getJSONArray("options").getString(0))
         compose.onNodeWithContentDescription("Детали заказа").performClick()
-        seatOptionRu("Выбрано: 1").assertIsSelected()
+        compose.onNode(hasText("Выбрано: 1") and hasClickAction()).performScrollTo().performClick()
+        compose.onNode(hasText("Кресло 1–4") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            .performScrollTo().assertIsSelected()
         draft.performScrollTo().assertIsOn()
         compose.onNodeWithText("Изменить").assertIsDisplayed().performClick()
         waitForText("Дом")
@@ -160,6 +184,10 @@ class TaxiPassengerJourneyTest {
         compose.onNode(hasText(draftTitle(AppLanguage.Ru)) and hasRoleSwitch())
             .performScrollTo().performClick().assertIsOn()
         seatOptionRu().performClick().assertIsSelected()
+        compose.waitUntil(15000) {
+            JSONObject(estimates.last()).optJSONArray("options")?.optString(0) == "seat_1_4"
+        }
+        waitForText("13 мин в пути", substring = true)
         val generation = ApiClient.queueSessionGeneration()
         assertNotNull(ApiClient.taxiDraft(generation)?.initial)
         compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
@@ -178,6 +206,45 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithText("Чек и детали").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(71, NavSignals.openTaxiReceipt.value) }
         assertTrue(polls.containsAll(listOf("accepted", "arriving", "onboard", "done")))
+    }
+
+    @Test fun dueScheduledOrderWaitsForConsentBeforeOpeningSearch() {
+        status = "scheduled"
+        proposal = true
+        var opened = 0
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                ScheduledOrdersScreen(onBack = {}, onActivated = { opened++ })
+            }
+        }
+        waitForText("Цена предзаказа изменилась")
+        compose.onNodeWithText("Начать поиск сейчас").assertDoesNotExist()
+        compose.onNodeWithText("Отменить").assertIsEnabled()
+        assertEquals(0, opened)
+        compose.onNodeWithText("Согласиться на 310 ₽").performScrollTo().assertIsEnabled().performClick()
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            opened == 1
+        }
+        assertEquals(31000, JSONObject(consents.single()).getInt("max_price_kop"))
+    }
+
+    @Test fun changedQuoteRequiresAnotherTapAndLostConsentReplyOnlyRefreshes() {
+        changedPrice = true
+        proposal = true
+        chooseAddress()
+        compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
+        waitForText("К оплате 275 ₽")
+        assertEquals(25000, JSONObject(creates.single()).getInt("max_price_kop"))
+        compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
+        waitForText("Согласиться на 310 ₽")
+        assertEquals(27500, JSONObject(creates.last()).getInt("max_price_kop"))
+        assertEquals(2, creates.size)
+        assertTrue(consents.isEmpty())
+        compose.onNodeWithText("Согласиться на 310 ₽").assertIsEnabled().performClick()
+        waitForText("Подтверждено до 310 ₽. Ждём водителя.")
+        assertEquals("pickup1", JSONObject(consents.single()).getString("proposal_id"))
+        assertEquals(31000, JSONObject(consents.single()).getInt("max_price_kop"))
     }
 
     @Test fun failedCreationKeepsAddressesAndRetryCreatesOrder() {
@@ -278,10 +345,13 @@ class TaxiPassengerJourneyTest {
         compose.onNode(hasText(optionsLabel) and hasClickAction()).performScrollTo().performClick()
         val seat = compose.onNode(hasText(seatLabel) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
         seat.performScrollTo().performClick().assertIsSelected()
+        compose.waitUntil(15000) {
+            estimates.size > oldEstimates && JSONObject(estimates.last()).optJSONArray("options")?.optString(0) == "seat_1_4"
+        }
         checkFilter("seat")
-        waitForText("12 $trip", substring = true)
+        waitForText("13 $trip", substring = true)
+        checkFilter("seat after estimate")
         compose.onNodeWithText(orderLabel).assertIsEnabled()
-        assertEquals(oldEstimates, estimates.size)
         seat.performScrollTo().performClick().assertIsNotSelected()
         waitForText(savings)
         assertTrue(creates.isEmpty())
@@ -370,7 +440,15 @@ class TaxiPassengerJourneyTest {
         assertEquals("Уфа, Ленина 10", body.getString("to_text"))
         assertEquals("cash", body.getString("payment_method"))
     }
-    private fun order() = """{"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА","can_rate":true}"""
+    private fun order(): String {
+        val consent = when {
+            proposal && status == "scheduled" -> """"scheduled_at":"2026-01-01T10:00:00Z","price_consent":{"id":"scheduled1","reason":"scheduled","previous_kop":27500,"total_kop":31000},"""
+            proposal -> """"price_consent":{"id":"pickup1","reason":"pickup","previous_kop":27500,"total_kop":31000},"""
+            consents.isNotEmpty() -> """"price_consent_approved_kop":31000,"""
+            else -> ""
+        }
+        return """{${consent}"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА","can_rate":true}"""
+    }
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)
 }
