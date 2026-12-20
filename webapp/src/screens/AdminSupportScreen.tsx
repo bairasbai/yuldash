@@ -86,10 +86,16 @@ function AdminSupportForSession({ generation }: { generation: string }) {
     return isCurrentSession() && selectedOpening.current === opening;
   }
 
+  function clearOpening() {
+    selectedOpening.current = null;
+    setOpen(null);
+  }
+
   async function openTicket(id: number) {
     if (!isCurrentSession()) return;
     const opening = { id, key: ++nextOpeningKey.current };
     selectedOpening.current = opening;
+    setOpen(null);
     try {
       const thread = await fetchAdminTicket(id);
       if (isCurrentOpening(opening) && thread.id === id) setOpen({ opening, thread });
@@ -108,8 +114,7 @@ function AdminSupportForSession({ generation }: { generation: string }) {
         isCurrent={() => isCurrentOpening(opening)}
         onBack={() => {
           if (!isCurrentOpening(opening)) return;
-          selectedOpening.current = null;
-          setOpen(null);
+          clearOpening();
           setReloadKey((key) => key + 1);
         }}
         onChange={(updated) => {
@@ -122,7 +127,8 @@ function AdminSupportForSession({ generation }: { generation: string }) {
   return (
     <>
       <SubHeader title={appText("Обращения", "Мөрәжәғәттәр")} onBack={() => {
-        selectedOpening.current = null;
+        if (!isCurrentSession()) return;
+        clearOpening();
         navigate(-1);
       }} />
       <div className="alist">
@@ -143,7 +149,7 @@ function AdminSupportForSession({ generation }: { generation: string }) {
           ).map(([k, label]) => (
             <NearbyChip key={k} icon={<IconChat size={15} />} label={label} active={filter === k} onClick={() => {
               if (k === filter) return;
-              selectedOpening.current = null;
+              clearOpening();
               setFilter(k);
             }} />
           ))}
