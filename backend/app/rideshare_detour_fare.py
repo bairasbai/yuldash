@@ -75,6 +75,7 @@ def _breakdown(
     }
     version_inputs = (
         "detour-fare-v1", ride.id, booking.id, booking.passenger_id, ride.driver_id,
+        ride.detour_fare_revision, booking.detour_fare_revision, booking.meet_version,
         ride.from_city, ride.to_city, ride.depart_at.isoformat(), booking.pickup_stop, booking.dropoff_stop,
         booking.schedule_agreed_depart_at.isoformat() if booking.schedule_agreed_depart_at else None,
         booking.schedule_agreed_pickup_at.isoformat() if booking.schedule_agreed_pickup_at else None,

@@ -2,8 +2,11 @@
 
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi import FastAPI, Header, Response
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
@@ -16,6 +19,7 @@ from app.rideshare_detour_contribution_read import read_fixed_detour_contributio
 from app.rideshare_detour_fare_models import DetourFareAgreement
 from app.rideshare_detour_snapshot_models import DetourGroupSnapshot, DetourGroupSnapshotMember
 from app.routers import bookings, meeting_detour_fare
+from test_rideshare_detour_contribution_storage import _revision
 
 
 _PATH = "/bookings/1/detour-fare"
@@ -27,6 +31,9 @@ _PASSAGE = {"branch_id": "test", "route_fingerprint": "a" * 64, "passage": 1}
 def fare_case(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
+    migration = Path(__file__).resolve().parents[1] / "alembic/versions/en_detour_fare_agreement.py"
+    with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        _revision(migration).upgrade()
     with Session(engine) as db, db.begin():
         db.add_all(User(id=i, phone=f"test-{i}") for i in (1, 2, 3))
         db.add(Ride(id=1, driver_id=1, from_city="A", to_city="B", depart_at=_STOP_TIME))
@@ -73,6 +80,7 @@ def fare_case(monkeypatch):
 
     api = FastAPI()
     api.include_router(meeting_detour_fare.router)
+    api.include_router(bookings.router)
     api.dependency_overrides.update({meeting_detour_fare.current_user: user, meeting_detour_fare.get_session: session})
     # Keep the production dialect gate enabled in production. Only this synthetic in-memory API bypasses it.
     monkeypatch.setattr(meeting_detour_fare, "fare_quote_enabled", lambda *_: True)
@@ -87,6 +95,45 @@ def _get(client, actor=2):
 
 def _post(client, version, actor=2, **extra):
     return client.post(_PATH, json={"version": version, **extra}, headers={"x-actor": str(actor)})
+
+
+def _pay_method(client, method):
+    response = client.post("/bookings/1/pay-agreement", json={"pay_method": method}, headers={"x-actor": "1"})
+    assert response.status_code == 200
+
+
+def test_restored_pay_method_requires_two_fresh_acceptances(fare_case):
+    client, engine = fare_case
+    _pay_method(client, "cash")
+    first = _get(client).json()["quote"]["version"]
+    _post(client, first)
+    assert _post(client, first, actor=1).json()["receipt"]["current"] is True
+
+    _pay_method(client, "sbp")
+    second = _get(client).json()["quote"]["version"]
+    _post(client, second)
+    assert _post(client, second, actor=1).json()["receipt"]["current"] is True
+
+    _pay_method(client, "cash")
+    restored = _get(client).json()
+    third = restored["quote"]["version"]
+    assert len({first, second, third}) == 3
+    assert restored["receipt"]["version"] == second
+    assert restored["receipt"]["current"] is False
+    assert restored["quote"]["passenger_accepted"] is False
+    assert restored["quote"]["driver_accepted"] is False
+    assert _post(client, first).status_code == 409
+    _pay_method(client, "cash")
+    assert _get(client).json()["quote"]["version"] == third
+
+    pending = _post(client, third, actor=1).json()
+    assert pending["quote"]["passenger_accepted"] is False
+    assert pending["receipt"]["version"] == second
+    assert _post(client, third).json()["receipt"]["version"] == third
+    with Session(engine) as db:
+        versions = db.exec(select(DetourFareAgreement).order_by(DetourFareAgreement.id)).all()
+        assert [row.version for row in versions] == [first, second, third]
+        assert all(row.agreed_at is not None for row in versions)
 
 
 def test_fare_roles_exact_version_and_replay(fare_case):
