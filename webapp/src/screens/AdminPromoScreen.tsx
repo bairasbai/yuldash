@@ -44,6 +44,7 @@ function PromoForSession({ generation }: { generation: string }) {
   const [form, setForm] = useState<number | null>(null);
   const mounted = useRef(false);
   const activeRead = useRef<AbortController | null>(null);
+  const accessDenied = useRef(false);
   const formSerial = useRef(0);
   const activeForm = useRef<number | null>(null);
 
@@ -66,13 +67,17 @@ function PromoForSession({ generation }: { generation: string }) {
         if (!ownsRead()) return;
         const sorted = sortPromos(list);
         activeRead.current = null;
+        accessDenied.current = false;
         setPromos(sorted);
         setState("ready");
       })
       .catch((error) => {
         if (!ownsRead()) return;
         activeRead.current = null;
-        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) setPromos([]);
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          accessDenied.current = true;
+          setPromos([]);
+        }
         setState("error");
       });
   }, [ownsSession]);
@@ -108,7 +113,9 @@ function PromoForSession({ generation }: { generation: string }) {
 
   function onCreated(id: number, created: AdminPromo) {
     if (!ownsSession()) return;
-    setPromos((prev) => sortPromos([created, ...prev.filter((promo) => promo.id !== created.id)]));
+    if (!accessDenied.current) {
+      setPromos((prev) => sortPromos([created, ...prev.filter((promo) => promo.id !== created.id)]));
+    }
     closeForm(id);
     load();
   }
