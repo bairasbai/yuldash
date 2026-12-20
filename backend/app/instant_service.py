@@ -3909,6 +3909,9 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "surge_k": order.surge_k,
         "distance_km": order.distance_km,
         "eta_min": order.eta_min,
+        # Условия обратного рейса для оффера: ноль минут не отменяет обратную дорогу.
+        "round_trip": bool(order.round_trip),
+        "return_wait_min": order.return_wait_min if order.round_trip else 0,
         # Серверный доход водителя: цена пассажиру → комиссия его ступени → чистыми.
         # Нули в пассажирской витрине; вычислений денег на клиенте нет.
         "driver_gross_kop": driver_gross_kop,
