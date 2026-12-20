@@ -768,5 +768,141 @@
       }
     ],
     "review": "v5504_receipt_independent_review независимо принял А 29/29, Б 31/31 и нативную проверку Android на том же APK. Сверил хеши APK и PWA, три серверных момента обеих броней, передачу только разрешённого образца, отказ на скачке GPS, чат и закрытие стенда."
+  },
+  "rule8_exact_detour_fare_agreement": {
+    "mixed_candidate": "9853ab38586eae2176b9c28a32bd764596ebfd17",
+    "accepted_pwa_layout_commit": "adc50b267307d464d15317dd1b7f2da39d5598d7",
+    "android_source_tree": "02a99eca97fff30413915209adcff33a936f1f27",
+    "backend_source_tree": "7a4c18812b9bcb71eede3c9d19144ec9b2bb722b",
+    "pwa_source_tree": "2a79d56a3eb6e957cec11edf367446ee679c98ed",
+    "status": "Независимо принято локально для известной цены участка и зафиксированной доли заезда.",
+    "test_booking": {
+      "price_per_seat_rubles": 175,
+      "paid_seats": 3,
+      "travelers": 2,
+      "baggage_seats": 1,
+      "section_rubles": 525,
+      "detour_rubles": 7,
+      "total_rubles": 532
+    },
+    "pair_A": {
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 62,
+      "checks_failed": 0,
+      "result": "Одна двусторонняя квитанция после потери ответа водителю, повторное открытие и смена языка и темы."
+    },
+    "pair_B": {
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 61,
+      "checks_failed": 0,
+      "result": "Одна двусторонняя квитанция, повторное открытие, восстановление после перезапуска и смена языка и темы."
+    },
+    "same_booking": "Обе пары проверили прежнюю цену, места, лимиты и неизменность нулевых счетчиков платежей, проводок и банковских записей.",
+    "layout": "В отдельных проверках фактического компонента PWA на 320 и 390 CSS px прошли русский, башкирский, светлая и тёмная темы, текущая и прежняя квитанции. Все 16 вариантов без обрезок или разрыва суммы. Функциональные A/B относятся к mixed_candidate. Изменения accepted_pwa_layout_commit после него касаются только двух файлов вёрстки PWA.",
+    "checks": {
+      "android_unit": 240,
+      "pwa_cases": 3559,
+      "pwa_suites": 193,
+      "sqlite_unique_passed": 8912,
+      "sqlite_skipped": 597,
+      "sqlite_short_temp_rerun": 13,
+      "postgres_focused": 4,
+      "android_r8": "passed",
+      "pwa_vite": "passed"
+    },
+    "field": "Полевые GPS, внешние тайлы и геометрия рабочего маршрута требуют отдельного прогона. Сценарий недобора ведётся по п. 2.",
+    "cleanup": "Эмулятор, adb, PostgreSQL, API, прокси и PWA данного прогона остановлены. Восемь портов стенда свободны.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/candidate.json",
+        "sha256": "0576e238c5757aa51a984806ffb42113ce823b8f65756b4ef65090ec0578af3c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/wire.jsonl",
+        "sha256": "c8e85b1ff491e6b10be9b8ff2863ae8be1d5b2ac660a1739ddeca5f5be96558b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/api.out",
+        "sha256": "a7c7cd5e3b9e7ad7ecae2fb3dbe4564c1e8a6ec1c08fd1c5c524652cf224a3cd"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/evidence/runs/V52-04-fare-agreement-deferred-A/result.json",
+        "sha256": "c2375cb63221de6bd9d4bb08873c276d9257b9e6b3110f5894fe0794a3af593e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/evidence/runs/V52-04-fare-agreement-deferred-A/steps.jsonl",
+        "sha256": "bd62e26cf21fcd7a07cff535df27b6418b3ddd2c6e60a69e8b620e9299892090"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/evidence/runs/V52-04-fare-agreement-deferred-A/shots/android-payment-record.png",
+        "sha256": "07a5cbe7017cc57954e6b0863d3eab70f71becd92b49012b1bb06d9b70c16bb9"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/evidence/runs/V52-04-fare-agreement-deferred-B/result.json",
+        "sha256": "d1753904d5eda16c00dff4b8a6b95d72a1a70f5ec7f39ee1c766bf92e4c25763"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/evidence/runs/V52-04-fare-agreement-deferred-B/steps.jsonl",
+        "sha256": "f4910226f39bdd9cba1581cf871f8a3e58909b942180bd192c947bf9bbacd49c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule3-share-agree6/evidence/runs/V52-04-fare-agreement-deferred-B/shots/android-payment-record.png",
+        "sha256": "7135d1079c9cc1d896c2eed8c176fef5b6375d694eec66418ded43d8a65c20c1"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/v5204-rule2-rule3-share-agree6.log",
+        "sha256": "04b080302a3805c9ae2e6ee2e0184940d5d061e1b86d32b0db6a6bd7a5c73660"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/android-labels/build.json",
+        "sha256": "743e47535ab177e9edfeecb31724ee4761c5cb7d51717a88fb49d259b4a8c0a8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/android-labels-r8.log",
+        "sha256": "cd3eab9444b4983990bf35a09ba4c9db9b8f55eb82dbffa2a889ad5f6c30a547"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pwa-fit/final-build-exit.log",
+        "sha256": "69da2e5979b0d300b93a9909e6a4b10ababfb7ed827f649aa8c8fa86288eac2f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pwa-fit/final-check.log",
+        "sha256": "139fcfdfa9cb0455690a73f5a4cb036a8f15f7babe1414731761ee9b9574e2a9"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pwa-fit/fare-layout.mjs",
+        "sha256": "a440e9a2306d7f5775f0ba8ba5667897ff83d3fabe7b836f9675c285d771aff3"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pwa-fit/layout-report.json",
+        "sha256": "ac8addc3aa5bc0fee977bce1a58ef3d5e45c8e4f94d7afd54503709fb2796c1b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pwa-fit/before-320-ru-light.png",
+        "sha256": "5b31e1011ea0c21cda498a8337d84bbf34586f250b8e7b49375e7d28e5b4b612"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pwa-fit/after-320-ru-light.png",
+        "sha256": "0f5c43ef84f3d2d6f785b9ba3f6b241aa2526cbd54d6a786029e5349bcecc98e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pwa-fit/after-320-ba-dark.png",
+        "sha256": "ec8b6fa027ed4cca6f72d1b20d55c58647473e0eac8bfb2529b8b79e0279b4cd"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/full-backend/sqlite-full-verified.log",
+        "sha256": "76d2e88ce7374645a579b205dd4faf10f03282e505c4d170dafc405bc4c45799"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/full-backend/sqlite-environment-rerun.log",
+        "sha256": "eea8052871c449678ad3634b25bdb987761972f6540c112dc810d98d3ad04eae"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5504-fare-agreement-20261220-proof/pg-focused.log",
+        "sha256": "7a0331db007327cb5b7c0dd3cd8f2fdcee466953b34a885a642653a4c6d87219"
+      }
+    ]
   }
 }
