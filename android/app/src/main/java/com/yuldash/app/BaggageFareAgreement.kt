@@ -195,7 +195,7 @@ internal fun BaggageFareAmounts(section: Long, baggage: Long, detour: Long?, tot
 
 @Composable
 private fun BaggageAmount(label: String, rubles: Long?, strong: Boolean = false) {
-    val amount = rubles?.let(::fareAmount) ?: appText("Пока неизвестно", "Әлегә билдәһеҙ")
+    val amount = rubles?.let { fareAmount(it).replace(' ', '\u00A0') } ?: appText("Пока неизвестно", "Әлегә билдәһеҙ")
     Text("$label · $amount",
         style = if (strong) CanonBodyStrong else CanonBody, color = CanonText)
 }
