@@ -191,4 +191,26 @@ await checks.test("Свежий успешный список авторитет
     assert.equal(ofType(view.tree, "ListedEmpty").length, 1);
   }));
 
+await checks.test("Подтверждение старой формы не открывает карточки после явного отказа", () =>
+  withScreen("ru", async (view, fixture, open) => {
+    fixture.reads[0].resolve([old]);
+    await view.settle();
+    const first = await open();
+    first.props.onBack();
+    await view.settle();
+    const second = await open();
+    second.props.onCreated(created);
+    await view.settle();
+    fixture.reads[1].reject(new fixture.ApiError(403));
+    await view.settle();
+    assert.deepEqual(codes(view), []);
+    first.props.onCreated(promo(8, "QA_LATE"));
+    await view.settle();
+    assert.deepEqual(codes(view), [], "карточки скрыты до нового успешного чтения");
+    assert.equal(fixture.reads.length, 3);
+    fixture.reads[2].resolve([old]);
+    await view.settle();
+    assert.deepEqual(codes(view), ["QA_OLD"]);
+  }));
+
 checks.done();
