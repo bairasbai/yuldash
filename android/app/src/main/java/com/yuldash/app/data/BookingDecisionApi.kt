@@ -7,6 +7,7 @@ import org.json.JSONObject
 
 internal enum class BookingDecisionAction(val scope: String, val endpoint: String, val driverStatus: String? = null) {
     Confirm("booking.confirm", "confirm"), ConfirmAssisted("booking.confirm", "confirm-boarding-assistance"),
+    ConfirmBaggage("booking.confirm", "confirm-baggage-surcharge"),
     Decline("booking.cancel", "cancel"),
     PassengerCancel("booking.cancel", "cancel"),
     PassengerCancelShortfall("booking.detour_shortfall_cancel", "cancel-detour-shortfall"),
@@ -17,7 +18,7 @@ internal enum class BookingDecisionAction(val scope: String, val endpoint: Strin
 
     val isPassengerCancellation: Boolean get() = this == PassengerCancel || this == PassengerCancelShortfall
     val forPassenger: Boolean get() = isPassengerCancellation || this == PassengerShortfallJunction
-    val needsTerms: Boolean get() = this == Decline || forPassenger
+    val needsTerms: Boolean get() = this == Decline || this == ConfirmBaggage || forPassenger
     val privateHold: TripPrivateCommandKind? get() = when (this) {
         PassengerCancelShortfall -> TripPrivateCommandKind.ShortfallCancellation
         PassengerShortfallJunction -> TripPrivateCommandKind.ShortfallJunction
@@ -67,7 +68,9 @@ internal data class BookingDecisionOutcome(
     val meetingVersion: Int? = null,
 )
 
-internal class BookingDecisionFailure(val problem: CommandIntent.Problem, val original: ApiException? = null) :
+internal class BookingDecisionFailure(
+    val problem: CommandIntent.Problem, val original: ApiException? = null, val rejectionCode: String? = null,
+) :
     IllegalStateException(problem.name)
 
 internal class BookingDecisionStore(
@@ -186,9 +189,13 @@ internal object BookingDecisionApi {
         } }
     }
 
-    suspend fun decide(generation: Long, id: Int, action: BookingDecisionAction): Result<BookingDecisionOutcome> =
+    suspend fun decide(
+        generation: Long, id: Int, action: BookingDecisionAction, baggageVersion: String? = null,
+    ): Result<BookingDecisionOutcome> =
         authorized(generation) { owner ->
             require(id > 0 && !action.forPassenger)
+            require(if (action == BookingDecisionAction.ConfirmBaggage)
+                baggageVersion?.matches(baggageFareVersion) == true else baggageVersion == null)
             val prior = use(owner) { store.list(owner.account).find { it.bookingId == id } }
                 .getOrElse { return@authorized Result.failure(it) }
             if (prior?.action?.forPassenger == true) {
@@ -197,6 +204,11 @@ internal object BookingDecisionApi {
             if (prior?.state == CommandIntent.State.Unknown) return@authorized check(owner, prior, false)
             if (prior?.state == CommandIntent.State.Applied && !newStageAllowed(owner, prior, action)) {
                 return@authorized check(owner, prior, false)
+            }
+            if (action == BookingDecisionAction.ConfirmBaggage &&
+                request(owner, "GET", "/bookings/capabilities").getOrNull()?.opt("baggage_surcharge") != true) {
+                return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Rejected,
+                    rejectionCode = BOOKING_BAGGAGE_UNAVAILABLE))
             }
             val terms = if (action == BookingDecisionAction.Decline) {
                 val actor = request(owner, "GET", "/bookings/$id/role").getOrElse { return@authorized Result.failure(it) }
@@ -208,7 +220,7 @@ internal object BookingDecisionApi {
                     return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
                 }
                 preview.getString("terms_key")
-            } else null
+            } else baggageVersion
             val snapshot = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms))
             val decision = use(owner) { store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms) }
                 .getOrElse { return@authorized Result.failure(it) }
@@ -220,7 +232,7 @@ internal object BookingDecisionApi {
         prior: BookingDecision,
         action: BookingDecisionAction,
     ): Boolean = when (prior.action) {
-        BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted ->
+        BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted, BookingDecisionAction.ConfirmBaggage ->
             action == BookingDecisionAction.NoShow || action.driverStatus != null
         BookingDecisionAction.Boarded -> when (action) {
             BookingDecisionAction.DriverDone -> true
@@ -366,7 +378,8 @@ internal object BookingDecisionApi {
             if (!canSend()) return Result.failure(BookingDecisionFailure(CommandIntent.Problem.Superseded))
         }
         val path = "/bookings/" + decision.bookingId + "/commands/v1/" + decision.action.endpoint
-        val response = request(owner, "POST", path, snap.wireBody, decision.key).mapCatching {
+        val response = request(owner, "POST", path, snap.wireBody, decision.key,
+            withoutAuthReplay = decision.action == BookingDecisionAction.ConfirmBaggage).mapCatching {
             booking(it, decision, owner.userId)
         }
         val result = response.getOrNull()
@@ -398,7 +411,8 @@ internal object BookingDecisionApi {
         val path = "/command-intents/" + current.key + if (close) "/close" else ""
         val body = if (close) JSONObject().put("scope", scope).put("target_id", current.bookingId)
             .put("payload_hash", current.hash).toString() else null
-        val outcome = request(owner, if (close) "POST" else "GET", path, body)
+        val outcome = request(owner, if (close) "POST" else "GET", path, body,
+            withoutAuthReplay = close && current.action == BookingDecisionAction.ConfirmBaggage)
             .mapCatching { receipt(it, current, owner.userId, close) }.getOrElse { return Result.failure(it) }
         return settle(owner, current, outcome)
     }
@@ -500,6 +514,9 @@ internal object BookingDecisionApi {
         if (action == BookingDecisionAction.ConfirmAssisted) return JSONObject().put("boarding_assistance_seen", true)
         if (!action.needsTerms) return null
         require(terms != null && terms.matches(BookingDecisionStore.hashPattern))
+        if (action == BookingDecisionAction.ConfirmBaggage) {
+            return JSONObject().put("version", terms).put("capacity_confirmed", true)
+        }
         if (action == BookingDecisionAction.PassengerShortfallJunction) {
             require(junctionSide == null || junctionSide in detourKinds)
             return JSONObject().put("terms_key", terms).put("side", junctionSide)
@@ -516,6 +533,9 @@ internal object BookingDecisionApi {
         require(row.getInt("id") == decision.bookingId && row.getInt("ride_id") > 0 && passenger > 0 &&
             (passenger == userId) == decision.action.forPassenger)
         require(status in setOf("pending", "confirmed", "onboard", "done", "cancelled"))
+        if (decision.action == BookingDecisionAction.ConfirmBaggage) {
+            require(status != "pending" && row.opt("baggage_surcharge_requested") == true)
+        }
         val noShow = decision.action == BookingDecisionAction.NoShow
         if (noShow) require(status == "cancelled" && row.opt("no_show") == true)
         if (decision.action == BookingDecisionAction.DriverDone) require(status == "done")
@@ -554,8 +574,11 @@ internal object BookingDecisionApi {
         }
     }
 
-    private suspend fun request(owner: BookingCommandApi.CommandOwner, method: String, path: String, body: String? = null, key: String? = null) =
-        ApiClient.bookingCommandRequest(method, path, body, owner.generation, owner.base, key, blockDuringDeletion = true)
+    private suspend fun request(
+        owner: BookingCommandApi.CommandOwner, method: String, path: String, body: String? = null, key: String? = null,
+        withoutAuthReplay: Boolean = false,
+    ) = ApiClient.bookingCommandRequest(method, path, body, owner.generation, owner.base, key,
+        blockDuringDeletion = true, withoutAuthReplay = withoutAuthReplay)
 
     private suspend fun <T> use(owner: BookingCommandApi.CommandOwner, action: () -> T): Result<T> =
         BookingCommandApi.withCommandOwner(owner) {

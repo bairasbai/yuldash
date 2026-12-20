@@ -226,6 +226,7 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     out["boarding_assistance"] = (is_passenger or is_driver) and ride_booking_policy.boarding_assistance_visible(booking)
     if is_passenger or is_driver:
         out.update(booking_party_fields(booking))
+        out["baggage_surcharge_requested"] = booking.baggage_surcharge_rubles is not None
     open_for_driver = is_driver and status in ("confirmed", "onboard")
     see_points = is_passenger or open_for_driver
 
@@ -391,6 +392,7 @@ class BookingPublicOut(BaseModel):
     status: BookingStatus
     manual_request_expires_at: Optional[datetime] = None
     large_baggage: bool = False
+    baggage_surcharge_requested: bool = False
     route_detour: bool = False
     boarding_assistance: bool = False
     driver_phase: str = ""

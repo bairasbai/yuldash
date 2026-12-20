@@ -32,11 +32,12 @@ internal fun ActiveRidePayEditor(detail: BookingDetailsDto, generation: Long, is
     val confirmed = appText("Записали. Вторая сторона это видит.", "Яҙҙыҡ. Икенсе яҡ быны күрә.")
     val check = appText("Сохранение не подтвердилось. Проверь договорённость.", "Һаҡлау раҫланманы. Килешеүҙе тикшер.")
     val unavailable = appText("Не удалось сохранить. Проверь сеть.", "Һаҡлап булманы. Селтәрҙе тикшер.")
-    val editLabel = if (detail.routeDetour) appText("Изменить запись", "Яҙманы үҙгәртергә")
+    val tripRecord = detail.routeDetour || detail.baggageSurchargeRequested
+    val editLabel = if (tripRecord) appText("Изменить запись", "Яҙманы үҙгәртергә")
         else appText("Изменить договорённость", "Килешеүҙе үҙгәртергә")
-    val saveLabel = if (detail.routeDetour) appText("Сохранить запись", "Яҙманы һаҡларға")
+    val saveLabel = if (tripRecord) appText("Сохранить запись", "Яҙманы һаҡларға")
         else appText("Сохранить", "Һаҡларға")
-    val recoverLabel = if (detail.routeDetour) appText("Проверить запись", "Яҙманы тикшерергә")
+    val recoverLabel = if (tripRecord) appText("Проверить запись", "Яҙманы тикшерергә")
         else appText("Проверить договорённость", "Килешеүҙе тикшерергә")
 
     fun apply(fresh: BookingDetailsDto) {
@@ -54,7 +55,7 @@ internal fun ActiveRidePayEditor(detail: BookingDetailsDto, generation: Long, is
         if (busy || !currentScreen() || !ApiClient.isCurrentSession(generation)) return
         if (!readOnly && (needsRead || !dirty || (!recorded && method !in allowed))) return
         val methodUpdate = method.takeUnless { recorded }
-        val amountUpdate = amount.toIntOrNull()
+        val amountUpdate = amount.toIntOrNull().takeUnless { detail.baggageSurchargeRequested }
         busy = true
         message = null
         scope.launch {
@@ -103,7 +104,8 @@ internal fun ActiveRidePayEditor(detail: BookingDetailsDto, generation: Long, is
             onAmount = { amount = it; dirty = true; message = null },
             options = allowed,
             enabled = !busy,
-            tripRecord = detail.routeDetour,
+            showAmount = !detail.baggageSurchargeRequested,
+            tripRecord = tripRecord,
         )
         message?.let { Text(it, style = CanonCaption, color = CanonMuted) }
         if (!editing && !needsRead) {

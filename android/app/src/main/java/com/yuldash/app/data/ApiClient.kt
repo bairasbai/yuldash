@@ -1059,12 +1059,14 @@ object ApiClient {
         expectedGeneration, previousKey, retry, onPrepared, publishedRoute)
 
     internal suspend fun bookingCommandRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null,
-        blockDuringDeletion: Boolean = false, withoutAuthReplay: Boolean = false, denialBookingId: Int? = null): Result<JSONObject> =
+        blockDuringDeletion: Boolean = false, withoutAuthReplay: Boolean = false, denialBookingId: Int? = null,
+        canSend: (() -> Boolean)? = null): Result<JSONObject> =
         call(method, path, null, auth = true, expectedGeneration = generation, idempotencyKey = key,
             singleAttemptMutation = true, wireBody = body, expectedBase = base,
             snapshotRead = denialBookingId?.let { SnapshotTransportRead(it, SnapshotAuthorityKind.ROLE, generation, OfflineTripSnapshots) }
                 ?: SnapshotTransportRead.denialFor(path, generation, auth = true),
-            admitWire = if (blockDuringDeletion) ({ BookingCommandApi.publicationAllowed(generation) }) else null,
+            admitWire = if (blockDuringDeletion)
+                ({ BookingCommandApi.publicationAllowed(generation) && canSend?.invoke() != false }) else canSend,
             withoutAuthReplay = withoutAuthReplay)
 
     internal suspend fun ridePublicationRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null): Result<JSONObject> =

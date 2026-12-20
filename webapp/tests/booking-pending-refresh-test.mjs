@@ -21,7 +21,7 @@ const Screen = await bundleComponent("src/screens/BookingScreen.tsx", {
     "/i18n/lang": langMock(),
     "/api/bookings": `export const fetchBookingDetails=(id,signal)=>{const h=globalThis.__pendingBooking;h.calls.push({id,signal});return h.load(id,signal);};export const cancelBooking=()=>globalThis.__pendingBooking.cancel();export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
     "/components/AgreedDetourReport": `export default "AgreedDetourReport";`,
-    "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"fixture";`,
+    "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"fixture",getAccountSession=()=>null;`,
     "/analytics": `export const track=()=>{};`,
     "/booking/OwnBookingsProvider": `const refresh=()=>globalThis.__pendingBooking.refreshed++;export const useRefreshOwnBookings=()=>refresh;`,
     "/utils/bookingLink": `export const bookingLinkPath=()=>null;`,

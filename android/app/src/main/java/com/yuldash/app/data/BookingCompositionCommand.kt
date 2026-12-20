@@ -10,7 +10,7 @@ private val publicCompositionFields = setOf(
     "ride_id", "seats", "pickup_stop", "dropoff_stop", "expected_price", "expected_terms_version", "expected_booking_mode",
     "expected_codriver_version",
     "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour",
-    "boarding_assistance", "traveler_count", "baggage_seats",
+    "boarding_assistance", "traveler_count", "baggage_seats", "baggage_surcharge_rubles", "baggage_fare_accepted",
 )
 private val publicPlaceName = Regex("[\\p{L} .()\\-]+")
 private val placeLetter = Regex("\\p{L}")
@@ -32,6 +32,7 @@ private fun optionalUnsignedInteger(body: JSONObject, key: String): Boolean = wh
 
 private fun publicCompositionStops(body: JSONObject, rideId: Int): Pair<String, String>? {
     if (body.keys().asSequence().any { it !in publicCompositionFields } || body.opt("ride_id") != rideId) return null
+    if (isBaggageSurchargeBody(body) && !validBaggageSurchargeBody(body)) return null
     val seats = (body.opt("seats") as? Int)?.takeIf { it in 1..8 } ?: return null
     val (_, baggage) = bookingCompositionCounts(body, seats) ?: return null
     val assisted = body.opt("boarding_assistance") == true
@@ -71,6 +72,7 @@ internal fun restorePublicCompositionWire(slot: CommandIntent.Slot, now: Long = 
         val body = JSONObject(wire)
         require(publicCompositionStops(body, slot.rideId) != null)
         require((body.opt("boarding_assistance") == true) == terms.boardingAssistance)
+        require(isBaggageSurchargeBody(body) == terms.baggageSurcharge)
         val snapshot = bookingCommandSnapshot(slot.rideId, body, terms)
         snapshot.wireBody?.takeIf { it == wire && snapshot.payloadHash == slot.hash }
     }.getOrNull()

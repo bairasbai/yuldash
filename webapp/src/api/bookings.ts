@@ -11,6 +11,7 @@ import type { TripPassOwner } from "../utils/tripPass";
 import type { DetourReference } from "./incidents";
 import type { CodriverSummary } from "./rides";
 import type { FareReceipt } from "./detourFareAgreement";
+import type { BaggageFareReceipt } from "./baggageFareAgreement";
 import { emitDriverAction } from "../utils/driverActions";
 import { readContactClock, setCompletedContactDeadline, type CompletedContactWindow } from "../utils/completedBookingPrivacy";
 
@@ -33,6 +34,8 @@ export interface CreateBookingInput {
   baggage_seats?: number;
   boarding_assistance?: true;
   large_baggage?: boolean;
+  baggage_surcharge_rubles?: number;
+  baggage_fare_accepted?: true;
   route_detour?: boolean;
   /** Start by from_city name, or a published stop. Empty/absent on a route with stops means unknown. */
   pickup_stop?: string;
@@ -82,6 +85,7 @@ interface ManualBookingFields {
   baggage_seats?: number | null;
   manual_request_expires_at?: string | null;
   large_baggage?: boolean;
+  baggage_surcharge_requested?: boolean;
   route_detour?: boolean;
   boarding_assistance?: boolean;
 }
@@ -261,6 +265,7 @@ export interface TripState extends BoardingUndoTerms, ControlCallTerms {
 /** Квитанция завершённой поездки (GET /trips/{id}/receipt). */
 export interface TripReceipt extends CompletedContactWindow {
   detour_fare_agreement?: FareReceipt | null;
+  baggage_fare_agreement?: BaggageFareReceipt | null;
   card_payment?: false;
   pickup_stop?: string | null;
   dropoff_stop?: string | null;

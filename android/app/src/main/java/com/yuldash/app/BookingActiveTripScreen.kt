@@ -333,6 +333,7 @@ internal fun BookingScreen(
     onTrustedContacts: () -> Unit = {},
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
     onOpenDetourIncident: (Int) -> Unit = {},
+    onConfirmBaggageRide: ((BookingBaggageConsent, minor: Boolean, guardianName: String, guardianPhone: String) -> Unit)? = null,
     onConfirmRide: (payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
         travelerName: String?, expectedBookingMode: String?) -> Unit
 ) {
@@ -356,7 +357,8 @@ internal fun BookingScreen(
     // Способ по умолчанию — «договоримся»; сумма по умолчанию — из цены СВОЕГО участка (RS-02 Б).
     val payChoices = passengerPayChoices(ride.driverPayMethods)
     var chosenPayMethod by remember(bookingId, initialPayMethod) { mutableStateOf(initialPayMethod) }
-    val payMethod = chosenPayMethod.takeIf { it in payChoices } ?: "negotiate"
+    fun currentPayMethod() = chosenPayMethod.takeIf { it in payChoices } ?: "negotiate"
+    val payMethod = currentPayMethod()
     var payAmountText by rememberBookingPayAmount(ride, bookingId, selectedSeats,
         perSeat = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price)
     // Едет подросток: отметка + взрослый на связи (сервер без него бронь не создаст).
@@ -534,6 +536,14 @@ internal fun BookingScreen(
     )
     val timing = timingForm.timing?.takeIf { it.valid }
     val personalReview = ride.directBookingPolicyV52 && (largeBaggage || routeDetour || boardingAssistance || minorPassenger || forAnother)
+    val baggageFareForm = rememberBookingBaggageForm(
+        bookingBaggageTerms(displayRide, selectedSeats, pickupStop, dropoffStop, meetPickup, meetDropoff, routeDetour, payMethod),
+        detailsSession,
+        canOffer = bookingId == null && onGuestBooking == null && onConfirmBaggageRide != null && ride.directBookingPolicyV52 && largeBaggage,
+        eligible = !forAnother && !boardingAssistance && baggageSeats == 0,
+        segmentReady = segmentReady(displayRide, pickupStop, dropoffStop),
+        enabled = !bookingBusy, isCurrent = ::isBookingDisplayCurrent, currentPayMethod = ::currentPayMethod, stillEligible = { !forAnother },
+    )
     var bookingMode by remember(timing, personalReview) { mutableStateOf(timing?.mode(personalReview)) }
     LaunchedEffect(timing, personalReview) {
         val endsAt = timing?.instantEndsAtMs ?: return@LaunchedEffect
@@ -562,6 +572,7 @@ internal fun BookingScreen(
             requiredContactsReady && travelerReady && !forAnotherDetourBlocked &&
             (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
             (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
+            (!baggageFareForm.selected || baggageFareForm.consent != null && bookingMode == "manual") &&
             canBookSeats(segmentSeats, selectedSeats, bookingBusy) && segmentReady(ride, pickupStop, dropoffStop)))
         else !bookingBusy && (bookingPending || bookingCancelled || canOpenActiveTrip) &&
             !(bookingPending && passengerCancellation?.blocked == true)
@@ -658,6 +669,7 @@ internal fun BookingScreen(
                     onMessage = onMessage,
                     onPrimary = {
                         if (bookingBusy || (bookingId == null && (!primaryEnabled || (!canRepeatOriginal && rideCategoryClosed(ride.category))))) return@BookingDecisionBar
+                        if (bookingId == null && !canRepeatOriginal && !baggageFareForm.selectionCurrent()) return@BookingDecisionBar
                         if (bookingId == null && recovery?.retry != true) {
                             val currentMode = timing?.mode(personalReview)
                             if (currentMode != bookingMode) {
@@ -670,6 +682,9 @@ internal fun BookingScreen(
                                 else showCancelConfirmation = true
                             bookingCancelled -> onFindAnotherRide()
                             onGuestBooking != null -> onGuestBooking(minorPassenger, forAnother, payMethod)
+                            baggageFareForm.selected && !canRepeatOriginal -> baggageFareForm.consent?.let {
+                                onConfirmBaggageRide?.invoke(it, minorPassenger, guardianName.trim(), guardianPhone.trim())
+                            }
                             else -> onConfirmRide(
                                 payMethod,
                                 payAmountText.trim().toIntOrNull(),
@@ -864,6 +879,11 @@ internal fun BookingScreen(
                 item(key = "booking-meeting-$bookingId") {
                     if (isBookingDisplayCurrent() && details.role == "passenger") {
                         currentOwnBookingDetails(details)?.let { fareDetails ->
+                            BaggageFareAgreementCard(fareDetails, detailsSession) {
+                                if (!isBookingDisplayCurrent()) null else currentOwnBookingDetails(currentBookingParentDetails(
+                                    OfflineTripSnapshots.projection(bookingId)?.details, bookingId, ride,
+                                ))
+                            }
                             DetourFareAgreementCard(fareDetails, detailsSession) {
                                 if (!isBookingDisplayCurrent()) null else currentOwnBookingDetails(currentBookingParentDetails(
                                     OfflineTripSnapshots.projection(bookingId)?.details, bookingId, ride,
@@ -914,8 +934,8 @@ internal fun BookingScreen(
                     onAmount = { payAmountText = it },
                     options = payChoices,
                     enabled = !bookingBusy,
-                    showAmount = onGuestBooking == null,
-                    tripRecord = details?.routeDetour == true && bookingId != null,
+                    showAmount = onGuestBooking == null && !baggageFareForm.selected,
+                    tripRecord = (details?.routeDetour == true || details?.baggageSurchargeRequested == true) && bookingId != null,
                 )
             }
             if (!canRepeatOriginal) bookingSeatAndTermsItems(ride, bookingId, details, frontSeat, onFrontSeatChange, canCreateBooking, onGuestBooking != null)
@@ -940,6 +960,9 @@ internal fun BookingScreen(
                 if (!forAnother && (displayRide.travelerCountAvailable || baggageSeats > 0) && recovery?.retry != true) item {
                     BookingCompositionPicker(selectedSeats, baggageSeats, largeBaggage,
                         displayRide.travelerCountAvailable, !bookingBusy, onBaggageSeatsChange)
+                }
+                baggageFareForm.content?.takeIf { recovery?.retry != true }?.let { content ->
+                    item(key = "booking-baggage-surcharge") { content() }
                 }
                 if ((displayRide.boardingAssistanceAvailable || boardingAssistance) &&
                     recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
@@ -2041,6 +2064,9 @@ internal fun ActiveTripContent(
                     it.role == role && (bookingStatus.isBlank() || it.status == bookingStatus)
                 }
                 authorityRevision.let { currentFareDetails() }?.let { fareDetails ->
+                    BaggageFareAgreementCard(fareDetails, tripSession) {
+                        if (showChat || !isTripChatActive()) null else currentFareDetails()
+                    }
                     DetourFareAgreementCard(fareDetails, tripSession) {
                         if (showChat || !isTripChatActive()) null else currentFareDetails()
                     }

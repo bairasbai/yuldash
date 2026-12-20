@@ -50,7 +50,7 @@ async function openBooking(lang, role, status) {
       "/i18n/lang": langMock(lang),
       "/api/bookings": `export const fetchBookingDetails=async()=>({...globalThis.__bk.details});export const CANCEL_REASONS=[];export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
       "/components/AgreedDetourReport": `export default "AgreedDetourReport";`,
-      "/api/client": `export class ApiError extends Error{};export const getSessionGeneration=()=>"A";`,
+      "/api/client": `export class ApiError extends Error{};export const getSessionGeneration=()=>"A",getAccountSession=()=>null;`,
       "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
       "/AlertDialog": `export default "AlertDialog";`,
       "/utils/bookingCommandStore": passengerDecisionStoreStub,

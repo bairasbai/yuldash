@@ -29,6 +29,7 @@ export interface PublicBookingSelection {
   boardingAssistance?: true;
   travelerCount?: number;
   baggageSeats?: number;
+  baggageSurchargeRubles?: number;
 }
 export interface BookingCommand extends CommandSlot {
   rideId: number;
@@ -39,6 +40,7 @@ export interface BookingCommand extends CommandSlot {
   forAnother?: true;
   boardingAssistance?: true;
   withTravelerCount?: true;
+  withBaggageSurcharge?: true;
   publicSelection?: PublicBookingSelection;
 }
 export interface RidePublication extends CommandSlot {
@@ -128,6 +130,7 @@ export function reserveBookingCommand(
   forAnother = false, publicSelection?: PublicBookingSelection, boardingAssistance = false, withTravelerCount = false,
   expectedMode?: BookingMode,
   expectedCodriverVersion?: number,
+  withBaggageSurcharge = false,
 ): Promise<Reservation> {
   return transaction<Reservation>(owner, rows => {
     const prior = rows.find(row => row.rideId === rideId);
@@ -148,6 +151,7 @@ export function reserveBookingCommand(
       ...(forAnother ? { forAnother: true as const } : {}),
       ...(boardingAssistance ? { boardingAssistance: true as const } : {}),
       ...(withTravelerCount ? { withTravelerCount: true as const } : {}),
+      ...(withBaggageSurcharge ? { withBaggageSurcharge: true as const } : {}),
       ...(publicSelection ? { publicSelection } : {}),
     };
     updated.push(command);
@@ -282,7 +286,7 @@ export function releaseRideSeries(owner: BookingCommandOwner, series: RideSeries
 
 
 export type PassengerBookingDecisionAction = "passenger_cancel" | "passenger_cancel_shortfall" | "passenger_shortfall_junction";
-export type DriverBookingDecisionAction = "confirm" | "confirm_assisted" | "decline";
+export type DriverBookingDecisionAction = "confirm" | "confirm_assisted" | "confirm_baggage_surcharge" | "decline";
 export type BookingDecisionAction = DriverBookingDecisionAction | PassengerBookingDecisionAction;
 
 export function isPassengerBookingDecision(action: BookingDecisionAction): action is PassengerBookingDecisionAction {

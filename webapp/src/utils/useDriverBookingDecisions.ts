@@ -81,6 +81,7 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     if (error instanceof BookingDecisionProblem) {
       switch (error.kind) {
         case "changed": return appText("Статус брони изменился. Проверь список.", "Бронь торошо үҙгәрҙе. Исемлекте тикшер.");
+        case "unsupported": return appText("Подтверждение доплаты сейчас недоступно.", "Өҫтәмә хаҡты раҫлау әлегә мөмкин түгел.");
         case "expired": return appText("Срок повтора истёк. Проверь или закрой запрос.", "Ҡабатлау ваҡыты үтте. Һорауҙы тикшер йәки яп.");
         case "pending": return appText("Ответ потерялся. Проверь решение.", "Яуап юғалды. Ҡарарҙы тикшер.");
       }
@@ -128,8 +129,8 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     note: sameOwner ? noticeMessage(notice) : "",
     loadError: sameOwner && loadError,
     retryLoad: () => setReload(n => n + 1),
-    answer: (id: number, action: DriverBookingDecisionAction) =>
-      run((o, signal) => decideDriverBooking(o, id, action, signal)),
+    answer: (id: number, action: DriverBookingDecisionAction, baggageVersion?: string) =>
+      run((o, signal) => decideDriverBooking(o, id, action, signal, baggageVersion)),
     check: (decision: BookingDecision, close = false) => run((o, signal) => checkDriverDecision(o, decision, close, signal)),
     repeat: (decision: BookingDecision) => run((o, signal) => repeatDriverDecision(o, decision, signal)),
   };

@@ -382,7 +382,7 @@ async function openBooking(details) {
       "/i18n/lang": langMock("ru"),
       "/api/bookings": `export const fetchBookingDetails=async()=>(${JSON.stringify(details)});export const cancelBooking=async()=>({});export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
       "/components/AgreedDetourReport": `export default "AgreedDetourReport";`,
-      "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"fixture";`,
+      "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"fixture",getAccountSession=()=>null;`,
       "/booking/OwnBookingsProvider": `export const useRefreshOwnBookings=()=>()=>{};`,
     },
   });

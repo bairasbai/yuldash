@@ -36,6 +36,7 @@ import { PassengerDetourActions } from "../components/PassengerDetourActions";
 import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
 import { JointDetourCapActions } from "../components/JointDetourCapActions";
 import { DetourFareAgreement } from "../components/DetourFareAgreement";
+import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
 import { DriverDetourRefusal } from "../components/DriverDetourRefusal";
@@ -216,6 +217,8 @@ export default function ActiveTripScreen() {
   const allowedPayMethods = [...(driverPayMethods?.length ? driverPayMethods : ["cash", "sbp"] as const), "negotiate"] as const;
   const payMethodChanged = payMethod !== details?.pay_method;
   const payDraftSupported = !payMethodChanged || allowedPayMethods.includes(payMethod);
+  const baggageFareRequested = details?.baggage_surcharge_requested === true;
+  const payTripRecord = details?.route_detour === true || baggageFareRequested;
   const [payBusy, setPayBusy] = useState(false);
   const [payNote, setPayNote] = useState("");
   const tripRef = useRef<TripState | null>(null);
@@ -334,6 +337,7 @@ export default function ActiveTripScreen() {
       const fresh = await fetchBookingDetails(bookingId, detailsLifetime.current?.signal, true);
       if (request !== detailsRequest.current || currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration || boardingSeq !== boardingSeqRef.current) return;
       applyBookingDetails(fresh);
+      return rawDetailsRef.current === fresh;
     } catch {
       /* Оставляем последний честный снимок; следующий редкий тик повторит. */
     } finally {
@@ -633,14 +637,22 @@ export default function ActiveTripScreen() {
 
   /** Записать, как договорились платить. Это не платёж — только запись для обеих сторон. */
   async function savePay() {
-    if (payBusy || !payDraftSupported) return;
+    const current = () => currentBookingIdRef.current === bookingId && getSessionGeneration() === sessionGeneration;
+    if (payBusy || !payDraftSupported || !current()) return;
     setPayBusy(true);
     setPayNote("");
     const submittedDraft = payDraft;
     try {
-      const amount = payAmount.trim() ? Math.max(0, Math.round(Number(payAmount))) : null;
+      const fixedAmount = baggageFareRequested || rawDetailsRef.current?.baggage_surcharge_requested === true;
+      if (fixedAmount && !payMethodChanged) {
+        const verified = await syncBookingDetails(true);
+        if (current()) setPayNote(verified ? appText("Запись проверена.", "Яҙма тикшерелде.")
+          : appText("Не удалось проверить запись. Попробуй ещё раз.", "Яҙманы тикшереп булманы. Тағы ҡабатлап ҡара."));
+        return;
+      }
+      const amount = fixedAmount ? undefined : payAmount.trim() ? Math.max(0, Math.round(Number(payAmount))) : null;
       const agreement = await setPayAgreement(bookingId, payMethodChanged ? payMethod : undefined, amount);
-      if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+      if (!current()) return;
       setPayDraft((current) => acceptPaymentDraft(current, submittedDraft, agreement));
       lastDetailsAtRef.current = Date.now();
       setDetails((current) =>
@@ -650,9 +662,9 @@ export default function ActiveTripScreen() {
       );
       setPayNote(appText("Записали. Вторая сторона это видит.", "Яҙҙыҡ. Икенсе яҡ быны күрә."));
     } catch (e) {
-      if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+      if (!current()) return;
       if (e instanceof ApiError && e.code === "pay_method_not_accepted") await syncBookingDetails();
-      if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+      if (!current()) return;
       setPayNote(
         e instanceof ApiError && e.message
           ? e.message
@@ -1021,7 +1033,7 @@ export default function ActiveTripScreen() {
           </div>
         )}
         <div className="info-row">
-          <span className="info-row__k">{details.route_detour
+          <span className="info-row__k">{payTripRecord
             ? appText("Запись об оплате", "Түләү яҙмаһы")
             : appText("Оплата", "Түләү")}</span>
           <span className="info-row__v">
@@ -1130,12 +1142,17 @@ export default function ActiveTripScreen() {
           showFixedShares={st === "confirmed" && !trip?.driver_phase && !(trip?.onboard_at || details.onboard_at)}
           canCheckCurrent={details.route_detour === true} />}
 
-      {active && user?.id && (!trip || details.role === trip.role) &&
+      {active && user?.id && !baggageFareRequested && (!trip || details.role === trip.role) &&
         <DetourFareAgreement
           key={JSON.stringify([sessionGeneration, bookingId, user.id, details.role, st, details.meeting_version, details.pay_method])}
           bookingId={bookingId} userId={user.id} generation={sessionGeneration} role={details.role}
           expected={details.route_detour === true}
           beforeBoarding={st === "confirmed" && !(trip?.onboard_at || details.onboard_at)} />}
+
+      {active && user?.id && baggageFareRequested && (!trip || details.role === trip.role) &&
+        <BaggageFareAgreement key={JSON.stringify([sessionGeneration, bookingId, user.id, details.role, st, details.meeting_version, details.pay_method])}
+          bookingId={bookingId} owner={{ userId: user.id, generation: sessionGeneration }} role={details.role}
+          phase={st === "confirmed" && !(trip?.onboard_at || details.onboard_at) ? "confirmed" : "history"} />}
 
       {details.role === "passenger" && trip?.status === "onboard" && <PassengerBoardingUndo key={bookingId} bookingId={bookingId} terms={trip} onChanged={applyBoarding} />}
 
@@ -1152,7 +1169,7 @@ export default function ActiveTripScreen() {
       {active && (
         <div className="act-card">
           <div className="act-card__title">
-            <IconWallet size={18} /> {details.route_detour
+            <IconWallet size={18} /> {payTripRecord
               ? appText("Запись об оплате", "Түләү яҙмаһы")
               : appText("Как договорились платить", "Түләү тураһында нисек килештек")}
           </div>
@@ -1178,7 +1195,7 @@ export default function ActiveTripScreen() {
               </button>
             ))}
           </div>
-          <label className="field" style={{ marginTop: 10 }}>
+          {!baggageFareRequested && <label className="field" style={{ marginTop: 10 }}>
             <span className="field__label">{details.route_detour
               ? appText("Сумма в записи, ₽ (необязательно)", "Яҙмалағы сумма, ₽ (мотлаҡ түгел)")
               : appText("Сумма, ₽ (необязательно)", "Сумма, ₽ (мотлаҡ түгел)")}</span>
@@ -1194,7 +1211,7 @@ export default function ActiveTripScreen() {
               }}
               placeholder={String(details.pay_amount ?? details.price ?? "")}
             />
-          </label>
+          </label>}
           <button
             type="button"
             className="btn-soft"
@@ -1204,7 +1221,9 @@ export default function ActiveTripScreen() {
           >
             {payBusy
               ? appText("Сохраняем…", "Һаҡлайбыҙ…")
-              : details.route_detour
+              : baggageFareRequested && !payMethodChanged
+                ? appText("Проверить запись", "Яҙманы тикшерергә")
+              : payTripRecord
                 ? appText("Сохранить запись", "Яҙманы һаҡларға")
                 : appText("Записать договорённость", "Килешеүҙе яҙып ҡуйыу")}
           </button>

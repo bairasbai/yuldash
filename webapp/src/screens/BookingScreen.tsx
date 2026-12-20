@@ -15,7 +15,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { getSessionGeneration } from "../api/client";
+import { getAccountSession, getSessionGeneration } from "../api/client";
+import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
 import {
   fetchBookingDetails,
   fetchTripState,
@@ -329,6 +330,9 @@ export default function BookingScreen() {
           {d.boarding_assistance && (
             <p className="sheet__note">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
           )}
+          {d.role === "passenger" && d.status === "pending" && d.baggage_surcharge_requested === true &&
+            <BaggageFareAgreement bookingId={bookingId} owner={getAccountSession()} role="passenger" phase="pending"
+              key={JSON.stringify([generation, bookingId, d.meeting_version])} blocked={cancelling} />}
           {d.role === "passenger" && d.status === "pending" && d.manual_request_expires_at && (
             <p role="status" className="sheet__note">
               {appText("Место будет за тобой после подтверждения водителя.",
