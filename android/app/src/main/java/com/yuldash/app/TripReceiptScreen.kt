@@ -162,6 +162,7 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
     val shFare = appText("Согласованная сумма", "Килешелгән сумма")
     val shPastFare = appText("Прежняя согласованная сумма", "Элекке килешелгән сумма")
     val recordedAmountLabel = appText("Сумма в записи о поездке", "Сәфәр яҙмаһындағы сумма")
+    val recordedAmount = if (r.amount > 0) fareAmount(r.amount.toLong()) else appText("Договорная", "Килешеү буйынса")
     val shDriver = appText("Водитель", "Йөрөтөүсе")
     val fare = r.detourFareAgreement
     val shareText = buildString {
@@ -172,7 +173,7 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
             appendLine("$shAmount: ${r.amount} ₽ · $payLabel")
         } else {
             val fareLabel = if (fare.current) shFare else shPastFare
-            appendLine("$recordedAmountLabel · ${fareAmount(r.amount.toLong())}")
+            appendLine("$recordedAmountLabel · $recordedAmount")
             appendLine("$fareLabel: ${fareAmount(fare.fare.totalRubles)}")
         }
         if (r.driverName.isNotBlank()) appendLine("$shDriver: ${r.driverName}")
@@ -206,7 +207,7 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
                             Text("${r.amount} ₽", color = CanonText, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                         } else {
                             Text(recordedAmountLabel, color = CanonMutedStrong, style = CanonCaption)
-                            Text(fareAmount(r.amount.toLong()), color = CanonText, style = CanonBodyStrong)
+                            Text(recordedAmount, color = CanonText, style = CanonBodyStrong)
                         }
                     }
                     if (r.paid && !bankReplacesDirect) {
