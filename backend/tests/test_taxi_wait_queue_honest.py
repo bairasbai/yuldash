@@ -32,7 +32,7 @@ import pytest
 from sqlmodel import Session, select
 
 from app import instant_service as isv
-from app import taxi_worker
+from app import pricing, services, taxi_worker
 from app.db import engine
 from app.models import InstantOrder, InstantOrderStatus as S
 from app.timeutil import utcnow
@@ -92,13 +92,13 @@ def _dispatched_drivers(passenger_id: int) -> set:
                 if o.status in (S.offered, S.accepted, S.arriving, S.onboard)} - {None}
 
 
-def _driver_online(client, user_factory, name):
-    """Водитель на линии рядом с точкой подачи."""
+def _driver_online(client, user_factory, name, *, at=ORIG):
+    """Водитель на линии, по умолчанию рядом с точкой подачи."""
     from app.models import UserRole
     d = user_factory(name, role=UserRole.driver)
     assert client.post("/driver/online", headers=d["auth"], json={"online": True}).status_code == 200
     assert client.post("/instant/presence", headers=d["auth"],
-                       json={"lat": ORIG[0], "lng": ORIG[1]}).status_code == 200
+                       json={"lat": at[0], "lng": at[1]}).status_code == 200
     return d
 
 
@@ -218,3 +218,57 @@ def test_wait_queue_survives_until_time_is_up(client, user_factory, fake_redis):
     with Session(engine) as s:
         o = s.get(InstantOrder, oid)
         assert o.status == S.expired and o.wait_until is None
+
+
+def test_pickup_notice_opened_late_anchors_free_cancel_to_assignment(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    """Пассажир читает уведомление без пуша уже после прибытия водителя."""
+    pushes = []
+    monkeypatch.setattr(services, "_is_quiet_hour", lambda: True)
+    monkeypatch.setattr(services, "send_push", lambda s, uid, title, body, *args, **kw: pushes.append(title))
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35, 30))
+    pax = user_factory("PendingNoticePax")
+    oid = _order_in_queue(client, pax)
+    path = f"/instant/orders/{oid}"
+    waiting = client.get(path, headers=pax["auth"])
+    assert waiting.status_code == 200
+    before = waiting.json()
+    assert before["pickup_pending"] and before["pickup_fee_kop"] == 0
+
+    d = _driver_online(client, user_factory, "PendingNoticeDrv", at=(ORIG[0] + 0.081, ORIG[1]))
+    _let_worker_retry(oid)
+    with Session(engine) as s:
+        assert oid in taxi_worker.retry_waiting_orders(s)
+    accept = client.post(f"{path}/accept", headers=d["auth"])
+    assert accept.status_code == 200, accept.text
+    assigned = accept.json()
+    extra = assigned["pickup_fee_kop"]
+    assert extra > 0 and not assigned["pickup_pending"]
+    assert assigned["price_estimate"] == before["price_estimate"] + extra // 100
+
+    with Session(engine) as s:
+        accepted_at = s.get(InstantOrder, oid).accepted_at
+    minutes = isv.settings.cancel_free_minutes
+    later = accepted_at + timedelta(minutes=minutes, seconds=1)
+    monkeypatch.setattr(isv, "utcnow", lambda: later)
+    on_way = client.get(path, headers=pax["auth"])
+    assert on_way.status_code == 200 and on_way.json()["cancel_fee_now_kop"] == 0
+    arrived = client.post(f"{path}/arrived", headers=d["auth"])
+    assert arrived.status_code == 200, arrived.text
+    current = client.get(path, headers=pax["auth"])
+    assert current.status_code == 200 and current.json()["cancel_fee_now_kop"] > 0
+    assert current.json()["price_estimate"] == assigned["price_estimate"]
+
+    inbox = client.get("/notifications", headers=pax["auth"])
+    assert inbox.status_code == 200
+    notes = [n for n in inbox.json()["items"]
+             if n["ref_kind"] == "instant" and n["ref_id"] == oid
+             and n["title_ru"] == "Машина едет издалека"]
+    assert len(notes) == 1 and notes[0]["title_ru"] not in pushes
+    ru, ba = notes[0]["body_ru"], notes[0]["body_ba"]
+    assert f"{extra // 100} ₽" in ru and f"{extra // 100} һум" in ba
+    assert f"{minutes} мин после назначения водителя" in ru
+    assert f"тәғәйенләнгәндән һуң тәүге {minutes} минутта" in ba.lower()
+    assert "Условия отмены смотри в заказе" in ru
+    assert "Кире алыу шарттарын заказда ҡара" in ba
