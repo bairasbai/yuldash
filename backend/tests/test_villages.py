@@ -7,6 +7,9 @@
 
 DB-мутирующие тесты идут в СВОЁЙ in-memory БД (isolated), чтобы не засорять общий сид.
 """
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -423,3 +426,49 @@ def test_city_districts_keeps_last_good_map_until_valid_replacement(monkeypatch,
     replacement.write_text('{"Пример": "Другой район"}', encoding="utf-8")
     replacement.replace(path)
     assert geo._city_districts() == {"Пример": "Другой район"}
+
+
+@pytest.mark.parametrize("newer_finishes_first", [True, False])
+def test_city_districts_keeps_newer_map_regardless_of_read_order(monkeypatch, tmp_path, newer_finishes_first):
+    path = tmp_path / "city_districts.json"
+    old_text = '{"Пример": "Старый район"}'
+    new_text = '{"Пример": "Новый уточнённый район"}'
+    old_read, new_read = Event(), Event()
+    finish_old, finish_new = Event(), Event()
+    read_text = type(path).read_text
+
+    def hold_reads(source, **kwargs):
+        text = read_text(source, **kwargs)
+        if source == path and text == old_text:
+            old_read.set()
+            assert finish_old.wait(5)
+        if source == path and text == new_text:
+            new_read.set()
+            assert finish_new.wait(5)
+        return text
+
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_JSON", path)
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_CACHE", None)
+    monkeypatch.setattr(type(path), "read_text", hold_reads)
+    path.write_text(old_text, encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=2) as readers:
+        older = readers.submit(geo._city_districts)
+        try:
+            assert old_read.wait(5)
+            path.write_text(new_text, encoding="utf-8")
+            newer = readers.submit(geo._city_districts)
+            assert new_read.wait(5)
+            path.write_text("{", encoding="utf-8")
+            if newer_finishes_first:
+                finish_new.set()
+                assert newer.result(timeout=5) == {"Пример": "Новый уточнённый район"}
+            else:
+                finish_old.set()
+                assert older.result(timeout=5) == {"Пример": "Старый район"}
+        finally:
+            finish_old.set()
+            finish_new.set()
+        older.result(timeout=5)
+        assert newer.result(timeout=5) == {"Пример": "Новый уточнённый район"}
+
+    assert geo._city_districts() == {"Пример": "Новый уточнённый район"}
