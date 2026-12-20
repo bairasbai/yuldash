@@ -91,6 +91,8 @@ internal object SearchHistory {
     }
 }
 
+internal enum class SearchHistoryChange { Applied, Unavailable, Stale }
+
 /** The guest owns only in-memory rows. Signed-in rows match the same durable login scope. */
 internal class NearbySearchHistoryState(private val context: Context, private val generation: Long) {
     private val signedIn = ApiClient.isCurrentSession(generation)
@@ -121,32 +123,58 @@ internal class NearbySearchHistoryState(private val context: Context, private va
 
     fun repeat(key: String, apply: (SearchRoute) -> Unit) {
         access { owner ->
-            val previous = if (owner == null) entries else read(owner)
+            val raw = runCatching { owner?.let { store.getString(SearchHistory.KEY, null) } }
+                .getOrElse { return@access }
+            val previous = if (owner == null) entries else SearchHistory.decode(raw, owner)
             val route = previous.firstOrNull { it.route.key == key }?.route ?: return@access
-            save(owner, SearchHistory.record(previous, route, System.currentTimeMillis(), refine = false))
+            save(owner, raw, SearchHistory.record(previous, route, System.currentTimeMillis(), refine = false))
             apply(route)
         }
     }
 
     private fun read(owner: String) = runCatching { SearchHistory.decode(store.getString(SearchHistory.KEY, null), owner) }.getOrDefault(emptyList())
 
-    private fun change(edit: (List<SearchHistoryEntry>) -> List<SearchHistoryEntry>) {
+    private fun change(edit: (List<SearchHistoryEntry>) -> List<SearchHistoryEntry>): SearchHistoryChange {
+        var result = SearchHistoryChange.Stale
         access { owner ->
-            val previous = if (owner == null) entries else read(owner)
+            val raw = runCatching { owner?.let { store.getString(SearchHistory.KEY, null) } }.getOrElse {
+                result = SearchHistoryChange.Unavailable
+                return@access
+            }
+            val previous = if (owner == null) entries else SearchHistory.decode(raw, owner)
             val next = edit(previous)
-            if (next !== previous) save(owner, next)
+            result = if (next == previous) {
+                publish(next)
+                SearchHistoryChange.Applied
+            } else {
+                save(owner, raw, next)
+            }
         }
+        return result
     }
 
-    private fun save(owner: String?, rows: List<SearchHistoryEntry>) {
-        if (owner == null || runCatching {
-            val edit = store.edit()
-            if (rows.isEmpty()) edit.remove(SearchHistory.KEY) else edit.putString(SearchHistory.KEY, SearchHistory.encode(owner, rows))
-            edit.commit()
-        }.getOrDefault(false)) {
-            entries = rows
-            if (rows.isNotEmpty()) showHistoryChip = true
+    private fun save(owner: String?, previousRaw: String?, rows: List<SearchHistoryEntry>): SearchHistoryChange {
+        if (owner != null) {
+            val nextRaw = rows.takeIf { it.isNotEmpty() }?.let { SearchHistory.encode(owner, it) }
+            if (!write(nextRaw)) {
+                // SharedPreferences меняет память до того, как commit сообщает результат записи.
+                write(previousRaw)
+                return SearchHistoryChange.Unavailable
+            }
         }
+        publish(rows)
+        return SearchHistoryChange.Applied
+    }
+
+    private fun write(raw: String?): Boolean = runCatching {
+        val edit = store.edit()
+        if (raw == null) edit.remove(SearchHistory.KEY) else edit.putString(SearchHistory.KEY, raw)
+        edit.commit()
+    }.getOrDefault(false)
+
+    private fun publish(rows: List<SearchHistoryEntry>) {
+        entries = rows
+        if (rows.isNotEmpty()) showHistoryChip = true
     }
 
     private fun access(action: (String?) -> Unit) {

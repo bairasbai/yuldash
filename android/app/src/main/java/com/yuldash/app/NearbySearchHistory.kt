@@ -28,7 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
@@ -53,6 +55,8 @@ internal fun NearbySearchHistory(
         exit = fadeOut(tween(CanonMotion.QUICK)),
     ) {
         var confirm by remember(history) { mutableStateOf(false) }
+        var removeError by remember(history) { mutableStateOf(false) }
+        var clearError by remember(history) { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
             Text(appText("Недавно искали", "Күптән түгел эҙләнеләр"), color = CanonText, style = CanonBodyStrong)
             rows.forEachIndexed { index, entry ->
@@ -85,9 +89,20 @@ internal fun NearbySearchHistory(
                                 Text(name, color = CanonText, style = CanonBody, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(CanonSpace.md))
                             }
-                            IconButton(onClick = { history.remove(route.key); leaving = index to entry }, enabled = leaving == null, modifier = Modifier.sizeIn(
-                                minWidth = CanonSpace.huge, minHeight = CanonSpace.huge,
-                            )) {
+                            IconButton(
+                                onClick = {
+                                    when (history.remove(route.key)) {
+                                        SearchHistoryChange.Applied -> {
+                                            removeError = false
+                                            leaving = index to entry
+                                        }
+                                        SearchHistoryChange.Unavailable -> removeError = true
+                                        SearchHistoryChange.Stale -> Unit
+                                    }
+                                },
+                                enabled = leaving == null,
+                                modifier = Modifier.sizeIn(minWidth = CanonSpace.huge, minHeight = CanonSpace.huge),
+                            ) {
                                 Icon(Icons.Default.DeleteOutline, appText("Удалить из истории: $name", "Тарихтан юйырға: $name"),
                                     tint = CanonText)
                             }
@@ -95,16 +110,49 @@ internal fun NearbySearchHistory(
                     }
                 }
             }
-            TextButton(onClick = { confirm = true }, enabled = leaving == null, modifier = Modifier.heightIn(min = CanonSpace.huge)) {
+            if (removeError) {
+                Text(
+                    appText("Не удалось удалить запись из истории. Попробуй ещё раз.",
+                        "Тарихтағы яҙманы юйып булманы. Тағы бер ҡабатла."),
+                    color = CanonRed, style = CanonCaption,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            TextButton(
+                onClick = { clearError = false; confirm = true },
+                enabled = leaving == null,
+                modifier = Modifier.heightIn(min = CanonSpace.huge),
+            ) {
                 Text(appText("Очистить историю", "Тарихты таҙартыу"))
             }
         }
         if (confirm) AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text(appText("Очистить историю поиска?", "Эҙләү тарихын таҙартырғамы?"), style = CanonTitle) },
-            text = { Text(appText("Сохранённые адреса и подписки останутся.", "Һаҡланған адрестар һәм яҙылыуҙар ҡаласаҡ."), style = CanonBody) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+                    Text(appText("Сохранённые адреса и подписки останутся.", "Һаҡланған адрестар һәм яҙылыуҙар ҡаласаҡ."), style = CanonBody)
+                    if (clearError) {
+                        Text(
+                            appText("Не удалось очистить историю. Попробуй ещё раз.",
+                                "Эҙләү тарихын таҙартып булманы. Тағы бер ҡабатла."),
+                            color = CanonRed, style = CanonCaption,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { history.clear(); confirm = false }) { Text(appText("Очистить", "Таҙартыу")) }
+                TextButton(onClick = {
+                    when (history.clear()) {
+                        SearchHistoryChange.Applied -> {
+                            removeError = false
+                            confirm = false
+                        }
+                        SearchHistoryChange.Unavailable -> clearError = true
+                        SearchHistoryChange.Stale -> Unit
+                    }
+                }) { Text(appText("Очистить", "Таҙартыу")) }
             },
             dismissButton = {
                 TextButton(onClick = { confirm = false }) { Text(appText("Оставить", "Ҡалдырыу")) }

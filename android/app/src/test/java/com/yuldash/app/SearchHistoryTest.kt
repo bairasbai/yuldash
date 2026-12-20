@@ -1,9 +1,12 @@
 package com.yuldash.app
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.FilterCity
+import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.TripPassAuthorityFixture
 import org.junit.After
@@ -95,8 +98,8 @@ class SearchHistoryTest {
         next.record(partial)
         val current = disk.getString(SearchHistory.KEY, null)
         restored.record(route)
-        restored.remove(partial.key)
-        restored.clear()
+        assertEquals(SearchHistoryChange.Stale, restored.remove(partial.key))
+        assertEquals(SearchHistoryChange.Stale, restored.clear())
         var applied = false
         restored.repeat(route.key) { applied = true }
         assertFalse(applied)
@@ -111,5 +114,52 @@ class SearchHistoryTest {
         loggedOut.load()
         assertFalse(loggedOut.showHistoryChip)
         assertTrue(loggedOut.entries.isEmpty())
+    }
+
+    @Test fun failedClearRestoresMemoryAndDiskBeforeOneRowIsRemoved() {
+        val prefs = MemoryDiskPreferences()
+        val (state, owner) = historyWithTwoRows(prefs)
+        val before = prefs.getString(SearchHistory.KEY, null)
+        prefs.failRemovalOf = SearchHistory.KEY
+
+        assertEquals(SearchHistoryChange.Unavailable, state.clear())
+        assertEquals(listOf(partial, route), state.entries.map { it.route })
+        assertEquals(before, prefs.getString(SearchHistory.KEY, null))
+        assertEquals(before, prefs.restarted().getString(SearchHistory.KEY, null))
+
+        prefs.failRemovalOf = null
+        assertEquals(SearchHistoryChange.Applied, state.remove(route.key))
+        assertEquals(listOf(partial), state.entries.map { it.route })
+        val restarted = prefs.restarted().getString(SearchHistory.KEY, null)
+        assertEquals(listOf(partial), SearchHistory.decode(restarted, owner).map { it.route })
+    }
+
+    @Test fun failedRemovalPreservesBothRowsAndCanBeRetried() {
+        val prefs = MemoryDiskPreferences()
+        val (state, owner) = historyWithTwoRows(prefs)
+        val before = prefs.getString(SearchHistory.KEY, null)
+        prefs.failWriteOf = SearchHistory.KEY
+
+        assertEquals(SearchHistoryChange.Unavailable, state.remove(partial.key))
+        assertEquals(listOf(partial, route), state.entries.map { it.route })
+        assertEquals(before, prefs.getString(SearchHistory.KEY, null))
+        assertEquals(before, prefs.restarted().getString(SearchHistory.KEY, null))
+
+        prefs.failWriteOf = null
+        assertEquals(SearchHistoryChange.Applied, state.remove(partial.key))
+        val restarted = prefs.restarted().getString(SearchHistory.KEY, null)
+        assertEquals(listOf(route), SearchHistory.decode(restarted, owner).map { it.route })
+    }
+
+    private fun historyWithTwoRows(prefs: SharedPreferences): Pair<NearbySearchHistoryState, String> {
+        ApiClient.saveToken(TripPassAuthorityFixture.jwt(7))
+        val isolated = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                if (name == SearchHistory.PREFS) prefs else super.getSharedPreferences(name, mode)
+        }
+        val state = NearbySearchHistoryState(isolated, ApiClient.queueSessionGeneration())
+        state.record(route)
+        state.record(partial, refine = false)
+        return state to requireNotNull(OfflineTripSnapshots.currentOwner()).scope
     }
 }
