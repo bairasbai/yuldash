@@ -26,6 +26,7 @@
 даже если свободный водитель стоит в ста метрах.
 """
 from datetime import timedelta
+from uuid import uuid4
 
 import fakeredis
 import pytest
@@ -173,6 +174,37 @@ def test_new_order_replaces_the_queued_one(client, user_factory, fake_redis):
     assert len(alive) == 1, f"у одного пассажира сразу несколько живых заказов: {alive}"
     drivers = _dispatched_drivers(pax["id"])
     assert len(drivers) <= 1, f"к одному пассажиру отправлено двое водителей: {drivers}"
+
+
+def test_worker_rechecks_wait_queue_after_versioned_replacement(client, user_factory, fake_redis, monkeypatch):
+    passenger = user_factory("ОчередьПараллельно")
+    old_order_id = _order_in_queue(client, passenger)
+    _let_worker_retry(old_order_id)
+    _driver_online(client, user_factory, "ДубльВоркер1")
+    _driver_online(client, user_factory, "ДубльВоркер2")
+    start_matching = isv.start_matching
+    replacement_ids = []
+
+    def create_between_selection_and_update(session, order, *args, **kwargs):
+        if order.id == old_order_id:
+            response = client.post("/instant/orders/attempt/v1", headers=passenger["auth"],
+                                   json={**_order_body(), "request_key": str(uuid4())})
+            assert response.status_code == 200, response.text
+            assert response.json()["status"] == "offered"
+            replacement_ids.append(response.json()["id"])
+        return start_matching(session, order, *args, **kwargs)
+
+    monkeypatch.setattr(isv, "start_matching", create_between_selection_and_update)
+    with Session(engine) as session:
+        retried = taxi_worker.retry_waiting_orders(session)
+
+    assert len(replacement_ids) == 1
+    assert _alive_orders(passenger["id"]) == replacement_ids
+    assert len(_dispatched_drivers(passenger["id"])) == 1
+    assert old_order_id not in retried
+    with Session(engine) as session:
+        old_order = session.get(InstantOrder, old_order_id)
+        assert old_order.status == S.expired and old_order.wait_until is None and not old_order.retry_count
 
 
 # ============== 3. Очередь не должна умирать молча ==============

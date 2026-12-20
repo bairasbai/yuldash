@@ -591,7 +591,7 @@ export default function InstantDriverTripScreen() {
   }
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed"; // второй тап на медленной сети — не второй заказ
+    if (!offer || offer.price_consent_waiting || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed";
     pendingAccept.current = true;
     setAcceptNote("");
     setEndedNote("");
@@ -608,6 +608,12 @@ export default function InstantDriverTripScreen() {
       // Успешное назначение выше действительно и после смены карточки, ошибка — только для своей.
       if (offerPoll.current.lastNew !== startedFor) return "closed";
       const st = e instanceof ApiError ? e.status : -1;
+      if (e instanceof ApiError && st === 409 && e.code === "price_consent_required") {
+        if (offerPoll.current.visible !== offerWindow(offer)) return "closed";
+        offerPoll.current.applied = offerPoll.current.requested;
+        setOffer({ ...offer, price_consent_waiting: true });
+        return "retry";
+      }
       if (e instanceof ApiError && st === 503 && e.code === "pickup_position_unavailable") {
         setAcceptNote(appText("Обнови геопозицию и попробуй ещё раз.", "Урыныңды яңырт та ҡабатлап ҡара."));
         return offerPoll.current.visible ? "retry" : "closed";
@@ -1303,7 +1309,7 @@ function OfferOverlay({
   const remaining = Math.max(0, exp - now);
   const stopCount = Array.isArray(order.stops) ? order.stops.length : 0;
   const secondsLeft = remaining <= 0 ? 0 : Math.ceil(remaining / 1000);
-  const canAccept = remaining > 0;
+  const canAccept = remaining > 0 && !order.price_consent_waiting;
   const progress = Math.min(1, Math.max(0, remaining / windowRef.current.ms));
 
   const beginAccept = () => {
@@ -1507,7 +1513,11 @@ function OfferOverlay({
           )}
 
           {/* Не взяли и не поняли почему — худшее, что может быть за рулём. Говорим прямо. */}
-          {note && (
+          {order.price_consent_waiting && <p className="toffer__note" role="status">
+            {appText("Ждём согласия пассажира с ценой. Когда кнопка станет доступна, нажми «Принять» ещё раз.",
+              "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Төймә асылғас, «Ҡабул итеү»гә тағы баҫ.")}
+          </p>}
+          {note && !order.price_consent_waiting && (
             <p ref={noteRef} tabIndex={-1} className="toffer__note" role="status"
               style={{ padding: "var(--space-xs) var(--space-sm)" }}>{note}</p>
           )}

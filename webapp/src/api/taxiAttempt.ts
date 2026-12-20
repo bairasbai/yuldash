@@ -122,8 +122,8 @@ export async function createInstantOrder(body: OrderInput): Promise<InstantOrder
     await reserve(owner, key);
     check(owner);
     try {
-      const order = validate(await apiPost<InstantOrder>("/instant/orders/attempt/v1",
-        { ...body, request_key: key }, { _generation: owner.generation }), owner);
+      const order = validate(await apiPost<InstantOrder>("/instant/orders/attempt/v2",
+        { ...body, request_key: key }, { _generation: owner.generation, oneShot: true }), owner);
       deliveries.set(order, { owner, key });
       return order;
     } catch (failure) {

@@ -31,7 +31,7 @@ from . import compensation as comp_mod
 from . import class_rollout
 from . import pricing
 from .livepos import livepos_get
-from . import promo_ride
+from . import promo_ride, taxi_consent
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
     InstantOrderStatus as S, Notification, OfferDecline, Tariff, TripShare, TrustedContact, User,
@@ -1939,6 +1939,7 @@ def apply_destination(session: Session, order: InstantOrder, new_to: tuple, to_t
     # Новый адрес — новое подтверждение. Прошлое «Понял» относилось к прошлому адресу.
     order.destination_ack_at = None
     _clear_pending_destination(order)
+    order.promo_discount_kop = promo_ride.cap_for_price(order.promo_discount_kop, promo_ride.discountable_rub(order))
     session.add(order)
     session.commit()
     session.refresh(order)
@@ -1962,6 +1963,8 @@ def apply_waypoints(session: Session, order: InstantOrder, points: list[dict],
     order.destination_changed_at = now
     # Маршрут изменился — прежнее «Понял» относилось к прежнему маршруту.
     order.destination_ack_at = None
+    _clear_pending_destination(order)
+    order.promo_discount_kop = promo_ride.cap_for_price(order.promo_discount_kop, promo_ride.discountable_rub(order))
     session.add(order)
     session.commit()
     session.refresh(order)
@@ -2682,7 +2685,7 @@ def _stage_pickup_fee_notice(
         return None
     added = added_kop // 100
     km = int(round(float(settlement["pickup_km"])))
-    total = settlement["price_estimate"]
+    total = settlement["price_estimate"] - int(order.promo_discount_kop or 0) // 100
     push = not _notify_storm(session, order.passenger_id, "instant", order.id)
     note = stage_notification(
         session, order.passenger_id, "ride",
@@ -2731,6 +2734,13 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if target == S.accepted:
         values.update(driver_id=user_id, current_offer_driver_id=None, offer_expires_at=None)
         pickup_settlement = _settle_pickup_fee(session, order, user_id)
+        if order.fare_consent is not None:
+            total = pickup_settlement.get("price_estimate", order.price_estimate) * 100 - order.promo_discount_kop
+            if taxi_consent.requires_approval(session, order, total, "pickup"):
+                raise herr(409, "Ждём согласия пассажира на подачу. Затем прими заказ ещё раз.",
+                           "Пассажирҙың ризалығын көтәбеҙ. Шунан заказды ҡабат ҡабул ит.",
+                           code="price_consent_required")
+            values["fare_consent"] = "{}"
         values.update(pickup_settlement)
     if target == S.arriving:
         # «Я на месте»: подача завершена → пошло ожидание (5 мин бесплатно, дальше платно).
@@ -2754,7 +2764,9 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     # Атомарно: сдвигаем статус ТОЛЬКО если он всё ещё source. Иначе гонку проиграли.
     claim = update(InstantOrder).where(InstantOrder.id == order_id, InstantOrder.status == source)
     if target == S.accepted:
-        claim = claim.where(InstantOrder.current_offer_driver_id == user_id,
+        claim = claim.where(InstantOrder.fare_consent == order.fare_consent,
+                            InstantOrder.price_estimate == order.price_estimate,
+                            InstantOrder.current_offer_driver_id == user_id,
                             InstantOrder.offer_expires_at == order.offer_expires_at)
     result = session.execute(claim.values(**values))
     if result.rowcount == 0:
@@ -3306,6 +3318,7 @@ def scheduled_price_cap_rub(shown_rub: int) -> Optional[int]:
 
 
 def activate_scheduled(session: Session, order: InstantOrder, *,
+                       approved_limit: Optional[int] = None,
                        manual: bool = False,
                        background: bool = False,
                        on_started: Optional[Callable[[int], None]] = None) -> InstantOrder:
@@ -3373,7 +3386,7 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
                     update(InstantOrder).where(
                         InstantOrder.id == order.id, InstantOrder.status == S.scheduled,
                         InstantOrder.round_trip.is_(True), InstantOrder.search_round == order.search_round,
-                    ).values(search_round=InstantOrder.search_round + 1)
+                    ).values(search_round=InstantOrder.search_round + 1, fare_reviewed_at=utcnow())
                 )
                 session.commit()
             return order
@@ -3386,9 +3399,25 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
         est = dict(est)
         est["ride_price"] = max(потолок - компенсации, 0)
         est["price"] = est["ride_price"] + компенсации
-    session.execute(
-        update(InstantOrder).where(InstantOrder.id == order.id, InstantOrder.status == S.scheduled)
-        .values(price_estimate=est["price"], ride_price=est.get("ride_price", est["price"]),
+    guarded = order.fare_consent is not None
+    discount = order.promo_discount_kop
+    if guarded:
+        discount = promo_ride.cap_for_price(discount, promo_ride.discountable_rub_from_estimate(est))
+        total = int(est["price"]) * 100 - discount
+        if taxi_consent.requires_approval(session, order, total, "scheduled", approved_limit):
+            if background:
+                session.execute(update(InstantOrder).where(
+                    InstantOrder.id == order.id, InstantOrder.status == S.scheduled,
+                    InstantOrder.fare_consent == order.fare_consent,
+                ).values(fare_reviewed_at=utcnow()))
+                session.commit()
+            return order
+    result = session.execute(
+        update(InstantOrder).where(InstantOrder.id == order.id, InstantOrder.status == S.scheduled,
+                                   InstantOrder.fare_consent == order.fare_consent,
+                                   InstantOrder.price_estimate == order.price_estimate)
+        .values(fare_consent="{}" if guarded else None, promo_discount_kop=discount,
+                price_estimate=est["price"], ride_price=est.get("ride_price", est["price"]),
                 ride_base_price=est.get("base_price", 0) or est.get("ride_price", est["price"]),
                 pickup_fee_kop=int(est.get("pickup_fee", 0)) * 100,
                 pickup_km=float(est.get("pickup_km", 0.0)),
@@ -3401,6 +3430,10 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
                 eta_min=est["eta_min"], tariff_id=est["tariff_id"], surge_k=est["surge_k"],
                 pricing_k=est.get("pricing_k", est["surge_k"]))
     )
+    if not result.rowcount:
+        session.rollback()
+        session.refresh(order)
+        return order
     session.commit()
     order = session.get(InstantOrder, order.id)
     if order.status != S.scheduled:
@@ -3421,6 +3454,7 @@ _MATCHABLE = (S.created, S.scheduled, S.searching, S.expired)
 
 def start_matching(session: Session, order: InstantOrder, notify: bool = True, *,
                    scheduled_only: bool = False,
+                   waiting_cutoff: datetime | None = None,
                    on_started: Optional[Callable[[int], None]] = None) -> InstantOrder:
     """created → searching → (offered | expired). Зовётся при создании заказа и при
     перезапуске поиска из очереди «рядом никого» (там notify=False — см. _expire_no_drivers).
@@ -3435,12 +3469,19 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True, *
     раз предлагать заказ ЗА КРУГ». Он копился за всю жизнь заказа, и очередь «подожду машину»
     после 8 суммарных офферов замолкала навсегда — полоска «ищем машину» живая, а сервер уже
     никому не предлагает, даже если свободный водитель стоит в ста метрах."""
-    allowed = (S.scheduled,) if scheduled_only else _MATCHABLE
-    result = session.execute(
-        update(InstantOrder)
-        .where(InstantOrder.id == order.id, InstantOrder.status.in_(allowed))
-        .values(status=S.searching, searching_at=utcnow(), search_round=0)
-    )
+    now = utcnow()
+    matching = update(InstantOrder).where(InstantOrder.id == order.id)
+    if waiting_cutoff is not None:
+        # Срок ожидания могли снять после SELECT воркера при создании нового заказа.
+        matching = matching.where(
+            InstantOrder.status.in_((S.expired, S.searching)),
+            InstantOrder.wait_until > now,
+            InstantOrder.searching_at.is_(None) | (InstantOrder.searching_at <= waiting_cutoff),
+        ).values(retry_count=func.coalesce(InstantOrder.retry_count, 0) + 1)
+    else:
+        allowed = (S.scheduled,) if scheduled_only else _MATCHABLE
+        matching = matching.where(InstantOrder.status.in_(allowed))
+    result = session.execute(matching.values(status=S.searching, searching_at=now, search_round=0))
     session.commit()
     order = session.get(InstantOrder, order.id)
     if result.rowcount == 0:
@@ -3992,6 +4033,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
     cancel_parts = cancel_fee_parts_kop(session, order)
     no_show_at = no_show_available_at(order) if order.status == S.arriving else None
     return {
+        **taxi_consent.payload(order, role),
         "id": order.id,
         "status": order.status.value,
         "role": role,

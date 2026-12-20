@@ -228,6 +228,7 @@ def test_retry_respects_interval(client, user_factory):
 def test_wait_retry_filters_cooling_orders_before_batch_limit(client, user_factory, monkeypatch, request):
     now = utcnow()
     monkeypatch.setattr(tw, "utcnow", lambda: now)
+    monkeypatch.setattr(tw.isv, "utcnow", lambda: now)
     monkeypatch.setattr(tw.settings, "order_retry_every_min", 2)
     owners = [user_factory("WaitingBatchSynthetic")["id"] for _ in range(200)]
     with Session(engine) as s:
@@ -252,9 +253,9 @@ def test_wait_retry_filters_cooling_orders_before_batch_limit(client, user_facto
     retried = []
     start_matching = tw.isv.start_matching
 
-    def watch_matching(session, order, notify=True):
+    def watch_matching(session, order, notify=True, **kwargs):
         retried.append((order.id, notify))
-        return start_matching(session, order, notify=notify)
+        return start_matching(session, order, notify=notify, **kwargs)
 
     monkeypatch.setattr(tw.isv, "start_matching", watch_matching)
     monkeypatch.setattr(tw.isv, "_redis", lambda: None)
@@ -286,6 +287,28 @@ def test_wait_retry_time_boundary(client, user_factory, monkeypatch, age, remain
         assert not s.get(M.InstantOrder, oid).retry_count
         s.get(M.InstantOrder, oid).wait_until = None
         s.commit()
+
+
+def test_wait_extended_after_batch_selection_survives(client, user_factory, monkeypatch):
+    pax = user_factory("WaitExtended")
+    oid = _order(pax["id"], status=S.expired, wait_until=utcnow() - timedelta(minutes=1))
+    with Session(engine) as s:
+        execute = s.exec
+        stale = execute(select(M.InstantOrder).where(M.InstantOrder.id == oid)).one()
+        stale.wait_until = utcnow() + timedelta(minutes=5)
+        s.commit()
+
+        class Batch:
+            def all(self):
+                return [stale]
+
+        def first_batch(*args, **kwargs):
+            monkeypatch.setattr(s, "exec", execute)
+            return Batch()
+
+        monkeypatch.setattr(s, "exec", first_batch)
+        assert oid not in tw.finish_expired_waits(s)
+    assert _get(oid).wait_until is not None
 
 
 def test_wait_expires_with_honest_message(client, user_factory):

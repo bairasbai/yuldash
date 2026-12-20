@@ -139,8 +139,10 @@ def test_close_car_adds_nothing(client, user_factory, fake_redis):
     assert _factor(body, "pickup_fee") is None
 
 
-def test_far_car_is_a_money_line_added_to_the_ride(client, user_factory, fake_redis):
+def test_far_car_is_a_money_line_added_to_the_ride(client, user_factory, fake_redis, monkeypatch):
     """Машина за 8 км: в цене появляется отдельная строка, и итог = поездка + строка."""
+    # В этом сценарии нет других заявок. В общей тестовой БД они могут остаться.
+    monkeypatch.setattr(isv, "_surge_demand", lambda *_: 0)
     _driver_at(client, user_factory, _north_of(ORIG, 8.0), "FarDrv")
     pax = user_factory("FarPickupPax")
     body = _estimate(client, pax)

@@ -9,7 +9,7 @@
 //  Эндпоинты instant/* и taxi/* появятся на проде после мержа
 //  release-2026-07 → до этого 404/405 ловим мягкой деградацией.
 // ================================================================
-import { apiGet, apiPost } from "./client";
+import { apiCommand, apiGet, apiPost, getAccountSession } from "./client";
 
 // ------------------------------- Статусы -------------------------------
 /** InstantOrderStatus (models.py). scheduled — предзаказ «на время». */
@@ -31,6 +31,14 @@ export type TaxiCategory = "standard" | "comfort";
 // ------------------------------- Заказ -------------------------------
 /** Витрина заказа (instant_service.order_payload). Приватные поля — только после accept. */
 export interface InstantOrder {
+  price_consent?: {
+    id: string;
+    reason: "pickup" | "scheduled";
+    previous_kop: number;
+    total_kop: number;
+  } | null;
+  price_consent_waiting?: boolean;
+  price_consent_approved_kop?: number | null;
   id: number;
   status: InstantStatus;
   role: "driver" | "passenger";
@@ -237,7 +245,7 @@ export interface OrderExtras {
   payment_method?: string;
 }
 
-export type OrderInput = EstimateInput & OrderExtras;
+export type OrderInput = EstimateInput & OrderExtras & { max_price_kop: number };
 
 /** Ответ оценки (instant_service.estimate). */
 export interface EstimateResult {
@@ -364,11 +372,11 @@ export function instantEstimate(body: EstimateInput): Promise<EstimateResult> {
 
 export { acknowledgeTaxiAttempt, createInstantOrder, pendingTaxiAttempt, TaxiAttemptUnknown } from "./taxiAttempt";
 
-/** POST /instant/schedule — предзаказ «на время» (статус scheduled). */
+/** Предзаказ с предельной ценой, которую видел пассажир. */
 export function createScheduledOrder(
   body: OrderInput & { scheduled_at: string }
 ): Promise<InstantOrder> {
-  return apiPost<InstantOrder>("/instant/schedule", body);
+  return apiPost<InstantOrder>("/instant/scheduled/v2", body, { oneShot: true });
 }
 
 export interface ScheduledResponse {
@@ -383,7 +391,7 @@ export function fetchScheduled(signal?: AbortSignal): Promise<ScheduledResponse>
 
 /** POST /instant/scheduled/{id}/activate — «Начать поиск сейчас». */
 export function activateScheduled(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/scheduled/${id}/activate`, undefined);
+  return apiPost<InstantOrder>(`/instant/scheduled/${id}/activate`, undefined, { oneShot: true });
 }
 
 /** POST /instant/scheduled/{id}/cancel — отменить предзаказ (до поиска, без штрафа). */
@@ -453,7 +461,7 @@ export function fetchDriverOffer(signal?: AbortSignal): Promise<{ offer: Instant
 }
 
 export function acceptOrder(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/accept`, undefined);
+  return apiPost<InstantOrder>(`/instant/orders/${id}/accept`, undefined, { oneShot: true });
 }
 /**
  * Водитель не взял заказ. Причина необязательна, но её стоит спросить ПОСЛЕ отказа:
@@ -931,6 +939,8 @@ export function imComing(orderId: number): Promise<{ ok: boolean }> {
 
 /** Пересчёт при смене адреса или остановок (общий ответ destination/waypoints). */
 export interface DestinationQuote {
+  /** После скидок и компенсаций, без ожидания. У старого сервера отсутствует. */
+  total_kop?: number;
   ok?: boolean;
   /** Новая цена целиком: проеденное + остаток до новой точки. */
   price: number;
@@ -969,16 +979,29 @@ export function previewDestination(
  * Сеть отвалилась → ошибка наружу, экран честно говорит «не получилось». Откладывать
  * «на потом» нельзя: человек будет уверен, что адрес сменился, а машина поедет по старому.
  */
+function applyRoute(orderId: number, action: "destination" | "waypoints", body: object,
+  maxPriceKop: number, generation: string): Promise<DestinationQuote> {
+  const owner = getAccountSession();
+  if (!owner || owner.generation !== generation || !Number.isSafeInteger(maxPriceKop) || maxPriceKop < 0) {
+    return Promise.reject(new Error("Invalid route consent"));
+  }
+  return apiCommand<DestinationQuote>(`/instant/orders/${orderId}/${action}`, owner, {
+    method: "POST", oneShot: true, body: JSON.stringify({ ...body, max_price_kop: maxPriceKop }),
+  });
+}
+
 export function changeDestination(
   orderId: number,
-  to: { lat: number; lng: number; text?: string }
+  to: { lat: number; lng: number; text?: string },
+  maxPriceKop: number,
+  generation: string,
 ): Promise<DestinationQuote> {
-  return apiPost<DestinationQuote>(`/instant/orders/${orderId}/destination`, {
+  return applyRoute(orderId, "destination", {
     to_lat: to.lat,
     to_lng: to.lng,
     to_text: (to.text ?? "").slice(0, 200),
     preview: false,
-  });
+  }, maxPriceKop, generation);
 }
 
 /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
@@ -987,8 +1010,9 @@ export function ackDestination(orderId: number): Promise<{ ok: boolean; order?: 
 }
 
 /** Водитель согласился на крупную смену (межгород / тройная цена). */
-export function acceptDestination(orderId: number): Promise<{ ok: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/accept`);
+export function acceptDestination(orderId: number, askedAt: string): Promise<{ ok: boolean; order?: InstantOrder }> {
+  if (!askedAt?.trim()) throw new RangeError("Missing destination proposal version");
+  return apiPost(`/instant/orders/${orderId}/destination/accept`, { asked_at: askedAt }, { oneShot: true });
 }
 
 /** Почему водитель не может ехать по новому адресу. */
@@ -1006,7 +1030,7 @@ export function declineDestination(
   reason: DeclineDestinationReason,
   askedAt: string,
 ): Promise<{ ok: boolean; kept_old_destination?: boolean; finished_early?: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/decline`, { reason, asked_at: askedAt });
+  return apiPost(`/instant/orders/${orderId}/destination/decline`, { reason, asked_at: askedAt }, { oneShot: true });
 }
 
 /**
@@ -1015,17 +1039,25 @@ export function declineDestination(
  * Проеденные сервер сохранит сам — их не передаём и убрать нельзя. Порядок задаётся
  * порядком точек; переставлять на ходу нельзя (водитель уже едет к первой).
  */
-export function setWaypoints(
-  orderId: number,
-  stops: { lat: number; lng: number; text?: string }[]
-): Promise<DestinationQuote> {
-  return apiPost<DestinationQuote>(`/instant/orders/${orderId}/waypoints`, {
+type RouteStop = { lat: number; lng: number; text?: string };
+function routeStops(stops: RouteStop[]) {
+  return {
     waypoints: stops.slice(0, 3).map((s) => ({
       lat: s.lat,
       lng: s.lng,
       text: (s.text ?? "").slice(0, 200),
     })),
-  });
+  };
+}
+
+// Старый /waypoints сразу меняет маршрут даже с preview:true.
+export function previewWaypoints(orderId: number, stops: RouteStop[]) {
+  return apiPost<DestinationQuote>(`/instant/orders/${orderId}/waypoints/preview`,
+    { ...routeStops(stops), preview: true });
+}
+
+export function setWaypoints(orderId: number, stops: RouteStop[], maxPriceKop: number, generation: string) {
+  return applyRoute(orderId, "waypoints", routeStops(stops), maxPriceKop, generation);
 }
 
 /**

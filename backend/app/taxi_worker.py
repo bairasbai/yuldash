@@ -34,7 +34,7 @@ from datetime import timedelta
 from itertools import zip_longest
 from time import monotonic
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
@@ -84,7 +84,8 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
         InstantOrder.scheduled_at.is_not(None),
         InstantOrder.scheduled_at <= now,
     )
-    chronological = (InstantOrder.scheduled_at, InstantOrder.id)
+    # Предзаказ без ответа пассажира проверим снова после ещё не проверенных.
+    chronological = (func.coalesce(InstantOrder.fare_reviewed_at, InstantOrder.scheduled_at), InstantOrder.id)
 
     # Занятый пассажир остаётся в очереди до следующего прохода.
     # Делим лимит и чередуем группы, иначе более ранние медленные расчёты
@@ -93,7 +94,8 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
                            .order_by(*chronological).limit(batch_size)).all()
     # Отказавшие возвраты уступают очередь ещё не проверенным до применения LIMIT.
     round_trips = session.exec(due.where(InstantOrder.round_trip.is_(True))
-                               .order_by(InstantOrder.search_round, *chronological).limit(batch_size)).all()
+                               .order_by(InstantOrder.fare_reviewed_at.is_not(None),
+                                     InstantOrder.fare_reviewed_at, InstantOrder.search_round, *chronological).limit(batch_size)).all()
     one_count = min(len(one_way), max(batch_size // 2, batch_size - len(round_trips)))
     lanes = [lane for lane in (one_way[:one_count], round_trips[:batch_size - one_count]) if lane]
     lanes.sort(key=lambda lane: (lane[0].scheduled_at, lane[0].id))
@@ -210,15 +212,11 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
             retried.append(o.id)
             continue
         try:
-            fresh = isv.start_matching(session, o, notify=False)
-            session.execute(
-                InstantOrder.__table__.update()
-                .where(InstantOrder.__table__.c.id == o.id)
-                .values(retry_count=(o.retry_count or 0) + 1)
+            count_before = len(retried)
+            fresh = isv.start_matching(
+                session, o, notify=False, waiting_cutoff=cutoff, on_started=retried.append,
             )
-            session.commit()
-            retried.append(o.id)
-            if fresh is not None and fresh.status == S.offered:
+            if len(retried) > count_before and fresh is not None and fresh.status == S.offered:
                 try:
                     push_notification(
                         session, fresh.passenger_id, "taxi",
@@ -251,9 +249,12 @@ def finish_expired_waits(session: Session, dry_run: bool = False) -> list:
             continue
         try:
             fresh = session.exec(
-                select(InstantOrder).where(InstantOrder.id == o.id).with_for_update()
+                select(InstantOrder).where(
+                    InstantOrder.id == o.id, InstantOrder.wait_until <= now,
+                    InstantOrder.status.in_((S.expired, S.searching)),
+                ).with_for_update().execution_options(populate_existing=True)
             ).first()
-            if not fresh or fresh.wait_until is None or fresh.status not in (S.expired, S.searching):
+            if not fresh:
                 continue
             fresh.wait_until = None
             fresh.status = S.expired

@@ -123,10 +123,14 @@ internal object TaxiOrderAttempt {
             if (pending != null) return@guarded checkNotNull(marker.resolveFromButton(pending))
             val id = UUID.randomUUID().toString()
             marker.write(id)
-            val result = ApiClient.taxiAttemptPost("/instant/orders/attempt/v1",
+            val result = ApiClient.taxiAttemptPost("/instant/orders/attempt/v2",
                 body.put("request_key", id), generation).mapCatching { marker.verified(it.toInstantOrderDto()) }
             val order = result.getOrElse { cause ->
                 if (cause is CancellationException) throw cause
+                if (cause is ApiException && cause.status == 409 && cause.detailCode == "price_changed") {
+                    marker.write(null)
+                    throw cause
+                }
                 return@guarded marker.resolveFromButton(id) ?: throw cause
             }
             Analytics.log("instant_order_create")
