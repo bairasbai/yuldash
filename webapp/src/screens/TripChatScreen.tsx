@@ -12,7 +12,7 @@
 //  каркас: шапка, лента с «к новым», состояния загрузки/пусто/ошибка, «соединение
 //  восстанавливается» и непрочитанные (utils/tripChat.js).
 // ================================================================
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
@@ -38,6 +38,7 @@ import {
 } from "../utils/outbox";
 import { sosPath } from "../utils/sosLink";
 import { useChatReceipts } from "../utils/useChatReceipts";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   NO_MARK,
   getSeen,
@@ -109,21 +110,27 @@ export default function TripChatScreen() {
   const { user } = useAuth();
   const { id } = useParams();
   const bookingId = Number(id);
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
 
   // ---- Шапка: собеседник и маршрут (один запрос, ответ позднего экрана отбрасываем) ----
-  const [details, setDetails] = useState<BookingDetails | null>(null);
+  const [header, setHeader] = useState<{ generation: string; details: BookingDetails } | null>(null);
   useEffect(() => {
     if (!bookingId) return;
     const ac = new AbortController();
-    setDetails(null);
+    setHeader(null);
     fetchBookingDetails(bookingId, ac.signal)
-      .then(setDetails)
+      .then((details) => {
+        if (!ac.signal.aborted && details.booking_id === bookingId && generation === getSessionGeneration()) {
+          setHeader({ generation, details });
+        }
+      })
       .catch(() => {
         /* шапка без имени — не беда: чат от неё не зависит */
       });
     return () => ac.abort();
-  }, [bookingId]);
+  }, [bookingId, generation]);
 
+  const details = header?.generation === generation && header.details.booking_id === bookingId ? header.details : null;
   const peer =
     details == null
       ? ""
@@ -149,7 +156,7 @@ export default function TripChatScreen() {
 
   return (
     <TripChat
-      key={`${getSessionGeneration()}:${bookingId}`}
+      key={`${generation}:${bookingId}`}
       bookingId={bookingId}
       myId={user?.id ?? -1}
       peer={peer}
