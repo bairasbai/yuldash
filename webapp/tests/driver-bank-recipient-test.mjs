@@ -33,13 +33,16 @@ async function withCard(configure, check) {
   const calls = [];
   const fixture = {
     generation: props.generation, sessionId: "a".repeat(64),
-    state: original, receipt: null, confirm: null, captured: false, outage: false, blockStorage: false,
+    state: original, receipt: null, confirm: null, revoke: null, beforeRead: null, captured: false, outage: false, blockStorage: false,
     mode: attempt.mode,
     async command(path, owner, options) {
       assert.equal(owner.userId, props.userId);
       calls.push({ path, method: options.method, body: options.body, oneShot: options.oneShot });
       if (options.method === "POST") assert.equal(options.oneShot, true);
-      if (path === base && !this.outage) return this.state;
+      if (path === base && !this.outage) {
+        if (this.beforeRead) await this.beforeRead(owner, options);
+        return this.state;
+      }
       if (path === `${base}/setup/widget`) return { ...attempt, mode: this.mode, ticket };
       if (path === `${base}/setup/${attempt.setup_id}/widget` && options.method === "DELETE") {
         assert.equal(options.oneShot, true);
@@ -53,6 +56,7 @@ async function withCard(configure, check) {
       if (path === `${base}/setup/${attempt.setup_id}/receipt` && !this.outage) return { confirmation: this.receipt };
       if (path === `${base}/setup/${attempt.setup_id}/confirm`) return this.confirm();
       if (path === `${base}/revoke`) {
+        if (this.revoke) return this.revoke();
         this.state = { state: "disabled", version: revokeVersion, can_revoke: false };
         return this.state;
       }
@@ -177,6 +181,84 @@ await withCard((fixture) => {
     [{ version: connected.version }]);
 });
 console.log("✓ На паузе можно отозвать реквизит без нового подключения");
+
+
+async function revokeThroughCard(ui) {
+  await click(ui, "Отключить реквизит");
+  await click(ui, "Подтвердить отключение");
+}
+
+function assertOneRevoke(calls) {
+  const writes = calls.filter((call) => call.method === "POST");
+  assert.deepEqual(writes.map((call) => [call.path, JSON.parse(call.body)]), [
+    [base + "/revoke", { version: connected.version }],
+  ]);
+}
+
+for (const readUnavailable of [false, true]) {
+  await withCard((fixture) => {
+    fixture.state = connected;
+    fixture.revoke = async () => {
+      fixture.state = { state: "unconfigured", version: revokeVersion, can_revoke: false };
+      fixture.outage = readUnavailable;
+      throw new Error("lost synthetic revoke response");
+    };
+  }, async (ui, fixture, calls) => {
+    await revokeThroughCard(ui);
+    if (readUnavailable) {
+      assert.match(text(ui.tree), /Не получили подтверждение/);
+      fixture.outage = false;
+      await click(ui, "Проверить статус");
+    }
+    assert.match(text(ui.tree), /Реквизит отключён/);
+    assertOneRevoke(calls);
+  });
+  console.log(readUnavailable
+    ? "✓ Повторное чтение после недоступности подтверждает отзыв без второго POST"
+    : "✓ Чтение после потерянного ответа подтверждает отзыв без второго POST");
+}
+
+await withCard((fixture) => {
+  fixture.state = connected;
+  fixture.revoke = async () => { throw new Error("revoke outcome not known"); };
+}, async (ui, fixture, calls) => {
+  await revokeThroughCard(ui);
+  assert.match(text(ui.tree), /Не получили подтверждение/);
+  assert.doesNotMatch(text(ui.tree), /Реквизит отключён/);
+  await click(ui, "Проверить статус");
+  assert.match(text(ui.tree), /Не получили подтверждение/);
+  fixture.state = { state: "disabled", version: null, can_revoke: false };
+  await click(ui, "Проверить статус");
+  assert.match(text(ui.tree), /Не получили подтверждение/);
+  assert.doesNotMatch(text(ui.tree), /Реквизит отключён/);
+  fixture.state = { ...connected, version: "d".repeat(32) };
+  await click(ui, "Проверить статус");
+  assert.doesNotMatch(text(ui.tree), /Реквизит отключён|Не получили подтверждение/);
+  assert.notEqual(button(ui.tree, "Заменить тестовый реквизит")?.props.disabled, true);
+  assert.ok(button(ui.tree, "Заменить тестовый реквизит"));
+  assertOneRevoke(calls);
+});
+console.log("✓ Старая, скрытая и новая активная версии не подтверждают отзыв");
+
+await withCard((fixture) => {
+  fixture.state = connected;
+  fixture.revoke = async () => { throw new Error("lost synthetic revoke response"); };
+}, async (ui, fixture, calls) => {
+  await click(ui, "Отключить реквизит");
+  let deliver;
+  fixture.beforeRead = () => new Promise((resolve) => { deliver = resolve; });
+  button(ui.tree, "Подтвердить отключение").props.onClick();
+  await ui.settle();
+  assert.equal(typeof deliver, "function");
+  fixture.generation = "another-local-login";
+  fixture.sessionId = "e".repeat(64);
+  fixture.state = { state: "disabled", version: revokeVersion, can_revoke: false };
+  deliver();
+  await ui.settle();
+  assert.doesNotMatch(text(ui.tree), /Реквизит отключён/);
+  assertOneRevoke(calls);
+});
+console.log("✓ Позднее чтение не подтверждает отзыв после смены входа");
 
 await withCard(() => {}, async (ui, fixture, calls, stored) => {
   await startAndCapture(ui, fixture, calls);

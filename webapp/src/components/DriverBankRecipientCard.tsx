@@ -12,6 +12,7 @@ import {
 
 type SetupOwner = NonNullable<ReturnType<typeof currentRecipientSetupOwner>>;
 type Notice = "load-error" | "action-unknown" | "ready" | "confirmed" | "revoked";
+type Revocation = { owner: SetupOwner; previousVersion: string; expectedVersion: string | null };
 
 export function DriverBankRecipientCard({ userId, generation, onRecipientChanged }: RecipientRequestOwner & {
   onRecipientChanged?: () => void;
@@ -26,6 +27,7 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
   const [busy, setBusy] = useState(true);
   const request = useRef<AbortController | null>(null);
   const recipientVersion = useRef<string | null>();
+  const pendingRevocation = useRef<Revocation | null>(null);
 
   const run = useCallback(async (work: (owner: SetupOwner, signal: AbortSignal) => Promise<void>,
     error: Notice = "action-unknown") => {
@@ -50,7 +52,7 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
   }, [userId, generation]);
 
   const sync = useCallback(async (owner: SetupOwner, signal: AbortSignal, fallback: Notice = "ready",
-    rejectedSetup = false, confirmedVersion: string | null = null, revokedVersion: string | null = null) => {
+    rejectedSetup = false, confirmedVersion: string | null = null) => {
     if (signal.aborted || !recipientSetupOwnerActive(owner)) return;
     const stored = readRecipientSetup(owner);
     let receiptVersion: string | null = null;
@@ -77,10 +79,27 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
     setSetup(pending);
     setCaptureReady(pending !== null && captured);
     setWidgetLink((link) => link?.setupId === pending?.setup_id && !captured && current.state !== "disabled" ? link : null);
+    const revocation = pendingRevocation.current;
+    if (revocation) {
+      if (revocation.owner.userId === owner.userId && recipientSetupOwnerActive(revocation.owner)) {
+        const changed = typeof current.version === "string" && current.version.length > 0
+          && current.version !== revocation.previousVersion;
+        const matches = revocation.expectedVersion === null || current.version === revocation.expectedVersion;
+        if (changed && matches && current.can_revoke === false) {
+          pendingRevocation.current = null;
+          setNotice("revoked");
+          return;
+        }
+        if (!changed || current.can_revoke !== true) {
+          setNotice("action-unknown");
+          return;
+        }
+        // Другой реквизит уже доступен. Он не подтверждает результат прежнего отключения.
+      }
+      pendingRevocation.current = null;
+    }
     const confirmed = receiptVersion ?? confirmedVersion;
-    if (confirmed !== null && confirmed === current.version) setNotice("confirmed");
-    else if (revokedVersion !== null && revokedVersion === current.version && !current.can_revoke) setNotice("revoked");
-    else setNotice(fallback);
+    setNotice(confirmed !== null && confirmed === current.version ? "confirmed" : fallback);
   }, [onRecipientChanged]);
 
   const refresh = useCallback(() => { void run(sync, "load-error"); }, [run, sync]);
@@ -154,14 +173,15 @@ export function DriverBankRecipientCard({ userId, generation, onRecipientChanged
     const version = revokeVersion;
     setRevokeVersion(null);
     void run(async (owner, signal) => {
-      let revoked: DriverBankRecipient;
+      const revocation: Revocation = { owner, previousVersion: version, expectedVersion: null };
+      pendingRevocation.current = revocation;
       try {
-        revoked = await revokeDriverBankRecipient(owner, version, signal);
+        const result = await revokeDriverBankRecipient(owner, version, signal);
+        revocation.expectedVersion = result.version;
       } catch {
-        await sync(owner, signal, "action-unknown");
-        return;
+        // После потери ответа читаем состояние того же владельца. Команду не повторяем.
       }
-      await sync(owner, signal, "ready", false, null, revoked.version);
+      await sync(owner, signal, "action-unknown");
     });
   }
 
