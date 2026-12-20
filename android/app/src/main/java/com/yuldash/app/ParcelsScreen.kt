@@ -337,6 +337,7 @@ private data class ParcelStatusStyle(val bg: Color, val fg: Color, val ru: Strin
 
 @Composable
 private fun parcelStatusStyle(status: String): ParcelStatusStyle = when (status.lowercase()) {
+    "created" -> ParcelStatusStyle(CanonWarnBg, CanonWarn, "Ждёт курьера", "Курьерҙы көтә")
     "accepted" -> ParcelStatusStyle(CanonMint, CanonGreen2, "У курьера", "Курьерҙа")
     "in_transit" -> ParcelStatusStyle(CanonMint, CanonGreen2, "В пути", "Юлда")
     "delivered" -> ParcelStatusStyle(CanonMint, CanonGreen2, "Доставлена", "Тапшырылды")
@@ -345,7 +346,7 @@ private fun parcelStatusStyle(status: String): ParcelStatusStyle = when (status.
     // Без этих двух веток статусы падали в else и врали пользователю «Ждёт курьера».
     "returning" -> ParcelStatusStyle(CanonWarnBg, CanonWarn, "Везут обратно", "Кире алып киләләр")
     "returned" -> ParcelStatusStyle(CanonWarnBg, CanonWarn, "Вернулась", "Кире ҡайтты")
-    else -> ParcelStatusStyle(CanonWarnBg, CanonWarn, "Ждёт курьера", "Курьерҙы көтә")
+    else -> ParcelStatusStyle(CanonBg, CanonMutedStrong, "Статус неизвестен", "Статус билдәһеҙ")
 }
 
 /**
