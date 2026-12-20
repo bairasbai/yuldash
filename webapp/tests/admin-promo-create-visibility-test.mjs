@@ -11,13 +11,14 @@ const created = promo(7, "QA_NEW");
 const old = promo(5, "QA_OLD");
 const inactive = promo(9, "QA_INACTIVE", false);
 
-async function withScreen(language, check) {
-  class MockApiError extends Error {
-    constructor(status) {
-      super("Синтетический отказ");
-      this.status = status;
-    }
+class MockApiError extends Error {
+  constructor(status) {
+    super("Синтетический отказ");
+    this.status = status;
   }
+}
+
+async function withScreen(language, check) {
   const fixture = {
     generation: "promo-a",
     reads: [],
