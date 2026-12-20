@@ -43,7 +43,7 @@ async function verify(browser, lang, theme, outcome) {
     can_edit_stops: outcome === "hidden" ? null : outcome !== "booked", can_edit_stop_timetable: false,
     stop_prices: [], stop_boarding_minutes: [],
   };
-  let readsAfterPost = 0;
+  let reconciliationReads = 0;
   let finalLookups = 0;
   const paths = [];
   let page;
@@ -60,7 +60,7 @@ async function verify(browser, lang, theme, outcome) {
       localStorage.setItem("yuldash.refresh", "synthetic-refresh");
     }, { lang, theme });
     await context.routeWebSocket("**/*", socket => socket.close());
-    await context.route("**/*", route => {
+    await context.route("**/*", async route => {
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin !== origin) return route.abort();
@@ -75,7 +75,8 @@ async function verify(browser, lang, theme, outcome) {
         return route.fulfill({ json: { access_token: freshToken, refresh_token: "local-refreshed-session" } });
       }
       if (path === "/driver/rides") {
-        if (posted.length) readsAfterPost++;
+        // A cabinet refresh after the form closes is separate from reconciliation.
+        if (posted.length && page && await page.locator("form.act-card").count()) reconciliationReads++;
         if (outcome === "auth" && posted.length &&
             request.headers().authorization !== "Bearer " + freshToken) return route.fulfill({ status: 401 });
         return route.fulfill({ json: [ride] });
@@ -140,7 +141,7 @@ async function verify(browser, lang, theme, outcome) {
     }
     await open.click();
     const form = page.locator("form.act-card");
-    const stops = form.getByRole("combobox", { name: labels("Остановка по пути", "Юл ыңғайындағы туҡталыш"), exact: true });
+    const stops = form.getByRole("textbox", { name: labels("Остановка по пути", "Юл ыңғайындағы туҡталыш"), exact: true });
     if (outcome === "leave-during-validation") {
       const save = form.getByRole("button", { name: labels("Сохранить", "Һаҡлау"), exact: true });
       await Promise.all([page.waitForRequest(isFinalStopLookup), save.click()]);
@@ -206,7 +207,7 @@ async function verify(browser, lang, theme, outcome) {
       "auth": [command, command],
     }[outcome] ?? [command];
     assert.deepEqual(posted, attempts);
-    assert.equal(readsAfterPost > 0, ["lost", "body", "stale", "offer-change", "auth"].includes(outcome));
+    assert.equal(reconciliationReads > 0, ["lost", "body", "stale", "offer-change", "auth"].includes(outcome));
     assert.equal(ride.waypoints, command.waypoints);
     if (outcome === "prices") {
       await page.getByRole("button", { name: "Изменить цену и комментарий", exact: true }).click();
@@ -219,7 +220,7 @@ async function verify(browser, lang, theme, outcome) {
     }
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.deepEqual(pageErrors, []);
-    console.log(lang, theme, outcome, "saved", posted.length, "POST", readsAfterPost, "reconciliation GET");
+    console.log(lang, theme, outcome, "saved", posted.length, "POST", reconciliationReads, "reconciliation GET");
   } catch (error) {
     console.error(JSON.stringify({ lang, theme, outcome, path: page && new URL(page.url()).pathname,
       paths, pageErrors, buttons: page && await page.getByRole("button").allTextContents() }));
