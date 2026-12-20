@@ -23,12 +23,16 @@ async function withScreen(language, check) {
     generation: "promo-a",
     reads: [],
     posts: [],
+    statusPosts: [],
     fetch(signal) {
       return new Promise((resolve, reject) => this.reads.push({ signal, resolve, reject }));
     },
     write(body) {
       this.posts.push(body);
       return Promise.resolve(created);
+    },
+    changeStatus(id, active) {
+      return new Promise(resolve => this.statusPosts.push({ id, active, resolve }));
     },
     ApiError: MockApiError,
   };
@@ -40,7 +44,7 @@ async function withScreen(language, check) {
         "/api/admin": [
           "export const fetchAdminPromos = (signal) => globalThis.promoVisibilityFixture.fetch(signal);",
           "export const createAdminPromo = (body) => globalThis.promoVisibilityFixture.write(body);",
-          "export const setPromoStatus = () => { throw new Error('unexpected status write'); };",
+          "export const setPromoStatus = (id, active) => globalThis.promoVisibilityFixture.changeStatus(id, active);",
         ].join("\n"),
         "/api/client": [
           "export const getSessionGeneration = () => globalThis.promoVisibilityFixture.generation;",
@@ -212,6 +216,64 @@ await checks.test("Подтверждение старой формы не от�
     fixture.reads[2].resolve([old]);
     await view.settle();
     assert.deepEqual(codes(view), ["QA_OLD"]);
+  }));
+
+async function clickStatus(view, promoId) {
+  const card = all(view.tree).find(node => node.props?.promo?.id === promoId);
+  assert.ok(card, "видна нужная карточка");
+  const cardView = mount(card.type, card.props);
+  try {
+    await cardView.settle();
+    const toggle = ofType(cardView.tree, "button").find(node => node.props.role === "switch");
+    assert.ok(toggle, "есть прежний переключатель");
+    return { completion: toggle.props.onClick() };
+  } finally {
+    cardView.unmount();
+    globalThis.__sh = view.state;
+  }
+}
+
+await checks.test("Подтверждённый статус переживает более ранний список", () =>
+  withScreen("ru", async (view, fixture, open) => {
+    fixture.reads[0].resolve([old]);
+    await view.settle();
+    (await open()).props.onCreated(created);
+    await view.settle();
+    const olderRead = fixture.reads[1];
+    const { completion } = await clickStatus(view, old.id);
+    assert.deepEqual(fixture.statusPosts.map(({ id, active }) => [id, active]), [[old.id, false]]);
+    assert.equal(olderRead.signal.aborted, false);
+    const updated = { ...old, active_flag: false };
+    fixture.statusPosts[0].resolve(updated);
+    await completion;
+    await view.settle();
+    assert.equal(cards(view).find(row => row.id === old.id).active_flag, false);
+
+    olderRead.resolve([created, old]);
+    await view.settle();
+    assert.equal(cards(view).find(row => row.id === old.id).active_flag, false,
+      "прежний GET не должен откатить подтверждённый статус");
+    assert.equal(olderRead.signal.aborted, true);
+    assert.equal(fixture.reads.length, 3);
+    fixture.reads[2].resolve([created, updated]);
+    await view.settle();
+    assert.equal(cards(view).find(row => row.id === old.id).active_flag, false);
+    assert.equal(fixture.statusPosts.length, 1);
+    assert.deepEqual(fixture.posts, []);
+  }));
+
+await checks.test("Обычная смена статуса без ожидающего списка не запускает GET", () =>
+  withScreen("ru", async (view, fixture) => {
+    fixture.reads[0].resolve([old]);
+    await view.settle();
+    const { completion } = await clickStatus(view, old.id);
+    assert.deepEqual(fixture.statusPosts.map(({ id, active }) => [id, active]), [[old.id, false]]);
+    fixture.statusPosts[0].resolve({ ...old, active_flag: false });
+    await completion;
+    await view.settle();
+    assert.equal(cards(view)[0].active_flag, false);
+    assert.equal(fixture.reads.length, 1);
+    assert.equal(fixture.statusPosts.length, 1);
   }));
 
 checks.done();
