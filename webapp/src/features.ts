@@ -41,9 +41,8 @@ export function refreshFeatures(opts?: { force?: boolean }): Promise<void> {
 }
 
 /**
- * Флаги для экрана: `{ rides, taxi, courier, parcels, ads, business, ready }`.
- * Пока ответ неизвестен (`ready: false`) все направления считаются выключенными. Экран
- * перерисуется сам, когда ответ придёт; при монтировании тихо проверяем свежесть.
+ * Пока первая проверка не закончилась или закончилась с `unavailable`, новые действия закрыты.
+ * При монтировании тихо проверяем свежесть. Затем экран обновляется вместе со снимком.
  */
 export function useFeatures(): FeatureState {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
