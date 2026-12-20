@@ -44,8 +44,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,45 +66,103 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImagePainter
+import coil.request.CachePolicy
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.CourierApplicationDto
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun AdminCourierScreen(onBack: () -> Unit) {
     // Селфи курьера — паспортные данные постороннего человека (волна 30).
     SecureWindow()
+    val generation by ApiClient.sessionChanges.collectAsState()
+    key(generation) { AdminCourierForSession(generation, onBack) }
+}
+
+@Composable
+private fun AdminCourierForSession(generation: Long, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    val token = remember { ApiClient.currentToken() ?: "" }
+    val token = ApiClient.currentToken().orEmpty()
 
-    var filter by remember { mutableStateOf("pending") }   // клиентский фильтр
+    var filter by remember { mutableStateOf("pending") }
     var apps by remember { mutableStateOf<List<CourierApplicationDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var readNumber by remember { mutableIntStateOf(0) }
+    var documentEpoch by remember { mutableIntStateOf(0) }
 
     var rejectingId by remember { mutableStateOf<Int?>(null) }
     var rejectReason by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }   // защита от двойного тапа: блокирует «Одобрить/Отклонить» на время сети
+    var busy by remember { mutableStateOf(false) }
 
     val approvedMsg = appText("Курьер одобрен", "Курьер раҫланды")
     val rejectedMsg = appText("Заявка отклонена", "Заявка кире ҡағылды")
     val actionErrMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     val loadErr = appText("Не удалось загрузить. Проверь интернет.", "Йөкләп булманы. Интернетты тикшер.")
 
-    // Ответ сервера доносим как есть. Раньше любая беда превращалась в «проверь интернет»:
-    // админ при «нет прав» (403) или «сервер упал» (500) чинил вайфай вместо реальной причины.
     fun reload(pull: Boolean = false) {
-        if (pull) refreshing = true else loading = true
-        error = null
-        scope.launch {
-            ApiClient.adminListCourierApps()
-                .onSuccess { apps = it }
-                .onFailure { error = (it as? com.yuldash.app.data.ApiException)?.message ?: loadErr }
-            loading = false; refreshing = false
+        ApiClient.runIfCurrentSession(generation) {
+            if (!scope.isActive) return@runIfCurrentSession
+            val request = ++readNumber
+            documentEpoch += 1
+            loading = !pull
+            refreshing = pull
+            error = null
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val result = ApiClient.adminListCourierApps()
+                currentCoroutineContext().ensureActive()
+                ApiClient.runIfCurrentSession(generation) {
+                    if (request == readNumber) {
+                        result.onSuccess { apps = it }
+                            .onFailure { error = (it as? com.yuldash.app.data.ApiException)?.message ?: loadErr }
+                        loading = false
+                        refreshing = false
+                    }
+                }
+            }
         }
     }
+
+    fun selectFilter(next: String) {
+        if (filter != next) {
+            documentEpoch += 1
+            filter = next
+        }
+    }
+
+    fun tableReady() = !loading && !refreshing && error == null
+
+    fun currentRow(a: CourierApplicationDto, epoch: Int): Boolean =
+        epoch == documentEpoch && scope.isActive && ApiClient.isCurrentSession(generation) &&
+            (filter == "all" || a.status == filter) &&
+            apps.any { it.id == a.id && it.selfieUrl == a.selfieUrl && it.status == a.status }
+
+    fun moderate(allowed: () -> Boolean, request: suspend () -> Result<Unit>, onSuccess: () -> Unit) {
+        ApiClient.runIfCurrentSession(generation) {
+            if (busy || !allowed()) return@runIfCurrentSession
+            busy = true
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    val result = request()
+                    currentCoroutineContext().ensureActive()
+                    ApiClient.runIfCurrentSession(generation) {
+                        result.onSuccess { onSuccess(); reload() }
+                            .onFailure { Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show() }
+                    }
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { reload() }
 
     // pending — сверху, затем по дате (свежие выше); клиентский фильтр по статусу.
@@ -147,10 +209,10 @@ internal fun AdminCourierScreen(onBack: () -> Unit) {
                 }
                 item {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CourierFilterChip(appText("На проверке", "Тикшереүҙә"), filter == "pending") { filter = "pending" }
-                        CourierFilterChip(appText("Одобрены", "Раҫланған"), filter == "approved") { filter = "approved" }
-                        CourierFilterChip(appText("Отклонены", "Кире ҡағылған"), filter == "rejected") { filter = "rejected" }
-                        CourierFilterChip(appText("Все", "Барыһы"), filter == "all") { filter = "all" }
+                        CourierFilterChip(appText("На проверке", "Тикшереүҙә"), filter == "pending") { selectFilter("pending") }
+                        CourierFilterChip(appText("Одобрены", "Раҫланған"), filter == "approved") { selectFilter("approved") }
+                        CourierFilterChip(appText("Отклонены", "Кире ҡағылған"), filter == "rejected") { selectFilter("rejected") }
+                        CourierFilterChip(appText("Все", "Барыһы"), filter == "all") { selectFilter("all") }
                     }
                 }
                 // Заявки не обновились, прежние остались: свежая заявка курьера не появилась,
@@ -183,6 +245,15 @@ internal fun AdminCourierScreen(onBack: () -> Unit) {
                 if (phase == "ok") {
                     items(visible.size, key = { "capp-" + visible[it].id }) { i ->
                         val a = visible[i]
+                        val epoch = documentEpoch
+                        val docUrl = courierOwnDocumentUrl(a.selfieUrl)
+                        var proof by remember(epoch, a.id, a.selfieUrl, token) { mutableStateOf(CourierPhotoAttempt()) }
+                        val attempt = proof
+                        val photoCurrent = {
+                            proof === attempt && attempt.active && tableReady() && currentRow(a, epoch) &&
+                                token.isNotBlank() && ApiClient.currentToken() == token &&
+                                docUrl != null && courierOwnDocumentUrl(a.selfieUrl) == docUrl
+                        }
                         val noName = appText("Без имени", "Исемһеҙ")
                         Box(Modifier.appearIn(i.coerceAtMost(6))) {
                             Surface(color = CanonSurface, shape = CanonItemShape, border = BorderStroke(1.dp, CanonBorder)) {
@@ -209,7 +280,22 @@ internal fun AdminCourierScreen(onBack: () -> Unit) {
                                     }
                                     if (a.selfieUrl.isNotBlank()) {
                                         Text(appText("Селфи с документом (сверь лицо)", "Документ менән селфи (йөҙҙө сағыштыр)"), color = CanonMuted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        CourierDocImage(a.selfieUrl, token)
+                                    }
+                                    if (tableReady() && docUrl != null && token.isNotBlank()) {
+                                        key(attempt) {
+                                            CourierDocImage(docUrl, token, attempt, photoCurrent, onRetry = {
+                                                if (photoCurrent()) {
+                                                    attempt.invalidate()
+                                                    proof = CourierPhotoAttempt()
+                                                }
+                                            })
+                                        }
+                                    } else if (tableReady() && a.status == "pending") {
+                                        Text(
+                                            if (a.selfieUrl.isBlank()) appText("Нет файла", "Файл юҡ")
+                                            else appText("Не удалось загрузить файл", "Файлды йөкләп булманы"),
+                                            color = CanonMuted, fontSize = 14.sp,
+                                        )
                                     }
                                     if (a.status == "rejected" && a.rejectReason.isNotBlank()) {
                                         Text(appText("Причина: ", "Сәбәбе: ") + a.rejectReason, color = CanonRed, fontSize = 14.sp, lineHeight = 20.sp)
@@ -218,16 +304,13 @@ internal fun AdminCourierScreen(onBack: () -> Unit) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Button(
                                                 onClick = {
-                                                    val id = a.id
-                                                    busy = true
-                                                    scope.launch {
-                                                        ApiClient.adminApproveCourier(id)
-                                                            .onSuccess { Toast.makeText(ctx, approvedMsg, Toast.LENGTH_SHORT).show(); reload() }
-                                                            .onFailure { Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show() }
-                                                        busy = false
-                                                    }
+                                                    moderate(
+                                                        allowed = { photoCurrent() && attempt.ready },
+                                                        request = { ApiClient.adminApproveCourier(a.id) },
+                                                        onSuccess = { Toast.makeText(ctx, approvedMsg, Toast.LENGTH_SHORT).show() },
+                                                    )
                                                 },
-                                                enabled = !busy,
+                                                enabled = !busy && attempt.ready && token.isNotBlank() && photoCurrent(),
                                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                                 shape = RoundedCornerShape(14.dp),
                                                 colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
@@ -252,15 +335,15 @@ internal fun AdminCourierScreen(onBack: () -> Unit) {
                                                 )
                                                 Button(
                                                     onClick = {
-                                                        val id = a.id
                                                         val reason = rejectReason.trim()
-                                                        busy = true
-                                                        scope.launch {
-                                                            ApiClient.adminRejectCourier(id, reason)
-                                                                .onSuccess { Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show(); rejectingId = null; reload() }
-                                                                .onFailure { Toast.makeText(ctx, actionErrMsg, Toast.LENGTH_SHORT).show() }
-                                                            busy = false
-                                                        }
+                                                        moderate(
+                                                            allowed = { currentRow(a, epoch) && rejectingId == a.id && reason.isNotBlank() },
+                                                            request = { ApiClient.adminRejectCourier(a.id, reason) },
+                                                            onSuccess = {
+                                                                Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show()
+                                                                rejectingId = null
+                                                            },
+                                                        )
                                                     },
                                                     enabled = rejectReason.isNotBlank() && !busy,
                                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -318,15 +401,68 @@ private fun CourierStatusBadge(status: String) {
     }
 }
 
-/** Фото документа/селфи с Bearer-токеном (приватный медиа-эндпоинт). */
+private fun courierOwnDocumentUrl(url: String): String? {
+    val model = ownImageModel(url) ?: return null
+    return if (model.startsWith("/")) ownImageModel(ApiClient.apiBase().trimEnd('/') + model) else model
+}
+
+private enum class CourierPhotoPhase { Loading, Ready, Failed }
+
+private class CourierPhotoAttempt {
+    var active by mutableStateOf(true)
+        private set
+    var phase by mutableStateOf(CourierPhotoPhase.Loading)
+    val ready get() = active && phase == CourierPhotoPhase.Ready
+
+    fun invalidate() {
+        active = false
+        phase = CourierPhotoPhase.Loading
+    }
+}
+
+/** Приватный запрос не сохраняет документ в общем кэше картинок. */
 @Composable
-private fun CourierDocImage(url: String, token: String) {
+private fun CourierDocImage(
+    url: String,
+    token: String,
+    attempt: CourierPhotoAttempt,
+    isCurrent: () -> Boolean,
+    onRetry: () -> Unit,
+) {
     val ctx = LocalContext.current
+    val request = remember(ctx, url, token, attempt) {
+        authedImageRequest(ctx, url, token).newBuilder()
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .build()
+    }
+
+    DisposableEffect(attempt) {
+        onDispose { attempt.invalidate() }
+    }
     coil.compose.AsyncImage(
-        model = authedImageRequest(ctx, url, token),
+        model = request,
         contentDescription = appText("Фото документа курьера", "Курьер документы фотоһы"),
-        // Нейтральный фон = аккуратный плейсхолдер, пока грузится / если не загрузилось (не пустая дыра).
         modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(14.dp)).background(CanonSurface),
         contentScale = ContentScale.Crop,
+        onState = { state ->
+            if (isCurrent()) {
+                attempt.phase = when (state) {
+                    is AsyncImagePainter.State.Success ->
+                        if (state.result.request.data == url) CourierPhotoPhase.Ready else CourierPhotoPhase.Failed
+                    is AsyncImagePainter.State.Error -> CourierPhotoPhase.Failed
+                    else -> CourierPhotoPhase.Loading
+                }
+            }
+        },
     )
+    if (attempt.phase == CourierPhotoPhase.Failed) {
+        Text(
+            appText("Не удалось загрузить файл", "Файлды йөкләп булманы"),
+            color = CanonMuted, fontSize = 14.sp,
+        )
+        OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(appText("Повторить загрузку файла", "Файлды ҡабат йөкләргә"))
+        }
+    }
 }
