@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
@@ -15,9 +14,9 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import kotlinx.coroutines.CoroutineScope
@@ -66,9 +65,7 @@ class TaxiLineService : Service() {
         // а машина на карте стояла бы не там. Честнее один раз попросить точную, чем тихо
         // работать «как получится». Поэтому ProfileScreen НЕ включает тумблер без FINE — здесь
         // это только страховка (разрешение могли отозвать в настройках, пока сервис жил).
-        if (!ApiClient.isLoggedIn() ||
-            ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!ApiClient.isLoggedIn() || !hasPreciseTaxiLocation()) {
             stopSelf(); return START_NOT_STICKY
         }
         ServiceCompat.startForeground(
@@ -82,14 +79,12 @@ class TaxiLineService : Service() {
 
     /** GPS-слушатель (паттерн TripLocationService): GPS основной, NETWORK — фолбэк. */
     private fun startLocationUpdates() {
-        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION)
-            != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!hasPreciseTaxiLocation()) return
         val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         lm = manager
         val l = object : LocationListener {
             override fun onLocationChanged(loc: Location) {
-                lastFix = Location(loc)
+                lastFix = if (hasPreciseTaxiLocation()) Location(loc) else null
             }
             override fun onProviderEnabled(p: String) {}
             override fun onProviderDisabled(p: String) {}
@@ -112,9 +107,16 @@ class TaxiLineService : Service() {
         // 8-часовой лимит, пауза качества, «Я на линии» снят) → сервис больше не нужен.
         scope.launch {
             while (isActive) {
+                if (!hasPreciseTaxiLocation()) {
+                    lastFix = null
+                    stopSelf()
+                    return@launch
+                }
                 val fix = lastFix
-                if (fix != null && freshTaxiPresence(fix.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos())) {
-                    val res = ApiClient.instantPresence(fix.latitude, fix.longitude)
+                if (fix != null && canSendTaxiPresence(fix.elapsedRealtimeNanos)) {
+                    val res = ApiClient.instantPresence(fix.latitude, fix.longitude) {
+                        canSendTaxiPresence(fix.elapsedRealtimeNanos)
+                    }
                     val отказ = res.exceptionOrNull() as? ApiException
                     val status = отказ?.status
                     if (status == 401 || status == 403 || status == 409) {
@@ -278,3 +280,6 @@ private const val PRESENCE_INTERVAL_MS = 15_000L
 // после потери GPS должен истечь, даже если пользователь не свернул карту.
 internal fun freshTaxiPresence(measuredNanos: Long, nowNanos: Long): Boolean =
     measuredNanos > 0L && measuredNanos <= nowNanos && nowNanos - measuredNanos < PRESENCE_INTERVAL_MS * 1_000_000L
+
+internal fun Context.canSendTaxiPresence(measuredNanos: Long): Boolean =
+    hasPreciseTaxiLocation() && freshTaxiPresence(measuredNanos, SystemClock.elapsedRealtimeNanos())

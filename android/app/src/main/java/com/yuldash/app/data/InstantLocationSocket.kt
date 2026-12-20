@@ -25,15 +25,17 @@ class InstantLocationSocket private constructor(
     private val socketFactory: WebSocket.Factory = client,
     private val scheduleTask: (Runnable, Long, TimeUnit) -> Unit = { task, delay, unit -> scheduler.schedule(task, delay, unit); Unit },
     private val onTerminated: () -> Unit = {},
+    private val ownerGeneration: Long? = null,
 ) {
     // Такси-заказ (существующие вызовы не меняются): InstantLocationSocket(orderId, onPeer = …).
     constructor(orderId: Int, onPeer: (LocationSocket.Peer) -> Unit, onConnected: (Boolean) -> Unit = {},
                 socketFactory: WebSocket.Factory = client,
                 scheduleTask: (Runnable, Long, TimeUnit) -> Unit = { task, delay, unit -> scheduler.schedule(task, delay, unit); Unit },
-                onTerminated: () -> Unit = {})
-        : this("/ws/instant/$orderId/location", onPeer, onConnected, socketFactory, scheduleTask, onTerminated)
+                onTerminated: () -> Unit = {}, ownerGeneration: Long? = null)
+        : this("/ws/instant/$orderId/location", onPeer, onConnected, socketFactory, scheduleTask, onTerminated, ownerGeneration)
 
     private var ws: WebSocket? = null
+    private var authQueued = false
     @Volatile private var closed = false
     @Volatile private var generation = 0L
     @Volatile private var attempt = 0
@@ -73,19 +75,27 @@ class InstantLocationSocket private constructor(
     private fun openSocket() {
         if (closed) return
         val token = ApiClient.currentToken() ?: return
+        if (ownerGeneration != null && !ApiClient.isCurrentSession(ownerGeneration)) return
         val connection = ++generation
-        ws?.close(4999, "replaced")   // закрываем старый сокет перед новым (гонка reconnect↔connect → двойной GPS-канал); 4999 = терминал, без churn
+        val wasConnected = authQueued
+        authQueued = false
+        if (wasConnected) onConnected(false)
+        closeTransport(4999, "replaced")
         val url = "${ApiClient.wsBase()}$wsPath"   // токен НЕ в URL — первым сообщением
         ws = socketFactory.newWebSocket(
             Request.Builder().url(url).build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    synchronized(this@InstantLocationSocket) {
-                        if (closed || generation != connection) return
-                        webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
-                        attempt = 0
-                        onConnected(true)
+                    val current = forCurrentOwner {
+                        synchronized(this@InstantLocationSocket) {
+                            if (closed || generation != connection) return@synchronized
+                            val bearer = if (ownerGeneration == null) token else ApiClient.currentToken() ?: return@synchronized
+                            authQueued = webSocket.send(JSONObject().put("type", "auth").put("token", bearer).toString())
+                            attempt = 0
+                            onConnected(authQueued)
+                        }
                     }
+                    if (current == null) webSocket.cancel()
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     synchronized(this@InstantLocationSocket) {
@@ -116,6 +126,7 @@ class InstantLocationSocket private constructor(
                     synchronized(this@InstantLocationSocket) {
                         if (closed || generation != connection) return
                         ws = null
+                        authQueued = false
                         onConnected(false)
                         // Order/Delivery not active: заказ ещё ожидает активации, повтор ограничен.
                         if (code == 1008 && reason.contains("not active", ignoreCase = true)) { softReconnect(); return }
@@ -127,6 +138,7 @@ class InstantLocationSocket private constructor(
                     synchronized(this@InstantLocationSocket) {
                         if (closed || generation != connection) return
                         ws = null
+                        authQueued = false
                         onConnected(false)
                         scheduleReconnect()
                     }
@@ -169,21 +181,43 @@ class InstantLocationSocket private constructor(
         onTerminated()
     }
 
-    /** Отправить свою позицию другому участнику. true — ушло. */
-    @Synchronized
-    fun sendLoc(lat: Double, lng: Double, bearing: Double? = null): Boolean {
-        val o = JSONObject().put("type", "loc").put("lat", lat).put("lng", lng)
-            .put("ts", System.currentTimeMillis() / 1000)
-        if (bearing != null) o.put("bearing", bearing)
-        return ws?.send(o.toString()) ?: false
+    // Публикация auth и loc удерживает замок сессии до помещения кадра в очередь.
+    // Сначала сессия, затем сокет. openSocket под замком сокета читает только volatile-состояние.
+    private fun <T> forCurrentOwner(action: () -> T): T? {
+        val owner = ownerGeneration ?: return action()
+        var result: T? = null
+        ApiClient.runIfCurrentSession(owner) { result = action() }
+        return result
     }
+
+    /** Отправить свою позицию другому участнику. true — кадр принят в очередь. */
+    fun sendLoc(lat: Double, lng: Double, bearing: Double? = null): Boolean =
+        sendLoc(lat, lng, bearing) { true }
+
+    internal fun sendLoc(lat: Double, lng: Double, bearing: Double?, canEnqueue: () -> Boolean): Boolean =
+        forCurrentOwner {
+            synchronized(this) {
+                val socket = ws?.takeIf { authQueued } ?: return@synchronized false
+                val frame = JSONObject().put("type", "loc").put("lat", lat).put("lng", lng)
+                    .put("ts", System.currentTimeMillis() / 1000)
+                if (bearing != null) frame.put("bearing", bearing)
+                val payload = frame.toString()
+                canEnqueue() && socket.send(payload)
+            }
+        } ?: false
 
     @Synchronized
     fun close() {
         closed = true
+        authQueued = false
         generation++
         NetworkMonitor.unsubscribe(netListener)   // отписка обязательна — не будим мёртвый канал, не течём
-        ws?.close(1000, null)
+        closeTransport(1000, null)
         ws = null
+    }
+
+    private fun closeTransport(code: Int, reason: String?) {
+        // Водительский трек привязан к сессии и разрешению. Graceful close может дослать очередь.
+        if (ownerGeneration != null) ws?.cancel() else ws?.close(code, reason)
     }
 }
