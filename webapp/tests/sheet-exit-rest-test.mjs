@@ -279,7 +279,7 @@ const SHEETS = [
   },
   {
     name: "жалоба на цену (такси)",
-    open: () => open(Complaint.PriceComplaintSheet, { busy: false, comment: "", onComment() {}, onSend: async (r) => void h.calls.push(["complaint", r]) }),
+    open: () => open(Complaint.PriceComplaintSheet, { busy: false, comment: "", onComment() {}, onSend: async (r) => (h.calls.push(["complaint", r]), true) }),
     dismiss: (x) => x.button("Закрыть").props.onClick(),
     submit: (x) => x.button("Дорого для такого расстояния").props.onClick(),
     sent: () => called("complaint").length,
@@ -523,7 +523,7 @@ await test("оплата: PayMethodPicker — кнопка → шторка → 
 });
 
 await test("жалоба: сервер принял — «Спасибо» стоит под уходящей шторкой, шторка уезжает и пропадает", async () => {
-  reset(async () => ({}));
+  reset(async () => ({ ok: true }));
   const c = mount(Complaint.default, { price: 500 });
   flat(c.tree).find((n) => n.type === "button").props.onClick();
   c.render();
@@ -544,23 +544,34 @@ await test("жалоба: сервер принял — «Спасибо» ст�
   assert.match(text(c.tree), /Спасибо/);
 });
 
-await test("жалоба: сервер не принял — «Спасибо» нет, шторка всё равно уходит, кнопка жалобы возвращается", async () => {
-  reset(async () => {
-    throw new Error("нет связи");
+for (const [label, reply] of [
+  ["отказ сети", async () => { throw new Error("нет связи"); }],
+  ["ответ без подтверждения", async () => ({ ok: false })],
+]) {
+  await test(`жалоба: ${label} сохраняет черновик для повторной отправки`, async () => {
+    reset(reply);
+    const c = mount(Complaint.default, { price: 500 });
+    const sheet = () => flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
+    flat(c.tree).find((n) => n.type === "button").props.onClick();
+    c.render();
+    sheet().props.onComment("Тестовый комментарий");
+    c.render();
+    const x = open(sheet().type, sheet().props);
+    x.button("Другое").props.onClick();
+    await settle(c, x.s);
+    assert.ok(!x.leaving(), "при неподтверждённой жалобе форма остаётся");
+    assert.ok(!/Спасибо/.test(text(c.tree)));
+    assert.equal(sheet().props.comment, "Тестовый комментарий");
+    const after = open(sheet().type, sheet().props);
+    assert.ok(flat(after.s.tree).some((node) => node.props?.role === "alert"));
+    reset(async () => ({ ok: true }));
+    after.button("Другое").props.onClick();
+    await settle(c, after.s);
+    assert.equal(called("complaint")[0][1].comment, "Тестовый комментарий");
+    assert.ok(after.leaving());
+    assert.match(text(c.tree), /Спасибо/);
   });
-  const c = mount(Complaint.default, { price: 500 });
-  flat(c.tree).find((n) => n.type === "button").props.onClick();
-  c.render();
-  const sheetEl = flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
-  const x = open(sheetEl.type, sheetEl.props);
-  x.button("Другое").props.onClick();
-  await settle(c, x.s);
-  assert.ok(x.leaving());
-  assert.ok(!/Спасибо/.test(text(c.tree)), "не обманываем: жалоба не ушла");
-  sheetEl.props.onClose();
-  c.render();
-  assert.ok(flat(c.tree).some((n) => n.type === "button" && /Что-то не так/.test(text(n))), "можно пожаловаться ещё раз");
-});
+}
 
 await test("жалоба: во время отправки вторая жалоба не уходит", async () => {
   let release;
@@ -571,11 +582,12 @@ await test("жалоба: во время отправки вторая жало
   const sheetEl = flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
   const x = open(sheetEl.type, sheetEl.props);
   x.button("Другое").props.onClick();
+  x.button("Другое").props.onClick();
   c.render();
   const again = flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
   again.props.onSend("other");
   assert.equal(called("complaint").length, 1);
-  release({});
+  release({ ok: true });
   await settle(c, x.s);
 });
 
@@ -657,6 +669,17 @@ await test("причина отмены заказа: «Не отменять» 
 });
 
 for (const lang of ["ru", "ba"]) {
+  await test(`такси ${lang}: у причин отмены известно выбранное состояние`, async () => {
+    reset();
+    h.lang = lang;
+    const x = open(Taxi.CancelSheet, { feeKop: 0, busy: false, reason: "plans", onPick() {}, onConfirm() {} });
+    const reasons = flat(x.s.tree).filter(n => n.type === "button" && n.props?.className?.startsWith("reason-chip"));
+    const selected = reasons.find(n => n.props.className.includes("is-active"));
+    assert.ok(selected);
+    assert.equal(selected.props["aria-pressed"], true);
+    assert.equal(reasons.filter(n => n.props["aria-pressed"] === false).length, reasons.length - 1);
+  });
+
   await test(`такси ${lang}: при неизвестном исходе отмены старая плата и причины скрыты`, async () => {
     reset();
     h.lang = lang;
@@ -785,6 +808,30 @@ await test("отмена заявки: пока идёт отмена, зате�
   assert.equal(y.closes.length, 1);
 });
 
+await test("отмена заявки: Tab и Shift+Tab держат фокус в шторке, пока все кнопки отключены", async () => {
+  let release;
+  reset(() => new Promise((resolve) => { release = resolve; }));
+  const x = open(MyRequests.CancelRequestSheet, { request: reqRow, onCancelled: () => {} });
+  try {
+    x.node().querySelectorAll()[1].focus();
+    x.button("btn-danger").props.onClick();
+    // Эффект может запуститься до того, как браузер снимет фокус с disabled-кнопки.
+    x.s.render();
+    assert.equal(x.node().querySelectorAll().length, 0);
+    assert.equal(globalThis.document.activeElement, x.node(), "шторка снова получает фокус");
+    for (const shiftKey of [false, true]) {
+      let prevented = false;
+      x.sheet().props.onKeyDown({ key: "Tab", shiftKey, preventDefault: () => { prevented = true; } });
+      assert.equal(prevented, true, "без кнопок фокус не уходит на фон");
+      assert.equal(globalThis.document.activeElement, x.node());
+    }
+  } finally {
+    release({ ...reqRow, status: "cancelled" });
+    await settle(x.s);
+    x.s.unmount();
+  }
+});
+
 // ---------------------------------------------------------------- код вручения: верный код уводит шторку плавно
 
 await test("код вручения: код принят (onSubmit → true) — шторка уходит плавно и пропадает; не принят — остаётся", async () => {
@@ -859,12 +906,85 @@ const Hook = await load(`export { useSheetExit } from "./src/components/useSheet
   [/^react-dom$/, PORTAL],
 ]);
 const plainSheet = () => ({ getAnimations: () => [], parentElement: { getAnimations: () => [] }, inert: false, contains: () => false, focus() {} });
-function hostWithHook() {
+function hostWithHook(sheet = plainSheet()) {
   const closes = [];
-  const sheet = plainSheet();
   const host = mount(() => Hook.useSheetExit(() => closes.push(1), Hook.useRef(sheet)), {});
   return { host, closes, sheet, exit: () => host.tree };
 }
+
+for (const initiallyInert of [false, true]) {
+  await test(`хук: фон остаётся недоступным до закрытия последней шторки (inert=${initiallyInert})`, async () => {
+    reset();
+    const app = { inert: initiallyInert, contains: () => false };
+    const ownerDocument = Object.assign(new EventTarget(), {
+      getElementById: (id) => id === "root" ? app : null,
+      querySelector: () => null,
+    });
+    const outer = hostWithHook({ ...plainSheet(), ownerDocument });
+    try {
+      const inner = hostWithHook({ ...plainSheet(), ownerDocument });
+      try {
+        assert.equal(app.inert, true);
+        inner.exit().close();
+        inner.host.render();
+        assert.equal(inner.sheet.inert, true, "действия уходящей шторки уже отключены");
+        assert.equal(app.inert, true, "фон остаётся отключённым до размонтирования");
+      } finally {
+        inner.host.unmount();
+      }
+      assert.equal(app.inert, true, "под вложенной шторкой ещё открыт внешний диалог");
+    } finally {
+      outer.host.unmount();
+    }
+    assert.equal(app.inert, initiallyInert, "после последней шторки восстановлено прежнее значение");
+  });
+}
+
+await test("хук: Tab от body ведёт в верхнюю шторку, преждевременное снятие нижней не теряет исходную кнопку", async () => {
+  reset();
+  const app = { inert: false, contains: () => false };
+  const ownerDocument = new class extends EventTarget {
+    body = globalThis.document.body;
+    get activeElement() { return globalThis.document.activeElement; }
+    getElementById(id) { return id === "root" ? app : null; }
+    querySelector() { return null; }
+  }();
+  const makeNode = (name) => {
+    const node = new FakeEl(name);
+    return Object.assign(node, plainSheet(), { focus: node.focus, isConnected: true, ownerDocument });
+  };
+  const origin = makeNode("кнопка страницы");
+  origin.focus();
+  const lower = hostWithHook(makeNode("нижняя шторка"));
+  const nestedOpener = makeNode("кнопка нижней шторки");
+  nestedOpener.focus();
+  const upper = hostWithHook(makeNode("верхняя шторка"));
+  let lowerUnmounted = false;
+  try {
+    globalThis.document.activeElement = globalThis.document.body;
+    const tab = Object.assign(new Event("keydown", { cancelable: true }), { key: "Tab" });
+    ownerDocument.dispatchEvent(tab);
+    assert.equal(tab.defaultPrevented, true);
+    assert.equal(globalThis.document.activeElement, upper.sheet);
+    let lowerPrevented = false;
+    lower.exit().dialogProps.onKeyDown({
+      key: "Tab",
+      preventDefault: () => { lowerPrevented = true; },
+    });
+    assert.equal(lowerPrevented, false, "нижняя шторка не обрабатывает событие вложенного портала");
+    assert.equal(globalThis.document.activeElement, upper.sheet);
+    lower.host.unmount();
+    lowerUnmounted = true;
+    nestedOpener.isConnected = false;
+    assert.equal(app.inert, true);
+    assert.equal(globalThis.document.activeElement, upper.sheet, "нижняя шторка не забрала фокус");
+  } finally {
+    if (!lowerUnmounted) lower.host.unmount();
+    upper.host.unmount();
+  }
+  assert.equal(app.inert, false);
+  assert.equal(globalThis.document.activeElement, origin);
+});
 
 await test("хук: exit.portal выносит разметку в <body> и отдаёт её как есть", async () => {
   const x = hostWithHook();

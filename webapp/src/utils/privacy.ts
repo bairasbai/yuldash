@@ -14,6 +14,7 @@ import { reportStorageFailure } from "./storageHealth";
 
 export const SEARCH_HISTORY_KEY = "yuldash.searchHistory";
 export const SCAM_TIP_SEEN_KEY = "yuldash.scamTipSeen";
+const ADMIN_RESPONSE_PENDING_PREFIX = "yuldash.adminResponsePending.";
 
 /** Ключи одного человека — уходят вместе с ним. */
 const PERSONAL_KEYS = [
@@ -49,7 +50,48 @@ const PERSONAL_PREFIXES = [
   "yuldash.inTransit.",
   "yuldash.guestBooking.", // one-use guest selection; cleared at every account boundary
   "yuldash.driver.bank.recipient.setup.", // незавершённое подключение реквизита текущего входа
+  ADMIN_RESPONSE_PENDING_PREFIX, // незавершённая сверка принятия отклика в текущем входе
 ];
+
+type PendingAdminResponseOwner = { generation: string; userId: number };
+const pendingAdminResponseFallback = new Map<string, number | null>();
+let pendingAdminResponseGeneration: string | null = null;
+
+function syncPendingAdminResponseMemory(generation: string): void {
+  if (pendingAdminResponseGeneration === generation) return;
+  pendingAdminResponseFallback.clear();
+  pendingAdminResponseGeneration = generation;
+}
+
+function pendingAdminResponseKey(owner: PendingAdminResponseOwner, requestId: number): string {
+  syncPendingAdminResponseMemory(owner.generation);
+  return `${ADMIN_RESPONSE_PENDING_PREFIX}${owner.generation}.${owner.userId}.${requestId}`;
+}
+
+export function readPendingAdminResponse(owner: PendingAdminResponseOwner, requestId: number): number | null {
+  const key = pendingAdminResponseKey(owner, requestId);
+  if (pendingAdminResponseFallback.has(key)) return pendingAdminResponseFallback.get(key) ?? null;
+  try {
+    const responseId = Number(sessionStorage.getItem(key));
+    return Number.isSafeInteger(responseId) && responseId > 0 ? responseId : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePendingAdminResponse(
+  owner: PendingAdminResponseOwner, requestId: number, responseId: number | null,
+): void {
+  const key = pendingAdminResponseKey(owner, requestId);
+  try {
+    if (responseId === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, String(responseId));
+    pendingAdminResponseFallback.delete(key);
+  } catch {
+    // При отказе записи отметку держит память текущего входа.
+    pendingAdminResponseFallback.set(key, responseId);
+  }
+}
 
 /**
  * Стереть личное, оставить настройки устройства.
@@ -69,6 +111,7 @@ function clearByPrefix(store: Storage): void {
 
 /** Вкладка хранит своего владельца отдельно от общего localStorage. */
 export function syncPersonalSession(generation: string): void {
+  syncPendingAdminResponseMemory(generation);
   try {
     if (sessionStorage.getItem("yuldash.session") === generation) return;
     clearByPrefix(sessionStorage);
@@ -85,6 +128,8 @@ export function clearPersonalSearchHistory(): void {
 }
 
 export function clearPersonalLocal(): void {
+  pendingAdminResponseFallback.clear();
+  pendingAdminResponseGeneration = null;
   try {
     PERSONAL_KEYS.forEach((k) => localStorage.removeItem(k));
     clearByPrefix(localStorage);

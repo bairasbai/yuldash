@@ -4,77 +4,137 @@
 //  (GET /requests/{id}/responses, админ видит любые) → принимает один
 //  ЗА пользователя (POST /responses/{id}/accept) — создаётся поездка+бронь.
 // ================================================================
-import { useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
-import { adminRequestResponses, adminAcceptResponse } from "../api/admin";
-import type { ResponseItem } from "../api/requests";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { adminRequestResponses, adminAcceptResponse, type AdminResponseOwner } from "../api/admin";
+import { isResponseBookingId, type ResponseItem } from "../api/requests";
 import { SubHeader } from "./ConsentsScreen";
 import { AdminIntro, ListedEmpty, ListedLoading, SmallAvatar } from "../components/adminUi";
 import { priceLabel } from "../utils/format";
+import { readPendingAdminResponse, writePendingAdminResponse } from "../utils/privacy";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type State = "idle" | "loading" | "error" | "ready";
 
 export default function AdminResponsesScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminResponsesForSession key={generation} generation={generation} />;
+}
+
+function AdminResponsesForSession({ generation }: { generation: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
+  const signInAgain = appText("Нужно войти заново.", "Яңынан инергә кәрәк.");
   const navigate = useNavigate();
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
 
   const [reqId, setReqId] = useState("");
   const [state, setState] = useState<State>("idle");
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<ResponseItem[]>([]);
   const [loadedId, setLoadedId] = useState<number | null>(null);
+  const [loadedBy, setLoadedBy] = useState<AbortController | null>(null);
 
   const [acceptingId, setAcceptingId] = useState<number | null>(null);
-  const [accepted, setAccepted] = useState<{ responseId: number; bookingId: number } | null>(null);
+  const [pendingId, setPendingId] = useState<number | null>(null);
+  const [accepted, setAccepted] = useState<{ bookingId: number | null; fromPost: boolean } | null>(null);
 
-  async function load(id = parseInt(reqId.trim(), 10)) {
-    if (!id || state === "loading") return;
+  function begin() {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    return controller;
+  }
+
+  function current(owner: AdminResponseOwner, controller: AbortController) {
+    return active.current === controller && !controller.signal.aborted && isAccountSession(owner);
+  }
+
+  async function load(id = Number(reqId.trim()), actionError: string | null = null) {
+    const owner = getAccountSession();
+    if (!owner || owner.generation !== generation || !Number.isSafeInteger(id) || id <= 0) return;
+    const controller = begin();
+    const pendingResponseId = readPendingAdminResponse(owner, id);
     setState("loading");
-    setError(null);
+    setError(actionError);
+    setLoadedId(id);
+    setAcceptingId(null);
     setAccepted(null);
+    setPendingId(pendingResponseId);
     try {
-      const list = await adminRequestResponses(id);
+      const list = await adminRequestResponses(id, owner, controller.signal, pendingResponseId !== null);
+      if (!current(owner, controller)) return;
+      const confirmed = pendingResponseId === null ? undefined : list.find((item) =>
+        item.request_id === id && item.id === pendingResponseId && item.status === "accepted",
+      );
+      if (confirmed) {
+        writePendingAdminResponse(owner, id, null);
+        setPendingId(null);
+        setAccepted({ bookingId: isResponseBookingId(confirmed.accepted_booking_id) ? confirmed.accepted_booking_id : null, fromPost: false });
+      }
       setItems(list);
-      setLoadedId(id);
+      setLoadedBy(controller);
       setState("ready");
     } catch (e) {
-      setError(
-        e instanceof ApiError && e.status === 404
-          ? appText("Заявка не найдена.", "Заявка табылманы.") // DRAFT
-          : e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось загрузить отклики.", "Яуаптарҙы йөкләп булманы.") // DRAFT
-      );
+      if (!current(owner, controller)) return;
+      const loadError = e instanceof ApiError && e.status === 401
+        ? signInAgain
+        : e instanceof ApiError && e.status === 404
+        ? appText("Заявка не найдена.", "Заявка табылманы.") // DRAFT
+        : e instanceof ApiError && e.message
+        ? e.message
+        : appText("Не получилось загрузить отклики.", "Яуаптарҙы йөкләп булманы."); // DRAFT
+      setError(actionError ? actionError + " " + loadError : loadError);
       setState("error");
     }
   }
 
   async function accept(item: ResponseItem) {
-    const responseId = item.id;
-    if (acceptingId) return;
-    setAcceptingId(responseId);
+    const owner = getAccountSession();
+    if (!owner || owner.generation !== generation || !loadedBy || !current(owner, loadedBy) ||
+        loadedId === null || (item.request_id !== undefined && item.request_id !== loadedId) ||
+        item.status !== "offered" || alreadyAccepted) return;
+    if (readPendingAdminResponse(owner, loadedId) !== null) return;
+    const offerVersion = item.offer_version;
+    if (typeof offerVersion !== "string" || !/^[0-9a-f]{32}$/.test(offerVersion)) {
+      setError(appText("Обнови отклики и проверь условия.", "Яуаптарҙы яңырт та шарттарҙы тикшер.")); // DRAFT
+      return;
+    }
+    const controller = begin();
+    writePendingAdminResponse(owner, loadedId, item.id);
+    setPendingId(item.id);
+    setAcceptingId(item.id);
     setError(null);
     try {
-      const r = await adminAcceptResponse(responseId, item.offer_version);
-      setAccepted({ responseId, bookingId: r.booking_id });
-      // Обновим статусы локально: принятый → accepted.
-      setItems((prev) =>
-        prev.map((it) => (it.id === responseId ? { ...it, status: "accepted" } : it))
-      );
+      const result = await adminAcceptResponse(item.id, offerVersion, owner, controller.signal);
+      if (!current(owner, controller)) return;
+      writePendingAdminResponse(owner, loadedId, null);
+      setPendingId(null);
+      setAccepted({ bookingId: result.booking_id, fromPost: true });
+      setItems((list) => list.map((row) => row.id === item.id ? { ...row, status: "accepted" } : row));
     } catch (e) {
-      if (e instanceof ApiError && e.code === "response_terms_changed" && loadedId) {
+      if (!current(owner, controller)) return;
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
+        writePendingAdminResponse(owner, loadedId, null);
+        setPendingId(null);
+        const reason = e.message || appText("Не получилось принять отклик.", "Яуапты ҡабул итеп булманы."); // DRAFT
+        if (e.status === 409) {
+          await load(loadedId, reason);
+        } else if (e.status === 401) {
+          setState("error");
+          setError(signInAgain);
+        } else {
+          setLoadedBy(controller);
+          setError(reason);
+        }
+      } else {
         await load(loadedId);
       }
-      setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось принять отклик.", "Яуапты ҡабул итеп булманы.") // DRAFT
-      );
     } finally {
-      setAcceptingId(null);
+      if (current(owner, controller)) setAcceptingId(null);
     }
   }
 
@@ -114,12 +174,29 @@ export default function AdminResponsesScreen() {
 
         {state === "loading" && <ListedLoading />}
 
-        {accepted && (
-          <p className="dl-hint">
-            {appText(
-              `Поездка создана (бронь #${accepted.bookingId}). Перезвони пассажиру и водителю.`,
-              `Сәфәр булдырылды (бронь #${accepted.bookingId}). Пассажирға һәм йөрөтөүсегә шылтырат.`
+        {pendingId !== null && acceptingId === null && (
+          <div role="status">
+            <p className="dl-hint">
+              {appText("Приём отклика пока не подтверждён.", "Яуаптың ҡабул ителеүе әлегә раҫланмаған.")}
+            </p>
+            {loadedId !== null && (
+              <button type="button" className="abtn" disabled={state === "loading"} onClick={() => load(loadedId)}>
+                {appText("Проверить статус", "Торошон тикшер")}
+              </button>
             )}
+          </div>
+        )}
+
+        {accepted && (
+          <p className="dl-hint" role="status">
+            {accepted.fromPost
+              ? appText(
+                `Поездка создана (бронь #${accepted.bookingId}). Перезвони пассажиру и водителю.`,
+                `Сәфәр булдырылды (бронь #${accepted.bookingId}). Пассажирға һәм йөрөтөүсегә шылтырат.`
+              )
+              : accepted.bookingId === null
+              ? appText("Отклик принят.", "Яуап ҡабул ителде.")
+              : appText(`Отклик принят (бронь #${accepted.bookingId}).`, `Яуап ҡабул ителде (бронь #${accepted.bookingId}).`)}
           </p>
         )}
 
@@ -153,7 +230,7 @@ export default function AdminResponsesScreen() {
                     type="button"
                     className="abtn"
                     onClick={() => accept(it)}
-                    disabled={acceptingId !== null || alreadyAccepted}
+                    disabled={pendingId !== null || it.status !== "offered" || alreadyAccepted}
                   >
                     {acceptingId === it.id
                       ? appText("Принимаем…", "Ҡабул итәбеҙ…")

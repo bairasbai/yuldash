@@ -11,7 +11,7 @@
 //   • спор — через настоящую «Справедливость»: вторая сторона
 //     объясняется, решение приходит с причиной.
 // ================================================================
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
@@ -28,7 +28,7 @@ import {
 import { IconArrow, IconFlag, IconWarn } from "./Icons";
 import { canOpenParcelDispute } from "../utils/parcelDispute.js";
 
-type Sheet = "none" | "failed" | "return" | "dispute" | "release";
+type Sheet = "failed" | "return" | "dispute" | "release";
 
 const DISPUTE_TYPES: { key: ParcelDisputeType; ru: string; ba: string }[] = [
   { key: "parcel_damage", ru: "Повредили", ba: "Зыян күрҙе" },
@@ -50,65 +50,109 @@ export default function ParcelProblemActions({
 }) {
   const { appText } = useLang();
   const { user } = useAuth();
-  const [sheet, setSheet] = useState<Sheet>("none");
+  const [activeForm, setActiveForm] = useState<{ kind: Sheet; context: string } | null>(null);
   const [reason, setReason] = useState("");
   const [dtype, setDtype] = useState<ParcelDisputeType>("parcel_damage");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [incidentHref, setIncidentHref] = useState("");
 
-  const returning = String(parcel.status) === "returning";
-  const closed = ["delivered", "canceled", "returned"].includes(String(parcel.status));
-  /** Коробка уже забрана. Дальше «не смогу везти» — это не отказ, а «уехал с чужой вещью». */
-  const carrying = String(parcel.status) === "in_transit";
+  const assignedCourier = role === "courier" && user != null && parcel.courier_id === user.id;
+  const accepted = parcel.status === "accepted";
+  const carrying = parcel.status === "in_transit";
+  const canFinishReturn = assignedCourier && parcel.status === "returning";
+  const allowed = {
+    release: assignedCourier && accepted,
+    failed: assignedCourier && carrying,
+    return: assignedCourier && (accepted || carrying),
+    dispute: canOpenParcelDispute(parcel, user?.id),
+  };
+  const owner = [parcel.id, parcel.sender_id, parcel.courier_id, user?.id, role].join(":");
+  const context = [owner, parcel.status].join(":");
+  const sheet = activeForm?.context === context && allowed[activeForm.kind] ? activeForm.kind : null;
+  const currentContext = useRef<{ key: string } | null>(null);
+  const commandInFlight = useRef(false);
 
-  const canDispute = canOpenParcelDispute(parcel, user?.id);
+  useLayoutEffect(() => {
+    currentContext.current = { key: context };
+    return () => { currentContext.current = null; };
+  }, [context]);
 
-  async function run(action: () => Promise<unknown>, okText?: string, notifyChanged = true) {
-    if (busy) return;
+  useLayoutEffect(() => {
+    setNote("");
+    setIncidentHref("");
+  }, [owner]);
+
+  useLayoutEffect(() => {
+    if (activeForm && !sheet) {
+      setActiveForm(null);
+      setReason("");
+      setNote("");
+    }
+  }, [activeForm, sheet]);
+
+  function openSheet(kind: Sheet) {
+    if (busy || !allowed[kind]) return;
+    setReason("");
+    setDtype("parcel_damage");
+    setNote("");
+    setActiveForm({ kind, context });
+  }
+
+  function closeSheet() {
+    setActiveForm(null);
+    setReason("");
+    setNote("");
+  }
+
+  async function run<T>(action: () => Promise<T>, okText: string, onSuccess?: (result: T) => void) {
+    const startedIn = currentContext.current;
+    if (commandInFlight.current || startedIn?.key !== context) return;
+    commandInFlight.current = true;
     setBusy(true);
     setNote("");
     try {
       const res = await action();
-      setSheet("none");
-      setReason("");
-      if (okText) setNote(okText);
-      if (notifyChanged) onChanged((res as Parcel)?.id ? (res as Parcel) : undefined);
+      if (currentContext.current !== startedIn) return;
+      closeSheet();
+      setNote(okText);
+      if (onSuccess) onSuccess(res);
+      else onChanged((res as Parcel)?.id ? (res as Parcel) : undefined);
     } catch (e) {
+      if (currentContext.current !== startedIn) return;
       setNote(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
       );
     } finally {
-      setBusy(false);
+      commandInFlight.current = false;
+      if (currentContext.current) setBusy(false);
     }
   }
 
   return (
     <>
       {/* Курьер: везёт и что-то пошло не так */}
-      {role === "courier" && !closed && sheet === "none" && (
+      {(allowed.return || canFinishReturn) && !sheet && (
         <div className="act-card__actions" style={{ marginTop: 10, flexWrap: "wrap" }}>
-          {!returning && (
-            <>
-              <button type="button" className="btn-soft" onClick={() => setSheet("failed")}>
-                {appText("Никого нет дома", "Өйҙә бер кем юҡ")}
-              </button>
-              <button type="button" className="btn-soft" onClick={() => setSheet("return")}>
-                <IconArrow size={16} /> {appText("Везу обратно", "Кире алып барам")}
-              </button>
-              {/* Коробка ещё не у курьера — значит можно честно сняться, а не бросить
-                  заявку висеть. Замело дорогу, заболел, сломалась машина: для зимнего
-                  Башкортостана это норма, и посылка должна вернуться в общий список. */}
-              {!carrying && (
-                <button type="button" className="btn-soft" onClick={() => setSheet("release")}>
-                  {appText("Не смогу везти", "Илтә алмайым")}
-                </button>
-              )}
-            </>
+          {allowed.failed && (
+            <button type="button" className="btn-soft" disabled={busy} onClick={() => openSheet("failed")}>
+              {appText("Никого нет дома", "Өйҙә бер кем юҡ")}
+            </button>
           )}
-          {returning && (
+          {allowed.return && (
+            <button type="button" className="btn-soft" disabled={busy} onClick={() => openSheet("return")}>
+              <IconArrow size={16} /> {appText("Везу обратно", "Кире алып барам")}
+            </button>
+          )}
+          {/* Пока посылку не забрали, курьер может вернуть заявку в общий список. */}
+          {allowed.release && (
+            <button type="button" className="btn-soft" disabled={busy} onClick={() => openSheet("release")}>
+              {appText("Не смогу везти", "Илтә алмайым")}
+            </button>
+          )}
+          {canFinishReturn && (
             <button
               type="button"
               className="btn-primary"
@@ -127,18 +171,17 @@ export default function ParcelProblemActions({
       )}
 
       {/* Обе стороны: спор */}
-      {canDispute ? (
-        sheet === "none" && (
-          <button
-            type="button"
-            className="link-btn"
-            style={{ marginTop: 8 }}
-            onClick={() => setSheet("dispute")}
-          >
-            <IconFlag size={14} /> {appText("Открыть спор", "Бәхәс асыу")}
-          </button>
-        )
-      ) : null}
+      {allowed.dispute && !sheet && (
+        <button
+          type="button"
+          className="link-btn"
+          style={{ marginTop: 8 }}
+          disabled={busy}
+          onClick={() => openSheet("dispute")}
+        >
+          <IconFlag size={14} /> {appText("Открыть спор", "Бәхәс асыу")}
+        </button>
+      )}
 
       {/* Не смогу везти — посылка возвращается в общий список */}
       {sheet === "release" && (
@@ -175,7 +218,7 @@ export default function ParcelProblemActions({
             >
               {appText("Снять с себя", "Үҙемдән алыу")}
             </button>
-            <button type="button" className="btn-ghost" onClick={() => setSheet("none")} disabled={busy}>
+            <button type="button" className="btn-ghost" onClick={closeSheet} disabled={busy}>
               {appText("Всё-таки повезу", "Барыбер илтәм")}
             </button>
           </div>
@@ -217,7 +260,7 @@ export default function ParcelProblemActions({
             >
               {busy ? appText("Отмечаем…", "Билдәләйбеҙ…") : appText("Отметить", "Билдәләү")}
             </button>
-            <button type="button" className="btn-ghost" onClick={() => setSheet("none")}>
+            <button type="button" className="btn-ghost" disabled={busy} onClick={closeSheet}>
               {appText("Отмена", "Баш тартыу")}
             </button>
           </div>
@@ -274,7 +317,7 @@ export default function ParcelProblemActions({
             >
               {busy ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Начать возврат", "Кире ҡайтарыуҙы башлау")}
             </button>
-            <button type="button" className="btn-ghost" onClick={() => setSheet("none")}>
+            <button type="button" className="btn-ghost" onClick={closeSheet} disabled={busy}>
               {appText("Отмена", "Баш тартыу")}
             </button>
           </div>
@@ -336,21 +379,19 @@ export default function ParcelProblemActions({
               className="btn-primary"
               onClick={() =>
                 run(
-                  async () => {
-                    const created = await parcelDispute(parcel.id, { reason: reason.trim(), type: dtype });
+                  () => parcelDispute(parcel.id, { reason: reason.trim(), type: dtype }),
+                  appText("Спор открыт — смотри в «Справедливости»", "Бәхәс асылды — «Ғәҙеллек»тә ҡара"),
+                  (created) => {
                     const incidentId = created.id ?? created.incident_id;
                     setIncidentHref(incidentId ? `/incidents/${incidentId}` : "/fairness");
-                    return created;
-                  },
-                  appText("Спор открыт — смотри в «Справедливости»", "Бәхәс асылды — «Ғәҙеллек»тә ҡара"),
-                  false
+                  }
                 )
               }
               disabled={busy || !reason.trim()}
             >
               {busy ? appText("Открываем…", "Асабыҙ…") : appText("Открыть спор", "Бәхәс асыу")}
             </button>
-            <button type="button" className="btn-ghost" onClick={() => setSheet("none")}>
+            <button type="button" className="btn-ghost" onClick={closeSheet} disabled={busy}>
               {appText("Отмена", "Баш тартыу")}
             </button>
           </div>

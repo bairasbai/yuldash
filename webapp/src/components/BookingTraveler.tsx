@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useLang } from "../i18n/lang";
 
 /** Use only with fresh private booking details or the assigned driver's list. */
-export function BookingTraveler({ name, bookedBy, deadline }: {
-  name?: string | null; bookedBy?: string; deadline?: number;
+export function BookingTraveler({ name, bookedBy, deadline, fallback }: {
+  name?: string | null; bookedBy?: string; deadline?: number; fallback?: ReactNode;
 }) {
   const { appText } = useLang();
   const [expired, setExpired] = useState<number>();
@@ -24,7 +24,7 @@ export function BookingTraveler({ name, bookedBy, deadline }: {
       document.removeEventListener("visibilitychange", update);
     };
   }, [deadline, name]);
-  if (!name || deadline === undefined || expired === deadline || performance.now() >= deadline) return null;
+  if (!name || deadline === undefined || expired === deadline || performance.now() >= deadline) return fallback ?? null;
   return <p className="list-row__sub" style={{ overflowWrap: "anywhere", whiteSpace: "normal" }}>
     {appText("Едет", "Юлсы")} <strong>{name}</strong>
     {bookedBy && <> · {appText("бронировал", "бронланы")} {bookedBy}</>}

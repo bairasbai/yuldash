@@ -12,7 +12,7 @@
 //  Исполняем настоящие RoadsideHelp и ActiveTripScreen (shallow-harness.mjs).
 // ================================================================
 import assert from "node:assert/strict";
-import { bundleComponent, button, checker, langMock, mount, ofType } from "./shallow-harness.mjs";
+import { all, bundleComponent, button, checker, langMock, mount, ofType, text } from "./shallow-harness.mjs";
 import { openActiveTrip } from "./active-trip-fixture.mjs";
 
 const t = checker();
@@ -94,5 +94,52 @@ await t.test("«Выехал» и «Подъезжаю» уходят сразу
   assert.deepEqual(at.phases, [[42, "arriving"]]);
   assert.equal(ofType(h.tree, "AlertDialog").length, 0);
 });
+
+for (const lang of ["ru", "ba"]) {
+  const local = (ru, ba) => lang === "ba" ? ba : ru;
+  const TaxiHelp = await bundleComponent("src/components/TaxiTripActions.tsx", {
+    exportName: "RoadsideButton",
+    mocks: {
+      "/i18n/lang": langMock(lang),
+      "/api/safety": "export async function roadsideHelpOrder(id, where) {const f=globalThis.__taxiRoadside; f.sent.push([id,where]); if(f.failure) throw new Error('fixture offline'); return f.response;}export const winterCheckOrder=()=>{throw new Error('unexpected fixture command');};export const winterCheckOrderOk=winterCheckOrder;",
+      "/analytics": "export function track(event) {const f=globalThis.__taxiRoadside; f.tracked.push(event); if(f.analyticsUnavailable) throw new Error('fixture analytics');}",
+    },
+  });
+  const saved = local("Сигнал сохранён в Юлдаш.", "Сигнал Юлдашта һаҡланды.");
+  const unconfirmed = local("Доставка сообщений не подтверждена.", "Хәбәрҙәрҙең барып етеүе раҫланманы.");
+  const prepared = local("Сообщений близким подготовлено: 2.", "Яҡындарға әҙерләнгән хәбәрҙәр: 2.");
+  const noPhones = local("В приложении нет номеров близких.", "Юлдашта яҡындарыңдың телефон номерҙары юҡ.");
+  const failed = local("Не удалось подтвердить, что Юлдаш сохранил сигнал.", "Юлдашта сигналдың һаҡланыуын раҫлап булманы.");
+  const cases = [
+    { name: "prepared delivery", response: { contacts_total: 3, contacts_notified: 2 }, expected: saved + " " + prepared + " " + unconfirmed },
+    { name: "analytics refusal", response: { contacts_total: 3, contacts_notified: 2 }, analyticsUnavailable: true, expected: saved + " " + prepared + " " + unconfirmed },
+    { name: "zero prepared", response: { contacts_total: 3, contacts_notified: 0 }, expected: saved + " " + unconfirmed },
+    { name: "no valid phone numbers", response: { contacts_total: 0, contacts_notified: 0 }, expected: saved + " " + noPhones },
+    { name: "unconfirmed delivery", response: { contacts_total: 3, contacts_notified: 2, delivery_unconfirmed: true }, expected: saved + " " + unconfirmed },
+    { name: "missing count", response: {}, expected: saved + " " + unconfirmed },
+    { name: "lost response", failure: true, expected: failed + " " + local("Позвони близким или 112.", "Ҡәҙерлеләреңә йәки 112-гә шылтырат.") },
+  ];
+  for (const item of cases) await t.test(lang + ": taxi help status " + item.name, async () => {
+    const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+    const fixture = globalThis.__taxiRoadside = { ...item, sent: [], tracked: [] };
+    const view = mount(TaxiHelp, { orderId: 17 });
+    try {
+      const label = local("Застряли на трассе", "Юлда ҡалдыҡ");
+      button(view.render(), label).props.onClick();
+      await view.settle();
+      const status = all(view.tree).find(node => node.props?.role === "status");
+      assert.equal(text(status), item.expected);
+      assert.deepEqual(fixture.sent, [[17, { lat: undefined, lng: undefined }]]);
+      assert.deepEqual(fixture.tracked, item.failure ? [] : ["roadside_help"]);
+      assert.equal(button(view.tree, label).props.disabled, false);
+    } finally {
+      view.unmount();
+      delete globalThis.__taxiRoadside;
+      if (oldNavigator) Object.defineProperty(globalThis, "navigator", oldNavigator);
+      else delete globalThis.navigator;
+    }
+  });
+}
 
 t.done();

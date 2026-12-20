@@ -93,12 +93,18 @@ class ActiveTripDeletionTest {
     }
 
     @After fun cleanup() {
-        compose.runOnIdle { mounted.value = false }
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        ApiClient.resetForTest()
-        ApiClient.testTimeoutMs = null
-        TripPassStore.initStores(MemoryDiskPreferences(), null)
-        if (::server.isInitialized) server.shutdown()
+        try {
+            compose.runOnIdle { mounted.value = false }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            try {
+                ApiClient.resetForTest()
+                ApiClient.testTimeoutMs = null
+                TripPassStore.initStores(MemoryDiskPreferences(), null)
+            } finally {
+                if (::server.isInitialized) server.shutdown()
+            }
+        }
     }
 
     @Test fun serverCompletedTripClearsStoredPassportWithoutLocalFinishAction() {
@@ -202,8 +208,15 @@ class ActiveTripDeletionTest {
         // Showing the card and the departed label are separate checks below the loading state.
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("5678"))
         compose.onNodeWithText("5678").assertIsDisplayed()
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Водитель выехал к тебе"))
-        compose.onNodeWithText("Водитель выехал к тебе").assertIsDisplayed()
+        val departedLabel = "Водитель выехал к тебе"
+        // Код посадки и статус водителя приходят независимо.
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            runCatching {
+                compose.onNode(hasScrollAction()).performScrollToNode(hasText(departedLabel))
+            }.isSuccess
+        }
+        compose.onNodeWithText(departedLabel).assertIsDisplayed()
         assertTrue(requests.contains("GET /bookings/42/role"))
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("Отменить поездку"))
         compose.onNodeWithText("Отменить поездку").assertIsDisplayed()

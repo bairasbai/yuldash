@@ -42,6 +42,34 @@ async function boarding(lang, props) {
   return { view, h };
 }
 
+const boardingDocument = new EventTarget();
+globalThis.document = boardingDocument;
+
+async function withBoardingClock(run) {
+  const original = Object.getOwnPropertyDescriptor(performance, "now");
+  const realTimers = { setTimeout, clearTimeout, setInterval, clearInterval };
+  const callbacks = new Map();
+  const schedule = (callback) => {
+    const handle = Symbol();
+    callbacks.set(handle, callback);
+    return handle;
+  };
+  const clear = (handle) => callbacks.delete(handle);
+  let current = 1000;
+  Object.defineProperty(performance, "now", { configurable: true, value: () => current });
+  Object.assign(globalThis, { setTimeout: schedule, clearTimeout: clear, setInterval: schedule, clearInterval: clear });
+  try {
+    await run({
+      advance: (ms) => { current += ms; },
+      tick: () => [...callbacks.values()].forEach(callback => callback()),
+    });
+  } finally {
+    Object.assign(globalThis, realTimers);
+    if (original) Object.defineProperty(performance, "now", original);
+    else Reflect.deleteProperty(performance, "now");
+  }
+}
+
 const t = checker();
 
 for (const lang of ["ru", "ba"]) {
@@ -74,6 +102,7 @@ for (const lang of ["ru", "ba"]) {
     await undo.props.onClick();
     await view.settle(3);
     assert.deepEqual(h.calls, [["undo", 42]]);
+    assert.equal(undo.props["aria-label"] ?? text(undo), text(undo));
     assert.deepEqual(h.changed, [{ ok: true, status: "onboard", boarding_undo_sec: 0, boarding_undo_pending: true }]);
     assert.ok(text(view.tree).includes(L("Ждём подтверждения пассажира", "Пассажирҙың раҫлауын көтәбеҙ")));
     view.unmount();
@@ -85,6 +114,155 @@ for (const lang of ["ru", "ba"]) {
     assert.equal(button(view.tree, L("Отменить", "Кире алырға")), undefined);
     assert.ok(text(view.tree).includes("РАЗБОР"));
     view.unmount();
+  });
+}
+
+await t.test("поздний таймер после фоновой паузы сразу закрывает истёкшее окно", () => withBoardingClock(async ({ advance, tick }) => {
+  const { view } = await boarding("ru", { status: "onboard", undoSec: 5, children: "РАЗБОР" });
+  try {
+    assert.ok(button(view.tree, "Исправить посадку · 0:05"));
+    advance(6100);
+    tick();
+    await view.settle(3);
+    assert.equal(button(view.tree, "Исправить посадку"), undefined);
+    assert.ok(text(view.tree).includes("РАЗБОР"));
+  } finally { view.unmount(); }
+}));
+
+await t.test("смена видимости пересчитывает срок, а новая бронь получает отдельный отсчёт", () => withBoardingClock(async ({ advance }) => {
+  const { view } = await boarding("ba", { status: "onboard", undoSec: 5 });
+  try {
+    advance(2100);
+    boardingDocument.dispatchEvent(new Event("visibilitychange"));
+    await view.settle(3);
+    assert.ok(button(view.tree, "Ултырыуҙы төҙәтергә · 0:03"));
+    view.props.bookingId = 43;
+    view.render();
+    await view.settle(3);
+    assert.ok(button(view.tree, "Ултырыуҙы төҙәтергә · 0:05"));
+  } finally { view.unmount(); }
+}));
+
+await t.test("клик по ещё видимой просроченной кнопке не отправляет запрос", () => withBoardingClock(async ({ advance }) => {
+  const { view, h } = await boarding("ru", { status: "onboard", undoSec: 2, children: "РАЗБОР" });
+  try {
+    const undo = button(view.tree, "Исправить посадку · 0:02");
+    advance(2000);
+    await undo.props.onClick();
+    await view.settle(3);
+    assert.deepEqual(h.calls, []);
+    assert.equal(button(view.tree, "Исправить посадку"), undefined);
+    assert.ok(text(view.tree).includes("РАЗБОР"));
+  } finally { view.unmount(); }
+}));
+
+await t.test("повтор срока того же запроса не продлевает ожидание в кабинете", () => withBoardingClock(async ({ advance, tick }) => {
+  const terms = { boarding_undo_pending: true, boarding_undo_request_id: "first-request",
+    boarding_undo_wait_sec: 5, onboard_at: "2026-12-17T04:00:00Z" };
+  const { view, h } = await boarding("ru", { status: "onboard", undoPending: true, undoTerms: terms, children: "РАЗБОР" });
+  try {
+    assert.ok(text(view.tree).includes("Ждём подтверждения пассажира"));
+    assert.ok(!text(view.tree).includes("РАЗБОР"), "разбор скрыт, пока пассажир может ответить");
+    advance(3000);
+    view.props.undoTerms = { ...terms, boarding_undo_wait_sec: 7 };
+    view.render();
+    await view.settle(3);
+    advance(2000);
+    tick();
+    await view.settle(3);
+    assert.ok(!text(view.tree).includes("Ждём подтверждения пассажира"));
+    assert.equal(button(view.tree, "Исправить посадку"), undefined);
+    assert.ok(text(view.tree).includes("РАЗБОР"));
+    assert.deepEqual(h.calls, []);
+
+    view.props.undoTerms = { ...terms, onboard_at: "2026-12-17T04:05:00Z" };
+    view.render();
+    await view.settle(3);
+    assert.ok(text(view.tree).includes("Ждём подтверждения пассажира"), "новая посадка получает свой срок");
+    view.props.undoTerms = { ...view.props.undoTerms, boarding_undo_wait_sec: 0 };
+    view.render();
+    await view.settle(3);
+    assert.ok(!text(view.tree).includes("Ждём подтверждения пассажира"), "нулевой срок сразу закрывает ожидание");
+  } finally { view.unmount(); }
+}));
+
+for (const [lang, variant, waiting] of [
+  ["ru", "card", "Ждём подтверждения пассажира"],
+  ["ba", "chip", "Пассажирҙың раҫлауын көтәбеҙ"],
+]) {
+  await t.test(`${lang}: новый серверный запрос сразу скрывает разбор`, () => withBoardingClock(async ({ advance, tick }) => {
+    const { view } = await boarding(lang, { status: "onboard", undoSec: 5, variant, children: "РАЗБОР" });
+    const pending = { boarding_undo_pending: true, boarding_undo_request_id: "first",
+      boarding_undo_wait_sec: 3, onboard_at: "2026-12-17T04:00:00Z" };
+    try {
+      view.props.undoSec = 0;
+      view.props.undoTerms = pending;
+      view.render();
+      assert.ok(text(view.tree).includes(waiting));
+      assert.ok(!text(view.tree).includes("РАЗБОР"));
+      await view.settle(3);
+      advance(3000);
+      tick();
+      await view.settle(3);
+      assert.ok(!text(view.tree).includes(waiting));
+      assert.ok(text(view.tree).includes("РАЗБОР"));
+
+      view.props.undoTerms = { ...pending, boarding_undo_request_id: "second" };
+      view.render();
+      assert.ok(text(view.tree).includes(waiting));
+      assert.ok(!text(view.tree).includes("РАЗБОР"));
+    } finally { view.unmount(); }
+  }));
+}
+
+await t.test("отсчёт начинается с локального ответа и не ждёт обновления родителя", () => withBoardingClock(async ({ advance }) => {
+  const { view, h } = await boarding("ba", { status: "onboard", undoSec: 30, children: "РАЗБОР" });
+  try {
+    h.reply = () => ({ ok: true, status: "onboard", boarding_undo_sec: 0, boarding_undo_pending: true,
+      boarding_undo_request_id: "accepted-locally", boarding_undo_wait_sec: 2, onboard_at: "2026-12-17T04:00:00Z" });
+    button(view.tree, "Ултырыуҙы төҙәтергә").props.onClick();
+    await view.settle(3);
+    assert.ok(text(view.tree).includes("Пассажирҙың раҫлауын көтәбеҙ"));
+    advance(2000);
+    boardingDocument.dispatchEvent(new Event("visibilitychange"));
+    await view.settle(3);
+    assert.ok(!text(view.tree).includes("Пассажирҙың раҫлауын көтәбеҙ"));
+    assert.equal(button(view.tree, "Ултырыуҙы төҙәтергә"), undefined, "старый снимок не возвращает кнопку");
+    assert.ok(text(view.tree).includes("РАЗБОР"));
+    assert.deepEqual(h.calls, [["undo", 42]]);
+  } finally { view.unmount(); }
+}));
+
+for (const outcome of ["accepted", "conflict"]) {
+  await t.test(`поздний ответ по старой брони (${outcome}) не завершает действие новой`, async () => {
+    const { view, h } = await boarding("ru", { status: "onboard", undoSec: 20 });
+    try {
+      let finishOld;
+      h.reply = () => new Promise((resolve, reject) => {
+        finishOld = () => outcome === "accepted"
+          ? resolve({ ok: true, status: "onboard", boarding_undo_pending: true })
+          : reject(new ApiError(409, "старый ответ"));
+      });
+      button(view.tree, "Исправить посадку").props.onClick();
+      await view.settle(3);
+      view.props.bookingId = 43;
+      view.render();
+      await view.settle(3);
+      let finishNew;
+      const newReply = { ok: true, status: "onboard", boarding_undo_pending: true };
+      h.reply = () => new Promise(resolve => { finishNew = () => resolve(newReply); });
+      button(view.tree, "Исправить посадку").props.onClick();
+      await view.settle(3);
+      finishOld();
+      await view.settle(3);
+      assert.deepEqual(h.calls, [["undo", 42], ["undo", 43]]);
+      assert.deepEqual(h.changed, []);
+      assert.deepEqual(h.errors, []);
+      assert.equal(button(view.tree, "Исправить посадку").props.disabled, true);
+      finishNew();
+      await view.settle(3);
+      assert.deepEqual(h.changed, [newReply]);
+    } finally { view.unmount(); }
   });
 }
 

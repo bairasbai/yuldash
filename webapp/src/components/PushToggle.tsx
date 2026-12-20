@@ -7,7 +7,8 @@
 //   • запрет уведомлений → как снять запрет.
 //  Логика подписки — src/push/webPush.ts (точка правды). Здесь только UI.
 // ================================================================
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { getSessionGeneration } from "../api/client";
 import { useLang } from "../i18n/lang";
 import {
   enableWebPush,
@@ -30,6 +31,15 @@ export default function PushToggle() {
   const [enabled, setEnabled] = useState(() => isWebPushEnabled());
   const [busy, setBusy] = useState<Busy>("idle");
   const [msg, setMsg] = useState<Msg>(null);
+  const generation = getSessionGeneration();
+  const operation = useRef<symbol | null>(null);
+
+  useEffect(() => {
+    setEnabled(isWebPushEnabled());
+    setBusy("idle");
+    setMsg(null);
+    return () => { operation.current = null; };
+  }, [generation]);
 
   const iosNeedsInstall = isIos() && !isStandalone();
   const supported = pushSupported();
@@ -83,21 +93,40 @@ export default function PushToggle() {
     }
   }
 
-  async function onEnable() {
-    setBusy("enabling");
+  async function changePush(mode: Exclude<Busy, "idle">) {
+    if (operation.current || getSessionGeneration() !== generation) return;
+    const current = Symbol();
+    operation.current = current;
+    const owned = () => operation.current === current && getSessionGeneration() === generation;
+    const failedDisable: Msg = { kind: "warn", text: appText(
+      "Не удалось подтвердить отключение пушей. Попробуй ещё раз.",
+      "Пуштарҙың һүндерелеүен раҫлап булманы. Ҡабатлап ҡара.",
+    ) };
+    setBusy(mode);
     setMsg(null);
-    const r = await enableWebPush();
-    setEnabled(r === "ok" || r === "ok-pending-server");
-    setMsg(explain(r));
-    setBusy("idle");
-  }
-
-  async function onDisable() {
-    setBusy("disabling");
-    await disableWebPush();
-    setEnabled(false);
-    setMsg({ kind: "info", text: appText("Пуши выключены на этом устройстве", "Был ҡорамалда пуштар һүндерелде") });
-    setBusy("idle");
+    try {
+      if (mode === "enabling") {
+        const result = await enableWebPush();
+        if (!owned()) return;
+        setEnabled(isWebPushEnabled());
+        setMsg(explain(result));
+      } else {
+        const disabled = await disableWebPush();
+        if (!owned()) return;
+        if (disabled) setEnabled(false);
+        setMsg(disabled ? {
+          kind: "info",
+          text: appText("Пуши выключены на этом устройстве", "Был ҡорамалда пуштар һүндерелде"),
+        } : failedDisable);
+      }
+    } catch {
+      if (owned()) setMsg(mode === "enabling" ? explain("error") : failedDisable);
+    } finally {
+      if (operation.current === current) {
+        operation.current = null;
+        if (getSessionGeneration() === generation) setBusy("idle");
+      }
+    }
   }
 
   return (
@@ -106,9 +135,11 @@ export default function PushToggle() {
         <div className="push-block__main">
           <div className="push-block__title">{appText("Пуш-уведомления", "Пуш-хәбәрҙәр")}</div>
           <div className="push-block__sub">
-            {enabled
-              ? appText("Включены на этом устройстве", "Был ҡорамалда ҡабыҙылған")
-              : appText("Отклики и сообщения даже когда приложение закрыто", "Ябыҡ саҡта ла яуап һәм хәбәрҙәр")}
+            {enabled === null
+              ? appText("Не удалось проверить, включены ли пуши", "Пуштарҙың ҡабыҙылғанын тикшереп булманы")
+              : enabled
+                ? appText("Включены на этом устройстве", "Был ҡорамалда ҡабыҙылған")
+                : appText("Отклики и сообщения даже когда приложение закрыто", "Ябыҡ саҡта ла яуап һәм хәбәрҙәр")}
           </div>
         </div>
         <span className={"push-dot" + (enabled ? " push-dot--on" : "")} aria-hidden />
@@ -137,31 +168,32 @@ export default function PushToggle() {
       {/* Кнопки: включить / выключить — когда среда позволяет */}
       {supported && !iosNeedsInstall && (
         <div className="push-block__actions">
-          {!enabled ? (
+          {enabled !== true && (
             <button
               type="button"
               className="btn-primary"
               style={{ marginTop: 0 }}
               disabled={busy !== "idle" || denied}
-              onClick={onEnable}
+              onClick={() => changePush("enabling")}
             >
               {busy === "enabling"
                 ? appText("Включаем…", "Ҡабыҙабыҙ…")
                 : appText("Включить пуши", "Пуштарҙы ҡабыҙырға")}
             </button>
-          ) : (
+          )}
+          {enabled !== false && (
             <button
               type="button"
               className="btn-soft"
               disabled={busy !== "idle"}
-              onClick={onDisable}
+              onClick={() => changePush("disabling")}
             >
               {busy === "disabling"
                 ? appText("Выключаем…", "Һүндерәбеҙ…")
                 : appText("Выключить пуши", "Пуштарҙы һүндерергә")}
             </button>
           )}
-          {noKey && !enabled && (
+          {noKey && enabled !== true && (
             <span className="push-block__note">
               {appText("Скоро", "Тиҙҙән")}
             </span>
@@ -169,7 +201,7 @@ export default function PushToggle() {
         </div>
       )}
 
-      {msg && <p className={"push-block__msg push-block__msg--" + msg.kind}>{msg.text}</p>}
+      {msg && <p className={"push-block__msg push-block__msg--" + msg.kind} role={msg.kind === "warn" ? "alert" : "status"}>{msg.text}</p>}
     </div>
   );
 }

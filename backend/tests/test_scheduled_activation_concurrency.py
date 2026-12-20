@@ -24,6 +24,9 @@ def test_same_scheduled_order_starts_matching_once(request, monkeypatch, pair):
     monkeypatch.setattr(isv, "_redis", lambda: None)
     monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(46.0, 34.0))
     monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    # Фиксируем рынок для оценки на время подачи и пересчёта при активации.
+    monkeypatch.setattr(isv, "night_k_for", lambda *_: 1.0)
+    monkeypatch.setattr(isv, "surge_k_for", lambda *_: 1.0)
     client = request.getfixturevalue("client")
     with Session(engine) as session:
         user = User(phone="scheduled-test-" + uuid4().hex, name="Тестовый пассажир",
@@ -67,6 +70,7 @@ def test_same_scheduled_order_starts_matching_once(request, monkeypatch, pair):
         if via == "worker":
             with Session(engine) as session:
                 claimed = oid in taxi_worker.activate_due_scheduled(session)
+                assert len(winners) == 1, "Обе попытки должны выбрать одного победителя"
                 return claimed == winners[0]
         if via == "post":
             r = client.post(f"/instant/scheduled/{oid}/activate", headers=pax["auth"])

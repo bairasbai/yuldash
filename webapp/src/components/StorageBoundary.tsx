@@ -36,6 +36,8 @@ function StorageUnavailable({ retry }: { retry: (language?: "ru" | "ba") => Prom
 
 export default class StorageBoundary extends Component<{ children: ReactNode }, { blocked: boolean; error: unknown; version: number; initialized: boolean }> {
   private unsubscribe?: () => void;
+  private retryFlight: Promise<void> | null = null;
+  private retryLanguage?: "ru" | "ba";
   constructor(props: { children: ReactNode }) {
     super(props); activateStorageFence();
     this.state = { blocked: !probeStorage(), error: null, version: 0, initialized: false };
@@ -68,15 +70,29 @@ export default class StorageBoundary extends Component<{ children: ReactNode }, 
     document.addEventListener("pointerdown", this.check, true); document.addEventListener("keydown", this.check, true);
   }
   componentWillUnmount() {
+    this.retryFlight = null;
+    this.retryLanguage = undefined;
     this.unsubscribe?.(); this.unsubscribe = undefined; window.removeEventListener("error", this.asyncError); window.removeEventListener("unhandledrejection", this.asyncError);
     window.removeEventListener("focus", this.resumeCleanup); window.removeEventListener("online", this.resumeCleanup);
     document.removeEventListener("visibilitychange", this.resumeCleanup);
     document.removeEventListener("pointerdown", this.check, true); document.removeEventListener("keydown", this.check, true);
   }
-  private retry = async (language?: "ru" | "ba") => {
-    await recoverStorage();
-    if (language) void saveLanguage(language);
-    this.setState(state => ({ blocked: false, error: null, version: state.version + 1, initialized: true }));
+  private retry = (language?: "ru" | "ba") => {
+    if (language) this.retryLanguage = language;
+    if (this.retryFlight) return this.retryFlight;
+
+    // A timed-out button can rejoin the same recovery. Publish its result once per mounted boundary.
+    const flight = recoverStorage().then(() => {
+      if (this.retryFlight !== flight) return;
+      if (this.retryLanguage) void saveLanguage(this.retryLanguage);
+      this.setState(state => ({ blocked: false, error: null, version: state.version + 1, initialized: true }));
+    }).finally(() => {
+      if (this.retryFlight !== flight) return;
+      this.retryFlight = null;
+      this.retryLanguage = undefined;
+    });
+    this.retryFlight = flight;
+    return flight;
   };
   render() {
     // Keep ordinary application failures visible to normal diagnostics, not a false storage warning.

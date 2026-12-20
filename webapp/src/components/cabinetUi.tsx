@@ -9,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import type { Restriction } from "../api/safety";
 import { serverDate } from "../utils/serverTime";
+import { rideshareFareLabel } from "../utils/format";
 import { IconCheck, IconChevron, IconLock, IconWarn } from "./Icons";
 
 /** Группа строк меню: одна карточка CanonItemShape с тенью, внутри строки. */
@@ -183,7 +184,7 @@ export function ArchiveRideRow({
         <strong>{from} → {to}</strong>
         <small>{when} · {label}</small>
       </span>
-      {price > 0 && <b className="archive-row__price">{price} ₽</b>}
+      {Number.isSafeInteger(price) && price >= 0 && <b className="archive-row__price">{rideshareFareLabel(price)}</b>}
     </div>
   );
 }

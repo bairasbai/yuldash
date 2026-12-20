@@ -7,7 +7,7 @@
 //  открывает Сбербанк с уже подставленным номером; не сработала (десктоп,
 //  другой банк) — рядом номер и пошаговая инструкция.
 // ================================================================
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
 import { IconCheck, IconCopy } from "./Icons";
 
@@ -32,6 +32,17 @@ export default function SbpPay({
 }) {
   const { appText } = useLang();
   const [copied, setCopied] = useState(false);
+  const activeCopy = useRef<{ phone: string; attempt: number; timer?: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const current: NonNullable<typeof activeCopy.current> = { phone, attempt: 0 };
+    activeCopy.current = current;
+    setCopied(false);
+    return () => {
+      activeCopy.current = null;
+      window.clearTimeout(current.timer);
+    };
+  }, [phone]);
 
   if (!phone) {
     return (
@@ -41,13 +52,23 @@ export default function SbpPay({
     );
   }
 
+  const showCopied = copied && activeCopy.current?.phone === phone;
+
   async function copy() {
-    if (canAct?.() === false) return;
+    const current = activeCopy.current;
+    if (!current || current.phone !== phone || canAct?.() === false) return;
+    const attempt = ++current.attempt;
     try {
       await navigator.clipboard.writeText(phone);
-      if (canAct?.() === false) return;
+      if (activeCopy.current !== current || current.attempt !== attempt || canAct?.() === false) return;
       setCopied(true);
-      window.setTimeout(() => { if (canAct?.() !== false) setCopied(false); }, 1600);
+      window.clearTimeout(current.timer);
+      const timer = window.setTimeout(() => {
+        if (activeCopy.current !== current || current.timer !== timer) return;
+        current.timer = undefined;
+        setCopied(false);
+      }, 1600);
+      current.timer = timer;
     } catch {
       /* буфер недоступен — номер на экране, наберут руками */
     }
@@ -63,8 +84,8 @@ export default function SbpPay({
           <div className="pay-sbp__value">{phone}</div>
         </div>
         <button type="button" className="btn-soft" onClick={copy}>
-          {copied ? <IconCheck size={18} /> : <IconCopy size={18} />}
-          {copied ? appText("Скопировано", "Күсерелде") : appText("Копировать", "Күсереү")}
+          {showCopied ? <IconCheck size={18} /> : <IconCopy size={18} />}
+          {showCopied ? appText("Скопировано", "Күсерелде") : appText("Копировать", "Күсереү")}
         </button>
       </div>
 

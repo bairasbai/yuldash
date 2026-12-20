@@ -45,6 +45,12 @@ await t.test("незнакомые и пустые концы — края ма�
   assert.equal(segmentPriceRub(r, null, "Ургаза"), 300);
 });
 
+await t.test("неизвестная остановка использует соответствующий край маршрута", () => {
+  const r = ride();
+  assert.equal(segmentPriceRub(r, "Неизвестная посадка", "Ургаза"), 300);
+  assert.equal(segmentPriceRub(r, "Ургаза", "Неизвестная высадка"), 200);
+});
+
 await t.test("места на участке — минимум по его звеньям; несошедшийся список — null", () => {
   const r = ride([300, 400], [0, 3, 3]);
   assert.equal(seatsOnSpan(r, "Сибай", "Ургаза"), 0);
@@ -67,3 +73,5 @@ await t.test("суммы участков из кумулятивных цен",
   assert.deepEqual(legPriceAmounts([300], 500), [300, 200]);
   assert.deepEqual(legPriceAmounts([300, 400], 500), [300, 100, 100]);
 });
+
+t.done();

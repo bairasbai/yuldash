@@ -56,9 +56,10 @@ export async function sendWebPushSubscription(
       ...serializeSubscription(sub),
       ...(scope ? { session_bound: true, expected_binding_id: scope.expectedBindingId } : {}),
     });
-    const bindingId = response?.binding_id;
+    if (response?.ok !== true) throw new SyntaxError("Web Push subscription was not confirmed");
+    const bindingId = response.binding_id;
     if (scope && (typeof bindingId !== "string" || !/^[0-9a-f]{32}$/.test(bindingId))) {
-      throw new PushBackendMissing();
+      throw new SyntaxError("Web Push binding was not confirmed");
     }
     return bindingId;
   } catch (e) {

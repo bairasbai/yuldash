@@ -1,5 +1,6 @@
 package com.yuldash.app.data
 
+import android.app.Application
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
@@ -26,7 +27,7 @@ import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class RateNotificationActionTest {
     private lateinit var context: Context
     private lateinit var server: MockWebServer
@@ -66,6 +67,30 @@ class RateNotificationActionTest {
     private fun deliver(pending: PendingIntent) {
         RateNotificationAction().onReceive(context, shadowOf(pending).savedIntent)
         shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun queuedRatingWaitsForTheSameOwnerToBeRestored() = runBlocking {
+        val rating = QueuedRating(owner.namespace, until)
+        val action = requireNotNull(Outbox.saveRating(context, 27, rating, owner.generation))
+
+        OfflineTripSnapshots.resetForTest()
+        try {
+            assertNull(OfflineTripSnapshots.currentOwner())
+            assertEquals(owner.generation, ApiClient.queueSessionGeneration())
+            Outbox.flush(context, owner.generation)
+            assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+            assertTrue(Outbox.contains(context, action))
+        } finally {
+            OfflineTripSnapshots.activate(owner.userId, owner.scope, owner.generation)
+        }
+
+        assertEquals(owner, OfflineTripSnapshots.currentOwner())
+        server.enqueue(MockResponse().setBody("""{"ratee_id":19,"rating":5.0,"count":1,"kept":false,"my_stars":5}"""))
+        Outbox.flush(context, owner.generation)
+        assertEquals("/bookings/27/rate", server.takeRequest(1, TimeUnit.SECONDS)?.path)
+        assertFalse(Outbox.contains(context, action))
+        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
     }
 
     @Test

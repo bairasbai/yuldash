@@ -13,7 +13,7 @@
 //  Фото необязательное: заставлять курьера снимать на морозе — терять
 //  курьера. Но кнопка всегда на виду, и в споре её отсутствие говорит само.
 // ================================================================
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
 import { uploadEvidence } from "../api/parcels";
 import { IconCheck, IconCamera } from "./Icons";
@@ -30,21 +30,39 @@ export default function ParcelPhoto({
 }) {
   const { appText } = useLang();
   const input = useRef<HTMLInputElement | null>(null);
+  const upload = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useLayoutEffect(() => {
+    // React может скрыть форму и затем вернуть её с прежним состоянием.
+    if (upload.current?.signal.aborted) {
+      upload.current = null;
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+    return () => upload.current?.abort();
+  }, []);
+
   async function pick(file: File | undefined) {
-    if (!file || busy) return;
+    if (!file || upload.current) return;
+    const request = new AbortController();
+    upload.current = request;
     setBusy(true);
     setError(null);
     try {
-      const r = await uploadEvidence(file);
-      onReady(r.url);
+      const r = await uploadEvidence(file, request.signal);
+      if (!request.signal.aborted) onReady(r.url);
     } catch {
-      setError(appText("Фото не загрузилось, попробуй ещё раз", "Фото йөкләнмәне, ҡабат ҡара"));
+      if (!request.signal.aborted) {
+        setError(appText("Фото не загрузилось, попробуй ещё раз", "Фото йөкләнмәне, ҡабат ҡара"));
+      }
     } finally {
-      setBusy(false);
-      if (input.current) input.current.value = ""; // тот же файл можно выбрать снова
+      if (!request.signal.aborted) {
+        upload.current = null;
+        setBusy(false);
+        if (input.current) input.current.value = ""; // тот же файл можно выбрать снова
+      }
     }
   }
 

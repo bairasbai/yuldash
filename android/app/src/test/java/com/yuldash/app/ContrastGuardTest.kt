@@ -120,6 +120,18 @@ class ContrastGuardTest {
     )
 
     @Test
+    fun `контраст приглушённой надписи Material в светлой теме`() {
+        val theme = File(tokensFile().parentFile, "ui/theme/Theme.kt").readText()
+        val light = theme.substringAfter("lightColorScheme(").substringBefore("private val YuldashDarkColors")
+        fun color(name: String): Long = requireNotNull(
+            Regex("""\b$name\s*=\s*Color\(0x([0-9A-Fa-f]{8})\)""").find(light)
+        ).groupValues[1].toLong(16)
+
+        val value = ratio(color("onSurfaceVariant"), color("surfaceVariant"))
+        assertTrue("Контраст Material в светлой теме $value ниже 4.5", value >= 4.5)
+    }
+
+    @Test
     fun `сторож видит токены`() {
         val t = tokens()
         assertTrue("не разобрал CanonTokens.kt — сторож ничего не проверяет", t.size > 20)

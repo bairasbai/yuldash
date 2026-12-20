@@ -28,6 +28,8 @@ const OUT = join(SUITE_DIR, ".bundles");
 /** набор → что для него собрать (модуль сайта → имя файла сборки). */
 const ALL_SUITES = [
   { test: "own-api-url-test", src: null, out: null, bundle: false },
+  { test: "api-error-format-test", src: null, out: null, bundle: false },
+  { test: "alert-dialog-dismissal-test", src: null, out: null, bundle: false },
   { test: "guest-booking-draft-test", src: null, out: null, bundle: false },
   { test: "ride-rating-count-test", src: null, out: null, bundle: false },
   { test: "multiseat-booking-test", src: null, out: null, bundle: false },
@@ -77,6 +79,7 @@ const ALL_SUITES = [
   { test: "auth-unavailable-gate-test", src: null, out: null, bundle: false },
   { test: "taxi-unavailable-gate-test", src: null, out: null, bundle: false },
   { test: "offline-banner-measure-test", src: null, out: null, bundle: false },
+  { test: "install-prompt-storage-test", src: null, out: null, bundle: false },
   { test: "draft-owner-test", src: null, out: null, bundle: false },
   { test: "consent-mirror-owner-test", src: null, out: null, bundle: false },
   { test: "sos-account-boundary-test", src: null, out: null, bundle: false },
@@ -86,6 +89,7 @@ const ALL_SUITES = [
   { test: "auth-provider-cross-tab-test", src: null, out: null, bundle: false },
   { test: "cross-tab-session-test", src: null, out: null, bundle: false },
   { test: "web-push-session-test", src: null, out: null, bundle: false },
+  { test: "push-toggle-test", src: null, out: null, bundle: false },
   { test: "auth-provider-session-test", src: null, out: null, bundle: false },
   { test: "session-boundary-test", src: null, out: null, bundle: false },
   { test: "trip-rating-submit-test", src: null, out: null, bundle: false },
@@ -228,6 +232,7 @@ const ALL_SUITES = [
   // «Откуда»/«Куда»: разбор /rides/cities, перечитывание не чаще раза в 2 минуты, подпись «Откуда · X +N».
   { test: "nearby-cities-test", src: null, out: null, bundle: false },
   { test: "search-history-test", src: null, out: null, bundle: false },
+  { test: "recent-places-error-test", src: null, out: null, bundle: false },
   // Ряд из четырёх чипов и шторки: роли для читалки, диалог с Esc, семь условий, стили только со шкалы, цель ≥ 48.
   { test: "nearby-filters-ui-test", src: null, out: null, bundle: false },
   // …и настоящая разметка этих компонентов (react-dom/server): строки-флажки, aria-checked, подписи чипов на двух языках.

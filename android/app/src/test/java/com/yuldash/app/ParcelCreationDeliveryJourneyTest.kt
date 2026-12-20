@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Looper
 import android.view.ViewGroup
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.Role
@@ -108,6 +109,33 @@ class ParcelCreationDeliveryJourneyTest {
     @Test fun createFailureAndWrongDeliveryCodeCanBeRetried() {
         rejectFirstCreate = true
         journey(true)
+    }
+
+    @Test fun unknownParcelStatusDoesNotLookLikeWaitingInRussian() =
+        assertParcelStatusLabels(AppLanguage.Ru, "Ждёт курьера", "Статус неизвестен")
+
+    @Test fun unknownParcelStatusDoesNotLookLikeWaitingInBashkir() =
+        assertParcelStatusLabels(AppLanguage.Ba, "Курьерҙы көтә", "Статус билдәһеҙ")
+
+    private fun assertParcelStatusLabels(language: AppLanguage, waitingLabel: String, unknownLabel: String) {
+        var darkTheme by mutableStateOf(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides darkTheme) {
+                YuldashTheme(darkTheme = darkTheme) {
+                    Column {
+                        ParcelStatusChip("created")
+                        ParcelStatusChip("future_fixture")
+                    }
+                }
+            }
+        }
+        for (darkMode in listOf(false, true)) {
+            compose.runOnIdle { darkTheme = darkMode }
+            compose.onNodeWithText(unknownLabel).assertIsDisplayed()
+            compose.onAllNodesWithText(waitingLabel).assertCountEquals(1)
+            compose.onNodeWithText(waitingLabel).assertIsDisplayed()
+            compose.onNodeWithText("future_fixture").assertDoesNotExist()
+        }
     }
 
     private fun journey(withFailures: Boolean) {

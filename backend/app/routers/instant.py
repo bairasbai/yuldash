@@ -10,6 +10,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field, UUID4
 from sqlalchemy import case, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
@@ -1643,8 +1644,8 @@ def price_complaint(body: PriceComplaintIn, user: User = Depends(current_user),
     координат: чтобы разобраться в цене, знать, откуда человек собирался ехать, не нужно.
     """
     if user_over_limit("price_complaint", user.id, 5):
-        raise herr(429, "Спасибо, мы уже получили. Посмотрим и ответим",
-                   "Рәхмәт, беҙ алдыҡ инде. Ҡарап сығып яуап бирербеҙ")
+        raise herr(429, "Слишком часто. Подожди немного.",
+                   "Артыҡ йыш. Бер аҙ көт.")
     reason = body.reason if body.reason in PRICE_COMPLAINT_REASONS else "other"
     order_id = None
     if body.order_id:
@@ -1663,8 +1664,10 @@ def price_complaint(body: PriceComplaintIn, user: User = Depends(current_user),
             breakdown_json=json.dumps(safe, ensure_ascii=False)[:2000],
         ))
         session.commit()
-    except Exception:  # noqa: BLE001 — сорвавшаяся запись не повод показать человеку ошибку
+    except SQLAlchemyError as exc:
         session.rollback()
+        raise herr(503, "Не удалось подтвердить отправку жалобы. Попробуй позже.",
+                   "Ялыуҙың ебәрелеүен раҫлап булманы. Һуңыраҡ ҡабатла.") from exc
     return {"ok": True,
             "message": {"ru": "Спасибо. Посмотрим и ответим",
                         "ba": "Рәхмәт. Ҡарап сығып яуап бирербеҙ"}}
