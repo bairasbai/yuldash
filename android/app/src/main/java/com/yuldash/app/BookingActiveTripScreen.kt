@@ -250,7 +250,6 @@ import androidx.compose.ui.unit.sp
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.PointF
 import android.graphics.Typeface
 import android.view.MotionEvent
 import androidx.compose.runtime.DisposableEffect
@@ -266,10 +265,8 @@ import com.yandex.mapkit.map.CameraListener
 import com.yandex.mapkit.map.CameraUpdateReason
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
-import com.yandex.mapkit.map.IconStyle
 import com.yandex.mapkit.map.MapObjectTapListener
 import com.yandex.mapkit.mapview.MapView
-import com.yandex.runtime.image.ImageProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.MessageDto
@@ -865,6 +862,15 @@ internal fun BookingScreen(
             // RS-03 Б: смена/предложение места и отзыв — у живой брони пассажира.
             if (details != null && bookingId != null) {
                 item(key = "booking-meeting-$bookingId") {
+                    if (isBookingDisplayCurrent() && details.role == "passenger") {
+                        currentOwnBookingDetails(details)?.let { fareDetails ->
+                            DetourFareAgreementCard(fareDetails, detailsSession) {
+                                if (!isBookingDisplayCurrent()) null else currentOwnBookingDetails(currentBookingParentDetails(
+                                    OfflineTripSnapshots.projection(bookingId)?.details, bookingId, ride,
+                                ))
+                            }
+                        }
+                    }
                     PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
                         completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
                     if (!bookingCancelled) driverRefusal?.content?.invoke()
@@ -909,6 +915,7 @@ internal fun BookingScreen(
                     options = payChoices,
                     enabled = !bookingBusy,
                     showAmount = onGuestBooking == null,
+                    tripRecord = details?.routeDetour == true && bookingId != null,
                 )
             }
             if (!canRepeatOriginal) bookingSeatAndTermsItems(ride, bookingId, details, frontSeat, onFrontSeatChange, canCreateBooking, onGuestBooking != null)
@@ -1187,63 +1194,8 @@ internal fun BookingRouteMapPreview(   // internal: живой MapKit-ренде
         map.mapObjects.addPlacemark().apply { geometry = fromPoint }
         map.mapObjects.addPlacemark().apply { geometry = toPoint }
     }
-    // На активной поездке эта же карта показывает живую позицию второго участника.
-    // Маркер разрешён только для текущей брони: сохранённая точка другой поездки не должна
-    // на мгновение появляться на новом экране. Первая точка ставится сразу, следующие мягко
-    // догоняются каждый кадр — без рывков между редкими GPS-обновлениями.
-    LaunchedEffect(mapView, liveBookingId) {
-        if (liveBookingId == null) return@LaunchedEffect
-        val map = mapView.mapWindow.map
-        val marker = map.mapObjects.addPlacemark().apply {
-            setIcon(ImageProvider.fromBitmap(peerArrowBitmap()))
-            setIconStyle(
-                IconStyle()
-                    .setAnchor(PointF(0.5f, 0.5f))
-                    .setRotationType(com.yandex.mapkit.map.RotationType.ROTATE)
-            )
-            isVisible = false
-        }
-        try {
-            var currentLat = 0.0
-            var currentLng = 0.0
-            var currentBearing = 0f
-            var hasPosition = false
-            while (true) {
-                androidx.compose.runtime.withFrameNanos { }
-                val peer = com.yuldash.app.data.TripLocationBus.peer
-                    ?.takeIf { com.yuldash.app.data.TripLocationBus.bookingId == liveBookingId }
-                if (peer == null) {
-                    if (hasPosition) {
-                        marker.isVisible = false
-                        hasPosition = false
-                    }
-                    kotlinx.coroutines.delay(200)
-                    continue
-                }
-                if (!hasPosition) {
-                    currentLat = peer.lat
-                    currentLng = peer.lng
-                    currentBearing = (peer.bearing ?: 0.0).toFloat()
-                    marker.geometry = Point(currentLat, currentLng)
-                    marker.setDirection(currentBearing)
-                    marker.isVisible = true
-                    hasPosition = true
-                    continue
-                }
-                val alpha = 0.16f
-                currentLat += (peer.lat - currentLat) * alpha
-                currentLng += (peer.lng - currentLng) * alpha
-                marker.geometry = Point(currentLat, currentLng)
-                peer.bearing?.let { target ->
-                    val delta = ((target.toFloat() - currentBearing) % 360f + 540f) % 360f - 180f
-                    currentBearing = ((currentBearing + delta * alpha) % 360f + 360f) % 360f
-                    marker.setDirection(currentBearing)
-                }
-            }
-        } finally {
-            runCatching { map.mapObjects.remove(marker) }
-        }
-    }
+    BookingLivePeerMarker(mapView, liveBookingId)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -2085,6 +2037,14 @@ internal fun ActiveTripContent(
                 item(key = "trip-contacts") { ActiveTripContactsCard(c, Modifier.appearIn(1), showMeeting = !hasOwnPickup(pickupDetails), isCurrent = { isTripChatActive() && currentTripPrivateDetails(bookingId)?.let(::passengerContacts) == c }) }
             }
             item(key = "trip-meeting-points") {
+                fun currentFareDetails() = currentTripPrivateDetails(bookingId)?.takeIf {
+                    it.role == role && (bookingStatus.isBlank() || it.status == bookingStatus)
+                }
+                authorityRevision.let { currentFareDetails() }?.let { fareDetails ->
+                    DetourFareAgreementCard(fareDetails, tripSession) {
+                        if (showChat || !isTripChatActive()) null else currentFareDetails()
+                    }
+                }
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 detourUi?.driverCard?.invoke()

@@ -32,6 +32,12 @@ internal fun ActiveRidePayEditor(detail: BookingDetailsDto, generation: Long, is
     val confirmed = appText("Записали. Вторая сторона это видит.", "Яҙҙыҡ. Икенсе яҡ быны күрә.")
     val check = appText("Сохранение не подтвердилось. Проверь договорённость.", "Һаҡлау раҫланманы. Килешеүҙе тикшер.")
     val unavailable = appText("Не удалось сохранить. Проверь сеть.", "Һаҡлап булманы. Селтәрҙе тикшер.")
+    val editLabel = if (detail.routeDetour) appText("Изменить запись", "Яҙманы үҙгәртергә")
+        else appText("Изменить договорённость", "Килешеүҙе үҙгәртергә")
+    val saveLabel = if (detail.routeDetour) appText("Сохранить запись", "Яҙманы һаҡларға")
+        else appText("Сохранить", "Һаҡларға")
+    val recoverLabel = if (detail.routeDetour) appText("Проверить запись", "Яҙманы тикшерергә")
+        else appText("Проверить договорённость", "Килешеүҙе тикшерергә")
 
     fun apply(fresh: BookingDetailsDto) {
         method = fresh.payMethod
@@ -97,15 +103,16 @@ internal fun ActiveRidePayEditor(detail: BookingDetailsDto, generation: Long, is
             onAmount = { amount = it; dirty = true; message = null },
             options = allowed,
             enabled = !busy,
+            tripRecord = detail.routeDetour,
         )
         message?.let { Text(it, style = CanonCaption, color = CanonMuted) }
         if (!editing && !needsRead) {
             AppButton(
-                appText("Изменить договорённость", "Килешеүҙе үҙгәртергә"),
+                editLabel,
                 onClick = { apply(detail); editing = true; message = null }, style = AppButtonStyle.Secondary,
             )
         } else AppButton(
-            if (needsRead) appText("Проверить договорённость", "Килешеүҙе тикшерергә") else appText("Сохранить", "Һаҡларға"),
+            if (needsRead) recoverLabel else saveLabel,
             onClick = { save(needsRead) },
             loading = busy, enabled = !busy && (needsRead || (dirty && (recorded || method in allowed))),
             style = AppButtonStyle.Secondary,

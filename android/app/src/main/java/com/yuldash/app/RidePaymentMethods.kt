@@ -59,12 +59,17 @@ internal fun PayAgreementBlock(
     options: List<String> = payMethodKeys,
     enabled: Boolean = true,
     showAmount: Boolean = true,
+    tripRecord: Boolean = false,
 ) {
+    val title = if (tripRecord) appText("Запись об оплате", "Түләү яҙмаһы")
+        else appText("Как договорились платить", "Түләү тураһында нисек килешкәнбеҙ")
+    val amountLabel = if (tripRecord) appText("Сумма в записи, ₽ (необязательно)", "Яҙмалағы сумма, ₽ (мотлаҡ түгел)")
+        else appText("Сумма, ₽ (необязательно)", "Сумма, ₽ (мотлаҡ түгел)")
     AppCard {
         Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                 Icon(Icons.Default.Handshake, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(CanonSpace.lg))
-                Text(appText("Как договорились платить", "Түләү тураһында нисек килешкәнбеҙ"), color = CanonText, style = CanonBodyStrong)
+                Text(title, color = CanonText, style = CanonBodyStrong)
             }
             Text(appText("Оплата напрямую водителю.", "Түләү туранан-тура йөрөтөүсеһенә."), color = CanonMuted, style = CanonCaption)
             if (editable) {
@@ -88,7 +93,7 @@ internal fun PayAgreementBlock(
                 if (showAmount) OutlinedTextField(
                     value = amountText,
                     onValueChange = { onAmount(it.filter(Char::isDigit).take(6)) },
-                    label = { Text(appText("Сумма, ₽ (необязательно)", "Сумма, ₽ (мотлаҡ түгел)")) },
+                    label = { Text(amountLabel) },
                     enabled = enabled,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

@@ -1,5 +1,6 @@
 package com.yuldash.app.data
 
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -44,7 +45,14 @@ class LocationSocket(
     private val onQuality: (seq: Int, accepted: Boolean, connection: Long) -> Unit = { _, _, _ -> },
     private val refreshDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    data class Peer(val role: String, val lat: Double, val lng: Double, val bearing: Double?, val ts: Long)
+    data class Peer(
+        val role: String,
+        val lat: Double,
+        val lng: Double,
+        val bearing: Double?,
+        val ts: Long,
+        val expiresAtElapsedMs: Long? = null,
+    )
 
     private var ws: WebSocket? = null
     @Volatile private var closed = false
@@ -108,11 +116,17 @@ class LocationSocket(
         ws = socketFactory.newWebSocket(
             Request.Builder().url(url).build(),
             object : WebSocketListener() {
+                private var authSentAtElapsedMs: Long? = null
+                private var serverClockOffsetMs: Long? = null
+
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     synchronized(this@LocationSocket) {
                         if (closed || generation != connection) return
                         if (!ApiClient.isCurrentSession(ownerSession) || !mayPublish()) { terminate(); return }
-                        webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
+                        authSentAtElapsedMs = SystemClock.elapsedRealtime()
+                        webSocket.send(
+                            JSONObject().put("type", "auth").put("token", token).put("location_clock", true).toString(),
+                        )
                         authed = true
                         authedAt = System.currentTimeMillis()
                         attempt = 0
@@ -124,7 +138,33 @@ class LocationSocket(
                         if (closed || generation != connection) return
                         runCatching {
                             val o = JSONObject(text)
-                            if (o.optString("type") == "loc") {
+                            val type = o.optString("type")
+                            if (type == "location_clock") {
+                                val sentAt = authSentAtElapsedMs ?: return
+                                val serverAt = o.optLong("server_at_ms", -1)
+                                if (serverAt >= sentAt) {
+                                    // Сервер ответил после отправки запроса. Отсчёт от этой отправки
+                                    // даёт верхнюю оценку времени сервера и не продлевает окно из-за задержки.
+                                    serverClockOffsetMs = serverAt - sentAt
+                                    authSentAtElapsedMs = null
+                                }
+                            } else if (type == "loc") {
+                                val receivedAt = SystemClock.elapsedRealtime()
+                                val expiresAt = if (o.has("visible_for_ms") || o.has("visible_until_ms")) {
+                                    val remaining = when (val value = o.opt("visible_for_ms")) {
+                                        is Int -> value.toLong()
+                                        is Long -> value
+                                        else -> return
+                                    }
+                                    if (remaining !in 0L..(Long.MAX_VALUE - receivedAt)) return
+                                    val byRemaining = receivedAt + remaining
+                                    if (o.has("visible_until_ms")) {
+                                        val serverUntil = o.optLong("visible_until_ms", -1)
+                                        val offset = serverClockOffsetMs
+                                        if (serverUntil < 0L || offset == null) receivedAt
+                                        else minOf(byRemaining, serverUntil - offset)
+                                    } else byRemaining
+                                } else null
                                 softAttempt = 0
                                 tokenAttempt = 0
                                 onPeer(
@@ -134,9 +174,10 @@ class LocationSocket(
                                         lng = o.optDouble("lng"),
                                         bearing = if (o.isNull("bearing")) null else o.optDouble("bearing"),
                                         ts = o.optLong("ts"),
+                                        expiresAtElapsedMs = expiresAt,
                                     )
                                 )
-                            } else if (o.optString("type") == "location_quality" && isCurrentQualityConnection(connection)) {
+                            } else if (type == "location_quality" && isCurrentQualityConnection(connection)) {
                                 val seq = o.opt("seq") as? Int ?: return
                                 val accepted = o.opt("accepted") as? Boolean ?: return
                                 if (seq > 0 && seq == lastQualitySeq) onQuality(seq, accepted, connection)
