@@ -21,3 +21,11 @@ export function clearStoredDriverOrder(storage, key, orderId) {
   storage.removeItem(key);
   return true;
 }
+
+/** Повреждённый ответ не подтверждает освобождение водителя. */
+export function driverOrderState(order, expectedId, driverId) {
+  if (order?.id !== expectedId || order.role !== "driver" || order.driver_id !== driverId) return "unknown";
+  if (["accepted", "arriving", "onboard"].includes(order.status)) return "active";
+  if (isReleasedDriverOrderStatus(order.status) || order.status === "done") return "released";
+  return "unknown";
+}

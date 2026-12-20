@@ -1134,6 +1134,14 @@ class Tariff(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class TaxiOrderAttempt(SQLModel, table=True):
+    """Один ключ пассажира — один исход. Пустой order_id запрещает позднее создание."""
+    passenger_id: int = Field(primary_key=True, foreign_key="user.id", ondelete="CASCADE")
+    request_key: str = Field(primary_key=True, max_length=36)
+    body_hash: Optional[str] = Field(default=None, max_length=64)
+    order_id: Optional[int] = Field(default=None, index=True, foreign_key="instantorder.id", ondelete="SET NULL")
+
+
 class InstantOrder(SQLModel, table=True):
     """Быстрый заказ (такси-режим). Отдельный поток от плановых поездок (Ride/Booking).
     Все переходы статусов — под row-lock, идемпотентные. Координаты в БД нужны для трека

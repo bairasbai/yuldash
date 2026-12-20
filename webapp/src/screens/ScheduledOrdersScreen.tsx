@@ -3,16 +3,16 @@
 //  (зеркало android/ScheduledOrdersScreen.kt и backend routers/instant.py:
 //  GET /instant/scheduled, activate, cancel).
 //
-//  • маршрут + время подачи + обратный отсчёт («через 2 ч 10 мин» / «пора»);
+//  • маршрут + время подачи + обратный отсчёт («через 2 ч 10 мин» / «время подошло»);
 //  • «Начать поиск сейчас» (activate → живой поиск) и «Отменить» с подтверждением;
 //  • «Пора ехать» — уже активированные ко времени (сервер сам перевёл в поиск),
 //    в том числе подхваченные из истории заказов;
 //  • опрос раз в 30 с; сбой обновления виден плашкой, а не молчит.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchScheduled,
   fetchMyOrders,
@@ -28,7 +28,8 @@ import AlertDialog from "../components/AlertDialog";
 import { IconClock, IconCloudOff, IconInfo } from "../components/Icons";
 import { serverDate, serverMs } from "../utils/serverTime";
 
-type Status = "loading" | "error" | "ready";
+type Status = "loading" | "ready";
+const REFRESH_DEADLINE_MS = 12_000; // Обе части списка вместе; меньше интервала опроса.
 
 /** Воркер мог активировать предзаказ до открытия экрана — подхватываем его из истории. */
 export function shouldShowActivatedScheduled(status: string, scheduledAt: string | null, waitUntil?: string | null): boolean {
@@ -38,11 +39,11 @@ export function shouldShowActivatedScheduled(status: string, scheduledAt: string
   return !terminal || waitingQueue;
 }
 
-/** Минуты до подачи (отрицательные = уже пора); null — время не разобрать. */
+/** Положительное время округляем вверх; 0 означает, что время подошло. */
 function minutesUntil(iso: string | null, nowMs: number): number | null {
   const ms = serverMs(iso);
   if (Number.isNaN(ms)) return null;
-  return Math.floor((ms - nowMs) / 60_000);
+  return Math.max(0, Math.ceil((ms - nowMs) / 60_000));
 }
 
 /** «13.09, 08:30» — formatDepart из приложения: местное время человека. */
@@ -53,20 +54,18 @@ function formatDepart(iso: string | null): string {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}, ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function CountdownChip({ iso, nowMs }: { iso: string | null; nowMs: number }) {
+function CountdownChip({ minutes }: { minutes: number | null }) {
   const { appText } = useLang();
-  const minutes = minutesUntil(iso, nowMs);
-  const ready = minutes != null && minutes <= 0;
   let label: string;
   if (minutes == null) label = appText("на время", "ваҡытҡа");
-  else if (ready) label = appText("пора", "ваҡыт");
+  else if (minutes === 0) label = appText("Время подошло", "Ваҡыт етте");
   else if (minutes < 60) label = appText(`через ${minutes} мин`, `${minutes} мин эсендә`);
   else {
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
     label = m === 0 ? appText(`через ${h} ч`, `${h} сәғәт эсендә`) : appText(`через ${h} ч ${m} мин`, `${h} сәғәт ${m} мин эсендә`);
   }
-  return <span className={"sched-chip" + (ready ? " is-ready" : "")}>{label}</span>;
+  return <span className="sched-chip">{label}</span>;
 }
 
 export default function ScheduledOrdersScreen() {
@@ -79,92 +78,154 @@ export default function ScheduledOrdersScreen() {
   /** Данные есть, но последнее обновление не дошло — говорим прямо, отсчёт мог устареть. */
   const [stale, setStale] = useState(false);
   const [busyId, setBusyId] = useState(0);
-  const [actionNote, setActionNote] = useState("");
+  const [actionNote, setActionNote] = useState<{ id: number; message: string } | null>(null);
   const [cancelTarget, setCancelTarget] = useState<InstantOrder | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const mergeActivated = async (loadedActivated: InstantOrder[], signal?: AbortSignal) => {
-    const recent = await fetchMyOrders(5, signal).catch(() => [] as InstantOrder[]);
-    const already = recent.filter((o) => shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until));
-    const seen = new Set<number>();
-    return [...loadedActivated, ...already].filter((o) => (seen.has(o.id) ? false : (seen.add(o.id), true)));
-  };
+  const request = useRef<AbortController | null>(null);
+  const action = useRef<symbol | null>(null);
+  const owner = useRef(getSessionGeneration());
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setStatus("loading");
-    fetchScheduled(signal)
-      .then(async (r) => {
-        setRows(r.scheduled);
-        setActivated(await mergeActivated(r.activated, signal));
+  const load = useCallback(async (showLoading = true) => {
+    request.current?.abort();
+    const ac = new AbortController();
+    request.current = ac;
+    const generation = getSessionGeneration();
+    if (owner.current !== generation) {
+      owner.current = generation;
+      setRows([]);
+      setActivated([]);
+      setCancelTarget(null);
+      setActionNote(null);
+    }
+    const current = () => {
+      if (request.current !== ac) return false;
+      if (generation !== getSessionGeneration()) throw new Error("Session changed");
+      return true;
+    };
+    if (showLoading) setStatus("loading");
+    let deadlineId = 0;
+    const deadline = new Promise<never>((_, reject) => {
+      deadlineId = window.setTimeout(() => {
+        reject(new DOMException("Scheduled refresh timed out", "TimeoutError"));
+        ac.abort(); // освобождаем сеть; race завершится и при зависшем разборе ответа
+      }, REFRESH_DEADLINE_MS);
+    });
+    try {
+      const loaded = await Promise.race([fetchScheduled(ac.signal), deadline]);
+      if (!current()) return;
+      let recent: InstantOrder[] | null;
+      try {
+        recent = await Promise.race([fetchMyOrders(5, ac.signal, true), deadline]);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) throw e;
+        recent = null; // сбой запроса активных заказов не означает пустой список
+      }
+      if (!current()) return;
+      setRows(loaded.scheduled);
+      setActionNote(note => note && loaded.scheduled.some(o => o.id === note.id) ? note : null);
+      const already = recent?.filter((o) => shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until));
+      setActivated((previous) => {
+        const seen = new Set(loaded.scheduled.map((o) => o.id));
+        return [...loaded.activated, ...(already ?? previous)].filter((o) => {
+          if (seen.has(o.id)) return false;
+          seen.add(o.id);
+          return true;
+        });
+      });
+      setStale(recent == null);
+      setStatus("ready");
+    } catch (e) {
+      if (request.current !== ac) return;
+      // 404: старый сервер. 401 и смена сессии: не оставляем карточки прошлого аккаунта.
+      if (generation !== getSessionGeneration() || (e instanceof ApiError && (e.status === 404 || e.status === 401))) {
+        setRows([]);
+        setActivated([]);
+        setCancelTarget(null);
+        setActionNote(null);
         setStale(false);
         setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // 404 = эндпоинта ещё нет на проде → мягко «пусто»; 401 — свой путь (выход из аккаунта).
-        if (e instanceof ApiError && (e.status === 404 || e.status === 401)) {
-          setRows([]);
-          setActivated([]);
-          setStatus("ready");
-        } else setStatus("error");
-      });
+      } else {
+        setStale(true);
+        setStatus("ready");
+      }
+    } finally {
+      window.clearTimeout(deadlineId);
+      if (request.current === ac) request.current = null;
+    }
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+  const poll = useRef<number | undefined>(undefined);
+  const restartPoll = useCallback(() => {
+    window.clearInterval(poll.current);
+    poll.current = window.setInterval(() => {
+      setNowMs(Date.now());
+      if (!request.current && !action.current) void load(false);
+    }, 30_000);
   }, [load]);
 
-  // Раз в 30 с: живой отсчёт и наступившие ко времени с сервера. Сбой сети обязан быть виден.
   useEffect(() => {
-    const iv = window.setInterval(() => {
-      setNowMs(Date.now());
-      fetchScheduled()
-        .then(async (r) => {
-          setRows(r.scheduled);
-          setActivated(await mergeActivated(r.activated));
-          setStale(false);
-        })
-        .catch((e) => {
-          if (!(e instanceof ApiError && e.status === 401)) setStale(true);
-        });
-    }, 30_000);
-    return () => window.clearInterval(iv);
-  }, []);
+    void load();
+    restartPoll();
+    return () => {
+      action.current = null;
+      window.clearInterval(poll.current);
+      const pending = request.current;
+      request.current = null;
+      pending?.abort();
+    };
+  }, [load, restartPoll]);
 
   const actionFail = appText("Не получилось. Проверь интернет и повтори.", "Булманы. Интернетты тикшереп ҡабатла.");
   function serverSaid(e: unknown): string {
     return e instanceof ApiError && e.message ? e.message : actionFail;
   }
 
-  async function activate(id: number) {
-    if (busyId) return;
-    setBusyId(id);
-    setActionNote("");
-    try {
-      await activateScheduled(id);
-      navigate("/taxi"); // заказ ушёл в поиск → экран заказа восстановит его
-    } catch (e) {
-      setActionNote(serverSaid(e));
-      load(); // гонка (уже активирован/отменён) → обновим список
-    } finally {
-      setBusyId(0);
+  async function act(id: number, kind: "activate" | "cancel") {
+    if (action.current) return;
+    const generation = getSessionGeneration();
+    if (generation !== owner.current) {
+      void load();
+      return;
     }
-  }
-
-  async function cancel(id: number) {
-    if (busyId) return;
+    const token = Symbol();
+    action.current = token;
+    const current = () => action.current === token && generation === getSessionGeneration();
+    request.current?.abort();
+    request.current = null;
     setBusyId(id);
-    setActionNote("");
+    setActionNote(null);
     try {
-      await cancelScheduled(id);
-      setRows((cur) => cur.filter((r) => r.id !== id));
+      if (kind === "cancel") {
+        await cancelScheduled(id);
+        if (!current()) return;
+        setRows((cur) => cur.filter((r) => r.id !== id));
+        void load(false);
+        return;
+      }
+      const result = await activateScheduled(id);
+      if (!current()) return;
+      if (result.status === "scheduled") {
+        setActionNote({ id, message: appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.") });
+        restartPoll();
+        return;
+      }
+      navigate("/taxi");
     } catch (e) {
-      setActionNote(serverSaid(e));
-      load();
+      if (!current()) return;
+      setActionNote({ id, message: serverSaid(e) });
+      // GET списка тоже запускает поиск для наступивших заказов.
+      if (e instanceof ApiError && e.status === 409 && e.code === "scheduled_return_unavailable") {
+        restartPoll();
+        return;
+      }
+      void load();
     } finally {
-      setBusyId(0);
+      if (action.current === token) {
+        action.current = null;
+        setBusyId(0);
+        if (generation !== getSessionGeneration()) void load();
+      }
     }
   }
 
@@ -175,7 +236,7 @@ export default function ScheduledOrdersScreen() {
       <SubHeader title={appText("Мои предзаказы", "Минең алдан заказдар")} onBack={() => navigate(-1)} />
 
       <div className="sched">
-        {stale && (
+        {stale && !empty && (
           <p className="app-notice" role="status">
             <IconCloudOff size={20} />
             <span>{appText("Не удалось обновить — время могло измениться. Повторим через полминуты.", "Яңырта алманыҡ — ваҡыт үҙгәргән булыуы мөмкин. Ярты минуттан ҡабатлайбыҙ.")}</span>
@@ -184,7 +245,7 @@ export default function ScheduledOrdersScreen() {
         <MobilityScreenIntro
           mode="taxi"
           title={appText("Такси к нужному времени", "Кәрәкле ваҡытҡа такси")}
-          subtitle={appText("Поиск запустится автоматически ко времени подачи.", "Эҙләү килеү ваҡытына автоматик башланыр.")}
+          subtitle={appText("Здесь можно проверить или отменить предзаказ.", "Алдан заказды бында тикшерергә йәки кире алырға мөмкин.")}
           badge={appText("Предзаказ", "Алдан заказ")}
         />
 
@@ -196,7 +257,7 @@ export default function ScheduledOrdersScreen() {
         )}
 
         {/* Ошибка — это ошибка, а не «пусто»: иначе человек заказывает такси второй раз. */}
-        {status === "error" && (
+        {status === "ready" && empty && stale && (
           <ErrorState
             onRetry={() => load()}
             title={appText("Не удалось загрузить предзаказы", "Алдан заказдарҙы йөкләп булманы")}
@@ -204,7 +265,7 @@ export default function ScheduledOrdersScreen() {
           />
         )}
 
-        {status === "ready" && empty && (
+        {status === "ready" && empty && !stale && (
           <EmptyStateCard
             icon={<IconClock size={36} />}
             title={appText("Пока предзаказов нет", "Әлегә алдан заказ юҡ")}
@@ -214,18 +275,18 @@ export default function ScheduledOrdersScreen() {
 
         {status === "ready" && !empty && (
           <>
-            {actionNote && <p className="rcpt-msg rcpt-msg--err">{actionNote}</p>}
 
             {/* «Пора ехать» — активированные ко времени (сервер уже перевёл в поиск). */}
             {activated.length > 0 && (
               <>
-                <h2 className="sched__title">{appText("Пора ехать", "Барыр ваҡыт")}</h2>
+                <h2 className="sched__title">{stale ? appText("Статус уточняется", "Статус асыҡлана") : appText("Пора ехать", "Барыр ваҡыт")}</h2>
                 {activated.map((o) => (
                   <button key={`act-${o.id}`} type="button" className="sched-live" onClick={() => navigate("/taxi")}>
                     <span className="sched-live__dot" aria-hidden />
                     <span className="sched-live__text">
                       <strong>
-                        {o.status === "accepted" || o.status === "arriving"
+                        {stale ? appText("Проверить заказ", "Заказды тикшерергә")
+                          : o.status === "accepted" || o.status === "arriving"
                           ? appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
                           : o.status === "onboard"
                             ? appText("Поездка началась", "Сәфәр башланды")
@@ -243,25 +304,32 @@ export default function ScheduledOrdersScreen() {
 
             {rows.length > 0 && (
               <>
-                <h2 className="sched__title">{appText("Ждут своего времени", "Ваҡытын көтә")}</h2>
+                <h2 className="sched__title">{appText("Предзаказы", "Алдан заказдар")}</h2>
                 {rows.map((o) => {
                   const minutes = minutesUntil(o.scheduled_at, nowMs);
-                  const ready = minutes != null && minutes <= 5; // за 5 минут до подачи — «пора»
+                  const near = minutes != null && minutes > 0 && minutes <= 5;
                   return (
-                    <article key={o.id} className={"sched-card" + (ready ? " is-ready" : "")}>
+                    <article key={o.id} className={"sched-card" + (near ? " is-ready" : "")}>
                       <RouteTimeline from={o.from_text} to={o.to_text} compact />
                       <div className="sched-card__when">
                         <IconClock size={18} />
                         <strong>{formatDepart(o.scheduled_at)}</strong>
-                        <CountdownChip iso={o.scheduled_at} nowMs={nowMs} />
+                        <CountdownChip minutes={minutes} />
                       </div>
+                      {actionNote?.id === o.id ? (
+                        <p className="rcpt-msg rcpt-msg--err">{actionNote.message}</p>
+                      ) : minutes === 0 && (
+                        <p className="sched-card__price">
+                          {appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.")}
+                        </p>
+                      )}
                       {o.price_estimate > 0 && (
                         <p className="sched-card__price">
                           {appText(`≈ ${o.price_estimate} ₽ · цену уточним при подаче`, `≈ ${o.price_estimate} ₽ · хаҡты килгәндә асыҡлайбыҙ`)}
                         </p>
                       )}
                       <div className="sched-card__actions">
-                        <button type="button" className="btn-primary sched-card__btn" onClick={() => void activate(o.id)} disabled={busyId !== 0}>
+                        <button type="button" className="btn-primary sched-card__btn" onClick={() => void act(o.id, "activate")} disabled={busyId !== 0}>
                           {busyId === o.id ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : appText("Начать поиск сейчас", "Хәҙер эҙләргә")}
                         </button>
                         <button type="button" className="btn-soft sched-card__btn" onClick={() => setCancelTarget(o)} disabled={busyId !== 0}>
@@ -280,8 +348,8 @@ export default function ScheduledOrdersScreen() {
                 <strong>{appText("Можно закрыть приложение", "Ҡушымтаны ябырға мөмкин")}</strong>
                 <small>
                   {appText(
-                    "Сервер сам начнёт поиск ко времени подачи. Открой Юлдаш ближе к поездке, чтобы следить за статусом.",
-                    "Сервер килеү ваҡытына эҙләүҙе үҙе башлар. Статусты ҡарау өсөн Юлдашты сәфәргә яҡыныраҡ ас."
+                    "Ближе к поездке открой Юлдаш и проверь, начался ли поиск машины.",
+                    "Сәфәр алдынан Юлдашты ас һәм машина эҙләү башланғанмы, тикшер."
                   )}
                 </small>
               </span>
@@ -302,7 +370,7 @@ export default function ScheduledOrdersScreen() {
             onClick: () => {
               const id = cancelTarget.id;
               setCancelTarget(null);
-              void cancel(id);
+              void act(id, "cancel");
             },
           }}
           dismiss={{ label: appText("Оставить", "Ҡалдырыу"), tone: "muted", onClick: () => setCancelTarget(null), disabled: busyId !== 0 }}

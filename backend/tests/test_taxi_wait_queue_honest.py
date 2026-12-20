@@ -32,9 +32,9 @@ import pytest
 from sqlmodel import Session, select
 
 from app import instant_service as isv
-from app import taxi_worker
+from app import pricing, services, taxi_worker
 from app.db import engine
-from app.models import InstantOrder, InstantOrderStatus as S
+from app.models import InstantOrder, InstantOrderStatus as S, Notification
 from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)      # Баймак
@@ -92,13 +92,13 @@ def _dispatched_drivers(passenger_id: int) -> set:
                 if o.status in (S.offered, S.accepted, S.arriving, S.onboard)} - {None}
 
 
-def _driver_online(client, user_factory, name):
-    """Водитель на линии рядом с точкой подачи."""
+def _driver_online(client, user_factory, name, *, at=ORIG):
+    """Водитель на линии, по умолчанию рядом с точкой подачи."""
     from app.models import UserRole
     d = user_factory(name, role=UserRole.driver)
     assert client.post("/driver/online", headers=d["auth"], json={"online": True}).status_code == 200
     assert client.post("/instant/presence", headers=d["auth"],
-                       json={"lat": ORIG[0], "lng": ORIG[1]}).status_code == 200
+                       json={"lat": at[0], "lng": at[1]}).status_code == 200
     return d
 
 
@@ -218,3 +218,135 @@ def test_wait_queue_survives_until_time_is_up(client, user_factory, fake_redis):
     with Session(engine) as s:
         o = s.get(InstantOrder, oid)
         assert o.status == S.expired and o.wait_until is None
+
+
+def _pending_pickup_offer(client, user_factory, monkeypatch, *, far=True):
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35, 30))
+    pax = user_factory("PendingNoticePax")
+    oid = _order_in_queue(client, pax)
+    path = f"/instant/orders/{oid}"
+    waiting = client.get(path, headers=pax["auth"])
+    assert waiting.status_code == 200
+    before = waiting.json()
+    assert before["pickup_pending"] and before["pickup_fee_kop"] == 0
+
+    point = (ORIG[0] + 0.081, ORIG[1]) if far else ORIG
+    d = _driver_online(client, user_factory, "PendingNoticeDrv", at=point)
+    _let_worker_retry(oid)
+    with Session(engine) as s:
+        assert oid in taxi_worker.retry_waiting_orders(s)
+    return pax, d, path, before
+
+
+def _pickup_notices(client, pax, oid):
+    inbox = client.get("/notifications", headers=pax["auth"])
+    assert inbox.status_code == 200
+    return [n for n in inbox.json()["items"]
+            if n["ref_kind"] == "instant" and n["ref_id"] == oid
+            and n["title_ru"] == "Машина едет издалека"]
+
+
+def test_pickup_notice_opened_late_anchors_free_cancel_to_assignment(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    """Пассажир читает уведомление без пуша уже после прибытия водителя."""
+    pushes = []
+    monkeypatch.setattr(services, "_is_quiet_hour", lambda: True)
+    monkeypatch.setattr(services, "send_push", lambda s, uid, title, body, *args, **kw: pushes.append(title))
+    pax, d, path, before = _pending_pickup_offer(client, user_factory, monkeypatch)
+    oid = before["id"]
+    accept = client.post(f"{path}/accept", headers=d["auth"])
+    assert accept.status_code == 200, accept.text
+    assigned = accept.json()
+    extra = assigned["pickup_fee_kop"]
+    assert extra > 0 and not assigned["pickup_pending"]
+    assert assigned["price_estimate"] == before["price_estimate"] + extra // 100
+
+    with Session(engine) as s:
+        accepted_at = s.get(InstantOrder, oid).accepted_at
+    minutes = isv.settings.cancel_free_minutes
+    later = accepted_at + timedelta(minutes=minutes, seconds=1)
+    monkeypatch.setattr(isv, "utcnow", lambda: later)
+    on_way = client.get(path, headers=pax["auth"])
+    assert on_way.status_code == 200 and on_way.json()["cancel_fee_now_kop"] == 0
+    arrived = client.post(f"{path}/arrived", headers=d["auth"])
+    assert arrived.status_code == 200, arrived.text
+    current = client.get(path, headers=pax["auth"])
+    assert current.status_code == 200 and current.json()["cancel_fee_now_kop"] > 0
+    assert current.json()["price_estimate"] == assigned["price_estimate"]
+
+    notes = _pickup_notices(client, pax, oid)
+    assert len(notes) == 1 and notes[0]["title_ru"] not in pushes
+    ru, ba = notes[0]["body_ru"], notes[0]["body_ba"]
+    assert f"{extra // 100} ₽" in ru and f"{extra // 100} һум" in ba
+    assert f"{minutes} мин после назначения водителя" in ru
+    assert f"тәғәйенләнгәндән һуң тәүге {minutes} минутта" in ba.lower()
+    assert "Условия отмены смотри в заказе" in ru
+    assert "Кире алыу шарттарын заказда ҡара" in ba
+
+
+@pytest.mark.parametrize("failure", ["post_commit", "pre_commit"])
+def test_pickup_notice_and_price_survive_or_roll_back_together(
+    client, user_factory, fake_redis, monkeypatch, failure,
+):
+    pax, d, path, before = _pending_pickup_offer(client, user_factory, monkeypatch)
+    oid = before["id"]
+    assert _pickup_notices(client, pax, oid) == []
+    with monkeypatch.context() as interrupted:
+        if failure == "post_commit":
+            def stop_after_assignment(_s, order, phase):
+                assert order.id == oid and phase == S.accepted
+                raise RuntimeError("after assignment commit")
+            interrupted.setattr(isv, "_notify_transition", stop_after_assignment)
+            error = "after assignment commit"
+        else:
+            real_stage = services.stage_notification
+
+            def stop_after_insert(session, *args, **kwargs):
+                note = real_stage(session, *args, **kwargs)
+                assert note.ref_kind == "instant" and note.ref_id == oid
+                session.flush()  # SQL executed, but still not committed.
+                raise RuntimeError("before assignment commit")
+            interrupted.setattr(services, "stage_notification", stop_after_insert)
+            error = "before assignment commit"
+        with pytest.raises(RuntimeError, match=error):
+            client.post(f"{path}/accept", headers=d["auth"])
+
+    snapshot = client.get(path, headers=pax["auth"])
+    assert snapshot.status_code == 200
+    state = snapshot.json()
+    if failure == "pre_commit":
+        assert state["status"] == "offered" and state["pickup_pending"]
+        assert state["price_estimate"] == before["price_estimate"] and state["pickup_fee_kop"] == 0
+        assert _pickup_notices(client, pax, oid) == []
+        assert client.post(f"{path}/accept", headers=d["auth"]).status_code == 200
+        state = client.get(path, headers=pax["auth"]).json()
+    assert state["status"] == "accepted" and state["pickup_fee_kop"] > 0
+    extra_rub = state["pickup_fee_kop"] // 100
+    assert state["price_estimate"] == before["price_estimate"] + extra_rub
+    notes = _pickup_notices(client, pax, oid)
+    assert len(notes) == 1
+    assert f"+{extra_rub} ₽" in notes[0]["body_ru"] and f"+{extra_rub} һум" in notes[0]["body_ba"]
+    assert client.post(f"{path}/accept", headers=d["auth"]).status_code == 409
+    assert [n["id"] for n in _pickup_notices(client, pax, oid)] == [notes[0]["id"]]
+
+
+@pytest.mark.parametrize("case", ["storm", "ordinary", "no_extra"])
+def test_recorded_pickup_notice_keeps_push_guard_and_does_not_invent_fee(
+    client, user_factory, fake_redis, monkeypatch, case,
+):
+    pax, d, path, before = _pending_pickup_offer(client, user_factory, monkeypatch, far=case != "no_extra")
+    oid = before["id"]
+    if case == "storm":
+        with Session(engine) as s:
+            for _ in range(services._NOTIFY_STORM_PER_MIN):
+                s.add(Notification(user_id=pax["id"], type="ride", title_ru="Контроль",
+                                   title_ba="Контроль", ref_kind="instant", ref_id=oid))
+            s.commit()
+    pushes = []
+    monkeypatch.setattr(services, "send_push", lambda s, uid, title, body, *args, **kw: pushes.append(title))
+    accepted = client.post(f"{path}/accept", headers=d["auth"])
+    assert accepted.status_code == 200
+    assert (accepted.json()["pickup_fee_kop"] > 0) == (case != "no_extra")
+    assert len(_pickup_notices(client, pax, oid)) == int(case != "no_extra")
+    assert pushes.count("Машина едет издалека") == int(case == "ordinary")

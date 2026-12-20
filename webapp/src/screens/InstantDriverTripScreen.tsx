@@ -15,7 +15,7 @@
 //  • Оффер: таймер по серверному дедлайну, «Принять»/«Пропустить» (на вебе — звук/вибро вместо звонка).
 //  • Активная поездка: «Я на месте» → «Пассажир сел» → «Завершить», телефон и чат после accept.
 // ================================================================
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
@@ -83,6 +83,7 @@ import { serverMs } from "../utils/serverTime";
 import { track } from "../analytics";
 import {
   canRestoreDriverOrder,
+  driverOrderState,
   clearStoredDriverOrder,
   isCurrentDriverOrderPoll,
   isReleasedDriverOrderStatus,
@@ -235,6 +236,7 @@ export default function InstantDriverTripScreen() {
   const offerPoll = useRef({ requested: 0, applied: 0, lastNew: 0, visible: null as string | null });
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
+  const pendingAccept = useRef(false);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
   // Ответы старого опроса и действий не должны возвращать закрытую карточку.
@@ -245,6 +247,17 @@ export default function InstantDriverTripScreen() {
     setOffer(null);
   }, []);
   const [active, setActive] = useState<InstantOrder | null>(null);
+  const focusAcceptedOrder = useRef<number | null>(null);
+  const tripViewRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (focusAcceptedOrder.current == null || focusAcceptedOrder.current !== active?.id) return;
+    focusAcceptedOrder.current = null;
+    // После принятия кнопка экрана ожидания исчезает. Не фокусируем «Я на месте».
+    const heading = tripViewRef.current?.querySelector("h1");
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }, [active?.id]);
   const activeIdRef = useRef<number | null>(null);
   const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
   useLayoutEffect(() => {
@@ -260,7 +273,6 @@ export default function InstantDriverTripScreen() {
   const [tripNote, setTripNote] = useState("");
   /** Кнопка фазы уже отправлена — вторая отправка не нужна. */
   const [tripBusy, setTripBusy] = useState(false);
-  const posRef = useRef<GeoPoint | null>(null);
   /** Позиция и в state: карта ожидания и навигатор перерисовываются по ней. */
   const [pos, setPos] = useState<GeoPoint | null>(null);
   /** Геолокацию не дали — «на линии» работать не будет. */
@@ -294,18 +306,22 @@ export default function InstantDriverTripScreen() {
         });
         if (!current()) return;
         const saved = assigned === undefined ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
-        if (saved && account) {
-          const order = await fetchInstantOrder(saved, signal, generation).catch(error => {
-            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+        if (saved) {
+          if (!account) throw new Error("Missing driver session");
+          const unavailable = Symbol("unavailable");
+          const order = await fetchInstantOrder(saved, signal, generation).catch<typeof unavailable>(error => {
+            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return unavailable;
             throw error;
           });
           if (!current()) return;
           if (canRestoreDriverOrder(activeIdRef.current, saved)) {
-            if (order?.id === saved && order.driver_id === account.userId &&
-                ["accepted", "arriving", "onboard"].includes(order.status)) {
-              setCurrentActive(order);
-            } else {
+            if (order === unavailable) {
               clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+            } else {
+              const state = driverOrderState(order, saved, account.userId);
+              if (state === "unknown") throw new Error("Invalid driver assignment");
+              if (state === "active") setCurrentActive(order);
+              else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
             }
           }
         }
@@ -347,34 +363,41 @@ export default function InstantDriverTripScreen() {
 
   const online = !!driver?.online;
 
-  // ---------------- Геолокация (watch) — держим последнюю позицию ----------------
-  useEffect(() => {
-    if (!online || !navigator.geolocation) return;
-    const id = navigator.geolocation.watchPosition(
-      (p) => {
-        posRef.current = { lat: p.coords.latitude, lng: p.coords.longitude };
-        setPos(posRef.current);
-        setGeoNote(false);
-      },
-      // Без места сервер водителя не видит: он «на линии», а заказы не приходят,
-      // и понять причину невозможно. Молчать тут нельзя.
-      () => setGeoNote(true),
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 12000 }
-    );
-    return () => navigator.geolocation.clearWatch(id);
-  }, [online]);
-
   // ---------------- Presence-heartbeat пока на линии ----------------
   useEffect(() => {
-    if (!online) {
+    const geo = navigator.geolocation;
+    if (!online || !geo) {
+      setPos(null);
+      setGeoNote(online);
       setPresenceFails(0);
       return;
     }
     let alive = true;
-    const beat = () => {
-      const pos = posRef.current;
-      if (!pos) return;
-      sendPresence(pos.lat, pos.lng)
+    let fix: GeolocationPosition | null = null;
+    let lastSent = 0;
+    let revision = 0;
+    const current = () => alive && getSessionGeneration() === generation;
+    const lost = () => {
+      if (!current()) return;
+      revision++;
+      fix = null;
+      setPos(null);
+      setGeoNote(true);
+    };
+    const fresh = (p: GeolocationPosition) =>
+      p.timestamp > lastSent && p.timestamp <= Date.now() && Date.now() - p.timestamp <= PRESENCE_MS;
+    const receive = (p: GeolocationPosition) => {
+      if (!current() || (fix && p.timestamp < fix.timestamp)) return;
+      if (!fresh(p)) return;
+      revision++;
+      fix = p;
+      setPos({ lat: p.coords.latitude, lng: p.coords.longitude });
+      setGeoNote(false);
+    };
+    const send = (p: GeolocationPosition) => {
+      lastSent = p.timestamp;
+      const pos = p.coords;
+      sendPresence(pos.latitude, pos.longitude)
         .then((r) => {
           if (!alive) return;
           setPresenceFails(0);
@@ -395,13 +418,33 @@ export default function InstantDriverTripScreen() {
           }
         });
     };
+    const options = { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 };
+    const id = geo.watchPosition(p => {
+      const recovering = !fix;
+      receive(p);
+      if (recovering && fix === p && current() && fresh(p)) send(p);
+    }, lost, options);
+    const beat = () => {
+      if (!current()) return;
+      if (fix && fresh(fix)) return send(fix);
+      // У стоящей машины watchPosition может молчать. Запрашиваем новый замер,
+      // не продлевая присутствие повтором уже отправленной точки.
+      const started = revision;
+      geo.getCurrentPosition(p => {
+        if (!current() || revision !== started) return;
+        if (!fresh(p)) return lost();
+        receive(p);
+        send(p);
+      }, () => { if (revision === started) lost(); }, options);
+    };
     beat();
     const iv = window.setInterval(beat, PRESENCE_MS);
     return () => {
       alive = false;
+      geo.clearWatch(id);
       window.clearInterval(iv);
     };
-  }, [online]);
+  }, [online, generation]);
 
   // ---------------- Опрос оффера (пока на линии и нет активной поездки) ----------------
   useEffect(() => {
@@ -416,6 +459,9 @@ export default function InstantDriverTripScreen() {
         .then((r) => {
           if (!alive || poll <= offerPoll.current.applied) return;
           offerPoll.current.applied = poll;
+          // Пустой ответ при назначении не должен открыть кнопку ухода с линии под Enter.
+          // Новую карточку при этом принимаем, поздние ошибки отделяет lastNew.
+          if (pendingAccept.current && !r.offer) return;
           setOfferBlocked(r.blocked ?? null);
           const next = r.offer ? offerWindow(r.offer) : null;
           if (next && next !== offerPoll.current.visible) {
@@ -475,9 +521,12 @@ export default function InstantDriverTripScreen() {
     let alive = true;
     const orderId = active.id;
     const iv = window.setInterval(() => {
-      fetchInstantOrder(orderId)
+      if (!account || getSessionGeneration() !== generation) return;
+      fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
-          if (!alive || !isCurrentDriverOrderPoll(activeIdRef.current, orderId)) return;
+          if (!alive || getSessionGeneration() !== generation ||
+              !isCurrentDriverOrderPoll(activeIdRef.current, orderId) ||
+              driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
             setTripNote("");
@@ -542,13 +591,15 @@ export default function InstantDriverTripScreen() {
   }
 
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || accepting || offerPoll.current.visible !== offerWindow(offer)) return "closed"; // второй тап на медленной сети — не второй заказ
+    if (!offer || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed"; // второй тап на медленной сети — не второй заказ
+    pendingAccept.current = true;
     setAcceptNote("");
     setEndedNote("");
     setAccepting(true);
     const startedFor = offerPoll.current.lastNew;
     try {
       const o = await acceptOrder(offer.id);
+      focusAcceptedOrder.current = o.id;
       setCurrentActive(o);
       closeOffer();
       localStorage.setItem(ACTIVE_KEY, String(o.id));
@@ -557,7 +608,11 @@ export default function InstantDriverTripScreen() {
       // Успешное назначение выше действительно и после смены карточки, ошибка — только для своей.
       if (offerPoll.current.lastNew !== startedFor) return "closed";
       const st = e instanceof ApiError ? e.status : -1;
-      if (st === 409 || st === 410) {
+      if (e instanceof ApiError && st === 503 && e.code === "pickup_position_unavailable") {
+        setAcceptNote(appText("Обнови геопозицию и попробуй ещё раз.", "Урыныңды яңырт та ҡабатлап ҡара."));
+        return offerPoll.current.visible ? "retry" : "closed";
+      }
+      if (st === 403 || st === 409 || st === 410) {
         // Сервер различает истечение предложения и изменение условий допуска.
         closeOffer();
         setAcceptNote(e instanceof ApiError && e.message ? e.message :
@@ -575,6 +630,7 @@ export default function InstantDriverTripScreen() {
         return offerPoll.current.visible ? "retry" : "closed";
       }
     } finally {
+      pendingAccept.current = false;
       setAccepting(false);
     }
   }
@@ -594,7 +650,7 @@ export default function InstantDriverTripScreen() {
   async function skip(afterFailedAccept = false) {
     if (!offer || offerPoll.current.visible !== offerWindow(offer) || (accepting && !afterFailedAccept)) return;
     const id = offer.id;
-    setAcceptNote("");
+    if (!afterFailedAccept) setAcceptNote("");
     closeOffer();
     try {
       await declineOrder(id);
@@ -625,11 +681,12 @@ export default function InstantDriverTripScreen() {
    * следующий круг поллинга подтянет её сам.
    */
   function refreshActive() {
-    if (!active) return;
+    if (!active || !account || getSessionGeneration() !== generation) return;
     const orderId = active.id;
-    fetchInstantOrder(orderId)
+    fetchInstantOrder(orderId, undefined, generation)
       .then((o) => {
-        if (isCurrentDriverOrderPoll(activeIdRef.current, orderId)) setCurrentActive(o);
+        if (getSessionGeneration() === generation && isCurrentDriverOrderPoll(activeIdRef.current, orderId) &&
+            driverOrderState(o, orderId, account.userId) !== "unknown") setCurrentActive(o);
       })
       .catch(() => {});
   }
@@ -757,6 +814,7 @@ export default function InstantDriverTripScreen() {
   if (active) {
     return (
       <DriverTrip
+        viewRef={tripViewRef}
         order={active}
         onSafety={() => {
           const current = getSessionGeneration();
@@ -966,6 +1024,11 @@ function DriverWaiting({
   const ru = lang !== "ba";
   const [stop, setStop] = useState<TaxiSheetStop>("peek");
   const [recenterTick, setRecenterTick] = useState(0);
+  const acceptNoteRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    // Layout effects run after the outgoing modal's cleanup restores native focus.
+    if (acceptNote) acceptNoteRef.current?.focus({ preventScroll: true });
+  }, [acceptNote]);
 
   const zoneName = zone?.work_district?.trim() || zone?.work_city?.trim() || appText("Рядом", "Яҡында");
   const income = workday ? kopExactLabel(Math.max(0, workday.net_today_kop)) : "—";
@@ -1039,7 +1102,6 @@ function DriverWaiting({
       header={
         stop === "peek" ? (
           <div className="tdw-head" key="compact">
-            {acceptNote && <p role="status">{acceptNote}</p>}
             <h1>{todayLine}</h1>
             <p>{shiftLine}</p>
             <small>{appText(`Зона: ${zoneName}`, `Зона: ${zoneName}`)}</small>
@@ -1072,11 +1134,7 @@ function DriverWaiting({
             </div>
           )}
           {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
-          {(endedNote || (acceptNote && stop !== "peek")) && (
-            <p className="tdw-note" role="status">
-              {acceptNote || endedNote}
-            </p>
-          )}
+          {endedNote && <p className="tdw-note" role="status">{endedNote}</p>}
           <div className={"tdw-demand" + (problem ? " is-gold" : "")}>
             <span className="tdw-demand__icon" aria-hidden>{problem ? <IconCloudOff size={24} /> : <IconSearch size={24} />}</span>
             <span className="tdw-demand__text">
@@ -1107,9 +1165,12 @@ function DriverWaiting({
         </>
       }
       footer={
-        <button type="button" className="btn-soft tdw__off" disabled={onlineBusy} onClick={onGoOffline}>
-          {appText("Уйти с линии", "Линиянан сығыу")}
-        </button>
+        <>
+          {acceptNote && <p ref={acceptNoteRef} tabIndex={-1} className="tdw-note" role="status">{acceptNote}</p>}
+          <button type="button" className="btn-soft tdw__off" disabled={onlineBusy} onClick={onGoOffline}>
+            {appText("Уйти с линии", "Линиянан сығыу")}
+          </button>
+        </>
       }
     />
   );
@@ -1205,6 +1266,28 @@ function OfferOverlay({
   onSkip: (afterFailedAccept?: boolean) => void;
 }) {
   const { appText } = useLang();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const mapRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (mapRef.current) mapRef.current.inert = true;
+    // Нативная модальность отключает кнопки экрана ожидания и возвращает фокус при закрытии.
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  useLayoutEffect(() => {
+    titleRef.current?.focus({ preventScroll: true });
+  }, [order.id]);
+
+  const noteRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (!note || !noteRef.current) return;
+    noteRef.current.focus({ preventScroll: true });
+    noteRef.current.scrollIntoView({ block: "start" });
+  }, [note]);
+
   const expiryRef = useRef(new DriverOfferExpiry(order.id));
   if (expiryRef.current.orderId !== order.id) {
     expiryRef.current = new DriverOfferExpiry(order.id);
@@ -1218,6 +1301,7 @@ function OfferOverlay({
   if (windowRef.current.id !== order.id) windowRef.current = { id: order.id, ms: Math.max(1, exp - Date.now()) };
   const now = useNowMs();
   const remaining = Math.max(0, exp - now);
+  const stopCount = Array.isArray(order.stops) ? order.stops.length : 0;
   const secondsLeft = remaining <= 0 ? 0 : Math.ceil(remaining / 1000);
   const canAccept = remaining > 0;
   const progress = Math.min(1, Math.max(0, remaining / windowRef.current.ms));
@@ -1225,6 +1309,8 @@ function OfferOverlay({
   const beginAccept = () => {
     if (!canAccept) return;
     if (!expiryRef.current.beginAccept(order.id)) return;
+    // Кнопка станет disabled: не отдавать фокус странице и не повторять команду.
+    titleRef.current?.focus({ preventScroll: true });
     void onAccept().then((result) => {
       const declineAfterFailure = expiryRef.current.finishAccept(order.id, result !== "retry");
       if (declineAfterFailure) onSkipRef.current(true);
@@ -1263,40 +1349,75 @@ function OfferOverlay({
   const income = hasServerNet ? kopExactLabel(order.driver_net_kop ?? 0) : `${order.price_estimate} ₽`;
   const feePct = order.driver_fee_percent ?? 0;
   const feePctLabel = String(Math.round(feePct * 100) / 100).replace(".", ",");
+  // Рейтинг принадлежит аккаунту заказчика, не человеку, за которого заказали.
+  const direct = order.for_other === false;
   const rating = order.passenger_rating;
-  const trustHead = rating != null ? appText(`Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`, `Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`) : appText("Пассажир · новичок", "Пассажир · яңы юлсы");
+  const stars = rating?.toFixed(1).replace(".", ",");
+  const trustHead = order.for_other === true
+    ? appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
+    : !direct ? appText("Пассажир", "Пассажир")
+    : stars != null ? appText(`Пассажир ★ ${stars}`, `Пассажир ★ ${stars}`) : appText("Пассажир · новичок", "Пассажир · яңы юлсы");
   const trustDetail = order.passenger_trips > 0 ? appText(`${order.passenger_trips} завершённых поездок`, `${order.passenger_trips} тамамланған сәфәр`) : appText("Первая поездка в Юлдаш", "Юлдашта тәүге сәфәр");
   const notes: string[] = [];
-  if (hasServerNet)
-    notes.push(
-      appText(
-        `Пассажир платит ${kopExactLabel(gross)} · комиссия ${kopExactLabel(order.driver_fee_kop ?? 0)} (${feePctLabel}%)`,
-        `Пассажир ${kopExactLabel(gross)} түләй · комиссия ${kopExactLabel(order.driver_fee_kop ?? 0)} (${feePctLabel}%)`
-      )
-    );
+  const pickupUnpriced = order.pickup_pending === true;
+  const pickupDisclosureId = useId();
+  if (hasServerNet) {
+    const fee = `${kopExactLabel(order.driver_fee_kop ?? 0)} (${feePctLabel}%)`;
+    const sum = kopExactLabel(gross);
+    notes.push(pickupUnpriced
+      ? appText(`Без доплаты за подачу: ${sum} · комиссия ${fee}`, `Килеп алыу өҫтәмәһенән тыш: ${sum} · комиссия ${fee}`)
+      : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
+  }
   if ((order.pickup_fee_kop ?? 0) > 0)
     notes.push(appText(`Подача: ${kopExactLabel(order.pickup_fee_kop ?? 0)} тебе сверху, без комиссии`, `Килеп алыу: ${kopExactLabel(order.pickup_fee_kop ?? 0)} һиңә өҫтәмә, комиссияһыҙ`));
-  if (order.pickup_enroute) notes.push(appText("Тебе по пути — надбавка за подачу половинная", "Юл ыңғайы — килеп алыу өҫтәмәһе яртылаш"));
+  if (order.pickup_enroute) notes.push(appText("Тебе по пути", "Юл ыңғайы"));
   if ((order.weather_fee_kop ?? 0) > 0)
     notes.push(appText(`Тяжёлая дорога: +${kopExactLabel(order.weather_fee_kop ?? 0)}, без комиссии`, `Ауыр юл: +${kopExactLabel(order.weather_fee_kop ?? 0)}, комиссияһыҙ`));
   if ((order.options_fee_kop ?? 0) > 0)
     notes.push(appText(`Кресло и опции: +${kopExactLabel(order.options_fee_kop ?? 0)}, без комиссии`, `Ултырғыс һәм өҫтәмәләр: +${kopExactLabel(order.options_fee_kop ?? 0)}, комиссияһыҙ`));
-  if (order.promo_discount_kop > 0)
-    notes.push(
-      appText(
-        `Пассажир отдаст ${kopExactLabel(passengerPayKop(order))}: скидку оплачивает Юлдаш, твой доход не меняется`,
-        `Пассажир ${kopExactLabel(passengerPayKop(order))} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`
-      )
-    );
+  if (order.promo_discount_kop > 0) {
+    const pay = kopExactLabel(passengerPayKop(order));
+    notes.push(pickupUnpriced
+      ? appText(`Со скидкой без доплаты: ${pay}. Скидку оплачивает Юлдаш`, `Ташлама менән, өҫтәмәһеҙ: ${pay}. Ташламаны Юлдаш түләй`)
+      : appText(`Пассажир отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
+        `Пассажир ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`));
+  }
 
+  // На низком экране при крупном шрифте даём сообщению ещё одну строку,
+  // не сдвигая кнопки и предупреждение о доплате в область прокрутки.
+  const minSheetHeight = note
+    ? "min(95%, 352px, calc(100% - env(safe-area-inset-top)))"
+    : `min(90%, ${stopCount > 0 && pickupUnpriced ? 320 : 300}px)`;
   const danger = !canAccept || secondsLeft <= 5;
   const R = 27;
   const C = 2 * Math.PI * R;
 
   return (
-    <div className="toffer" role="dialog" aria-modal="true" aria-label={appText("Входящий заказ", "Яңы заказ")}>
+    <dialog
+      ref={dialogRef}
+      className="toffer"
+      aria-label={appText("Входящий заказ", "Яңы заказ")}
+      // Escape не подменяет «Пропустить» и не меняет решение по заказу.
+      onCancel={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const dialog = event.currentTarget;
+        const first = dialog.querySelector<HTMLElement>(".toffer__scroll");
+        const buttons = dialog.querySelectorAll<HTMLButtonElement>(".toffer__actions button:enabled");
+        const last = buttons[buttons.length - 1] ?? first;
+        const focus = document.activeElement;
+        const next = event.shiftKey && (focus === first || focus === titleRef.current)
+          ? last : !event.shiftKey && focus === last ? first : null;
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+      }}
+      style={{ width: "100%", height: "100%", maxWidth: "none", maxHeight: "none",
+        margin: 0, border: 0, padding: 0, color: "inherit" }}
+    >
       {/* Карта не интерактивна: случайный свайп в последние секунды не отнимет «Принять». */}
-      <div className="toffer__map" aria-hidden>
+      <div ref={mapRef} className="toffer__map" aria-hidden>
         <YandexMap from={fromPt} to={toPt} route={!!(fromPt && toPt)} height="100%" />
       </div>
       <div className="toffer__chip">
@@ -1304,14 +1425,16 @@ function OfferOverlay({
         <span>{appText("Маршрут A → Б", "Юл А → Б")}</span>
       </div>
 
-      <section className="toffer__sheet" key={order.id}>
+      {/* На коротком экране оставляем место для маршрута, в том числе с крупным шрифтом. */}
+      <section className="toffer__sheet" key={order.id} style={{ minHeight: minSheetHeight }}>
         <span className="toffer__handle" aria-hidden />
         <div className="toffer__head">
           <div className="toffer__title">
-            <h1>{appText("Входящий заказ", "Яңы заказ")}</h1>
+            <h1 ref={titleRef} tabIndex={-1}>{appText("Входящий заказ", "Яңы заказ")}</h1>
             <p className={canAccept ? "" : "is-red"}>
               {canAccept ? appText(`Решение за ${secondsLeft} сек`, `${secondsLeft} секундта хәл ит`) : appText("Время вышло", "Ваҡыт үтте")}
             </p>
+            {stopCount > 0 && <p>{appText(`Остановки по пути: ${stopCount}`, `Юлдағы туҡталыштар: ${stopCount}`)}</p>}
           </div>
           {/* InstantOfferTimer: кольцо 62, штрих 4, красное на последних пяти секундах. */}
           <div className={"toffer__timer" + (danger ? " is-red" : "")} role="timer" aria-label={appText(`${secondsLeft} сек`, `${secondsLeft} сек`)}>
@@ -1324,7 +1447,7 @@ function OfferOverlay({
           </div>
         </div>
 
-        <div className="toffer__scroll">
+        <div className="toffer__scroll" tabIndex={0}>
           {/* InstantOfferRouteCard */}
           <div className="toffer-card">
             <div className="toffer-card__row">
@@ -1366,12 +1489,12 @@ function OfferOverlay({
 
           {/* InstantOfferPassengerTrust */}
           <div className="toffer-trust">
-            <span className="toffer-trust__icon" aria-hidden><IconShield size={24} /></span>
+            <span className="toffer-trust__icon" aria-hidden>{!direct ? <IconProfile size={24} /> : <IconShield size={24} />}</span>
             <span className="toffer-trust__text">
               <strong>{trustHead}</strong>
-              <small>{trustDetail}</small>
+              {direct && <small>{trustDetail}</small>}
             </span>
-            <span className="toffer-trust__star" aria-label={appText("Рейтинг пассажира", "Пассажир рейтингы")}><IconStar size={24} /></span>
+            {direct && <span className="toffer-trust__star" aria-label={appText("Рейтинг пассажира", "Пассажир рейтингы")}><IconStar size={24} /></span>}
           </div>
 
           {/* InstantOfferHonestDetails */}
@@ -1384,20 +1507,31 @@ function OfferOverlay({
           )}
 
           {/* Не взяли и не поняли почему — худшее, что может быть за рулём. Говорим прямо. */}
-          {note && <p className="toffer__note" role="status">{note}</p>}
+          {note && (
+            <p ref={noteRef} tabIndex={-1} className="toffer__note" role="status"
+              style={{ padding: "var(--space-xs) var(--space-sm)" }}>{note}</p>
+          )}
         </div>
+
+        {pickupUnpriced && (
+          <ul className="toffer-notes" style={{ padding: 0, background: "transparent" }}><li id={pickupDisclosureId}>{appText(
+            "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+            "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй."
+          )}</li></ul>
+        )}
 
         {/* Решение закреплено вне прокрутки: отказ не выглядит опасным, принятие — самое заметное. */}
         <div className="toffer__actions">
           <button type="button" className="btn-soft toffer__btn" onClick={skipOnce} disabled={accepting}>
             {appText("Пропустить", "Үткәреп ебәреү")}
           </button>
-          <button type="button" className="btn-primary toffer__btn" onClick={beginAccept} disabled={accepting || !canAccept}>
+          <button type="button" className="btn-primary toffer__btn" onClick={beginAccept} disabled={accepting || !canAccept}
+            aria-describedby={pickupUnpriced ? pickupDisclosureId : undefined}>
             {accepting ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : appText("Принять", "Ҡабул итеү")}
           </button>
         </div>
       </section>
-    </div>
+    </dialog>
   );
 }
 
@@ -1408,6 +1542,7 @@ function OfferOverlay({
  * закреплён снизу. После посадки — навигатор; финал — экраны «завершена» / «отменён».
  */
 function DriverTrip({
+  viewRef,
   order,
   onSafety,
   pos,
@@ -1421,6 +1556,7 @@ function DriverTrip({
   onReturnToLine,
   onShiftFinished,
 }: {
+  viewRef: Ref<HTMLDivElement>;
   order: InstantOrder;
   onSafety: () => void;
   pos: GeoPoint | null;
@@ -1489,7 +1625,7 @@ function DriverTrip({
 
   return (
     <>
-      <div className="ttrip">
+      <div className="ttrip" ref={viewRef}>
         <SubHeader title={appText("Поездка", "Сәфәр")} onBack={() => navigate("/driver")} />
         <div className="ttrip__map">
           <YandexMap from={fromPt} to={toPt} me={pos} route={!!(fromPt && toPt)} height="100%" />
@@ -1668,19 +1804,20 @@ function WaitingRow({ order, now }: { order: InstantOrder; now: number }) {
   const isFree = elapsed < freeSec;
   const left = freeSec - elapsed;
   const leftLabel = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-  const paidRub = Math.max(0, Math.floor(elapsed / 60) - order.wait_free_min) * order.wait_fee_rub_per_min;
+  // Местный счётчик не знает общего потолка, поэтому на экране только ставка.
+  const rate = order.wait_fee_rub_per_min;
+  const showRate = Number.isFinite(rate) && rate > 0;
   const freeLeft = freeSec > 0 ? Math.min(1, Math.max(0, left / freeSec)) : 0;
   return (
-    <div className={"ttrip-wait" + (isFree ? "" : " is-paid")}>
+    <div className={"ttrip-wait" + (!isFree && showRate ? " is-paid" : "")}>
       <span className="ttrip-wait__row">
         <IconClock size={18} />
         <strong>
           {isFree
             ? appText(`Бесплатное ожидание ${leftLabel}`, `Бушлай көтөү ${leftLabel}`)
-            : appText(
-                `Платное ожидание · +${order.wait_fee_rub_per_min} ₽/мин${paidRub > 0 ? ` (уже +${paidRub} ₽)` : ""}`,
-                `Түләүле көтөү · +${order.wait_fee_rub_per_min} ₽/мин${paidRub > 0 ? ` (инде +${paidRub} ₽)` : ""}`
-              )}
+            : showRate
+              ? appText(`Платное ожидание · +${rate} ₽/мин`, `Түләүле көтөү · +${rate} ₽/мин`)
+              : appText("Ожидание", "Көтөү")}
         </strong>
       </span>
       {isFree && (

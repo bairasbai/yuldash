@@ -2,12 +2,17 @@ package com.yuldash.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.TaxiStop
+import com.yuldash.app.ui.theme.YuldashTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,6 +46,36 @@ class TaxiIncomingOfferInstrumentedTest {
         composeRule.onNodeWithText("Принять").assertIsDisplayed()
         composeRule.waitForIdle()
         holdIfRequested()
+    }
+
+    @Test fun pendingRuLight() = checkPending(AppLanguage.Ru, false)
+    @Test fun pendingRuDark() = checkPending(AppLanguage.Ru, true)
+    @Test fun pendingBaLight() = checkPending(AppLanguage.Ba, false)
+    @Test fun pendingBaDark() = checkPending(AppLanguage.Ba, true)
+
+    private fun checkPending(language: AppLanguage, dark: Boolean) {
+        val ru = language == AppLanguage.Ru
+        val offer = previewOffer().copy(
+            pickupPending = true,
+            stops = List(2) { TaxiStop(52.6, 58.4, "Тестовая остановка ${it + 1}") },
+        )
+        composeRule.setContent {
+            CompositionLocalProvider(
+                LocalAppLanguage provides language,
+                LocalNightRide provides dark,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.3f),
+            ) {
+                YuldashTheme(darkTheme = dark) {
+                    InstantOfferOverlay(order = offer, onAccept = {}, onDecline = {}, onSkipTap = {})
+                }
+            }
+        }
+        composeRule.onNodeWithText(if (ru) "Остановки по пути: 2" else "Юлдағы туҡталыштар: 2").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            if (ru) "Доплата за подачу ещё не рассчитана и не входит в сумму."
+            else "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй."
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(if (ru) "Принять" else "Ҡабул итеү").assertIsEnabled().assertIsDisplayed()
     }
 
     private fun holdIfRequested() {

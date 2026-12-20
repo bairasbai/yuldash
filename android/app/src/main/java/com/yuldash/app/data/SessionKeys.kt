@@ -28,6 +28,7 @@ internal object SessionKeys {
         "refresh_token",   // токен продления сессии
         "refresh_rotation_id", // секрет одной попытки продления, не переживает смену аккаунта
         "refresh_rotation_token", // ключ, к которому привязана эта попытка
+        TAXI_DRAFT, TAXI_REVISION,
         SNAPSHOT_AUTH_SCOPE, // владелец кеша одного входа; повреждение отключает только необязательный снимок
         "sos_pending_intent", // nonce/hash незавершённого SOS принадлежат этому входу
         BOOKING_SCAM_TIP_OWNER,

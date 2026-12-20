@@ -31,7 +31,11 @@
 """
 import sys
 from datetime import timedelta
+from itertools import zip_longest
+from time import monotonic
 
+from sqlalchemy import or_
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
@@ -40,7 +44,7 @@ from . import rideshare_detour_scheduler
 from .config import settings
 from .db import engine
 from .logs import log
-from .models import InstantOrder, InstantOrderStatus as S, ParcelDelivery
+from .models import DriverProfile, InstantOrder, InstantOrderStatus as S, ParcelDelivery
 from .services import push_notification
 from .timeutil import utcnow
 
@@ -63,22 +67,45 @@ def _last_move_at(o: InstantOrder):
 # ----------------------------- 1. Предзаказы -----------------------------
 def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
     """scheduled с наступившим временем → запускаем поиск. Возврат: id активированных."""
+    # У всего oneshot 180 с. Не начинаем новые расчёты предзаказов после первой
+    # минуты этой задачи; текущая активация завершается как обычно.
+    deadline = monotonic() + 60
     now = utcnow()
-    rows = session.exec(
-        select(InstantOrder).where(
-            InstantOrder.status == S.scheduled,
-            InstantOrder.scheduled_at != None,          # noqa: E711 — SQL IS NOT NULL
-            InstantOrder.scheduled_at <= now,
-        ).limit(200)
-    ).all()
+    batch_size = 200
+    # Занятые не занимают места в пачке. При активации сервис проверит ещё раз.
+    active = aliased(InstantOrder)
+    busy = select(active.id).where(
+        active.passenger_id == InstantOrder.passenger_id,
+        active.status.in_(isv.LIVE_ORDER_STATUSES),
+    ).exists()
+    due = select(InstantOrder).where(
+        ~busy,
+        InstantOrder.status == S.scheduled,
+        InstantOrder.scheduled_at.is_not(None),
+        InstantOrder.scheduled_at <= now,
+    )
+    chronological = (InstantOrder.scheduled_at, InstantOrder.id)
+
+    # Занятый пассажир остаётся в очереди до следующего прохода.
+    # Делим лимит и чередуем группы, иначе более ранние медленные расчёты
+    # с возвратом отодвинут даже выбранный заказ только туда.
+    one_way = session.exec(due.where(InstantOrder.round_trip.is_not(True))
+                           .order_by(*chronological).limit(batch_size)).all()
+    # Отказавшие возвраты уступают очередь ещё не проверенным до применения LIMIT.
+    round_trips = session.exec(due.where(InstantOrder.round_trip.is_(True))
+                               .order_by(InstantOrder.search_round, *chronological).limit(batch_size)).all()
+    one_count = min(len(one_way), max(batch_size // 2, batch_size - len(round_trips)))
+    lanes = [lane for lane in (one_way[:one_count], round_trips[:batch_size - one_count]) if lane]
+    lanes.sort(key=lambda lane: (lane[0].scheduled_at, lane[0].id))
+    rows = (order for pair in zip_longest(*lanes) for order in pair if order is not None)
+    if dry_run:
+        return [o.id for o in rows]
     done = []
     for o in rows:
-        if dry_run:
-            done.append(o.id)
-            continue
+        if monotonic() >= deadline:
+            break
         try:
-            isv.activate_scheduled(session, o)
-            done.append(o.id)
+            isv.activate_scheduled(session, o, background=True, on_started=done.append)
         except Exception as e:  # noqa: BLE001 — один заказ не должен ронять прогон
             log.warning(f"[TAXI-WORKER] активация предзаказа #{o.id}: {type(e).__name__}: {e}")
     return done
@@ -163,18 +190,21 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
     две минуты значит выпросить выключение уведомлений. Нашли водителя → обычный оффер, и
     пассажир получит нормальный пуш о найденной машине."""
     now = utcnow()
+    gap = timedelta(minutes=settings.order_retry_every_min)
+    cutoff = now - gap
+    # Сначала отбираем тех, чей интервал уже прошёл, иначе они теряются за LIMIT.
     rows = session.exec(
         select(InstantOrder).where(
             InstantOrder.wait_until != None,            # noqa: E711
             InstantOrder.wait_until > now,
             InstantOrder.status.in_((S.expired, S.searching)),
-        ).limit(200)
+            (InstantOrder.searching_at.is_(None)) | (InstantOrder.searching_at <= cutoff),
+        ).order_by(InstantOrder.wait_until, InstantOrder.id).limit(200)
     ).all()
     retried = []
-    gap = timedelta(minutes=settings.order_retry_every_min)
     for o in rows:
-        # Не чаще order_retry_every_min: между попытками должен пройти интервал.
-        if o.searching_at and (now - o.searching_at) < gap:
+        # После предыдущего commit объект может перечитаться с более свежей попыткой.
+        if o.searching_at is not None and o.searching_at > cutoff:
             continue
         if dry_run:
             retried.append(o.id)
@@ -261,17 +291,29 @@ def advance_stale_offers(session: Session, dry_run: bool = False) -> list:
     приложение — и подбор замирал до его возвращения."""
     now = utcnow()
     stale_before = now - timedelta(minutes=settings.order_offer_stale_min)
+    offline = select(DriverProfile.user_id).where(DriverProfile.online.is_(False))
     rows = session.exec(
         select(InstantOrder).where(
             InstantOrder.status == S.offered,
             InstantOrder.offer_expires_at != None,      # noqa: E711
             InstantOrder.offer_expires_at < now,
-        ).limit(200)
+            or_(InstantOrder.offered_at.is_(None), InstantOrder.offered_at <= stale_before,
+                InstantOrder.current_offer_driver_id.in_(offline)),
+        ).order_by(InstantOrder.offer_expires_at, InstantOrder.id).limit(200)
+        .execution_options(populate_existing=True)
     ).all()
     moved = []
-    for o in rows:
+    # Commit обновляет ORM-объекты, поэтому фиксируем всю пачку заранее.
+    snapshots = [(o, isv._offer_version(o)) for o in rows]
+    for o, version in snapshots:
+        # После commit предыдущей строки текущий заказ мог получить новый срок.
+        if o.status != S.offered or isv._offer_version(o) != version:
+            continue
         if o.offered_at and o.offered_at > stale_before:
-            continue                                    # только что предложили — пусть подумает
+            online = session.exec(select(DriverProfile.online).where(
+                DriverProfile.user_id == o.current_offer_driver_id)).first()
+            if online is not False:
+                continue
         if dry_run:
             moved.append(o.id)
             continue

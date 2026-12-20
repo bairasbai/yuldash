@@ -10,6 +10,7 @@ const { usePassengerCancellation, ApiError, declineDestination, cancelPassengerO
   [/\/client$/, `
     export class ApiError extends Error { constructor(status) { super(); this.status = status; } }
     export const getSessionGeneration = () => globalThis.__cancel.generation;
+    export const getAccountSession = () => null, isAccountSession = () => false;
     export const apiPost = (...args) => globalThis.__cancel.post(...args);
     export const apiGet = (...args) => globalThis.__cancel.get(...args);
   `],
@@ -165,6 +166,45 @@ console.log("✓ Позднее чтение не открывает закры�
     await declineDestination(18, "other", askedAt);
     assert.deepEqual(h.posts.at(-1), ["/instant/orders/18/destination/decline", { reason: "other", asked_at: askedAt }]);
   }
+  c.unmount();
+}
+// Commit succeeded, but its POST response vanished. The retry is a read, not another cancel.
+for (const lang of ["ru", "ba"]) {
+  const { h, c } = start(base, lang);
+  h.reply = async () => { throw new ApiError(503); };
+  h.read = async () => { throw new Error("readback delayed"); };
+  await c.tree.sheet.onConfirm();
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.gets.length, 1);
+  assert.equal(c.render().sheet.retryRead, true);
+  c.tree.sheet.onClose();
+  assert.equal(c.render().sheet, null);
+  c.tree.open();
+  assert.equal(c.render().sheet.retryRead, true);
+  h.read = async () => paid;
+  await c.tree.sheet.onConfirm();
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.gets.length, 2);
+  assert.deepEqual(h.receipts, [paid]);
+  assert.equal(c.render().sheet, null);
+  c.unmount();
+}
+// The lookup may hang after the POST was already forwarded.
+for (const lang of ["ru", "ba"]) {
+  const { h, c } = start(base, lang);
+  let release;
+  h.reply = async () => { throw new ApiError(503); };
+  h.read = () => new Promise(resolve => { release = resolve; });
+  const pending = c.tree.sheet.onConfirm();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.render().sheet.retryRead, true);
+  assert.equal(c.tree.sheet.busy, true);
+  assert.equal(h.posts.length, 1);
+  release(raised);
+  await pending;
+  assert.equal(c.render().sheet.retryRead, false);
+  assert.equal(c.tree.sheet.feeKop, 1245);
+  assert.equal(h.posts.length, 1);
   c.unmount();
 }
 delete globalThis.__cancel;
