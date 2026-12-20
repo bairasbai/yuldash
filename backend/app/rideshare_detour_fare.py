@@ -51,7 +51,8 @@ def fare_quote_enabled(session: Session, config: Settings) -> bool:
 def _breakdown(
     booking: Booking, ride: Ride, terms: dict, fixed: list[FixedDetourContribution],
 ) -> FareBreakdown | None:
-    if (booking.seats < 1 or booking.price < 0 or booking.price % booking.seats
+    # A zero booking price means the section price still needs to be negotiated.
+    if (booking.seats < 1 or booking.price <= 0 or booking.price % booking.seats
             or booking.passenger_id == ride.driver_id or booking.pay_method not in (None, *PayMethod)
             or (booking.pay_amount is not None and booking.pay_amount != booking.price)
             or (booking.traveler_count is not None and not 1 <= booking.traveler_count <= booking.seats)):

@@ -223,6 +223,26 @@ def test_fare_can_first_appear_when_early_departure_seals_share(fare_case):
     assert _post(client, quote["version"], actor=1).status_code == 409
 
 
+def test_fare_requires_known_section_price_but_allows_zero_detour_share(fare_case):
+    client, engine = fare_case
+    known_version = _get(client).json()["quote"]["version"]
+    with Session(engine) as db, db.begin():
+        db.get(Booking, 1).price = 0
+    assert _get(client).json() == {"quote": None, "receipt": None}
+    assert _post(client, known_version).status_code == 409
+
+    with Session(engine) as db, db.begin():
+        booking = db.get(Booking, 1)
+        evidence = db.get(DetourContributionObservation, 1)
+        member = db.get(DetourContributionObservationMember, (1, 1))
+        booking.price = 600
+        evidence.total_rubles = member.amount_rubles = 0
+    quote = _get(client).json()["quote"]
+    assert (quote["section_rubles"], quote["detour_rubles"], quote["total_rubles"]) == (600, 0, 600)
+    assert _post(client, quote["version"]).json()["quote"]["passenger_accepted"] is True
+    assert _post(client, quote["version"], actor=1).json()["receipt"]["total_rubles"] == 600
+
+
 @pytest.mark.parametrize("change", ["shortfall", "manual_amount", "incomplete", "composition"])
 def test_fare_rejects_ambiguous_or_unsupported_amounts(fare_case, change):
     client, engine = fare_case
