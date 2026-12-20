@@ -376,3 +376,50 @@ def test_city_districts_map_separates_okrug_from_district(client):
     assert baymak.district == "Баймакский р-н"
     assert sibay.district == "г.о. Сибай"
     assert geo._city_districts()["Уфа"] == "г.о. Уфа"
+
+
+@pytest.mark.parametrize("initial", [None, "{", "[]", '{"Пример":[]}'])
+def test_city_districts_retries_after_failed_read(monkeypatch, tmp_path, initial):
+    path = tmp_path / "city_districts.json"
+    if initial is not None:
+        path.write_text(initial, encoding="utf-8")
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_JSON", path)
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_CACHE", None)
+
+    assert geo._city_districts() == {}
+    path.write_text('{"Пример": "Район"}', encoding="utf-8")
+    assert geo._city_districts() == {"Пример": "Район"}
+
+
+def test_city_districts_caches_valid_empty_map(monkeypatch, tmp_path):
+    path = tmp_path / "city_districts.json"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_JSON", path)
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_CACHE", None)
+
+    reads = []
+    read_text = type(path).read_text
+
+    def count_reads(source, **kwargs):
+        if source == path:
+            reads.append(source)
+        return read_text(source, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", count_reads)
+    assert geo._city_districts() == {}
+    assert geo._city_districts() == {}
+    assert reads == [path]
+
+
+def test_city_districts_keeps_last_good_map_until_valid_replacement(monkeypatch, tmp_path):
+    path = tmp_path / "city_districts.json"
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_JSON", path)
+    monkeypatch.setattr(geo, "_CITY_DISTRICTS_CACHE", None)
+    path.write_text('{"Пример": "Район"}', encoding="utf-8")
+    assert geo._city_districts() == {"Пример": "Район"}
+    path.write_text('{"Пример": false}', encoding="utf-8")
+    assert geo._city_districts() == {"Пример": "Район"}
+    replacement = tmp_path / "new_districts.json"
+    replacement.write_text('{"Пример": "Другой район"}', encoding="utf-8")
+    replacement.replace(path)
+    assert geo._city_districts() == {"Пример": "Другой район"}

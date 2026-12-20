@@ -563,18 +563,27 @@ CITY_AROUND_KM = 20.0
 
 
 def _city_districts() -> dict:
-    """Карта «город → район» из data/city_districts.json (собрана по контурам OSM). Читаем один раз."""
+    """Кэшируем карту «город → район» до изменения файла справочника."""
     global _CITY_DISTRICTS_CACHE
-    if _CITY_DISTRICTS_CACHE is None:
-        try:
-            raw = json.loads(_CITY_DISTRICTS_JSON.read_text(encoding="utf-8"))
-            _CITY_DISTRICTS_CACHE = {k: v for k, v in raw.items() if v} if isinstance(raw, dict) else {}
-        except Exception:  # noqa: BLE001 — нет файла → падаем на «г.о. Имя», как раньше
-            _CITY_DISTRICTS_CACHE = {}
-    return _CITY_DISTRICTS_CACHE
+    source = _CITY_DISTRICTS_JSON
+    cached = _CITY_DISTRICTS_CACHE
+    previous = cached[1] if cached is not None and cached[0][0] == source else {}
+    try:
+        info = source.stat()
+        version = (source, info.st_ino, info.st_mtime_ns, info.st_size)
+        if cached is not None and cached[0] == version:
+            return previous
+        raw = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return previous
+    if not isinstance(raw, dict) or not all(isinstance(value, str) for value in raw.values()):
+        return previous
+    districts = {name: district for name, district in raw.items() if district}
+    _CITY_DISTRICTS_CACHE = version, districts
+    return districts
 
 
-_CITY_DISTRICTS_CACHE: Optional[dict] = None
+_CITY_DISTRICTS_CACHE: Optional[tuple[tuple[Path, int, int, int], dict[str, str]]] = None
 
 
 def _area_of_row(s: Optional[SettlementRow], city: Optional[SettlementRow] = None) -> Area:
