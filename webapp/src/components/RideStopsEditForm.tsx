@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import { fetchDriverRides } from "../api/driver";
 import { editRideStops, type Ride, type RideEditInput } from "../api/rides";
@@ -45,6 +45,8 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
   const nextId = useRef(rows.length);
   const [separatePrices, setSeparatePrices] = useState(Boolean(ride.stop_prices?.length));
   const [busy, setBusy] = useState(false);
+  const operation = useRef<AbortController | null>(null);
+  useEffect(() => () => operation.current?.abort(), []);
   const [pending, setPending] = useState<Pending | null>(null);
   const [note, setNote] = useState("");
   const activeRows = rows.filter(row => row.name.trim());
@@ -69,11 +71,11 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
     setRows(current => [...current, { id, name: "", time: "", price: "" }]);
   }
 
-  async function buildCommand(): Promise<EditCommand> {
+  async function buildCommand(signal: AbortSignal): Promise<EditCommand> {
     if (base.terms_version == null) {
       throw new Error(appText("Обнови поездку перед правкой.", "Үҙгәртер алдынан сәфәрҙе яңырт."));
     }
-    const stops = await resolveRideStops(activeRows.map(row => row.name), base.from_city, base.to_city, lang === "ba");
+    const stops = await resolveRideStops(activeRows.map(row => row.name), base.from_city, base.to_city, lang === "ba", signal);
     const prices = separatePrices ? activeRows.map(row => {
       const value = row.price.trim();
       return /^\d+$/.test(value) ? Number(value) : Number.NaN;
@@ -91,15 +93,17 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
       expected_terms_version: base.terms_version };
   }
 
-  async function verify(command: EditCommand, session: TripPassOwner) {
+  async function verify(command: EditCommand, session: TripPassOwner, signal: AbortSignal) {
     setPending({ kind: "verify", command });
     let current: Ride;
     try {
-      const owned = (await fetchDriverRides("all", undefined, session)).find(item => item.id === ride.id);
+      const owned = (await fetchDriverRides("all", signal, session)).find(item => item.id === ride.id);
+      if (signal.aborted) return;
       if (!isAccountSession(session)) { onClose(); return; }
       if (!owned) throw new Error("The driver ride was not returned");
       current = owned;
     } catch {
+      if (signal.aborted) return;
       if (!isAccountSession(session)) { onClose(); return; }
       setNote(appText("Пока не удалось подтвердить сохранение. Проверь итог, когда появится связь.",
                       "Әлегә һаҡлауҙы раҫлап булманы. Бәйләнеш булғас, һөҙөмтәне тикшер."));
@@ -117,25 +121,31 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
   }
 
   async function run(action: "save" | "confirm" | "verify") {
-    if (busy) return;
+    if (busy || operation.current) return;
     if (!owner || !isAccountSession(owner)) { onClose(); return; }
+    const request = new AbortController();
+    const { signal } = request;
+    operation.current = request;
     let command = pending?.command;
     setBusy(true);
     setNote("");
     try {
-      if (action === "save") command = await buildCommand();
-      if (!command) return;
+      if (action === "save") command = await buildCommand(signal);
+      if (signal.aborted || !command) return;
+      if (!isAccountSession(owner)) { onClose(); return; }
       if (action === "verify") {
-        await verify(command, owner);
+        await verify(command, owner, signal);
         return;
       }
       const saved = await editRideStops(ride.id, action === "confirm" && pending?.kind === "confirm" ? {
         ...command, drop_offers: true, open_offers_version: pending.offersVersion,
       } : command, owner);
+      if (signal.aborted) return;
       if (!isAccountSession(owner)) { onClose(); return; }
       if (saved?.id === ride.id && matchesCommand(saved, command)) onSaved(saved);
-      else await verify(command, owner);
+      else await verify(command, owner, signal);
     } catch (error) {
+      if (signal.aborted) return;
       if (!isAccountSession(owner)) { onClose(); return; }
       if (command && error instanceof ApiError && error.code === "ride_stops_offers_open" && error.openOffersVersion) {
         setPending({ kind: "confirm", command, offersVersion: error.openOffersVersion });
@@ -150,7 +160,7 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
         !(error instanceof ApiError) || error.status === 0 || error.status === 401 || error.status >= 500 ||
         error.code === "ride_terms_changed" || error.code === "ride_stops_offers_changed"
       )) {
-        await verify(command, owner);
+        await verify(command, owner, signal);
       } else {
         setPending(null);
         setNote(error instanceof RideStopError ? rideStopErrorMessage(error.problem, appText)
@@ -158,7 +168,10 @@ export default function RideStopsEditForm({ ride, onClose, onSaved }: {
           : appText("Не получилось сохранить остановки. Повтори.", "Туҡталыштарҙы һаҡлап булманы. Ҡабатла."));
       }
     } finally {
-      setBusy(false);
+      if (operation.current === request) {
+        operation.current = null;
+        if (!signal.aborted) setBusy(false);
+      }
     }
   }
 

@@ -61,7 +61,8 @@ function isEndpoint(town: Settlement, endpoints: string[]): boolean {
 }
 
 /** Проверяется и сохранённый черновик; исходные строки при отказе остаются у формы. */
-export async function resolveRideStops(values: string[], from: string, to: string, ba: boolean): Promise<string[]> {
+export async function resolveRideStops(values: string[], from: string, to: string, ba: boolean, signal?: AbortSignal): Promise<string[]> {
+  signal?.throwIfAborted();
   const nonempty = values.map((value) => value.trim()).filter(Boolean);
   if (nonempty.length > MAX_RIDE_STOPS) throw new RideStopError("tooMany");
   const queries = nonempty.map((value) => {
@@ -73,7 +74,9 @@ export async function resolveRideStops(values: string[], from: string, to: strin
   const result: string[] = [];
   for (const [index, raw] of nonempty.entries()) {
     const district = districtOf(raw);
-    const matches = (await searchSettlements(queries[index], 30)).filter((town) =>
+    const rows = await searchSettlements(queries[index], 30, signal);
+    signal?.throwIfAborted();
+    const matches = rows.filter((town) =>
       [town.name_ru, town.name_ba].some((name) => !!name && key(name) === key(raw)) &&
       (!district || fold(town.district || "") === fold(district)));
     const unique = [...new Map(matches.map((town) => [town.id, town])).values()];

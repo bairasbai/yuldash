@@ -7,9 +7,16 @@ import { preview } from "vite";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const server = await preview({ root, configFile: false,
+  build: { outDir: process.env.V52_STOP_EDIT_DIST ?? "dist" },
   preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
 const origin = "http://127.0.0.1:" + server.httpServer.address().port;
 const api = "/__v52_stop_edit";
+const abortOnly = process.argv.includes("--abort-only");
+
+function isFinalStopLookup(request) {
+  const url = new URL(request.url());
+  return url.origin === origin && url.pathname === api + "/settlements" && url.searchParams.get("limit") === "30";
+}
 console.log(JSON.stringify({ owner: "RS-15 PWA browser fixture", pid: process.pid, origin }));
 const towns = [
   { id: 1, name_ru: "Баймак", name_ba: "Баймаҡ", region: "Башкортостан", kind: "city" },
@@ -37,6 +44,7 @@ async function verify(browser, lang, theme, outcome) {
     stop_prices: [], stop_boarding_minutes: [],
   };
   let readsAfterPost = 0;
+  let finalLookups = 0;
   const paths = [];
   let page;
   const context = await browser.newContext({
@@ -75,7 +83,13 @@ async function verify(browser, lang, theme, outcome) {
       if (path === "/driver/bank-recipient") return route.fulfill({ status: 404, json: { detail: "Fixture" } });
       if (path === "/driver/status") return route.fulfill({ json: { docs_status: "approved", online: true } });
       if (path === "/driver/pay-settings") return route.fulfill({ json: { methods: ["cash"], updated_at: null } });
-      if (path === "/settlements") return route.fulfill({ json: { items: towns } });
+      if (path === "/settlements") {
+        if (isFinalStopLookup(request)) {
+          finalLookups++;
+          if (outcome === "leave-during-validation") return;
+        }
+        return route.fulfill({ json: { items: towns } });
+      }
       if (path === "/rides/84/tips") return route.fulfill({ json: { all_good: true, tips: [] } });
       if (path === "/rides/84") return route.fulfill({ json: ride });
       if (path === "/rides/84/edit" && request.method() === "POST") {
@@ -126,7 +140,25 @@ async function verify(browser, lang, theme, outcome) {
     }
     await open.click();
     const form = page.locator("form.act-card");
-    const stops = form.getByRole("textbox", { name: labels("Остановка по пути", "Юл ыңғайындағы туҡталыш"), exact: true });
+    const stops = form.getByRole("combobox", { name: labels("Остановка по пути", "Юл ыңғайындағы туҡталыш"), exact: true });
+    if (outcome === "leave-during-validation") {
+      const save = form.getByRole("button", { name: labels("Сохранить", "Һаҡлау"), exact: true });
+      await Promise.all([page.waitForRequest(isFinalStopLookup), save.click()]);
+      const leave = page.getByRole("button", { name: new RegExp("^" + labels("Создать поездку", "Сәфәр булдырыу")) }).first();
+      const [cancelled] = await Promise.all([
+        page.waitForEvent("requestfailed", { predicate: isFinalStopLookup, timeout: 5000 }),
+        page.waitForURL(origin + "/create-ride"),
+        leave.click(),
+      ]);
+      assert.match(cancelled.failure()?.errorText ?? "", /ERR_ABORTED/);
+      assert.equal(await form.count(), 0);
+      assert.equal(finalLookups, 1);
+      assert.deepEqual(posted, []);
+      assert.equal(ride.waypoints, initial);
+      assert.deepEqual(pageErrors, []);
+      console.log(lang, theme, outcome, "cancelled one lookup, zero POST");
+      return;
+    }
     await form.getByRole("button", { name: labels("Добавить остановку", "Туҡталыш өҫтәү"), exact: true }).click();
     await stops.last().fill(name(towns[2]));
     await form.getByRole("option", { name: new RegExp(name(towns[2])) }).click();
@@ -200,17 +232,22 @@ async function verify(browser, lang, theme, outcome) {
 let browser;
 try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH,
-    args: ["--disable-background-networking", "--no-proxy-server"] });
-  await verify(browser, "ru", "light", "confirm");
-  await verify(browser, "ba", "dark", "offer-change");
-  await verify(browser, "ru", "light", "auth");
-  await verify(browser, "ba", "dark", "lost");
-  await verify(browser, "ru", "dark", "stale");
-  await verify(browser, "ba", "light", "save");
-  await verify(browser, "ru", "light", "prices");
-  await verify(browser, "ba", "dark", "body");
-  await verify(browser, "ru", "light", "hidden");
-  await verify(browser, "ba", "dark", "booked");
+    args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] });
+  for (const lang of ["ru", "ba"]) {
+    for (const theme of ["light", "dark"]) await verify(browser, lang, theme, "leave-during-validation");
+  }
+  if (!abortOnly) {
+    await verify(browser, "ru", "light", "confirm");
+    await verify(browser, "ba", "dark", "offer-change");
+    await verify(browser, "ru", "light", "auth");
+    await verify(browser, "ba", "dark", "lost");
+    await verify(browser, "ru", "dark", "stale");
+    await verify(browser, "ba", "light", "save");
+    await verify(browser, "ru", "light", "prices");
+    await verify(browser, "ba", "dark", "body");
+    await verify(browser, "ru", "light", "hidden");
+    await verify(browser, "ba", "dark", "booked");
+  }
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
