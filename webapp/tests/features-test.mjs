@@ -20,6 +20,7 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as R from "./.bundles/features-bundle.mjs";
+import { all, bundleComponent, mount } from "./shallow-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, "..", "src");
@@ -184,7 +185,7 @@ const fail = () => Promise.reject(new Error("offline"));
 {
   const r = rig({ fetchRaw: ok(ALL_ON) });
   const s = r.store.getSnapshot();
-  check(s.ready === false && eq(flagsOf(s), ALL_OFF), "холодный старт без запомненного: ответ неизвестен, всё выключено");
+  check(s.ready === false && s.unavailable === false && eq(flagsOf(s), ALL_OFF), "холодный старт без запомненного: ответ неизвестен, всё выключено");
 }
 {
   const r = rig({ cache: R.serializeFeatures({ ...ALL_OFF, ads: true }, AT), fetchRaw: ok(ALL_OFF), startAt: AT + MIN });
@@ -208,7 +209,7 @@ const fail = () => Promise.reject(new Error("offline"));
   const r = rig({ fetchRaw: fail });
   await r.store.refresh();
   const s = r.store.getSnapshot();
-  check(s.ready === true && eq(flagsOf(s), ALL_OFF), "сеть упала, запомненного нет → «известно: выключено», а не вечная загрузка");
+  check(s.ready === true && s.unavailable === true && eq(flagsOf(s), ALL_OFF), "сеть упала: направления закрыты, причина отдельно от ответа сервера");
   check(eq(R.readFeaturesCache(r.storage).flags, ALL_OFF), "сбой записывает безопасное OFF в хранилище");
 }
 {
@@ -306,13 +307,69 @@ for (const [label, payload] of [["HTML", "<html>502</html>"], ["массив", [
   await r.store.refresh({ force: true });
   resolveOld(ALL_OFF);
   await old;
-  check(eq(flagsOf(r.store.getSnapshot()), ALL_ON) && r.calls.n === 2, "поздний отменённый ответ не затирает новое живое подтверждение");
+  check(eq(flagsOf(r.store.getSnapshot()), ALL_ON) && !r.store.getSnapshot().unavailable && r.calls.n === 2,
+    "поздний отменённый ответ не затирает новое живое подтверждение");
 }
 {
   const r = rig({ cache: R.serializeFeatures(ALL_ON, AT), online: () => false, fetchRaw: ok(ALL_ON) });
   await r.store.refresh();
   check(r.calls.n === 0 && r.store.getSnapshot().ready && eq(flagsOf(r.store.getSnapshot()), ALL_OFF),
     "браузер offline: нет HTTP и enabled-кеш не открывает направления");
+}
+
+{
+  let raw = null;
+  const r = rig({ fetchRaw: () => Promise.resolve(raw) });
+  await r.store.refresh();
+  check(r.store.getSnapshot().unavailable === true, "недостоверный ответ отмечен как сбой чтения");
+  raw = ALL_OFF;
+  await r.store.refresh({ force: true });
+  check(r.store.getSnapshot().unavailable === false && eq(flagsOf(r.store.getSnapshot()), ALL_OFF),
+    "проверенные выключатели отличаются от отказа чтения");
+}
+
+{
+  const requests = [];
+  const fixture = { state: { ...ALL_OFF, ready: false, unavailable: false }, status: "guest", requests };
+  globalThis.__featureAvailability = fixture;
+  const Gate = await bundleComponent("src/components/FeatureGate.tsx", {
+    real: ["/featureRules"],
+    mocks: {
+      "react-router-dom": 'export const useLocation = () => ({ pathname: "/parcels" });',
+      "/auth/AuthProvider": "export const useAuth = () => globalThis.__featureAvailability;",
+      "/features": `export const useFeatures = () => globalThis.__featureAvailability.state;
+        export const refreshFeatures = (opts) => globalThis.__featureAvailability.requests.push(opts);`,
+      "/lazyScreen": 'export const lazyScreen = (load) => String(load).includes("CourierHistoryScreen") ? "CourierHistoryScreen" : "BenefitHistoryScreen";',
+    },
+  });
+  const view = mount(Gate, { need: "delivery", children: "Opened" });
+  const child = (type) => all(view.tree).find(node => node.type === type);
+  try {
+    view.render();
+    check(!!child("LoadingList"), "реальный гейт показывает ожидание первого ответа");
+    fixture.state = { ...ALL_OFF, ready: true, unavailable: true };
+    view.render();
+    check(!!child("ErrorState") && !child("ComingSoon"), "реальный гейт различает сбой и подтверждённое отключение");
+    child("ErrorState")?.props.onRetry();
+    check(eq(requests, [{ force: true }]), "повтор сразу запрашивает подтверждение сервера");
+    fixture.state = { ...ALL_OFF, ready: true, unavailable: false };
+    view.render();
+    check(!!child("ComingSoon") && !child("ErrorState"), "подтверждённое отключение оставляет штатную заглушку");
+    fixture.state = { ...fixture.state, parcels: true };
+    view.render();
+    check(view.tree.props.children === "Opened", "проверенный включённый флаг открывает направление");
+    fixture.state = { ...ALL_OFF, ready: true, unavailable: true };
+    fixture.status = "authed";
+    view.props.need = "courier";
+    view.render();
+    check(!!child("CourierHistoryScreen"), "при сбое курьер сохраняет доступ к старым доставкам");
+    view.props.need = "business";
+    view.render();
+    check(!!child("BenefitHistoryScreen"), "при сбое уже полученные коды остаются доступны");
+  } finally {
+    view.unmount();
+    delete globalThis.__featureAvailability;
+  }
 }
 
 // ---------------------------------------------------------------- 6. проводка на экранах

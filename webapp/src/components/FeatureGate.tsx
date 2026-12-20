@@ -15,10 +15,10 @@ import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { getSessionGeneration } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
-import { useFeatures } from "../features";
+import { refreshFeatures, useFeatures } from "../features";
 import { soonKind, type GateNeed } from "../featureRules";
 import ComingSoon from "./ComingSoon";
-import { LoadingList } from "./States";
+import { ErrorState, LoadingList } from "./States";
 import { lazyScreen } from "../lazyScreen";
 
 const BenefitHistoryScreen = lazyScreen(() => import("../screens/BenefitHistoryScreen"));
@@ -46,5 +46,6 @@ export default function FeatureGate({
   if (!features.ready) return <LoadingList count={2} />;
   if (need === "courier" && status === "authed") return <CourierHistoryScreen />;
   if (need === "business" && status === "authed") return <BenefitHistoryScreen key={getSessionGeneration()} partner={pathname === "/partner"} />;
+  if (features.unavailable) return <ErrorState onRetry={() => { void refreshFeatures({ force: true }); }} />;
   return <ComingSoon kind={kind} variant="screen" />;
 }

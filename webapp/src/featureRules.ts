@@ -36,8 +36,8 @@ export interface Features {
   readonly rideshare_codriver: boolean;
 }
 
-/** Состояние для экрана. `ready` — ответ известен (из запомненного или от сервера). */
-export type FeatureState = Features & { readonly ready: boolean };
+/** После первой попытки `ready` становится true, а `unavailable` отмечает сбой чтения. */
+export type FeatureState = Features & { readonly ready: boolean; readonly unavailable: boolean };
 
 /** Пока сервер не подтвердил ни одного направления. */
 export const FEATURES_OFF: Features = Object.freeze({
@@ -270,7 +270,7 @@ export function createFeatureStore(deps: FeatureStoreDeps): FeatureStore {
   let inflight: Promise<void> | null = null;
   let active: AbortController | null = null;
   let revision = 0;
-  let snapshot: FeatureState = Object.freeze({ ...FEATURES_OFF, ready: false });
+  let snapshot: FeatureState = Object.freeze({ ...FEATURES_OFF, ready: false, unavailable: false });
 
   function commit(next: FeatureState): void {
     snapshot = next;
@@ -280,7 +280,7 @@ export function createFeatureStore(deps: FeatureStoreDeps): FeatureStore {
   function close(): void {
     at = 0;
     writeFeaturesCache(deps.storage(), FEATURES_OFF, deps.now());
-    commit(Object.freeze({ ...FEATURES_OFF, ready: true }));
+    commit(Object.freeze({ ...FEATURES_OFF, ready: true, unavailable: true }));
   }
 
   function disable(): void {
@@ -318,7 +318,7 @@ export function createFeatureStore(deps: FeatureStoreDeps): FeatureStore {
         if (!flags) { close(); return; }
         at = deps.now();
         writeFeaturesCache(deps.storage(), flags, at);
-        commit(Object.freeze({ ...flags, ready: true }));
+        commit(Object.freeze({ ...flags, ready: true, unavailable: false }));
       })
       .catch(() => { if (capturedRevision === revision) close(); })
       .finally(() => {
