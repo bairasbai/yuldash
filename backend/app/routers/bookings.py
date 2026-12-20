@@ -40,6 +40,7 @@ from ..rideshare_participation import (
     require_existing_codriver_clearance,
 )
 from ..rideshare_codriver_views import private_crew_cards
+from ..rideshare_detour_fare import saved_receipt as saved_detour_fare_receipt
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
 from ..security import current_user, gen_otp, normalize_guardian_phone
@@ -1435,6 +1436,7 @@ def trip_receipt(booking_id: int, response: Response, user: User = Depends(curre
     response.headers["Cache-Control"] = "no-store"
     now = timeutil.utcnow()
     segment_visible = role != "driver" or booking_contacts_open(booking, ride, now)
+    detour_fare = saved_detour_fare_receipt(session, booking, ride)
     return {
         "booking_id": booking.id,
         "ride_id": ride.id,
@@ -1450,6 +1452,7 @@ def trip_receipt(booking_id: int, response: Response, user: User = Depends(curre
         "amount": amount,                       # ₽; договорённость (pay_amount) или цена брони
         "pay_method": booking.pay_method.value if hasattr(booking.pay_method, "value") else booking.pay_method,
         "paid": bool(booking.paid),
+        **({"detour_fare_agreement": detour_fare} if detour_fare is not None else {}),
         "card_payment_obligation": booking_has_bank_obligation(session, booking.id),
         "driver_name": (driver.name if driver and driver.name else "Водитель"),
         "driver_verified": bool(driver.verified) if driver else False,

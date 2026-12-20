@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from . import geo, rideshare_detour
 from .config import Settings
-from .models import Booking, BookingStatus, Ride
+from .models import Booking, BookingStatus, Ride, RideStatus
 from .rideshare_detour_contribution_models import DetourContributionObservation, DetourContributionObservationMember
 from .rideshare_detour_group import PassageKey, _passage_key
 from .rideshare_detour_junction_transition import read_transition
@@ -66,7 +66,7 @@ class LockedContributionGeometry:
 
 
 def lock_current_contribution_geometry(
-    session: Session, ride: Ride, booking: Booking, config: Settings,
+    session: Session, ride: Ride, booking: Booking, config: Settings, *, allow_departed_read: bool = False,
 ) -> LockedContributionGeometry | None:
     if session.connection().get_isolation_level() != "READ COMMITTED":
         return None
@@ -75,7 +75,10 @@ def lock_current_contribution_geometry(
     if revision is None or policy is None or policy[1] != scheduled_policy_fingerprint(config):
         return None
     catalog = geo.fresh_catalog(session)
-    inputs = lock_detour_group_inputs(session, ride, config=config, locked_detours=(booking,), catalog=catalog)
+    inputs = lock_detour_group_inputs(
+        session, ride, config=config, locked_detours=(booking,), catalog=catalog,
+        allow_departed_read=allow_departed_read,
+    )
     # Follow the existing lock order: Ride, Booking, landmarks, reference revision, policy.
     if (inputs is None or detour_reference_revision(session, shared_lock=True) != revision
             or active_scheduled_policy(session, shared_lock=True) != policy):
@@ -86,9 +89,11 @@ def lock_current_contribution_geometry(
 def read_fixed_detour_contributions_under_locks(
     session: Session, ride: Ride, booking: Booking, *, config: Settings,
     geometry: LockedContributionGeometry | None = None,
+    for_fare_agreement: bool = False,
 ) -> list[FixedDetourContribution]:
     """Use the exact previous proof only while the authorized booking can still act."""
-    if (not rideshare_detour.before_departure(ride) or not booking.route_detour
+    if (ride.status != RideStatus.active or (ride.actual_departed_at is not None and not for_fare_agreement)
+            or not booking.route_detour
             or booking.status != BookingStatus.confirmed or booking.onboard_at is not None):
         return []
     terms = rideshare_detour.agreements(booking)
@@ -134,9 +139,13 @@ def read_fixed_detour_contributions_under_locks(
         for evidence, entry, _ in rows
     )
     if needs_geometry_check and geometry is None:
-        geometry = lock_current_contribution_geometry(session, ride, booking, config)
+        geometry = lock_current_contribution_geometry(
+            session, ride, booking, config, allow_departed_read=for_fare_agreement,
+        )
     results = []
     for evidence, entry, sealed in rows:
+        if for_fare_agreement and entry.traveler_count != (booking.traveler_count or 1):
+            continue
         passage = (evidence.branch_id, evidence.route_fingerprint, evidence.passage)
         sides = current_contribution_sides(terms, passage, entry)
         sealed_version = entry.pickup_proposal_version if sealed.kind == "pickup" else entry.dropoff_proposal_version

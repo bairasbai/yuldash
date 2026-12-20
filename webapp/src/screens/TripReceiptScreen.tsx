@@ -11,17 +11,19 @@ import { useAuth } from "../auth/AuthProvider";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchReceipt, reportBookingLostItem, type TripReceipt } from "../api/bookings";
+import { isFareReceipt } from "../api/detourFareAgreement";
 import { hasBankPayment, replacesDirectPayment } from "../api/rideshareCardPayment";
 import { thankBooking, fetchBookingTip, type TipInfo } from "../api/family";
 import SbpPay from "../components/SbpPay";
 import PayTripCard from "../components/PayTripCard";
 import ReceiptRateDriver from "../components/ReceiptRateDriver";
+import { DetourFareReceipt } from "../components/DetourFareAgreement";
 import RideshareCardCheckout from "../components/RideshareCardCheckout";
 import RideshareCardPaymentSummary from "../components/RideshareCardPaymentSummary";
 import { LoadingList, ErrorState } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconArrow, IconReceipt, IconHeart, IconCheck, IconShare, IconSearch } from "../components/Icons";
-import { formatWhen, priceLabel, payMethodLabel } from "../utils/format";
+import { formatWhen, priceLabel, payMethodLabel, rideshareFareLabel } from "../utils/format";
 import { useRideshareCardPayment } from "../utils/useRideshareCardPayment";
 import { useRideshareCardCheckout } from "../utils/useRideshareCardCheckout";
 import { bookingCommandOwner } from "../utils/bookingCommandStore";
@@ -124,6 +126,7 @@ export default function TripReceiptScreen() {
   const passengerReceipt = state.kind === "ready" && state.r.role === "passenger";
   const driverReceipt = state.kind === "ready" && state.r.role === "driver";
   const r = state.kind === "ready" ? state.r : null;
+  const fareReceipt = r && isFareReceipt(r.detour_fare_agreement) ? r.detour_fare_agreement : null;
   const bankPayment = useRideshareCardPayment(passengerReceipt || driverReceipt ? r : null, generation, currentReceipt);
   const checkout = useRideshareCardCheckout(passengerReceipt && r ? r.booking_id : null,
     bookingCommandOwner(user, generation), () => r !== null && passengerReceipt && currentReceipt(r), bankPayment);
@@ -203,15 +206,24 @@ export default function TripReceiptScreen() {
   }
 
   function receiptShareText(r: TripReceipt): string {
+    const amount = priceLabel(r.amount, ru);
+    const agreement = isFareReceipt(r.detour_fare_agreement) ? r.detour_fare_agreement : null;
+    const agreementLabel = agreement?.current
+      ? appText("Согласованная сумма", "Килешелгән сумма")
+      : appText("Прежняя согласованная сумма", "Элекке килешелгән сумма");
+    const directLabel = appText("Сумма в записи о поездке", "Сәфәр яҙмаһындағы сумма");
+    const amounts = agreement
+      ? `${directLabel} · ${amount}\n${agreementLabel} · ${rideshareFareLabel(agreement.total_rubles)}`
+      : amount;
     return appText(
       `Юлдаш · Квитанция поездки
 ${r.from_city} → ${r.to_city}
 ${formatWhen(r.depart_at, true)}
-${priceLabel(r.amount, true)}`,
+${amounts}`,
       `Юлдаш · Сәфәр квитанцияһы
 ${r.from_city} → ${r.to_city}
 ${formatWhen(r.depart_at, false)}
-${priceLabel(r.amount, false)}`
+${amounts}`
     );
   }
 
@@ -329,9 +341,13 @@ ${priceLabel(r.amount, false)}`
           </div>
 
           <div className="receipt__total">
-            <span>{appText("Итого", "Барлығы")}</span>
+            <span>{fareReceipt
+              ? appText("Сумма в записи о поездке", "Сәфәр яҙмаһындағы сумма")
+              : appText("Итого", "Барлығы")}</span>
             <b>{priceLabel(state.r.amount, ru)}</b>
           </div>
+
+          <DetourFareReceipt receipt={fareReceipt} />
 
           {r && passengerReceipt && r.can_rate && ownStars === null && (
             <ReceiptRateDriver bookingId={r.booking_id} canAct={() => currentReceipt(r)} onRated={setRatedStars} />

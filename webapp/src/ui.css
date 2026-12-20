@@ -2924,6 +2924,24 @@ button.list-row:active {
   font-weight: var(--weight-semibold);
   color: var(--text);
 }
+.detour-fare-row {
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+}
+.detour-fare-row > span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.detour-fare-row .info-row__k {
+  flex: 0 1 auto;
+}
+.detour-fare-row .info-row__v {
+  margin-inline-start: auto;
+}
+.detour-fare-amount {
+  white-space: nowrap;
+}
 .booking-driver-row {
   flex-wrap: wrap;
   gap: var(--space-sm) var(--space-md);
