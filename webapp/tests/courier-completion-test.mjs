@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
+import {all, bundleComponent, langMock, mount, text} from './shallow-harness.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const h=globalThis.__completion={};
 const hooks=`const h=globalThis.__completion;
@@ -24,7 +25,7 @@ async function loadScreen(file,name){
  mocks['../api/parcels']+=`\nexport const fetchCarrying=(signal,recent)=>{globalThis.__completion.requests.push(recent);return Promise.resolve(globalThis.__completion.rows);};
  export const setParcelStatus=async(id,status,code)=>{const h=globalThis.__completion;h.calls.push({id,status,code});if(h.reject)throw Error('wrong code');const next={...h.rows[0],status};h.rows=[next];return next;};`;
  mocks['../api/parcels']=mocks['../api/parcels'].replace('export '+fixture('fetchCarrying'),'').replace('export '+fixture('setParcelStatus'),'').replace('export '+fixture('isCarrying'),`export const isCarrying=s=>['accepted','in_transit','returning'].includes(s);`);
- mocks['../api/client']=`export class ApiError extends Error {}`;
+ mocks['../api/client']=`export class ApiError extends Error {}; export const getSessionGeneration=()=> 'fixture';`;
  for(const name of ['parcelAttemptFailed','parcelDispute','parcelReturnDone','parcelReturnStart','releaseParcel'])if(!mocks['../api/parcels'].includes('function '+name))mocks['../api/parcels']+='\nexport '+fixture(name);
  for(const name of ['IconArrow','IconFlag','IconWarn'])if(!mocks['../components/Icons'].includes('function '+name))mocks['../components/Icons']+='\nexport '+fixture(name);
  const exposed=new RegExp(`\\bexport\\s+(?:async\\s+)?function\\s+${name}\\b`).test(source)?source:source+`\nexport {${name}};`;
@@ -49,4 +50,137 @@ for(const [label,Screen] of screens){
  await test(label+' correct code answers true and the dialog stays until its exit ends (onClose); wrong code answers false',async()=>{let t=await reset(Screen);find(t,'CarryParcelCard').props.onDeliver();t=render(Screen);const ok=await find(t,'CodeDialog').props.onSubmit('1234');t=render(Screen);assert.equal(ok,true);assert.ok(find(t,'CodeDialog'),'dialog is not cut off at once: it leaves with its own motion');assert.equal(find(t,'CarryParcelCard'),undefined,'the card behind is already updated');find(t,'CodeDialog').props.onClose();t=render(Screen);assert.equal(find(t,'CodeDialog'),undefined,'onClose at the end of the exit removes it');t=await reset(Screen);find(t,'CarryParcelCard').props.onDeliver();h.reject=true;t=render(Screen);assert.equal(await find(t,'CodeDialog').props.onSubmit('bad'),false);});
  await test(label+' wrong delivery code keeps active order and retry dialog',async()=>{let t=await reset(Screen);find(t,'CarryParcelCard').props.onDeliver();h.reject=true;t=render(Screen);await find(t,'CodeDialog').props.onSubmit('bad');t=render(Screen);assert.ok(find(t,'CarryParcelCard'));assert.ok(find(t,'CodeDialog')?.props.error);assert.equal(find(t,'ParcelReceiptCard'),undefined);});
 }
+for (const lang of ['ru', 'ba']) {
+  const AvailableParcels = await bundleComponent('src/components/AvailableParcels.tsx', {
+    mocks: {
+      '/api/client': 'export const getSessionGeneration = () => globalThis.__sh.available.generation; export class ApiError extends Error { constructor(status, message, code) { super(message); this.status = status; this.code = code; } }',
+      '/api/parcels': `import { ApiError } from '../api/client';
+        export const fetchAvailableParcels = async () => {
+          const fixture = globalThis.__sh.available;
+          fixture.reads++;
+          if (fixture.reads > 1 && fixture.readError) throw new Error('offline');
+          return fixture.rows;
+        };
+        export const acceptParcel = async (id) => {
+          const fixture = globalThis.__sh.available;
+          fixture.takes.push(id);
+          await fixture.pending;
+          if (fixture.status) throw new ApiError(fixture.status, fixture.message, fixture.code);
+        };`,
+      '/i18n/lang': langMock(lang),
+    },
+  });
+
+  async function ready(status, message = '') {
+    const view = mount(AvailableParcels);
+    const fixture = { status, message, generation: "A", reads: 0, takes: [], rows: [{ id: 31 }, { id: 32 }] };
+    view.state.available = fixture;
+    view.render();
+    await view.settle();
+    return { view, fixture };
+  }
+
+  const cards = (tree) => all(tree).filter(node => node.type === 'AvailableParcelCard');
+  const ids = (tree) => cards(tree).map(node => node.props.p.id);
+  const feedback = (tree) => all(tree).find(node => node.props.role === 'status');
+  const carrying = lang === 'ba' ? '«Йөрөтәм»' : '«Везу»';
+
+  await test(lang + ': a temporary failure preserves the offer and a manual retry can take it', async () => {
+    const { view, fixture } = await ready(503);
+    await cards(view.tree)[0].props.onTake();
+    await view.settle();
+    assert.deepEqual(ids(view.tree), [31, 32]);
+    assert.ok(text(feedback(view.tree)).includes(carrying));
+    assert.equal(fixture.reads, 1);
+    assert.deepEqual(fixture.takes, [31]);
+
+    fixture.status = 0;
+    await cards(view.tree)[0].props.onTake();
+    await view.settle();
+    assert.deepEqual(ids(view.tree), [32]);
+    assert.equal(feedback(view.tree), undefined);
+    assert.deepEqual(fixture.takes, [31, 31]);
+  });
+
+  await test(lang + ': a conflict checks availability and removes only an offer missing from the response', async () => {
+    const { view, fixture } = await ready(409);
+    fixture.rows = [];
+    await cards(view.tree)[0].props.onTake();
+    await view.settle();
+    assert.equal(fixture.reads, 2);
+    assert.deepEqual(ids(view.tree), [32]);
+    assert.ok(text(feedback(view.tree)).includes(carrying));
+    assert.deepEqual(fixture.takes, [31]);
+  });
+
+  await test(lang + ': a conflict preserves an offer still listed or when the follow-up read fails', async () => {
+    for (const readError of [false, true]) {
+      const { view, fixture } = await ready(409);
+      fixture.readError = readError;
+      await cards(view.tree)[0].props.onTake();
+      await view.settle();
+      assert.equal(fixture.reads, 2);
+      assert.deepEqual(ids(view.tree), [31, 32]);
+      assert.ok(text(feedback(view.tree)).includes(carrying));
+      assert.deepEqual(fixture.takes, [31]);
+    }
+    const superseded = await ready(409);
+    superseded.fixture.code = 'command_scope_changed';
+    await cards(superseded.view.tree)[0].props.onTake();
+    await superseded.view.settle();
+    assert.deepEqual(ids(superseded.view.tree), [31, 32]);
+    assert.equal(superseded.fixture.reads, 1);
+  });
+
+  await test(lang + ': a missing delivery is removed and a limit rejection keeps the card', async () => {
+    const unavailable = await ready(404);
+    await cards(unavailable.view.tree)[0].props.onTake();
+    await unavailable.view.settle();
+    assert.deepEqual(ids(unavailable.view.tree), [32]);
+    const label = lang === 'ba' ? 'Был бандероль инде юҡ.' : 'Посылка больше недоступна.';
+    assert.equal(text(feedback(unavailable.view.tree)), label);
+
+    const reason = lang === 'ba' ? 'Лимит тулды.' : 'Лимит исчерпан.';
+    const limited = await ready(429, reason);
+    await cards(limited.view.tree)[0].props.onTake();
+    await limited.view.settle();
+    assert.deepEqual(ids(limited.view.tree), [31, 32]);
+    assert.equal(text(feedback(limited.view.tree)), reason);
+  });
+
+  await test(lang + ': a stale take cannot start a conflict read or act for the next session', async () => {
+    const { view, fixture } = await ready(409);
+    let finish;
+    fixture.pending = new Promise(resolve => { finish = resolve; });
+    const first = cards(view.tree)[0];
+    const request = first.props.onTake();
+    fixture.generation = "B";
+    finish();
+    await request;
+    await first.props.onTake();
+    assert.deepEqual(fixture.takes, [31]);
+    assert.equal(fixture.reads, 1);
+    assert.equal(feedback(await view.settle()), undefined);
+    view.unmount();
+  });
+
+  await test(lang + ': a pending take blocks a second request for the same delivery', async () => {
+    const { view, fixture } = await ready(0);
+    let finish;
+    fixture.pending = new Promise(resolve => { finish = resolve; });
+    const [first, second] = cards(view.tree);
+    const requests = [first.props.onTake(), first.props.onTake(), second.props.onTake()];
+    await view.settle();
+    try {
+      assert.deepEqual(fixture.takes, [31, 32]);
+      assert.deepEqual(ids(view.tree), [31, 32]);
+      assert.ok(cards(view.tree).every(node => node.props.busy));
+    } finally {
+      finish();
+      await Promise.all(requests);
+    }
+    assert.deepEqual(ids(await view.settle()), []);
+  });
+}
+
 console.log(`Courier completion: ${total-failed}/${total} passed`);if(failed)process.exitCode=1;
