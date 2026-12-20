@@ -59,6 +59,8 @@ import android.content.ContextWrapper
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -104,10 +106,10 @@ internal fun introSlogan(language: AppLanguage): String =
 /** Слово ПО БУКВАМ (stagger) — для «смысла» (Попутчик): по-человечески, скромно.
  *  Появление: fade + подъём (EaseOutExpo). Уход: каскад вверх (морф в бренд).
  *  `internal` (а не private) — статичный компонент (Row из AnimatedVisibility по буквам), рендерится на
- *  JVM (Robolectric) при `visible=true` без бесконечных анимаций. Поведение не меняется. */
+ *  JVM (Robolectric) при `visible=true` без бесконечных анимаций. Читалка получает слово целиком. */
 @Composable
 internal fun StaggerWord(text: String, visible: Boolean, fontSize: TextUnit) {
-    Row {
+    Row(Modifier.clearAndSetSemantics { if (visible) contentDescription = text }) {
         text.forEachIndexed { i, ch ->
             AnimatedVisibility(
                 visible = visible,

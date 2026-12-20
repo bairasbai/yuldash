@@ -1,9 +1,12 @@
 package com.yuldash.app
 
+import android.app.Application
 import com.yandex.mapkit.geometry.Point
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,7 +20,7 @@ import org.robolectric.annotation.Config
  * независимо (формулы haversine/great-circle) и сверены с допуском.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class MapGeoTest {
 
     // --- cityPoint: известный город → координаты, синонимы/регистр, неизвестный → null ---
@@ -73,6 +76,32 @@ class MapGeoTest {
         assertNull(parseMapPoint("abc, 58.3"))          // нечисловая широта
         assertNull(parseMapPoint("53.9, xyz"))          // нечисловая долгота
         assertNull(parseMapPoint(""))
+    }
+
+    @Test
+    fun parseMapPoint_rejectsNonFiniteAndOutOfRangeCoordinates() {
+        assertNull(parseMapPoint("90.001, 0"))
+        assertNull(parseMapPoint("-90.001, 0"))
+        assertNull(parseMapPoint("0, 180.001"))
+        assertNull(parseMapPoint("0, -180.001"))
+        assertNull(parseMapPoint("NaN, 0"))
+        assertNull(parseMapPoint("0, Infinity"))
+    }
+
+    @Test
+    fun parseMapPoint_acceptsCoordinateLimits() {
+        val north = requireNotNull(parseMapPoint("90, -180"))
+        val south = requireNotNull(parseMapPoint("-90, 180"))
+        assertEquals(90.0, north.latitude, 0.0)
+        assertEquals(-180.0, north.longitude, 0.0)
+        assertEquals(-90.0, south.latitude, 0.0)
+        assertEquals(180.0, south.longitude, 0.0)
+    }
+
+    @Test
+    fun carClusterBitmap_reusesOverflowLabelAcrossCounts() {
+        assertSame(carClusterBitmap(100), carClusterBitmap(101))
+        assertNotSame(carClusterBitmap(99), carClusterBitmap(100))
     }
 
     // --- bearingBetween: 0..360°, стороны света ---

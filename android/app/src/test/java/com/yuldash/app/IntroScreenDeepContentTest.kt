@@ -1,11 +1,16 @@
 package com.yuldash.app
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertNull
@@ -32,7 +37,7 @@ import org.robolectric.annotation.GraphicsMode
  * Заголовок класса — как в IntroScreenContentTest / LoginScreenContentTest.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w411dp-h2600dp")
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h2600dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class IntroScreenDeepContentTest {
 
@@ -42,41 +47,45 @@ class IntroScreenDeepContentTest {
     // --- StaggerWord: статичное слово по буквам ---
 
     @Test
-    fun staggerWord_visible_showsEveryLetterOfMeaningWord() {
+    fun staggerWord_visible_presentsMeaningAsOneAccessibleWord() {
         // «Попутчик» по буквам виден целиком, когда visible=true.
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
-                StaggerWord(text = INTRO_MEANING_WORD, visible = true, fontSize = 38.sp)
+                Box(Modifier.clickable {}) {
+                    StaggerWord(text = INTRO_MEANING_WORD, visible = true, fontSize = 38.sp)
+                }
             }
         }
-        // каждая буква слова — отдельный Text-узел; проверяем несколько ключевых.
-        composeRule.onNodeWithText("П").assertIsDisplayed()
-        composeRule.onNodeWithText("о").assertIsDisplayed()
-        composeRule.onNodeWithText("к").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(INTRO_MEANING_WORD).assertIsDisplayed()
+        composeRule.onNodeWithText("П").assertDoesNotExist()
+        composeRule.onNodeWithText("П", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("о", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("к", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
     fun staggerWord_visible_rendersBrandWordLetters() {
-        // тот же компонент несёт и бренд «Юлдаш» (морф-переход) — буквы на месте при visible=true.
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 StaggerWord(text = INTRO_BRAND_WORD, visible = true, fontSize = 44.sp)
             }
         }
-        composeRule.onNodeWithText("Ю").assertIsDisplayed()
-        composeRule.onNodeWithText("л").assertIsDisplayed()
-        composeRule.onNodeWithText("ш").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(INTRO_BRAND_WORD).assertIsDisplayed()
+        composeRule.onNodeWithText("Ю", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("л", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("ш", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
     fun staggerWord_notVisible_lettersAreNotDisplayed() {
-        // visible=false → AnimatedVisibility прячет буквы: узел «П» существует в дереве, но не отображается.
+        // Скрытое слово отсутствует в дереве доступности.
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 StaggerWord(text = INTRO_MEANING_WORD, visible = false, fontSize = 38.sp)
             }
         }
-        composeRule.onNodeWithText("П").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription(INTRO_MEANING_WORD).assertDoesNotExist()
+        composeRule.onNodeWithText("П", useUnmergedTree = true).assertDoesNotExist()
     }
 
     // --- Context.findActivityCompat(): чистая размотка контекста ---

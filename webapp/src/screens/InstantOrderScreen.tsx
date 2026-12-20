@@ -1278,13 +1278,16 @@ function PlacePicker({
   origin?: boolean;
 }) {
   const { appText } = useLang();
-  const [q, setQ] = useState("");
-  const [hits, setHits] = useState<{ title: string; lat: number; lng: number }[]>([]);
+  const [query, setQuery] = useState({ text: "" });
+  const [searchResult, setSearchResult] = useState<{
+    query: typeof query;
+    hits: { title: string; lat: number; lng: number }[];
+  } | null>(null);
+  const hits = searchResult?.query === query ? searchResult.hits : [];
   const [saved, setSaved] = useState<
     { id?: number; label: string; kind: string; lat: number; lng: number; address: string }[]
   >([]);
   const [focus, setFocus] = useState(false);
-  const tRef = useRef<number | null>(null);
 
   // Быстрые адреса (Дом/Работа/недавние) — мягко, 404 = просто без чипов.
   useEffect(() => {
@@ -1318,27 +1321,27 @@ function PlacePicker({
     };
   }, []);
 
-  // Геокодер с дебаунсом.
+  // Подсказки принадлежат конкретному вводу, даже если человек позже набрал тот же текст.
   useEffect(() => {
-    if (tRef.current) window.clearTimeout(tRef.current);
-    const text = q.trim();
-    if (text.length < 3) {
-      setHits([]);
-      return;
-    }
-    const ac = new AbortController();
-    tRef.current = window.setTimeout(() => {
-      geocode(text, ac.signal)
-        .then((r) => setHits(r.items.map((h) => ({ title: h.title, lat: h.lat, lng: h.lon }))))
-        .catch(() => setHits([]));
+    const text = query.text.trim();
+    if (text.length < 3) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      geocode(text, controller.signal)
+        .then(({ items }) => {
+          if (controller.signal.aborted) return;
+          setSearchResult({
+            query,
+            hits: items.map(({ title, lat, lon }) => ({ title, lat, lng: lon })),
+          });
+        })
+        .catch(() => {});
     }, 350);
     return () => {
-      if (tRef.current) window.clearTimeout(tRef.current);
-      // Запрос уже ушёл — обрываем: иначе ответ по старому тексту перетрёт
-      // подсказки по новому (человек печатает быстрее, чем отвечает сервер).
-      ac.abort();
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [q]);
+  }, [query]);
 
   /**
    * Человек выбрал точку.
@@ -1350,8 +1353,7 @@ function PlacePicker({
    */
   function pick(p: Point, savedId?: number) {
     onPick(p);
-    setQ("");
-    setHits([]);
+    setQuery({ text: "" });
     setFocus(false);
     if (savedId) markSavedPlaceUsed(savedId).catch(() => {});
     if (p.text) addRecentPlace({ address: p.text, lat: p.lat, lng: p.lng }).catch(() => {});
@@ -1361,7 +1363,12 @@ function PlacePicker({
     kind === "home" ? <IconHome size={18} /> : kind === "work" ? <IconWork size={18} /> : <IconPin size={18} />;
 
   return (
-    <div className="taxi-route__row taxi-route__row--pick">
+    <div
+      className="taxi-route__row taxi-route__row--pick"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setFocus(false);
+      }}
+    >
       <span className={"taxi-route__dot taxi-route__dot--" + (origin ? "a" : "b")} aria-hidden />
       <div className="taxi-route__text" style={{ width: "100%" }}>
         <span className="taxi-route__label">{origin ? appText("Откуда", "Ҡайҙан") : appText("Куда", "Ҡайҙа")}</span>
@@ -1373,8 +1380,8 @@ function PlacePicker({
         ) : (
           <input
             className="taxi-route__input"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
+            value={query.text}
+            onChange={(e) => setQuery({ text: e.target.value })}
             onFocus={() => setFocus(true)}
             placeholder={appText("Адрес или место", "Адрес йәки урын")}
             aria-label={origin ? appText("Откуда едем", "Ҡайҙан барабыҙ") : appText("Куда едем", "Ҡайҙа барабыҙ")}
@@ -1383,8 +1390,8 @@ function PlacePicker({
         )}
       </div>
 
-      {!value && focus && (hits.length > 0 || saved.length > 0) && (
-        <div className="taxi-suggest">
+      {!value && focus && (hits.length > 0 || saved.length > 0 || onUseMyLocation) && (
+        <div className="taxi-suggest" onMouseDown={(e) => e.preventDefault()}>
           {hits.map((h, i) => (
             <button
               key={`h${i}`}

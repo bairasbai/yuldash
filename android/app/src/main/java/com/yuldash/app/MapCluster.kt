@@ -16,7 +16,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.ui.graphics.toArgb
 
-// Кеш по числу: кружков всего десяток-другой, а перерисовка идёт на каждом движении камеры.
+// Кеш по числу на метке: все группы свыше 99 используют одну картинку.
 private val clusterCache = HashMap<Int, Bitmap>()
 
 /**
@@ -29,7 +29,8 @@ private val clusterCache = HashMap<Int, Bitmap>()
  * а не плашкой. «99+» честнее мелкого нечитаемого числа.
  */
 internal fun carClusterBitmap(count: Int): Bitmap {
-    clusterCache[count]?.let { return it }
+    val cacheKey = count.coerceAtMost(100)
+    clusterCache[cacheKey]?.let { return it }
     val taxi = CanonMapTaxi.toArgb()     // такси-жёлтый
     val ink = CanonTaxiInk.toArgb()      // тёмный текст на жёлтом
     val ring = CanonMapRing.toArgb()     // белое кольцо — отрыв от карты
@@ -65,5 +66,5 @@ internal fun carClusterBitmap(count: Int): Bitmap {
     val fm = textPaint.fontMetrics
     c.drawText(label, cx, cy - (fm.ascent + fm.descent) / 2, textPaint)
 
-    return bmp.also { clusterCache[count] = it }
+    return bmp.also { clusterCache[cacheKey] = it }
 }
