@@ -4,6 +4,8 @@ package com.yuldash.app
 // воронка «смотрят цену → заказывают», разбивка по городам. Автообновление ~30с,
 // честные состояния: скелетон / ошибка / пусто.
 
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -20,63 +22,165 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
-import androidx.compose.foundation.lazy.items
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.PriceComplaintDto
 import com.yuldash.app.data.TaxiFunnelDto
 import com.yuldash.app.data.TaxiPulseDto
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.io.StringReader
+import java.net.SocketTimeoutException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private const val TAXI_PULSE_INTERVAL_MS = 30_000L
+private const val TAXI_PULSE_DEADLINE_MS = 20_000L
+// A cancelled blocking read can outlive its screen. A new screen waits for its source only.
+private val pulseReadLock = Mutex()
+private val priceComplaintsReadLock = Mutex()
+
+internal enum class AdminTaxiReadError { CONNECTION, ACCESS, TIMEOUT }
+
+internal data class AdminTaxiSnapshot<T>(val value: T, val updatedAt: Long)
+
+internal data class AdminTaxiFeed<T>(
+    val snapshot: AdminTaxiSnapshot<T>? = null,
+    val pending: Boolean = true,
+    val error: AdminTaxiReadError? = null,
+)
+
+internal suspend fun <T> pollAdminTaxiFeed(
+    retries: ReceiveChannel<Unit>,
+    isCurrent: () -> Boolean,
+    snapshot: () -> AdminTaxiFeed<T>,
+    publish: (AdminTaxiFeed<T>) -> Unit,
+    clock: () -> Long = System::currentTimeMillis,
+    readLock: Mutex = Mutex(),
+    read: suspend () -> Result<T>,
+) = coroutineScope {
+    while (isActive && isCurrent()) {
+        // Losing visibility can leave a manual retry queued. This read already serves it.
+        retries.tryReceive()
+        val previous = snapshot()
+        publish(previous.copy(pending = true))
+        val worker = async {
+            try {
+                readLock.withLock {
+                    if (!isCurrent()) throw CancellationException("Admin session changed")
+                    read()
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
+        val result = withTimeoutOrNull(TAXI_PULSE_DEADLINE_MS) { worker.await() }
+        if (result == null) worker.cancel()
+        ensureActive()
+        if (!isCurrent()) return@coroutineScope
+
+        val next = result?.fold(
+            onSuccess = { AdminTaxiFeed(AdminTaxiSnapshot(it, clock()), pending = false) },
+            onFailure = { error ->
+                val denied = error is ApiException && (error.status == 401 || error.status == 403)
+                when {
+                    denied -> AdminTaxiFeed(pending = false, error = AdminTaxiReadError.ACCESS)
+                    error is SocketTimeoutException -> AdminTaxiFeed(pending = false, error = AdminTaxiReadError.TIMEOUT)
+                    else -> previous.copy(pending = false, error = AdminTaxiReadError.CONNECTION)
+                }
+            },
+        ) ?: AdminTaxiFeed(pending = false, error = AdminTaxiReadError.TIMEOUT)
+        publish(next)
+
+        // Publish the deadline before waiting for blocking transport to unwind.
+        if (result == null) worker.join()
+        withTimeoutOrNull(TAXI_PULSE_INTERVAL_MS) { retries.receive() }
+    }
+}
 
 @Composable
-internal fun AdminTaxiPulseScreen(onBack: () -> Unit) {
-    var pulse by remember { mutableStateOf<TaxiPulseDto?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf(false) }
-    var reloadTick by remember { mutableStateOf(0) }
-    var complaints by remember { mutableStateOf<List<PriceComplaintDto>>(emptyList()) }
-
-    // Первая загрузка + автообновление ~30с (панель «живая», админ не жмёт руками).
-    // В фоне цикл стоит (repeatOnLifecycle RESUMED), как остальные опросы приложения:
-    // свёрнутая панель обновляла сводку, которую никто не смотрит.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(reloadTick, lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                ApiClient.getTaxiPulse()
-                    .onSuccess { pulse = it; error = false }
-                    .onFailure { if (pulse == null) error = true }   // при живых данных сбой сети не пугает
-                // Жалобы на цену тянем тем же циклом: отдельный опрос ради списка — лишний
-                // трафик, а сбой здесь не должен гасить сам пульс.
-                ApiClient.getPriceComplaints().onSuccess { complaints = it }
-                loading = false
-                delay(30_000)
+private fun <T> rememberAdminTaxiFeed(
+    generation: Long,
+    readLock: Mutex,
+    read: suspend () -> Result<T>,
+): Pair<AdminTaxiFeed<T>, () -> Unit> {
+    var feed by remember(generation) { mutableStateOf(AdminTaxiFeed<T>()) }
+    val retries = remember(generation) { Channel<Unit>(Channel.CONFLATED) }
+    RepeatWhileVisible(generation) {
+        pollAdminTaxiFeed(
+            retries = retries,
+            isCurrent = { ApiClient.isCurrentSession(generation) },
+            snapshot = { feed },
+            publish = { next -> ApiClient.runIfCurrentSession(generation) { feed = next } },
+            readLock = readLock,
+            read = read,
+        )
+    }
+    val retry: () -> Unit = {
+        ApiClient.runIfCurrentSession(generation) {
+            if (!feed.pending && feed.error != null && retries.trySend(Unit).isSuccess) {
+                feed = feed.copy(pending = true)
             }
         }
     }
+    return feed to retry
+}
+
+@Composable
+private fun AdminTaxiReadProblem(message: String, pending: Boolean, retry: () -> Unit) {
+    AppCard {
+        Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+            Text(
+                message,
+                color = CanonText,
+                style = CanonCaption,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            AppButton(text = appText("Повторить", "Ҡабатлау"), onClick = retry, loading = pending)
+        }
+    }
+}
+
+@Composable
+internal fun AdminTaxiPulseScreen(onBack: () -> Unit) {
+    val generation by ApiClient.sessionChanges.collectAsState()
+    val (pulse, retryPulse) = rememberAdminTaxiFeed(generation, pulseReadLock) { ApiClient.getTaxiPulse() }
+    val (complaints, retryComplaints) = rememberAdminTaxiFeed(generation, priceComplaintsReadLock) { ApiClient.getPriceComplaints() }
 
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Пульс такси", "Такси пульсы"), onBack) }) { padding ->
         LazyColumn(
@@ -90,19 +194,31 @@ internal fun AdminTaxiPulseScreen(onBack: () -> Unit) {
                     color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp,
                 )
             }
-            val p = pulse
-            when {
-                loading && p == null -> item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { SkeletonCard(lines = 2) } }
+            val p = pulse.snapshot?.value
+            val updatedAt = pulse.snapshot?.updatedAt
+            if (pulse.error != null) {
+                item {
+                    val message = when {
+                        pulse.error == AdminTaxiReadError.ACCESS ->
+                            appText("Доступ к сводке ограничен.", "Сводкаға инеү сикләнгән.")
+                        p != null ->
+                            appText("Не удалось обновить сводку. Показаны последние данные.", "Сводканы яңыртып булманы. Һуңғы мәғлүмәт күрһәтелә.")
+                        else -> appText("Не удалось загрузить сводку.", "Сводканы йөкләп булманы.")
+                    }
+                    AdminTaxiReadProblem(message, pulse.pending, retryPulse)
                 }
-                error && p == null -> item {
-                    EmptyStateCard(
-                        title = appText("Не удалось загрузить пульс", "Пульсты йөкләп булманы"),
-                        text = appText("Проверь интернет и повтори", "Интернетты тикшереп ҡабатла"),
-                        icon = Icons.Default.Refresh,
-                        action = appText("Повторить", "Ҡабатлау"),
-                        onAction = { loading = true; error = false; reloadTick++ },
-                    )
+            }
+            if (updatedAt != null) {
+                item {
+                    val time = remember(updatedAt) {
+                        SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date(updatedAt))
+                    }
+                    Text(appText("Обновлено $time", "Яңыртылды $time"), color = CanonMuted, style = CanonCaption)
+                }
+            }
+            when {
+                pulse.pending && p == null && pulse.error == null -> item {
+                    Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) { repeat(3) { SkeletonCard(lines = 2) } }
                 }
                 p != null -> {
                     item {
@@ -174,17 +290,27 @@ internal fun AdminTaxiPulseScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            // Жалобы на цену. Место выбрано не случайно: пульс — это «как себя чувствует
-            // такси», и несогласие людей с ценой относится сюда же, рядом с подбором и
-            // машинами на линии. Отдельный экран ради списка из десяти строк — лишний.
-            if (complaints.isNotEmpty()) {
+            val complaintItems = complaints.snapshot?.value
+            item { SectionHeader(appText("Не согласны с ценой", "Хаҡ менән килешмәйҙәр")) }
+            if (complaints.error != null) {
                 item {
-                    Text(
-                        appText("Не согласны с ценой", "Хаҡ менән килешмәйҙәр"),
-                        color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                    )
+                    val message = when {
+                        complaints.error == AdminTaxiReadError.ACCESS ->
+                            appText("Доступ к списку жалоб ограничен.", "Зарҙар исемлегенә инеү сикләнгән.")
+                        complaintItems != null ->
+                            appText("Не удалось обновить жалобы. Показан последний список.", "Зарҙарҙы яңыртып булманы. Һуңғы исемлек күрһәтелә.")
+                        else -> appText("Не удалось загрузить жалобы.", "Зарҙарҙы йөкләп булманы.")
+                    }
+                    AdminTaxiReadProblem(message, complaints.pending, retryComplaints)
                 }
-                items(complaints, key = { it.id }) { c -> PriceComplaintCard(c) }
+            } else if (complaints.pending && complaintItems == null) {
+                item { SkeletonCard(lines = 2) }
+            }
+            if (complaintItems != null) {
+                if (complaintItems.isEmpty()) {
+                    item { Text(appText("Жалоб нет", "Зарҙар юҡ"), color = CanonMuted, style = CanonCaption) }
+                }
+                items(complaintItems, key = { it.id }) { c -> PriceComplaintCard(c) }
             }
             item { Spacer(Modifier.height(12.dp)) }
         }
@@ -294,9 +420,60 @@ private fun dayLabel(iso: String): String = iso.takeLast(2)
 /** «26.5» → «27%»: доля процента в такой метрике — шум, а не точность. */
 private fun formatPercent(p: Double): String = "${Math.round(p)}%"
 
+private val complaintNumber = Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+private val complaintRadixNumber = Regex("0(?:[xX][0-9a-fA-F]+|[oO][0-7]+|[bB][01]+)")
+
+private fun parseComplaintAmount(text: String): Double? {
+    if (complaintNumber.matches(text)) return text.toDoubleOrNull()
+    if (!complaintRadixNumber.matches(text)) return null
+
+    val radix = when (text[1].lowercaseChar()) {
+        'x' -> 16
+        'o' -> 8
+        else -> 2
+    }
+    return text.substring(2).toBigInteger(radix).toDouble()
+}
+
+internal fun formatPriceComplaintBreakdown(raw: String): String {
+    if (raw.isBlank()) return ""
+
+    return try {
+        JsonReader(StringReader(raw)).use { reader ->
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) return ""
+            reader.beginObject()
+            val amounts = linkedMapOf<String, String?>()
+            while (reader.hasNext()) {
+                val key = reader.nextName()
+                amounts[key] = when (reader.peek()) {
+                    JsonToken.NUMBER, JsonToken.STRING -> {
+                        val text = reader.nextString()
+                        val amount = parseComplaintAmount(text.trim())
+                        text.takeIf { amount != null && amount.isFinite() && amount != 0.0 }
+                    }
+                    else -> {
+                        reader.skipValue()
+                        null
+                    }
+                }
+            }
+            reader.endObject()
+            if (reader.peek() != JsonToken.END_DOCUMENT) return ""
+
+            amounts.mapNotNull { (key, value) -> value?.let { "$key: $it" } }.joinToString(" · ")
+        }
+    } catch (_: IOException) {
+        ""
+    } catch (_: IllegalStateException) {
+        ""
+    }
+}
+
 /** Одна жалоба: сумма, причина словами и то, что человек дописал сам. */
 @Composable
 private fun PriceComplaintCard(c: PriceComplaintDto) {
+    val breakdown = remember(c.breakdown) { formatPriceComplaintBreakdown(c.breakdown) }
     val reason = when (c.reason) {
         "expensive_for_distance" -> appText("дорого для такого расстояния", "был ара өсөн ҡиммәт")
         "was_cheaper" -> appText("минуту назад было дешевле", "бер минут элек арзаныраҡ ине")
@@ -314,8 +491,8 @@ private fun PriceComplaintCard(c: PriceComplaintDto) {
             if (c.comment.isNotBlank()) {
                 Text(c.comment, color = CanonText, fontSize = 12.sp, lineHeight = 17.sp)
             }
-            if (c.breakdown.isNotBlank()) {
-                Text(c.breakdown, color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp)
+            if (breakdown.isNotEmpty()) {
+                Text(breakdown, color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
     }
