@@ -5,10 +5,11 @@
 //  POST /admin/promo/{id}/status {active} — вкл/выкл кампанию.
 //  Двуязычно, все состояния, тач-цели ≥48px.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchAdminPromos,
   createAdminPromo,
@@ -23,46 +24,105 @@ import { IconGift, IconRocket, IconTicket } from "../components/Icons";
 
 type State = "loading" | "error" | "ready";
 
+function sortPromos(promos: AdminPromo[]): AdminPromo[] {
+  // Включённые сверху, затем более свежие.
+  const rank = (promo: AdminPromo) => (promo.active_flag ? 1 : 0);
+  return [...promos].sort((a, b) => rank(b) - rank(a) || (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+}
+
 export default function AdminPromoScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <PromoForSession key={generation} generation={generation} />;
+}
+
+function PromoForSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
 
   const [state, setState] = useState<State>("loading");
   const [promos, setPromos] = useState<AdminPromo[]>([]);
-  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState<number | null>(null);
+  const mounted = useRef(false);
+  const activeRead = useRef<AbortController | null>(null);
+  const formSerial = useRef(0);
+  const activeForm = useRef<number | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const ownsSession = useCallback(
+    () => mounted.current && !!generation && generation === getSessionGeneration(),
+    [generation]
+  );
+
+  const load = useCallback(() => {
+    if (!ownsSession()) return;
+    const previous = activeRead.current;
+    const controller = new AbortController();
+    activeRead.current = controller;
+    previous?.abort();
     setState("loading");
-    fetchAdminPromos(signal)
+    const ownsRead = () => activeRead.current === controller && ownsSession();
+
+    void fetchAdminPromos(controller.signal)
       .then((list) => {
-        // Включённые — сверху, затем по дате (свежие выше), как в приложении.
-        const rank = (p: AdminPromo) => (p.active_flag ? 1 : 0);
-        setPromos([...list].sort((a, b) => rank(b) - rank(a) || (b.created_at ?? "").localeCompare(a.created_at ?? "")));
+        if (!ownsRead()) return;
+        const sorted = sortPromos(list);
+        activeRead.current = null;
+        setPromos(sorted);
         setState("ready");
       })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+      .catch((error) => {
+        if (!ownsRead()) return;
+        activeRead.current = null;
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) setPromos([]);
         setState("error");
       });
-  }, []);
+  }, [ownsSession]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+  useLayoutEffect(() => {
+    mounted.current = true;
+    load();
+    return () => {
+      mounted.current = false;
+      const request = activeRead.current;
+      activeRead.current = null;
+      request?.abort();
+    };
   }, [load]);
 
   function patch(updated: AdminPromo) {
+    if (!ownsSession()) return;
     setPromos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   }
-  function prepend(created: AdminPromo) {
-    setPromos((prev) => [created, ...prev]);
-    setShowForm(false);
+
+  function openForm() {
+    if (!ownsSession()) return;
+    const id = ++formSerial.current;
+    activeForm.current = id;
+    setForm(id);
   }
 
-  // Форма — отдельный экран, как PromoCreateForm в приложении.
-  if (showForm) {
-    return <PromoForm onBack={() => setShowForm(false)} onCreated={prepend} />;
+  function closeForm(id: number) {
+    if (activeForm.current !== id) return;
+    activeForm.current = null;
+    setForm(null);
+  }
+
+  function onCreated(id: number, created: AdminPromo) {
+    if (!ownsSession()) return;
+    setPromos((prev) => sortPromos([created, ...prev.filter((promo) => promo.id !== created.id)]));
+    closeForm(id);
+    load();
+  }
+
+  // Форма открывается отдельным экраном, как PromoCreateForm в приложении.
+  if (form !== null) {
+    return (
+      <PromoForm
+        key={form}
+        ownsForm={() => ownsSession() && activeForm.current === form}
+        onBack={() => closeForm(form)}
+        onCreated={(created) => onCreated(form, created)}
+      />
+    );
   }
 
   return (
@@ -75,17 +135,17 @@ export default function AdminPromoScreen() {
             "Блогерҙар һәм акциялар өсөн кодтар. Applied — нисә кеше индерҙе, Active — нисәһе актив булды."
           )}
         </AdminIntro>
-        <button type="button" className="btn-primary btn-accent promo-create" onClick={() => setShowForm(true)}>
+        <button type="button" className="btn-primary btn-accent promo-create" onClick={openForm}>
           + {appText("Создать код", "Код булдырыу")}
         </button>
 
-        {state === "loading" && (
+        {state === "loading" && promos.length === 0 && (
           <>
             <RideCardSkeleton />
             <RideCardSkeleton />
           </>
         )}
-        {state === "error" && <ListedError onRetry={() => load()} />}
+        {state === "error" && <ListedError onRetry={load} />}
 
         {state === "ready" && promos.length === 0 && (
           <ListedEmpty
@@ -94,7 +154,7 @@ export default function AdminPromoScreen() {
           />
         )}
 
-        {state === "ready" && promos.map((p, i) => <PromoCard key={p.id} promo={p} index={i} onPatch={patch} />)}
+        {promos.map((p, i) => <PromoCard key={p.id} promo={p} index={i} onPatch={patch} />)}
       </div>
     </>
   );
@@ -105,7 +165,11 @@ function shortDate(iso: string | null): string {
   return iso && iso.length >= 10 ? iso.slice(0, 10) : "";
 }
 
-function PromoForm({ onBack, onCreated }: { onBack: () => void; onCreated: (p: AdminPromo) => void }) {
+function PromoForm({ ownsForm, onBack, onCreated }: {
+  ownsForm: () => boolean;
+  onBack: () => void;
+  onCreated: (p: AdminPromo) => void;
+}) {
   const { appText } = useLang();
   const [code, setCode] = useState("");
   const [title, setTitle] = useState("");
@@ -122,7 +186,7 @@ function PromoForm({ onBack, onCreated }: { onBack: () => void; onCreated: (p: A
   const canSubmit = !!code.trim() && !!campaign.trim();
 
   async function submit() {
-    if (busy) return;
+    if (busy || !ownsForm()) return;
     const c = code.trim();
     if (!c || !campaign.trim()) {
       setError(appText("Заполни код и кампанию.", "Код һәм кампанияны тултыр."));
@@ -146,13 +210,14 @@ function PromoForm({ onBack, onCreated }: { onBack: () => void; onCreated: (p: A
       const created = await createAdminPromo(body);
       onCreated(created);
     } catch (e) {
+      if (!ownsForm()) return;
       setError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось создать. Повтори.", "Булдырып булманы. Ҡабатла.")
       );
     } finally {
-      setBusy(false);
+      if (ownsForm()) setBusy(false);
     }
   }
 
