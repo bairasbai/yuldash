@@ -1084,8 +1084,8 @@ function DriverWaiting({
   return (
     <TaxiSheet
       stop={stop}
-      // Здесь ровно два осмысленных состояния: компактное C и подробное A.
-      onStopChange={(next) => setStop(next === "full" ? "half" : next)}
+      maxStop="half"
+      onStopChange={setStop}
       halfBodyFraction={0.43}
       map={<YandexMap from={pos} to={null} me={null} height="100%" zones={demandZones} recenterTick={recenterTick} />}
       overlay={
