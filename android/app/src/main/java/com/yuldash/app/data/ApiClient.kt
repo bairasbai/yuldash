@@ -5062,6 +5062,10 @@ object ApiClient {
     suspend fun getTripReceipt(bookingId: Int, expectedGeneration: Long? = null): Result<TripReceiptDto> =
         OfflineTripSnapshotHooks.receipt(bookingId, expectedGeneration)
 
+    internal suspend fun detourFareRequest(bookingId: Int, generation: Long, body: JSONObject? = null): Result<JSONObject> =
+        call(if (body == null) "GET" else "POST", "/bookings/$bookingId/detour-fare", body, auth = true, expectedGeneration = generation,
+            freshRead = body == null, singleAttemptMutation = body != null, retryOnNetwork = body == null)
+
     internal suspend fun rideshareCardPayment(bookingId: Int, expectedGeneration: Long): Result<RideshareCardPayment> =
         call("GET", "/bookings/$bookingId/card-payment", null, auth = true,
             expectedGeneration = expectedGeneration, freshRead = true).mapCatching(::parseRideshareCardPayment)

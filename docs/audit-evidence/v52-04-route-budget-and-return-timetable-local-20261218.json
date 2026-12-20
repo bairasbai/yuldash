@@ -1,0 +1,564 @@
+{
+  "route_backend_head": "f17f4c7f63b6a569e65a52ed8fe0a772ba66a1f3",
+  "reverse_test_head": "8ed220ec8c39e9201ef4b23600794a24def0640a",
+  "review_model": "gpt-6.3-astra",
+  "rule5_postgres_before_last_review_fixes": 185,
+  "rule5_postgres_targeted_after_review_fixes": 12,
+  "publication_and_timetable_sqlite_tests": 43,
+  "rule6_timetable_and_pickup_sqlite_tests": 84,
+  "rule5_scope": "Обычное согласие и согласие с квитанцией. Суммарные 1 800 и 1 801 секунда, отказ третьей ветви, опубликованные именованные ветви, гонка разных броней, повтор одинаковой команды после позднего отказа. Сверены отдельные источники и локальные журналы.",
+  "rule6_scope": "Свежие обратные интервалы 18 и 45 минут. Выезд 23:40, посадка в Баймаке 00:25, отсечка 00:15. Обратный участок Баймак → Темясово получил 400. Именованный участок Большебасаево → 1-е Туркменево доказан отдельным тестом.",
+  "limits": "Публикация обратного расписания водителем PWA локально принята. Пассажирская часть А и сквозная связка Б открыты. Нулевая добавка пути в текущей проверке не освобождает отдельную адресную ветвь сама по себе. Измерение реальной дороги и GPS остаётся полевой задачей.",
+  "artifacts": [
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/osrm-route-red.log",
+      "sha256": "2eb4c31a9c26631c2c05b1554fbe442fa6658293f14ca7376ce7eab8c2382266"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/osrm-route-green.log",
+      "sha256": "2ee66727cfa2234df3ac7b90ac3811bf8d5aca51952d408da1f0264e45170711"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/postgres-1/migrate.log",
+      "sha256": "2e89b2b96eefa4d612a1d211a52647fb868e04fb5b33ccb54ca631aea8e51328"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/postgres-1/pytest.log",
+      "sha256": "fce7a0ba3f0eb79057ce05acddf7cc5067509471c09887a7a5218e28d47e4ddd"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/postgres-2/pytest.log",
+      "sha256": "408a8aa59eea44e8b995c2177f83da888f36cc54f4d0326a6cd9c67e965b0e23"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/postgres-2/process.log",
+      "sha256": "04b6b792a2491f52e4b9682997d033291a4730a0e3ffc770eff5bc21aaac4c68"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/pilot-route.sqlite.log",
+      "sha256": "ff5eb8f05984399e1f71c8c494103d045bd0fb65a72d9e7827a9828e6e6b9dde"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/return-timetable.sqlite.log",
+      "sha256": "b41b3dc87a8ce8fcb8fcf68dd4c76a119c4e82028481e1e4e3d4aee7c13da9f8"
+    },
+    {
+      "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-proof/run-consent-postgres-r2.ps1",
+      "sha256": "9aad38578c912e3b473b159ecfc3982dec13b4a87ca1d8a52eaa7460a6506aba"
+    }
+  ],
+  "rule5_mixed_refusal_b_dec20": {
+    "pair": "B",
+    "pwa_role": "passenger",
+    "android_role": "driver",
+    "android_head": "1e455a659983996065dae27b62ad6ab253612992",
+    "android_installed_sha256": "e93b0cc3ea2f9ab8a9f32a02e823a60105daa85e413a46d4c89da627306914e1",
+    "backend_head": "8ed220ec8c39e9201ef4b23600794a24def0640a",
+    "pwa_head": "c87114921046f795d2e41ba2128f6600b4789f9a",
+    "checked": 7,
+    "proposal_wire": 194,
+    "approval_wire": 270,
+    "standalone_extra_seconds": 901,
+    "combined_extra_seconds": 1801,
+    "budget_seconds": 1800,
+    "proof_limits": "Из снимка SQL сверены цена, сумма к оплате, места, статус, версия, предложение, условия, координаты высадки и четыре счётчика. Первое соглашение совпало с исходным. Поля точки посадки meet_* в снимок SQL не включены, на кадре видна прежняя подпись.",
+    "independent_review": "v5504_budget_client_diagnosis подтвердил отказ в B и пересчитал SHA-256 APK. Положительный порог и A этим запуском не приняты.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget4/candidate.json",
+        "sha256": "356749ceab58a755402c5b98449d048044e86bf1c0b16e3be3f553b6efb1a52d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget4/evidence/runs/V52-04-rule5-live-budget-A/result.json",
+        "sha256": "056e71008480cd2c28fecd286caaee4b6ea9a3044cb8cfac16ccc59a44fdd15f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget4/evidence/runs/V52-04-rule5-live-budget-B/result.json",
+        "sha256": "2bc0158549806cd995825ff7f6943ce3c3d4229373c9f924ec88323bc8f31b3d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget4/evidence/runs/V52-04-rule5-live-budget-B/shots/driver-android-budget-refused.png",
+        "sha256": "657b5dbcad524d205aec696dfcbae25dbcb79bfa17f79225466dbb8a08055c88"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget4/rule5-synthetic-road.jsonl",
+        "sha256": "b131e2a79979e2c8fc99a12b7be75b9569ef26337fb7962b34fee116fac02fd0"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget4/wire.jsonl",
+        "sha256": "9d67def03658f2280a90884a2a459e1ee6e940109b104964c382321587cdde61"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-live-r4.mjs",
+        "sha256": "8c9a39cc7fc31d0618921bfb99da6189b5b4e86c6042ed1b365947190999f69d"
+      }
+    ]
+  },
+  "rule5_boundary_both_pairs_dec20": {
+    "android_head": "1e455a659983996065dae27b62ad6ab253612992",
+    "backend_head": "8ed220ec8c39e9201ef4b23600794a24def0640a",
+    "pwa_head": "c87114921046f795d2e41ba2128f6600b4789f9a",
+    "roles_A": "Android пассажир, PWA водитель",
+    "roles_B": "PWA пассажир, Android водитель",
+    "refusal": {
+      "limit_seconds": 1800,
+      "combined_seconds": 1801,
+      "standalone_extra_seconds": 901,
+      "checks_A": 8,
+      "checks_B": 7,
+      "decision_http": 409,
+      "decision_wire_A": 152,
+      "decision_wire_B": 327
+    },
+    "agreement": {
+      "limit_seconds": 1800,
+      "combined_seconds": 1800,
+      "standalone_extra_seconds": 900,
+      "checks_A": 13,
+      "checks_B": 12,
+      "decision_http": 200,
+      "decision_wire_A": 156,
+      "decision_wire_B": 332
+    },
+    "independent_review": "v5504_budget_client_diagnosis независимо принял отказ А в budget5 и отказ Б в budget4, подтверждение границы А/Б в budget1800. Повтор budget5 прошёл в обеих связках.",
+    "bounds": "Поля meet_* снимок не включает. На кадрах PWA приглашение установить приложение занимает нижнюю область, Playwright проверил состояние кнопки. Реальная дорога и GPS вне прогона.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/candidate.json",
+        "sha256": "fe1354bb4dbd51b44a4c2afbf909fe5d6b9c02fee14a9f3f94a8725be5ff6634"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/wire.jsonl",
+        "sha256": "926849e41ac71d4d9dd6c2323fe1947585ee6ee25a128021bb8de8f24cb8cb51"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/rule5-synthetic-road.jsonl",
+        "sha256": "cc89b175ed057c88eeeecad0493cca8f7451e0f17785bc341b61fe51a17f9fa8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/evidence/runs/V52-04-rule5-live-budget-A/result.json",
+        "sha256": "8cfd68614f64878196b35e1a8a1289b851311b976372b68a1edd2546f067e57a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/evidence/runs/V52-04-rule5-live-budget-A/steps.jsonl",
+        "sha256": "f4f85543cd837c3d21f4caf2471926a2e9b332aea31b7efa5df3019aa2836cfa"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/evidence/runs/V52-04-rule5-live-budget-A/shots/driver-pwa-budget-refused.png",
+        "sha256": "ca991f4f426cf9bc29c1ccc4fbe3706563fa76ce97f623e03c8e97f8473f2d10"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/evidence/runs/V52-04-rule5-live-budget-B/result.json",
+        "sha256": "122624e653b139239fa2e47a0e904f47f59c311146926871217675f2efcaf8a7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/evidence/runs/V52-04-rule5-live-budget-B/steps.jsonl",
+        "sha256": "b21b0def5c81cc31cf3f22a8975cf165c8639257ec3ffc39d922213911ffec65"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget5/evidence/runs/V52-04-rule5-live-budget-B/shots/driver-android-budget-refused.png",
+        "sha256": "a545f891118ac3ff0ccc63868200b41d7d3197c4a023321d75f70df241ec15e3"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/candidate.json",
+        "sha256": "6e09dd6afa5cd0b7745c0728a03fa1d6d645e9379bb3dba3e540aa7b78d4ca64"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/wire.jsonl",
+        "sha256": "78589fb5120be2ba9ec8c9bb8f87c7bdfc8d66e1a5c40a018dfaf7c9f42006ab"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/rule5-synthetic-road.jsonl",
+        "sha256": "8d7882d934dbbb52d82b0b0f8e243f47a3012126002b50815a3e73297a41456b"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/evidence/runs/V52-04-rule5-live-budget-1800-A/result.json",
+        "sha256": "40f3c1d0fbbd3aa584e68b3adea0c9ce7f8e0a280030e3549412e5548813e6e8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/evidence/runs/V52-04-rule5-live-budget-1800-A/steps.jsonl",
+        "sha256": "bc940b32e8ea8bb8f021948e876d704ba0ff9cb0913406c9f7642470015eba02"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/evidence/runs/V52-04-rule5-live-budget-1800-A/shots/driver-pwa-budget-approved.png",
+        "sha256": "bc682c7b09f22bbc5649ddc8ffa7fd8e9607a0f4982901927047618c819d6e9a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/evidence/runs/V52-04-rule5-live-budget-1800-B/result.json",
+        "sha256": "0d422c8125f236f630a64930ba23b2e16dd905d8df8698a6d2cef379b51b6b3c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/evidence/runs/V52-04-rule5-live-budget-1800-B/steps.jsonl",
+        "sha256": "55c6f7ec29de00f0627de5a8804bbd66366cd7b037f6294741127b345b1c7d49"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule2-rule5-budget1800/evidence/runs/V52-04-rule5-live-budget-1800-B/shots/driver-android-budget-approved.png",
+        "sha256": "c1898b1675a4e376de55c5c56269a2379d61f827eaec0ff1506bdb5b61e685a7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/v5204-budget-r5-queue.log",
+        "sha256": "fa598dd75233f8f2e1ade2dd99ec95c23f7c55e754a092d3aabe0d42f7f0273f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-live-r5.mjs",
+        "sha256": "ad355127547566a8ae9fcff12705370776934f15de86e9450e7206a4db89d0e2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule5-route-budget-1800-59542.mjs",
+        "sha256": "b07139864c0932aaccd886e5fbe798032e160c2bc9afd612ec9b657a6c91d205"
+      }
+    ]
+  },
+  "rule6_pwa_return_publication_dec20": {
+    "backend_head": "8ed220ec8c39e9201ef4b23600794a24def0640a",
+    "pwa_head": "c87114921046f795d2e41ba2128f6600b4789f9a",
+    "android_head": "1e455a659983996065dae27b62ad6ab253612992",
+    "publication_wires": [
+      106,
+      116
+    ],
+    "return_template_wire": 108,
+    "outbound_minutes": [
+      25,
+      65
+    ],
+    "return_minutes": [
+      18,
+      45
+    ],
+    "review": "v5504_receipt_independent_review сверил API, кадры пустого и заполненного обратного черновика, оба рейса и отсутствие броней в SQLite.",
+    "scope": "Сибай → Уфа и Уфа → Сибай опубликованы штатно в PWA. На обратном рейсе Темясово 21.12 в 23:58 и Баймак 22.12 в 00:25. Android нашёл и открыл этот рейс. Прогон остановился на селекторе посадки, POST бронирования не было.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/candidate.json",
+        "sha256": "b0697151e3f35791d1533d63ca580829e7b3ff19a99fdc6aab3ba3fe7f42baf0"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/return-timetable-fixture.json",
+        "sha256": "c4238b4a37ec1fcfb369d69b2da51abc944c8c085650dc2399e6656ee6ac83ea"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/return-stand-identity.json",
+        "sha256": "e00c737eb9a8252dec057bf05976e9b5af72cfe95fc35b80795ee5a8a0ff4df1"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/wire.jsonl",
+        "sha256": "3cb9172e5268acd75c87fb99eb1291a21f5b327f702c1d6da455a600eb21c64a"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/corridor.db",
+        "sha256": "091e7fa87588425f743fddba47d590b1db0476f1e4495d1c69427eeae162c8b8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/evidence/runs/V52-04-rule6-return-timetable-A/result.json",
+        "sha256": "6a96af583a1c5f871d0e48ec2e1cadeb0de0d2e99fa21210926474bd328c88b1"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/evidence/runs/V52-04-rule6-return-timetable-A/steps.jsonl",
+        "sha256": "0e4043e6c3a36bf3848ff0998ad136d748a93106c53c6fbdeff5df6e90c0405f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/evidence/runs/V52-04-rule6-return-timetable-A/shots/pwa-d1-rule6-pwa-return-draft.png",
+        "sha256": "bcc1928e4d2f030ced8a5c812b7ab09dc38326e099eac8a21174a3e74f49194e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/evidence/runs/V52-04-rule6-return-timetable-A/shots/pwa-d1-rule6-pwa-return-filled-timetable.png",
+        "sha256": "a6c1d40f56dba880c9f549a11f068eba049f5c7077bfd4c3376f4ce5fab1f391"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/evidence/runs/V52-04-rule6-return-timetable-A/shots/pwa-d1-rule6-pwa-return-published.png",
+        "sha256": "be32339c637c7f3f54ff240856814f3ce0d5bcd1740b6f7cc202edcee4b8bc09"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return3/evidence/runs/V52-04-rule6-return-timetable-A/shots/android-search-result.png",
+        "sha256": "4eb722d2e3a71f0e7950c5ee22bf81d4d3e6df0566fc84af81483fb3e9b84ecc"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule6-return3-stand.log",
+        "sha256": "29d8897fe7475a9f9abb737e3025d78530094dc3be3f04a56277e4ef185789ee"
+      }
+    ]
+  },
+  "rule6_android_return_passenger_dec20": {
+    "backend_head": "8ed220ec8c39e9201ef4b23600794a24def0640a",
+    "pwa_head": "c87114921046f795d2e41ba2128f6600b4789f9a",
+    "android_head": "1e455a659983996065dae27b62ad6ab253612992",
+    "booking_wire": 135,
+    "return_ride_id": 2,
+    "booking_id": 1,
+    "boarding_at": "2026-12-22T00:25:00+05:00",
+    "approval_cutoff": "2026-12-22T00:15:00+05:00",
+    "review": "v5504_receipt_independent_review сверил запрос, одну бронь в SQLite, порядок остановок и экраны Android.",
+    "scope": "Независимо принят пассажирский этап А. Прогон остановился после отправки заявки из-за проверки формата хранения. Пустая остановка высадки означает Сибай как конец маршрута по bookings.py:455–456. Кабинет водителя PWA в этом прогоне не открыт.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/candidate.json",
+        "sha256": "b0697151e3f35791d1533d63ca580829e7b3ff19a99fdc6aab3ba3fe7f42baf0"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/return-timetable-fixture.json",
+        "sha256": "db7b6ef47fe7ea7140cd76a1d05860b4d7e0c938ea1bae8bea77130bf54b0bd5"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/return-stand-identity.json",
+        "sha256": "7ded9a5bcaf3bf55f3a8233d4f11b352d0123dc2132432546cac9b2fd2741580"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/wire.jsonl",
+        "sha256": "c6f00c4ccae022cc76a4adea35052266d55bdcfd3cd6ce3b5d267b4daf7f0826"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/corridor.db",
+        "sha256": "5020268e4d149b5b5c9dc95cdb66923533e309d660d8e6ed10a25318b39a7a7f"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/evidence/runs/V52-04-rule6-return-timetable-A/result.json",
+        "sha256": "536a50d0d4b0faf485f2ecc6de6ac8a653a6b7764a89f29f4e7477d413a78201"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/evidence/runs/V52-04-rule6-return-timetable-A/steps.jsonl",
+        "sha256": "ddf0b5c417848dbc9d6259fe701c44a619d10a215a0ce24b54223298c26d74ec"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/evidence/runs/V52-04-rule6-return-timetable-A/shots/rule6-android-return-boarding-time.png",
+        "sha256": "06e8e146ee2d2c540fcdd4c1e61784f1298538246bc6291292540d4bc03ffa6c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/evidence/runs/V52-04-rule6-return-timetable-A/shots/rule6-android-return-dropoff-order.xml",
+        "sha256": "f57e26a19e22f727ef6d92adb589b5953f1bf8ec3b3092f6668d402a9922459e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return5/evidence/runs/V52-04-rule6-return-timetable-A/shots/rule6-android-return-passenger-pending.png",
+        "sha256": "9a228eec216bfb1033a1a27e6f7954b23f007265232f11be82e4f8683abaaf80"
+      }
+    ]
+  },
+  "rule6_return_timetable_pair_a_dec20": {
+    "backend_head": "8ed220ec8c39e9201ef4b23600794a24def0640a",
+    "android_head": "1e455a659983996065dae27b62ad6ab253612992",
+    "pwa_head": "c87114921046f795d2e41ba2128f6600b4789f9a",
+    "checks_passed": 21,
+    "publication_wires": [
+      97,
+      105
+    ],
+    "return_template_wire": 99,
+    "booking_wire": 126,
+    "driver_cabinet_wires": [
+      134,
+      138
+    ],
+    "outbound_ride_id": 1,
+    "return_ride_id": 2,
+    "booking_id": 1,
+    "boarding_at": "2026-12-22T00:25:00+05:00",
+    "approval_cutoff_at": "2026-12-22T00:15:00+05:00",
+    "money_records": {
+      "payments": 0,
+      "ledger": 0,
+      "bank": 0
+    },
+    "observed_external_browser_attempts": 0,
+    "review": "v5504_receipt_independent_review подтвердил 21 проверку. Пересчитаны хеши APK, PWA и пяти файлов сценария. Сверены штатные команды, оба рейса, одна заявка, порядок остановок, показ срока обеим сторонам и закрытие ресурсов.",
+    "scope": "Водитель PWA, пассажир Android, синтетическая SQLite. Обычный обратный черновик, публикация, заявка и показ срока. Подтверждение водителем и истечение срока вне этого прогона.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/candidate.json",
+        "sha256": "b0697151e3f35791d1533d63ca580829e7b3ff19a99fdc6aab3ba3fe7f42baf0"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/corridor.db",
+        "sha256": "e53f70aa75d0a08ab5078d7fda50db1d3b29ee50267b76d6e0ed5456da38eea9"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/return-stand-identity.json",
+        "sha256": "9b92c62e3c1237895c36304ba0a4df980c7e1bda7b57875d6adde85ce98413f5"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/return-timetable-fixture.json",
+        "sha256": "cb80c36a1f4cc819b065c3c1b4cfe3f2e36cb23e010ddf9aa3764a0627626d44"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/wire.jsonl",
+        "sha256": "f7c55b802efcb0e8c30f6a6bbc0da75cf29bef92d7a1ad030ead452067cb8d1e"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/result.json",
+        "sha256": "367198868f3ee0241b105e8c9dd1372f2366d81edd77a991636d0ebf6ff464e0"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/steps.jsonl",
+        "sha256": "a05c4a6c506dda77d5163896b627df4fed63077998f5ac7d793cf975507ebe96"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/shots/pwa-d1-rule6-pwa-return-empty-stop-times.png",
+        "sha256": "add23284cae19243f6a5f7bc6b6d8558c61ca81d9f2ca1864be1e4f2e80a7e67"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/shots/pwa-d1-rule6-pwa-return-filled-timetable.png",
+        "sha256": "a6c1d40f56dba880c9f549a11f068eba049f5c7077bfd4c3376f4ce5fab1f391"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/shots/rule6-android-return-boarding-time.xml",
+        "sha256": "b1574a636d837f663916d7ce0986ffa0a3a220b776b85bd9d8f474798c09262c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/shots/rule6-android-return-dropoff-order.xml",
+        "sha256": "b1574a636d837f663916d7ce0986ffa0a3a220b776b85bd9d8f474798c09262c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/shots/rule6-android-return-passenger-pending.png",
+        "sha256": "d31d130c65cd341d7f7ed181c243ea8ad1d63ec52cb0c4d1948ad3ba78cbc9b2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return7/evidence/runs/V52-04-rule6-return-timetable-A/shots/pwa-d1-rule6-pwa-driver-deadline.png",
+        "sha256": "73f1549215984d126c35cefb288c7231f92b41e006f6b3d36f72ef17534a59ea"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule6-return7-stand.log",
+        "sha256": "1b583803edd8a30c9b4ed00e586050777e0469644d6c14b43072e273982722d5"
+      }
+    ]
+  },
+  "rule6_return_timetable_pair_b_dec20": {
+    "backend_head": "8ed220ec8c39e9201ef4b23600794a24def0640a",
+    "android_head": "1e455a659983996065dae27b62ad6ab253612992",
+    "pwa_head": "c87114921046f795d2e41ba2128f6600b4789f9a",
+    "checks_passed": 14,
+    "publication_wires": [
+      147,
+      185
+    ],
+    "return_template_wire": 151,
+    "booking_wire": 207,
+    "passenger_details_wire": 209,
+    "driver_cabinet_wire": 233,
+    "outbound_ride_id": 1,
+    "return_ride_id": 2,
+    "booking_id": 1,
+    "boarding_at": "2026-12-22T00:25:00+05:00",
+    "approval_cutoff_at": "2026-12-22T00:15:00+05:00",
+    "money_records": {
+      "payments": 0,
+      "ledger": 0,
+      "bank": 0
+    },
+    "observed_external_browser_attempts": 0,
+    "prior_refusal": {
+      "run": "v5204-rule6-return6",
+      "wire": 170,
+      "http_status": 400,
+      "reason": null,
+      "reproduced_in_repeat": false
+    },
+    "review": "v5504_receipt_independent_review подтвердил 14 проверок, SHA APK, PWA и пяти файлов сценария, команды, SQLite, показ срока обеим сторонам и закрытие ресурсов.",
+    "scope": "Водитель Android, пассажир PWA, синтетическая SQLite. Публикация через обратный черновик, заявка и показ срока. Release, решение водителя и фактическое истечение срока вне прогона.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/candidate.json",
+        "sha256": "8eb7caf8dd82fa883f28396dc9ec7d701834eaa1e6ad5b932e218a7adb915da7"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/corridor.db",
+        "sha256": "a23bee4e5b1981ea95afc0ee8eca33ecbb43048c1f63c154f692c68c4d24c8a5"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/return-stand-identity.json",
+        "sha256": "c406d3ca7f89d792e5df04e5ce596b4db647e484acd3d9fcfbd91016f1c3d169"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/return-timetable-fixture.json",
+        "sha256": "a66d572d8734a4f0ae574d3d0983263c62fb65ba7cc13a2fe2aefc7e51d360dd"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/wire.jsonl",
+        "sha256": "81e66c316b82481fb3412393671bd6d112e544237a05dd409251145d893fb8cc"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/result.json",
+        "sha256": "c40e823b143b769aa5956a09d6b5b70ca5f5a76b1dc74bc421a22c8480fb411d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/steps.jsonl",
+        "sha256": "7ad65d941a190d233e1628d7ebca9ef3f85c72d3d1334098709bbfa259c2ee03"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/shots/rule6-android-return-empty-departure.png",
+        "sha256": "41293618ec89af4bd656bd8f49cfa37a14a8abfd6a3a204e1bb5d84f2088d285"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/shots/rule6-android-return-empty-stops.png",
+        "sha256": "3de091d01abe5f2d3e873e6ec08f92a5be62cccfabec3ba79d4528629475895d"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/shots/rule6-android-return-new-stops.png",
+        "sha256": "b878ca87cf4761bc709b2aaef72a650af15a3531a33101e4a2307722d5305740"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/shots/pwa-p1-rule6-pwa-baymak-to-sibay.png",
+        "sha256": "cd163580da99d0d625f0d19366ebd3c237fba20f9224eb9938e0bd1444b6fbe2"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/shots/pwa-p1-rule6-pwa-passenger-deadline.png",
+        "sha256": "4c474c04afb69340aa34571db3c9e15eb446c9f998f0af2a26259f28116df5c6"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return8/evidence/runs/V52-04-rule6-return-timetable-B/shots/rule6-android-return-driver-pending.png",
+        "sha256": "366682fa6d771ad1722702dd57ea2ce6009b8f02a5d18b56e1c6469adde73eed"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule6-return8-stand.log",
+        "sha256": "6c3731dc1f903e0201b342fee361e94dedc34cf8f719e53e4bb807e369fb8469"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return6/wire.jsonl",
+        "sha256": "ecf2b422efbf9475ea477330b7bc9a819ac0d4895a3de966d756e970f66d96fc"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return6/evidence/runs/V52-04-rule6-return-timetable-B/result.json",
+        "sha256": "9342556044eca685955ee15763c4a3b31681e56bdc8c7ba346b9a994ed8b1a4b"
+      }
+    ]
+  },
+  "rule6_b6_original_refusal_replay_dec20": {
+    "scope": "Штатный Android-повтор той же сохранённой команды после штатного продления синтетического сеанса в копии SQLite Б6. Исходные база и образ AVD остались с теми же SHA-256.",
+    "initial_publication_wire": 170,
+    "initial_receipt_wire": 171,
+    "replay_publication_wire": 47,
+    "replay_http_status": 400,
+    "replay_body_sha256": "e34ad9e9fd2b213b054ebf2788b6288f8c0be91415147f1fa9d10db0aa4a72d2",
+    "cause": "В поле города назначения после нормализации не осталось букв. Сервер отклонил маршрут в _guard_route_cities на rides.py:139 до проверки интервалов.",
+    "unknown": "Диагностический журнал ограничен справочными значениями. Первоначальный способ попадания неверного значения в форму не установлен.",
+    "review": "v5504_receipt_independent_review независимо сверил совпадающий идентификатор команды, код штатного повтора, HTTP 400 и локализованный текст на Android.",
+    "artifacts": [
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return9/b6-replay-result.json",
+        "sha256": "89f65551885ffa2209d2f03bce67b32468b118d3999383f4ed8042dce2596ce8"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return9/api.err",
+        "sha256": "5ffaf5a29a5961834a96e14cc3e8660500e894f9aeb96470f37d36adb7d90c53"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return9/wire.jsonl",
+        "sha256": "119bfff2d8f9c7102fea3637716565902d24abe5f92d3e7537b89d358d71a4c6"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return9/return-stand-identity.json",
+        "sha256": "0b99eac4899f559e2cf421ef1a00e4dec5f6edc83157916b58a15a2c631e8c9c"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return9/evidence/replay/b6-replay-after.xml",
+        "sha256": "83bf6eff51409eb69f9635ff732707c5f53ac118fc5461d30fd4bc3326a3de77"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/v5204-rule6-return9/evidence/replay/b6-replay-after.png",
+        "sha256": "1ac41a6d9a597243ad38dcc103619aa199cc8da4be3e00d446ab8e2846c65ad9"
+      },
+      {
+        "path": "test-results/v5204-local-20261213-qa/nextcase/rule6-b6-replay-stand.log",
+        "sha256": "1cb7342d91f2c92575cde905a02997e66a366e1dda6dace0d83a6ba4face1d2c"
+      }
+    ]
+  }
+}

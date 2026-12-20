@@ -56,7 +56,7 @@ const mocks = lang => ({
     export const deleteDriverDocs=()=>{throw Error('Unexpected document mutation');};`,
   "/utils/pendingPayment": `export const rememberPayment=(...a)=>globalThis.__receiptOwner.remembered.push(a);`,
   "/utils/format": `export const formatWhen=v=>globalThis.__receiptOwner.receiptDateLabel ?? v,priceLabel=v=>String(v)+' ₽',
-    kopExactLabel=v=>String(v)+' коп.',payMethodLabel=v=>v,pluralRu=(_count,word)=>word;`,
+    kopExactLabel=v=>String(v)+' коп.',payMethodLabel=v=>v,pluralRu=(_count,word)=>word,rideshareFareLabel=priceLabel;`,
 });
 function open(Component, props) {
   const s = mount(Component, props), render = s.render;
@@ -135,7 +135,7 @@ await t.test("the bank redirect accepts only exact trusted HTTPS authorities", a
 for (const lang of ["ru", "ba"]) {
   const Screen = await bundleComponent("src/screens/TripReceiptScreen.tsx", { mocks: mocks(lang),
     real: ["/utils/completedBookingPrivacy", "/utils/useRideshareCardPayment", "/api/rideshareCardPayment",
-      "/utils/useRideshareCardCheckout", "/utils/bookingCommandStore"] });
+      "/utils/useRideshareCardCheckout", "/utils/bookingCommandStore", "/api/detourFareAgreement"] });
   const Pay = await bundleComponent("src/components/PayTripCard.tsx", { mocks: mocks(lang), real: ["/api/rideshareCardCheckout"] });
   const Taxi = await bundleComponent("src/screens/TaxiReceiptScreen.tsx", { mocks: mocks(lang), real: ["/utils/useTaxiRating"] });
   const MyData = await bundleComponent("src/screens/MyDataScreen.tsx", { mocks: mocks(lang) });
@@ -604,8 +604,21 @@ for (const lang of ["ru", "ba"]) {
     reset();
     h.share = async () => { throw new Error("native menu unavailable"); };
     h.receiptDateLabel = lang === "ru" ? "Сегодня" : "Бөгөн";
+    h.receipt = async id => receipt(id, {
+      amount: 525,
+      detour_fare_agreement: {
+        version: "synthetic", unit_rubles: 175, paid_seats: 3, traveler_count: 2, baggage_seats: 1,
+        section_rubles: 525, detour_rubles: 7, total_rubles: 532, pay_method: "negotiate",
+        agreed_at: "2030-01-02T09:00:00Z", current: true,
+      },
+    });
     const s = open(Screen); await s.settle(); await openSharePreview(s);
     const preview = all(s.tree).find(n => n.type === "p" && n.props.style?.whiteSpace === "pre-wrap");
+    assert.deepEqual(text(preview).split("\n").slice(-2), lang === "ru"
+      ? ["Сумма в записи о поездке · 525 ₽", "Согласованная сумма · 532 ₽"]
+      : ["Сәфәр яҙмаһындағы сумма · 525 ₽", "Килешелгән сумма · 532 ₽"]);
+    assert.deepEqual(h.shares, []);
+    assert.deepEqual(h.clips, []);
     const send = sendReceiptButton(s).props.onClick;
     const copy = copyReceiptButton(s).props.onClick;
     h.receiptDateLabel = "different date";

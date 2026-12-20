@@ -35,6 +35,7 @@ import { MeetingActions } from "../components/MeetingActions";
 import { PassengerDetourActions } from "../components/PassengerDetourActions";
 import { DetourOwnerAnswer } from "../components/DetourOwnerAnswer";
 import { JointDetourCapActions } from "../components/JointDetourCapActions";
+import { DetourFareAgreement } from "../components/DetourFareAgreement";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
 import { DriverDetourRefusal } from "../components/DriverDetourRefusal";
@@ -1020,7 +1021,9 @@ export default function ActiveTripScreen() {
           </div>
         )}
         <div className="info-row">
-          <span className="info-row__k">{appText("Оплата", "Түләү")}</span>
+          <span className="info-row__k">{details.route_detour
+            ? appText("Запись об оплате", "Түләү яҙмаһы")
+            : appText("Оплата", "Түләү")}</span>
           <span className="info-row__v">
             {payMethodLabel(details.pay_method, ru)}
             {" · "}
@@ -1127,6 +1130,13 @@ export default function ActiveTripScreen() {
           showFixedShares={st === "confirmed" && !trip?.driver_phase && !(trip?.onboard_at || details.onboard_at)}
           canCheckCurrent={details.route_detour === true} />}
 
+      {active && user?.id && (!trip || details.role === trip.role) &&
+        <DetourFareAgreement
+          key={JSON.stringify([sessionGeneration, bookingId, user.id, details.role, st, details.meeting_version, details.pay_method])}
+          bookingId={bookingId} userId={user.id} generation={sessionGeneration} role={details.role}
+          expected={details.route_detour === true}
+          beforeBoarding={st === "confirmed" && !(trip?.onboard_at || details.onboard_at)} />}
+
       {details.role === "passenger" && trip?.status === "onboard" && <PassengerBoardingUndo key={bookingId} bookingId={bookingId} terms={trip} onChanged={applyBoarding} />}
 
       {/* Чат по поездке — отдельная страница, как в мессенджерах (строка ввода внизу экрана) */}
@@ -1142,7 +1152,9 @@ export default function ActiveTripScreen() {
       {active && (
         <div className="act-card">
           <div className="act-card__title">
-            <IconWallet size={18} /> {appText("Как договорились платить", "Түләү тураһында нисек килештек")}
+            <IconWallet size={18} /> {details.route_detour
+              ? appText("Запись об оплате", "Түләү яҙмаһы")
+              : appText("Как договорились платить", "Түләү тураһында нисек килештек")}
           </div>
           <p className="act-card__text">
             {appText(
@@ -1167,7 +1179,9 @@ export default function ActiveTripScreen() {
             ))}
           </div>
           <label className="field" style={{ marginTop: 10 }}>
-            <span className="field__label">{appText("Сумма, ₽ (необязательно)", "Сумма, ₽ (мотлаҡ түгел)")}</span>
+            <span className="field__label">{details.route_detour
+              ? appText("Сумма в записи, ₽ (необязательно)", "Яҙмалағы сумма, ₽ (мотлаҡ түгел)")
+              : appText("Сумма, ₽ (необязательно)", "Сумма, ₽ (мотлаҡ түгел)")}</span>
             <input
               className="field__input"
               type="number"
@@ -1190,7 +1204,9 @@ export default function ActiveTripScreen() {
           >
             {payBusy
               ? appText("Сохраняем…", "Һаҡлайбыҙ…")
-              : appText("Записать договорённость", "Килешеүҙе яҙып ҡуйыу")}
+              : details.route_detour
+                ? appText("Сохранить запись", "Яҙманы һаҡларға")
+                : appText("Записать договорённость", "Килешеүҙе яҙып ҡуйыу")}
           </button>
           {payNote && <p className="demand__quiet">{payNote}</p>}
         </div>

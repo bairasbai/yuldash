@@ -10,6 +10,7 @@ from . import rideshare_bank_models  # noqa: F401 — registers the separate ban
 from . import rideshare_codriver_models  # noqa: F401 — registers private co-driver invitations
 from . import rideshare_detour_cap_models  # noqa: F401 — registers accepted detour caps
 from . import rideshare_detour_contribution_models  # noqa: F401 — registers the private contribution evidence
+from . import rideshare_detour_fare_models  # noqa: F401 — registers private fare agreements
 from . import rideshare_detour_cover_models  # noqa: F401 — registers private shortfall consents
 from . import rideshare_detour_preparation_models  # noqa: F401 — registers early departure preparations
 from . import rideshare_detour_duty_models  # noqa: F401 — registers detour review assignments
@@ -460,6 +461,7 @@ class Ride(SQLModel, table=True):
     seat_review_notice_depart_at: Optional[datetime] = None
     seat_review_confirmed_version: Optional[int] = Field(default=None, sa_type=BigInteger)
     actual_departed_at: Optional[datetime] = None  # Факт выезда всего рейса, фиксируется водителем.
+    detour_fare_revision: int = Field(default=0, exclude=True, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     detour_requests_closed_at: Optional[datetime] = Field(default=None, exclude=True)
     # Обычная легковая — 4 пассажирских места: 1 спереди + 3 сзади (решение Александра,
     # 2026-10-14). Раньше по умолчанию было 3. Это значение только для новых поездок без
@@ -660,6 +662,7 @@ class Booking(SQLModel, table=True):
     replacement_snapshot_json: Optional[str] = Field(default=None, exclude=True)
     seats: int = 1
     traveler_count: Optional[int] = Field(default=None, exclude=True)
+    detour_fare_revision: int = Field(default=0, exclude=True, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     price: int = 0
     status: BookingStatus = BookingStatus.pending
     manual_request_expires_at: Optional[datetime] = None
