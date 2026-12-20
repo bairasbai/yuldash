@@ -163,18 +163,21 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
     две минуты значит выпросить выключение уведомлений. Нашли водителя → обычный оффер, и
     пассажир получит нормальный пуш о найденной машине."""
     now = utcnow()
+    gap = timedelta(minutes=settings.order_retry_every_min)
+    cutoff = now - gap
+    # Сначала отбираем тех, чей интервал уже прошёл, иначе они теряются за LIMIT.
     rows = session.exec(
         select(InstantOrder).where(
             InstantOrder.wait_until != None,            # noqa: E711
             InstantOrder.wait_until > now,
             InstantOrder.status.in_((S.expired, S.searching)),
-        ).limit(200)
+            (InstantOrder.searching_at.is_(None)) | (InstantOrder.searching_at <= cutoff),
+        ).order_by(InstantOrder.wait_until, InstantOrder.id).limit(200)
     ).all()
     retried = []
-    gap = timedelta(minutes=settings.order_retry_every_min)
     for o in rows:
-        # Не чаще order_retry_every_min: между попытками должен пройти интервал.
-        if o.searching_at and (now - o.searching_at) < gap:
+        # После предыдущего commit объект может перечитаться с более свежей попыткой.
+        if o.searching_at is not None and o.searching_at > cutoff:
             continue
         if dry_run:
             retried.append(o.id)
