@@ -4,7 +4,7 @@
 //  Снимки лежат в приватной области (/secure/evidence): <img> не умеет слать
 //  Bearer, поэтому тянем сами и показываем blob-URL, как документы в админке.
 // ================================================================
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useLang } from "../i18n/lang";
 import { fetchSecureDoc } from "../api/admin";
 
@@ -16,6 +16,10 @@ function SecureShot({ url, alt, onOpen }: { url: string; alt: string; onOpen: (s
     const ac = new AbortController();
     fetchSecureDoc(url, ac.signal)
       .then((u) => {
+        if (ac.signal.aborted) {
+          URL.revokeObjectURL(u);
+          return;
+        }
         obj = u;
         setSrc(u);
       })
@@ -37,28 +41,35 @@ function SecureShot({ url, alt, onOpen }: { url: string; alt: string; onOpen: (s
   );
 }
 
+type ShotKind = "pickup" | "delivery";
+
 export default function ParcelPhotoStrip({ pickupUrl, deliveryUrl }: { pickupUrl?: string | null; deliveryUrl?: string | null }) {
   const { appText } = useLang();
-  const [viewing, setViewing] = useState<string | null>(null);
-  const shots: { url: string; label: string }[] = [];
-  if (pickupUrl?.trim()) shots.push({ url: pickupUrl, label: appText("Когда забрал", "Алғанда") });
-  if (deliveryUrl?.trim()) shots.push({ url: deliveryUrl, label: appText("Когда вручил", "Тапшырғанда") });
+  const [viewing, setViewing] = useState<{ kind: ShotKind; url: string; src: string } | null>(null);
+  const visible = viewing && viewing.url === (viewing.kind === "pickup" ? pickupUrl : deliveryUrl);
+  useLayoutEffect(() => {
+    if (viewing && !visible) setViewing(null);
+  }, [viewing, visible]);
+
+  const shots: { kind: ShotKind; url: string; label: string }[] = [];
+  if (pickupUrl?.trim()) shots.push({ kind: "pickup", url: pickupUrl, label: appText("Когда забрал", "Алғанда") });
+  if (deliveryUrl?.trim()) shots.push({ kind: "delivery", url: deliveryUrl, label: appText("Когда вручил", "Тапшырғанда") });
   if (shots.length === 0) return null;
   return (
     <div className="pshots">
       <span className="dl-hint">{appText("Как выглядела посылка", "Бандероль ниндәй ине")}</span>
       <div className="pshots__row">
-        {shots.map((s) => (
-          <div key={s.url} className="pshot">
-            <SecureShot url={s.url} alt={s.label} onOpen={setViewing} />
-            <small>{s.label}</small>
+        {shots.map(({ kind, url, label }) => (
+          <div key={`${kind}:${url}`} className="pshot">
+            <SecureShot url={url} alt={label} onOpen={(src) => setViewing({ kind, url, src })} />
+            <small>{label}</small>
           </div>
         ))}
       </div>
       {/* Просмотр во весь экран: только посмотреть и закрыть. */}
-      {viewing && (
+      {visible && viewing && (
         <div className="pshot-view" role="dialog" aria-modal="true" onClick={() => setViewing(null)}>
-          <img src={viewing} alt={appText("Фото посылки", "Бандероль фотоһы")} />
+          <img src={viewing.src} alt={appText("Фото посылки", "Бандероль фотоһы")} />
         </div>
       )}
     </div>

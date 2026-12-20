@@ -79,6 +79,7 @@ const ALL_SUITES = [
   { test: "auth-unavailable-gate-test", src: null, out: null, bundle: false },
   { test: "taxi-unavailable-gate-test", src: null, out: null, bundle: false },
   { test: "offline-banner-measure-test", src: null, out: null, bundle: false },
+  { test: "install-prompt-storage-test", src: null, out: null, bundle: false },
   { test: "draft-owner-test", src: null, out: null, bundle: false },
   { test: "consent-mirror-owner-test", src: null, out: null, bundle: false },
   { test: "sos-account-boundary-test", src: null, out: null, bundle: false },

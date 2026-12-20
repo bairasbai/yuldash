@@ -435,7 +435,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                       bookingId={b.booking_id}
                       rideId={b.ride_id}
                       status={st}
-                      undoSec={b.boarding_undo_sec ?? 0} undoPending={b.boarding_undo_pending}
+                      undoSec={b.boarding_undo_sec ?? 0} undoTerms={b}
                       onChanged={reload}
                       onError={setNote}
                     >

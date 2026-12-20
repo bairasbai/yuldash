@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
-import {all, bundleComponent, langMock, mount, text} from './shallow-harness.mjs';
+import {all, bundleComponent, langMock, mount, ofType, text} from './shallow-harness.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const h=globalThis.__completion={};
 const hooks=`const h=globalThis.__completion;
@@ -182,5 +182,150 @@ for (const lang of ['ru', 'ba']) {
     assert.deepEqual(ids(await view.settle()), []);
   });
 }
+
+const Photo = await bundleComponent("src/components/ParcelPhoto.tsx", {
+  mocks: {
+    "/i18n/lang": langMock(),
+    "/api/parcels": `
+      export const uploadEvidence = (file, signal) => new Promise((resolve, reject) => {
+        (globalThis.__sh.calls.upload ??= []).push({ file, signal, resolve, reject });
+      });
+    `,
+  },
+});
+const Strip = await bundleComponent("src/components/ParcelPhotoStrip.tsx", {
+  mocks: {
+    "/i18n/lang": langMock(),
+    "/api/admin": `
+      export const fetchSecureDoc = (url, signal) => new Promise((resolve) => {
+        (globalThis.__sh.calls.read ??= []).push({ url, signal, resolve });
+      });
+    `,
+  },
+});
+
+const image = { name: "fixture.png", type: "image/png" };
+const source = "/fixture/photo.png";
+const objectUrl = "blob:fixture-photo";
+
+function mountUpload() {
+  const attached = [];
+  const view = mount(Photo, { kind: "pickup", url: null, onReady: (url) => attached.push(url) });
+  view.render();
+  const { ref, onChange } = ofType(view.tree, "input")[0].props;
+  const input = { files: [image], value: "" };
+  ref.current = input;
+  return {
+    view,
+    attached,
+    input,
+    select: () => {
+      input.value = image.name;
+      onChange({ target: input });
+    },
+  };
+}
+
+function mountShot() {
+  const strip = mount(Strip, { pickupUrl: source });
+  strip.render();
+  const thumb = all(strip.tree).find((node) => typeof node.type === "function" && node.props.url === source);
+  const view = mount(thumb.type, thumb.props);
+  view.render();
+  return view;
+}
+
+async function trackRevokes(run) {
+  const revoke = URL.revokeObjectURL;
+  const revoked = [];
+  URL.revokeObjectURL = (url) => revoked.push(url);
+  try {
+    await run(revoked);
+  } finally {
+    URL.revokeObjectURL = revoke;
+  }
+}
+
+await test("два выбора до перерисовки запускают одну загрузку", async () => {
+  const { view, attached, select } = mountUpload();
+  select();
+  select();
+  const uploads = view.calls("upload");
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].file, image);
+  uploads[0].resolve({ url: source });
+  await view.settle();
+  assert.deepEqual(attached, [source]);
+  view.unmount();
+});
+
+await test("выход из формы отменяет загрузку и игнорирует поздний ответ", async () => {
+  const { view, attached, select } = mountUpload();
+  select();
+  const upload = view.calls("upload")[0];
+  view.unmount();
+  upload.resolve({ url: source });
+  await view.settle();
+  assert.deepEqual(attached, []);
+  assert.equal(upload.signal?.aborted, true);
+});
+
+await test("после отказа загрузки можно повторить тот же выбор", async () => {
+  const { view, attached, input, select } = mountUpload();
+  select();
+  view.calls("upload")[0].reject(new Error("fixture upload failed"));
+  await view.settle();
+  assert.match(text(view.tree), /Фото не загрузилось/u);
+  assert.equal(input.value, "");
+  select();
+  const uploads = view.calls("upload");
+  assert.equal(uploads.length, 2);
+  uploads[1].resolve({ url: source });
+  await view.settle();
+  assert.deepEqual(attached, [source]);
+  view.unmount();
+});
+
+await test("временный URL позднего ответа отзывается после закрытия", async () => {
+  await trackRevokes(async (revoked) => {
+    const view = mountShot();
+    const read = view.calls("read")[0];
+    view.unmount();
+    assert.equal(read.signal.aborted, true);
+    read.resolve(objectUrl);
+    await view.settle();
+    assert.deepEqual(revoked, [objectUrl]);
+  });
+});
+
+await test("открытый снимок держит временный URL до размонтирования", async () => {
+  await trackRevokes(async (revoked) => {
+    const view = mountShot();
+    view.calls("read")[0].resolve(objectUrl);
+    await view.settle();
+    assert.equal(ofType(view.tree, "img")[0].props.src, objectUrl);
+    assert.deepEqual(revoked, []);
+    view.unmount();
+    assert.deepEqual(revoked, [objectUrl]);
+  });
+});
+
+await test("замена открытого снимка закрывает просмотр даже при возврате того же URL", async () => {
+  const view = mount(Strip, { pickupUrl: source, deliveryUrl: "/fixture/other.png" });
+  view.render();
+  const thumb = all(view.tree).find((node) => typeof node.type === "function" && node.props.url === source);
+  const hasDialog = () => all(view.tree).some((node) => node.props?.role === "dialog");
+  thumb.props.onOpen(objectUrl);
+  await view.settle();
+  assert.equal(hasDialog(), true);
+
+  view.props = { ...view.props, pickupUrl: null };
+  view.render();
+  assert.equal(hasDialog(), false);
+  view.props = { ...view.props, pickupUrl: source };
+  view.render();
+  assert.equal(hasDialog(), false);
+  view.unmount();
+});
 
 console.log(`Courier completion: ${total-failed}/${total} passed`);if(failed)process.exitCode=1;
