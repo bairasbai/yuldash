@@ -22,6 +22,8 @@
 from datetime import date as date_type, datetime, timedelta
 from typing import Optional
 
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select
 
 from .config import settings
@@ -111,18 +113,26 @@ def confirm(session: Session, driver_id: int, health_ok: bool, car_ok: bool,
         )
     now = utcnow()
     day = local_day(now)
-    c = today_check(session, driver_id, day)
-    if c is None:
-        c = PreTripCheck(driver_id=driver_id, day=day, created_at=now)
-    elif not _still_this_shift(session, c, driver_id, now):
-        # The same calendar day may contain a new shift after a full rest.
-        # Keeping the old timestamp would leave this explicit confirmation expired.
+    clean_note = (note or "").strip()[:300]
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    table = PreTripCheck.__table__
+    # Сначала пишем: два запроса на один день не столкнутся на уникальности, а SQLite
+    # удержит блокировку записи до конца транзакции. В PostgreSQL обновление защищает FOR UPDATE.
+    inserted_id = session.execute(
+        insert(table).values(
+            driver_id=driver_id, day=day, created_at=now,
+            health_ok=True, car_ok=True, no_alcohol=True, note=clean_note,
+        ).on_conflict_do_nothing(index_elements=[table.c.driver_id, table.c.day]).returning(table.c.id)
+    ).scalar_one_or_none()
+    query = select(PreTripCheck).where(PreTripCheck.driver_id == driver_id, PreTripCheck.day == day)
+    c = session.exec(query.with_for_update().execution_options(populate_existing=True)).one()
+    if inserted_id is None and not _still_this_shift(session, c, driver_id, now):
+        # После полного отдыха тот же календарный день может содержать новую смену.
         c.created_at = now
     c.health_ok = True
     c.car_ok = True
     c.no_alcohol = True
-    c.note = (note or "").strip()[:300]
-    session.add(c)
+    c.note = clean_note
     session.commit()
     session.refresh(c)
     return c
