@@ -25,14 +25,13 @@ import {
 import { SubHeader } from "./ConsentsScreen";
 import { LoadingList } from "../components/States";
 import { IconCheck, IconCamera, IconShield, IconWarn, IconCar, IconClock, IconIdCard } from "../components/Icons";
-import { useDraftSync, clearDraft } from "../utils/formDraft";
+import { useDraftSync, clearDraft, TAXI_APPLICATION_DRAFT } from "../utils/formDraft";
 import { track } from "../analytics";
 
 type DocumentKind = "permit" | "osago" | "selfie" | "criminal";
 type Boot = "loading" | "error" | "gate" | "ready";
 
 /** Ключ черновика анкеты таксиста. */
-const TAXI_DRAFT = "taxi-application";
 
 /** Слот загрузки документа (переиспользуем паттерн проверки водителя). */
 function DocSlot({
@@ -100,6 +99,7 @@ export default function TaxiOnboardingScreen() {
   const generation = useRef(getSessionGeneration()).current;
   const mounted = useRef(false);
   const writing = useRef(false);
+  const completedDraft = useRef(false);
   const isCurrent = () => mounted.current && getSessionGeneration() === generation;
 
   // Форма.
@@ -126,46 +126,43 @@ export default function TaxiOnboardingScreen() {
   const [osgopUntil, setOsgopUntil] = useState("");
   const [draftReview, setDraftReview] = useState("");
   const [unresolvedUploads, setUnresolvedUploads] = useState<DocumentKind[]>([]);
+  const [draftUploads, setDraftUploads] = useState<DocumentKind[]>([]);
   // Справка о несудимости — необязательна, но её видит модератор, и с ней
   // заявку одобряют увереннее: соседи доверяют человеку, а не бумаге.
   const [criminalUrl, setCriminalUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Из этой анкеты УХОДИТЬ приходится: сфотографировать разрешение, найти ОСАГО
-  // в галерее. На айфоне вкладка в фоне выгружается — раньше человек возвращался
-  // к пустой форме и начинал заново. Теперь заполненное ждёт его на месте.
-  useDraftSync(
-    TAXI_DRAFT,
-    { inn, permit, birth, licenseYear, carClass, permitUrl, osagoUrl, selfieUrl, criminalUrl,
-      carYear, seats, carColor, carAc, carSedan, carLeather, carLightSalon, carFeaturesExplicit: true,
-      osagoUntil, permitUntil, inspectionUntil, osgopUntil, draftReview, unresolvedUploads },
-    (d) => {
-      if (d.inn) setInn(d.inn);
-      if (d.permit) setPermit(d.permit);
-      if (d.birth) setBirth(d.birth);
-      if (d.licenseYear) setLicenseYear(d.licenseYear);
-      if (d.carClass) setCarClass(d.carClass);
-      if (d.carYear) setCarYear(String(d.carYear));
-      if (d.seats) setSeats(String(d.seats));
-      if (d.carColor) setCarColor(String(d.carColor));
+  // Личные поля и загруженные документы относятся только к открытой форме.
+  // После перезагрузки экран заново получает действующую заявку с сервера.
+  const carDraft = { carClass, carYear, seats, carColor, carAc, carSedan, carLeather, carLightSalon,
+    carFeaturesExplicit: true, unresolvedUploads: draftUploads };
+  useDraftSync(TAXI_APPLICATION_DRAFT, carDraft, (draft) => {
+    const restored = {
+      ...carDraft,
+      carClass: draft.carClass || carClass,
+      carYear: draft.carYear ? String(draft.carYear) : carYear,
+      seats: draft.seats ? String(draft.seats) : seats,
+      carColor: draft.carColor ? String(draft.carColor) : carColor,
       // Старые черновики записывали false и для нетронутых полей.
-      setCarAc(d.carFeaturesExplicit ? d.carAc : d.carAc || undefined);
-      setCarSedan(d.carFeaturesExplicit ? d.carSedan : d.carSedan || undefined);
-      setCarLeather(d.carFeaturesExplicit ? d.carLeather : d.carLeather || undefined);
-      setCarLightSalon(d.carFeaturesExplicit ? d.carLightSalon : d.carLightSalon || undefined);
-      if (d.permitUrl) setPermitUrl(d.permitUrl);
-      if (d.osagoUrl) setOsagoUrl(d.osagoUrl);
-      if (d.selfieUrl) setSelfieUrl(d.selfieUrl);
-      if (d.criminalUrl) setCriminalUrl(d.criminalUrl);
-      if (d.osagoUntil) setOsagoUntil(d.osagoUntil);
-      if (d.permitUntil) setPermitUntil(d.permitUntil);
-      if (d.inspectionUntil) setInspectionUntil(d.inspectionUntil);
-      if (d.osgopUntil) setOsgopUntil(d.osgopUntil);
-      if (d.draftReview) setDraftReview(d.draftReview);
-      if (Array.isArray(d.unresolvedUploads)) setUnresolvedUploads(d.unresolvedUploads);
-    }
-  );
+      carAc: draft.carFeaturesExplicit ? draft.carAc : draft.carAc || undefined,
+      carSedan: draft.carFeaturesExplicit ? draft.carSedan : draft.carSedan || undefined,
+      carLeather: draft.carFeaturesExplicit ? draft.carLeather : draft.carLeather || undefined,
+      carLightSalon: draft.carFeaturesExplicit ? draft.carLightSalon : draft.carLightSalon || undefined,
+      unresolvedUploads: draft.unresolvedUploads ?? draftUploads,
+    };
+    setCarClass(restored.carClass);
+    setCarYear(restored.carYear);
+    setSeats(restored.seats);
+    setCarColor(restored.carColor);
+    setCarAc(restored.carAc);
+    setCarSedan(restored.carSedan);
+    setCarLeather(restored.carLeather);
+    setCarLightSalon(restored.carLightSalon);
+    setDraftUploads(restored.unresolvedUploads);
+    setUnresolvedUploads(restored.unresolvedUploads);
+    return restored;
+  });
 
   useEffect(() => {
     mounted.current = true;
@@ -219,6 +216,7 @@ export default function TaxiOnboardingScreen() {
     const setUrl = { permit: setPermitUrl, osago: setOsagoUrl, selfie: setSelfieUrl, criminal: setCriminalUrl }[kind];
     if (kind !== "criminal" || criminalUrl) {
       setUnresolvedUploads(previous => previous.includes(kind) ? previous : [...previous, kind]);
+      setDraftUploads(previous => previous.includes(kind) ? previous : [...previous, kind]);
     }
     setUrl("");
     setUploading(kind);
@@ -289,8 +287,9 @@ export default function TaxiOnboardingScreen() {
       );
       if (!isCurrent()) return;
       setApp(saved);
+      completedDraft.current = true;
       setEditing(false);
-      clearDraft(TAXI_DRAFT);
+      clearDraft(TAXI_APPLICATION_DRAFT);
       track("taxi_apply");
     } catch (e) {
       if (isCurrent()) {
@@ -419,19 +418,24 @@ export default function TaxiOnboardingScreen() {
               onClick={() => {
                 const review = String(app.id) + ":" + (app.reviewed_at ?? app.created_at);
                 if (draftReview !== review) {
+                  const pending = completedDraft.current ? [] : unresolvedUploads;
+                  if (completedDraft.current) {
+                    completedDraft.current = false;
+                    setDraftUploads([]);
+                    setUnresolvedUploads([]);
+                  }
                   setInn(app.inn);
                   setPermit(app.permit_number);
                   setBirth(app.birth_date);
                   setLicenseYear(String(app.license_since_year));
-                  setPermitUrl(app.permit_photo_url || "");
-                  setOsagoUrl(app.osago_photo_required ? "" : app.osago_url || "");
-                  setSelfieUrl(app.selfie_url || "");
-                  setCriminalUrl(app.criminal_record_url || "");
+                  setPermitUrl(pending.includes("permit") ? "" : app.permit_photo_url || "");
+                  setOsagoUrl(app.osago_photo_required || pending.includes("osago") ? "" : app.osago_url || "");
+                  setSelfieUrl(pending.includes("selfie") ? "" : app.selfie_url || "");
+                  setCriminalUrl(pending.includes("criminal") ? "" : app.criminal_record_url || "");
                   setOsagoUntil(app.osago_until || "");
                   setPermitUntil(app.permit_until || "");
                   setInspectionUntil(app.inspection_until || "");
                   setOsgopUntil(app.osgop_until || "");
-                  setUnresolvedUploads([]);
                   setDraftReview(review);
                 }
                 setEditing(true);
@@ -547,8 +551,8 @@ export default function TaxiOnboardingScreen() {
         </ul>
         <p>
           {appText(
-            "Документы видит только модератор. Мы не публикуем их и телефон.",
-            "Документтарҙы тик модератор күрә. Уларҙы һәм телефонды баҫмайбыҙ."
+            "Документы видит только модератор. Браузер не сохраняет личные поля и ссылки на фото в черновике.",
+            "Документтарҙы тик модератор күрә. Браузер ҡараламаға шәхси мәғлүмәтте һәм фото һылтанмаларын һаҡламай."
           )}
         </p>
       </div>

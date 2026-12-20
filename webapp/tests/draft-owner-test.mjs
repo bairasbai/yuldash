@@ -38,7 +38,7 @@ async function check(name, test) {
   catch (error) { failed++; console.error(`FAIL ${name}\n${error.stack}`); }
 }
 const key = 'taxi-application';
-const draftA = { permit: 'synthetic-A' }, draftB = { permit: 'synthetic-B' };
+const draftA = { carYear: '2020' }, draftB = { carYear: '2022' };
 
 await check('direct account change cannot read a previous accounts draft', async ({ api }) => {
   await api.setSession('A', 'refresh-A');
@@ -63,7 +63,7 @@ await check('ordinary refresh preserves the same sessions draft', async ({ api }
 
 await check('old useDraftSync effect cannot overwrite B draft', async ({ api }) => {
   await api.setSession('A', 'refresh-A');
-  render(() => api.useDraftSync(key, { permit: '' }, () => {}));
+  render(() => api.useDraftSync(key, { carYear: '' }, () => {}));
   flushEffects();
   render(() => api.useDraftSync(key, draftA, () => {}));
   await api.setSession('B', 'refresh-B');
@@ -89,6 +89,36 @@ await check('old form forget callback cannot delete B draft', async ({ api }) =>
   api.writeDraft(key, draftB);
   forgetA();
   assert.deepEqual(api.readDraft(key), draftB);
+});
+
+await check('mounting a migrated taxi draft does not renew it and an actual edit does', async ({ api, store }) => {
+  await api.setSession('A', 'refresh-A');
+  const at = Date.now() - 1000;
+  const storageKey = 'yuldash.draft.' + key;
+  store.set(storageKey, JSON.stringify({
+    at, session: api.getSessionGeneration(), data: { carYear: '2020', permit: 'fixture' },
+  }));
+  let values = { carYear: '' };
+  function form() {
+    api.useDraftSync(key, values, (saved) => {
+      values = { ...values, ...saved };
+      return values;
+    });
+  }
+  render(form);
+  flushEffects();
+  render(form);
+  flushEffects();
+  assert.deepEqual(values, { carYear: '2020' });
+  const restored = JSON.parse(store.get(storageKey));
+  assert.equal(restored.at, at);
+  assert.deepEqual(restored.data, { carYear: '2020' });
+  values = { carYear: '2021' };
+  render(form);
+  flushEffects();
+  const edited = JSON.parse(store.get(storageKey));
+  assert.ok(edited.at > at);
+  assert.deepEqual(edited.data, { carYear: '2021' });
 });
 
 // Приёмка попутки 24.10.2026: после «Опубликовать» экран зовёт clearDraft, но следующая отрисовка
