@@ -213,7 +213,7 @@ export function fetchAvailableParcels(
   if (opts.from_city) q.set("from_city", opts.from_city);
   if (opts.to_city) q.set("to_city", opts.to_city);
   const s = q.toString();
-  return apiGet<Parcel[]>(`/parcels/available${s ? `?${s}` : ""}`, { signal });
+  return apiGet<Parcel[]>(`/parcels/available${s ? `?${s}` : ""}`, { signal, cache: "no-store" });
 }
 
 /**

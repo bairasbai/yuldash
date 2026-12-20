@@ -17,7 +17,12 @@ const mocks = {
     export function useMemo(fn,deps){const f=active(),i=f.cursor++;if(!eq(f.deps[i],deps)){f.deps[i]=deps;f.slots[i]=fn();}return f.slots[i];}
     export const useCallback=(fn,deps)=>useMemo(()=>fn,deps);
     export function useEffect(fn,deps){const f=active(),i=f.cursor++;if(!eq(f.deps[i],deps)){f.deps[i]=deps;f.effects.push(()=>{f.cleanups[i]?.();f.cleanups[i]=fn();});}}
-    export const useLayoutEffect=useEffect;`,
+    export const useLayoutEffect=useEffect;
+    export function useSyncExternalStore(subscribe,getSnapshot){
+      const [,setSnapshot]=useState(getSnapshot);
+      useEffect(()=>subscribe(()=>setSnapshot(getSnapshot())),[subscribe,getSnapshot]);
+      return getSnapshot();
+    }`,
   "react/jsx-runtime": `export const Fragment="fragment";export const jsx=(type,props,key)=>({type,props:props??{},key});export const jsxs=jsx;`,
   // Шторка рисуется в <body> через портал (useSheetExit): здесь портал отдаёт разметку как есть.
   "react-dom": `export const createPortal=(node)=>node;`,
@@ -27,6 +32,7 @@ const mocks = {
   lang: `export const useLang=()=>({lang:globalThis.__ownBookingsHarness.lang,appText:(ru,ba)=>globalThis.__ownBookingsHarness.lang==="ba"?ba:ru});`,
   client: `export const getSessionGeneration=()=>globalThis.__ownBookingsHarness.generation;export class ApiError extends Error{}
     export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
+    export const getToken=()=>globalThis.__ownBookingsHarness.auth.user ? "fixture" : null;
     export const getAccountSession=()=>null, apiCommand=async()=>{throw new Error("unexpected detour request")};
     export const isAccountSession=owner=>owner.generation===getSessionGeneration() && owner.userId===globalThis.__ownBookingsHarness.auth.user?.id;`,
   replacement: `export const fetchReplacementRides=async()=>({state:"unavailable",seats:0,items:[]});`,
@@ -47,7 +53,13 @@ const mocks = {
     export const fetchBoardingCode=async()=>({code:"1234"});
     export const rateBooking=async()=>({}),ratingTags=()=>[],setPayAgreement=async()=>({});
     export const proposeMeetingPoint=async()=>({}),withdrawMeetingPoint=async()=>({}),answerMeetingPoint=async()=>({});`,
-  medical: `export const fetchMedicalPartners=async()=>[{id:8,name:"Клиника",city:"Уфа"}];export const fetchClinicRides=async()=>({items:[globalThis.__ownBookingsHarness.ride,{...globalThis.__ownBookingsHarness.ride,id:43,front_seat_taken:false}]});`,
+  medical: `export const fetchMedicalPartners=async()=>[globalThis.__ownBookingsHarness.clinicPartner];
+    export const fetchClinicRides=(...args)=>globalThis.__ownBookingsHarness.clinicRides(...args);`,
+  session: `export function subscribeSessionChanges(listener) {
+    const listeners=globalThis.__ownBookingsHarness.sessionListeners;
+    listeners.add(listener);
+    return ()=>listeners.delete(listener);
+  }`,
   // RS-02 В: RideSheet обновляет условия после 409 через fetchRide — на этом стенде её нет.
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async()=>{throw new Error("no ride refresh in this harness")};`,
   cabinet: `export const SettingSwitchRow="switch";`,
@@ -96,7 +108,7 @@ const suffixes = {
   "/api/bookingDecisions":"decisions", "/utils/bookingCommandStore":"decisionStore",
   "/api/rideshareReplacement":"replacement",
   "/api/client":"client", "./client":"client", "/api/bookings":"bookings", "/api/bookingCommands":"commands", "/api/geo":"geo", "/api/medical":"medical", "/api/rides":"rides", "/auth/AuthProvider":"auth", "/i18n/lang":"lang",
-  "/features":"features", "/ComingSoon":"soon",
+  "/features":"features", "/ComingSoon":"soon", "/utils/sessionCredentials":"session",
   "/analytics":"analytics", "/cabinetUi":"cabinet", "/Icons":"icons", "/components/States":"states",
   "/ConsentsScreen":"header", "/YandexMap":"map", "/components/StatusPill":"status",
   "/components/PartnerAd":"partner", "/utils/offlineTripPass":"pass", "/utils/useStoredTripData":"passHook", "/api/driver":"driver", "/api/chat":"chat",
@@ -153,9 +165,11 @@ function Root() {
 function fresh(){
   const h=globalThis.__ownBookingsHarness={fibers:new Map(),contexts:new Map(),active:null,dirty:true,mounted:true,
     auth:{isAuthed:true,user:{id:1},status:"authed"},generation:"A",pathname:"/rides/feed",lang:"ru",role:"passenger",mode:"feed",cards:1,
-    bookingId:73,requests:[],posts:[],cancels:[],routes:[],closes:0,makeDeferred:deferred,listeners:new Map(),
+    bookingId:73,requests:[],posts:[],cancels:[],routes:[],closes:0,makeDeferred:deferred,listeners:new Map(),sessionListeners:new Set(),
     ride:{id:42,driver_id:7,from_city:"Уфа",to_city:"Сибай",depart_at:"2030-01-01T10:00:00",seats_left:2,seats_total:3,
       price:500,driver_name:"Ринат",driver_rating:5,driver_car:"Lada",category:"regular",front_seat_available:true,front_seat_taken:true},
+    clinicPartner:{id:8,name:"Клиника",city:"Уфа",address:"",description:"",active:true},
+    clinicRides:async()=>({partner:h.clinicPartner,count:2,items:[h.ride,{...h.ride,id:43,front_seat_taken:false}]}),
     book:async()=>({id:73}),cancel:async()=>({id:73}),details:async()=>({booking_id:73,ride_id:42,role:h.role,status:"confirmed",
       from_city:"Уфа",to_city:"Сибай",depart_at:"2030-01-01T10:00:00",seats:1,price:500,pay_method:"cash",front_seat:true,driver_name:"Ринат"}),
   };
@@ -322,6 +336,43 @@ await check("actual clinic list and its sheet share the same own-bookings read",
   all(h.tree).find(n=>n.type==="button"&&n.props.className==="ride-card-btn").props.onClick();await settle(h);
   assert.ok(text(all(h.tree).find(n=>n.props.className==="sheet")).includes(label(h.lang)));
   assert.equal(h.requests.length,1,"Opening the clinic sheet must not create a read per card");
+});
+await check("a guest can browse clinics and sign in without a private request",async h=>{
+  h.mode="clinic";
+  h.pathname="/clinics";
+  h.auth={isAuthed:false,user:null,status:"guest"};
+  const requested=[];
+  h.clinicRides=(...args)=>{requested.push(args);return Promise.resolve(null);};
+  render(h);
+  await settle(h);
+  all(h.tree).find(n=>n.type==="button"&&n.props.className==="list-row list-row--link").props.onClick();
+  await settle(h);
+  assert.deepEqual(requested,[]);
+  assert.equal(card(h),undefined);
+  const login=all(h.tree).find(n=>n.type==="button"&&text(n)==="Войти");
+  assert.ok(login);
+  login.props.onClick();
+  assert.equal(h.routes.at(-1)[0],"/login");
+});
+await check("late clinic rides from the previous login are discarded",async h=>{
+  h.mode="clinic";
+  h.pathname="/clinics";
+  const previous=deferred();
+  let oldSignal;
+  h.clinicRides=(_id,signal)=>{oldSignal=signal;return previous.promise;};
+  render(h);
+  await settle(h);
+  const clinicButton=()=>all(h.tree).find(n=>n.type==="button"&&n.props.className==="list-row list-row--link");
+  clinicButton().props.onClick();
+  await settle(h);
+  h.generation="B";
+  h.sessionListeners.forEach(fn=>fn());
+  await settle(h);
+  assert.equal(oldSignal.aborted,true);
+  previous.resolve({partner:h.clinicPartner,count:1,items:[h.ride]});
+  await settle(h);
+  assert.equal(card(h),undefined);
+  assert.ok(clinicButton());
 });
 for(const pathname of ["/map","/rides/feed","/rides/42","/clinics","/my-requests","/requests/19/responses"])await check(pathname+": shared Card/Sheet consumers receive own identity",async h=>{
   h.pathname=pathname;await ready(h);assert.ok(text(card(h)).includes(label(h.lang)));

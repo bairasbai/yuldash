@@ -15,13 +15,14 @@
 //  это тупик — человек не знает, что переснимать. Сервер такой отказ
 //  и не примет.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   decideCarPhoto,
   fetchCarPhotoQueue,
+  loadSecureDocPreview,
   type CarPhotoCheckRow,
 } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
@@ -29,8 +30,9 @@ import { RideCardSkeleton } from "../components/States";
 import { AdminIntro, AdminTag, ListedEmpty, ListedError } from "../components/adminUi";
 import { IconCar, IconCheck, IconWarn } from "../components/Icons";
 import { formatRelative } from "../utils/format";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
-type State = "loading" | "error" | "ready";
+type State = "loading" | "error" | "unavailable" | "ready";
 
 /** Что автопроверка сказала о кадре. Незнакомый код показываем как есть. */
 const VERDICTS: Record<string, { ru: string; ba: string }> = {
@@ -41,7 +43,76 @@ const VERDICTS: Record<string, { ru: string; ba: string }> = {
   duplicate: { ru: "уже присылали", ba: "элек ебәрелгән" },
 };
 
+export function AdminSecurePhoto({ url, alt, generation, linkClassName, imageClassName, placeholderClassName }: {
+  url: string | null;
+  alt: string;
+  generation: string;
+  linkClassName?: string;
+  imageClassName: string;
+  placeholderClassName: string;
+}) {
+  const { appText } = useLang();
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const [result, setResult] = useState<{ url: string; generation: string; src: string | null }>();
+  const current = result && result.url === url && result.generation === generation ? result : undefined;
+
+  useEffect(() => {
+    if (!url) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    const update = (src: string | null) => setResult({ url, generation, src });
+    const load = () => {
+      if (active && !stop) stop = loadSecureDocPreview(url, generation, update, () => update(null));
+    };
+    let observer: IntersectionObserver | undefined;
+    if (placeholder.current && typeof IntersectionObserver === "function") {
+      observer = new IntersectionObserver((entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer?.disconnect();
+        load();
+      });
+      observer.observe(placeholder.current);
+    } else {
+      load();
+    }
+    return () => {
+      active = false;
+      observer?.disconnect();
+      stop?.();
+    };
+  }, [url, generation]);
+
+  if (current?.src && generation === getSessionGeneration()) {
+    return (
+      <a
+        className={linkClassName}
+        href={current.src}
+        target="_blank"
+        rel="noreferrer"
+        onClick={(event) => { if (generation !== getSessionGeneration()) event.preventDefault(); }}
+      >
+        <img
+          className={imageClassName}
+          src={current.src}
+          alt={alt}
+          loading="lazy"
+          onError={() => setResult((shown) => shown === current ? { ...current, src: null } : shown)}
+        />
+      </a>
+    );
+  }
+  let label = appText("Фото загружается…", "Фото тейәлә…");
+  if (!url) label = appText("нет фото", "фото юҡ");
+  else if (current?.src === null) label = appText("Не удалось загрузить фото", "Фотоны тейәп булманы");
+  return <span ref={placeholder} className={placeholderClassName}>{label}</span>;
+}
+
 export default function AdminCarPhotoScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminCarPhotoQueue key={generation} generation={generation} />;
+}
+
+function AdminCarPhotoQueue({ generation }: { generation: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
@@ -52,50 +123,78 @@ export default function AdminCarPhotoScreen() {
   const [reason, setReason] = useState<Record<number, string>>({});
   const [note, setNote] = useState("");
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const reads = useRef<AbortController | null>(null);
+  const action = useRef<AbortController | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<ReadonlySet<number>>(() => new Set());
+  const isCurrent = useCallback((request: AbortController) =>
+    !request.signal.aborted && generation === getSessionGeneration(), [generation]);
+
+  const load = useCallback(async () => {
+    if (generation !== getSessionGeneration()) return;
+    reads.current?.abort();
+    const request = new AbortController();
+    reads.current = request;
     setState("loading");
-    fetchCarPhotoQueue(signal)
-      .then((r) => {
-        setRows(r);
-        setState("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        if (e instanceof ApiError && e.status === 404) {
-          setRows([]);
-          setState("ready");
-        } else setState("error");
-      });
-  }, []);
+    try {
+      const current = await fetchCarPhotoQueue(request.signal);
+      if (!isCurrent(request)) return;
+      setRows(current);
+      setUnconfirmed(new Set());
+      setState("ready");
+    } catch (error) {
+      if (!isCurrent(request)) return;
+      setState(error instanceof ApiError && error.status === 404 ? "unavailable" : "error");
+    }
+  }, [generation, isCurrent]);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+    void load();
+    return () => {
+      reads.current?.abort();
+      action.current?.abort();
+    };
   }, [load]);
 
   async function decide(row: CarPhotoCheckRow, ok: boolean) {
-    if (busyId) return;
+    if (action.current || unconfirmed.has(row.id) || generation !== getSessionGeneration()) return;
     const why = (reason[row.id] ?? "").trim();
-    // Ту же проверку делает сервер. Но лучше сказать до отправки, чем после:
-    // человек уже написал решение и не должен получать отказ формы.
     if (!ok && !why) {
       setNote(appText("Напиши, что переснять", "Нимәне яңынан төшөрөргә — яҙ"));
       return;
     }
+    const request = new AbortController();
+    action.current = request;
     setBusyId(row.id);
     setNote("");
     try {
-      await decideCarPhoto(row.id, ok, why);
-      setRows((prev) => prev.filter((x) => x.id !== row.id));
-    } catch (e) {
-      setNote(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось сохранить решение.", "Ҡарарҙы һаҡлап булманы.")
-      );
+      const saved = await decideCarPhoto(row.id, ok, why);
+      if (saved?.ok !== true || saved.status !== (ok ? "passed" : "failed")) {
+        throw new Error("Unconfirmed photo check");
+      }
+      if (isCurrent(request)) setRows((prev) => prev.filter((item) => item.id !== row.id));
+    } catch (error) {
+      if (!isCurrent(request)) return;
+      const queue = await fetchCarPhotoQueue(request.signal).catch(() => null);
+      if (!isCurrent(request)) return;
+      if (queue) {
+        setRows(queue);
+        setUnconfirmed(new Set());
+      } else {
+        setUnconfirmed((previous) => new Set(previous).add(row.id));
+      }
+      if (queue && !queue.some((item) => item.id === row.id)) {
+        setNote(appText("Фотоконтроля уже нет в очереди.", "Фотоконтроль сиратта юҡ инде."));
+      } else {
+        const status = error instanceof ApiError ? error.status : 0;
+        const rejected = status >= 400 && status < 500 && status !== 408 && status !== 429;
+        setNote(rejected && error instanceof ApiError && error.message ? error.message : appText(
+          "Не удалось подтвердить решение. Проверь очередь перед повтором.",
+          "Ҡарарҙы раҫлап булманы. Ҡабатлау алдынан сиратты тикшер.",
+        ));
+      }
     } finally {
-      setBusyId(null);
+      if (action.current === request) action.current = null;
+      if (isCurrent(request)) setBusyId(null);
     }
   }
 
@@ -117,6 +216,9 @@ export default function AdminCarPhotoScreen() {
         </>
       )}
       {state === "error" && <ListedError onRetry={() => load()} />}
+      {state === "unavailable" && <ListedError
+        message={appText("Очередь сейчас недоступна. Попробуй ещё раз.", "Сиратты әлегә асып булмай. Ҡабатлап ҡара.")}
+        onRetry={() => load()} />}
 
       {state === "ready" && rows.length === 0 && (
         <ListedEmpty
@@ -188,14 +290,15 @@ export default function AdminCarPhotoScreen() {
             <div className="photo-grid">
               {row.photos.map((p) => (
                 <div key={p.code} className="photo-grid__cell">
-                  {p.url ? (
-                    <a href={p.url} target="_blank" rel="noreferrer">
-                      <img className="photo-grid__img" src={p.url} alt={ru ? p.ru : p.ba} />
-                    </a>
-                  ) : (
-                    <div className="photo-grid__empty">{appText("нет фото", "фото юҡ")}</div>
-                  )}
-                  <div className="photo-grid__cap">{ru ? p.ru : p.ba}</div>
+                  <AdminSecurePhoto
+                    key={p.url}
+                    url={p.url}
+                    alt={appText(p.ru, p.ba)}
+                    generation={generation}
+                    imageClassName="photo-grid__img"
+                    placeholderClassName="photo-grid__empty"
+                  />
+                  <div className="photo-grid__cap">{appText(p.ru, p.ba)}</div>
                   {p.verdict && p.verdict !== "ok" && (
                     <div className="photo-grid__verdict">
                       <IconWarn size={12} />{" "}
@@ -224,10 +327,10 @@ export default function AdminCarPhotoScreen() {
             </label>
 
             <div className="acard__actions">
-              <button type="button" className="abtn abtn--48" disabled={busyId === row.id} onClick={() => void decide(row, true)}>
+              <button type="button" className="abtn abtn--48" disabled={busyId !== null || unconfirmed.has(row.id)} onClick={() => void decide(row, true)}>
                 {appText("Принять", "Ҡабул итеү")}
               </button>
-              <button type="button" className="abtn abtn--48 abtn--outline abtn--red" disabled={busyId === row.id} onClick={() => void decide(row, false)}>
+              <button type="button" className="abtn abtn--48 abtn--outline abtn--red" disabled={busyId !== null || unconfirmed.has(row.id)} onClick={() => void decide(row, false)}>
                 {appText("Переснять", "Яңынан төшөрөргә")}
               </button>
             </div>
@@ -235,6 +338,11 @@ export default function AdminCarPhotoScreen() {
         ))}
 
       {note && <p className="dl-hint" role="status">{note}</p>}
+      {state === "ready" && unconfirmed.size > 0 && (
+        <button type="button" className="btn-soft" onClick={() => void load()} disabled={busyId !== null}>
+          {appText("Проверить очередь", "Сиратты тикшерергә")}
+        </button>
+      )}
       </div>
     </>
   );
