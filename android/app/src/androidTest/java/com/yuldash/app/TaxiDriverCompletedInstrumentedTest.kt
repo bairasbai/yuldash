@@ -13,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.ui.theme.YuldashTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,10 +43,13 @@ class TaxiDriverCompletedInstrumentedTest {
 
     @Test
     fun completed_submitsPassengerRatingAndKeepsRecoveryActions() {
-        render()
+        render(onRating = { stars, tags ->
+            assertEquals(5, stars)
+            assertEquals("polite", tags)
+        })
 
-        composeRule.onNodeWithContentDescription("5 звёзд").performClick()
-        composeRule.onNodeWithText("Вежливо").performClick()
+        composeRule.onNodeWithContentDescription("5 звёзд").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Вежливо").performScrollTo().assertIsDisplayed().performClick()
         // Кнопка живёт в прокручиваемой карточке над фиксированными действиями.
         // Скроллим до реальной видимой позиции, чтобы тест нажимал так же, как водитель.
         composeRule.onNodeWithText("Отправить оценку").performScrollTo().assertIsDisplayed().performClick()
@@ -84,7 +88,12 @@ class TaxiDriverCompletedInstrumentedTest {
         composeRule.onNodeWithText("620 ₽").performScrollTo().assertIsDisplayed()
     }
 
-    private fun render(language: AppLanguage = AppLanguage.Ru, dark: Boolean = false, guest: Boolean = false) {
+    private fun render(
+        language: AppLanguage = AppLanguage.Ru,
+        dark: Boolean = false,
+        guest: Boolean = false,
+        onRating: (Int, String) -> Unit = { _, _ -> },
+    ) {
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
                 YuldashTheme(darkTheme = dark) {
@@ -93,7 +102,11 @@ class TaxiDriverCompletedInstrumentedTest {
                         onReturnToLine = {},
                         onShiftFinished = {},
                         onOpenReceipt = {},
-                        rateOrder = { _, _, _ -> check(!guest); Result.success(Unit) },
+                        rateOrder = { _, stars, tags ->
+                            check(!guest)
+                            onRating(stars, tags)
+                            Result.success(Unit)
+                        },
                         finishShift = { Result.success(Unit) },
                     )
                 }
