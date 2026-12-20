@@ -9,7 +9,7 @@
 //  в одной строке с датой, «кто → на кого», текст, кнопки разбора, меры.
 //  Фильтр по статусу есть только в вебе — оставлен рядом чипами.
 // ================================================================
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
@@ -69,7 +69,7 @@ function AdminReportsForSession({ generation }: { generation: string }) {
   const activeRead = useRef<AbortController | null>(null);
   const mounted = useRef(true);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
@@ -103,6 +103,7 @@ function AdminReportsForSession({ generation }: { generation: string }) {
 
   const visible = result?.query === query ? result : null;
   const reports = visible?.reports;
+  const isCurrentCard = () => mounted.current && selected.current === query && generation === getSessionGeneration();
 
   return (
     <>
@@ -136,13 +137,15 @@ function AdminReportsForSession({ generation }: { generation: string }) {
           />
         )}
 
-        {reports?.map((r) => <ReportCard key={r.id} report={r} onDecision={reload} />)}
+        {reports?.map((r) => <ReportCard key={r.id} report={r} onDecision={reload} isCurrent={isCurrentCard} />)}
       </div>
     </>
   );
 }
 
-function ReportCard({ report, onDecision }: { report: AdminReport; onDecision: () => void }) {
+function ReportCard({ report, onDecision, isCurrent }: {
+  report: AdminReport; onDecision: () => void; isCurrent: () => boolean;
+}) {
   const { appText } = useLang();
   const [busy, setBusy] = useState<null | "resolve" | "reject" | "pause" | "unpause">(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,7 +164,7 @@ function ReportCard({ report, onDecision }: { report: AdminReport; onDecision: (
           : [appText("Новая", "Яңы"), "warn"];
 
   async function act(kind: "resolve" | "reject", keepPause = false) {
-    if (busy) return;
+    if (busy || !isCurrent()) return;
     setBusy(kind);
     setError(null);
     try {
@@ -170,37 +173,41 @@ function ReportCard({ report, onDecision }: { report: AdminReport; onDecision: (
         : rejectReport(report.id));
       onDecision();
     } catch (e) {
+      if (!isCurrent()) return;
       setError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара.") // DRAFT
       );
     } finally {
-      setBusy(null);
+      if (isCurrent()) setBusy(null);
     }
   }
 
   async function pause(on: boolean) {
-    if (busy) return;
+    if (busy || !isCurrent()) return;
     setBusy(on ? "pause" : "unpause");
     setError(null);
     setPauseMsg(null);
     try {
       if (on) {
         await qualityPause(report.target_user_id, 72);
+        if (!isCurrent()) return;
         setPauseMsg(appText("Такси на паузе 72 ч (попутка работает).", "Такси 72 сәғ паузала (юлдаш эшләй).")); // DRAFT
       } else {
         await qualityUnpause(report.target_user_id);
+        if (!isCurrent()) return;
         setPauseMsg(appText("Пауза снята.", "Пауза алынды.")); // DRAFT
       }
     } catch (e) {
+      if (!isCurrent()) return;
       setError(
         e instanceof ApiError && e.status === 404
           ? appText("У пользователя нет профиля водителя.", "Ҡулланыусының йөрөтөүсе профиле юҡ.") // DRAFT
           : appText("Не получилось изменить паузу.", "Паузаны үҙгәртеп булманы.") // DRAFT
       );
     } finally {
-      setBusy(null);
+      if (isCurrent()) setBusy(null);
     }
   }
 
