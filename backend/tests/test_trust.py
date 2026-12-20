@@ -5,12 +5,17 @@
 с таймстампом, приватность (чужой уровень/инвайты/согласия не течёт — IDOR)."""
 import uuid
 
-from sqlmodel import Session
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import event
+from sqlalchemy.pool import QueuePool
+from sqlmodel import Session, create_engine, select
 
 from app.db import engine
-from app.models import User, UserRole
+from app.models import InviteCode, User, UserRole
+from app.routers import trust
 from app.security import make_token
-from app.trust_service import MAX_INVITES_PER_USER
+from app.trust_service import INVITE_CODE_USES, MAX_INVITES_PER_USER
 
 
 _n = {"i": 0}
@@ -133,6 +138,53 @@ def test_invite_quota(client):
     for _ in range(MAX_INVITES_PER_USER):
         assert client.post("/invites", headers=u["auth"]).status_code == 200
     assert client.post("/invites", headers=u["auth"]).status_code == 400   # запас исчерпан
+
+
+def test_concurrent_invite_requests_share_the_last_slot(monkeypatch):
+    owner = User(id=1, phone="synthetic-invite-owner")
+    codes = iter(("OTHER2", "FIRST2"))
+    monkeypatch.setattr(trust, "can_invite", lambda *_, **__: True)
+    monkeypatch.setattr(trust, "gen_referral_code", lambda: next(codes))
+    isolated = create_engine(
+        "sqlite:///file:last_invite_slot?mode=memory&cache=shared&uri=true",
+        poolclass=QueuePool,
+    )
+    try:
+        User.__table__.create(isolated)
+        InviteCode.__table__.create(isolated)
+        with Session(isolated, expire_on_commit=False) as session:
+            session.add(owner)
+            session.commit()
+            session.add_all(InviteCode(code=f"SEEDED{i}", owner_id=owner.id)
+                            for i in range(MAX_INVITES_PER_USER - 1))
+            session.commit()
+        with Session(isolated) as session:
+            original_connection = session.connection()
+            first_result = None
+
+            @event.listens_for(isolated, "before_cursor_execute")
+            def issue_first_invite(conn, cursor, statement, parameters, context, executemany):
+                nonlocal first_result
+                if conn is original_connection and context.isinsert:
+                    # The second request has started, but the first writes its invitation first.
+                    with Session(isolated) as first_session:
+                        first_result = trust.create_invite(owner, first_session)
+
+            with pytest.raises(HTTPException) as error:
+                trust.create_invite(owner, session)
+            assert error.value.status_code == 400
+            assert error.value.detail == {"ru": "Закончились приглашения", "ba": "Саҡырыуҙар бөттө"}
+            assert first_result is not None
+            assert first_result.code == "FIRST2"
+            assert first_result.uses_left == INVITE_CODE_USES
+            assert first_result.created_at
+
+        with Session(isolated) as session:
+            actual = session.exec(select(InviteCode.code).where(InviteCode.owner_id == owner.id)).all()
+            assert len(actual) == MAX_INVITES_PER_USER
+            assert "FIRST2" in actual and "OTHER2" not in actual
+    finally:
+        isolated.dispose()
 
 
 def test_invites_mine_is_private(client):
