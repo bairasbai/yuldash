@@ -6498,6 +6498,11 @@ internal fun InstantOfferOverlay(
                             style = CanonCaption,
                             color = if (canAccept) CanonMutedStrong else CanonRed,
                         )
+                        val stopCount = order.stops.size
+                        if (stopCount > 0) Text(
+                            appText("Остановки по пути: $stopCount", "Юлдағы туҡталыштар: $stopCount"),
+                            style = CanonCaption, color = CanonMutedStrong,
+                        )
                     }
                     InstantOfferTimer(secondsLeft, timerProgress, canAccept)
                 }
