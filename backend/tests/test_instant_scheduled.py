@@ -3,7 +3,11 @@
 активация (ручная и ленивая при GET), запрет прошлого/слишком далёкого времени."""
 from datetime import timedelta
 
-from sqlmodel import Session
+import pytest
+from sqlmodel import Session, select
+
+from app import instant_service as isv, pricing, taxi_worker
+from app.config import settings
 
 from app.db import engine
 from app.models import InstantOrder, InstantOrderStatus as S
@@ -95,3 +99,124 @@ def test_lazy_activation_when_due(client, user_factory):
     assert o["id"] not in [x["id"] for x in resp["scheduled"]]
     with Session(engine) as s:
         assert s.get(InstantOrder, o["id"]).status != S.scheduled
+
+
+_ROUTE_POINTS = [(52.64, 58.41), (52.68, 58.54)]
+_ROUTE_LEGS = {
+    (ORIG, DEST): (46.0, 34.0),
+    (ORIG, _ROUTE_POINTS[0]): (9.0, 11.0),
+    (_ROUTE_POINTS[0], _ROUTE_POINTS[1]): (30.0, 22.0),
+    (_ROUTE_POINTS[1], DEST): (13.0, 16.0),
+    (ORIG, _ROUTE_POINTS[1]): (10.0, 12.0),
+    (_ROUTE_POINTS[1], _ROUTE_POINTS[0]): (31.0, 23.0),
+    (_ROUTE_POINTS[0], DEST): (16.0, 22.0),
+}
+
+
+@pytest.fixture
+def scheduled_market(monkeypatch):
+    """Синтетическая дорога и спрос, штатные тарифы и запись заказа в БД."""
+    market = {"demand": 1.0, "legs": [], "matches": []}
+    offer = isv.try_offer_next
+
+    def route(frm, to):
+        leg = (tuple(frm), tuple(to))
+        market["legs"].append(leg)
+        return pricing.RouteMetrics(*_ROUTE_LEGS[leg])
+
+    def observe_offer(session, order, *args, **kwargs):
+        market["matches"].append(order.id)
+        return offer(session, order, *args, **kwargs)
+
+    monkeypatch.setattr(pricing, "route_metrics", route)
+    monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    monkeypatch.setattr(isv, "night_k_for", lambda *_: 1.0)
+    monkeypatch.setattr(isv, "surge_k_for", lambda *_: market["demand"])
+    monkeypatch.setattr(isv, "_redis", lambda: None)
+    monkeypatch.setattr(isv, "try_offer_next", observe_offer)
+    monkeypatch.setattr(settings, "round_trip_discount_percent", 12)
+    monkeypatch.setattr(settings, "scheduled_price_guarantee_percent", 0)
+    return market
+
+
+def _trigger_activation(client, pax, order_id, via):
+    if via == "post":
+        response = client.post(f"/instant/scheduled/{order_id}/activate", headers=pax["auth"])
+        assert response.status_code == 200, response.text
+        return response.json()
+    if via == "list":
+        response = client.get("/instant/scheduled", headers=pax["auth"])
+        assert response.status_code == 200, response.text
+        return next(o for o in response.json()["activated"] if o["id"] == order_id)
+    with Session(engine) as session:
+        assert order_id in taxi_worker.activate_due_scheduled(session)
+    response = client.get(f"/instant/orders/{order_id}", headers=pax["auth"])
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("via", ["post", "list", "worker"])
+@pytest.mark.parametrize(
+    "point_order,return_wait,activate_demand",
+    [
+        ((), 0, 1.0), ((0, 1), 0, 1.0), ((), 120, 1.0),
+        ((0, 1), 120, 1.0), ((1, 0), 120, 1.0), ((0, 1), 120, 1.3),
+    ],
+    ids=["direct", "stops", "return", "stops-return", "reordered-return", "fresh-demand"],
+)
+def test_scheduled_activation_keeps_route(client, user_factory, scheduled_market,
+                                         via, point_order, return_wait, activate_demand):
+    pax = user_factory("ScheduledRoute")
+    points = [_ROUTE_POINTS[i] for i in point_order]
+    stops = [{"lat": lat, "lng": lng, "text": f"Точка {i + 1}"} for i, (lat, lng) in enumerate(points)]
+    round_trip = return_wait > 0
+    response = _schedule(
+        client, pax, utcnow() + timedelta(hours=1), waypoints=stops,
+        round_trip=round_trip, return_wait_min=return_wait, options=["seat_1_4"],
+    )
+    assert response.status_code == 200, response.text
+    before = response.json()
+    assert before["status"] == "scheduled"
+    order_id = before["id"]
+    nodes = [ORIG, *points, DEST]
+    legs = list(zip(nodes, nodes[1:]))
+    # При круговом рейсе расстояние и ETA остаются проекцией пути туда;
+    # обратная дорога входит именно в цену, а не в подачу.
+    assert before["distance_km"] == sum(_ROUTE_LEGS[leg][0] for leg in legs)
+    assert before["eta_min"] == sum(_ROUTE_LEGS[leg][1] for leg in legs)
+    assert before["options_fee_kop"] > 0
+    assert scheduled_market["legs"] == legs
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        assert order.round_trip is round_trip and order.return_wait_min == return_wait
+        order.scheduled_at = utcnow() - timedelta(seconds=1)
+        session.commit()
+
+    scheduled_market["demand"] = activate_demand
+    scheduled_market["legs"].clear()
+    after = _trigger_activation(client, pax, order_id, via)
+    assert after["id"] == order_id and after["status"] != "scheduled"
+    assert scheduled_market["legs"] == legs
+    for key in ("distance_km", "eta_min", "options_fee_kop", "stops"):
+        assert after[key] == before[key], key
+    if activate_demand == 1.0:
+        assert after["price_estimate"] == before["price_estimate"]
+    else:
+        assert after["surge_k"] == activate_demand
+        assert after["price_estimate"] > before["price_estimate"]
+    # Поля одинаковы при создании, любом запуске и новом чтении активного заказа.
+    fresh = client.get(f"/instant/orders/{order_id}", headers=pax["auth"]).json()
+    for payload in (before, after, fresh):
+        assert payload["round_trip"] is round_trip
+        assert payload["return_wait_min"] == return_wait
+        assert payload["stops"] == [{**stop, "done": False} for stop in stops]
+    # Повтор после состоявшегося запуска ни вручную, ни списком, ни воркером
+    # не пересчитывает заказ и не начинает подбирать водителя заново.
+    assert client.post(f"/instant/scheduled/{order_id}/activate", headers=pax["auth"]).status_code == 409
+    assert order_id not in [o["id"] for o in client.get("/instant/scheduled", headers=pax["auth"]).json()["activated"]]
+    with Session(engine) as session:
+        assert order_id not in taxi_worker.activate_due_scheduled(session)
+        (stored,) = session.exec(select(InstantOrder).where(InstantOrder.passenger_id == pax["id"])).all()
+        assert stored.id == order_id and stored.price_estimate == after["price_estimate"]
+    assert scheduled_market["legs"] == legs
+    assert scheduled_market["matches"] == [order_id]
