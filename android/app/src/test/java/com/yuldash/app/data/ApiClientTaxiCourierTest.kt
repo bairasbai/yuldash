@@ -60,14 +60,14 @@ class ApiClientTaxiCourierTest {
         TripPassStore.init(context)
         val previous = ApiClient.queueSessionGeneration()
         server.enqueue(json("""{"id":41,"role":"passenger","status":"expired"}"""))
-        val delivery = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).getOrThrow()
+        val delivery = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).getOrThrow()
         assertEquals(1, prefs.all.size)
         server.enqueue(json("{}"))
         ApiClient.logout()
         assertTrue(prefs.all.isEmpty())
         awaitOfflineWriteSnapshotReset02()
         ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
-        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, expectedGeneration = previous).isFailure)
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000, expectedGeneration = previous).isFailure)
         delivery.acknowledge()
         assertTrue(prefs.all.isEmpty())
     }
@@ -78,9 +78,9 @@ class ApiClientTaxiCourierTest {
         server.enqueue(MockResponse().setResponseCode(503))
         server.enqueue(json(result))
         server.enqueue(json("""{"id":42,"role":"passenger","status":"accepted"}"""))
-        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).isFailure)
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).isFailure)
         val sent = server.takeRequest()
-        assertEquals("/instant/orders/attempt/v1", sent.path)
+        assertEquals("/instant/orders/attempt/v2", sent.path)
         val key = JSONObject(sent.body.readUtf8()).getString("request_key")
         assertEquals(4, java.util.UUID.fromString(key).version())
         fun verifyClose() {
@@ -112,7 +112,7 @@ class ApiClientTaxiCourierTest {
         val generation = ApiClient.queueSessionGeneration()
         fun expired(id: Int) = json("""{"id":$id,"status":"expired","role":"passenger"}""")
         server.enqueue(expired(41))
-        val first = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).getOrThrow()
+        val first = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).getOrThrow()
         val original = JSONObject(server.takeRequest().body.readUtf8()).getString("request_key")
         suspend fun recover(id: Int, key: String): TaxiOrderAttempt.Delivery {
             server.enqueue(json("""{"status":"committed","order_id":$id}"""))
@@ -139,7 +139,7 @@ class ApiClientTaxiCourierTest {
         assertTrue(boot.isCancelled)
         recover(41, original).acknowledge()
         server.enqueue(expired(42))
-        ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).getOrThrow()
+        ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).getOrThrow()
         val next = JSONObject(server.takeRequest().body.readUtf8()).getString("request_key")
         assertTrue(original != next)
         first.acknowledge()
@@ -151,7 +151,7 @@ class ApiClientTaxiCourierTest {
     fun unresolvedTaxiAttempt_survivesAccountChange_andClosedDoesNotSubmitAgain() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(503))
         server.enqueue(MockResponse().setResponseCode(503))
-        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).isFailure)
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).isFailure)
         val key = JSONObject(server.takeRequest().body.readUtf8()).getString("request_key")
         assertEquals("/instant/orders/close-attempt/v1", server.takeRequest().path)
         ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
@@ -160,7 +160,7 @@ class ApiClientTaxiCourierTest {
         assertEquals("/instant/orders/mine", server.takeRequest().requestUrl!!.encodedPath)
         ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
         server.enqueue(json("""{"status":"closed","order_id":null}"""))
-        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).isFailure)
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).isFailure)
         val close = server.takeRequest()
         assertEquals("/instant/orders/close-attempt/v1", close.path)
         assertEquals(key, JSONObject(close.body.readUtf8()).getString("request_key"))
@@ -232,17 +232,59 @@ class ApiClientTaxiCourierTest {
     // ---------------------------- Такси: заказ ----------------------------
 
     @Test
+    fun consentBindsOwnerProposalAndExactAmountAndDoesNotReplay() = runBlocking {
+        val generation = ApiClient.queueSessionGeneration()
+        val jsonOrder = JSONObject("""{"id":71,"role":"passenger","status":"offered","price_consent":{
+            "id":"one","reason":"pickup","previous_kop":21000,"total_kop":24550}}""")
+        val order = jsonOrder.toInstantOrderDto()
+        assertEquals(TaxiPriceConsent("one", "pickup", 21000, 24550), order.priceConsent)
+        assertTrue(confirmTaxiPrice(order.copy(passengerId = 22), generation).isFailure)
+        assertTrue(confirmTaxiPrice(order.copy(status = "accepted"), generation).isFailure)
+        assertTrue(confirmTaxiPrice(order, generation - 1).isFailure)
+        assertEquals(0, server.requestCount)
+        jsonOrder.getJSONObject("price_consent").put("id", "two").put("total_kop", 25000)
+        server.enqueue(json(jsonOrder.toString()))
+        val updated = confirmTaxiPrice(order, generation).getOrThrow()
+        assertEquals("two", updated.priceConsent?.id)
+        val sent = server.takeRequest()
+        assertEquals("POST", sent.method)
+        assertEquals("/instant/orders/71/price-consent", sent.path)
+        val body = JSONObject(sent.body.readUtf8())
+        assertEquals("one", body.getString("proposal_id"))
+        assertEquals(24550, body.getInt("max_price_kop"))
+        server.enqueue(json("{}").setResponseCode(401))
+        assertTrue(confirmTaxiPrice(updated, generation).isFailure)
+        assertEquals(2, server.requestCount)
+        jsonOrder.getJSONObject("price_consent").put("total_kop", 25000.5)
+        assertNull(jsonOrder.toInstantOrderDto().priceConsent)
+        val driver = jsonOrder.put("role", "driver").put("price_consent_waiting", true).toInstantOrderDto()
+        assertTrue(driver.priceConsentWaiting)
+        assertNull(driver.priceConsent)
+    }
+
+    @Test
+    fun discountedQuoteIsBoundToTheOpenSelectedClass() = runBlocking {
+        server.enqueue(json("""{"price":300,"category":"comfort","price_with_discount":240,"promo_discount_kop":6000,
+            "options":[{"category":"comfort","price":300,"open":true}]}"""))
+        val quote = ApiClient.instantEstimate(52.5, 58.3, 52.6, 58.4, category = "comfort").getOrThrow()
+        assertEquals(24000, quote.visiblePriceKop("comfort"))
+        assertNull(quote.visiblePriceKop("standard"))
+        assertNull(quote.copy(options = listOf(quote.options.single().copy(open = false))).visiblePriceKop("comfort"))
+    }
+
+    @Test
     fun createInstantOrder_sendsCommentAndEntrance() = runBlocking {
         server.enqueue(json("""{"id":7,"status":"searching","role":"passenger"}"""))
         ApiClient.createInstantOrder(
-            52.5, 58.3, 52.6, 58.4,
+            52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000,
             fromText = "Ленина 12", toText = "Вокзал",
             comment = "за магазином, синие ворота", entrance = "2 подъезд",
         ).getOrThrow()
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
-        assertEquals("/instant/orders/attempt/v1", recorded.path)
+        assertEquals("/instant/orders/attempt/v2", recorded.path)
         val body = recorded.body.readUtf8()
+        assertEquals(25000, org.json.JSONObject(body).getInt("max_price_kop"))
         // В селе адрес «Ленина 12» без ориентира бесполезен — комментарий обязан доехать до водителя.
         assertTrue(body.contains("за магазином, синие ворота"))
         assertTrue(body.contains("2 подъезд"))
@@ -252,7 +294,7 @@ class ApiClientTaxiCourierTest {
     @Test
     fun createInstantOrder_skipsEmptyOptionalFields() = runBlocking {
         server.enqueue(json("""{"id":8,"status":"searching","role":"passenger"}"""))
-        ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4).getOrThrow()
+        ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).getOrThrow()
         val body = server.takeRequest().body.readUtf8()
         assertTrue(!body.contains("comment"))
         assertTrue(!body.contains("entrance"))

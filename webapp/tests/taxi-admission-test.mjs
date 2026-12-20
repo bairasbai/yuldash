@@ -282,6 +282,29 @@ for (const [id, status] of [[92, 403], [92, 409], [91, 410], [92, 503]]) {
   });
 }
 
+await check("согласие с новой ценой оставляет отказ и требует повторного нажатия водителя", async f => {
+  const poll = prepareOffers(f);
+  const offer = { id: 91, offer_expires_at: "2031-01-01T00:00:10Z" };
+  f.fetchDriverOffer = async () => ({ offer });
+  let calls = 0;
+  f.acceptOrder = async () => {
+    calls++;
+    throw Object.assign(new DriverApiError(409, "Цена"), { code: "price_consent_required" });
+  };
+  await settle(TaxiDrive);
+  assert.equal(await component("OfferOverlay").props.onAccept(), "retry");
+  await settle(TaxiDrive);
+  const pending = component("OfferOverlay").props;
+  assert.equal(pending.order.price_consent_waiting, true);
+  assert.equal(typeof pending.onSkip, "function");
+  await pending.onAccept();
+  poll();
+  await settle(TaxiDrive);
+  assert.equal(calls, 1);
+  await component("OfferOverlay").props.onAccept();
+  assert.equal(calls, 2);
+});
+
 await check("пустой опрос до ответа не скрывает причину отказа текущего заказа", async f => {
   const poll = prepareOffers(f);
   f.fetchDriverOffer = async () => ({ offer: { id: 91, offer_expires_at: "2031-01-01T00:00:10Z" } });

@@ -94,7 +94,7 @@ class AuditDelta08ScheduledPayloadTest {
                         }
                         response
                     }
-                    request.method == "POST" && path == "/instant/schedule" -> {
+                    request.method == "POST" && path == "/instant/scheduled/v2" -> {
                         val body = request.body.readUtf8()
                         scheduleBodies += body
                         json(
@@ -238,6 +238,7 @@ class AuditDelta08ScheduledPayloadTest {
         expect("entrance", "Подъезд 3, этаж 2")
         expect("for_name", "Айгуль")
         expect("for_phone", "+79991234567")
+        expect("max_price_kop", 90000)
         expect("women_only", true)
         expect("payment_method", PayMethods.SBP)
         expect("round_trip", true)

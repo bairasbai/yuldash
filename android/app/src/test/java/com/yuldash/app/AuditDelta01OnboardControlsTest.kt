@@ -5,6 +5,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONObject
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -36,10 +40,13 @@ class AuditDelta01OnboardControlsTest {
     @get:Rule
     val compose = createComposeRule()
     private lateinit var server: MockWebServer
+    private val askedAt = "2026-10-10T11:11:12.123456"
     private val navigatorIntents = CopyOnWriteArrayList<Intent>()
 
     @Before fun setupNetwork() {
         ApiClient.resetForTest()
+        ApiClient.init(ApplicationProvider.getApplicationContext<android.content.Context>())
+        ApiClient.saveToken("header.eyJzdWIiOiIyIn0.signature")
         ApiClient.testTimeoutMs = 1000
         server = MockWebServer()
         server.start()
@@ -119,7 +126,8 @@ class AuditDelta01OnboardControlsTest {
 
     @Test fun `accept destination reads authoritative order envelope`() = runBlocking {
         server.enqueue(acceptedResponse())
-        val accepted = ApiClient.acceptDestination(7001).getOrThrow()
+        val accepted = ApiClient.acceptDestination(7001, askedAt).getOrThrow()
+        assertEquals(askedAt, JSONObject(server.takeRequest().body.readUtf8()).getString("asked_at"))
         assertEquals(7001, accepted.id)
         assertEquals(55.75, accepted.toLat, 0.000001)
         assertEquals(37.61, accepted.toLng, 0.000001)
@@ -127,16 +135,35 @@ class AuditDelta01OnboardControlsTest {
 
     @Test fun `onboard acceptance navigates to accepted new destination`() {
         server.enqueue(acceptedResponse())
-        show(order().copy(pendingToText = "Новый адрес", pendingPrice = 900, pendingReason = "zone"))
+        show(order().copy(pendingToText = "Новый адрес", pendingPrice = 900, pendingReason = "zone", pendingAskedAt = askedAt))
         compose.onNodeWithText("Согласен").performScrollTo().performClick()
         compose.waitUntil(10000) { navigatorIntents.isNotEmpty() }
-        assertEquals("/instant/orders/7001/destination/accept", server.takeRequest().path)
+        val sent = server.takeRequest()
+        assertEquals("/instant/orders/7001/destination/accept", sent.path)
+        assertEquals(askedAt, JSONObject(sent.body.readUtf8()).getString("asked_at"))
         assertEquals("yandexnavi://build_route_on_map?lat_to=55.75&lon_to=37.61", navigatorIntents.single().dataString)
+    }
+
+    @Test fun `unversioned proposal waits for a fresh snapshot`() {
+        show(order().copy(pendingToText = "Пункт В", pendingPrice = 900, pendingReason = "zone"))
+        compose.onNodeWithText("Согласен").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Не смогу").assertIsNotEnabled()
+        assertReachable("Ждём обновления маршрута")
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun `accept rejects blank version and never replays after unauthorized`() = runBlocking {
+        assertTrue(ApiClient.acceptDestination(7001, " ").isFailure)
+        assertEquals(0, server.requestCount)
+        server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
+        server.enqueue(acceptedResponse())
+        assertTrue(ApiClient.acceptDestination(7001, askedAt).isFailure)
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun `failed acceptance does not launch navigator`() {
         server.enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":"Нечего подтверждать"}"""))
-        show(order().copy(pendingToText = "Новый адрес", pendingPrice = 900, pendingReason = "zone"))
+        show(order().copy(pendingToText = "Новый адрес", pendingPrice = 900, pendingReason = "zone", pendingAskedAt = askedAt))
         compose.onNodeWithText("Согласен").performScrollTo().performClick()
         compose.waitUntil(10000) { server.requestCount == 1 }
         // Flush the real HTTP response and UI coroutine, then inspect captured ACTION_VIEW intents.
@@ -149,6 +176,7 @@ class AuditDelta01OnboardControlsTest {
         show(
             order().copy(
                 pendingToText = "Новое направление",
+                pendingAskedAt = askedAt,
                 pendingPrice = 900,
                 pendingReason = "zone",
             ),
@@ -156,6 +184,8 @@ class AuditDelta01OnboardControlsTest {
 
         assertReachable("Согласен")
         assertReachable("Не смогу")
+        compose.onNodeWithText("Согласен").assertIsEnabled()
+        compose.onNodeWithText("Не смогу").assertIsEnabled()
     }
 
     @Test

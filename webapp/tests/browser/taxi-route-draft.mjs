@@ -40,7 +40,8 @@ try {
       }
       if(path.startsWith("/instant/orders")&&r.request().method()==="POST"){
         orders.push(path);
-        if(path==="/instant/orders/attempt/v1")return r.fulfill({json:{
+        if(path==="/instant/orders/attempt/v2")assert.equal(r.request().postDataJSON().max_price_kop,31200);
+        if(path==="/instant/orders/attempt/v2")return r.fulfill({json:{
           id:74,passenger_id:19,role:"passenger",status:"cancelled",cancel_by:"passenger",
           from_text:"Альфа",to_text:"Бета",price_estimate:312,cancel_fee_kop:0,
         }});
@@ -126,7 +127,7 @@ try {
     await toggle.waitFor();
     assert.equal(await toggle.isChecked(),false);
     assert.equal(await page.locator(".taxi-route__chosen").filter({hasText:"Бета"}).count(),0);
-    assert.deepEqual(orders,["/instant/orders/attempt/v1"]);
+    assert.deepEqual(orders,["/instant/orders/attempt/v2"]);
     const saved=await page.evaluate(k=>localStorage.getItem(k),key);
     if(theme==="light")assert.equal(saved,null);
     else assert.equal(JSON.parse(saved).data.to.text,"Гамма");

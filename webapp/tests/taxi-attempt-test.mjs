@@ -18,26 +18,28 @@ const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAtte
     export const isAccountSession = o => o === h.owner;
     export async function apiPost(path, body, opts) {
       h.calls.push([path, body, opts]);
-      return path.endsWith("/attempt/v1") ? h.create() : h.close();
+      return path.endsWith("/attempt/v2") ? h.create() : h.close();
     }
     export async function apiGet(path, opts) {
       h.calls.push([path, null, opts]); return h.get();
     }
   `]]);
-const payload = { comment: "private" };
+const payload = { max_price_kop: 30000, comment: "private" };
 const created = { role: "passenger", id: 8, status: "expired" };
 const lost = () => { throw Error("offline"); };
 h.create = () => {
   const [key] = store.values();
   assert.match(key, /^[0-9a-f-]{14}4[0-9a-f-]{21}$/);
   assert.equal(calls.at(-1)[1].request_key, key);
+  assert.equal(calls.at(-1)[1].max_price_kop, 30000);
+  assert.equal(calls.at(-1)[2].oneShot, true);
   return lost();
 };
 h.close = lost;
 await assert.rejects(createInstantOrder(payload), TaxiAttemptUnknown);
 assert.equal(store.size, 1);
 const [key] = store.values();
-assert.deepEqual(calls.map(([path]) => path), ["/instant/orders/attempt/v1", "/instant/orders/close-attempt/v1"]);
+assert.deepEqual(calls.map(([path]) => path), ["/instant/orders/attempt/v2", "/instant/orders/close-attempt/v1"]);
 assert.deepEqual(calls[1][1], { request_key: key });
 h.owner = { generation: "other", userId: 9 };
 assert.equal(pendingTaxiAttempt(), null);
@@ -58,7 +60,7 @@ acknowledgeTaxiAttempt({ ...created });
 assert.equal(store.size, 1);
 acknowledgeTaxiAttempt(created);
 assert.equal(store.size, 0);
-assert.equal(calls.filter(([path]) => path.endsWith("/attempt/v1")).length, 1);
+assert.equal(calls.filter(([path]) => path.endsWith("/attempt/v2")).length, 1);
 console.log("✓ Потеря ответа, повтор, чужой заказ и восстановление завершённого поиска");
 
 h.close = () => ({ status: "closed", order_id: null });
@@ -78,3 +80,18 @@ await assert.rejects(createInstantOrder(payload), TaxiAttemptUnknown);
 assert.equal(calls.length, before + 1);
 assert.equal(store.size, 1);
 console.log("✓ Закрытие попытки и смена сессии не отправляют новый заказ");
+
+const commands = await load(
+  'export { createScheduledOrder, activateScheduled, acceptOrder } from "./src/api/instant";',
+  [[/^\.\/client$/, `
+    export const apiPost = (path, body, opts) => ({ path, body, opts });
+    export const apiGet = () => {}, apiCommand = () => {};
+    export const getAccountSession = () => null, isAccountSession = () => false;
+  `]]);
+const scheduled = commands.createScheduledOrder({ ...payload, scheduled_at: "2030-01-01T11:00:00Z" });
+assert.equal(scheduled.path, "/instant/scheduled/v2");
+assert.equal(scheduled.body.max_price_kop, 30000);
+for (const command of [scheduled, commands.activateScheduled(7), commands.acceptOrder(7)]) {
+  assert.equal(command.opts.oneShot, true, command.path);
+}
+console.log("✓ Предзаказ, активация и принятие отключают повтор после 401");

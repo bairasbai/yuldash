@@ -21,6 +21,10 @@ internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     id = optInt("id"),
     status = optString("status"),
     role = optString("role"),
+    priceConsent = if (opt("role") == "passenger") optJSONObject("price_consent")?.toTaxiConsent() else null,
+    priceConsentWaiting = opt("price_consent_waiting") == true,
+    priceConsentApprovedKop = (opt("price_consent_approved_kop") as? Int)
+        ?.takeIf { it >= 0 && opt("role") == "passenger" },
     fromLat = optDouble("from_lat", 0.0),
     fromLng = optDouble("from_lng", 0.0),
     toLat = optDouble("to_lat", 0.0),

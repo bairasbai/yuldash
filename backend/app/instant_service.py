@@ -31,7 +31,7 @@ from . import compensation as comp_mod
 from . import class_rollout
 from . import pricing
 from .livepos import livepos_get
-from . import promo_ride
+from . import promo_ride, taxi_consent
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
     InstantOrderStatus as S, Notification, OfferDecline, Tariff, TripShare, TrustedContact, User,
@@ -130,12 +130,18 @@ def _remember_track_point(r, driver_id: int) -> None:
         return
 
 
-def presence_alive(r, driver_id: int) -> bool:
-    """heartbeat ещё жив? (защита от «залипших» в GEO координат без свежего пинга)."""
+def _read_presence_heartbeat(r, driver_id: int) -> Optional[bool]:
+    """False — пинг истёк, None — Redis не подтвердил его состояние."""
     try:
-        return bool(r.exists(f"presence:hb:{driver_id}"))
+        count = r.exists(f"presence:hb:{driver_id}")
+        return bool(count) if count in (0, 1) else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def presence_alive(r, driver_id: int) -> bool:
+    """В поиск допускаем только водителей с подтверждённым свежим пингом."""
+    return _read_presence_heartbeat(r, driver_id) is True
 
 
 def presence_offline(driver_id: int) -> None:
@@ -340,21 +346,25 @@ def pay_method_label(method: str) -> tuple[str, str]:
 SURGE_STEPS = ((3.0, 1.5), (2.0, 1.3), (1.5, 1.2), (1.0, 1.1))
 
 
-def _surge_supply(r, lat: float, lng: float) -> int:
-    """Живые водители «на линии» в радиусе города заказа (Redis GEO + heartbeat)."""
+def _surge_supply(r, lat: float, lng: float) -> Optional[int]:
+    """Число живых водителей рядом; None — данных недостаточно для наценки."""
     try:
         found = r.geosearch(PRESENCE_KEY, longitude=lng, latitude=lat,
                             radius=settings.surge_radius_km, unit="km")
     except Exception:  # noqa: BLE001 — сбой GEO → предложение неизвестно
-        return 0
+        return None
+    if not isinstance(found, (list, tuple)):
+        return None
     alive = 0
     for member in found:
         try:
             did = _member_driver_id(member)
-        except (ValueError, IndexError, AttributeError):
-            continue
-        if presence_alive(r, did):
-            alive += 1
+        except (ValueError, IndexError, TypeError, AttributeError):
+            return None
+        heartbeat = _read_presence_heartbeat(r, did)
+        if heartbeat is None:
+            return None
+        alive += int(heartbeat)
     return alive
 
 
@@ -385,7 +395,10 @@ def surge_k_for(session: Session, lat: float, lng: float) -> float:
     demand = _surge_demand(session, lat, lng)
     if demand <= 0:
         return 1.0
-    ratio = demand / max(_surge_supply(r, lat, lng), 1)
+    supply = _surge_supply(r, lat, lng)
+    if supply is None:
+        return 1.0
+    ratio = demand / max(supply, 1)
     for threshold, k in SURGE_STEPS:
         if ratio >= threshold:
             return min(k, settings.surge_max_k)
@@ -730,9 +743,9 @@ def driver_straight_km(driver_id: int, lat: float, lng: float) -> Optional[float
 
     Нужно в момент accept: заказ создавался, когда рядом не было никого, и настоящую дорогу
     к пассажиру мы узнаём только от того, кто согласился ехать. Нет Redis или водитель молчит
-    → None, и строка остаётся нулевой: брать деньги «на всякий случай» нельзя.
+    → None. Не подтверждаем неизвестную подачу до свежей точки.
     """
-    pos = driver_position(driver_id)
+    pos = driver_position(driver_id, require_heartbeat=True)
     if pos is None:
         return None
     return haversine_km(lat, lng, pos[0], pos[1])
@@ -781,7 +794,7 @@ def _approaching(driver_id: int, lat: float, lng: float,
     r = _redis()
     if r is None:
         return False
-    now_pos = now_pos or driver_position(driver_id)
+    now_pos = now_pos or driver_position(driver_id, require_heartbeat=True)
     if now_pos is None:
         return False
     try:
@@ -801,7 +814,7 @@ def _approaching(driver_id: int, lat: float, lng: float,
 
 
 def pickup_enroute(session: Session, driver_id: Optional[int],
-                   lat: float, lng: float) -> bool:
+                   lat: float, lng: float, *, now_pos: Optional[tuple[float, float]] = None) -> bool:
     """Водителю и так по пути в эту сторону? Тогда подача для пассажира дешевле.
 
     Идея Александра (2026-08-23): компенсация платит за бензин, который водитель сожжёт РАДИ
@@ -825,10 +838,13 @@ def pickup_enroute(session: Session, driver_id: Optional[int],
     profile = session.exec(
         select(DriverProfile).where(DriverProfile.user_id == int(driver_id))
     ).first()
-    now_pos = driver_position(driver_id)
+    if now_pos is None:
+        now_pos = driver_position(driver_id, require_heartbeat=True)
+    if now_pos is None:
+        return False
 
     base_kind = (getattr(profile, "work_zone", "") or "").strip() if profile else ""
-    if profile is not None and base_kind in ("city", "district") and now_pos is not None:
+    if profile is not None and base_kind in ("city", "district"):
         pickup_area = geo.area_at(session, lat, lng)
         driver_area = geo.area_at(session, now_pos[0], now_pos[1])
         # `same_area` намеренно не режет неизвестную точку (fail-open) — для подбора это
@@ -1121,7 +1137,8 @@ def round_trip_price(one_way: int, zone: str) -> int:
     back = one_way * (1 - settings.round_trip_discount_percent / 100.0)
     return round_to_10(one_way + back)
 def _floor_at_zone_edge(session: Session, zone: str, category: str,
-                        eta_min: float, dist_km: float, surge: float) -> int:
+                        eta_min: float, dist_km: float, surge: float, *,
+                        city_tariffs: dict[str, Tariff] | None = None) -> int:
     """Пол цены для межгорода: столько же, сколько стоила бы поездка ровно до границы зон.
 
     Зачем (аудит 2026-08-08, волна 167). Тарифы у зон разные: город берёт больше за километр
@@ -1144,7 +1161,8 @@ def _floor_at_zone_edge(session: Session, zone: str, category: str,
     край = float(settings.instant_intercity_km)
     if dist_km <= край:
         return 0
-    городской = active_tariff(session, "city", category)
+    городской = (active_tariff(session, "city", category) if city_tariffs is None
+                 else city_tariffs.get(category, next(iter(city_tariffs.values()), None)))
     if not городской:
         return 0
     # Время на границе оцениваем пропорционально: маршрут тот же, просто короче.
@@ -1403,7 +1421,7 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     place = class_rollout.place_at(session, frm[0], frm[1])
     opened = class_rollout.open_categories(session, place)
     # Подача считается по классам: у каждой карточки в витрине своё число минут.
-    # Пусто для класса = машин этого класса рядом нет; клиент тогда молчит, а не выдумывает.
+    # Без свободной машины этого класса в выборке не показываем минуты.
     pickup_eta_by_cat = nearby_pickup_eta_by_category(session, frm[0], frm[1])
     options_out = []          # витрина классов (имя `options` занято параметром — опциями салона)
     # Тарифы забираем ОДНИМ запросом, а не по одному на класс.
@@ -1411,34 +1429,43 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     # Оценка цены — самая частая операция в приложении: она пересчитывается каждый раз, когда
     # пассажир двигает точку подачи или назначения по карте. Здесь на каждый из четырёх классов
     # уходил свой запрос к базе, то есть четыре похода вместо одного — на каждое движение пальца.
-    # Классов ровно четыре и растут они редко, зона одна: весь набор влезает в один SELECT,
-    # дальше обычный поиск по словарю.
-    tariffs = {
-        t.category: t
-        for t in session.exec(
-            select(Tariff).where(Tariff.zone == zone, Tariff.active == True)  # noqa: E712
-        ).all()
-    }
+    # На границе межгорода для витрины нужен и городской минимум.
+    zones = (zone, "city") if zone == "intercity" else (zone,)
+    rows = session.exec(
+        select(Tariff).where(Tariff.zone.in_(zones), Tariff.active == True)  # noqa: E712
+    ).all()
+    tariffs = {row.category: row for row in rows if row.zone == zone}
+    city_tariffs = {row.category: row for row in rows if row.zone == "city"}
     for cat in cc.ORDER_CATEGORIES:
         ct = tariffs.get(cat)
         if ct:
             ct_dynamic = total_k(ct, surge, now, pickup=pickup, weather=weather.k)
             cat_ride = _tariff_price(ct, dist_km, eta_min, ct_dynamic)
+            cat_base = _tariff_price(ct, dist_km, eta_min, 1.0)
+            floor = _floor_at_zone_edge(session, zone, cat, eta_min, dist_km, ct_dynamic,
+                                        city_tariffs=city_tariffs)
+            if floor > cat_ride:
+                cat_ride = floor
+                cat_base = max(cat_base, _floor_at_zone_edge(
+                    session, zone, cat, eta_min, dist_km, 1.0, city_tariffs=city_tariffs))
             # Подача у каждого класса своя: у Бизнеса и километр дороже, и порожняк дороже.
             # Считать её один раз по выбранному классу значит показать в витрине цену, которой
             # при переключении класса не будет.
             cat_pickup = pickup_fee_after_enroute(pickup_fee_rub(ct, pickup_straight_km), enroute)
-            cat_winter = winter_road_fee_rub(dist_km, cat_ride, winter_kind)
+            cat_one_way_winter = winter_road_fee_rub(dist_km, cat_ride, winter_kind)
+            cat_full_ride = round_trip_price(cat_ride, zone) if round_trip else cat_ride
+            # Потолок зимней доплаты зависит от полной цены поездки, в том числе обратного плеча.
+            cat_winter = (winter_road_fee_rub(dist_km, cat_full_ride, winter_kind)
+                          if cat_full_ride != cat_ride else cat_one_way_winter)
             options_out.append({
                 "category": cat,
-                "price": ((round_trip_price(cat_ride, zone) if round_trip else cat_ride)
-                          + cat_pickup + options_fee + cat_winter),
-                "one_way_price": cat_ride + cat_pickup + options_fee + cat_winter,
+                "price": cat_full_ride + cat_pickup + options_fee + cat_winter,
+                "one_way_price": cat_ride + cat_pickup + options_fee + cat_one_way_winter,
                 "ride_price": cat_ride,
                 "pickup_fee": cat_pickup,
                 "options_fee": options_fee,
                 "weather_fee": cat_winter,
-                "base_price": _tariff_price(ct, dist_km, eta_min, 1.0),
+                "base_price": cat_base,
                 "dynamic_k": ct_dynamic,
                 "open": cat in opened,
                 # Через сколько подъедет машина ИМЕННО этого класса. None → рядом таких нет.
@@ -1912,6 +1939,7 @@ def apply_destination(session: Session, order: InstantOrder, new_to: tuple, to_t
     # Новый адрес — новое подтверждение. Прошлое «Понял» относилось к прошлому адресу.
     order.destination_ack_at = None
     _clear_pending_destination(order)
+    order.promo_discount_kop = promo_ride.cap_for_price(order.promo_discount_kop, promo_ride.discountable_rub(order))
     session.add(order)
     session.commit()
     session.refresh(order)
@@ -1935,6 +1963,8 @@ def apply_waypoints(session: Session, order: InstantOrder, points: list[dict],
     order.destination_changed_at = now
     # Маршрут изменился — прежнее «Понял» относилось к прежнему маршруту.
     order.destination_ack_at = None
+    _clear_pending_destination(order)
+    order.promo_discount_kop = promo_ride.cap_for_price(order.promo_discount_kop, promo_ride.discountable_rub(order))
     session.add(order)
     session.commit()
     session.refresh(order)
@@ -2284,6 +2314,8 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
         raise herr(400, "Класс пока не работает в этом месте",
                    "Был класс был урында әлегә эшләмәй")
     cats = set(cc.parse_classes(order.fallback_categories or ""))
+    restart_match = False
+    withdrawn_driver = None
     cats.add(cc.category_to_class(cat))
     order.fallback_categories = cc.dump_classes(cats)
     price = _category_price(session, order, cat)
@@ -2304,6 +2336,11 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
         # заказ снова уходит в рассылку и водители видят настоящую сумму. Потерять секунды
         # на повторной рассылке не страшно; узнать после поездки, что заплатят втрое меньше
         # обещанного, — это причина уйти из сервиса навсегда.
+        if order.status == S.offered:
+            restart_match = True
+            withdrawn_driver = order.current_offer_driver_id
+            order.status = S.searching
+            order.searching_at = utcnow()
         order.current_offer_driver_id = None
         order.offer_expires_at = None
     session.add(order)
@@ -2313,8 +2350,10 @@ def add_fallback_category(session: Session, order: InstantOrder, category: str) 
     # скидки по промокоду чиним вслед за ней, только вниз (аудит leaf-1.3, B-2).
     promo_ride.reclamp(session, order)
     session.refresh(order)
-    return {"price": order.price_estimate,
-            "categories": sorted(order_categories(order))}
+    response = {"price": order.price_estimate, "categories": sorted(order_categories(order))}
+    if restart_match:
+        try_offer_next(session, order, withdrawn_driver=withdrawn_driver)
+    return response
 
 
 # ============================ Отмены / ожидание / страйки (волна 2 §5, Модель А) ============================
@@ -2602,31 +2641,36 @@ def _settle_pickup_fee(session: Session, order: InstantOrder, driver_id: int) ->
     остальных случаях сумма уже зафиксирована при создании и трогать её нельзя — цена, которую
     человек видел, нажимая «Заказать», не должна меняться после.
 
-    Позиции нет (Redis молчит, водитель не шлёт координаты) → строка остаётся нулевой.
-    Брать деньги «наверное он далеко» нельзя: это ровно тот случай, когда человек не может
-    ни проверить, ни поспорить.
+    Без свежей позиции оставляем предложение и исходную цену до повтора или истечения срока.
     """
     if not bool(getattr(order, "pickup_pending", False)):
         return {}
     t = session.get(Tariff, order.tariff_id) if order.tariff_id else None
     if not pickup_enabled(t):
         return {"pickup_pending": False}
-    straight_km = driver_straight_km(driver_id, order.from_lat, order.from_lng)
+    position = driver_position(driver_id, require_heartbeat=True)
+    if position is None:
+        raise herr(503, "Не удалось уточнить подачу. Обнови геопозицию и попробуй ещё раз.",
+                   "Машинаның килеү юлын асыҡлап булманы. Урыныңды яңыртып, тағы бер тапҡыр тырышып ҡара.",
+                   code="pickup_position_unavailable")
+    straight_km = haversine_km(*position, order.from_lat, order.from_lng)
     full = pickup_fee_rub(t, straight_km)
     if full <= 0:
         return {"pickup_pending": False}
     # Скидку «по пути» считаем по ТОМУ водителю, который согласился, а не по абстрактной
     # ближайшей машине: заказ и создавался в момент, когда её не было.
-    enroute = pickup_enroute(session, driver_id, order.from_lat, order.from_lng)
+    enroute = pickup_enroute(session, driver_id, order.from_lat, order.from_lng, now_pos=position)
     fee = pickup_fee_after_enroute(full, enroute)
     if fee <= 0:
         return {"pickup_pending": False, "pickup_enroute": enroute}
+    # Меняется только строка подачи; кресло и зимняя дорога уже входят в сохранённый итог.
+    previous_pickup_rub = max(int(order.pickup_fee_kop or 0), 0) // 100
     return {
         "pickup_pending": False,
         "pickup_enroute": enroute,
         "pickup_fee_kop": fee * 100,
         "pickup_km": round(pickup_road_km(straight_km), 2),
-        "price_estimate": order_ride_price(order) + fee,
+        "price_estimate": order.price_estimate - previous_pickup_rub + fee,
     }
 
 
@@ -2641,7 +2685,7 @@ def _stage_pickup_fee_notice(
         return None
     added = added_kop // 100
     km = int(round(float(settlement["pickup_km"])))
-    total = settlement["price_estimate"]
+    total = settlement["price_estimate"] - int(order.promo_discount_kop or 0) // 100
     push = not _notify_storm(session, order.passenger_id, "instant", order.id)
     note = stage_notification(
         session, order.passenger_id, "ride",
@@ -2690,6 +2734,13 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if target == S.accepted:
         values.update(driver_id=user_id, current_offer_driver_id=None, offer_expires_at=None)
         pickup_settlement = _settle_pickup_fee(session, order, user_id)
+        if order.fare_consent is not None:
+            total = pickup_settlement.get("price_estimate", order.price_estimate) * 100 - order.promo_discount_kop
+            if taxi_consent.requires_approval(session, order, total, "pickup"):
+                raise herr(409, "Ждём согласия пассажира на подачу. Затем прими заказ ещё раз.",
+                           "Пассажирҙың ризалығын көтәбеҙ. Шунан заказды ҡабат ҡабул ит.",
+                           code="price_consent_required")
+            values["fare_consent"] = "{}"
         values.update(pickup_settlement)
     if target == S.arriving:
         # «Я на месте»: подача завершена → пошло ожидание (5 мин бесплатно, дальше платно).
@@ -2713,7 +2764,9 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     # Атомарно: сдвигаем статус ТОЛЬКО если он всё ещё source. Иначе гонку проиграли.
     claim = update(InstantOrder).where(InstantOrder.id == order_id, InstantOrder.status == source)
     if target == S.accepted:
-        claim = claim.where(InstantOrder.current_offer_driver_id == user_id,
+        claim = claim.where(InstantOrder.fare_consent == order.fare_consent,
+                            InstantOrder.price_estimate == order.price_estimate,
+                            InstantOrder.current_offer_driver_id == user_id,
                             InstantOrder.offer_expires_at == order.offer_expires_at)
     result = session.execute(claim.values(**values))
     if result.rowcount == 0:
@@ -3194,7 +3247,8 @@ def cancel_for_suspended_passenger(session: Session, order: InstantOrder) -> Ins
     return cancelled
 
 
-def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -> InstantOrder:
+def try_offer_next(session: Session, order: InstantOrder, notify: bool = True,
+                   *, withdrawn_driver: int | None = None) -> InstantOrder:
     """Найти следующего кандидата и отправить ему оффер. Никого/лимит → expired."""
     if order.status != S.searching:
         return order
@@ -3207,6 +3261,8 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True) -
     cands = []
     if r is not None and search_round < settings.instant_max_offers:
         tried = _tried_set(r, order.id)
+        if withdrawn_driver is not None:
+            tried.add(withdrawn_driver)
         cands = candidates(r, session, order, exclude=tried)
     if not cands:
         return _expire_no_drivers(session, order, notify, search_round=search_round,
@@ -3262,6 +3318,9 @@ def scheduled_price_cap_rub(shown_rub: int) -> Optional[int]:
 
 
 def activate_scheduled(session: Session, order: InstantOrder, *,
+                       approved_limit: Optional[int] = None,
+                       manual: bool = False,
+                       background: bool = False,
                        on_started: Optional[Callable[[int], None]] = None) -> InstantOrder:
     """Активация предзаказа «на время»: scheduled → обычный поиск водителя.
     Цену/сурж пересчитываем ЗАНОВО на момент активации (не фиксируем при бронировании —
@@ -3302,9 +3361,35 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
         return order   # остаётся scheduled — ждёт своей очереди
     est = estimate(session, (order.from_lat, order.from_lng),
                    (order.to_lat, order.to_lng), order.category or "standard",
+                   round_trip=bool(order.round_trip),
+                   waypoints=parse_waypoints(order.waypoints_json),
                    # Опции заказа несут деньги (кресло 150 ₽). Пересчёт без них обнулил бы
                    # кресло у предзаказа: человек выбрал его вечером, а к утру оно исчезло.
                    options=cc.parse_options(order.options))
+    if order.round_trip:
+        confirmed = est["round_trip"]
+        if confirmed and settings.taxi_external_pricing_enabled and (settings.yandex_router_key or "").strip():
+            # Цена относится к пути туда. Возврат проверяем отдельно, без старого ответа
+            # из кэша. Геометрическая оценка после отказа или таймаута не подтверждает путь.
+            confirmed = est["route_source"] == "yandex" and pricing.route_metrics(
+                (order.to_lat, order.to_lng), (order.from_lat, order.from_lng), use_cache=False,
+            ).source == "yandex"
+        if not confirmed:
+            if manual:
+                raise herr(409, "Не удалось подтвердить обратную поездку. Поиск не начат. Повтори позже или отмени предзаказ.",
+                           "Кире ҡайтыу сәфәрен раҫлап булманы. Эҙләү башланманы. Һуңыраҡ ҡабатла йәки алдан заказды кире ал.",
+                           code="scheduled_return_unavailable")
+            if background:
+                # Пока заказ scheduled, круг — неудачная попытка построить возврат.
+                # При переходе в searching start_matching обнуляет счётчик атомарно.
+                session.execute(
+                    update(InstantOrder).where(
+                        InstantOrder.id == order.id, InstantOrder.status == S.scheduled,
+                        InstantOrder.round_trip.is_(True), InstantOrder.search_round == order.search_round,
+                    ).values(search_round=InstantOrder.search_round + 1, fare_reviewed_at=utcnow())
+                )
+                session.commit()
+            return order
     # Обещание потолка (по умолчанию выключено, см. scheduled_price_cap_rub). Урезаем ТОЛЬКО
     # цену самой поездки: компенсации — бензин водителя, и платформа не вправе их резать.
     потолок = scheduled_price_cap_rub(int(order.price_estimate or 0))
@@ -3314,13 +3399,30 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
         est = dict(est)
         est["ride_price"] = max(потолок - компенсации, 0)
         est["price"] = est["ride_price"] + компенсации
-    session.execute(
-        update(InstantOrder).where(InstantOrder.id == order.id, InstantOrder.status == S.scheduled)
-        .values(price_estimate=est["price"], ride_price=est.get("ride_price", est["price"]),
+    guarded = order.fare_consent is not None
+    discount = order.promo_discount_kop
+    if guarded:
+        discount = promo_ride.cap_for_price(discount, promo_ride.discountable_rub_from_estimate(est))
+        total = int(est["price"]) * 100 - discount
+        if taxi_consent.requires_approval(session, order, total, "scheduled", approved_limit):
+            if background:
+                session.execute(update(InstantOrder).where(
+                    InstantOrder.id == order.id, InstantOrder.status == S.scheduled,
+                    InstantOrder.fare_consent == order.fare_consent,
+                ).values(fare_reviewed_at=utcnow()))
+                session.commit()
+            return order
+    result = session.execute(
+        update(InstantOrder).where(InstantOrder.id == order.id, InstantOrder.status == S.scheduled,
+                                   InstantOrder.fare_consent == order.fare_consent,
+                                   InstantOrder.price_estimate == order.price_estimate)
+        .values(fare_consent="{}" if guarded else None, promo_discount_kop=discount,
+                price_estimate=est["price"], ride_price=est.get("ride_price", est["price"]),
                 ride_base_price=est.get("base_price", 0) or est.get("ride_price", est["price"]),
                 pickup_fee_kop=int(est.get("pickup_fee", 0)) * 100,
                 pickup_km=float(est.get("pickup_km", 0.0)),
                 pickup_pending=bool(est.get("pickup_pending", False)),
+                pickup_enroute=bool(est.get("pickup_enroute", False)),
                 options_fee_kop=int(est.get("options_fee", 0)) * 100,
                 weather_fee_kop=int(est.get("weather_fee", 0)) * 100,
                 weather_kind=str(est.get("weather_kind", ""))[:16],
@@ -3328,6 +3430,10 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
                 eta_min=est["eta_min"], tariff_id=est["tariff_id"], surge_k=est["surge_k"],
                 pricing_k=est.get("pricing_k", est["surge_k"]))
     )
+    if not result.rowcount:
+        session.rollback()
+        session.refresh(order)
+        return order
     session.commit()
     order = session.get(InstantOrder, order.id)
     if order.status != S.scheduled:
@@ -3916,9 +4022,8 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         # машине при создании. Здесь берём живую presence-точку именно текущего кандидата.
         # Наружу координаты не отдаём — только дорожное расстояние и честный fallback-ETA.
         if order.status == S.offered and order.current_offer_driver_id == viewer.id:
-            position = driver_position(viewer.id, require_heartbeat=True)
-            if position is not None:
-                straight_km = haversine_km(order.from_lat, order.from_lng, *position)
+            straight_km = driver_straight_km(viewer.id, order.from_lat, order.from_lng)
+            if straight_km is not None:
                 offer_pickup_km = round(pickup_road_km(straight_km), 2)
                 offer_pickup_eta_min = max(
                     1,
@@ -3928,6 +4033,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
     cancel_parts = cancel_fee_parts_kop(session, order)
     no_show_at = no_show_available_at(order) if order.status == S.arriving else None
     return {
+        **taxi_consent.payload(order, role),
         "id": order.id,
         "status": order.status.value,
         "role": role,
