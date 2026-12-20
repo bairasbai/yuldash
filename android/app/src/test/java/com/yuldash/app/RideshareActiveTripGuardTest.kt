@@ -30,7 +30,10 @@ class RideshareActiveTripGuardTest {
         assertTrue(source.contains("ActiveTripRouteCard("))
         assertTrue(source.contains("ActiveTripDecisionBar("))
         assertTrue(source.contains("liveBookingId = liveBookingId"))
-        assertTrue(source.contains("TripLocationBus.bookingId == liveBookingId"))
+        assertTrue(source.contains("BookingLivePeerMarker(mapView, liveBookingId)"))
+        val marker = source("BookingLivePeerMarker.kt")
+        assertTrue(marker.contains("TripLocationBus.bookingId == liveBookingId"))
+        assertTrue(marker.contains("RepeatWhileVisible(mapView, liveBookingId)"))
     }
 
     @Test

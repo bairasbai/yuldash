@@ -2,7 +2,6 @@ package com.yuldash.app
 
 import android.graphics.PointF
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import com.yandex.mapkit.geometry.Point
 import com.yandex.mapkit.map.IconStyle
@@ -15,8 +14,8 @@ import kotlinx.coroutines.delay
 /** Один маркер попутчика на карте брони. Пока точки нет или её окно истекло, маркер скрыт. */
 @Composable
 internal fun BookingLivePeerMarker(mapView: MapView, liveBookingId: Int?) {
-    LaunchedEffect(mapView, liveBookingId) {
-        if (liveBookingId == null) return@LaunchedEffect
+    if (liveBookingId == null) return
+    RepeatWhileVisible(mapView, liveBookingId) {
         val map = mapView.mapWindow.map
         val marker = map.mapObjects.addPlacemark().apply {
             setIcon(ImageProvider.fromBitmap(peerArrowBitmap()))
