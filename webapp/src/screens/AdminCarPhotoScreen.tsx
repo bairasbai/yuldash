@@ -15,13 +15,14 @@
 //  это тупик — человек не знает, что переснимать. Сервер такой отказ
 //  и не примет.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   decideCarPhoto,
   fetchCarPhotoQueue,
+  loadSecureDocPreview,
   type CarPhotoCheckRow,
 } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
@@ -29,6 +30,7 @@ import { RideCardSkeleton } from "../components/States";
 import { AdminIntro, AdminTag, ListedEmpty, ListedError } from "../components/adminUi";
 import { IconCar, IconCheck, IconWarn } from "../components/Icons";
 import { formatRelative } from "../utils/format";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type State = "loading" | "error" | "ready";
 
@@ -41,7 +43,76 @@ const VERDICTS: Record<string, { ru: string; ba: string }> = {
   duplicate: { ru: "уже присылали", ba: "элек ебәрелгән" },
 };
 
+export function AdminSecurePhoto({ url, alt, generation, linkClassName, imageClassName, placeholderClassName }: {
+  url: string | null;
+  alt: string;
+  generation: string;
+  linkClassName?: string;
+  imageClassName: string;
+  placeholderClassName: string;
+}) {
+  const { appText } = useLang();
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const [result, setResult] = useState<{ url: string; generation: string; src: string | null }>();
+  const current = result && result.url === url && result.generation === generation ? result : undefined;
+
+  useEffect(() => {
+    if (!url) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    const update = (src: string | null) => setResult({ url, generation, src });
+    const load = () => {
+      if (active && !stop) stop = loadSecureDocPreview(url, generation, update, () => update(null));
+    };
+    let observer: IntersectionObserver | undefined;
+    if (placeholder.current && typeof IntersectionObserver === "function") {
+      observer = new IntersectionObserver((entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer?.disconnect();
+        load();
+      });
+      observer.observe(placeholder.current);
+    } else {
+      load();
+    }
+    return () => {
+      active = false;
+      observer?.disconnect();
+      stop?.();
+    };
+  }, [url, generation]);
+
+  if (current?.src && generation === getSessionGeneration()) {
+    return (
+      <a
+        className={linkClassName}
+        href={current.src}
+        target="_blank"
+        rel="noreferrer"
+        onClick={(event) => { if (generation !== getSessionGeneration()) event.preventDefault(); }}
+      >
+        <img
+          className={imageClassName}
+          src={current.src}
+          alt={alt}
+          loading="lazy"
+          onError={() => setResult((shown) => shown === current ? { ...current, src: null } : shown)}
+        />
+      </a>
+    );
+  }
+  let label = appText("Фото загружается…", "Фото тейәлә…");
+  if (!url) label = appText("нет фото", "фото юҡ");
+  else if (current?.src === null) label = appText("Не удалось загрузить фото", "Фотоны тейәп булманы");
+  return <span ref={placeholder} className={placeholderClassName}>{label}</span>;
+}
+
 export default function AdminCarPhotoScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminCarPhotoQueue key={generation} generation={generation} />;
+}
+
+function AdminCarPhotoQueue({ generation }: { generation: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
@@ -53,20 +124,22 @@ export default function AdminCarPhotoScreen() {
   const [note, setNote] = useState("");
 
   const load = useCallback((signal?: AbortSignal) => {
+    if (generation !== getSessionGeneration()) return;
     setState("loading");
     fetchCarPhotoQueue(signal)
       .then((r) => {
+        if (signal?.aborted || generation !== getSessionGeneration()) return;
         setRows(r);
         setState("ready");
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+        if (signal?.aborted || generation !== getSessionGeneration() || e?.name === "AbortError") return;
         if (e instanceof ApiError && e.status === 404) {
           setRows([]);
           setState("ready");
         } else setState("error");
       });
-  }, []);
+  }, [generation]);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -188,14 +261,15 @@ export default function AdminCarPhotoScreen() {
             <div className="photo-grid">
               {row.photos.map((p) => (
                 <div key={p.code} className="photo-grid__cell">
-                  {p.url ? (
-                    <a href={p.url} target="_blank" rel="noreferrer">
-                      <img className="photo-grid__img" src={p.url} alt={ru ? p.ru : p.ba} />
-                    </a>
-                  ) : (
-                    <div className="photo-grid__empty">{appText("нет фото", "фото юҡ")}</div>
-                  )}
-                  <div className="photo-grid__cap">{ru ? p.ru : p.ba}</div>
+                  <AdminSecurePhoto
+                    key={p.url}
+                    url={p.url}
+                    alt={appText(p.ru, p.ba)}
+                    generation={generation}
+                    imageClassName="photo-grid__img"
+                    placeholderClassName="photo-grid__empty"
+                  />
+                  <div className="photo-grid__cap">{appText(p.ru, p.ba)}</div>
                   {p.verdict && p.verdict !== "ok" && (
                     <div className="photo-grid__verdict">
                       <IconWarn size={12} />{" "}
