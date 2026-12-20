@@ -22,6 +22,7 @@ import json
 import re
 import time
 from datetime import timedelta
+from threading import Event
 
 import fakeredis
 import pytest
@@ -32,7 +33,7 @@ from sqlmodel import Session, select
 import app.routers.bookings as bookings_mod
 import app.services as svc
 from app import instant_service as isv
-from app import livepos
+from app import livepos, trip_wake
 from app.config import settings
 from app.db import engine
 from app.models import Block, Booking, BookingStatus, Ride, SosEvent, TrustedContact, UserRole
@@ -726,6 +727,125 @@ def test_passenger_b_channel_gets_the_car_from_a(client, user_factory, redis_on,
         got = json.loads(ear.receive_text())
     assert got["type"] == "loc" and got["role"] == "driver" and abs(got["lat"] - NEAR_URGAZA[0]) < 1e-6, got
     assert isinstance(got["ts"], int)
+
+
+@pytest.fixture
+def location_window_clock(monkeypatch, clock):
+    origin = now = utcnow()
+    monkeypatch.setattr("app.timeutil.utcnow", lambda: now)
+    monkeypatch.setattr(livepos, "utcnow", lambda: now)
+    monkeypatch.setattr(location, "_wall", lambda: 10_000 + (now - origin).total_seconds())
+
+    def set_now(moment):
+        nonlocal now
+        now = moment
+        clock(moment)
+
+    return set_now
+
+
+def _window_for(ride_id, bid):
+    with Session(engine) as s:
+        opens, closes = bookings_mod.stop_live_window(s.get(Ride, ride_id), s.get(Booking, bid))
+    return opens, closes
+
+
+def test_direct_stop_location_frame_has_remaining_visibility_only_inside_window(
+    client, user_factory, redis_on, monkeypatch, location_window_clock,
+):
+    drv, (pax,), ride, (bid,) = _trip(client, user_factory, "direct-visible-stop", places=("Ургаза",))
+    opens, closes = _window_for(ride["id"], bid)
+    monkeypatch.setattr(location, "CAR_FEED_SEC", 30)
+    registered = Event()
+    sent = []
+    register = location.manager.register
+    broadcast = location.manager.broadcast
+    passenger_channel = -bid * 2 - 1
+
+    def observe_register(key, socket, **options):
+        result = register(key, socket, **options)
+        if key == passenger_channel:
+            registered.set()
+        return result
+
+    async def observe_broadcast(key, data):
+        if key == passenger_channel and data["type"] == "loc":
+            sent.append(data["ts"])
+        await broadcast(key, data)
+
+    monkeypatch.setattr(location.manager, "register", observe_register)
+    monkeypatch.setattr(location.manager, "broadcast", observe_broadcast)
+    location_window_clock(opens - timedelta(seconds=1))
+    path = f"/ws/trip/{bid}/location"
+    with client.websocket_connect(path) as ear, client.websocket_connect(path) as mouth:
+        ear.send_json({"type": "auth", "token": pax["token"]})
+        assert registered.wait(3), "пассажир не зарегистрировался в канале этой брони"
+        mouth.send_json({"type": "auth", "token": drv["token"]})
+
+        def send(seq):
+            mouth.send_json({"type": "loc", "lat": NEAR_URGAZA[0], "lng": NEAR_URGAZA[1], "ts": seq, "seq": seq})
+            assert mouth.receive_json() == {"type": "location_quality", "seq": seq, "accepted": True}
+
+        send(1)
+        assert sent == []
+
+        location_window_clock(closes - timedelta(seconds=2))
+        trip_wake.poke(bid)
+        send(2)
+        assert sent == [2]
+        got = ear.receive_json()
+        assert (got["type"], got["role"], got["ts"]) == ("loc", "driver", 2)
+        assert (got["lat"], got["lng"]) == NEAR_URGAZA
+
+        location_window_clock(closes)
+        send(3)
+        assert sent == [2]
+        remaining = got.get("visible_for_ms")
+        assert type(remaining) is int and remaining == 2_000, got
+
+
+def test_fallback_stop_location_frame_refreshes_visibility_for_the_same_point(
+    client, user_factory, redis_on, monkeypatch, location_window_clock,
+):
+    monkeypatch.setattr(location, "CAR_FEED_SEC", 0.05)
+    drv, (_aigul, bota), ride, (a, b) = _trip(
+        client, user_factory, "fallback-visible-stop", places=("Сибай", "Ургаза"),
+    )
+    _, closes = _window_for(ride["id"], b)
+    now = closes - timedelta(seconds=2)
+    location_window_clock(now)
+    _driver_at(NEAR_URGAZA, a)
+    path = f"/ws/trip/{b}/location"
+    sent = Event()
+    send = location.WebSocket.send
+
+    async def observe_send(socket, message):
+        await send(socket, message)
+        if socket.url.path == path and message.get("text") and json.loads(message["text"]).get("type") == "loc":
+            sent.set()
+
+    monkeypatch.setattr(location.WebSocket, "send", observe_send)
+    with client.websocket_connect(path) as ear:
+        ear.send_json({"type": "auth", "token": bota["token"]})
+        assert sent.wait(3), "резервный поток не отправил исходную точку"
+        first = ear.receive_json()
+        assert (first["type"], first["role"]) == ("loc", "driver")
+        assert (first["lat"], first["lng"]) == NEAR_URGAZA
+        assert isinstance(first["ts"], int)
+        remaining = first.get("visible_for_ms")
+        assert type(remaining) is int and remaining == 2_000, first
+
+        sent.clear()
+        arriving = _arriving(client, drv, b)
+        assert arriving.status_code == 200, arriving.text
+        _, extended_close = _window_for(ride["id"], b)
+        assert extended_close > closes
+        assert sent.wait(3), "резервный поток не обновил срок уже показанной точки"
+        refreshed = ear.receive_json()
+        assert (refreshed["type"], refreshed["role"]) == ("loc", "driver")
+        assert (refreshed["ts"], refreshed["lat"], refreshed["lng"]) == (first["ts"], *NEAR_URGAZA)
+        remaining = refreshed.get("visible_for_ms")
+        assert type(remaining) is int and remaining == int((extended_close - now).total_seconds() * 1000), refreshed
 
 
 def test_passenger_b_step_respects_her_rules(client, user_factory, redis_on):

@@ -25,6 +25,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -115,6 +117,40 @@ class TripLocationTerminalTest {
         assertFalse("A killed process must not restore the finished trip", prefs.contains("last_booking"))
         assertNull(TripLocationBus.bookingId)
         assertNull(TripLocationBus.landmarkNeededFor)
+    }
+
+    @Test fun lastPointDisappearsAtTheWindowBoundaryWithoutClosingTheSocket() {
+        val (authenticated, socket) = queueSocket()
+        val svc = start(42)
+        assertTrue(authenticated.await(5, TimeUnit.SECONDS))
+        assertNull(TripLocationBus.peer)
+
+        fun receivePoint(frame: String, ts: Long) {
+            assertTrue(socket.get().send(frame))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (TripLocationBus.peer?.ts != ts && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertEquals(ts, TripLocationBus.peer?.ts)
+        }
+
+        receivePoint("""{"type":"loc","role":"driver","lat":54.0,"lng":56.0,"ts":1,"visible_for_ms":5000}""", 1)
+        assertEquals(54.0, requireNotNull(TripLocationBus.peer).lat, 0.0)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        receivePoint("""{"type":"loc","role":"driver","lat":54.01,"lng":56.0,"ts":2,"visible_for_ms":4000}""", 2)
+        assertEquals(54.01, requireNotNull(TripLocationBus.peer).lat, 0.0)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(3999))
+        assertNotNull(TripLocationBus.peer)
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+        assertNull("The point must disappear at the deadline, even without a new frame", TripLocationBus.peer)
+        assertFalse(shadowOf(svc).isStoppedBySelf)
+        assertEquals(42, TripLocationBus.bookingId)
+
+        receivePoint("""{"type":"loc","role":"driver","lat":54.02,"lng":56.0,"ts":3}""", 3)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        assertEquals(3L, TripLocationBus.peer?.ts)
     }
 
     @Test fun delayedTerminalCallbackForOldBookingDoesNotStopNewBooking() {

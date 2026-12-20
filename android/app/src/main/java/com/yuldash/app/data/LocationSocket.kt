@@ -1,5 +1,6 @@
 package com.yuldash.app.data
 
+import android.os.SystemClock
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -36,7 +37,14 @@ class LocationSocket(
     private val ownerSession: Long = ApiClient.queueSessionGeneration(),
     private val onQuality: (seq: Int, accepted: Boolean, connection: Long) -> Unit = { _, _, _ -> },
 ) {
-    data class Peer(val role: String, val lat: Double, val lng: Double, val bearing: Double?, val ts: Long)
+    data class Peer(
+        val role: String,
+        val lat: Double,
+        val lng: Double,
+        val bearing: Double?,
+        val ts: Long,
+        val expiresAtElapsedMs: Long? = null,
+    )
 
     private var ws: WebSocket? = null
     @Volatile private var closed = false
@@ -112,6 +120,16 @@ class LocationSocket(
                         runCatching {
                             val o = JSONObject(text)
                             if (o.optString("type") == "loc") {
+                                val expiresAt = if (o.has("visible_for_ms")) {
+                                    val remaining = when (val value = o.opt("visible_for_ms")) {
+                                        is Int -> value.toLong()
+                                        is Long -> value
+                                        else -> return
+                                    }
+                                    val receivedAt = SystemClock.elapsedRealtime()
+                                    if (remaining !in 0L..(Long.MAX_VALUE - receivedAt)) return
+                                    receivedAt + remaining
+                                } else null
                                 softAttempt = 0
                                 tokenAttempt = 0
                                 onPeer(
@@ -121,6 +139,7 @@ class LocationSocket(
                                         lng = o.optDouble("lng"),
                                         bearing = if (o.isNull("bearing")) null else o.optDouble("bearing"),
                                         ts = o.optLong("ts"),
+                                        expiresAtElapsedMs = expiresAt,
                                     )
                                 )
                             } else if (o.optString("type") == "location_quality" && isCurrentQualityConnection(connection)) {
