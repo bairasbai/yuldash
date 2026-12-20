@@ -92,6 +92,7 @@ const ALL_SUITES = [
   { test: "notification-destinations-test", src: null, out: null, bundle: false },
   { test: "taxi-cancel-consent-test", src: null, out: null, bundle: false },
   { test: "taxi-cancellation-test", src: null, out: null, bundle: false },
+  { test: "taxi-history-search-status-test", src: null, out: null, bundle: false },
   { test: "taxi-wait-cancel-test", src: null, out: null, bundle: false },
   { test: "taxi-origin-picker-test", src: null, out: null, bundle: false },
   { test: "ride-booking-path-test", src: null, out: null, bundle: false },

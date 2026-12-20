@@ -178,19 +178,7 @@ private fun TaxiTripContent(
         ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) action() }
     }
     var routeBusy by remember { mutableStateOf(false) }
-    fun changeStops(stops: List<com.yuldash.app.data.TaxiStop>, expectedStops: List<com.yuldash.app.data.TaxiStop>) {
-        var accepted = false
-        commit {
-            if (!routeBusy && currentOrder.stops == expectedStops) { routeBusy = true; accepted = true }
-        }
-        if (!accepted) return
-        scope.launch {
-            try {
-                if (!isCurrentAction() || currentOrder.stops != expectedStops) return@launch
-                ApiClient.setWaypoints(target, stops, expectedGeneration = generation)
-            } finally { commit { routeBusy = false } }
-        }
-    }
+    val changeStops = rememberStopChange(order, generation, ::isCurrentAction) { routeBusy = it }
 
     // Ночная поездка: после заката экран и карта приглушаются сами, даже если в телефоне
     // светлая тема. Такси нужнее всего ночью, и белый экран в лицо в половине первого —

@@ -56,7 +56,7 @@ async function run(browser, lang, theme) {
       await page.locator(".taxi-route__input").first().focus();
       await page.getByText(address, { exact: true }).first().click();
     }
-    const button = page.getByRole("button", { name: /≈.*420/ });
+    const button = page.getByRole("button", { name: /до.*420|420.*тиклем/ });
     await button.waitFor();
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     const breakdown = await page.locator(".taxi-pickup").filter({ hasText: /300.*70.*50/ }).first().innerText();

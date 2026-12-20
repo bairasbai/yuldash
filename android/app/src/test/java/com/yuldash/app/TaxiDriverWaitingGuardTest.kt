@@ -43,7 +43,10 @@ class TaxiDriverWaitingGuardTest {
         // Не `getDriverOffer`, а `getDriverOfferState`: в том же ответе приходит причина,
         // почему заказов не будет (документы, долг, смена, зона, проверка перед выездом).
         // Со старым вызовом экран молчал и обещал заказ, которого не дождаться.
-        assertTrue(screen.contains("ApiClient.getDriverOfferState()"))
+        assertTrue(screen.contains("ApiClient.getDriverOfferState(offerSession)"))
+        assertTrue(screen.contains("previous.priceConsentWaiting"))
+        assertTrue(screen.contains("enabled = !accepting && canAccept && !order.priceConsentWaiting"))
+        assertTrue(screen.contains("price_consent_required"))
         assertTrue(screen.contains("offerBlocked = "))
         assertTrue(screen.contains("ApiClient.getInstantDemand()"))
         assertTrue(screen.contains("if (online && current == null)"))

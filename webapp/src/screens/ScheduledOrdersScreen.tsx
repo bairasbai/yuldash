@@ -12,7 +12,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError, getSessionGeneration } from "../api/client";
+import TaxiPriceConsent from "../components/TaxiPriceConsent";
+import { kopExactLabel } from "../utils/format";
+import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import {
   fetchScheduled,
   fetchMyOrders,
@@ -206,6 +208,17 @@ export default function ScheduledOrdersScreen() {
       const result = await activateScheduled(id);
       if (!current()) return;
       if (result.status === "scheduled") {
+        if (result.price_consent) {
+          const session = getAccountSession();
+          if (!session || session.generation !== generation || result.id !== id || result.role !== "passenger"
+            || (result.passenger_id != null && result.passenger_id !== session.userId)) {
+            void load(false);
+            return;
+          }
+          setRows(rows => rows.map(row => row.id === id ? result : row));
+          restartPoll();
+          return;
+        }
         setActionNote({ id, message: appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.") });
         restartPoll();
         return;
@@ -323,15 +336,19 @@ export default function ScheduledOrdersScreen() {
                           {appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.")}
                         </p>
                       )}
-                      {o.price_estimate > 0 && (
+                      {o.price_consent ? (
+                        <TaxiPriceConsent key={o.price_consent.id} order={o} generation={owner.current}
+                          onActivated={() => { if (!action.current) navigate("/taxi"); }}
+                          disabled={busyId !== 0 || stale} refresh={() => { if (!action.current) void load(false); }} />
+                      ) : o.price_estimate > 0 && (
                         <p className="sched-card__price">
-                          {appText(`≈ ${o.price_estimate} ₽ · цену уточним при подаче`, `≈ ${o.price_estimate} ₽ · хаҡты килгәндә асыҡлайбыҙ`)}
+                          {kopExactLabel(o.passenger_price_kop ?? o.price_estimate * 100)}
                         </p>
                       )}
                       <div className="sched-card__actions">
-                        <button type="button" className="btn-primary sched-card__btn" onClick={() => void act(o.id, "activate")} disabled={busyId !== 0}>
+                        {!o.price_consent && <button type="button" className="btn-primary sched-card__btn" onClick={() => void act(o.id, "activate")} disabled={busyId !== 0}>
                           {busyId === o.id ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : appText("Начать поиск сейчас", "Хәҙер эҙләргә")}
-                        </button>
+                        </button>}
                         <button type="button" className="btn-soft sched-card__btn" onClick={() => setCancelTarget(o)} disabled={busyId !== 0}>
                           {appText("Отменить", "Кире алыу")}
                         </button>

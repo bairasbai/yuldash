@@ -65,8 +65,14 @@ internal fun TaxiSearchingScreen(
     order: InstantOrderDto,
     onCancel: () -> Unit,
     embedded: Boolean = true,
+    consentBusy: Boolean = false,
+    consentEnabled: Boolean = false,
+    consentError: Boolean = false,
+    onConsent: () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
+    val approvedKop = order.priceConsentApprovedKop
+    val regularSearch = order.priceConsent == null && approvedKop == null
     val serverStartMs = remember(order.id, order.searchClockFrom) {
         order.searchClockFrom?.let(::parseIsoUtcMillis)
     }
@@ -142,7 +148,7 @@ internal fun TaxiSearchingScreen(
             }
         },
         body = {
-            Text(
+            if (regularSearch) Text(
                 appText("Подбираем водителя", "Йөрөтөүсе эҙләйбеҙ"),
                 style = CanonBody,
                 color = CanonMuted,
@@ -155,7 +161,7 @@ internal fun TaxiSearchingScreen(
             // Первый водитель отменил — человек видит, что поиск начался заново, и пугается:
             // «а цена? а адрес?». Сказать это надо здесь и сразу, иначе он отменит сам.
             AnimatedVisibility(
-                visible = order.reassigns > 0,
+                visible = order.reassigns > 0 && regularSearch,
                 enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(tween(CanonMotion.NORMAL)),
             ) {
                 Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
@@ -171,15 +177,24 @@ internal fun TaxiSearchingScreen(
                     )
                 }
             }
-            SearchOrderSummary(order)
+            if (regularSearch) SearchOrderSummary(order)
         },
         extra = {
             SearchDetailsCard(nearby = nearby)
             // Другой класс не навязываем сразу. Сервер сам сообщает порог ожидания и
             // реальные доступные варианты; только после него появляется предложение.
-            InstantAlternativesBlock(order = order, watchedSec = watchedSec)
+            if (regularSearch) InstantAlternativesBlock(order = order, watchedSec = watchedSec)
         },
         footer = {
+            if (approvedKop != null && order.priceConsent == null) {
+                val amount = formatTaxiKop(approvedKop)
+                Text(appText("Подтверждено до $amount. Ждём водителя.",
+                    "$amount тиклем раҫланды. Йөрөтөүсе көтәбеҙ."), style = CanonBody, color = CanonText)
+            }
+            order.priceConsent?.let { proposal ->
+                if (consentError) Text(taxiConsentCheckMessage(), style = CanonCaption, color = CanonText)
+                TaxiPriceConsentBlock(proposal, consentBusy, consentEnabled, onConsent)
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),

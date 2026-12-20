@@ -496,7 +496,7 @@ export function apiGet<T>(
 export function apiPost<T>(
   path: string,
   body?: unknown,
-  opts?: { auth?: boolean; signal?: AbortSignal; idempotencyKey?: string; _generation?: string; beforePost?: () => void }
+  opts?: { auth?: boolean; signal?: AbortSignal; idempotencyKey?: string; _generation?: string; beforePost?: () => void; oneShot?: boolean }
 ): Promise<T> {
   return request<T>(path, {
     method: "POST",
@@ -504,6 +504,7 @@ export function apiPost<T>(
     signal: opts?.signal,
     _generation: opts?._generation,
     _beforePost: opts?.beforePost,
+    ...(opts?.oneShot ? { _withoutAuthReplay: true, redirect: "error" as const } : {}),
     headers: {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(opts?.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : {}),
