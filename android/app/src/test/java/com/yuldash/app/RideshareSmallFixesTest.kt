@@ -49,7 +49,15 @@ class RideshareSmallFixesTest {
         server = MockWebServer().apply {
             dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse()
-                    .setHeader("Content-Type", "application/json").setBody("{\"items\":[]}")
+                    .setHeader("Content-Type", "application/json")
+                    .apply {
+                        if (request.method == "GET" && request.requestUrl?.encodedPath == "/bookings/42/details") {
+                            setResponseCode(503)
+                            setBody("""{"detail":"Synthetic booking details unavailable"}""")
+                        } else {
+                            setBody("""{"items":[]}""")
+                        }
+                    }
             }
             start()
         }
@@ -101,6 +109,10 @@ class RideshareSmallFixesTest {
 
     @Test fun bookingWithoutAcceptedDetailsDoesNotUseItsNumberAsARideId() {
         details(driverId = 5, bookingId = 42)
+        // Дождаться, пока ошибка загрузки перестанет сдвигать кнопку в ленивом списке.
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.onAllNodesWithText("Не удалось обновить детали").fetchSemanticsNodes().isNotEmpty()
+        }
         val base = BuildConfig.YULDASH_WEB_BASE_URL.trimEnd('/')
         assertEquals("Юлдаш\n$base", sharedText("Поделиться"))
     }
