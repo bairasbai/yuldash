@@ -4,10 +4,11 @@ import { readFileSync } from "node:fs";
 import { transform } from "esbuild";
 
 const source = readFileSync(new URL("../src/screens/InstantOrderScreen.tsx", import.meta.url), "utf8");
+const timing = readFileSync(new URL("../src/utils/taxiPickupTiming.ts", import.meta.url), "utf8");
 const views = source.slice(source.indexOf("function ComposeView("), source.indexOf("function TrackingView("));
 assert.ok(views.includes("function PlacePicker("));
 const h = globalThis.__taxiOriginTest = {
-  bucket: null, estimates: [], orders: [], used: [], recent: [],
+  bucket: null, lang: "ru", now: 100, estimates: [], orders: [], used: [], recent: [],
   places: [{id:1,label:"Дом",address:"Уфа, дом",kind:"home",lat:54.73,lng:55.95},
     {id:2,label:"Работа",address:"Уфа, работа",kind:"work",lat:54.75,lng:55.99}],
 };
@@ -16,14 +17,18 @@ const h=globalThis.__taxiOriginTest;
 const __jsx=(type,props,...children)=>({type,props:{...props,children}}), __fragment='fragment';
 const useState=initial=>{const b=h.bucket,i=b.si++;if(!(i in b.states))b.states[i]=typeof initial==='function'?initial():initial;return [b.states[i],v=>b.states[i]=typeof v==='function'?v(b.states[i]):v]};
 const useRef=initial=>{const b=h.bucket,i=b.ri++;return b.refs[i]??={current:initial}};
+const useMemo=(make,deps)=>{const b=h.bucket,i=b.ri++,old=b.refs[i];
+  if(!old||!deps.every((v,n)=>Object.is(v,old.deps[n]))) b.refs[i]={value:make(),deps};
+  return b.refs[i].value;};
 const useEffect=fn=>h.bucket.effects.push(fn);
-const useLang=()=>({lang:'ru',appText:(ru,ba)=>ru}), useNavigate=()=>()=>{};
+const useLang=()=>({lang:h.lang,appText:(ru,ba)=>h.lang==='ru'?ru:ba}), useNavigate=()=>()=>{};
 const rememberedPayMethod=()=>'cash',useRouteWeather=()=>null,track=()=>{};
 const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Наличный'}];
 class ApiError extends Error{};
 const priceLabel=p=>p+' ₽',categoryLabel=cat=>cat,minDateTimeNow=()=>'',maxDateTimeInDays=()=>'',SCHEDULE_MAX_DAYS=7;
-const fetchNearbyDrivers=async()=>({drivers:[]});
-const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,options:[]}};
+const performance={now:()=>h.now};
+const useTaxiNearbyMap=()=>[];
+const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,price_locked_sec:120,pickup_eta_min:9,options:[{category:"standard",price:300,open:true,pickup_eta_min:2},{category:"comfort",price:400,open:true,pickup_eta_min:7}]}};
 const createInstantOrder=async body=>{h.orders.push(body);return {id:81,status:'searching'}};
 const createScheduledOrder=async()=>({id:82});
 const fetchSavedPlaces=async()=>h.places,fetchRecentPlaces=async()=>[];
@@ -33,7 +38,7 @@ const tags = [...new Set([...views.matchAll(/<([A-Z][A-Za-z0-9]*)\b/g)].map(m=>m
   .filter(name=>!["PlacePicker","Point","EstimateResult","NearbyDriver","TaxiCategory","OrderStop","PaymentMethod"].includes(name));
 const tagStubs = tags.map(name=>`const ${name}='${name}';`).join('\n');
 async function compile(text) {
-  const result=await transform(prelude+tagStubs+'\n'+text+'\nexport {ComposeView,PlacePicker};',{
+  const result=await transform(timing+prelude+tagStubs+'\n'+text+'\nexport {ComposeView,PlacePicker};',{
     loader:'tsx',format:'esm',jsx:'transform',jsxFactory:'__jsx',jsxFragment:'__fragment',target:'es2022',
   });
   return import('data:text/javascript;base64,'+Buffer.from(result.code).toString('base64'));
@@ -88,6 +93,22 @@ try {
   await new Promise(setImmediate);
   tree=render(ComposeView,props(),compose);
   assert.equal(submit(tree).props.disabled,false,'После ручного выбора GPS больше не нужен');
+  for (const [lang, forbidden] of [["ru", "Цена закреплена"], ["ba", "минутҡа беркетелгән"]]) {
+    h.lang = lang;
+    const view = render(ComposeView, props(), compose);
+    const rendered = all(view).flatMap(n => [n.props.children].flat(Infinity)).filter(v => typeof v === "string").join(" ");
+    assert.ok(!rendered.includes(forbidden), lang + ": срок из оценки не гарантирует цену заказа");
+    assert.match(submit(view).props.children.flat(Infinity).join(" "), /≈\s*300/, lang + ": цена остаётся видна как оценка");
+  }
+  h.lang = "ru";
+  const chips=()=>all(tree).filter(n=>n.props?.className==="taxi-class__eta").map(n=>n.props.children.join(""));
+  assert.deepEqual(chips(),["2 мин","7 мин"]);
+  const count=h.estimates.length;
+  h.now+=30000;
+  tree=render(ComposeView,props(),compose);
+  assert.deepEqual(chips(),[]);
+  assert.equal(h.estimates.length,count);
+  assert.equal(submit(tree).props.disabled,false);
   await submit(tree).props.onClick();
   assert.equal(h.orders.length,1);
   const expected={from_lat:54.73,from_lng:55.95,to_lat:54.75,to_lng:55.99,from_text:'Дом',to_text:'Работа'};

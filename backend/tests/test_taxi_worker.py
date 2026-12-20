@@ -55,6 +55,49 @@ def test_scheduled_order_activates_by_itself(client, user_factory, monkeypatch):
     assert _get(oid).status != S.scheduled
 
 
+def test_busy_passenger_cannot_fill_entire_scheduled_batch(client, user_factory):
+    busy = user_factory("BusyScheduled")["id"]
+    free = user_factory("ReadyScheduled")["id"]
+    due = utcnow() - timedelta(hours=1)
+    with Session(engine) as session:
+        route = dict(from_lat=52.59, from_lng=58.31, to_lat=52.60, to_lng=58.32,
+                     from_text="А", to_text="Б", price_estimate=200)
+        session.add(M.InstantOrder(passenger_id=busy, status=S.onboard, **route))
+        ready = M.InstantOrder(passenger_id=free, status=S.scheduled,
+                               scheduled_at=due + timedelta(minutes=30), **route)
+        session.add(ready)
+        session.add_all([
+            M.InstantOrder(passenger_id=busy, status=S.scheduled, scheduled_at=due + timedelta(seconds=i),
+                           **route)
+            for i in range(200)
+        ])
+        session.flush()
+        chosen = tw.activate_due_scheduled(session, dry_run=True)
+        assert ready.id in chosen
+        assert not any(session.get(M.InstantOrder, oid).passenger_id == busy for oid in chosen)
+
+
+@pytest.mark.parametrize("final", [S.expired, S.cancelled, S.searching])
+def test_duplicate_activation_cannot_restart_matching(client, user_factory, monkeypatch, final):
+    oid = _order(user_factory("StaleActivation")["id"], status=S.scheduled)
+    monkeypatch.setattr(tw.isv, "try_offer_next", lambda *a, **kw: pytest.fail("duplicate offer"))
+    with Session(engine) as older, Session(engine) as newer:
+        stale = older.get(M.InstantOrder, oid)
+        current = newer.get(M.InstantOrder, oid)
+        current.status = final
+        newer.commit()
+        started = []
+        try:
+            assert tw.isv.start_matching(older, stale, scheduled_only=True, on_started=started.append).status == final
+            assert not started
+        finally:
+            # Не оставляем синтетический спрос для следующих тестов в общей тестовой БД.
+            if final == S.searching:
+                older.rollback()
+                current.status = S.expired
+                newer.commit()
+
+
 def test_future_scheduled_order_untouched(client, user_factory):
     """Предзаказ на завтра трогать рано — иначе машина приедет на сутки раньше."""
     pax = user_factory("SchedPax2")
@@ -135,6 +178,70 @@ def test_retry_respects_interval(client, user_factory):
         assert oid not in tw.retry_waiting_orders(s)
 
 
+def test_wait_retry_filters_cooling_orders_before_batch_limit(client, user_factory, monkeypatch, request):
+    now = utcnow()
+    monkeypatch.setattr(tw, "utcnow", lambda: now)
+    monkeypatch.setattr(tw.isv, "utcnow", lambda: now)
+    monkeypatch.setattr(tw.settings, "order_retry_every_min", 2)
+    owners = [user_factory("WaitingBatchSynthetic")["id"] for _ in range(200)]
+    with Session(engine) as s:
+        s.add_all([
+            M.InstantOrder(passenger_id=owner, status=S.expired,
+                           searching_at=now - timedelta(seconds=30),
+                           wait_until=now + timedelta(seconds=40))
+            for owner in owners
+        ])
+        s.commit()
+    def clean():
+        with Session(engine) as s:
+            for order in s.exec(select(M.InstantOrder).where(M.InstantOrder.passenger_id.in_(owners))).all():
+                order.wait_until = None
+            s.commit()
+
+    request.addfinalizer(clean)
+    rider = user_factory("ReadyWaitSynthetic")
+    ready = _order(rider["id"], status=S.expired, searching_at=now - timedelta(minutes=2),
+                   wait_until=now + timedelta(seconds=50))
+    owners.append(rider["id"])
+    retried = []
+    start_matching = tw.isv.start_matching
+
+    def watch_matching(session, order, notify=True, **kwargs):
+        retried.append((order.id, notify))
+        return start_matching(session, order, notify=notify, **kwargs)
+
+    monkeypatch.setattr(tw.isv, "start_matching", watch_matching)
+    monkeypatch.setattr(tw.isv, "_redis", lambda: None)
+    with Session(engine) as s:
+        assert ready in tw.retry_waiting_orders(s, dry_run=True)
+        assert not retried and not _get(ready).retry_count
+        assert ready in tw.retry_waiting_orders(s)
+        assert ready not in tw.retry_waiting_orders(s)
+        waiting = s.exec(select(M.InstantOrder).where(M.InstantOrder.passenger_id.in_(owners[:-1]))).all()
+        assert len(waiting) == 200 and not any(order.retry_count for order in waiting)
+    assert [x for x in retried if x[0] == ready] == [(ready, False)]
+    assert _get(ready).retry_count == 1
+
+
+@pytest.mark.parametrize(("age", "remaining", "due"), [
+    (None, 60, True), (120, 60, True), (119, 60, False),
+    (121, 0, False), (121, -1, False),
+])
+def test_wait_retry_time_boundary(client, user_factory, monkeypatch, age, remaining, due):
+    now = utcnow()
+    monkeypatch.setattr(tw, "utcnow", lambda: now)
+    monkeypatch.setattr(tw.settings, "order_retry_every_min", 2)
+    pax = user_factory("WaitingBoundary")
+    oid = _order(pax["id"], status=S.expired,
+                 searching_at=None if age is None else now - timedelta(seconds=age),
+                 wait_until=now + timedelta(seconds=remaining))
+    with Session(engine) as s:
+        assert (oid in tw.retry_waiting_orders(s, dry_run=True)) is due
+        assert not s.get(M.InstantOrder, oid).retry_count
+        s.get(M.InstantOrder, oid).wait_until = None
+        s.commit()
+
+
 def test_wait_expires_with_honest_message(client, user_factory):
     """Время вышло, машины так и нет → закрываем честно, а не держим человека в неведении."""
     pax = user_factory("WaitOver")
@@ -146,6 +253,92 @@ def test_wait_expires_with_honest_message(client, user_factory):
 
 
 # ============================ 4. Протухшие офферы ============================
+@pytest.mark.parametrize("change", ["driver", "version", "deadline"])
+def test_late_timeout_does_not_discard_replaced_offer(client, user_factory, monkeypatch, change):
+    now = utcnow()
+    first = user_factory("OfferFirst", role=M.UserRole.driver)["id"]
+    other = user_factory("OfferSecond", role=M.UserRole.driver)["id"]
+    oid = _order(user_factory("OfferOwner")["id"], status=S.offered, current_offer_driver_id=first,
+                 offered_at=now - timedelta(minutes=2), offer_expires_at=now - timedelta(seconds=1))
+    monkeypatch.setattr(tw.isv, "try_offer_next", lambda *a, **kw: pytest.fail("replaced offer"))
+    with Session(engine) as older, Session(engine) as newer:
+        stale = older.get(M.InstantOrder, oid)
+        fresh = newer.get(M.InstantOrder, oid)
+        if change == "driver":
+            fresh.current_offer_driver_id = other
+        elif change == "version":
+            fresh.offered_at = now
+        else:
+            fresh.offer_expires_at = now + timedelta(minutes=1)
+        newer.commit()
+        assert tw.isv.reconcile_offer(older, stale).status == S.offered
+        assert _get(oid).current_offer_driver_id == (other if change == "driver" else first)
+
+
+def test_decline_reason_commit_cannot_clear_another_drivers_offer(client, user_factory, monkeypatch):
+    first = user_factory("OfferA", role=M.UserRole.driver)["id"]
+    second = user_factory("OfferB", role=M.UserRole.driver)["id"]
+    oid = _order(user_factory("OwnerAB")["id"], status=S.offered, current_offer_driver_id=first,
+                 offered_at=utcnow(), offer_expires_at=utcnow() + timedelta(minutes=1))
+    with Session(engine) as session:
+        commit = session.commit
+
+        def replace_then_commit():
+            monkeypatch.setattr(session, "commit", commit)
+            with Session(engine) as other:
+                other.get(M.InstantOrder, oid).current_offer_driver_id = second
+                other.commit()
+            commit()
+
+        monkeypatch.setattr(session, "commit", replace_then_commit)
+        result = tw.isv.decline_offer(session, oid, first, "far")
+        assert result.status == S.offered and result.current_offer_driver_id == second
+
+
+@pytest.mark.parametrize("extend", [True, False])
+def test_worker_rechecks_offer_after_previous_commit(client, user_factory, monkeypatch, extend):
+    now = utcnow()
+    ids = {
+        _order(user_factory(name)["id"], status=S.offered, offered_at=now - timedelta(hours=1),
+               offer_expires_at=now - timedelta(minutes=1)) for name in ("Earlier", "Later")
+    }
+    seen = []
+
+    def advance(session, order, notify):
+        if order.id in ids:
+            seen.append(order.id)
+            other = next(iter(ids - {order.id}))
+            session.get(M.InstantOrder, other).offer_expires_at = now + timedelta(minutes=1 if extend else -2)
+            session.commit()
+
+    monkeypatch.setattr(tw.isv, "advance_after_no_accept", advance)
+    with Session(engine) as session:
+        tw.advance_stale_offers(session)
+    assert len(seen) == 1
+
+
+def test_only_offline_driver_skips_grace_after_expiry(client, user_factory, monkeypatch):
+    now = utcnow()
+    monkeypatch.setattr(tw, "utcnow", lambda: now)
+    pax = user_factory("Waiting")["id"]
+    ids = [user_factory(name, role=M.UserRole.driver)["id"] for name in ("Online", "Offline", "Missing")]
+    with Session(engine) as s:
+        for driver, online in zip(ids, [True, False]):
+            s.add(M.DriverProfile(user_id=driver, online=online))
+        s.commit()
+
+    def offer(driver, age):
+        return _order(pax, status=S.offered, current_offer_driver_id=driver,
+                      offered_at=now - timedelta(seconds=15), offer_expires_at=now - timedelta(seconds=age))
+
+    waiting = {offer(ids[0], 1), offer(ids[2], 1), offer(ids[1], 0)}
+    due = offer(ids[1], 1)
+    with Session(engine) as s:
+        moved = tw.advance_stale_offers(s)
+    assert due in moved and waiting.isdisjoint(moved)
+    assert _get(due).status != S.offered
+
+
 def test_stale_offer_moves_on(client, user_factory):
     """Оффер висит без ответа, приложение пассажира закрыто → подбор всё равно идёт дальше."""
     pax = user_factory("OfferPax")

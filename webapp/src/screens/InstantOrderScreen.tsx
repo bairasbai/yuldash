@@ -11,7 +11,10 @@
 //  Мягкая деградация: instant/* появятся на проде после мержа
 //  release-2026-07 → до этого 404/405 → «Такси скоро».
 // ================================================================
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { loadTaxiRoute, saveTaxiRoute, discardTaxiRoute } from "../utils/taxiRouteDraft";
+import { classPickupMinutes, pickupObservationRemaining, startPickupObservation } from "../utils/taxiPickupTiming";
+import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
@@ -23,18 +26,20 @@ import {
   fetchTaxiAvailability,
   instantEstimate,
   createInstantOrder,
+  acknowledgeTaxiAttempt,
+  pendingTaxiAttempt,
+  TaxiAttemptUnknown,
   createScheduledOrder,
   fetchMyOrders,
   fetchInstantOrder,
-  fetchNearbyDrivers,
   ACTIVE_PASSENGER_STATUSES,
   isUnlocked,
   fetchAlternatives,
   addAlternative,
   type InstantOrder,
+  type EstimateInput,
   type EstimateResult,
   type TaxiCategory,
-  type NearbyDriver,
   type FallbackOption,
   type PaymentMethod,
 } from "../api/instant";
@@ -178,6 +183,13 @@ export default function InstantOrderScreen() {
       : null;
     return () => { sosTrip.current = null; };
   }, [view, order]);
+  const [draft, setDraft] = useState<ReturnType<typeof loadTaxiRoute>>(null);
+  const manualPickup = useRef(false);
+  useEffect(() => {
+    if (view === "tracking" && order) {
+      acknowledgeTaxiAttempt(order);
+    }
+  }, [order, view, ownerGeneration]);
 
   // Как в Android: во время поиска и самой поездки нижние вкладки уходят, чтобы
   // случайный тап не выбросил человека из критического сценария.
@@ -200,9 +212,12 @@ export default function InstantOrderScreen() {
 
   // ---------------- boot: гео → доступность → восстановление активного ----------------
   const boot = useCallback(() => {
+    if (getSessionGeneration() !== ownerGeneration) return;
     setView("boot");
+    const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
     const proceed = (pt: GeoPoint | null) => {
-      if (pt) {
+      if (getSessionGeneration() !== ownerGeneration) return;
+      if (pt && !manualPickup.current) {
         const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
         setFrom(origin);
         // «Моё место» — это подпись для человека, а не адрес. Без обратного геокодера
@@ -217,15 +232,26 @@ export default function InstantOrderScreen() {
           .catch(() => {});
       }
       // Сначала — есть ли уже живой заказ (восстановление экрана).
-      fetchMyOrders(5)
+      fetchMyOrders(5, undefined, true)
         .then((list) => {
+          if (getSessionGeneration() !== ownerGeneration) return;
           const live = list.find(passengerOrderIsActive);
           if (live) {
+            discardTaxiRoute(ownerGeneration, bootRevision);
             setOrder(live);
             setView("tracking");
             return;
           }
-          checkAvailability(pt);
+          const saved = loadTaxiRoute(ownerGeneration);
+          setDraft(saved);
+          if (saved) {
+            if (saved.from) {
+              manualPickup.current = true;
+              setFrom(saved.from);
+            }
+            setTo(saved.to);
+          }
+          checkAvailability(saved?.from ?? pt);
         })
         // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
         .catch(() => setView("error"));
@@ -233,6 +259,7 @@ export default function InstantOrderScreen() {
     const checkAvailability = (pt: GeoPoint | null) => {
       fetchTaxiAvailability(pt?.lat, pt?.lng)
         .then((av) => {
+          if (getSessionGeneration() !== ownerGeneration) return;
           if (av.enabled) setView("compose");
           else {
             setGateMsg(av.message);
@@ -249,6 +276,20 @@ export default function InstantOrderScreen() {
         });
     };
 
+    const pending = pendingTaxiAttempt();
+    if (pending) {
+      pending.then(restored => {
+        if (ownerGeneration !== getSessionGeneration()) return;
+        if (restored) {
+          discardTaxiRoute(ownerGeneration, bootRevision);
+          setOrder(restored);
+          setView("tracking");
+        } else proceed(null);
+      }).catch(() => {
+        if (ownerGeneration === getSessionGeneration()) setView("error");
+      });
+      return;
+    }
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (p) => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
@@ -258,7 +299,7 @@ export default function InstantOrderScreen() {
     } else {
       proceed(null);
     }
-  }, [appText]);
+  }, [appText, ownerGeneration]);
 
   useEffect(() => {
     boot();
@@ -268,6 +309,7 @@ export default function InstantOrderScreen() {
   const requested = useRef(0);
   const applied = useRef(0);
   const applyRefresh = useCallback((next: InstantOrder, sequence = ++requested.current) => {
+    if (next?.role !== "passenger" || getSessionGeneration() !== ownerGeneration) return;
     if (sequence <= applied.current) return;
     applied.current = sequence;
     setOrder(current => {
@@ -275,7 +317,7 @@ export default function InstantOrderScreen() {
       if ((next.reassigns ?? 0) < (current.reassigns ?? 0)) return current;
       return next;
     });
-  }, []);
+  }, [ownerGeneration]);
 
   // ---------------- Поллинг активного заказа ----------------
   const pollingId = view === "tracking" && order && canRefreshOrder(order) ? order.id : null;
@@ -284,7 +326,7 @@ export default function InstantOrderScreen() {
     let alive = true;
     const tick = () => {
       const sequence = ++requested.current;
-      fetchInstantOrder(pollingId)
+      fetchInstantOrder(pollingId, undefined, ownerGeneration)
         .then((o) => alive && applyRefresh(o, sequence))
         .catch(() => {});
     };
@@ -293,9 +335,10 @@ export default function InstantOrderScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [pollingId, applyRefresh]);
+  }, [pollingId, applyRefresh, ownerGeneration]);
 
   function backToCompose() {
+    setDraft(null);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
@@ -309,13 +352,33 @@ export default function InstantOrderScreen() {
    * цену сразу, а не через несколько секунд. Ошибку глотаем: заказ жив, следующий
    * круг поллинга подтянет его сам.
    */
-  const refreshOrder = useCallback(() => {
-    if (!order) return;
+  const refreshOrder = useCallback((confirmedUntil?: string) => {
+    if (!order || ownerGeneration !== getSessionGeneration()) return;
+    if (confirmedUntil) {
+      // POST уже подтвердил очередь. Предыдущий GET не должен отменить это подтверждение.
+      applied.current = ++requested.current;
+      setOrder(current => current?.id === order.id && current.status === "expired"
+        ? { ...current, wait_until: confirmedUntil } : current);
+    }
     const sequence = ++requested.current;
-    fetchInstantOrder(order.id)
+    fetchInstantOrder(order.id, undefined, ownerGeneration)
       .then(o => applyRefresh(o, sequence))
       .catch(() => {});
-  }, [order, applyRefresh]);
+  }, [order, applyRefresh, ownerGeneration]);
+
+  const deadline = order?.status === "expired" ? serverMs(order.wait_until) : 0;
+  const [, tickDeadline] = useState(0);
+  useEffect(() => {
+    if (!Number.isFinite(deadline) || deadline <= 0) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const remaining = deadline - Date.now();
+      if (remaining > 0) timer = setTimeout(check, Math.min(remaining, 2_147_483_647));
+      else tickDeadline(deadline);
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [deadline]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
   if (view === "compose" && !features.taxi) {
@@ -375,12 +438,20 @@ export default function InstantOrderScreen() {
     <ComposeView
       from={from}
       to={to}
-      setFrom={setFrom}
+      draft={draft}
+      setFrom={(point, manual = true) => {
+        if (!manual && manualPickup.current) return;
+        manualPickup.current = manual && !!point;
+        setFrom(point);
+      }}
       setTo={setTo}
       onOrdered={(o) => {
+        if (getSessionGeneration() !== ownerGeneration) return;
         setOrder(o);
         setView("tracking");
       }}
+      onUnknown={() => setView("error")}
+      ownerGeneration={ownerGeneration}
       onScheduled={() => navigate("/scheduled")}
     />
   );
@@ -389,19 +460,25 @@ export default function InstantOrderScreen() {
 // ================================================================
 //  Составление заказа: точка Б, оценка, класс, «Сейчас/На время».
 // ================================================================
-function ComposeView({
+export function ComposeView({
+  draft,
   from,
   to,
   setFrom,
   setTo,
   onOrdered,
+  onUnknown,
+  ownerGeneration,
   onScheduled,
 }: {
   from: Point | null;
   to: Point | null;
-  setFrom: (p: Point | null) => void;
+  draft?: ReturnType<typeof loadTaxiRoute>;
+  setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
   onOrdered: (o: InstantOrder) => void;
+  onUnknown?: () => void;
+  ownerGeneration?: string;
   onScheduled: () => void;
 }) {
   const { appText, lang } = useLang();
@@ -410,8 +487,11 @@ function ComposeView({
 
   /** Место не дали — без точки А машину не вызвать, и это надо сказать словами. */
   const [geoNote, setGeoNote] = useState("");
-  const [category, setCategory] = useState<TaxiCategory>("standard");
-  const [estimate, setEstimate] = useState<EstimateResult | null>(null);
+  const [category, setCategory] = useState<TaxiCategory>(draft?.category ?? "standard");
+  const [quote, setQuote] = useState<{
+    input: EstimateInput; result: EstimateResult | null;
+  } | null>(null);
+  const [quoteRetry, setQuoteRetry] = useState(0);
   // Положение шторки: пока нет назначения — развёрнута (адреса и подсказки), после выбора —
   // наполовину: карта важнее длинной формы. Тронул руками — больше не переключаем сами.
   const [sheetStop, setSheetStop] = useState<TaxiSheetStop>("full");
@@ -419,10 +499,10 @@ function ComposeView({
   useEffect(() => {
     if (!sheetTouched.current) setSheetStop(to ? "half" : "full");
   }, [to]);
-  const [estimating, setEstimating] = useState(false);
-  const [when, setWhen] = useState<"now" | "later">("now");
-  const [schedAt, setSchedAt] = useState("");
+  const [when, setWhen] = useState<"now" | "later">(draft?.when ?? "now");
+  const [schedAt, setSchedAt] = useState(draft?.schedAt ?? "");
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
 
   // «Как меня найти» — свёрнуто по умолчанию: большинству хватает адреса,
   // а кому нужно — там подъезд, ориентир и заказ для другого человека.
@@ -432,44 +512,50 @@ function ComposeView({
   const [forOther, setForOther] = useState(false);
   const [forName, setForName] = useState("");
   const [forPhone, setForPhone] = useState("");
-  const [womenOnly, setWomenOnly] = useState(false);
+  const [womenOnly, setWomenOnly] = useState(draft?.womenOnly ?? false);
   /** Опции салона: кресло, коляска, животное. Фильтр жёсткий — см. TaxiOrderExtras. */
-  const [options, setOptions] = useState<string[]>([]);
+  const [options, setOptions] = useState<string[]>(draft?.options ?? []);
   /** Заезды по пути: A → точки → B, максимум три. */
-  const [stops, setStops] = useState<OrderStop[]>([]);
+  const [stops, setStops] = useState<OrderStop[]>(draft?.stops ?? []);
   /** Круговой рейс: отвезти, подождать, вернуть обратно. Только межгород. */
-  const [roundTrip, setRoundTrip] = useState(false);
-  const [returnWaitMin, setReturnWaitMin] = useState(60);
+  const [roundTrip, setRoundTrip] = useState(draft?.roundTrip ?? false);
+  const [returnWaitMin, setReturnWaitMin] = useState(draft?.returnWaitMin ?? 60);
+  const [manual, setManual] = useState(!!draft?.from);
+  const pickupEdit = useRef(0);
+  const [saving, setSaving] = useState(!!draft);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const revision = useRef(draft?.revision ?? null);
+  const ended = useRef(false);
+  const route = useMemo(() => ({
+    from: manual ? from : null, to, stops, category, options, womenOnly,
+    roundTrip, returnWaitMin, when, schedAt,
+  }), [manual, from, to, stops, category, options, womenOnly, roundTrip, returnWaitMin, when, schedAt]);
+  const previous = useRef(saving ? JSON.stringify(route) : "");
+  useEffect(() => {
+    if (!ownerGeneration || !saving || ended.current) return;
+    const fields = JSON.stringify(route);
+    if (previous.current === fields) return;
+    revision.current = saveTaxiRoute(ownerGeneration, route, revision.current);
+    if (!revision.current) {
+      setSaving(false);
+      setSaveFailed(true);
+    } else previous.current = fields;
+  }, [ownerGeneration, saving, route]);
   /**
    * Чем рассчитаемся. Начинаем с прошлого выбора: человек платит одинаково почти всегда,
    * и спрашивать заново каждый заказ — лишний шаг там, где и так спешат.
    */
   const [payMethod, setPayMethod] = useState<PaymentMethod>(() => rememberedPayMethod());
   const [error, setError] = useState<string | null>(null);
-  const [nearby, setNearby] = useState<NearbyDriver[]>([]);
+  const nearby = useTaxiNearbyMap(from?.lat, from?.lng);
 
-  // Анонимные машинки рядом (для «живой» карты).
-  useEffect(() => {
-    if (!from) return;
-    let alive = true;
-    fetchNearbyDrivers(from.lat, from.lng)
-      .then((r) => alive && setNearby(r.drivers))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [from?.lat, from?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Оценка, как только есть обе точки (и при смене класса).
-  useEffect(() => {
-    if (!from || !to) {
-      setEstimate(null);
-      return;
-    }
-    let alive = true;
-    setEstimating(true);
-    setError(null);
-    instantEstimate({
+  // Один снимок для оценки и отправки. Меняется сразу при редактировании формы,
+  // поэтому старый ответ не виден даже до запуска эффекта (включая A → B → A).
+  const scheduledMs = when === "later" && schedAt ? Date.parse(schedAt) : NaN;
+  const scheduledAt = Number.isFinite(scheduledMs) && scheduledMs > Date.now() ? new Date(scheduledMs).toISOString() : undefined;
+  const quoteInput = useMemo<EstimateInput | null>(() => {
+    if (!from || !to || (when === "later" && !scheduledAt)) return null;
+    return {
       from_lat: from.lat,
       from_lng: from.lng,
       to_lat: to.lat,
@@ -477,22 +563,63 @@ function ComposeView({
       from_text: from.text,
       to_text: to.text,
       category,
-      // Опции и остановки входят в цену: считать без них значит показать сумму,
-      // которой в заказе не будет.
       ...(options.length ? { options } : {}),
-      ...(stops.length ? { waypoints: stops.map((s) => ({ lat: s.lat, lng: s.lng, text: s.text })) } : {}),
-      // Круговой рейс меняет цену: считать без него значит показать не ту сумму.
+      ...(stops.length ? { waypoints: stops.map(({ lat, lng, text }) => ({ lat, lng, text })) } : {}),
       ...(roundTrip ? { round_trip: true, return_wait_min: returnWaitMin } : {}),
-      // Предзаказ считаем на время подачи, а не на сейчас: иначе человек запоминает
-      // дневное число, а машина утром приезжает по ночной ставке.
-      ...(when === "later" && schedAt
-        ? { scheduled_at: new Date(schedAt).toISOString() }
-        : {}),
-    })
-      .then((e) => alive && setEstimate(e))
+      ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
+    };
+  }, [from, to, category, options, stops, roundTrip, returnWaitMin, when, scheduledAt]);
+  const [pickupObservation, setPickupObservation] = useState<{
+    input: typeof quoteInput;
+    started: ReturnType<typeof startPickupObservation>;
+  } | null>(null);
+  const currentPickup = pickupObservation?.input === quoteInput
+    && pickupObservationRemaining(pickupObservation.started) > 0;
+  const showPickupPreview = currentPickup && when === "now" && !womenOnly && !options.length;
+  useEffect(() => {
+    if (!pickupObservation || typeof window === "undefined") return;
+    let timer: number;
+    const recheck = () => {
+      window.clearTimeout(timer);
+      const remaining = pickupObservationRemaining(pickupObservation.started);
+      if (remaining > 0) timer = window.setTimeout(recheck, remaining);
+      else setPickupObservation((current) => current === pickupObservation ? null : current);
+    };
+    recheck();
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("pageshow", recheck);
+    window.addEventListener("focus", recheck);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("pageshow", recheck);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [pickupObservation]);
+
+
+  const currentQuote = quote?.input === quoteInput ? quote : null;
+  const estimate = currentQuote?.result ?? null;
+  const estimating = !!quoteInput && !currentQuote;
+
+  useEffect(() => {
+    if (!quoteInput) return;
+    let alive = true;
+    setError(null);
+    const pickupStarted = startPickupObservation();
+    instantEstimate(quoteInput)
+      .then((result) => {
+        if (!alive) return;
+        if (!result || !Number.isFinite(result.price) || result.price < 0) {
+          throw new Error("Missing taxi estimate price");
+        }
+        setQuote({ input: quoteInput, result });
+        setPickupObservation(result.options?.some(o => classPickupMinutes(o) !== null)
+          ? { input: quoteInput, started: pickupStarted } : null);
+      })
       .catch((e) => {
         if (!alive) return;
-        setEstimate(null);
+        setQuote({ input: quoteInput, result: null });
         setError(
           e instanceof ApiError && e.status === 404
             ? appText("Оценка появится после обновления сервиса.", "Баһалау яңыртыуҙан һуң күренәсәк.")
@@ -500,12 +627,11 @@ function ComposeView({
               ? e.message
               : appText("Не получилось оценить поездку.", "Сәфәрҙе баһаларға булманы.")
         );
-      })
-      .finally(() => alive && setEstimating(false));
+      });
     return () => {
       alive = false;
     };
-  }, [from?.lat, from?.lng, to?.lat, to?.lng, category, when, schedAt, options, stops, roundTrip, returnWaitMin]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [quoteInput, quoteRetry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ❄️ Погода на маршруте заказа — по координатам точек (сервер округляет их до ~5 км).
   const weather = useRouteWeather({
@@ -513,7 +639,7 @@ function ComposeView({
     fromLng: from?.lng ?? null,
     toLat: to?.lat ?? null,
     toLng: to?.lng ?? null,
-    at: when === "later" && schedAt ? new Date(schedAt).toISOString() : undefined,
+    at: scheduledAt,
   });
 
   function priceFor(cat: TaxiCategory): number | null {
@@ -521,20 +647,24 @@ function ComposeView({
     return opt ? opt.price : cat === category ? estimate?.price ?? null : null;
   }
 
+  // «Подача уточняется» может быть частью успешного ответа; отсутствие цены — нет.
+  const classClosed = (cat: TaxiCategory) => estimate?.options?.some(o => o.category === cat && o.open === false);
+  const canOrder = !!estimate && !classClosed(category) && !busy && (!roundTrip || estimate.round_trip_available === true);
+
   async function order() {
-    if (!from || !to || busy) return;
+    if (!canOrder || !quoteInput || submitting.current) return;
+    if (when === "later" && !(scheduledMs > Date.now())) {
+      setSchedAt("");
+      return;
+    }
+    if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     // Начало заказа такси — без координат/адресов, только безопасный контекст.
     track("taxi_order_start", { category, when });
     const body = {
-      from_lat: from.lat,
-      from_lng: from.lng,
-      to_lat: to.lat,
-      to_lng: to.lng,
-      from_text: from.text,
-      to_text: to.text,
-      category,
+      ...quoteInput,
       // «Как меня найти» и «для кого» уходят вместе с заказом: чат откроется
       // только после того, как водитель примет, — до этого сказать нечего.
       comment: comment.trim() || undefined,
@@ -542,32 +672,30 @@ function ComposeView({
       for_name: forOther ? forName.trim() || undefined : undefined,
       for_phone: forOther ? forPhone.trim() || undefined : undefined,
       women_only: womenOnly || undefined,
-      // Опции и остановки уходят вместе с заказом — они же участвовали в цене выше.
-      options: options.length ? options : undefined,
-      waypoints: stops.length
-        ? stops.map((s) => ({ lat: s.lat, lng: s.lng, text: s.text }))
-        : undefined,
-      round_trip: roundTrip || undefined,
-      return_wait_min: roundTrip ? returnWaitMin : undefined,
       payment_method: payMethod,
     };
     try {
-      if (when === "later") {
-        if (!schedAt) {
-          setError(appText("Выбери время подачи.", "Килеү ваҡытын һайла."));
-          setBusy(false);
-          return;
-        }
-        // datetime-local → ISO с локальной таймзоной (бэк нормализует в UTC).
-        await createScheduledOrder({ ...body, scheduled_at: new Date(schedAt).toISOString() });
+      if (quoteInput.scheduled_at) {
+        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at });
+        ended.current = true;
+        if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         track("instant_order_schedule", { category });
         onScheduled();
       } else {
         const o = await createInstantOrder(body);
+        ended.current = true;
+        if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
+        if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
         track("instant_order_create", { category });
         onOrdered(o);
       }
     } catch (e) {
+      if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
+      if (e instanceof TaxiAttemptUnknown && onUnknown) {
+        onUnknown();
+        return;
+      }
+      submitting.current = false;
       setError(
         e instanceof ApiError && e.message
           ? e.message
@@ -576,8 +704,6 @@ function ComposeView({
       setBusy(false);
     }
   }
-
-  const canOrder = !!from && !!to && !busy && (when === "now" || !!schedAt);
 
   /* Как в Android: форма заказа живёт в шторке над картой (TaxiSheetScaffold, halfBodyFraction 0.32).
      Пока нет назначения — шторка развёрнута, после выбора — наполовину, карта важнее длинной формы. */
@@ -610,20 +736,23 @@ function ComposeView({
         <PlacePicker
           origin
           value={from}
-          onPick={(p) => { setGeoNote(""); setFrom(p); }}
+          onPick={(p) => { pickupEdit.current++; setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
             from
               ? undefined
               : () => {
                   if (!navigator.geolocation) return;
+                  const request = ++pickupEdit.current;
                   navigator.geolocation.getCurrentPosition(
                     (p) => {
+                      if (request !== pickupEdit.current) return;
                       setGeoNote("");
+                      setManual(false);
                       setFrom({
                         lat: p.coords.latitude,
                         lng: p.coords.longitude,
                         text: appText("Моё место", "Урыным"),
-                      });
+                      }, false);
                     },
                     // Раньше отказ проходил молча: человек жал «моё место»,
                     // ничего не менялось, а кнопка «Вызвать» оставалась серой —
@@ -650,6 +779,12 @@ function ComposeView({
           {geoNote}
         </div>
       )}
+      {draft && saving && (
+        <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
+      )}
+      {when === "later" && schedAt && !scheduledAt && (
+        <p role="alert">{appText("Выбери новое время подачи.", "Машина килеүҙең яңы ваҡытын һайла.")}</p>
+      )}
 
       {/* ❄️ Погода на маршруте — до заказа, а не когда машина уже едет */}
       <WeatherWarningCard weather={weather} />
@@ -658,20 +793,25 @@ function ComposeView({
       {to && (
         <div className="taxi-classes">
           {(["standard", "comfort"] as TaxiCategory[]).map((cat) => {
+            const closed = classClosed(cat);
             const price = priceFor(cat);
+            const pickupMinutes = showPickupPreview
+              ? classPickupMinutes(estimate?.options?.find(o => o.category === cat))
+              : null;
             const active = category === cat;
             return (
               <button
                 key={cat}
                 type="button"
                 className={"taxi-class" + (active ? " is-active" : "")}
-                onClick={() => setCategory(cat)}
+                disabled={closed}
+                onClick={() => { if (!closed) setCategory(cat); }}
               >
                 {/* TaxiServiceClassTile: та же картинка тарифа, что в Android (res/drawable), чип «N мин» на ней. */}
-                <span className="taxi-class__car" aria-hidden>
+                <span className="taxi-class__car">
                   <img src={cat === "standard" ? "/tariffs/economy.webp" : "/tariffs/comfort.webp"} alt="" />
-                  {estimate?.pickup_eta_min != null && (
-                    <span className="taxi-class__eta">{appText(`${estimate.pickup_eta_min} мин`, `${estimate.pickup_eta_min} мин`)}</span>
+                  {pickupMinutes != null && (
+                    <span className="taxi-class__eta">{appText(`${pickupMinutes} мин`, `${pickupMinutes} мин`)}</span>
                   )}
                 </span>
                 <span className="taxi-class__name">
@@ -679,7 +819,7 @@ function ComposeView({
                 </span>
                 <span className="taxi-class__row">
                   <span className="taxi-class__price">
-                    {estimating && price == null
+                    {closed ? appText("Недоступно", "Әлегә юҡ") : estimating && price == null
                       ? "…"
                       : price != null
                         ? priceLabel(price, ru)
@@ -760,22 +900,10 @@ function ComposeView({
         </div>
       )}
 
-      {/* «Сюда уже едет машина — подождёшь, и подача выйдет дешевле».
-          Честная замена идее «поделить подачу между соседями»: второй ничего не теряет. */}
-      {to && estimate?.pickup_wait_hint && (
+      {/* Как и прогноз минут, подсказка не подтверждает наличие кресла и фильтр водителя. */}
+      {to && showPickupPreview && estimate?.pickup_wait_hint && (
         <div className="taxi-pickup taxi-pickup--win">
           🚗 {ru ? estimate.pickup_wait_hint.ru : estimate.pickup_wait_hint.ba}
-        </div>
-      )}
-
-      {/* Пока человек думает, цена не вырастет. Молчаливая заморозка никого не успокаивает —
-          успокаивает только названная. 0 секунд = выключена, тогда молчим и не обещаем. */}
-      {to && when === "now" && (estimate?.price_locked_sec ?? 0) > 0 && (
-        <div className="taxi-pickup taxi-pickup--win">
-          {appText(
-            `Цена закреплена на ${Math.ceil((estimate!.price_locked_sec ?? 0) / 60)} мин — пока думаешь, не вырастет`,
-            `Хаҡ ${Math.ceil((estimate!.price_locked_sec ?? 0) / 60)} минутҡа беркетелгән — уйлағанда артмай`,
-          )}
         </div>
       )}
 
@@ -925,13 +1053,28 @@ function ComposeView({
       {to && <PayMethodPicker value={payMethod} onChange={setPayMethod} />}
 
       {to && <TaxiStops stops={stops} onChange={setStops} />}
+      <label className="taxi-women taxi-draft">
+        <input className="checkbox" type="checkbox" checked={saving} disabled={busy} onChange={e => {
+          if (!e.target.checked && ownerGeneration) {
+            discardTaxiRoute(ownerGeneration, revision.current);
+            revision.current = null;
+            previous.current = "";
+          }
+          setSaveFailed(false);
+          setSaving(e.target.checked);
+        }} />
+        <span className="taxi-women__main">
+          <span className="taxi-women__title">{appText("Сохранять черновик на этом устройстве", "Ҡараламаны ошо ҡоролмала һаҡларға")}</span>
+          <span className="taxi-women__sub">{appText("Маршрут и настройки на 24 часа. Сними галочку, чтобы удалить.", "Маршрут һәм көйләүҙәр 24 сәғәткә. Юйыу өсөн билдәне ал.")}</span>
+        </span>
+      </label>
+      {saveFailed && <p role="alert">{appText("Не получилось сохранить черновик.", "Ҡараламаны һаҡлап булманы.")}</p>}
 
       {/* «Обратно тоже»: сервер сам решает, бывает ли такое на этом маршруте —
           в городе порожняка нет, и скидке взяться неоткуда. */}
       {to && (
         <TaxiRoundTrip
-          available={!!estimate?.round_trip_available}
-          price={estimate?.round_trip_price}
+          available={estimate ? estimate.round_trip_available === true : undefined}
           discountPercent={estimate?.round_trip_discount_percent}
           maxWaitHours={estimate?.round_trip_max_wait_hours}
           checked={roundTrip}
@@ -1060,8 +1203,6 @@ function ComposeView({
         </div>
       )}
 
-      {error && <div className="auth__error">{error}</div>}
-
       {estimate && (
         <div className="taxi-estimate-hint">
           {appText(
@@ -1074,32 +1215,45 @@ function ComposeView({
         }
         footer={
           to ? (
-            <div className="taxi-order-footer">
-              {/* Чип способа оплаты 54dp (InstantControlShape) + «Заказать» CanonGreen2/CanonOnFilled, как в Android. */}
-              <button
-                type="button"
-                className="taxi-order-footer__pay"
-                onClick={() => navigate("/payment-methods")}
-                aria-label={appText("Способ оплаты", "Түләү ысулы")}
-              >
-                <IconWallet size={20} />
-                <span>{PAY_METHODS_OPEN.find((m) => m.code === payMethod)?.[ru ? "shortRu" : "shortBa"] ?? ""}</span>
-              </button>
-              <button
-                type="button"
-                className="btn-primary submit-btn taxi-order-footer__cta"
-                onClick={order}
-                disabled={!canOrder}
-              >
-                {busy
-                  ? appText("Отправляем…", "Ебәрәбеҙ…")
-                  : when === "later"
-                    ? appText("Заказать на время", "Ваҡытҡа заказ итеү")
-                    : estimate
-                      ? appText(`Заказать за ${priceLabel(estimate.price, ru)}`, `${priceLabel(estimate.price, ru)} — заказ итеү`)
-                      : appText("Заказать", "Заказ итеү")}
-              </button>
-            </div>
+            <>
+              {error && <div className="auth__error" role="alert">{error}</div>}
+              {currentQuote?.result === null && (
+                <button type="button" className="btn-soft" onClick={() => {
+                  setQuote(null);
+                  setQuoteRetry((attempt) => attempt + 1);
+                }}>
+                  {appText("Повторить расчёт", "Ҡабат иҫәпләү")}
+                </button>
+              )}
+              <div className="taxi-order-footer">
+                {/* Чип способа оплаты 54dp (InstantControlShape) + «Заказать» CanonGreen2/CanonOnFilled, как в Android. */}
+                <button
+                  type="button"
+                  className="taxi-order-footer__pay"
+                  onClick={() => navigate("/payment-methods")}
+                  aria-label={appText("Способ оплаты", "Түләү ысулы")}
+                >
+                  <IconWallet size={20} />
+                  <span>{PAY_METHODS_OPEN.find((m) => m.code === payMethod)?.[ru ? "shortRu" : "shortBa"] ?? ""}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary submit-btn taxi-order-footer__cta"
+                  onClick={order}
+                  disabled={!canOrder}
+                >
+                  {busy
+                    ? appText("Отправляем…", "Ебәрәбеҙ…")
+                    : estimating
+                      ? appText("Считаем цену…", "Хаҡты иҫәпләйбеҙ…")
+                      : estimate
+                        ? appText(`Заказать · ≈ ${priceLabel(estimate.price, ru)}`, `≈ ${priceLabel(estimate.price, ru)} — заказ итеү`)
+                        : when === "later" && !scheduledAt
+                          ? appText("Выбери время подачи", "Килеү ваҡытын һайла")
+                          : appText("Заказать", "Заказ итеү")}
+                </button>
+              </div>
+            </>
           ) : (
             <button type="button" className="btn-soft" onClick={() => navigate("/scheduled")}>
               <IconClock size={18} /> {appText("Мои предзаказы", "Алдан заказдарым")}
@@ -1285,7 +1439,7 @@ function TrackingView({
   onCancelled: () => void;
   onNewOrder: () => void;
   /** Перечитать заказ сразу после действия в поездке (смена адреса, остановки, оплата). */
-  onRefresh: () => void;
+  onRefresh: (confirmedUntil?: string) => void;
   onOpenChat: () => void;
 }) {
   const { appText, lang } = useLang();
@@ -1297,6 +1451,9 @@ function TrackingView({
   const [altBusy, setAltBusy] = useState(false);
 
   const s = order.status;
+  const hasRecordedWait = s === "onboard" && order.waiting_fee_kop > 0;
+  const discountedRideOnly = hasRecordedWait && order.promo_discount_kop > 0
+    && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
   const enRoute = s === "accepted" || s === "arriving";
   const unlocked = isUnlocked(s);
@@ -1381,12 +1538,7 @@ function TrackingView({
           }
           body={
             <div className="taxi-search">
-              <p>
-                {appText(
-                  "Подбираем ближайшего водителя. Обычно это меньше минуты.",
-                  "Иң яҡын йөрөтөүсене табабыҙ. Ғәҙәттә бер минуттан кәм."
-                )}
-              </p>
+              <p>{appText("Подбираем водителя", "Йөрөтөүсе эҙләйбеҙ")}</p>
               <div className="taxi-search__bar" aria-hidden><span /></div>
               {/* Заказ вернулся в поиск после того, как назначенный водитель отменил. Без этой
                   строки человек видит просто «ищем машину» там, где минуту назад к нему ехала
@@ -1461,32 +1613,44 @@ function TrackingView({
     );
   }
 
-  // --- Рядом никого ---
+  // --- Поиск закончился или заказ ещё ждёт в очереди ---
   if (s === "expired") {
+    // A later wait deadline can retain a prior system timeout. Neither one proves
+    // that the most recent search ended because no drivers were available.
+    const ambiguousExpiry = order.cancel_by === "system" && order.cancel_reason === "stuck_timeout";
+    const waiting = passengerOrderIsActive(order);
+    const title = waiting
+      ? appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
+      : ambiguousExpiry
+        ? appText("Поиск завершён", "Эҙләү тамамланды")
+        : appText("Рядом пока никого", "Яҡында әлегә бер кем юҡ");
+    const description = waiting
+      ? appText("Поиск продолжается.", "Эҙләү дауам итә.")
+      : ambiguousExpiry
+        ? appText(
+            "Можно продолжить поиск или попробовать ещё раз.",
+            "Эҙләүҙе дауам итергә йәки ҡабат ҡарарға мөмкин."
+          )
+        : order.women_only
+          ? appText(
+              "Свободных женщин-водителей рядом не нашли. Мы не подставим вместо них другого водителя — ты просила именно женщину. Можем подождать: как только кто-то освободится, пришлём уведомление.",
+              "Яҡында буш ҡатын-ҡыҙ йөрөтөүсе табылманы. Уның урынына башҡа йөрөтөүсене тәҡдим итмәйбеҙ — һин нәҡ ҡатын-ҡыҙ һораның. Көтә алабыҙ: берәйһе бушаныу менән хәбәр итәбеҙ."
+            )
+          : appText(
+              "Свободных машин рядом не нашлось. Попробуй ещё раз через пару минут.",
+              "Яҡында буш машина табылманы. Бер-ике минуттан ҡабат ҡара."
+            );
     return (
       <>
         <SubHeader title={appText("Такси Юлдаш", "Юлдаш такси")} onBack={() => navigate(-1)} />
         <div className="state" style={{ paddingTop: 40 }}>
           <div className="state__icon"><YuMoon size={34} /></div>
-          <h2>{appText("Рядом пока никого", "Яҡында әлегә бер кем юҡ")}</h2>
-          {/* Выбор «только женщина за рулём» сужает круг машин, и человек имеет право
-              знать, что дело в этом, а не в поломке. Молча подставить мужчину нельзя:
-              тогда галочка ничего не значила бы — а её ставят ради безопасности. */}
-          <p>
-            {order.women_only
-              ? appText(
-                  "Свободных женщин-водителей рядом не нашли. Мы не подставим вместо них другого водителя — ты просила именно женщину. Можем подождать: как только кто-то освободится, пришлём уведомление.",
-                  "Яҡында буш ҡатын-ҡыҙ йөрөтөүсе табылманы. Уның урынына башҡа йөрөтөүсене тәҡдим итмәйбеҙ — һин нәҡ ҡатын-ҡыҙ һораның. Көтә алабыҙ: берәйһе бушаныу менән хәбәр итәбеҙ."
-                )
-              : appText(
-                  "Свободных машин рядом не нашлось. Попробуй ещё раз через пару минут.",
-                  "Яҡында буш машина табылманы. Бер-ике минуттан ҡабат ҡара."
-                )}
-          </p>
+          <h2>{title}</h2>
+          <p>{description}</p>
           {/* Ждать — это ТРЕТИЙ ответ, между «попробовать снова» и «уехать попуткой».
               Ночью в райцентре машины освобождаются через десять минут, и человек
               обычно готов их дождаться, если ему не надо для этого сидеть в экране. */}
-          <WaitForCarCard order={order} onWaiting={onRefresh} onCancelled={onCancelled} onNewOrder={onNewOrder} />
+          <WaitForCarCard order={order} waiting={waiting} onWaiting={onRefresh} onCancelled={onCancelled} onNewOrder={onNewOrder} />
           {/* Машин нет — но в ту же сторону кто-то и так едет. Попутка дешевле
               и часто быстрее, чем ждать такси, которого в селе может не быть вовсе. */}
           <button type="button" className="btn-soft" onClick={() => navigate("/map")}>
@@ -1636,9 +1800,19 @@ function TrackingView({
           </span>
         </div>
         <div className="info-row">
-          <span className="info-row__k">{appText("Цена", "Хаҡ")}</span>
-          <span className="info-row__v">{priceLabel(order.price_estimate, ru)}</span>
+          <span className="info-row__k">
+            {hasRecordedWait ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)") : appText("Цена", "Хаҡ")}
+          </span>
+          <span className="info-row__v">
+            {discountedRideOnly ? kopExactLabel(order.passenger_price_kop) : priceLabel(order.price_estimate, ru)}
+          </span>
         </div>
+        {hasRecordedWait && (
+          <div className="info-row">
+            <span className="info-row__k">{appText("Ожидание", "Көтөү")}</span>
+            <span className="info-row__v">{kopExactLabel(order.waiting_fee_kop)}</span>
+          </div>
+        )}
         {order.category === "comfort" && (
           <div className="info-row">
             <span className="info-row__k">{appText("Класс", "Класс")}</span>
@@ -1654,9 +1828,8 @@ function TrackingView({
       {/* Поделиться поездкой с близким: живая карта у него в браузере, без приложения */}
       {enRoute && <ShareTripCard orderId={order.id} />}
 
-      {/* Счётчик ожидания: сначала видно, сколько бесплатного осталось,
-          потом — сколько уже набежало. Цифра до, а не счёт после. */}
-      <WaitCounter order={order} />
+      {/* Сервер хранит время начала и после посадки, когда ожидание уже закончено. */}
+      {s === "arriving" && <WaitCounter order={order} />}
 
       {/* Всё, что человек может сделать в пути: «уже выхожу», новый адрес, остановки,
           способ расчёта, помощь на трассе. Что именно показать — решает сам блок
@@ -1696,14 +1869,8 @@ function TrackingView({
 }
 
 // ----------------------------- Ожидание у подъезда -----------------------------
-/**
- * Водитель приехал и ждёт. Сначала окно бесплатное — показываем, сколько его
- * осталось; потом счётчик платного. Смысл в том, чтобы цифра была ДО списания,
- * а не пришла счётом после поездки: именно так люди и ссорятся с такси.
- *
- * Считаем на клиенте от waiting_started_at — сервер отдаёт момент начала и тариф,
- * а тикать секунды на сервере незачем.
- */
+/** До окончания бесплатного окна показываем таймер, потом только ставку.
+ * Клиент не знает серверного потолка: начисленную сумму не вычисляем по часам экрана. */
 function WaitCounter({ order }: { order: InstantOrder }) {
   const { appText } = useLang();
   const [now, setNow] = useState(() => Date.now());
@@ -1739,19 +1906,16 @@ function WaitCounter({ order }: { order: InstantOrder }) {
     );
   }
 
-  const paidMin = Math.max(0, Math.floor(elapsedSec / 60) - (order.wait_free_min ?? 0));
-  const paidRub = paidMin * (order.wait_fee_rub_per_min ?? 0);
+  const rate = order.wait_fee_rub_per_min;
+  const showRate = Number.isFinite(rate) && rate > 0;
   return (
-    <div className="wait-counter wait-counter--paid">
+    <div className={"wait-counter" + (showRate ? " wait-counter--paid" : "")}>
       <div className="wait-counter__row">
         <IconClock size={18} />
         <b>
-          {appText(
-            `Платное ожидание · +${order.wait_fee_rub_per_min} ₽/мин` +
-              (paidRub > 0 ? ` (уже +${paidRub} ₽)` : ""),
-            `Түләүле көтөү · +${order.wait_fee_rub_per_min} ₽/мин` +
-              (paidRub > 0 ? ` (инде +${paidRub} ₽)` : "")
-          )}
+          {showRate
+            ? appText(`Платное ожидание · +${rate} ₽/мин`, `Түләүле көтөү · +${rate} ₽/мин`)
+            : appText("Ожидание", "Көтөү")}
         </b>
       </div>
     </div>
@@ -1811,39 +1975,43 @@ export function CancelSheet({
         onAnimationEnd={exit.onAnimationEnd}
       >
         <h2 className="sheet__title" id={exit.titleId}>
-          {appText("Почему отменяешь?", "Ниңә кире алаһың?")}
+          {retryRead
+            ? appText("Отмена пока не подтверждена", "Кире алыу әлегә раҫланманы")
+            : appText("Почему отменяешь?", "Ниңә кире алаһың?")}
         </h2>
 
-        {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
-        {feeKop > 0 && (
+        {!retryRead && <>
+          {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
+          {feeKop > 0 && (
+            <p className="sheet__comment">
+              {appText(
+                `Плата за отмену — ${kopExactLabel(feeKop)}. Переведи водителю напрямую. Частые платные отмены ставят такси на паузу.`,
+                `Кире алыу өсөн түләү — ${kopExactLabel(feeKop)}. Йөрөтөүсегә туранан күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              )}
+            </p>
+          )}
+
+          {feeKop > 0 && details && <p className="sheet__comment">{details}</p>}
+          <div className="reason-list">
+            {CANCEL_REASONS.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className={"reason-chip" + (reason === r.id ? " is-active" : "")}
+                onClick={() => onPick(r.id)}
+              >
+                {ru ? r.ru : r.ba}
+              </button>
+            ))}
+          </div>
+
           <p className="sheet__comment">
             {appText(
-              `Плата за отмену — ${kopExactLabel(feeKop)}. Переведи водителю напрямую. Частые платные отмены ставят такси на паузу.`,
-              `Кире алыу өсөн түләү — ${kopExactLabel(feeKop)}. Йөрөтөүсегә туранан күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              "Ответ не обязателен. Он нужен нам, чтобы машины подъезжали быстрее.",
+              "Яуап мотлаҡ түгел. Ул машиналар тиҙерәк килһен өсөн кәрәк."
             )}
           </p>
-        )}
-
-        {feeKop > 0 && details && <p className="sheet__comment">{details}</p>}
-        <div className="reason-list">
-          {CANCEL_REASONS.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              className={"reason-chip" + (reason === r.id ? " is-active" : "")}
-              onClick={() => onPick(r.id)}
-            >
-              {ru ? r.ru : r.ba}
-            </button>
-          ))}
-        </div>
-
-        <p className="sheet__comment">
-          {appText(
-            "Ответ не обязателен. Он нужен нам, чтобы машины подъезжали быстрее.",
-            "Яуап мотлаҡ түгел. Ул машиналар тиҙерәк килһен өсөн кәрәк."
-          )}
-        </p>
+        </>}
 
         {note && <p className="notice" role="alert">{note}</p>}
         <button
@@ -1855,7 +2023,9 @@ export function CancelSheet({
           disabled={busy || exit.leaving}
         >
           {retryRead
-            ? appText("Проверить цену", "Хаҡты тикшереү")
+            ? busy
+              ? appText("Проверяем заказ…", "Заказды тикшерәбеҙ…")
+              : appText("Проверить заказ", "Заказды тикшереү")
             : busy
             ? appText("Отменяем…", "Кире алабыҙ…")
             : feeKop > 0
@@ -1863,7 +2033,8 @@ export function CancelSheet({
               : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
         <button type="button" className="btn-ghost sheet__dismiss" onClick={exit.close}>
-          {feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
+          {retryRead ? appText("Закрыть", "Ябыу")
+            : feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
         </button>
       </div>
     </div>

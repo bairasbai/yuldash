@@ -131,10 +131,14 @@ class TaxiLineServiceTest {
     @Test
     fun `телефон водителя сам говорит серверу, что он на линии`() {
         val svc = service()
-        // Первый heartbeat уходит сразу, не дожидаясь свежего GPS-фикса: берём последнюю
-        // известную позицию приложения, иначе водитель первые полминуты «невидим».
-        LocationPrefs.lastLat = 52.5911
-        LocationPrefs.lastLng = 58.3178
+        val manager = requireNotNull(app.getSystemService(android.location.LocationManager::class.java))
+        val gps = android.location.LocationManager.GPS_PROVIDER
+        shadowOf(manager).setProviderEnabled(gps, true)
+        shadowOf(manager).setLastKnownLocation(gps, android.location.Location(gps).apply {
+            latitude = 52.5911
+            longitude = 58.3178
+            elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        })
         // Опросов два: «я на линии» и «есть заказ?». Кто из них успеет первым — не важно,
         // поэтому отвечаем на несколько и ищем нужный среди первых запросов.
         repeat(6) { server.enqueue(MockResponse().setResponseCode(200).setBody("{}")) }
@@ -148,6 +152,34 @@ class TaxiLineServiceTest {
             paths.any { it.contains("presence") },
         )
         svc.onDestroy()
+    }
+
+    @Test
+    fun `без свежего замера сохранённая точка не продлевает присутствие`() {
+        val svc = service()
+        LocationPrefs.lastLat = 52.5911
+        LocationPrefs.lastLng = 58.3178
+        repeat(4) { server.enqueue(MockResponse().setBody("{}")) }
+        try {
+            svc.onStartCommand(intent(), 0, 1)
+            val first = server.takeRequest(5, TimeUnit.SECONDS)
+            assertTrue(first?.path?.contains("offer") == true)
+            assertEquals(null, server.takeRequest(500, TimeUnit.MILLISECONDS))
+        } finally {
+            svc.onDestroy()
+            LocationPrefs.lastLat = null
+            LocationPrefs.lastLng = null
+        }
+    }
+
+    @Test
+    fun `возраст GPS берём по монотонным часам и допускаем новый замер на стоянке`() {
+        val now = 60_000_000_000L
+        assertEquals(false, freshTaxiPresence(0, now))
+        assertEquals(false, freshTaxiPresence(now + 1, now))
+        assertEquals(false, freshTaxiPresence(now - 15_000_000_000L, now))
+        assertEquals(true, freshTaxiPresence(now - 14_999_999_999L, now))
+        assertEquals(true, freshTaxiPresence(now, now))
     }
 
     @Test

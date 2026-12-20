@@ -13,6 +13,8 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import okhttp3.mockwebserver.*
+import org.json.JSONObject
+import com.yuldash.app.data.toInstantOrderDto
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -37,6 +39,7 @@ class TaxiReceiptNavigationTest {
     @Volatile private var paid = false
     private var role = "passenger"
     private var firstFailure = 0
+    private var orderReply = """{"id":71,"role":"driver","status":"done","for_other":false,"can_rate":true}"""
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -89,10 +92,40 @@ class TaxiReceiptNavigationTest {
         compose.onAllNodesWithText("Наличные получил").assertCountEquals(0)
     }
 
+    @Test fun passengerReceiptRespectsExplicitRatingDenial() {
+        orderReply = """{"can_rate":false}"""
+        verifyPassengerReceiptWithoutRating()
+    }
+
+    @Test fun passengerReceiptRejectsStringInsteadOfBoolean() {
+        orderReply = """{"can_rate":"true"}"""
+        verifyPassengerReceiptWithoutRating()
+    }
+
+    @Test fun passengerReceiptRejectsExplicitNull() {
+        orderReply = """{"can_rate":null}"""
+        verifyPassengerReceiptWithoutRating()
+    }
+
+    private fun verifyPassengerReceiptWithoutRating() {
+        openThroughSignal()
+        verifyReceipt()
+        compose.onNodeWithText("Оценить водителя").assertDoesNotExist()
+        assertFalse("POST /instant/orders/71/rate" in requests)
+    }
+
+    @Test fun legacyPassengerReceiptWithoutRatingFlagStillAllowsRating() {
+        orderReply = "{}"
+        openThroughSignal()
+        verifyReceipt()
+        compose.onNodeWithText("Оценить водителя").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun driverSignalOpensReceiptAndCashAcknowledgement() {
         role = "driver"
         openThroughSignal()
         verifyReceipt()
+        waitForText("Оценить пассажира")
         compose.onNodeWithText("Оценить пассажира").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Наличные получил").performScrollTo().performClick()
         waitOrExplain("нет отметки «Оплачено»") {
@@ -102,6 +135,41 @@ class TaxiReceiptNavigationTest {
         assertEquals(2, receiptTokens.size)
         compose.onAllNodesWithText("Наличные получил").assertCountEquals(0)
         compose.onNodeWithText("Оплачено", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun guestReceiptKeepsMoneyAndHidesRatingEvenOnPermissiveServer() {
+        orderReply = JSONObject(orderReply).put("for_other", true).toString()
+        verifyDriverReceiptWithoutRating()
+    }
+
+    @Test fun unavailableRatingCheckDoesNotBlockReceipt() {
+        orderReply = "{}"
+        verifyDriverReceiptWithoutRating()
+    }
+
+    private fun verifyDriverReceiptWithoutRating() {
+        role = "driver"
+        openThroughSignal()
+        verifyReceipt()
+        assertFalse("GET /instant/orders/71" in requests)
+        compose.onNodeWithText("Наличные получил").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Оценить пассажира").assertDoesNotExist()
+        assertFalse("POST /instant/orders/71/rate" in requests)
+    }
+
+    @Test fun ratingNeedsBothExplicitFlagsForThisDriverAndCompletedOrder() {
+        fun checkReply(key: String, value: Any?) =
+            JSONObject(orderReply).put(key, value).toInstantOrderDto().canRate
+        assertTrue(JSONObject(orderReply).toInstantOrderDto().canRate)
+        assertFalse(checkReply("id", 0))
+        assertFalse(checkReply("status", "onboard"))
+        assertFalse(checkReply("role", "unknown"))
+        assertFalse(checkReply("can_rate", "true"))
+        assertFalse(checkReply("can_rate", false))
+        assertFalse(checkReply("can_rate", null))
+        assertFalse(checkReply("for_other", true))
+        assertFalse(checkReply("for_other", null))
+        assertFalse(checkReply("for_other", "false"))
     }
 
     @Test fun loadFailureCanRetrySameOrderWithoutLosingNavigation() {
@@ -174,7 +242,12 @@ class TaxiReceiptNavigationTest {
             )
         }
     }
-    private fun receipt() = """{"order_id":71,"role":"$role","from_text":"Пункт А","to_text":"Пункт Б","done_at":"2030-01-02T10:30:00Z","distance_km":8.5,"amount":350,"amount_kop":35050,"price_kop":35050,"payment_method":"cash","paid":$paid,"driver_name":"Тестовый водитель","driver_verified":true,"counterparty_id":9,"counterparty_name":"Тестовый участник","my_stars":0,"ride_price":350,"driver_fee_percent":15,"driver_fee_kop":5250,"driver_gross_kop":35050,"driver_net_kop":29800}"""
+    private fun receipt() = JSONObject("""{"order_id":71,"role":"$role","from_text":"Пункт А","to_text":"Пункт Б","done_at":"2030-01-02T10:30:00Z","distance_km":8.5,"amount":350,"amount_kop":35050,"price_kop":35050,"payment_method":"cash","paid":$paid,"driver_name":"Тестовый водитель","driver_verified":true,"counterparty_id":9,"counterparty_name":"Тестовый участник","my_stars":0,"ride_price":350,"driver_fee_percent":15,"driver_fee_kop":5250,"driver_gross_kop":35050,"driver_net_kop":29800}""").apply {
+        val reply = JSONObject(orderReply)
+        for (key in listOf("for_other", "can_rate")) {
+            if (reply.has(key)) put(key, reply.get(key))
+        }
+    }.toString()
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)
 }

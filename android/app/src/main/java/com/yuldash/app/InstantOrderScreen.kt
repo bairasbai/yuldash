@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -105,7 +106,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -116,7 +116,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.referentialEqualityPolicy
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -146,6 +145,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
 import com.yandex.mapkit.MapKitFactory
 import com.yandex.mapkit.Animation
@@ -163,9 +163,11 @@ import com.yuldash.app.data.GeocoderClient
 import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.TaxiOrderAttempt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -177,22 +179,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 // Города-опоры РБ для дефолтной камеры, если позиция ещё не определилась.
 private val InstantDefaultPoint = Point(52.5980, 58.4419) // Баймак
-
-/**
- * Yandex Point is not Bundle-saveable. Persist only latitude/longitude so an unfinished
- * taxi route survives Activity recreation without retaining any SDK object.
- */
-private val InstantPointStateSaver = Saver<MutableState<Point?>, DoubleArray>(
-    save = { state ->
-        state.value?.let { point -> doubleArrayOf(point.latitude, point.longitude) }
-            ?: doubleArrayOf()
-    },
-    restore = { saved ->
-        mutableStateOf(
-            saved.takeIf { it.size == 2 }?.let { Point(it[0], it[1]) },
-        )
-    },
-)
 
 // ───────────────────────── Типографика экрана: РОВНО четыре размера ─────────────────────────
 // До этого раунда в файле их было двенадцать (11·12·13·14·15·16·18·19·22·26·30·34) — от этого
@@ -304,7 +290,7 @@ private fun formatTaxiMultiplier(value: Double): String =
 
 /** Прозрачная расшифровка серверной цены: клиент только показывает факторы и не считает цену. */
 @Composable
-private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
+internal fun TaxiPricingBreakdown(estimate: InstantEstimateDto?, showPickupMinutes: Boolean) {
     if (estimate == null || estimate.pricingVersion != "v2") return
     Card(
         colors = CardDefaults.cardColors(containerColor = CanonSurface),
@@ -348,14 +334,14 @@ private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
                             parts.joinToString(" + "),
                             color = CanonMuted, fontSize = 12.sp,
                         )
-                        // Водителю по пути — дорога к пассажиру вдвое дешевле. Показываем
+                        // Водителю по пути — называем фактическую скидку. Показываем
                         // зелёным и со старой цифрой: выгоду надо назвать, иначе человек
                         // видит просто другое число и не понимает, что сэкономил.
                         if (estimate.pickupEnroute && estimate.pickupFullFee > estimate.pickupFee) {
                             Text(
                                 appText(
-                                    "Водителю по пути — дорога вдвое дешевле, было бы ${estimate.pickupFullFee} ₽",
-                                    "Йөрөтөүсегә юл ыңғайы — юл ике тапҡыр арзаныраҡ, ${estimate.pickupFullFee} һум булыр ине",
+                                    "Водителю по пути: ${estimate.pickupFee} ₽ вместо ${estimate.pickupFullFee} ₽",
+                                    "Йөрөтөүсегә юл ыңғайы: ${estimate.pickupFullFee} һум урынына ${estimate.pickupFee} һум",
                                 ),
                                 color = CanonGreen2, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             )
@@ -413,10 +399,9 @@ private fun TaxiPricingBreakdown(estimate: InstantEstimateDto?) {
                 }
             }
 
-            // «Сюда уже едет машина — подождёшь, и за подачу платить не придётся».
-            // Это не реклама ожидания: подсказка появляется, только когда человеку реально
-            // есть что сэкономить, и всегда с суммой, чтобы решение было его.
-            if (estimate.pickupWaitMinutes > 0 && estimate.pickupWaitRu.isNotBlank()) {
+            // Подсказка о возможной экономии использует тот же свежий прогноз без фильтров,
+            // что и минуты подачи. Она не подтверждает, что машина сможет взять заказ.
+            if (showPickupMinutes && estimate.pickupWaitMinutes > 0 && estimate.pickupWaitRu.isNotBlank()) {
                 Surface(shape = CanonItemShape, color = CanonPoolingBg) {
                     Row(
                         Modifier.fillMaxWidth().padding(CanonSpace.md),
@@ -702,7 +687,12 @@ private fun taxiPromoHonestText(): String = appText(
  * Скидки нет → карточка не рисуется вовсе: обычному заказу лишняя плашка только мешает.
  */
 @Composable
-internal fun TaxiPromoPayRow(order: InstantOrderDto, forDriver: Boolean, modifier: Modifier = Modifier) {
+internal fun TaxiPromoPayRow(
+    order: InstantOrderDto,
+    forDriver: Boolean,
+    modifier: Modifier = Modifier,
+    waitingShownSeparately: Boolean = false,
+) {
     if (!order.hasPromoDiscount) return
     val savedText = formatTaxiKop(order.promoDiscountKop)
     Surface(color = CanonMint, shape = CanonItemShape, modifier = modifier.fillMaxWidth()) {
@@ -714,6 +704,9 @@ internal fun TaxiPromoPayRow(order: InstantOrderDto, forDriver: Boolean, modifie
                     if (forDriver) appText(
                         "Пассажир отдаёт на руки ${formatTaxiKop(order.passengerPayKop)}",
                         "Пассажир ҡулға ${formatTaxiKop(order.passengerPayKop)} бирә",
+                    ) else if (waitingShownSeparately) appText(
+                        "За поездку без ожидания: ${formatTaxiKop(order.passengerPayKop)}",
+                        "Сәфәр өсөн (көтөүһеҙ): ${formatTaxiKop(order.passengerPayKop)}",
                     ) else appText(
                         "К оплате водителю ${formatTaxiKop(order.passengerPayKop)}",
                         "Йөрөтөүсегә түләргә ${formatTaxiKop(order.passengerPayKop)}",
@@ -776,6 +769,7 @@ internal data class TaxiLocationFix(
     val accuracyMeters: Float?,
     val headingDegrees: Float?,
     val deviceHeadingDegrees: Float? = null,
+    val measuredNanos: Long = 0L,
 )
 
 internal fun normalizeTaxiHeading(value: Float): Float = ((value % 360f) + 360f) % 360f
@@ -820,7 +814,7 @@ internal fun reliableTaxiHeading(
 
 /** GPS-фикс для умной метки: координаты, реальная погрешность и курс только при движении. */
 @Composable
-internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFix?> {
+internal fun rememberMyLocationFix(active: Boolean = true, stationary: Boolean = false): State<TaxiLocationFix?> {
     val context = LocalContext.current
     val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -833,7 +827,7 @@ internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFi
     }
     // Разрешение может быть выдано, пока экран уже открыт. Поэтому оно — ключ эффекта:
     // после системного диалога GPS-listener запускается сразу, без перезапуска экрана.
-    DisposableEffect(active, granted) {
+    DisposableEffect(active, granted, stationary) {
         if (!active) return@DisposableEffect onDispose { }
         if (!granted) return@DisposableEffect onDispose { }
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
@@ -874,7 +868,7 @@ internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFi
                     loc.hasBearingAccuracy()
                 ) loc.bearingAccuracyDegrees else null
                 state.value = TaxiLocationFix(
-                    point = Point(loc.latitude, loc.longitude),
+                    point = Point(loc.latitude, loc.longitude), measuredNanos = loc.elapsedRealtimeNanos,
                     accuracyMeters = accuracy,
                     headingDegrees = reliableTaxiHeading(
                         hasBearing = loc.hasBearing(),
@@ -893,8 +887,8 @@ internal fun rememberMyLocationFix(active: Boolean = true): State<TaxiLocationFi
             override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
         }
         try {
-            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 3000L, 10f, listener)
-            lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 3000L, 10f, listener)
+            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
+            lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
             (lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
                 ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER))?.let(listener::onLocationChanged)
         } catch (e: SecurityException) {
@@ -1524,6 +1518,11 @@ private fun InstantOrderContent(
     val scope = rememberCoroutineScope()
     val loggedIn = ApiClient.isCurrentSession(generation)
     var order by remember { mutableStateOf<InstantOrderDto?>(null) }
+    fun receive(delivery: TaxiOrderAttempt.Delivery?) {
+        if (delivery != null) ApiClient.taxiDraft(generation)?.discard()
+        order = delivery?.order
+        if (delivery != null) scope.launch { delivery.acknowledge() }
+    }
     // Предзаказ «на время» создан → сохраняем только поля подтверждения. DTO в Bundle
     // не кладём, а минимальный receipt переживает recreation и не допускает повторный заказ.
     var scheduledConfirmId by rememberSaveable { mutableStateOf(0) }
@@ -1641,19 +1640,14 @@ private fun InstantOrderContent(
         restoreError = false
         val lat = LocationPrefs.lastLat ?: InstantDefaultPoint.latitude
         val lng = LocationPrefs.lastLng ?: InstantDefaultPoint.longitude
-        // Два независимых запроса — параллельно, а не друг за другом. Последовательно они складывали
-        // свои ожидания: у каждого таймаут 15с и до трёх попыток с паузами, то есть экран мог честно
-        // «грузиться» больше минуты, показывая всё это время скелетон.
-        //
-        // И общий бюджет на первую загрузку: что бы ни случилось с сетью, экран обязан выйти из
-        // загрузки и сказать человеку правду. Вечная «загрузка» — это не состояние, это тупик:
-        // человек на морозе не понимает, ждать ему или закрывать приложение.
+        // Общий бюджет для двух параллельных запросов. UUID подтверждаем только после принятия
+        // заказа экраном, чтобы тайм-аут доступности не потерял результат другого запроса.
         val restored = withTimeoutOrNull(BOOT_BUDGET_MS) {
             coroutineScope {
                 // Доступность: сеть упала → решает общий флаг (taxiOffByFlag); сервер всё равно гейтит.
                 val availabilityJob = async { ApiClient.getTaxiAvailability(lat, lng) }
                 // А вот список заказов важен: не загрузился — НЕ роняем в пикер молча, вдруг есть живой заказ.
-                val ordersJob = async { ApiClient.getMyInstantOrders(limit = 5, expectedGeneration = generation, activeFirst = true) }
+                val ordersJob = async { ApiClient.restoreTaxiOrder(generation) }
                 availabilityJob.await().onSuccess { fresh ->
                     ApiClient.runIfCurrentSession(generation) {
                         if (TaxiNavigationState.isScreenOwner(generation, publisher)) availability = fresh
@@ -1668,10 +1662,7 @@ private fun InstantOrderContent(
                     // Не уложились в бюджет — это тоже сбой связи, показываем ошибку с «Повторить».
                     restored == null -> restoreError = true
                     else -> restored
-                        // Предзаказы (scheduled) сюда не тянем — они живут в «Моих предзаказах», а не как активный заказ.
-                        // isWaitingQueue: заказ формально expired, но человек нажал «Подожду машину» —
-                        // воркер ещё ищет, и такой заказ надо восстановить как живой.
-                        .onSuccess { list -> order = list.firstOrNull { (!it.isTerminal || it.isWaitingQueue) && !it.isScheduled } }
+                        .onSuccess { receive(it) }
                         .onFailure { restoreError = true }
                 }
                 checking = false
@@ -1819,28 +1810,31 @@ private fun InstantOrderContent(
                             onTaxiOnboarding = onTaxiOnboarding,
                         )
                     }
-                    "picker" -> InstantDestinationPicker(
-                        generation = generation,
-                        isCurrentParent = ::isCurrentPicker,
-                        onOrderCreated = { created ->
-                            ApiClient.runIfCurrentSession(generation) { if (isCurrentPicker()) order = created }
-                        },
-                        onSavedPlaces = onSavedPlaces,
-                        embedded = embedded,
-                        payMethod = payMethod,
-                        onOpenPayments = onOpenPayments,
-                        renderNativeMap = renderNativeMap,
-                        onScheduled = { scheduled ->
-                            ApiClient.runIfCurrentSession(generation) {
-                                if (isCurrentPicker()) {
-                                    scheduledConfirmId = scheduled.id
-                                    scheduledConfirmAt = scheduled.scheduledAt
-                                    scheduledConfirmFrom = scheduled.fromText
-                                    scheduledConfirmTo = scheduled.toText
+                    "picker" -> TaxiDraftOwner(generation) { draft ->
+                        InstantDestinationPicker(
+                            draft = draft,
+                            generation = generation,
+                            isCurrentParent = ::isCurrentPicker,
+                            onOrderCreated = { created ->
+                                ApiClient.runIfCurrentSession(generation) { if (isCurrentPicker()) receive(created) }
+                            },
+                            onSavedPlaces = onSavedPlaces,
+                            embedded = embedded,
+                            payMethod = payMethod,
+                            onOpenPayments = onOpenPayments,
+                            renderNativeMap = renderNativeMap,
+                            onScheduled = { scheduled ->
+                                ApiClient.runIfCurrentSession(generation) {
+                                    if (isCurrentPicker()) {
+                                        scheduledConfirmId = scheduled.id
+                                        scheduledConfirmAt = scheduled.scheduledAt
+                                        scheduledConfirmFrom = scheduled.fromText
+                                        scheduledConfirmTo = scheduled.toText
+                                    }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                     // Отмену не гасим сразу: сперва короткий вопрос «почему», и только потом запрос.
                     // В «Водитель едет» перед этим отрабатывает своё предупреждение о платной
                     // подаче — порядок «деньги → причина → отмена» специально не меняем.
@@ -2053,31 +2047,15 @@ private fun carsWordRu(n: Int): String {
     }
 }
 
-/**
- * Бейдж поверх карты: сколько РЕАЛЬНЫХ машин на линии рядом. Вынесен в отдельную функцию не
- * ради красоты — `AnimatedVisibility` внутри `Box`, когда выше по коду есть `Column`, не
- * компилируется (компилятор берёт ColumnScope-версию, а получателя нет).
- *
- * @param loaded пришёл ли успешный ответ. Пока нет — молчим: «рядом никого» без ответа сервера
- *               было бы выдумкой.
- * @param routeSet назвал ли человек, куда едет.
- *
- * Плохую новость («рядом машин нет») показываем ТОЛЬКО когда маршрут уже задан, то есть
- * человек в процессе заказа и новость ему полезна. До этого она встречала его первой строкой
- * на экране — сообщением о проблеме, которой ещё нет, и отбивала желание пробовать.
- * Хорошую новость («3 машины рядом») показываем всегда — она, наоборот, придаёт уверенности.
- */
+/** Бейдж рядом с точкой подачи. Пустой список не отличим от недоступного геопоиска. */
 @Composable
 private fun InstantNearbyBadge(
     count: Int,
-    loaded: Boolean,
-    routeSet: Boolean,
+    etaMin: Int,
     modifier: Modifier = Modifier,
-    // Через сколько минут приедет ближайшая. 0 — не знаем (машин нет или ещё грузим).
-    etaMin: Int = 0,
 ) {
     AnimatedVisibility(
-        visible = loaded && (count > 0 || routeSet),
+        visible = count > 0,
         enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(),
         exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(),
         modifier = modifier,
@@ -2105,8 +2083,7 @@ private fun InstantNearbyBadge(
                     Text(
                         when {
                             n > 0 && eta > 0 -> appText("Машина за $eta ${minutesWordRu(eta)}", "Машина $eta минутта")
-                            n > 0 -> appText("$n ${carsWordRu(n)} рядом", "$n машина яҡында")
-                            else -> appText("Рядом машин нет — поищем дальше", "Яҡында машина юҡ — арыраҡ ҡарайбыҙ")
+                            else -> appText("$n ${carsWordRu(n)} рядом", "$n машина яҡында")
                         },
                         color = if (n > 0) CanonText else CanonMuted,
                         style = CanonCaption, fontWeight = FontWeight.SemiBold,
@@ -2203,9 +2180,10 @@ private fun InstantAddressResults(
 
 @Composable
 private fun InstantDestinationPicker(
+    draft: com.yuldash.app.data.TaxiDraftStore?,
     generation: Long,
     isCurrentParent: () -> Boolean,
-    onOrderCreated: (InstantOrderDto) -> Unit,
+    onOrderCreated: (TaxiOrderAttempt.Delivery) -> Unit,
     onScheduled: (InstantOrderDto) -> Unit = {},
     onSavedPlaces: () -> Unit = {},
     // Экран встроен в хаб (под ним своя нижняя панель) или открыт отдельно. От этого зависит,
@@ -2222,17 +2200,19 @@ private fun InstantDestinationPicker(
     val myPoint = myLocationFix?.point
 
     // Подача: сейчас (null) или «на время» (epoch ms выбранного времени). ≤7 суток, не в прошлом.
-    var scheduledAtMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    val saved = draft?.initial
+    var keepDraft by remember { mutableStateOf(saved != null) }
+    var scheduledAtMs by rememberSaveable { mutableStateOf<Long?>(saved?.scheduled) }
 
-    var fromPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(null) }
-    var fromText by rememberSaveable { mutableStateOf("") }
+    var fromPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(saved?.pickup?.mapPoint()) }
+    var fromText by rememberSaveable { mutableStateOf(saved?.pickup?.text.orEmpty()) }
     // A по умолчанию = моя позиция (пока пользователь не выбрал вручную).
-    var fromManual by rememberSaveable { mutableStateOf(false) }
+    var fromManual by rememberSaveable { mutableStateOf(saved?.pickup != null) }
     LaunchedEffect(myPoint) { if (!fromManual && myPoint != null) fromPoint = myPoint }
     val effFrom = fromPoint ?: myPoint
 
-    var toPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(null) }
-    var toText by rememberSaveable { mutableStateOf("") }
+    var toPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(saved?.destination?.mapPoint()) }
+    var toText by rememberSaveable { mutableStateOf(saved?.destination?.text.orEmpty()) }
     var query by rememberSaveable { mutableStateOf("") }
     var suggestions by remember { mutableStateOf<List<com.yuldash.app.data.GeoHit>>(emptyList()) }
     // Идёт ли сейчас поиск адреса. Без этого флага «ничего не нашли» мигало бы во время
@@ -2249,14 +2229,14 @@ private fun InstantDestinationPicker(
     var estimateTick by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
-    var category by rememberSaveable { mutableStateOf("standard") }   // standard | comfort | business | minivan
+    var category by rememberSaveable { mutableStateOf(saved?.category ?: "standard") }   // standard | comfort | business | minivan
     // Класс, который человек хотел, но в его городе ещё не набралось водителей. Держим, чтобы
     // показать тёплое «записали» — и чтобы посчитать спрос до того, как искать машины.
     var classWanted by rememberSaveable { mutableStateOf<String?>(null) }
     // Что нужно в салоне: кресло по возрасту, бустер, коляска, собака-проводник, животное, багаж.
     // Храним CSV-строкой: Set в Bundle не кладётся, а строка переживает поворот экрана
     // и возврат с карты без единой строчки лишнего кода.
-    var orderOptionsCsv by rememberSaveable { mutableStateOf("") }
+    var orderOptionsCsv by rememberSaveable { mutableStateOf(saved?.options.orEmpty()) }
     val orderOptions = remember(orderOptionsCsv) {
         orderOptionsCsv.split(",").filter { it.isNotBlank() }.toSet()
     }
@@ -2270,15 +2250,25 @@ private fun InstantDestinationPicker(
     var entrance by rememberSaveable { mutableStateOf("") }    // подъезд / квартира / этаж
     // «Только женщина за рулём». В попутках выбор был всегда, в такси его не было — хотя
     // ночью в машину к незнакомому человеку садятся именно здесь (аудит 2026-08-06).
-    var womenOnly by rememberSaveable { mutableStateOf(false) }
+    var womenOnly by rememberSaveable { mutableStateOf(saved?.womenOnly ?: false) }
     // Остановки по пути: «заедем за мамой», «в аптеку». Смысл в том, что за них платят —
     // иначе водитель везёт лишние километры даром, а пассажир не понимает, почему цена та же.
-    var stops by remember { mutableStateOf<List<com.yuldash.app.data.TaxiStop>>(emptyList()) }
+    var stops by rememberSaveable(stateSaver = TaxiStopsSaver) { mutableStateOf(saved?.stops.orEmpty()) }
     var addingStop by remember { mutableStateOf(false) }
     // Круговой рейс: «отвези и привези обратно». Доступен только на межгороде — решает сервер.
-    var roundTrip by rememberSaveable { mutableStateOf(false) }
+    var roundTrip by rememberSaveable { mutableStateOf(saved?.roundTrip ?: false) }
     // Сколько водитель ждёт на месте. Час по умолчанию: типичное «сходить и вернуться».
-    var returnWaitMin by rememberSaveable { mutableIntStateOf(60) }
+    var returnWaitMin by rememberSaveable { mutableIntStateOf(saved?.waitMinutes ?: 60) }
+    val expiredTime = taxiDraftTimeExpired(scheduledAtMs)
+    val route = com.yuldash.app.data.TaxiRouteDraft(
+        fromPoint?.takeIf { fromManual }?.draftStop(fromText), toPoint?.draftStop(toText), stops,
+        category, orderOptionsCsv, womenOnly, roundTrip, returnWaitMin, scheduledAtMs,
+    )
+    androidx.compose.runtime.SideEffect { if (keepDraft) draft?.save(route) }
+    fun toggleDraft(enabled: Boolean) {
+        keepDraft = enabled && draft?.save(route) == true
+        if (!enabled) draft?.save(null)
+    }
     var forOther by rememberSaveable { mutableStateOf(false) } // заказ ДЛЯ ДРУГОГО человека
     var forName by rememberSaveable { mutableStateOf("") }
     var forPhone by rememberSaveable { mutableStateOf("") }
@@ -2306,6 +2296,7 @@ private fun InstantDestinationPicker(
     // Строки для колбэков (вне composition appText звать нельзя) — считаем заранее.
     val estimateFailMsg = appText("Не удалось оценить цену", "Хаҡты баһалап булманы")
     val createFailMsg = appText("Не удалось создать заказ. Повтори.", "Заказ булманы. Ҡабатла.")
+    val verifyMsg = appText("Статус заказа неизвестен. Нажми ещё раз для проверки.", "Заказдың хәле билдәһеҙ. Тикшереү өсөн тағы баҫ.")
     val myPosText = appText("Моя позиция", "Минең урын")
     val mapPointText = appText("Точка на карте", "Картала нөктә")
     // Пока геокодер отвечает. Показываем не пустоту и не «Точка на карте»: человек должен
@@ -2348,16 +2339,29 @@ private fun InstantDestinationPicker(
     )
     var acceptedEstimateInputs by remember { mutableStateOf<List<Any?>?>(null) }
     val estimateCurrent = estimate != null && acceptedEstimateInputs == estimateInputs
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    // Отдельный возраст подсказки: истечение не трогает цену и не делает новый POST.
+    var quotePickupStarted by remember(generation, estimateInputs) { mutableStateOf<Long?>(null) }
+    val quotePickupRecent = pickupObservationIsRecent(quotePickupStarted, resumed)
+    val canUseUnfilteredPickup = scheduledAtMs == null && !womenOnly && orderOptions.isEmpty()
+    val showPickupMinutes = estimateCurrent && !estimating && canUseUnfilteredPickup && quotePickupRecent
     // Оценка цены, когда есть обе точки (и при смене класса — тариф другой).
-    LaunchedEffect(estimateInputs) {
+    LaunchedEffect(estimateInputs, expiredTime) {
+        if (expiredTime) { estimate = null; estimating = false; return@LaunchedEffect }
         val f = effFrom; val t = toPoint
         if (f == null || t == null) { estimate = null; return@LaunchedEffect }
         estimating = true; errorText = null
         delay(350)   // дебаунс: позиция уточняется GPS-фиксами — не дёргаем /estimate на каждый
+        val pickupStarted = SystemClock.elapsedRealtime()
         ApiClient.instantEstimate(f.latitude, f.longitude, t.latitude, t.longitude, fromText, toText, category,
             roundTrip = roundTrip, returnWaitMin = returnWaitMin, stops = stops,
             scheduledAtIso = scheduledAtMs?.let(::isoFromMillis))
-            .onSuccess { estimate = it; acceptedEstimateInputs = estimateInputs }
+            .onSuccess {
+                estimate = it
+                acceptedEstimateInputs = estimateInputs
+                if (isActive && ApiClient.isCurrentSession(generation)) quotePickupStarted = pickupStarted
+            }
             .onFailure {
                 estimate = null   // сбрасываем устаревшую цену → кнопка «Вызвать» гаснет, не заказываем по старой оценке
                 errorText = (it as? ApiException)?.message ?: estimateFailMsg
@@ -2365,28 +2369,26 @@ private fun InstantDestinationPicker(
         estimating = false
     }
 
-    // «Честные машины рядом»: реальные машины на линии у точки А (presence), раз в 15с.
-    // Отвечают на вопрос «когда за мной приедут» — и до выбора адреса Б, и после него.
-    //
-    // Раньше опрос выключался, как только выбран адрес Б, а список обнулялся. Ноль машин
-    // при выбранном маршруте попадал в ветку «рядом машин нет — поищем дальше», и человек
-    // читал это ровно над кнопкой «Вызвать»: машина стоит в минуте езды, а приложение
-    // отговаривает заказывать. На самом деле это было не «машин нет», а «я перестал
-    // спрашивать» — разницу видно только из кода. На карте машины по-прежнему прячутся
-    // при выбранном маршруте (см. блок отрисовки), там их место занимает сам маршрут.
-    var nearbyDrivers by remember { mutableStateOf<List<com.yuldash.app.data.NearbyDriverDto>>(emptyList()) }
-    // Пришёл ли хоть один УСПЕШНЫЙ ответ. Без этого «машин рядом нет» и «ещё не спросили»
-    // выглядят одинаково — пустым местом, и мы молча врём человеку, что рядом пусто.
-    var nearbyLoaded by remember { mutableStateOf(false) }
-    // Пока экран перед глазами — переспрашиваем, какие машины рядом. Свернул приложение →
-    // опрос засыпает: искать машины для человека, который сейчас не выбирает поездку, незачем.
-    RepeatWhileVisible(effFrom) {
-        val f = effFrom ?: return@RepeatWhileVisible
+    // Машины и ETA относятся только к текущей точке А. Ответ нужен и после выбора Б,
+    // хотя маркеры на карте в этот момент скрыты и уступают место маршруту.
+    val pickupLat = effFrom?.latitude
+    val pickupLng = effFrom?.longitude
+    var nearbySnapshot by remember(generation, pickupLat, pickupLng) {
+        mutableStateOf<Pair<Long, List<com.yuldash.app.data.NearbyDriverDto>>?>(null)
+    }
+    val nearbyPickupRecent = pickupObservationIsRecent(nearbySnapshot?.first, resumed)
+    val nearbyDrivers = if (nearbyPickupRecent) nearbySnapshot?.second.orEmpty() else emptyList()
+    RepeatWhileVisible(pickupLat, pickupLng, generation) {
+        if (pickupLat == null || pickupLng == null) return@RepeatWhileVisible
+        nearbySnapshot = null
         var fails = 0
         while (isActive) {
-            ApiClient.getNearbyDrivers(f.latitude, f.longitude)
-                .onSuccess { nearbyDrivers = it; nearbyLoaded = true; fails = 0 }
-                .onFailure { fails = (fails + 1).coerceAtMost(4) }
+            val started = SystemClock.elapsedRealtime()
+            val drivers = ApiClient.getNearbyDrivers(pickupLat, pickupLng).getOrNull()
+            ensureActive()
+            if (!ApiClient.isCurrentSession(generation)) break
+            nearbySnapshot = drivers?.let { started to it }
+            fails = if (drivers == null) (fails + 1).coerceAtMost(4) else 0
             // В подвале и в дороге сеть пропадает надолго. Раньше экран всё равно стучался
             // каждые 15 секунд — впустую жёг батарею и квоту. Теперь после сбоя пауза растёт
             // 15с → 30 → 60 → 120 → 4 мин, а первый же успешный ответ возвращает обычные 15с.
@@ -2438,20 +2440,18 @@ private fun InstantDestinationPicker(
                 } else {
                     Box(Modifier.fillMaxSize().background(CanonBg))
                 }
-                InstantNearbyBadge(
-                    count = nearbyDrivers.size,
-                    loaded = nearbyLoaded,
-                    routeSet = toPoint != null,
-                    // Ближайшая из тех, кто на линии. Не среднее и не «примерно»: человек
-                    // планирует по самому раннему сроку, а не по среднему по больнице.
-                    etaMin = nearbyDrivers.minOfOrNull { it.etaMin } ?: 0,
-                    // Справа оставляем кнопку карты + два зазора. На 320dp длинный BA-текст
-                    // раньше уходил под неё и обрывался без многоточия.
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .padding(start = CanonSpace.md, top = CanonSpace.md, end = 80.dp),
-                )
+                if (canUseUnfilteredPickup && nearbyPickupRecent && nearbyDrivers.isNotEmpty()) {
+                    InstantNearbyBadge(
+                        count = nearbyDrivers.size,
+                        etaMin = nearbyDrivers.minOfOrNull { it.etaMin } ?: 0,
+                        // Справа оставляем кнопку карты + два зазора. На 320dp длинный BA-текст
+                        // раньше уходил под неё и обрывался без многоточия.
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(start = CanonSpace.md, top = CanonSpace.md, end = 80.dp),
+                    )
+                }
                 // Вернуть карту. Одна кнопка на два случая: маршрут не задан — ведёт к тебе,
                 // задан — показывает всю поездку целиком. Механизм внутри карты сам разбирает,
                 // какой случай; кнопке остаётся его позвать.
@@ -2599,6 +2599,7 @@ private fun InstantDestinationPicker(
         },
         body = {
             if (toPoint == null) {
+                if (keepDraft) TaxiDraftRow(true, saved != null, ::toggleDraft)
                 // Быстрый выбор: Дом/Работа + недавние (до ввода адреса). Тап подставляет адрес и координаты сразу.
                 // Поле «куда» — ПЕРВЫМ, список сохранённых адресов под ним. Раньше было
                 // наоборот: человек, у которого нужного адреса в списке нет (а это каждый раз,
@@ -2680,7 +2681,7 @@ private fun InstantDestinationPicker(
                                 iconNightRes = cls.iconNightRes,
                                 // Минуты — только для открытого класса и только когда машины
                                 // этого класса реально рядом: иначе цифра станет обещанием.
-                                pickupEtaMin = if (isOpen) opt?.pickupEtaMin else null,
+                                pickupEtaMin = if (showPickupMinutes && isOpen) opt?.pickupEtaMin else null,
                                 onClick = {
                                     if (isOpen) {
                                         category = cls.category
@@ -2815,10 +2816,12 @@ private fun InstantDestinationPicker(
                                         val meta = buildList {
                                             if (est.distanceKm > 0) add(appText("≈ ${est.distanceKm.toInt()} км", "≈ ${est.distanceKm.toInt()} км"))
                                             if (est.etaMin > 0) add(appText("≈ ${est.etaMin.toInt()} мин в пути", "≈ ${est.etaMin.toInt()} мин юлда"))
-                                            // Время ПОДАЧИ — то, что человек на самом деле хочет знать перед
-                                            // заказом. Раньше его не показывали вообще: была только длительность
-                                            // поездки, и «когда приедет?» оставалось без ответа.
-                                            est.pickupEtaMin?.let { add(appText("машина через ≈$it мин", "машина ≈$it минуттан")) }
+                                            if (showPickupMinutes) {
+                                                est.options.firstOrNull { it.category == category && it.open }
+                                                    ?.pickupEtaMin?.let {
+                                                        add(appText("машина через ≈$it мин", "машина ≈$it минуттан"))
+                                                    }
+                                            }
                                         }.joinToString("  ·  ")
                                         if (meta.isNotBlank()) Text(
                                             meta, color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,
@@ -2844,7 +2847,7 @@ private fun InstantDestinationPicker(
                     TaxiPromoSavingsCard(estimate)
                     // Pricing v2 приходит только с сервера: клиент показывает
                     // базу, факторы и общий потолок, но не пересчитывает сумму сам.
-                    TaxiPricingBreakdown(estimate)
+                    TaxiPricingBreakdown(estimate, showPickupMinutes)
                     estimate?.let { оценка ->
                         // Соскользнувший по карте палец — самая дорогая ошибка пассажира: заказ
                         // Баймак → Владивосток формально корректен, просто человек ткнул не туда.
@@ -2856,50 +2859,6 @@ private fun InstantDestinationPicker(
                                     "Был алыҫ сәфәр — ${оценка.distanceKm.toInt()} км. Б нөктәһен карталан тикшер.",
                                 ),
                                 color = CanonWarn, style = CanonMicro,
-                            )
-                        }
-                        // Пока человек думает, цена не вырастет. Сказать об этом надо ЗДЕСЬ:
-                        // молчаливая заморозка не успокаивает — она успокаивает только названная.
-                        // 0 секунд = заморозка выключена или Redis недоступен, тогда молчим.
-                        // На предзаказе не обещаем: там цена считается на ВРЕМЯ ПОДАЧИ и честно
-                        // уточняется при подаче — обещать «не вырастет» значит соврать.
-                        if (оценка.priceLockedSec > 0 && scheduledAtMs == null) {
-                            val минут = (оценка.priceLockedSec + 59) / 60
-                            Text(
-                                appText(
-                                    "Цена закреплена на $минут ${pluralMinutesRu(минут)} — пока думаешь, не вырастет",
-                                    "Хаҡ $минут минутҡа беркетелгән — уйлағанда артмай",
-                                ),
-                                color = CanonGreen2, style = CanonMicro,
-                            )
-                        }
-                    }
-                    estimate?.let { оценка ->
-                        // Соскользнувший по карте палец — самая дорогая ошибка пассажира: заказ
-                        // Баймак → Владивосток формально корректен, просто человек ткнул не туда.
-                        // Расстояние мы уже ограничиваем сверху, но и внутри лимита стоит спросить.
-                        if (оценка.distanceKm >= 100) {
-                            Text(
-                                appText(
-                                    "Это дальняя поездка — ${оценка.distanceKm.toInt()} км. Проверь точку Б на карте.",
-                                    "Был алыҫ сәфәр — ${оценка.distanceKm.toInt()} км. Б нөктәһен карталан тикшер.",
-                                ),
-                                color = CanonWarn, style = CanonMicro,
-                            )
-                        }
-                        // Пока человек думает, цена не вырастет. Сказать об этом надо ЗДЕСЬ:
-                        // молчаливая заморозка не успокаивает — она успокаивает только названная.
-                        // 0 секунд = заморозка выключена или Redis недоступен, тогда молчим.
-                        // На предзаказе не обещаем: там цена считается на ВРЕМЯ ПОДАЧИ и честно
-                        // уточняется при подаче — обещать «не вырастет» значит соврать.
-                        if (оценка.priceLockedSec > 0 && scheduledAtMs == null) {
-                            val минут = (оценка.priceLockedSec + 59) / 60
-                            Text(
-                                appText(
-                                    "Цена закреплена на $минут ${pluralMinutesRu(минут)} — пока думаешь, не вырастет",
-                                    "Хаҡ $минут минутҡа беркетелгән — уйлағанда артмай",
-                                ),
-                                color = CanonGreen2, style = CanonMicro,
                             )
                         }
                     }
@@ -3013,7 +2972,7 @@ private fun InstantDestinationPicker(
                 // граница зоны. Переехал человек точку Б в черту города — предложение исчезает, и
                 // включённый флаг надо погасить, иначе он молча уедет в заказ и цена не сойдётся.
                 val rtAvailable = estimate?.roundTripAvailable == true
-                LaunchedEffect(rtAvailable) { if (!rtAvailable) roundTrip = false }
+                LaunchedEffect(rtAvailable, estimateCurrent) { if (estimateCurrent && !rtAvailable) roundTrip = false }
                 if (toPoint != null && rtAvailable) {
                     InstantRoundTripCard(
                         estimate = estimate,
@@ -3042,6 +3001,8 @@ private fun InstantDestinationPicker(
                 }
                 // Когда подать машину: «Сейчас» или «На время» (предзаказ). Появляется, когда есть маршрут.
                 if (toPoint != null) {
+                    if (draft != null) TaxiDraftRow(keepDraft, saved != null, ::toggleDraft)
+                    if (expiredTime) Text(appText("Выбери новое время подачи", "Машина килеү ваҡытын яңынан һайла"), color = CanonText)
                     InstantTimingPicker(
                         scheduledAtMs = scheduledAtMs,
                         onNow = { scheduledAtMs = null },
@@ -3110,7 +3071,7 @@ private fun InstantDestinationPicker(
                     }
                     Button(
                         onClick = {
-                            if (!isCurrentAction() || !estimateCurrent || creating) return@Button
+                            if (!isCurrentAction() || !estimateCurrent || creating || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
                             val f = effFrom ?: return@Button
                             val t = toPoint ?: return@Button
                             creating = true; errorText = null
@@ -3137,6 +3098,7 @@ private fun InstantDestinationPicker(
                                             ApiClient.runIfCurrentSession(generation) {
                                                 if (isCurrentAction()) {
                                                     ApiClient.fireAddRecentPlace(tText, t.latitude, t.longitude, generation)
+                                                    ApiClient.taxiDraft(generation)?.discard()
                                                     onScheduled(it)
                                                 }
                                             }
@@ -3166,12 +3128,13 @@ private fun InstantDestinationPicker(
                                                 }
                                             }
                                         }
-                                        .onFailure { error -> ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) errorText = (error as? ApiException)?.message ?: createFailMsg } }
+                                        .onFailure { error -> ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) errorText =
+                                            if (error is com.yuldash.app.data.TaxiOrderAttempt.Unresolved) verifyMsg else (error as? ApiException)?.message ?: createFailMsg } }
                                 }
                                 if (isCurrentAction()) creating = false
                             }
                         },
-                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating,
+                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime,
                         // heightIn: на крупном системном шрифте фиксированные 54dp срезали надпись с ценой.
                         modifier = Modifier.weight(1f).heightIn(min = 54.dp),
                         shape = InstantControlShape,
@@ -3809,8 +3772,7 @@ private fun InstantOptionsBlock(
 }
 
 // ------------------------------ Таймер ожидания (обе стороны) ------------------------------
-/** «Машина на месте»: живой таймер — бесплатное окно тикает вниз, дальше честно копится
- *  платное ожидание (+N ₽/мин, целыми минутами — как считает сервер). */
+/** До конца бесплатного окна — таймер, затем ставка. Общий потолок знает только сервер. */
 @Composable
 internal fun InstantWaitingRow(order: InstantOrderDto) {
     val startMs = order.waitingStartedAt?.let { isoUtcToEpochMs(it) } ?: return
@@ -3818,7 +3780,11 @@ internal fun InstantWaitingRow(order: InstantOrderDto) {
     val elapsedSec = ((now - startMs) / 1000).coerceAtLeast(0)
     val freeSec = order.waitFreeMin * 60L
     val isFree = elapsedSec < freeSec
-    val accent by animateColorAsState(if (isFree) CanonGreen2 else CanonRed, tween(CanonMotion.SLOW), label = "waitAccent")
+    val showRate = order.waitFeeRubPerMin > 0
+    val accent by animateColorAsState(
+        if (isFree) CanonGreen2 else if (showRate) CanonRed else CanonMuted,
+        tween(CanonMotion.SLOW), label = "waitAccent",
+    )
     // Доля бесплатного окна, что ещё осталась. Тикает раз в секунду — тянем плавно, чтобы
     // полоска ползла, а не дёргалась. Стартовое значение = реальный остаток (это обратный
     // отсчёт, а не «рост»: анимировать его с нуля было бы враньём).
@@ -3842,10 +3808,11 @@ internal fun InstantWaitingRow(order: InstantOrderDto) {
                         color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
                     )
                 } else {
-                    val paidRub = ((elapsedSec / 60 - order.waitFreeMin).coerceAtLeast(0)) * order.waitFeeRubPerMin
                     Text(
-                        appText("Платное ожидание · +${order.waitFeeRubPerMin} ₽/мин" + (if (paidRub > 0) " (уже +$paidRub ₽)" else ""),
-                            "Түләүле көтөү · +${order.waitFeeRubPerMin} ₽/мин" + (if (paidRub > 0) " (инде +$paidRub ₽)" else "")),
+                        if (showRate) appText(
+                            "Платное ожидание · +${order.waitFeeRubPerMin} ₽/мин",
+                            "Түләүле көтөү · +${order.waitFeeRubPerMin} ₽/мин",
+                        ) else appText("Ожидание", "Көтөү"),
                         color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
                     )
                 }
@@ -4174,9 +4141,10 @@ internal fun InstantDriverEnRouteCard(
                 }
                 // Сколько отдать водителю. Раньше в активном заказе суммы не было вообще: человек
                 // садился в машину и вспоминал цену по памяти, а со скидкой по промокоду это
-                // прямой спор на дороге. Показываем ровно то, что уходит из рук.
+                // прямой спор на дороге. Зафиксированное ожидание показываем отдельной суммой.
+                val hasRecordedWait = order.status == "onboard" && order.waitingFeeKop > 0
                 if (order.hasPromoDiscount) {
-                    TaxiPromoPayRow(order = order, forDriver = false)
+                    TaxiPromoPayRow(order = order, forDriver = false, waitingShownSeparately = hasRecordedWait)
                 } else {
                     Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -4185,7 +4153,8 @@ internal fun InstantDriverEnRouteCard(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    appText("К оплате водителю", "Йөрөтөүсегә түләргә"),
+                                    if (hasRecordedWait) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+                                    else appText("К оплате водителю", "Йөрөтөүсегә түләргә"),
                                     color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,
                                 )
                                 Text(
@@ -4199,6 +4168,15 @@ internal fun InstantDriverEnRouteCard(
                                 fontWeight = FontWeight.Bold,
                             )
                         }
+                    }
+                }
+                if (hasRecordedWait) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = CanonSpace.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(appText("Ожидание", "Көтөү"), style = CanonCaption, color = CanonMuted, modifier = Modifier.weight(1f))
+                        Text(formatTaxiKop(order.waitingFeeKop), style = CanonBody, color = CanonText, fontWeight = FontWeight.Bold)
                     }
                 }
                 // «Я на месте» → живой таймер ожидания (бесплатное окно → платно).
@@ -4945,10 +4923,10 @@ private fun InstantNoDriversCard(
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember(order.id) { mutableStateOf(false) }
-    // Сервер уже мог поставить заказ в очередь (вернулись на экран) — тогда сразу «ждём».
-    var waitMinutes by remember(order.id) { mutableIntStateOf(if (order.waitUntil.isNullOrBlank()) 0 else -1) }
+    var waitAck by remember(order.id) { mutableStateOf<String?>(null) }
     var err by remember(order.id) { mutableStateOf<String?>(null) }
-    val waiting = waitMinutes != 0
+    val waiting = rememberTaxiQueueActive(order.waitUntil)
+    val ambiguousExpiry = order.cancelBy == "system" && order.cancelReason == "stuck_timeout"
     val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
 
     InstantFinalCard(
@@ -4957,17 +4935,20 @@ private fun InstantNoDriversCard(
         // убрать телефон в карман (зелёные часы + живая полоска ниже).
         icon = if (waiting) Icons.Default.AccessTime else Icons.Default.LocalTaxi,
         tone = if (waiting) InstantTone.Good else InstantTone.Bad,
-        title = if (waiting) appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
-        else appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ"),
+        title = when {
+            waiting -> appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
+            ambiguousExpiry -> appText("Поиск завершён", "Эҙләү тамамланды")
+            else -> appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ")
+        },
         subtitle = when {
-            // waitMinutes = -1 → пришли на экран с уже поставленной очередью, точный срок не знаем.
-            waiting && waitMinutes > 0 -> appText(
-                "Будем искать ещё $waitMinutes минут. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
-                "Тағы $waitMinutes минут эҙләйбеҙ. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
-            )
+            waiting && waitAck == order.waitUntil -> appText("Ожидание подтверждено.", "Көтөү раҫланды.")
             waiting -> appText(
                 "Поиск продолжается. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
                 "Эҙләү дауам итә. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
+            )
+            ambiguousExpiry -> appText(
+                "Можно продолжить поиск или попробовать ещё раз.",
+                "Эҙләүҙе дауам итергә йәки ҡабат ҡарарға мөмкин.",
             )
             // Выбор «только женщина за рулём» сужает круг машин, и человек имеет право знать,
             // что дело в этом, а не в поломке приложения. Молча снять его мы не можем: тогда
@@ -4999,8 +4980,13 @@ private fun InstantNoDriversCard(
                             scope.launch {
                                 ApiClient.waitForDriver(order.id)
                                     .onSuccess { w ->
-                                        waitMinutes = if (w.waitMinutes > 0) w.waitMinutes else -1
-                                        w.order?.let(onOrderUpdated)
+                                        // Старый ответ подтверждал срок без вложенного заказа.
+                                        val confirmed = w.order ?: w.waitUntil.takeIf { parseIsoUtcMillis(it) != null }
+                                            ?.let { order.copy(waitUntil = it) }
+                                        if (confirmed != null && confirmed.id == order.id) {
+                                            waitAck = confirmed.waitUntil
+                                            onOrderUpdated(confirmed)
+                                        }
                                     }
                                     .onFailure { err = (it as? ApiException)?.message ?: errFallback }
                                 busy = false
@@ -5672,8 +5658,7 @@ internal fun InstantDriverOnlineController(
 ) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    val locationFix by rememberMyLocationFix(active = online)
-    val myPoint = locationFix?.point
+    val locationFix by rememberMyLocationFix(active = online, stationary = true)
     var offer by remember { mutableStateOf<InstantOrderDto?>(null) }
     var accepting by remember { mutableStateOf(false) }
     var presenceFails by remember { mutableIntStateOf(0) }   // подряд-неудачи heartbeat → «нет связи»
@@ -5688,23 +5673,17 @@ internal fun InstantDriverOnlineController(
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
-    // Presence-heartbeat (координаты не логируем). Следим за связью: если heartbeat не долетает,
-    // водитель невидим серверу — честно показываем это чипом, а не делаем вид, что он «на линии».
-    //
-    // НАМЕРЕННО работает и со свёрнутым приложением (в отличие от соседних опросов на этом
-    // экране). Это не обновление картинки, а сигнал «я на линии, шлите заказы»: пропал сигнал —
-    // сервер через ~45 секунд забывает водителя, и тот стоит на трассе без заказов, думая что
-    // просто нет спроса. Обычно в фоне сигнал шлёт сервис линии, но если он не поднялся или его
-    // прибила система, этот цикл остаётся единственным. Дублирование раз в 12 секунд стоит
-    // копейки, пустой рабочий день водителя — нет.
+    // Дублируем сервис линии в фоне. Читаем текущий фикс на каждом тике,
+    // даже если карта показывает сохранённую точку или меняется только компас.
     LaunchedEffect(online) {
         if (!online) { presenceFails = 0; return@LaunchedEffect }
         while (isActive) {
-            myPoint?.let {
-                ApiClient.instantPresence(it.latitude, it.longitude)
+            val fix = locationFix
+            if (fix != null && freshTaxiPresence(fix.measuredNanos, android.os.SystemClock.elapsedRealtimeNanos())) {
+                ApiClient.instantPresence(fix.point.latitude, fix.point.longitude)
                     .onSuccess { presenceFails = 0 }
                     .onFailure { presenceFails = (presenceFails + 1).coerceAtMost(99) }
-            }
+            } else presenceFails = (presenceFails + 1).coerceAtMost(99)
             delay(12_000)
         }
     }
@@ -6498,6 +6477,11 @@ internal fun InstantOfferOverlay(
                             style = CanonCaption,
                             color = if (canAccept) CanonMutedStrong else CanonRed,
                         )
+                        val stopCount = order.stops.size
+                        if (stopCount > 0) Text(
+                            appText("Остановки по пути: $stopCount", "Юлдағы туҡталыштар: $stopCount"),
+                            style = CanonCaption, color = CanonMutedStrong,
+                        )
                     }
                     InstantOfferTimer(secondsLeft, timerProgress, canAccept)
                 }
@@ -6512,6 +6496,14 @@ internal fun InstantOfferOverlay(
                     InstantOfferHonestDetails(order)
                     Spacer(Modifier.height(CanonSpace.xs))
                 }
+
+                if (order.pickupPending) Text(
+                    appText(
+                        "Доплата за подачу ещё не рассчитана и не входит в сумму.",
+                        "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.",
+                    ),
+                    style = CanonCaption, color = CanonMutedStrong,
+                )
 
                 // Решение закреплено вне прокрутки. Две кнопки рядом соответствуют задаче:
                 // отказ не выглядит опасным, принятие остаётся самым заметным действием.
@@ -6539,26 +6531,6 @@ internal fun InstantOfferOverlay(
                         height = 56.dp,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun InstantOfferTimer(secondsLeft: Int, progress: Float, active: Boolean) {
-    val accent = if (!active || secondsLeft <= 5) CanonRed else CanonGreen2
-    Box(Modifier.size(62.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxSize(),
-            color = accent,
-            trackColor = CanonBorder,
-            strokeWidth = 4.dp,
-        )
-        AnimatedContent(targetState = secondsLeft, label = "offerTimer") { seconds ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(seconds.toString(), style = CanonBody, color = accent, fontWeight = FontWeight.Bold)
-                Text(appText("сек", "сек"), style = CanonMicro, color = CanonMuted)
             }
         }
     }
@@ -6697,51 +6669,16 @@ private fun InstantOfferSmallFact(
 }
 
 @Composable
-private fun InstantOfferPassengerTrust(order: InstantOrderDto) {
-    val rating = order.passengerRating
-    val headline = if (rating != null) {
-        val stars = String.format(java.util.Locale.US, "%.1f", rating).replace('.', ',')
-        appText("Пассажир ★ $stars", "Пассажир ★ $stars")
-    } else appText("Пассажир · новичок", "Пассажир · яңы юлсы")
-    val detail = if (order.passengerTrips > 0) {
-        appText("${order.passengerTrips} завершённых поездок", "${order.passengerTrips} тамамланған сәфәр")
-    } else appText("Первая поездка в Юлдаш", "Юлдашта тәүге сәфәр")
-    Surface(
-        color = CanonSurface,
-        shape = CanonItemShape,
-        border = BorderStroke(1.dp, CanonGold.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(CanonSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(shape = CircleShape, color = CanonGold.copy(alpha = 0.14f), modifier = Modifier.size(46.dp)) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Shield, contentDescription = null, tint = CanonGoldInk,
-                        modifier = Modifier.size(24.dp))
-                }
-            }
-            Spacer(Modifier.width(CanonSpace.sm))
-            Column(Modifier.weight(1f)) {
-                Text(headline, style = CanonBody, color = CanonText, fontWeight = FontWeight.Bold)
-                Text(detail, style = CanonMicro, color = CanonMutedStrong)
-            }
-            Icon(Icons.Default.Star, contentDescription = appText("Рейтинг пассажира", "Пассажир рейтингы"),
-                tint = CanonGold, modifier = Modifier.size(24.dp))
-        }
-    }
-}
-
-@Composable
 private fun InstantOfferHonestDetails(order: InstantOrderDto) {
     val notes = buildList {
-        if (order.driverGrossKop > 0) add(
-            appText(
-                "Пассажир платит ${formatTaxiKop(order.driverGrossKop)} · комиссия ${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)",
-                "Пассажир ${formatTaxiKop(order.driverGrossKop)} түләй · комиссия ${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)",
-            )
-        )
+        if (order.driverGrossKop > 0) {
+            val sum = formatTaxiKop(order.driverGrossKop)
+            val fee = "${formatTaxiKop(order.driverFeeKop)} (${formatTaxiMultiplier(order.driverFeePercent)}%)"
+            add(if (order.pickupPending) appText(
+                "Без доплаты за подачу: $sum · комиссия $fee",
+                "Килеп алыу өҫтәмәһенән тыш: $sum · комиссия $fee",
+            ) else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
+        }
         if (order.pickupFeeKop > 0) add(
             appText(
                 "Подача: ${formatTaxiKop(order.pickupFeeKop)} тебе сверху, без комиссии",
@@ -6749,7 +6686,7 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             )
         )
         if (order.pickupEnroute) add(
-            appText("Тебе по пути — надбавка за подачу половинная", "Юл ыңғайы — килеп алыу өҫтәмәһе яртылаш")
+            appText("Тебе по пути", "Юл ыңғайы")
         )
         if (order.weatherFeeKop > 0) add(
             appText(
@@ -6763,12 +6700,16 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
                 "Ултырғыс һәм өҫтәмәләр: +${formatTaxiKop(order.optionsFeeKop)}, комиссияһыҙ",
             )
         )
-        if (order.hasPromoDiscount) add(
-            appText(
-                "Пассажир отдаст ${formatTaxiKop(order.passengerPayKop)}: скидку оплачивает Юлдаш, твой доход не меняется",
-                "Пассажир ${formatTaxiKop(order.passengerPayKop)} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
-            )
-        )
+        if (order.hasPromoDiscount) {
+            val pay = formatTaxiKop(order.passengerPayKop)
+            add(if (order.pickupPending) appText(
+                "Со скидкой без доплаты: $pay. Скидку оплачивает Юлдаш",
+                "Ташлама менән, өҫтәмәһеҙ: $pay. Ташламаны Юлдаш түләй",
+            ) else appText(
+                "Пассажир отдаст $pay: скидку оплачивает Юлдаш, твой доход не меняется",
+                "Пассажир $pay бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
+            ))
+        }
     }
     if (notes.isEmpty()) return
     Surface(color = CanonSurface, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {

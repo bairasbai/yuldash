@@ -7,6 +7,7 @@ const fixture = () => globalThis.taxiAdmissionFixture;
 const fixtureSource = "const f = () => globalThis.taxiAdmissionFixture;";
 const react = fixtureSource + [
   "export const useLayoutEffect = (...args) => useEffect(...args);",
+  "export const useId = () => 'fixture-id';",
   "const same = (a, b) => a?.length === b?.length && a?.every((item, i) => Object.is(item, b[i]));",
   "export const useState = initial => {",
   "  const f = globalThis.taxiAdmissionFixture, i = f.cursor++;",
@@ -191,9 +192,18 @@ await check("продление в отклонённой заявке треб�
 
 await check("отозванный допуск не скрывает назначенный сервером заказ", async f => {
   f.fetchTaxiDriverAssignment = async () => 91;
-  f.fetchInstantOrder = async () => ({ id: 91, driver_id: 5, status: "onboard" });
+  f.fetchInstantOrder = async () => ({ id: 91, role: "driver", driver_id: 5, status: "onboard" });
   await settle(TaxiDrive);
   assert.equal(component("DriverTrip").props.order.id, 91);
+});
+
+await check("чужая роль не открывает поездку и не разрешает новые заказы", async f => {
+  f.fetchTaxiDriverAssignment = async () => 91;
+  f.fetchInstantOrder = async () => ({ id: 91, role: "passenger", driver_id: 5, status: "onboard" });
+  await settle(TaxiDrive);
+  assert.ok(!component("DriverTrip"));
+  assert.ok(!component("DriverWaiting"));
+  assert.match(text(f.tree), /Повторить/);
 });
 
 await check("отозванный допуск оставляет уход с линии, ошибка видна", async f => {
@@ -228,7 +238,7 @@ function prepareOffers(f) {
   return () => poll();
 }
 
-for (const [id, status] of [[92, 409], [91, 410], [92, 503]]) {
+for (const [id, status] of [[92, 403], [92, 409], [91, 410], [92, 503]]) {
   await check(`поздний ${status} не закрывает следующее предложение ${id} и не оставляет текст ошибки`, async f => {
     const poll = prepareOffers(f);
     let offer = { id: 91, offer_expires_at: "2031-01-01T00:00:10Z" };
@@ -259,7 +269,7 @@ for (const [id, status] of [[92, 409], [91, 410], [92, 503]]) {
     assert.equal(next.accepting, false);
     f.acceptOrder = async accepted => {
       assert.equal(accepted, id);
-      throw new DriverApiError(409, "Изменились условия");
+      throw new DriverApiError(status === 403 ? 403 : 409, status === 403 ? "Ты не на линии" : "Изменились условия");
     };
     f.fetchDriverOffer = () => new Promise(resolve => { releasePoll = resolve; });
     poll();
@@ -267,7 +277,7 @@ for (const [id, status] of [[92, 409], [91, 410], [92, 503]]) {
     releasePoll({ offer });
     await settle(TaxiDrive);
     assert.equal(component("OfferOverlay"), undefined);
-    assert.equal(component("DriverWaiting").props.acceptNote, "Изменились условия");
+    assert.equal(component("DriverWaiting").props.acceptNote, status === 403 ? "Ты не на линии" : "Изменились условия");
   });
 }
 

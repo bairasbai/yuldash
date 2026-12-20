@@ -8,14 +8,14 @@
 //
 //  Телефонов в чеке нет — только факт, маршрут, сумма и оплата.
 // ================================================================
+import { fetchReceiptAfterRating } from "../utils/useTaxiRating";
+import TaxiReceiptRating from "../components/TaxiReceiptRating";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
-  fetchTaxiReceipt,
   markCashReceived,
-  rateInstantOrder,
   reportLostItem,
   type TaxiReceipt,
 } from "../api/instant";
@@ -35,7 +35,6 @@ import {
   IconSearch,
   IconShare,
   IconShield,
-  IconStar,
   IconWallet,
   IconWarn,
 } from "../components/Icons";
@@ -90,12 +89,14 @@ function ActionRow({
 }
 
 export default function TaxiReceiptScreen() {
+  const { orderId } = useParams();
+  return <Receipt key={orderId} id={Number(orderId)} />;
+}
+
+function Receipt({ id }: { id: number }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
-  const { orderId } = useParams();
-  const id = Number(orderId);
-
   const [state, setState] = useState<State>({ kind: "loading" });
   const [thanked, setThanked] = useState(false);
   const [busy, setBusy] = useState<"cash" | "lost" | "thanks" | "dispute" | null>(null);
@@ -108,11 +109,7 @@ export default function TaxiReceiptScreen() {
   // сам их включил. null = сервер ещё не ответил или чаевые выключены.
   const [tip, setTip] = useState<TipInfo | null>(null);
   // Оценка второй стороны прямо из чека (TaxiReceiptCompactRating).
-  const [stars, setStars] = useState(0);
-  const [pendingStar, setPendingStar] = useState(0);
-  const [rateBusy, setRateBusy] = useState(false);
-  const [rateErr, setRateErr] = useState("");
-
+  const [owner] = useState(getSessionGeneration);
   const load = useCallback(
     (signal?: AbortSignal) => {
       if (!id) {
@@ -120,13 +117,14 @@ export default function TaxiReceiptScreen() {
         return;
       }
       setState({ kind: "loading" });
-      fetchTaxiReceipt(id, signal)
+      fetchReceiptAfterRating(id, owner, signal)
         .then((r) => {
+          if (!r || signal?.aborted || owner !== getSessionGeneration()) return;
+          if (r.order_id !== id) return setState({ kind: "error" });
           setState({ kind: "ready", r });
-          setStars(r.my_stars ?? 0);
         })
         .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
+          if (owner !== getSessionGeneration() || signal?.aborted || e?.name === "AbortError") return;
           if (e instanceof ApiError) {
             if (e.status === 409) return setState({ kind: "soft", reason: "pending" });
             if (e.status === 404) return setState({ kind: "soft", reason: "notyet" });
@@ -134,7 +132,7 @@ export default function TaxiReceiptScreen() {
           setState({ kind: "error" });
         });
     },
-    [id]
+    [id, owner]
   );
 
   useEffect(() => {
@@ -215,22 +213,6 @@ export default function TaxiReceiptScreen() {
     }
   }
 
-  async function rate(r: TaxiReceipt, value: number) {
-    if (rateBusy) return;
-    setPendingStar(value);
-    setRateBusy(true);
-    try {
-      await rateInstantOrder(r.order_id, value);
-      setStars(value);
-      setRateErr("");
-    } catch (e) {
-      setRateErr(e instanceof ApiError && e.message ? e.message : appText("Не получилось сохранить оценку.", "Баһаны һаҡлап булманы."));
-    } finally {
-      setPendingStar(0);
-      setRateBusy(false);
-    }
-  }
-
   function shareText(r: TaxiReceipt): string {
     return [
       appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы"),
@@ -269,7 +251,6 @@ export default function TaxiReceiptScreen() {
           : r?.weather_kind === "frost"
             ? appText("Сильный мороз", "Ҡаты һыуыҡ")
             : appText("Тяжёлая дорога", "Ауыр юл");
-  const shownStars = pendingStar > 0 ? pendingStar : stars;
 
   return (
     <>
@@ -337,7 +318,7 @@ export default function TaxiReceiptScreen() {
                       label={appText(`Дорога водителя к тебе, ~${Math.round(r.pickup_km ?? 0)} км`, `Йөрөтөүсенең һиңә тиклем юлы, ~${Math.round(r.pickup_km ?? 0)} км`)}
                       value={"+" + kopExactLabel(r.pickup_fee_kop ?? 0)}
                       tone="green"
-                      hint={r.pickup_enroute ? appText("Ему было по пути — вдвое дешевле", "Уға юл ыңғайы ине — ике тапҡыр арзаныраҡ") : appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара")}
+                      hint={r.pickup_enroute ? appText("Водителю было по пути", "Йөрөтөүсегә юл ыңғайы ине") : appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара")}
                     />
                   )}
                   {(r.weather_fee_kop ?? 0) > 0 && (
@@ -399,27 +380,7 @@ export default function TaxiReceiptScreen() {
             </section>
 
             {/* ─── Оценка второй стороны ─── */}
-            <div className="rcpt-rate">
-              <span>{isDriver ? appText("Оценить пассажира", "Пассажирҙы баһалау") : appText("Оценить водителя", "Йөрөтөүсене баһалау")}</span>
-              <div className="rcpt-rate__stars" role="radiogroup">
-                {[1, 2, 3, 4, 5].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    role="radio"
-                    aria-checked={shownStars === v}
-                    aria-label={String(v)}
-                    className={"rcpt-rate__star" + (v <= shownStars ? " is-on" : "")}
-                    disabled={rateBusy}
-                    onClick={() => rate(r, v)}
-                  >
-                    <IconStar size={34} />
-                  </button>
-                ))}
-              </div>
-              {stars > 0 && !rateErr && <small className="rcpt-rate__ok">{appText("Твоя оценка сохранена", "Һинең баһаң һаҡланды")}</small>}
-              {rateErr && <small className="rcpt-rate__err">{rateErr}</small>}
-            </div>
+            {owner === getSessionGeneration() && <TaxiReceiptRating receipt={r} owner={owner} />}
 
             {/* ─── Ещё можно ─── */}
             <strong className="rcpt-more">{appText("Ещё можно", "Тағы мөмкин")}</strong>
