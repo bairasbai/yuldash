@@ -1,4 +1,4 @@
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import ProgrammingError
 from sqlmodel import SQLModel, Session, create_engine
 
@@ -30,6 +30,17 @@ _pool_kwargs = {} if _is_sqlite else {
 # Key (…)=(…)». Поэтому ошибку базы в лог пишем только видом — `type(e).__name__`, не `{e}`.
 engine = create_engine(settings.database_url, echo=False, connect_args=connect_args,
                        hide_parameters=True, **_pool_kwargs)
+
+
+if _is_sqlite:
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_foreign_keys(connection, _record):
+        # SET NULL and CASCADE must work when the app runs without pytest.
+        cursor = connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys = ON")
+        finally:
+            cursor.close()
 
 
 # Тип колонки SQLModel/SQLAlchemy → DDL-тип SQLite (для ALTER TABLE ADD COLUMN).

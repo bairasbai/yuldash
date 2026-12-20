@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import {
   canRestoreDriverOrder,
+  driverOrderState,
   clearStoredDriverOrder,
   isCurrentDriverOrderPoll,
   isReleasedDriverOrderStatus,
@@ -64,6 +65,22 @@ check(!isCurrentDriverOrderPoll(null, 17), "ответ старого заказ
 check(canRestoreDriverOrder(null, 17), "сохранённый заказ восстанавливается на пустом экране");
 check(canRestoreDriverOrder(17, 17), "повторный ответ того же заказа допустим");
 check(!canRestoreDriverOrder(18, 17), "поздний restore заказа 17 не заменяет новый заказ 18");
+
+const assigned = { id: 17, driver_id: 4, role: "driver", status: "onboard" };
+for (const status of ["accepted", "arriving", "onboard", "done", "cancelled", "expired"]) {
+  const valid = { ...assigned, status };
+  const expected = ["done", "cancelled", "expired"].includes(status) ? "released" : "active";
+  check(driverOrderState(valid, 17, 4) === expected, "тот же водитель и заказ: " + status);
+  for (const change of [{ id: 18 }, { driver_id: 5 }, { role: "passenger" }]) {
+    check(driverOrderState({ ...valid, ...change }, 17, 4) === "unknown",
+      "чужой ответ не меняет сохранённую поездку: " + status + " / " + Object.keys(change)[0]);
+  }
+}
+for (const broken of [null, {}, { ...assigned, status: "unexpected" }]) {
+  check(driverOrderState(broken, 17, 4) === "unknown", "неполный ответ не подтверждает завершение");
+}
+check(/fetchInstantOrder\(orderId, undefined, generation\)\s*\.then\(\(o\) => \{\s*if \(!alive \|\| getSessionGeneration\(\) !== generation/.test(screen),
+  "запоздалый ответ сверяется с поколением сессии после чтения");
 
 const values = new Map([["active", "18"]]);
 const storage = {

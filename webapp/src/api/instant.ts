@@ -54,7 +54,7 @@ export interface InstantOrder {
   pickup_fee_kop?: number;
   pickup_km?: number;
   pickup_pending?: boolean;
-  /** Водителю было по пути → подача вдвое дешевле. */
+  /** Водителю было по пути → размер скидки определяет сервер. */
   pickup_enroute?: boolean;
   /** Опции салона деньгами: уходят водителю целиком, без комиссии. */
   options_fee_kop?: number;
@@ -246,7 +246,7 @@ export interface EstimateResult {
   base_price: number;
   distance_km: number;
   eta_min: number;
-  pickup_eta_min?: number;
+  pickup_eta_min?: number | null;
   zone: string;
   category: TaxiCategory | string;
   tariff_id: number;
@@ -271,7 +271,7 @@ export interface EstimateResult {
   pickup_pending?: boolean;
   pickup_max_rub?: number;
   pickup_note?: { ru: string; ba: string } | null;
-  /** Водителю и так по пути → подача вдвое дешевле. `pickup_full_fee` — цена без скидки. */
+  /** Водителю и так по пути → размер скидки определяет сервер. `pickup_full_fee` — цена без скидки. */
   pickup_enroute?: boolean;
   pickup_full_fee?: number;
   /** «Сюда уже едет машина — подождёшь, и подача выйдет дешевле». null = ждать нечего. */
@@ -293,7 +293,8 @@ export interface EstimateResult {
    *
    * Только межгород — в городе порожняка нет, и скидке взяться неоткуда. Обратная дорога
    * дешевле, потому что второй конец достаётся водителю без нового поиска пассажира.
-   * `round_trip_price` — цена уже вместе с подачей; `null` = такой поездки тут не бывает.
+   * `round_trip_price` — маршрут с подачей, без опций и зимней дороги.
+   * Не показывать как итог: при выбранном круговом рейсе полный расчёт в `price`.
    */
   round_trip_available?: boolean;
   round_trip_price?: number | null;
@@ -322,7 +323,7 @@ export interface EstimateResult {
   /** Потолок наценки: выше него цена не поднимется ни при каком спросе. */
   pricing_cap_k?: number;
   /** Цены обоих классов одним запросом — пассажир выбирает с открытыми глазами. */
-  options: { category: TaxiCategory | string; price: number; base_price?: number }[];
+  options: { category: TaxiCategory | string; price: number; base_price?: number; open?: boolean; pickup_eta_min?: number | null }[];
   /**
    * Скидка по промокоду. Сервер применяет её сам — вводить ничего не нужно,
    * поля приходят всегда (ноль = скидки нет, а не «не пришло»).
@@ -361,10 +362,7 @@ export function instantEstimate(body: EstimateInput): Promise<EstimateResult> {
   return apiPost<EstimateResult>("/instant/estimate", body);
 }
 
-/** POST /instant/orders — вызвать машину сейчас (created→searching→offered|expired). */
-export function createInstantOrder(body: OrderInput): Promise<InstantOrder> {
-  return apiPost<InstantOrder>("/instant/orders", body);
-}
+export { acknowledgeTaxiAttempt, createInstantOrder, pendingTaxiAttempt, TaxiAttemptUnknown } from "./taxiAttempt";
 
 /** POST /instant/schedule — предзаказ «на время» (статус scheduled). */
 export function createScheduledOrder(
@@ -394,8 +392,8 @@ export function cancelScheduled(id: number): Promise<InstantOrder> {
 }
 
 /** GET /instant/orders/mine — заказы пассажира (свежие сверху). */
-export function fetchMyOrders(limit = 20, signal?: AbortSignal): Promise<InstantOrder[]> {
-  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}`, { signal });
+export function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirst = false): Promise<InstantOrder[]> {
+  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}${activeFirst ? "&active_first=true" : ""}`, { signal });
 }
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */
@@ -742,6 +740,8 @@ export function fetchWorkday(signal?: AbortSignal): Promise<Workday> {
 // ------------------------------- Чек за такси -------------------------------
 /** GET /instant/orders/{id}/receipt. Телефонов в чеке нет — только факт поездки. */
 export interface TaxiReceipt {
+  for_other?: boolean;
+  can_rate?: boolean;
   order_id: number;
   role: "driver" | "passenger";
   from_text: string;

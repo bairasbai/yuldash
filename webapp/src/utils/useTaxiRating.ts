@@ -1,7 +1,41 @@
 import { useEffect, useRef, useState } from "react";
 import { getSessionGeneration } from "../api/client";
-import { fetchInstantOrder, rateInstantOrder, type InstantOrder } from "../api/instant";
+import { fetchInstantOrder, fetchTaxiReceipt, rateInstantOrder, type InstantOrder } from "../api/instant";
 import { useLang } from "../i18n/lang";
+
+// Экран итога может закрыться раньше POST. Чек ждёт только эту запись, только для своих звёзд.
+const writes = new Map<string, Promise<number>>();
+
+export function pendingTaxiRating(id: number) {
+  return writes.get(`${getSessionGeneration()}:${id}`);
+}
+
+// Снимок чека должен быть получен после записи, даже если ответ GET пришёл бы позже POST.
+export async function fetchReceiptAfterRating(id: number, owner: string, signal?: AbortSignal) {
+  if (signal?.aborted || owner !== getSessionGeneration()) return;
+  const pending = pendingTaxiRating(id);
+  if (pending) await pending;
+  if (signal?.aborted || owner !== getSessionGeneration()) return;
+  return fetchTaxiReceipt(id, signal);
+}
+
+export async function saveTaxiRating(id: number, value: number, tags = "") {
+  const key = `${getSessionGeneration()}:${id}`;
+  if (writes.has(key)) throw new Error("Taxi rating already pending");
+  const post = rateInstantOrder(id, value, tags);
+  // После обрыва также нужен GET, сервер мог успеть сохранить запись.
+  writes.set(key, post.then(() => value, () => value));
+  try {
+    await post;
+  } finally {
+    writes.delete(key);
+  }
+}
+
+function eligible(order: InstantOrder) {
+  return order.status === "done" && (order.role === "passenger" ||
+    (order.role === "driver" && order.for_other === false));
+}
 
 function known(order: InstantOrder): boolean {
   return Number.isInteger(order.my_stars) && order.my_stars! >= 0 && order.my_stars! <= 5 && typeof order.can_rate === "boolean";
@@ -31,7 +65,7 @@ export function useTaxiRating(order: InstantOrder) {
     try {
       const next = await fetchInstantOrder(order.id);
       if (!current() || sequence.current !== request) return;
-      if (next.id !== order.id || !known(next)) throw new Error("Invalid taxi rating state");
+      if (next.id !== order.id || next.role !== order.role || !eligible(next) || !known(next)) throw new Error("Invalid taxi rating state");
       setAllowed(next.can_rate === true);
       setSaved(next.my_stars!);
       if (next.my_stars! > 0) setStarsValue(next.my_stars!);
@@ -58,13 +92,13 @@ export function useTaxiRating(order: InstantOrder) {
   }, [order.my_stars, order.can_rate]);
 
   async function submit() {
-    if (!current() || inFlight.current || checking || failed || !allowed || saved > 0 || stars <= 0) return;
+    if (!eligible(order) || !current() || inFlight.current || checking || failed || !allowed || saved > 0 || stars <= 0) return;
     const value = stars;
     inFlight.current = true;
     setSending(true);
     setError("");
     try {
-      await rateInstantOrder(order.id, value, tags.join(","));
+      await saveTaxiRating(order.id, value, tags.join(","));
       if (current()) { setSaved(value); setStarsValue(value); }
     } catch {
       if (current()) await refresh(true);
@@ -76,7 +110,7 @@ export function useTaxiRating(order: InstantOrder) {
 
   return {
     stars, tags, sending, sent: saved > 0, error,
-    canRate: allowed && !checking && !failed,
+    canRate: eligible(order) && allowed && !checking && !failed,
     retryNeeded: failed,
     notice: checking ? appText("Проверяем оценку…", "Баһаны тикшерәбеҙ…")
       : failed ? appText("Не получилось проверить оценку. Повтори попытку.", "Баһаны тикшереп булманы. Ҡабатлап ҡара.")

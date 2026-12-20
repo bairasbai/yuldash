@@ -231,7 +231,6 @@ const WAIT_HOURS = [1, 2, 3, 4];
  */
 export function TaxiRoundTrip({
   available,
-  price,
   discountPercent,
   maxWaitHours,
   checked,
@@ -239,8 +238,7 @@ export function TaxiRoundTrip({
   onChecked,
   onWaitMin,
 }: {
-  available: boolean;
-  price?: number | null;
+  available: boolean | undefined; // undefined: новый расчёт ещё не подтвердил доступность
   discountPercent?: number;
   maxWaitHours?: number;
   checked: boolean;
@@ -255,10 +253,10 @@ export function TaxiRoundTrip({
   // Человек передвинул точку Б в черту города — предложение исчезло. Гасим и флаг:
   // иначе он молча уедет в заказ, и цена не сойдётся с той, что была на экране.
   useEffect(() => {
-    if (!available && checked) onChecked(false);
+    if (available === false && checked) onChecked(false);
   }, [available, checked, onChecked]);
 
-  if (!available) return null;
+  if (available === false || (available === undefined && !checked)) return null;
 
   return (
     <div className="act-card">
@@ -304,11 +302,6 @@ export function TaxiRoundTrip({
               </button>
             ))}
           </div>
-          {price != null && price > 0 && (
-            <p className="act-card__text" style={{ marginTop: 8, marginBottom: 0 }}>
-              {appText(`Туда и обратно: ${price} ₽`, `Барыу-ҡайтыу: ${price} һум`)}
-            </p>
-          )}
           <p className="trip-hint">
             {appText(
               "Ждать дольше водитель не сможет — у него смена. Задержишься — поездку придётся заказать заново.",

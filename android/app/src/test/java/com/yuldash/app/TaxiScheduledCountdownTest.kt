@@ -1,0 +1,70 @@
+package com.yuldash.app
+
+import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.ScheduledOrdersDto
+import com.yuldash.app.data.toInstantOrderDto
+import org.json.JSONObject
+import java.time.Instant
+import java.util.TimeZone
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class TaxiScheduledCountdownTest {
+    private val now = Instant.parse("2026-12-14T12:00:00Z").toEpochMilli()
+
+    @Test
+    fun positiveTimeRoundsUpWithoutCallingTheOrderDueEarly() {
+        assertEquals(1L, scheduledMinutesUntil("2026-12-14T12:00:00.001Z", now))
+        assertEquals(5L, scheduledMinutesUntil("2026-12-14T12:05:00Z", now))
+        assertEquals(6L, scheduledMinutesUntil("2026-12-14T12:05:00.001Z", now))
+    }
+
+    @Test
+    fun serverUtcWithoutOffsetDoesNotDependOnDeviceTimeZone() {
+        val original = TimeZone.getDefault()
+        try {
+            for (zone in listOf("Asia/Yekaterinburg", "Europe/Moscow", "America/New_York", "UTC")) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone))
+                val apiTime = "2026-12-14T12:05:00"
+                assertEquals(zone, 5L, scheduledMinutesUntil(apiTime, now))
+                assertEquals(zone, 1L, scheduledMinutesUntil(apiTime, now + 299_999L))
+                assertEquals(zone, 0L, scheduledMinutesUntil(apiTime, now + 300_000L))
+                assertEquals(zone, 0L, scheduledMinutesUntil(apiTime, now + 300_001L))
+                assertEquals(zone, 1L, scheduledMinutesUntil("${apiTime}.001000", now + 300_000L))
+                assertEquals(zone, 5L, scheduledMinutesUntil("2026-12-14T17:05:00+05:00", now))
+            }
+        } finally {
+            TimeZone.setDefault(original)
+        }
+    }
+
+    @Test
+    fun dueAndMissingTimeAreDifferent() {
+        assertEquals(0L, scheduledMinutesUntil("2026-12-14T12:00:00Z", now))
+        assertEquals(0L, scheduledMinutesUntil("2026-12-14T11:59:59Z", now))
+        assertNull(scheduledMinutesUntil(null, now))
+        assertNull(scheduledMinutesUntil("invalid", now))
+    }
+
+    @Test
+    fun partialFailureKeepsActiveUnlessFreshListAlreadyHasThatId() {
+        val active = JSONObject().put("id", 1).put("status", "searching").toInstantOrderDto()
+        val previous = listOf(active)
+        val empty = ScheduledOrdersDto(emptyList(), emptyList())
+        assertEquals(previous, mergeScheduledOrders(empty, null, previous).activated)
+        assertEquals(empty, mergeScheduledOrders(empty, emptyList(), previous))
+        val pending = empty.copy(scheduled = listOf(active.copy(status = "scheduled")))
+        assertEquals(pending, mergeScheduledOrders(pending, null, previous))
+        val fresh = empty.copy(activated = listOf(active.copy(status = "accepted")))
+        assertEquals(fresh, mergeScheduledOrders(fresh, null, previous))
+    }
+
+    @Test
+    fun unavailableReturnDoesNotImmediatelyRetrySearchViaList() {
+        val code = "scheduled_return_unavailable"
+        assertEquals(false, shouldRefreshAfterActivationFailure(ApiException(409, "", code)))
+        assertEquals(true, shouldRefreshAfterActivationFailure(ApiException(409, "", "other")))
+        assertEquals(true, shouldRefreshAfterActivationFailure(ApiException(503, "", code)))
+    }
+}

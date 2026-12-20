@@ -51,7 +51,11 @@ export function taxiCancellation(order: InstantOrder, appText: AppText) {
   } else {
     passengerNote.push(order.cancel_by === "driver"
       ? appText("Водитель отменил. Попробуй заказать снова.", "Йөрөтөүсе баш тартты. Ҡабат заказ ит.")
-      : appText("Ты отменил заказ — бесплатно.", "Һин заказды кире алдың — бушлай."));
+      : order.cancel_by === "passenger"
+        ? appText("Ты отменил заказ — бесплатно.", "Һин заказды кире алдың — бушлай.")
+        : order.cancel_by === "system"
+          ? appText("Заказ закрыт автоматически.", "Заказ автоматик ябылды.")
+          : appText("Не удалось уточнить, кто отменил заказ.", "Заказды кем кире алғанын асыҡлап булманы."));
   }
   if (order.no_show || hasFee) {
     passengerNote.push(appText("Частые такие отмены ставят такси на паузу.", "Йыш улай булһа — такси паузаға китә."));

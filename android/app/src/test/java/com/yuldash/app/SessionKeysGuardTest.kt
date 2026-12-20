@@ -224,6 +224,7 @@ class SessionKeysGuardTest {
         val boxes = Regex("""getSharedPreferences\(\s*"([a-z_0-9]+)"""")
         val found = sources().flatMap { text -> boxes.findAll(text).map { it.groupValues[1] }.toList() }.toSet()
         val known = SessionKeys.CLEARED_BY_FILE.keys + setOf(
+            "taxi_attempt_v1", // ключи динамические, при выходе весь ящик очищает TaxiOrderAttempt.clearOnLogout
             "yuldash_theme",     // тёмная тема — внешний вид устройства
             "yuldash_settings",  // звуки, уведомления, язык фоновых сервисов — настройки телефона
             "yuldash_secure",    // шифрованный ящик сессии: ключи те же, что у основного

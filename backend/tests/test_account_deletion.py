@@ -128,6 +128,8 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
         order = M.InstantOrder(passenger_id=uid, from_lat=54.0, from_lng=55.0, to_lat=54.1, to_lng=55.1)
         contact = M.TrustedContact(user_id=uid, name="Мама", phone="+79990001177")
         s.add(order); s.add(contact); s.commit(); s.refresh(order); s.refresh(contact)
+        s.add(M.TaxiOrderAttempt(passenger_id=uid, request_key="committed", order_id=order.id))
+        s.add(M.TaxiOrderAttempt(passenger_id=uid, request_key="closed"))
         s.add(M.CommissionDebt(driver_id=uid, order_id=order.id, amount_kop=200))
         s.add(M.LedgerEntry(driver_id=uid, order_id=order.id, kind="earn", amount_kop=200))
         s.add(M.TripShare(order_id=order.id, contact_id=contact.id, token="del-order-share-token-123456"))

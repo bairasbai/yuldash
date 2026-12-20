@@ -61,7 +61,7 @@ class TaxiOrderActionBoundaryTest {
                         path=="/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Адрес А","lat":54.751,"lng":56.001}]}""")
                         path=="/instant/estimate" -> json("""{"price":250,"distance_km":4.0,"eta_min":12.0,"zone":"city","category":"standard","options":[{"category":"standard","price":250,"open":true}]}""")
                         path=="/instant/schedule" -> json(order(91,"scheduled"),201)
-                        path=="/instant/orders" && request.method=="POST" -> {
+                        path=="/instant/orders/attempt/v1" && request.method=="POST" -> {
                             if(holdCreate) hold()
                             if(rejectFirst && posts(path)==1) json("""{"detail":"Контрольный отказ заказа"}""",503) else json(order(),201)
                         }
@@ -127,26 +127,26 @@ class TaxiOrderActionBoundaryTest {
     }
     @Test fun currentCreateWritesOrderAndRecentForItsOwner() {
         val create=createAction();compose.runOnIdle {dispatchBeforeFrame(create)}
-        await {posts("/instant/orders")==1 && records.any {it.first=="POST" && it.second=="/places/recent"}}
-        assertTrue(records.filter {it.first=="POST" && it.second in setOf("/instant/orders","/places/recent")}.all {it.third=="Bearer $tokenA"})
+        await {posts("/instant/orders/attempt/v1")==1 && records.any {it.first=="POST" && it.second=="/places/recent"}}
+        assertTrue(records.filter {it.first=="POST" && it.second in setOf("/instant/orders/attempt/v1","/places/recent")}.all {it.third=="Bearer $tokenA"})
         await {compose.onAllNodesWithText("Ищем машину").fetchSemanticsNodes().isNotEmpty()}
     }
     @Test fun retainedCreateCannotSendOldAddressesUnderNextAccount() {
         val create=createAction();compose.runOnIdle {ApiClient.saveToken(tokenB);dispatchBeforeFrame(create)};pump(1500)
-        assertEquals(0,posts("/instant/orders"));assertEquals(0,posts("/places/recent"))
+        assertEquals(0,posts("/instant/orders/attempt/v1"));assertEquals(0,posts("/places/recent"))
     }
     @Test fun retainedCreateCannotRunAfterLogout() {
         val create=createAction();compose.runOnIdle {ApiClient.logout();dispatchBeforeFrame(create)};pump(1500)
-        assertEquals(0,posts("/instant/orders"));assertEquals(0,posts("/places/recent"))
+        assertEquals(0,posts("/instant/orders/attempt/v1"));assertEquals(0,posts("/places/recent"))
     }
     @Test fun disposedPickerCannotCreateOnRemountedScreen() {
         val create=createAction();compose.runOnIdle {slot.value++};pump();compose.runOnIdle {dispatchBeforeFrame(create)};pump()
-        assertEquals(0,posts("/instant/orders"))
+        assertEquals(0,posts("/instant/orders/attempt/v1"))
     }
     @Test fun heldCreateCannotPublishOrderOrRecentToNextOwner() {
         holdCreate=true;val create=createAction();compose.runOnIdle {dispatchBeforeFrame(create)};await {started.count==0L}
         compose.runOnIdle {ApiClient.saveToken(tokenB)};pump();finishHeld()
-        assertEquals(1,posts("/instant/orders"));assertFalse(records.any {it.first=="POST" && it.second=="/places/recent" && it.third=="Bearer $tokenB"})
+        assertEquals(1,posts("/instant/orders/attempt/v1"));assertFalse(records.any {it.first=="POST" && it.second=="/places/recent" && it.third=="Bearer $tokenB"})
         assertFalse(records.any {it.second=="/instant/orders/91" && it.third=="Bearer $tokenB"})
         compose.onAllNodesWithText("Ищем машину").assertCountEquals(0)
     }
@@ -170,7 +170,10 @@ class TaxiOrderActionBoundaryTest {
     @Test fun mismatchedCancelDtoCannotReplaceDisplayedOrder() {
         wrongCancelId=true;val cancel=cancelAction();compose.runOnIdle {dispatchBeforeFrame(cancel)}
         await {posts("/instant/orders/91/cancel")==1};pump(2000)
-        compose.onNodeWithText("Ищем машину").assertExists();compose.onAllNodesWithText("Заказ отменён").assertCountEquals(0)
+        // Заголовок и подпись пустой карты остаются у исходного заказа.
+        compose.onAllNodesWithText("Ищем машину").assertCountEquals(2)
+        compose.onNodeWithContentDescription("Отменить заказ").assertExists()
+        compose.onAllNodesWithText("Заказ отменён").assertCountEquals(0)
     }
     @Test fun terminalPollRetiresPreviouslyCapturedReason() {
         val cancel=cancelAction();status="cancelled"
@@ -185,11 +188,11 @@ class TaxiOrderActionBoundaryTest {
     }
     @Test fun retainedScheduledPickerCannotCreateUnderNextAccount() {
         val schedule=scheduledAction();compose.runOnIdle {ApiClient.saveToken(tokenB);dispatchBeforeFrame(schedule)};pump(1500)
-        assertEquals(0,posts("/instant/schedule"));assertEquals(0,posts("/instant/orders"));assertEquals(0,posts("/places/recent"))
+        assertEquals(0,posts("/instant/schedule"));assertEquals(0,posts("/instant/orders/attempt/v1"));assertEquals(0,posts("/places/recent"))
     }
     @Test fun retainedScheduledPickerCannotCreateAfterLogout() {
         val schedule=scheduledAction();compose.runOnIdle {ApiClient.logout();dispatchBeforeFrame(schedule)};pump(1500)
-        assertEquals(0,posts("/instant/schedule"));assertEquals(0,posts("/instant/orders"))
+        assertEquals(0,posts("/instant/schedule"));assertEquals(0,posts("/instant/orders/attempt/v1"))
     }
 
 }

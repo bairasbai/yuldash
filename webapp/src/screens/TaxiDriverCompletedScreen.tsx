@@ -67,9 +67,13 @@ function TaxiDriverCompletedState({
   const name = order.passenger_name.trim() || appText("Пассажир", "Пассажир");
   const initial = name.charAt(0).toUpperCase() || "•";
   const trips = Math.max(0, order.passenger_trips);
-  const trust = ru
-    ? `${ratingLabel(order.passenger_rating, true)} · ${trips} ${pluralRu(trips, "поездка", "поездки", "поездок")}`
-    : `${ratingLabel(order.passenger_rating, false)} · ${trips} сәфәр`;
+  // В заказе для другого человека рейтинг и поездки относятся к заказчику, не к имени в карточке.
+  const guest = order.for_other === true;
+  const trust = guest
+    ? appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
+    : order.for_other !== false ? "" : ru
+      ? `${ratingLabel(order.passenger_rating, true)} · ${trips} ${pluralRu(trips, "поездка", "поездки", "поездок")}`
+      : `${ratingLabel(order.passenger_rating, false)} · ${trips} сәфәр`;
   const starsText = (n: number) => appText(`${n} ${pluralRu(n, "звезда", "звезды", "звёзд")}`, `${n} йондоҙ`);
   const tagOptions =
     stars >= 4
@@ -85,7 +89,7 @@ function TaxiDriverCompletedState({
         ];
 
   async function submitRating() {
-    await rating.submit();
+    if (order.role === "driver" && order.for_other === false) await rating.submit();
   }
 
   async function finishShift() {
@@ -113,7 +117,7 @@ function TaxiDriverCompletedState({
         <section className="tdc-hero appear" style={{ "--i": 1 } as React.CSSProperties}>
           <span className="tdc-hero__icon" aria-hidden><IconCheck size={28} /></span>
           <span className="tdc-hero__label">
-            {hasBreakdown ? appText("Чистыми за поездку", "Сәфәрҙән таҙа килем") : appText("Получено за поездку", "Сәфәр өсөн алынды")}
+            {hasBreakdown ? appText("Чистыми за поездку", "Сәфәрҙән таҙа килем") : appText("Сумма поездки", "Сәфәр хаҡы")}
           </span>
           <span className="tdc-hero__amount">{kopExactLabel(income)}</span>
         </section>
@@ -121,7 +125,7 @@ function TaxiDriverCompletedState({
         {/* TaxiDriverMoneySummary: три ячейки через вертикальные разделители 1×64. */}
         <section className="tdc-money appear" style={{ "--i": 2 } as React.CSSProperties}>
           <div className="tdc-money__cell">
-            <small>{appText("Заплатил", "Түләне")}</small>
+            <small>{appText("Сумма для пассажира", "Пассажир өсөн сумма")}</small>
             <strong>{kopExactLabel(passengerPayKop(order))}</strong>
           </div>
           <span className="tdc-money__div" aria-hidden />
@@ -151,7 +155,7 @@ function TaxiDriverCompletedState({
               <small>{trust}</small>
             </span>
           </div>
-          {sent ? (
+          {order.for_other !== false || order.role !== "driver" ? null : sent ? (
             <div className="tdc-rate__done">
               <IconCheckCircle size={44} />
               <strong>{appText("Спасибо за оценку", "Баһа өсөн рәхмәт")}</strong>

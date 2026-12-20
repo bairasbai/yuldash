@@ -46,8 +46,7 @@ class TaxiLineService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lm: LocationManager? = null
     private var listener: LocationListener? = null
-    @Volatile private var lastLat: Double? = null
-    @Volatile private var lastLng: Double? = null
+    @Volatile private var lastFix: Location? = null
     private var currentLang = AppLanguage.Ru
     private var loopsStarted = false
     private var misses = 0          // сколько heartbeat'ов подряд не дошло
@@ -76,9 +75,6 @@ class TaxiLineService : Service() {
             this, NOTIF_ID, buildNotification(),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0,
         )
-        // Стартуем не с «пустых» координат: последняя известная позиция приложения,
-        // чтобы первый heartbeat ушёл сразу, не дожидаясь свежего GPS-фикса.
-        if (lastLat == null) { lastLat = LocationPrefs.lastLat; lastLng = LocationPrefs.lastLng }
         if (listener == null) startLocationUpdates()
         if (!loopsStarted) { loopsStarted = true; startLoops() }
         return START_STICKY
@@ -93,7 +89,7 @@ class TaxiLineService : Service() {
         lm = manager
         val l = object : LocationListener {
             override fun onLocationChanged(loc: Location) {
-                lastLat = loc.latitude; lastLng = loc.longitude
+                lastFix = Location(loc)
             }
             override fun onProviderEnabled(p: String) {}
             override fun onProviderDisabled(p: String) {}
@@ -103,9 +99,10 @@ class TaxiLineService : Service() {
         listener = l
         runCatching {
             if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 10_000L, 25f, l)
+                manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let(l::onLocationChanged)
+                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 10_000L, 0f, l)
             } else if (manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 10_000L, 25f, l)
+                manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 10_000L, 0f, l)
             }
         }
     }
@@ -115,9 +112,9 @@ class TaxiLineService : Service() {
         // 8-часовой лимит, пауза качества, «Я на линии» снят) → сервис больше не нужен.
         scope.launch {
             while (isActive) {
-                val la = lastLat; val lo = lastLng
-                if (la != null && lo != null) {
-                    val res = ApiClient.instantPresence(la, lo)
+                val fix = lastFix
+                if (fix != null && freshTaxiPresence(fix.elapsedRealtimeNanos, android.os.SystemClock.elapsedRealtimeNanos())) {
+                    val res = ApiClient.instantPresence(fix.latitude, fix.longitude)
                     val отказ = res.exceptionOrNull() as? ApiException
                     val status = отказ?.status
                     if (status == 401 || status == 403 || status == 409) {
@@ -131,7 +128,7 @@ class TaxiLineService : Service() {
                         return@launch
                     }
                     // Сетевая ошибка — сама по себе не страшна: следующий тик через 15с, а сервер
-                    // держит presence ~45с. Но если тиков не проходит ПОДРЯД больше этого запаса,
+                    // держит presence ~60с. Но если тиков не проходит ПОДРЯД больше этого запаса,
                     // сервер нас уже забыл, а телефон всё ещё показывает «Ты на линии». Водитель
                     // стоит на трассе и ждёт заказы, которых не будет, потому что для сервера его
                     // нет (аудит 2026-08-06). Молчать тут — то же самое, что показать «заявок нет»
@@ -143,6 +140,9 @@ class TaxiLineService : Service() {
                         misses++
                         if (!lineLost && misses >= PRESENCE_MISSES_TO_WARN) { lineLost = true; refreshNotification() }
                     }
+                } else {
+                    misses++
+                    if (!lineLost && misses >= PRESENCE_MISSES_TO_WARN) { lineLost = true; refreshNotification() }
                 }
                 delay(PRESENCE_INTERVAL_MS)
             }
@@ -253,9 +253,8 @@ class TaxiLineService : Service() {
         // Отдельное уведомление «линию закрыли и вот почему»: постоянное гаснет вместе
         // с сервисом, а причина должна остаться на экране.
         private const val NOTIF_ID_CLOSED = 4713
-        private const val PRESENCE_INTERVAL_MS = 15_000L
         /** Сколько тиков подряд должно не пройти, чтобы честно сказать «сервер тебя не видит».
-         *  Три тика ≈ 45с — ровно столько сервер помнит presence. Меньше — паника на пустом
+         *  Три тика ≈ 45с — предупреждаем до истечения TTL (60с). Меньше — паника на пустом
          *  месте (лифт, тоннель), больше — человек уже потерял заказы. */
         private const val PRESENCE_MISSES_TO_WARN = 3
         private const val OFFER_POLL_MS = 5_000L
@@ -271,3 +270,11 @@ class TaxiLineService : Service() {
         }
     }
 }
+
+
+private const val PRESENCE_INTERVAL_MS = 15_000L
+
+// Допускаем замер не старше одного тика сервиса. Серверный TTL (60 с)
+// после потери GPS должен истечь, даже если пользователь не свернул карту.
+internal fun freshTaxiPresence(measuredNanos: Long, nowNanos: Long): Boolean =
+    measuredNanos > 0L && measuredNanos <= nowNanos && nowNanos - measuredNanos < PRESENCE_INTERVAL_MS * 1_000_000L

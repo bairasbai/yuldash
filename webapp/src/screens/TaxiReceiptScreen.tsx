@@ -8,14 +8,14 @@
 //
 //  Телефонов в чеке нет — только факт, маршрут, сумма и оплата.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { fetchReceiptAfterRating } from "../utils/useTaxiRating";
+import TaxiReceiptRating from "../components/TaxiReceiptRating";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
-  fetchTaxiReceipt,
   markCashReceived,
-  rateInstantOrder,
   reportLostItem,
   type TaxiReceipt,
 } from "../api/instant";
@@ -35,17 +35,17 @@ import {
   IconSearch,
   IconShare,
   IconShield,
-  IconStar,
   IconWallet,
   IconWarn,
 } from "../components/Icons";
 import { formatWhen, kopExactLabel, payMethodLabel } from "../utils/format";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type State =
   | { kind: "loading" }
   | { kind: "error" }
   | { kind: "soft"; reason: "notyet" | "pending" }
-  | { kind: "ready"; r: TaxiReceipt; scope: string };
+  | { kind: "ready"; r: TaxiReceipt };
 
 /** Строка счёта: слева за что (muted), справа сколько (Bold, цвет причины); ниже — подсказка. */
 function Line({ label, value, tone = "text", hint }: { label: string; value: string; tone?: "text" | "warn" | "green" | "red"; hint?: string }) {
@@ -90,19 +90,16 @@ function ActionRow({
 }
 
 export default function TaxiReceiptScreen() {
+  const { orderId } = useParams();
+  const owner = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <Receipt key={`${owner}:${orderId}`} id={Number(orderId)} owner={owner} />;
+}
+
+function Receipt({ id, owner }: { id: number; owner: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
-  const { orderId } = useParams();
-  const id = Number(orderId);
-  const generation = getSessionGeneration();
-  const receiptScope = `${generation}:${id}`;
-  const currentReceiptScope = useRef(receiptScope);
-  currentReceiptScope.current = receiptScope;
-  const receiptRequest = useRef<AbortController | null>(null);
-
-  const [loaded, setState] = useState<State>({ kind: "loading" });
-  const state: State = loaded.kind === "ready" && loaded.scope !== receiptScope ? { kind: "loading" } : loaded;
+  const [state, setState] = useState<State>({ kind: "loading" });
   const [thanked, setThanked] = useState(false);
   const [busy, setBusy] = useState<"cash" | "lost" | "thanks" | "dispute" | null>(null);
   const [lostOpened, setLostOpened] = useState(false);
@@ -113,15 +110,13 @@ export default function TaxiReceiptScreen() {
   // Чем поблагодарить: тёплое «рәхмәт» всегда, деньги — только если водитель
   // сам их включил. null = сервер ещё не ответил или чаевые выключены.
   const [tip, setTip] = useState<TipInfo | null>(null);
-  // Оценка второй стороны прямо из чека (TaxiReceiptCompactRating).
-  const [stars, setStars] = useState(0);
-  const [pendingStar, setPendingStar] = useState(0);
-  const [rateBusy, setRateBusy] = useState(false);
-  const [rateErr, setRateErr] = useState("");
+  const mounted = useRef(false);
+  const receiptRequest = useRef<AbortController | null>(null);
+  const currentReceipt = useCallback(() => mounted.current && owner === getSessionGeneration(), [owner]);
 
   const load = useCallback(
     () => {
-      if (currentReceiptScope.current !== receiptScope || getSessionGeneration() !== generation) return;
+      if (!currentReceipt()) return;
       receiptRequest.current?.abort();
       if (!id) {
         setState({ kind: "error" });
@@ -129,21 +124,16 @@ export default function TaxiReceiptScreen() {
       }
       const controller = new AbortController();
       receiptRequest.current = controller;
-      const current = () => !controller.signal.aborted &&
-        currentReceiptScope.current === receiptScope && getSessionGeneration() === generation;
+      const currentRequest = () => currentReceipt() && !controller.signal.aborted;
       setState({ kind: "loading" });
-      fetchTaxiReceipt(id, controller.signal)
+      fetchReceiptAfterRating(id, owner, controller.signal)
         .then((r) => {
-          if (!current()) return;
-          if (r.order_id !== id) {
-            setState({ kind: "error" });
-            return;
-          }
-          setState({ kind: "ready", r, scope: receiptScope });
-          setStars(r.my_stars ?? 0);
+          if (!r || !currentRequest()) return;
+          if (r.order_id !== id) return setState({ kind: "error" });
+          setState({ kind: "ready", r });
         })
         .catch((e) => {
-          if (!current() || e?.name === "AbortError") return;
+          if (!currentRequest() || e?.name === "AbortError") return;
           if (e instanceof ApiError) {
             if (e.status === 409) return setState({ kind: "soft", reason: "pending" });
             if (e.status === 404) return setState({ kind: "soft", reason: "notyet" });
@@ -151,13 +141,17 @@ export default function TaxiReceiptScreen() {
           setState({ kind: "error" });
         });
     },
-    [generation, id, receiptScope]
+    [currentReceipt, id, owner]
   );
 
-  useEffect(() => {
-    load();
-    return () => receiptRequest.current?.abort();
-  }, [load]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      receiptRequest.current?.abort();
+    };
+  }, []);
+  useEffect(() => { load(); }, [load]);
 
   // Чаевые — отдельным запросом и только пассажиру (водителю сервер отвечает 403):
   // их отсутствие не должно ломать чек.
@@ -167,12 +161,13 @@ export default function TaxiReceiptScreen() {
     const ac = new AbortController();
     fetchOrderTip(id, ac.signal)
       .then((t) => {
+        if (!currentReceipt() || ac.signal.aborted) return;
         setTip(t);
         if (t.already_thanked) setThanked(true);
       })
-      .catch(() => setTip(null));
+      .catch(() => { if (currentReceipt() && !ac.signal.aborted) setTip(null); });
     return () => ac.abort();
-  }, [id, role]);
+  }, [currentReceipt, id, role]);
 
   const fail = (e: unknown, fallback: string) => setErrText(e instanceof ApiError && e.message ? e.message : fallback);
   const netFail = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.");
@@ -184,7 +179,7 @@ export default function TaxiReceiptScreen() {
    * без цифр, идемпотентный.
    */
   async function sayThanks() {
-    if (busy || thanked) return;
+    if (!currentReceipt() || busy || thanked) return;
     setBusy("thanks");
     try {
       await thankOrder(id);
@@ -199,7 +194,7 @@ export default function TaxiReceiptScreen() {
   }
 
   async function cashReceived() {
-    if (busy) return;
+    if (!currentReceipt() || busy) return;
     setBusy("cash");
     try {
       await markCashReceived(id);
@@ -213,6 +208,7 @@ export default function TaxiReceiptScreen() {
   }
 
   async function lostItem(r: TaxiReceipt) {
+    if (!currentReceipt()) return;
     if (lostOpened) {
       navigate(`/taxi-chat/${r.order_id}`);
       return;
@@ -221,6 +217,7 @@ export default function TaxiReceiptScreen() {
     setBusy("lost");
     try {
       await reportLostItem(id);
+      if (!currentReceipt()) return;
       setLostOpened(true);
       setErrText("");
       navigate(`/taxi-chat/${r.order_id}`);
@@ -228,22 +225,6 @@ export default function TaxiReceiptScreen() {
       fail(e, netFail);
     } finally {
       setBusy(null);
-    }
-  }
-
-  async function rate(r: TaxiReceipt, value: number) {
-    if (rateBusy) return;
-    setPendingStar(value);
-    setRateBusy(true);
-    try {
-      await rateInstantOrder(r.order_id, value);
-      setStars(value);
-      setRateErr("");
-    } catch (e) {
-      setRateErr(e instanceof ApiError && e.message ? e.message : appText("Не получилось сохранить оценку.", "Баһаны һаҡлап булманы."));
-    } finally {
-      setPendingStar(0);
-      setRateBusy(false);
     }
   }
 
@@ -259,6 +240,7 @@ export default function TaxiReceiptScreen() {
   }
 
   function shareReceipt(r: TaxiReceipt) {
+    if (!currentReceipt()) return;
     const text = shareText(r);
     if (navigator.share) {
       navigator.share({ title: appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы"), text }).catch(() => {});
@@ -285,7 +267,6 @@ export default function TaxiReceiptScreen() {
           : r?.weather_kind === "frost"
             ? appText("Сильный мороз", "Ҡаты һыуыҡ")
             : appText("Тяжёлая дорога", "Ауыр юл");
-  const shownStars = pendingStar > 0 ? pendingStar : stars;
 
   return (
     <>
@@ -353,7 +334,7 @@ export default function TaxiReceiptScreen() {
                       label={appText(`Дорога водителя к тебе, ~${Math.round(r.pickup_km ?? 0)} км`, `Йөрөтөүсенең һиңә тиклем юлы, ~${Math.round(r.pickup_km ?? 0)} км`)}
                       value={"+" + kopExactLabel(r.pickup_fee_kop ?? 0)}
                       tone="green"
-                      hint={r.pickup_enroute ? appText("Ему было по пути — вдвое дешевле", "Уға юл ыңғайы ине — ике тапҡыр арзаныраҡ") : appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара")}
+                      hint={r.pickup_enroute ? appText("Водителю было по пути", "Йөрөтөүсегә юл ыңғайы ине") : appText("Уходит водителю целиком", "Тулыһынса йөрөтөүсегә бара")}
                     />
                   )}
                   {(r.weather_fee_kop ?? 0) > 0 && (
@@ -415,27 +396,7 @@ export default function TaxiReceiptScreen() {
             </section>
 
             {/* ─── Оценка второй стороны ─── */}
-            <div className="rcpt-rate">
-              <span>{isDriver ? appText("Оценить пассажира", "Пассажирҙы баһалау") : appText("Оценить водителя", "Йөрөтөүсене баһалау")}</span>
-              <div className="rcpt-rate__stars" role="radiogroup">
-                {[1, 2, 3, 4, 5].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    role="radio"
-                    aria-checked={shownStars === v}
-                    aria-label={String(v)}
-                    className={"rcpt-rate__star" + (v <= shownStars ? " is-on" : "")}
-                    disabled={rateBusy}
-                    onClick={() => rate(r, v)}
-                  >
-                    <IconStar size={34} />
-                  </button>
-                ))}
-              </div>
-              {stars > 0 && !rateErr && <small className="rcpt-rate__ok">{appText("Твоя оценка сохранена", "Һинең баһаң һаҡланды")}</small>}
-              {rateErr && <small className="rcpt-rate__err">{rateErr}</small>}
-            </div>
+            {owner === getSessionGeneration() && <TaxiReceiptRating receipt={r} owner={owner} />}
 
             {/* ─── Ещё можно ─── */}
             <strong className="rcpt-more">{appText("Ещё можно", "Тағы мөмкин")}</strong>
@@ -540,7 +501,9 @@ export default function TaxiReceiptScreen() {
             )}
 
             {/* Пассажир может завершить оплату прямо из чека, если закрыл финальный экран. */}
-            {!isDriver && !r.paid && <PayTripCard kind="order" id={id} amountLabel={kopExactLabel(r.amount_kop)} onPaid={() => load()} />}
+            {!isDriver && !r.paid && (
+              <PayTripCard kind="order" id={id} amountLabel={kopExactLabel(r.amount_kop)} canAct={currentReceipt} onPaid={load} />
+            )}
 
             {successText && <p className="rcpt-msg rcpt-msg--ok">{successText}</p>}
             {errText && <p className="rcpt-msg rcpt-msg--err">{errText}</p>}

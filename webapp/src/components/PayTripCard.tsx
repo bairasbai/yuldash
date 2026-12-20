@@ -132,16 +132,18 @@ export default function PayTripCard({
     if (heldOwner.current === owner || (kind === "booking" && method !== "cash")) return;
     const controller = start(method);
     if (!controller) return;
+    const returnPath = window.location.pathname;
     try {
       const r: PayTripResult =
         kind === "booking" ? await payBooking(id, method) : await payInstantOrder(id, method);
       if (!current()) return;
-      if (r.status === "paid" || r.status === "already_paid" || r.status === "succeeded") {
+      if (r.status === "paid" || r.status === "succeeded") {
         markPaid();
       } else if (method !== "cash" && r.status === "pending" && trustedCardCheckoutUrl(r.confirmation_url)) {
         waitForReceipt();
+        if (window.location.pathname !== returnPath) return;
         if (typeof r.payment_id === "number" && Number.isSafeInteger(r.payment_id) && r.payment_id > 0) {
-          rememberPayment(r.payment_id, "trip", window.location.pathname);
+          rememberPayment(r.payment_id, "trip", returnPath);
         }
         window.location.href = r.confirmation_url;
       } else {
