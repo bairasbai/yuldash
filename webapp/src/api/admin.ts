@@ -770,7 +770,7 @@ export function fetchModerationQueue(
   limit = 100,
   signal?: AbortSignal
 ): Promise<ModerationQueue> {
-  return apiGet<ModerationQueue>(`/admin/moderation?limit=${limit}`, { signal });
+  return apiGet<ModerationQueue>(`/admin/moderation?limit=${limit}`, { signal, cache: "no-store" });
 }
 
 /** «Посмотрел, всё в порядке» — купон уходит из очереди и виден людям. */
@@ -805,11 +805,17 @@ export function fetchSosEvents(
   status: "open" | "handled" | "all" = "open",
   signal?: AbortSignal
 ): Promise<AdminSosEvent[]> {
-  return apiGet<AdminSosEvent[]>(`/admin/sos?status=${status}`, { signal });
+  return apiGet<AdminSosEvent[]>(`/admin/sos?status=${status}`, { signal, cache: "no-store" });
 }
 
 /** «Принял» — сигнал взят в работу: кто, когда, что сделал. */
-export function handleSos(id: number, note = ""): Promise<{ ok: boolean; status: string }> {
+export function handleSos(id: number, note = ""): Promise<{
+  ok: boolean;
+  status: string;
+  already?: boolean;
+  handled_at?: string;
+  closed_with?: number[];
+}> {
   return apiPost(`/admin/sos/${id}/handle`, { note });
 }
 
@@ -1154,7 +1160,7 @@ function normalizeCarPhotoRow(row: CarPhotoQueueRow): CarPhotoCheckRow {
 }
 
 export async function fetchCarPhotoQueue(signal?: AbortSignal): Promise<CarPhotoCheckRow[]> {
-  const rows = await apiGet<CarPhotoQueueRow[]>("/admin/carphoto", { signal });
+  const rows = await apiGet<CarPhotoQueueRow[]>("/admin/carphoto", { signal, cache: "no-store" });
   return rows.map(normalizeCarPhotoRow);
 }
 
