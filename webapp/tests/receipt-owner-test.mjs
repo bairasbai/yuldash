@@ -16,6 +16,7 @@ const h=globalThis.__receiptOwner;
 h.ApiError=ApiError;
 export const API_BASE='http://127.0.0.1:8000';
 export const getSessionGeneration=()=>h.generation;
+export const reconcileSession=()=>h.reconcile?.();
 export const apiGet=(path, options)=>h.bank(path,options);
 export const isAccountSession=(owner)=>owner.userId===h.user?.id&&owner.generation===h.generation;
 export const apiCommand=(...args)=>h.command(...args);`;
@@ -29,6 +30,7 @@ function reset() {
 }
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
   get share() { return h.share ? async data => { h.shares.push(data); return h.share(data); } : undefined; },
+  canShare: ({ files }) => Array.isArray(files) && files.length > 0,
   clipboard: { writeText: async value => { h.clips.push(value); return h.clip(value); } },
 } });
 const timers = new Map(); const focusListeners = new Set(); let timerId = 0;
@@ -49,8 +51,12 @@ const mocks = lang => ({
     export const payInstantOrder=(id,method)=>{const h=globalThis.__receiptOwner;h.pays.push({id,method,generation:h.generation});return h.taxiPay(id,method);};`,
   "/api/instant": `export const fetchTaxiReceipt=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'taxi-receipt',id,signal});return h.taxiReceipt(id,signal);};
     export const fetchInstantOrder=()=>{},markCashReceived=()=>{},rateInstantOrder=()=>{},reportLostItem=()=>{};`,
+  "/api/myData": `export const fetchMyData=async()=>({rides:0,bookings:0,messages:0,voices:0,notifications:0,driver_docs:0});
+    export const exportMyData=(locale,signal)=>globalThis.__receiptOwner.exportData(locale,signal);
+    export const deleteDriverDocs=()=>{throw Error('Unexpected document mutation');};`,
   "/utils/pendingPayment": `export const rememberPayment=(...a)=>globalThis.__receiptOwner.remembered.push(a);`,
-  "/utils/format": `export const formatWhen=v=>globalThis.__receiptOwner.receiptDateLabel ?? v,priceLabel=v=>String(v)+' ₽',kopExactLabel=v=>String(v)+' коп.',payMethodLabel=v=>v;`,
+  "/utils/format": `export const formatWhen=v=>globalThis.__receiptOwner.receiptDateLabel ?? v,priceLabel=v=>String(v)+' ₽',
+    kopExactLabel=v=>String(v)+' коп.',payMethodLabel=v=>v,pluralRu=(_count,word)=>word;`,
 });
 function open(Component, props) {
   const s = mount(Component, props), render = s.render;
@@ -132,11 +138,57 @@ for (const lang of ["ru", "ba"]) {
       "/utils/useRideshareCardCheckout", "/utils/bookingCommandStore"] });
   const Pay = await bundleComponent("src/components/PayTripCard.tsx", { mocks: mocks(lang), real: ["/api/rideshareCardCheckout"] });
   const Taxi = await bundleComponent("src/screens/TaxiReceiptScreen.tsx", { mocks: mocks(lang), real: ["/utils/useTaxiRating"] });
+  const MyData = await bundleComponent("src/screens/MyDataScreen.tsx", { mocks: mocks(lang) });
   const Sbp = await bundleComponent("src/components/SbpPay.tsx", { mocks: mocks(lang) });
   const payCard = lang === "ru" ? "Картой" : "Карта менән";
   const checkPay = lang === "ru" ? "Проверить по квитанции" : "Квитанция буйынса тикшерергә";
   const donePay = lang === "ru" ? "Оплата отмечена" : "Түләү билдәләнде";
   const linkUnavailable = lang === "ru" ? "Ссылка на оплату недоступна." : "Түләү һылтанмаһын асып булмай.";
+
+  await t.test(`${lang}: личный экспорт отменяется после ухода и сверяет владельца перед отправкой`, async () => {
+    reset();
+    const readyFile = { filename: "fixture.txt", text: "synthetic export only" };
+    const label = lang === "ru" ? "Скачать" : "Йөкләргә";
+    const h0 = open(MyData);
+    const ownerA = h0.render();
+    const screen = open(ownerA.type, ownerA.props);
+    const held = deferred();
+    let signal;
+    h.exportData = (locale, value) => {
+      assert.equal(locale, lang);
+      signal = value;
+      return held.promise;
+    };
+    h.share = async () => {};
+    await screen.settle();
+    const start = button(screen.tree, label).props.onClick;
+    start();
+    screen.unmount();
+    assert.equal(signal.aborted, true);
+    held.resolve(readyFile);
+    await screen.settle();
+    assert.equal(h.shares.length, 0);
+
+    const fresh = open(ownerA.type, ownerA.props);
+    try {
+      await fresh.settle();
+      h.exportData = async () => readyFile;
+      h.reconcile = async () => { h.generation = "B"; };
+      button(fresh.tree, label).props.onClick();
+      await fresh.settle();
+      assert.equal(h.shares.length, 0, "reading the new session cannot release the earlier file");
+      const ownerB = h0.render();
+      const current = open(ownerB.type, ownerB.props);
+      try {
+        h.reconcile = undefined;
+        await current.settle();
+        button(current.tree, label).props.onClick();
+        await current.settle();
+        assert.equal(h.shares.length, 1);
+        assert.equal(h.shares[0].files[0].name, "fixture.txt");
+      } finally { current.unmount(); }
+    } finally { fresh.unmount(); h0.unmount(); h.reconcile = undefined; }
+  });
 
   await t.test(`${lang}: ожидающий платёж без ссылки подтверждается только совпадающей квитанцией`, async () => {
     reset(); timers.clear();
