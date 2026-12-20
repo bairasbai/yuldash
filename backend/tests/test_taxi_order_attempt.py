@@ -1,5 +1,9 @@
 """Recovery after the response to a taxi submission is lost."""
 from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
 from threading import Barrier, Event
 from uuid import uuid4
 
@@ -71,6 +75,53 @@ def test_same_active_order_bound_to_second_key_then_order_removed(client, user_f
     assert send(RESULT).json() == {"status": "closed", "order_id": None}
     assert send().status_code == 409
     assert send(request_key=other).status_code == 409
+
+
+def test_runtime_sqlite_detaches_deleted_order_and_removes_attempt_with_owner():
+    # conftest enables foreign keys itself. Use the application engine outside pytest.
+    check = """
+from fastapi import HTTPException
+from sqlmodel import Session
+
+from app.db import engine, init_db
+from app.models import InstantOrder, TaxiOrderAttempt, User
+from app.taxi_attempts import replay, result
+
+init_db()
+with Session(engine, expire_on_commit=False) as session:
+    owner = User(name="Synthetic passenger", phone="+79990005001")
+    session.add(owner)
+    session.flush()
+    order = InstantOrder(passenger_id=owner.id)
+    session.add(order)
+    session.flush()
+    key = "synthetic-attempt"
+    session.add(TaxiOrderAttempt(passenger_id=owner.id, request_key=key,
+                                 body_hash="same", order_id=order.id))
+    session.commit()
+    assert result(session, owner.id, key, close=False) == {"status": "committed", "order_id": order.id}
+    session.delete(order)
+    session.commit()
+    assert result(session, owner.id, key, close=False) == {"status": "closed", "order_id": None}
+    assert result(session, owner.id, key, close=True) == {"status": "closed", "order_id": None}
+    try:
+        replay(session, owner.id, key, "same")
+    except HTTPException as error:
+        assert error.status_code == 409
+        assert error.detail["code"] == "taxi_attempt_conflict"
+    else:
+        raise AssertionError("The deleted order's key became reusable")
+    session.delete(owner)
+    session.commit()
+    session.expire_all()
+    assert session.get(TaxiOrderAttempt, (owner.id, key)) is None
+"""
+    run = subprocess.run(
+        [sys.executable, "-B", "-c", check], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "DATABASE_URL": "sqlite://", "ENV": "dev"},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert run.returncode == 0, run.stderr
 
 
 def test_invalid_key_never_creates_order(submit):

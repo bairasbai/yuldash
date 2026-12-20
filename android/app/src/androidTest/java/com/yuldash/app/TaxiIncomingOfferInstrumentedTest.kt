@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
@@ -41,9 +42,11 @@ class TaxiIncomingOfferInstrumentedTest {
         composeRule.onNodeWithText("Входящий заказ").assertIsDisplayed()
         composeRule.onNodeWithText("2,4 км · 6 мин до пассажира").assertIsDisplayed()
         composeRule.onNodeWithText("620 ₽").assertIsDisplayed()
-        composeRule.onNodeWithText("Пассажир ★ 4,9").assertIsDisplayed()
-        composeRule.onNodeWithText("Пропустить").assertIsDisplayed()
-        composeRule.onNodeWithText("Принять").assertIsDisplayed()
+        composeRule.onNodeWithText("Пропустить").assertIsEnabled().assertIsDisplayed()
+        composeRule.onNodeWithText("Принять").assertIsEnabled().assertIsDisplayed()
+        composeRule.onNodeWithText("Пассажир ★ 4,9").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Пропустить").assertIsEnabled().assertIsDisplayed()
+        composeRule.onNodeWithText("Принять").assertIsEnabled().assertIsDisplayed()
         composeRule.waitForIdle()
         holdIfRequested()
     }

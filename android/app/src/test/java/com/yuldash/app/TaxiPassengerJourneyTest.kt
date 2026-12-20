@@ -171,17 +171,30 @@ class TaxiPassengerJourneyTest {
 
     private fun hasRoleSwitch() = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
 
+    private fun seatOptionRu(header: String = "Нужно кресло, коляска, животное?"): SemanticsNodeInteraction {
+        compose.onNode(hasText(header) and hasClickAction())
+            .performScrollTo().performClick()
+        return compose.onNode(hasText("Кресло 1–4") and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)).performScrollTo()
+    }
+
     @Test fun orderFromSavedAddressTracksDriverAndCanBeRated() {
         chooseAddress()
         compose.onNodeWithContentDescription("Детали заказа").performClick()
         compose.onNode(hasText(draftTitle(AppLanguage.Ru)) and hasRoleSwitch())
             .performScrollTo().performClick().assertIsOn()
+        seatOptionRu().performClick().assertIsSelected()
+        compose.waitUntil(15000) {
+            JSONObject(estimates.last()).optJSONArray("options")?.optString(0) == "seat_1_4"
+        }
+        waitForText("13 мин в пути", substring = true)
         val generation = ApiClient.queueSessionGeneration()
         assertNotNull(ApiClient.taxiDraft(generation)?.initial)
         compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
         waitForText("Ищем машину")
         assertNull(checkNotNull(ApiClient.taxiDraft(generation)).initial)
         verifyCreate()
+        assertEquals("seat_1_4", JSONObject(creates.single()).getJSONArray("options").getString(0))
         advanceDriver("accepted", "Тестовый водитель едет")
         advanceDriver("arriving", "Машина на месте")
         advanceDriver("onboard", "В пути")

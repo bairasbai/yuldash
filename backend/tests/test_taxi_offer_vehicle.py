@@ -110,9 +110,15 @@ def test_accept_waits_for_actual_vehicle_before_assignment(client, user_factory,
         url = f"/instant/orders/{offered['id']}/accept"
         accepting = pool.submit(client.post, url, headers=d["auth"])
         deadline = time.monotonic() + 10
-        while not locker.connection().execute(text(
+        connection = locker.connection()
+        waiting_on_lock = text(
             "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
-        )).scalar_one():
+        )
+        while True:
+            # В транзакции старый снимок может не содержать только что открытое соединение accept.
+            connection.execute(text("SELECT pg_stat_clear_snapshot()"))
+            if connection.execute(waiting_on_lock).scalar_one():
+                break
             assert not accepting.done() and time.monotonic() < deadline
             time.sleep(0.02)
         p.car_classes_available = "economy"
