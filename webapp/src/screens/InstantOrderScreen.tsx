@@ -1811,39 +1811,43 @@ export function CancelSheet({
         onAnimationEnd={exit.onAnimationEnd}
       >
         <h2 className="sheet__title" id={exit.titleId}>
-          {appText("Почему отменяешь?", "Ниңә кире алаһың?")}
+          {retryRead
+            ? appText("Отмена пока не подтверждена", "Кире алыу әлегә раҫланманы")
+            : appText("Почему отменяешь?", "Ниңә кире алаһың?")}
         </h2>
 
-        {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
-        {feeKop > 0 && (
+        {!retryRead && <>
+          {/* Платная отмена объясняется до нажатия, а не приходит счётом после. */}
+          {feeKop > 0 && (
+            <p className="sheet__comment">
+              {appText(
+                `Плата за отмену — ${kopExactLabel(feeKop)}. Переведи водителю напрямую. Частые платные отмены ставят такси на паузу.`,
+                `Кире алыу өсөн түләү — ${kopExactLabel(feeKop)}. Йөрөтөүсегә туранан күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              )}
+            </p>
+          )}
+
+          {feeKop > 0 && details && <p className="sheet__comment">{details}</p>}
+          <div className="reason-list">
+            {CANCEL_REASONS.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className={"reason-chip" + (reason === r.id ? " is-active" : "")}
+                onClick={() => onPick(r.id)}
+              >
+                {ru ? r.ru : r.ba}
+              </button>
+            ))}
+          </div>
+
           <p className="sheet__comment">
             {appText(
-              `Плата за отмену — ${kopExactLabel(feeKop)}. Переведи водителю напрямую. Частые платные отмены ставят такси на паузу.`,
-              `Кире алыу өсөн түләү — ${kopExactLabel(feeKop)}. Йөрөтөүсегә туранан күсер. Йыш түләүле кире алыу таксины паузаға ҡуя.`
+              "Ответ не обязателен. Он нужен нам, чтобы машины подъезжали быстрее.",
+              "Яуап мотлаҡ түгел. Ул машиналар тиҙерәк килһен өсөн кәрәк."
             )}
           </p>
-        )}
-
-        {feeKop > 0 && details && <p className="sheet__comment">{details}</p>}
-        <div className="reason-list">
-          {CANCEL_REASONS.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              className={"reason-chip" + (reason === r.id ? " is-active" : "")}
-              onClick={() => onPick(r.id)}
-            >
-              {ru ? r.ru : r.ba}
-            </button>
-          ))}
-        </div>
-
-        <p className="sheet__comment">
-          {appText(
-            "Ответ не обязателен. Он нужен нам, чтобы машины подъезжали быстрее.",
-            "Яуап мотлаҡ түгел. Ул машиналар тиҙерәк килһен өсөн кәрәк."
-          )}
-        </p>
+        </>}
 
         {note && <p className="notice" role="alert">{note}</p>}
         <button
@@ -1855,7 +1859,9 @@ export function CancelSheet({
           disabled={busy || exit.leaving}
         >
           {retryRead
-            ? appText("Проверить цену", "Хаҡты тикшереү")
+            ? busy
+              ? appText("Проверяем заказ…", "Заказды тикшерәбеҙ…")
+              : appText("Проверить заказ", "Заказды тикшереү")
             : busy
             ? appText("Отменяем…", "Кире алабыҙ…")
             : feeKop > 0
@@ -1863,7 +1869,8 @@ export function CancelSheet({
               : appText("Отменить заказ", "Заказды кире алыу")}
         </button>
         <button type="button" className="btn-ghost sheet__dismiss" onClick={exit.close}>
-          {feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
+          {retryRead ? appText("Закрыть", "Ябыу")
+            : feeKop > 0 ? appText("Я выхожу", "Мин сығам") : appText("Не отменять", "Кире алмаҫҡа")}
         </button>
       </div>
     </div>
