@@ -351,5 +351,32 @@ check(
   "«Назад»: из поездки — к поездке, по ссылке без истории — на страницу поездки"
 );
 
+for (const lang of ["ru", "ba"]) {
+  const Plate = await bundleComponent("src/components/ChatSafety.tsx", {
+    exportName: "ChatFlagPlate",
+    mocks: { "/i18n/lang": langMock(lang) },
+  });
+  const known = [
+    ["warn", false, lang === "ru" ? "Никому не сообщай коды" : "СМС-тағы кодтарҙы"],
+    ["contact", true, lang === "ru" ? "Договариваться мимо приложения" : "Ҡулланманан тыш килешеү"],
+    ["abuse", false, lang === "ru" ? "Сообщение содержит грубые слова" : "Хәбәрҙә ҡытыр һүҙҙәр бар"],
+  ];
+  for (const [flag, mine, phrase] of known) {
+    const shown = mount(Plate, { flag, mine });
+    const node = shown.render();
+    check(node?.props.className === "chat-flag" && node.props.children.join("").includes(phrase),
+      `${lang}: известный флаг ${flag} показывает своё предупреждение`);
+    shown.unmount();
+    const hidden = mount(Plate, { flag, mine: !mine });
+    check(hidden.render() === null, `${lang}: флаг ${flag} скрыт для другой стороны`);
+    hidden.unmount();
+  }
+  for (const flag of [undefined, "", "new_notice"]) {
+    const view = mount(Plate, { flag, mine: false });
+    check(view.render() === null, `${lang}: пустая или неизвестная метка ${flag ?? "(нет)"} скрыта`);
+    view.unmount();
+  }
+}
+
 console.log(bad ? `\n✗ провалено проверок: ${bad}` : "\nвсё сходится");
 process.exit(bad ? 1 : 0);
