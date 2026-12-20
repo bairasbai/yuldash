@@ -2660,11 +2660,6 @@ object ApiClient {
             retryOnNetwork = false, singleAttemptMutation = true, admitWire = canSend,
         ).map { it.optBoolean("ok") }
 
-    /** Fire-and-forget heartbeat (для таймера presence — не ждём ответа, не роняем экран при сбое сети). */
-    fun fireInstantPresence(lat: Double, lng: Double) {
-        bg.launch { call("POST", "/instant/presence", JSONObject().put("lat", lat).put("lng", lng), auth = true) }
-    }
-
     /**
      * Карта спроса для водителя — «где сейчас ищут». Анонимно: сервер отдаёт только агрегированные
      * зоны (координаты + вес + число заявок), без личности пассажиров. city — необязательный фильтр.
