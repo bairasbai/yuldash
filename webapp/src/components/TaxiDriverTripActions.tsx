@@ -52,13 +52,15 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [askWhy, setAskWhy] = useState(false);
+  const inFlight = useRef(false);
 
   const pending = order.pending_destination;
   const needAck = !pending && (order.destination_changes ?? 0) > 0 && !order.destination_ack;
 
   /** `true` — сервер принял; шторка «почему», если открыта, уходит после этого сама. */
   async function run(fn: () => Promise<unknown>, fail: { ru: string; ba: string }): Promise<boolean> {
-    if (busy) return false;
+    if (busy || inFlight.current) return false;
+    inFlight.current = true;
     setBusy(true);
     setNote("");
     try {
@@ -66,9 +68,11 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
       onDone();
       return true;
     } catch (e) {
+      if (pending) onDone();
       setNote(e instanceof ApiError && e.message ? e.message : appText(fail.ru, fail.ba));
       return false;
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
@@ -77,7 +81,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
 
   // --- Крупная смена: слово за водителем ---
   if (pending) {
-    const askedAt = pending.asked_at;
+    const askedAt = typeof pending.asked_at === "string" && pending.asked_at.trim() ? pending.asked_at : null;
     return (
       <div className="act-card act-card--warn">
         <div className="act-card__title">
@@ -110,9 +114,9 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
           <button
             type="button"
             className="btn-primary"
-            disabled={busy}
+            disabled={busy || !askedAt}
             onClick={() =>
-              void run(() => acceptDestination(order.id), {
+              askedAt && void run(() => acceptDestination(order.id, askedAt), {
                 ru: "Не получилось согласиться. Попробуй ещё раз.",
                 ba: "Риза булып булманы. Тағы ҡабатла.",
               })
@@ -123,9 +127,9 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
           <button
             type="button"
             className="btn-ghost"
-            disabled={busy || !askedAt?.trim()}
+            disabled={busy || !askedAt}
             onClick={() =>
-              askedAt && askedAt.trim() && void run(() => declineDestination(order.id, "out_of_zone", askedAt), {
+              askedAt && void run(() => declineDestination(order.id, "out_of_zone", askedAt), {
                 ru: "Не получилось отказаться. Попробуй ещё раз.",
                 ba: "Баш тартып булманы. Тағы ҡабатла.",
               })
@@ -134,6 +138,11 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
             {appText("Не поеду туда", "Унда бармайым")}
           </button>
         </div>
+        {!askedAt && (
+          <button type="button" className="btn-soft" onClick={onDone}>
+            {appText("Обновить предложение", "Тәҡдимде яңыртырға")}
+          </button>
+        )}
         {note && (
           <div className="notice" role="status">
             {note}

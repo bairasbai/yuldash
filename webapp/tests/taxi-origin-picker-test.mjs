@@ -5,7 +5,7 @@ import { transform } from "esbuild";
 
 const source = readFileSync(new URL("../src/screens/InstantOrderScreen.tsx", import.meta.url), "utf8");
 const timing = readFileSync(new URL("../src/utils/taxiPickupTiming.ts", import.meta.url), "utf8");
-const views = source.slice(source.indexOf("function ComposeView("), source.indexOf("function TrackingView("));
+const views = source.slice(source.indexOf("function ComposeView("), source.indexOf("export function TrackingView("));
 assert.ok(views.includes("function PlacePicker("));
 const h = globalThis.__taxiOriginTest = {
   bucket: null, lang: "ru", now: 100, estimates: [], orders: [], used: [], recent: [],
@@ -25,7 +25,7 @@ const useLang=()=>({lang:h.lang,appText:(ru,ba)=>h.lang==='ru'?ru:ba}), useNavig
 const rememberedPayMethod=()=>'cash',useRouteWeather=()=>null,track=()=>{};
 const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Наличный'}];
 class ApiError extends Error{};
-const priceLabel=p=>p+' ₽',categoryLabel=cat=>cat,minDateTimeNow=()=>'',maxDateTimeInDays=()=>'',SCHEDULE_MAX_DAYS=7;
+const kopExactLabel=k=>(k/100)+" ₽",priceLabel=p=>p+' ₽',categoryLabel=cat=>cat,minDateTimeNow=()=>'',maxDateTimeInDays=()=>'',SCHEDULE_MAX_DAYS=7;
 const performance={now:()=>h.now};
 const useTaxiNearbyMap=()=>[];
 const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,price_locked_sec:120,pickup_eta_min:9,options:[{category:"standard",price:300,open:true,pickup_eta_min:2},{category:"comfort",price:400,open:true,pickup_eta_min:7}]}};
@@ -185,7 +185,7 @@ try {
     const view = render(ComposeView, props(), compose);
     const rendered = all(view).flatMap(n => [n.props.children].flat(Infinity)).filter(v => typeof v === "string").join(" ");
     assert.ok(!rendered.includes(forbidden), lang + ": срок из оценки не гарантирует цену заказа");
-    assert.match(submit(view).props.children.flat(Infinity).join(" "), /≈\s*300/, lang + ": цена остаётся видна как оценка");
+    assert.match(submit(view).props.children.flat(Infinity).join(" "), lang === "ru" ? /до\s*300/ : /300 ₽ тиклем/, lang + ": предел цены виден");
   }
   h.lang = "ru";
   const chips=()=>all(tree).filter(n=>n.props?.className==="taxi-class__eta").map(n=>n.props.children.join(""));

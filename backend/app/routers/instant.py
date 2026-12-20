@@ -30,7 +30,7 @@ from ..rating_service import guard_rating_window
 from .. import debt as debt_mod
 from .. import funnel
 from .. import geo as geo_mod
-from .. import price_freeze
+from .. import price_freeze, taxi_consent
 from .. import instant_service as isv
 from .. import pretrip as pretrip_mod
 from .. import promo_ride
@@ -177,6 +177,7 @@ class WaypointsIn(BaseModel):
     спорить о том, что уже позади, не о чем.
     """
     waypoints: list[WaypointIn] = Field(default_factory=list, max_length=3)
+    max_price_kop: int | None = Field(None, ge=0, strict=True)
 
 
 class DestinationIn(BaseModel):
@@ -187,6 +188,7 @@ class DestinationIn(BaseModel):
     # true = только посчитать и показать, ничего не менять. Пассажир должен увидеть новую
     # цену ДО того, как согласится: «станет 480 ₽ вместо 320 ₽».
     preview: bool = False
+    max_price_kop: int | None = Field(None, ge=0, strict=True)
 
 
 class DeclineDestinationIn(BaseModel):
@@ -410,7 +412,8 @@ def estimate(body: EstimateIn, user: User = Depends(current_user), session: Sess
     # и обещать неизменность значит обещать то, чего мы не держим (решение Александра).
     est["price_locked_sec"] = 0 if когда is not None else price_freeze.remember(
         isv._redis(), user.id, (body.from_lat, body.from_lng), (body.to_lat, body.to_lng),
-        body.category, car_class.dump_options(body.options), bool(body.round_trip), est)
+        body.category, car_class.dump_options(body.options), bool(body.round_trip), est,
+        waypoints=waypoints)
     # Потолок доли скидки — от той же базы, что спишет сам заказ (цена МИНУС компенсации
     # водителю: подача издалека, кресло, зимняя дорога), иначе оценка ДО «Заказать» обещает
     # скидку больше, чем потом спишется (аудит leaf-1.3, B-1).
@@ -446,6 +449,17 @@ def close_attempt(body: AttemptKey, response: Response, user: User = Depends(cur
     """Закрываем только неотправленную попытку, существующий заказ не отменяем."""
     response.headers["Cache-Control"] = "no-store"
     return taxi_attempts.result(session, user.id, str(body.request_key), close=True)
+
+
+class PricedAttemptIn(AttemptOrderIn):
+    max_price_kop: int = Field(ge=0, strict=True)
+
+
+@router.post("/instant/orders/attempt/v2")
+def create_priced_attempt(body: PricedAttemptIn, response: Response, user: User = Depends(current_user),
+                          session: Session = Depends(get_session)):
+    response.headers["Cache-Control"] = "no-store"
+    return _create_now(body, user, session, str(body.request_key))
 
 
 @router.post("/instant/orders/attempt/v1")
@@ -486,7 +500,8 @@ def _create_now(body: OrderIn, user: User, session: Session, key: str | None = N
     # платит старую, подешевело — новую (app/price_freeze.py).
     est = price_freeze.apply(
         isv._redis(), user.id, (body.from_lat, body.from_lng), (body.to_lat, body.to_lng),
-        body.category, car_class.dump_options(body.options), bool(body.round_trip), est)
+        body.category, car_class.dump_options(body.options), bool(body.round_trip), est,
+        waypoints=waypoints)
     # Не даём плодить параллельные активные заказы одному пассажиру (двойной тап/спам).
     # Лочим строку пассажира → два одновременных POST сериализуются: первый создаёт заказ,
     # второй под локом видит existing и возвращает его (без row-lock оба проходили SELECT→INSERT).
@@ -497,6 +512,8 @@ def _create_now(body: OrderIn, user: User, session: Session, key: str | None = N
             prior = taxi_attempts.replay(session, user.id, key, digest)
             return isv.order_payload(session, prior, user)
         attempt = taxi_attempts.read(session, user.id, key)
+    if isinstance(body, PricedAttemptIn):
+        taxi_consent.check_estimate(session, user.id, est, body.max_price_kop)
     # «Заказать заново» из очереди «подожду машину». Заказ в очереди лежит в статусе `expired`
     # с живым `wait_until` — воркер по нему продолжает искать, но в список активных ниже он
     # не попадает (статус-то терминальный), и анти-дубль его не видел. Человек получал ВТОРОЙ
@@ -551,6 +568,8 @@ def _create_now(body: OrderIn, user: User, session: Session, key: str | None = N
     if attempt is not None:
         session.flush()
         attempt.order_id = order.id
+    if isinstance(body, PricedAttemptIn):
+        taxi_consent.stage_order(session, order, body.max_price_kop)
     session.commit()
     session.refresh(order)
     # Помечаем контакты в комментарии и адресах ДО отправки оффера, но ПОСЛЕ сохранения заказа:
@@ -560,7 +579,8 @@ def _create_now(body: OrderIn, user: User, session: Session, key: str | None = N
     # Скидка по промокоду ФИКСИРУЕТСЯ в заказе и списывается ровно один раз (row-lock + CAS
     # внутри). Делаем это ДО поиска водителя, чтобы и пассажир, и водитель уже в карточке
     # видели честную сумму «к оплате».
-    promo_ride.consume(session, user.id, order)
+    if not isinstance(body, PricedAttemptIn):
+        promo_ride.consume(session, user.id, order)
     session.refresh(order)
     funnel.note_order(isv._redis(), user.id)     # вторая половина воронки (см. app/funnel.py)
     order = isv.start_matching(session, order)   # created → searching → offered|expired
@@ -589,6 +609,16 @@ def _parse_scheduled_at(dt: datetime) -> datetime:
     return dt
 
 
+class PricedScheduleIn(ScheduleIn):
+    max_price_kop: int = Field(ge=0, strict=True)
+
+
+@router.post("/instant/scheduled/v2")
+def create_priced_schedule(body: PricedScheduleIn, user: User = Depends(current_user),
+                           session: Session = Depends(get_session)):
+    return create_scheduled(body, user, session)
+
+
 @router.post("/instant/schedule")
 def create_scheduled(body: ScheduleIn, user: User = Depends(current_user),
                      session: Session = Depends(get_session)):
@@ -603,6 +633,17 @@ def create_scheduled(body: ScheduleIn, user: User = Depends(current_user),
     if quality_mod.passenger_pause_until(session, user.id) is not None:
         raise herr(403, *isv.strike_pause_message())
     when = _parse_scheduled_at(body.scheduled_at)
+    scheduled_attempt = None
+    if isinstance(body, PricedScheduleIn):
+        # Повтор после потери ответа. Отдельное пространство ключей от UUID поездки «сейчас».
+        taxi_attempts.lock_passenger(session, user.id)
+        digest = taxi_attempts.fingerprint(body.model_copy(update={"max_price_kop": 0}))
+        key = "sch:" + digest[:32]
+        if not taxi_attempts.reserve(session, user.id, key, digest):
+            prior = taxi_attempts.replay(session, user.id, key, digest)
+            if prior.status != S.cancelled:
+                return isv.order_payload(session, prior, user)
+        scheduled_attempt = taxi_attempts.read(session, user.id, key)
     # Цену считаем на время ПОДАЧИ, а не нажатия (волна 163): иначе заказ на пять утра,
     # оформленный днём, уходит по дневной ставке и в мороз за ним никто не едет.
     # Круговой рейс и остановки — тоже часть цены, их нельзя терять у предзаказа.
@@ -610,6 +651,8 @@ def create_scheduled(body: ScheduleIn, user: User = Depends(current_user),
                        body.category, round_trip=body.round_trip,
                        waypoints=[w.model_dump() for w in body.waypoints], when=when,
                        options=body.options)
+    if isinstance(body, PricedScheduleIn):
+        taxi_consent.check_estimate(session, user.id, est, body.max_price_kop)
     # Предзаказ — та же открытая тройка «комментарий + два адреса», что и обычный заказ.
     moderate_open_text("\n".join(p for p in (body.comment, body.from_text, body.to_text) if p),
                        user.id, place="order_comment", session=session)
@@ -638,11 +681,16 @@ def create_scheduled(body: ScheduleIn, user: User = Depends(current_user),
         women_only=bool(body.women_only),
     )
     session.add(order)
+    if isinstance(body, PricedScheduleIn):
+        taxi_consent.stage_order(session, order, body.max_price_kop)
+        scheduled_attempt.order_id = order.id
+        session.add(scheduled_attempt)
     session.commit()
     session.refresh(order)
     # Предзаказ тоже получает скидку сразу (человек видел её в оценке). Цена пересчитывается в
     # момент активации — там же скидка при необходимости ужимается до доли новой цены.
-    promo_ride.consume(session, user.id, order)
+    if not isinstance(body, PricedScheduleIn):
+        promo_ride.consume(session, user.id, order)
     session.refresh(order)
     funnel.note_order(isv._redis(), user.id)     # предзаказ — такой же «заказал», как обычный
     return isv.order_payload(session, order, user)
@@ -687,8 +735,24 @@ def activate_scheduled_ep(order_id: int, user: User = Depends(current_user),
     if order.status != S.scheduled:
         raise herr(409, "Предзаказ уже активирован или отменён",
                    "Алдан заказ инде әүҙемләштерелгән йәки кире алынған")
-    order = isv.activate_scheduled(session, order)
+    order = isv.activate_scheduled(session, order, manual=True)
     return isv.order_payload(session, order, user)
+
+
+class FareConsentIn(BaseModel):
+    proposal_id: UUID4
+    max_price_kop: int = Field(ge=0, strict=True)
+
+
+@router.post("/instant/orders/{order_id}/price-consent")
+def approve_fare(order_id: int, body: FareConsentIn, user: User = Depends(current_user),
+                 session: Session = Depends(get_session)):
+    order = _locked_order(session, order_id)
+    if not order or order.passenger_id != user.id:
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    ensure_active(session, user.id)
+    result = taxi_consent.approve(session, order, str(body.proposal_id), body.max_price_kop)
+    return isv.order_payload(session, result, user)
 
 
 @router.post("/instant/scheduled/{order_id}/cancel")
@@ -1057,7 +1121,7 @@ def wait_for_driver(order_id: int, user: User = Depends(current_user),
     не исключение, а норма: человек получал отказ за 2 секунды и уходил к конкуренту.
     Теперь пассажир ставит заказ в очередь, а фоновый воркер (app/taxi_worker.py) спокойно
     перезапускает поиск до order_wait_max_min минут и пушит, как только машина найдётся."""
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.passenger_id != user.id:                     # анти-IDOR: ждать можно только свой заказ
@@ -1065,8 +1129,14 @@ def wait_for_driver(order_id: int, user: User = Depends(current_user),
     if order.status not in (isv.S.expired, isv.S.searching):
         raise herr(409, "Ожидание доступно, пока машина не найдена",
                    "Машина табылғанға тиклем генә көтөп була")
-    order.wait_until = utcnow() + timedelta(minutes=isv.settings.order_wait_max_min)
-    session.add(order)
+    if order.fare_consent and json.loads(order.fare_consent).get("discount_released"):
+        raise taxi_consent.changed()
+    result = session.execute(update(InstantOrder).where(
+        InstantOrder.id == order.id, InstantOrder.status == order.status,
+        InstantOrder.fare_consent == order.fare_consent,
+    ).values(wait_until=utcnow() + timedelta(minutes=isv.settings.order_wait_max_min)))
+    if not result.rowcount:
+        raise taxi_consent.changed()
     session.commit()
     session.refresh(order)
     return {"ok": True, "wait_until": order.wait_until,
@@ -1108,6 +1178,23 @@ def im_coming(order_id: int, user: User = Depends(current_user),
 
 
 # --------- отмена (обе стороны) ---------
+def _withdraw_route_offer(session, order):
+    # Отзыв и маршрут фиксируются одним commit в apply_destination / apply_waypoints.
+    if order.status != S.offered:
+        return None
+    driver = order.current_offer_driver_id
+    changed = session.execute(update(InstantOrder).where(
+        InstantOrder.id == order.id, InstantOrder.status == S.offered,
+        InstantOrder.current_offer_driver_id == driver, InstantOrder.offered_at == order.offered_at,
+        InstantOrder.offer_expires_at == order.offer_expires_at,
+        InstantOrder.fare_consent == order.fare_consent,
+    ).values(status=S.searching, searching_at=utcnow(), current_offer_driver_id=None,
+             offer_expires_at=None, fare_consent="{}" if order.fare_consent is not None else None))
+    if not changed.rowcount:
+        raise taxi_consent.changed()
+    return driver
+
+
 def _locked_order(session: Session, order_id: int) -> InstantOrder | None:
     return session.exec(select(InstantOrder).where(InstantOrder.id == order_id)
                         .with_for_update().execution_options(populate_existing=True)).first()
@@ -1147,8 +1234,10 @@ def change_destination(order_id: int, body: DestinationIn,
                    "Хаҡты иҫәпләп булманы. Ҡабат ҡара")
 
     # Превью: показать человеку цену до того, как он согласится.
+    quote["total_kop"] = taxi_consent.route_total(order, quote["price"])
     if body.preview:
         return {**quote, "applied": False}
+    taxi_consent.check_route(order, quote["total_kop"], body.max_price_kop)
 
     # Крупная смена — сначала слово водителю.
     if quote["needs_driver_ok"] and order.driver_id:
@@ -1157,13 +1246,10 @@ def change_destination(order_id: int, body: DestinationIn,
         isv.notify_driver_destination(session, order, quote, pending=True)
         return {**quote, "applied": False, "waiting_driver": True}
 
-    # Предложение уже висит у водителя со старым адресом — отзываем, иначе он примет заказ,
-    # которого не видел. Дальше обычный поиск подхватит заказ уже с новым адресом.
-    if order.status == S.offered:
-        isv.advance_after_no_accept(session, order, notify=False)
-        session.refresh(order)
-
+    withdrawn = _withdraw_route_offer(session, order)
     isv.apply_destination(session, order, (body.to_lat, body.to_lng), body.to_text, quote)
+    if withdrawn is not None:
+        order = isv.try_offer_next(session, order, withdrawn_driver=withdrawn)
     if order.driver_id:
         isv.notify_driver_destination(session, order, quote)
     return {**quote, "applied": True, "order": isv.order_payload(session, order, user)}
@@ -1205,8 +1291,12 @@ def withdraw_destination(order_id: int, user: User = Depends(current_user),
     return {"ok": True, "order": isv.order_payload(session, order, user)}
 
 
+class DestinationVersion(BaseModel):
+    asked_at: str = Field(min_length=1, max_length=64)
+
+
 @router.post("/instant/orders/{order_id}/destination/accept")
-def accept_destination(order_id: int, user: User = Depends(current_user),
+def accept_destination(order_id: int, body: DestinationVersion | None = None, user: User = Depends(current_user),
                        session: Session = Depends(get_session)):
     """Водитель согласился на крупную смену (межгород / тройная цена)."""
     order = _locked_order(session, order_id)
@@ -1214,12 +1304,18 @@ def accept_destination(order_id: int, user: User = Depends(current_user),
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.pending_to_lat is None or order.pending_to_lng is None:
         raise herr(409, "Нечего подтверждать", "Раҫлар нәмә юҡ")
+    if body is not None or order.fare_consent is not None:
+        if not body or not order.pending_asked_at or body.asked_at != order.pending_asked_at.isoformat():
+            raise herr(409, "Предложение изменилось. Проверь заказ ещё раз.",
+                       "Тәҡдим үҙгәрҙе. Заказды тағы тикшер.")
     new_to = (order.pending_to_lat, order.pending_to_lng)
     to_text = order.pending_to_text
     # Пересчитываем заново: пока водитель думал, машина ехала, и старая цифра устарела.
     quote = isv.destination_quote(session, order, new_to)
     if not quote.get("ok"):
         raise herr(503, "Не удалось посчитать цену", "Хаҡты иҫәпләп булманы")
+    if order.fare_consent is not None and quote["price"] > (order.pending_price or 0):
+        raise taxi_consent.changed()
     isv.apply_destination(session, order, new_to, to_text, quote)
     isv.ack_destination(session, order)     # согласился — значит точно видел
     return {"ok": True, "order": isv.order_payload(session, order, user)}
@@ -1247,7 +1343,9 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
     has_version = body is not None and "asked_at" in body.model_fields_set
     pending = order.pending_to_lat is not None
     expected = order.pending_asked_at.isoformat() if pending and order.pending_asked_at else None
-    if (pending and has_version and body.asked_at != expected) or (
+    if (pending and order.fare_consent is not None and not has_version) or (
+        pending and has_version and body.asked_at != expected
+    ) or (
         not pending and (not has_version or body.asked_at != "")
     ):
         raise herr(409, "Предложение изменилось. Проверь заказ ещё раз.",
@@ -1273,6 +1371,16 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
 def set_waypoints(order_id: int, body: WaypointsIn,
                   user: User = Depends(current_user),
                   session: Session = Depends(get_session)):
+    return _waypoints(session, order_id, user, body, preview=False)
+
+
+@router.post("/instant/orders/{order_id}/waypoints/preview")
+def preview_waypoints(order_id: int, body: WaypointsIn, user: User = Depends(current_user),
+                      session: Session = Depends(get_session)):
+    return _waypoints(session, order_id, user, body, preview=True)
+
+
+def _waypoints(session, order_id, user, body, *, preview):
     """Пассажир меняет остановки уже в поездке.
 
     Добавлять можно всегда, убирать — тоже: «мама сама доехала» это живой случай, цена
@@ -1282,7 +1390,7 @@ def set_waypoints(order_id: int, body: WaypointsIn,
 
     Проеденные остановки не трогаем: их уже проехали, спорить не о чем.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     blocked = isv.can_change_destination(order)
@@ -1297,7 +1405,14 @@ def set_waypoints(order_id: int, body: WaypointsIn,
                                   waypoints_override=fresh)
     if not quote.get("ok"):
         raise herr(503, "Не удалось посчитать цену", "Хаҡты иҫәпләп булманы")
+    quote["total_kop"] = taxi_consent.route_total(order, quote["price"])
+    if preview:
+        return {**quote, "applied": False}
+    taxi_consent.check_route(order, quote["total_kop"], body.max_price_kop)
+    withdrawn = _withdraw_route_offer(session, order)
     isv.apply_waypoints(session, order, fresh, quote)
+    if withdrawn is not None:
+        order = isv.try_offer_next(session, order, withdrawn_driver=withdrawn)
     if order.driver_id:
         isv.notify_driver_destination(session, order, quote)
     return {**quote, "applied": True, "order": isv.order_payload(session, order, user)}

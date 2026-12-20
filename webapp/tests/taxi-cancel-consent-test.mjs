@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { load, mount, REACT } from "./fake-react.mjs";
 
-const { usePassengerCancellation, ApiError, declineDestination, cancelPassengerOrder } = await load(`
+const { usePassengerCancellation, ApiError, acceptDestination, declineDestination, cancelPassengerOrder } = await load(`
   export { usePassengerCancellation } from "./src/components/usePassengerCancellation";
-  export { declineDestination, cancelPassengerOrder } from "./src/api/instant";
+  export { acceptDestination, declineDestination, cancelPassengerOrder } from "./src/api/instant";
   export { ApiError } from "./src/api/client";
 `, [
   [/^react$/, REACT],
@@ -12,6 +12,7 @@ const { usePassengerCancellation, ApiError, declineDestination, cancelPassengerO
     export const getSessionGeneration = () => globalThis.__cancel.generation;
     export const getAccountSession = () => null, isAccountSession = () => false;
     export const apiPost = (...args) => globalThis.__cancel.post(...args);
+    export function apiCommand() { throw new Error("Unexpected command"); }
     export const apiGet = (...args) => globalThis.__cancel.get(...args);
   `],
 ]);
@@ -164,8 +165,13 @@ console.log("✓ Позднее чтение не открывает закры�
   h.reply = async () => ({ ok: true });
   for (const askedAt of ["2026-12-16T12:01:02.234567", ""]) {
     await declineDestination(18, "other", askedAt);
-    assert.deepEqual(h.posts.at(-1), ["/instant/orders/18/destination/decline", { reason: "other", asked_at: askedAt }]);
+    assert.deepEqual(h.posts.at(-1), ["/instant/orders/18/destination/decline", { reason: "other", asked_at: askedAt }, { oneShot: true }]);
   }
+  for (const missing of [undefined, null, "", "   "]) assert.throws(() => acceptDestination(18, missing), RangeError);
+  assert.equal(h.posts.length, 2);
+  const version = "2026-12-16T12:01:02.234567";
+  await acceptDestination(18, version);
+  assert.deepEqual(h.posts.at(-1), ["/instant/orders/18/destination/accept", { asked_at: version }, { oneShot: true }]);
   c.unmount();
 }
 // Commit succeeded, but its POST response vanished. The retry is a read, not another cancel.
