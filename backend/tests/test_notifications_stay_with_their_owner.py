@@ -193,6 +193,7 @@ def test_registration_insert_race_still_checks_device_owner(client, user_factory
         def first(self): return self.value
     class RacingSession:
         reads = 0
+        rollbacks = 0
         def exec(self, _):
             self.reads += 1
             return Result(None if self.reads == 1 else row)
@@ -200,8 +201,12 @@ def test_registration_insert_race_still_checks_device_owner(client, user_factory
         def commit(self):
             if self.reads == 1:
                 raise IntegrityError("insert", {}, Exception("unique token"))
-        def rollback(self): pass
+        def rollback(self):
+            assert self.reads == 1
+            self.rollbacks += 1
+    session = RacingSession()
     with pytest.raises(HTTPException) as caught:
-        push_register(PushTokenIn(token=row.token), other_user, RacingSession(), "other-device")
+        push_register(PushTokenIn(token=row.token), other_user, session, "other-device")
     assert caught.value.status_code == 409
+    assert session.rollbacks == 1
     assert row.user_id == owner["id"]
