@@ -2,22 +2,124 @@
 //  Пульс такси → /admin/taxi-pulse (RequireAdmin).
 //  GET /admin/taxi/pulse — живая сводка: на линии / активные заказы / счётчики дня /
 //  средний подбор / анти-фрод / воронка «смотрят цену → заказывают» / разбивка по городам.
-//  Автообновление раз в 30 сек, тем же циклом — жалобы на цену (GET /admin/price-complaints):
-//  как в AdminTaxiPulseScreen.kt, несогласие с ценой живёт рядом с подбором и машинами на линии.
+//  Сводка и жалобы на цену (GET /admin/price-complaints) обновляются раз в 30 сек независимо.
 //  Без Redis presence = 0 (панель честно показывает, не падает). Двуязычно, все состояния.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { fetchTaxiPulse, fetchPriceComplaints, type TaxiPulse, type TaxiFunnel, type PriceComplaint } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
 import { EmptyStateCard, RideCardSkeleton } from "../components/States";
-import { AdminIntro, AdminTag } from "../components/adminUi";
+import { AdminIntro, AdminTag, ListedError, ListedLoading } from "../components/adminUi";
 import { IconCar, IconPin } from "../components/Icons";
 
-type State = "loading" | "error" | "ready";
-
 const REFRESH_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+
+type ReadError = "connection" | "access" | "timeout";
+
+type PulseFeed<T> = {
+  snapshot: { value: T; receivedAt: Date } | null;
+  pending: boolean;
+  error: ReadError | null;
+};
+
+function usePulseFeed<T>(read: (signal: AbortSignal) => Promise<T>, generation: string) {
+  const [feed, setFeed] = useState<PulseFeed<T>>({ snapshot: null, pending: true, error: null });
+  const active = useRef<{ controller: AbortController; deadline: ReturnType<typeof setTimeout> } | null>(null);
+
+  const load = useCallback(() => {
+    if (active.current || !generation || generation !== getSessionGeneration()) return;
+    const controller = new AbortController();
+    setFeed((previous) => ({ ...previous, pending: true }));
+
+    function stop(): boolean {
+      if (active.current?.controller !== controller) return false;
+      clearTimeout(active.current.deadline);
+      active.current = null;
+      return generation === getSessionGeneration();
+    }
+
+    function fail(error: ReadError) {
+      if (!stop()) return;
+      setFeed((previous) => ({
+        snapshot: error === "connection" ? previous.snapshot : null,
+        pending: false,
+        error,
+      }));
+    }
+
+    const deadline = setTimeout(() => {
+      controller.abort();
+      // The body of a refusal can still be pending at the deadline.
+      fail("timeout");
+    }, REQUEST_TIMEOUT_MS);
+    active.current = { controller, deadline };
+    void read(controller.signal).then((value) => {
+      if (stop()) setFeed({ snapshot: { value, receivedAt: new Date() }, pending: false, error: null });
+    }, (error: unknown) => {
+      const accessLost = error instanceof ApiError && (error.status === 401 || error.status === 403);
+      fail(accessLost ? "access" : "connection");
+    });
+  }, [generation, read]);
+
+  useLayoutEffect(() => {
+    load();
+    const timer = setInterval(load, REFRESH_MS);
+    return () => {
+      clearInterval(timer);
+      const request = active.current;
+      active.current = null;
+      if (request) {
+        clearTimeout(request.deadline);
+        request.controller.abort();
+      }
+    };
+  }, [load]);
+
+  return { ...feed, load };
+}
+
+const pulseCounts = [
+  "drivers_online", "orders_active", "orders_today", "done_today",
+  "cancelled_today", "no_show_today", "gps_suspects_today", "contact_then_cancel_today",
+] as const;
+
+function validFunnel(funnel: TaxiFunnel): boolean {
+  return [funnel.window_days, funnel.views_today, funnel.orders_today, funnel.views_period, funnel.orders_period]
+    .every(Number.isFinite)
+    && (funnel.percent_today === null || Number.isFinite(funnel.percent_today))
+    && (funnel.percent_period === null || Number.isFinite(funnel.percent_period))
+    && Array.isArray(funnel.by_day)
+    && funnel.by_day.every((day) => day && typeof day.day === "string"
+      && Number.isFinite(day.views) && Number.isFinite(day.orders));
+}
+
+async function readTaxiPulse(signal: AbortSignal): Promise<TaxiPulse> {
+  const result = await fetchTaxiPulse(signal);
+  if (!Array.isArray(result?.by_city)
+    || !pulseCounts.every((name) => Number.isFinite(result[name]))
+    || (result.avg_search_sec_today !== null && !Number.isFinite(result.avg_search_sec_today))
+    || !result.by_city.every((city) => city && typeof city.city === "string"
+      && Number.isFinite(city.online) && Number.isFinite(city.active))
+    || (result.funnel != null && !validFunnel(result.funnel))) {
+    throw new Error("Invalid taxi pulse response");
+  }
+  return result;
+}
+
+async function readPulseComplaints(signal: AbortSignal): Promise<PriceComplaint[]> {
+  const result = await fetchPriceComplaints(50, signal);
+  if (!Array.isArray(result?.items) || !result.items.every((item) => item
+    && Number.isSafeInteger(item.id) && Number.isFinite(item.price)
+    && typeof item.reason === "string" && typeof item.comment === "string")) {
+    throw new Error("Invalid price complaint list");
+  }
+  return result.items;
+}
 
 /** «26.5» → «27%». Доля процента в такой метрике — шум, а не точность. */
 const pct = (v: number | null): string => (v == null ? "—" : `${Math.round(v)}%`);
@@ -27,21 +129,23 @@ function formatSearchSec(sec: number, appText: (ru: string, ba: string) => strin
   return sec < 100 ? `${Math.trunc(sec)} ${appText("с", "с")}` : `${Math.trunc(sec / 60)} ${appText("мин", "мин")}`;
 }
 
-/** Строки счёта приходят как объект или как строка JSON — показываем и то и другое. */
+/** Строки расчёта приходят объектом или JSON. Показываем конечные ненулевые суммы обоих знаков. */
 function breakdownText(b: PriceComplaint["breakdown"]): string {
-  if (!b) return "";
-  const obj = typeof b === "string" ? safeParse(b) : b;
-  if (!obj) return typeof b === "string" ? b : "";
-  return Object.entries(obj)
-    .filter(([, v]) => Number(v) > 0)
-    .map(([k, v]) => `${k}: ${v}`)
+  const lines = typeof b === "string" ? safeParse(b) : b;
+  if (!lines || typeof lines !== "object" || Array.isArray(lines)) return "";
+  return Object.entries(lines)
+    .filter(([, value]) => {
+      if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return false;
+      const amount = Number(value);
+      return Number.isFinite(amount) && amount !== 0;
+    })
+    .map(([key, value]) => `${key}: ${value}`)
     .join(" · ");
 }
 
-function safeParse(s: string): Record<string, unknown> | null {
+function safeParse(text: string): unknown {
   try {
-    const v = JSON.parse(s);
-    return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+    return JSON.parse(text);
   } catch {
     return null;
   }
@@ -151,42 +255,31 @@ export function PriceComplaintCard({ c, detailed = false }: { c: PriceComplaint;
 }
 
 export default function AdminTaxiPulseScreen() {
-  const { appText } = useLang();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <TaxiPulseForSession key={generation} generation={generation} />;
+}
+
+function TaxiPulseForSession({ generation }: { generation: string }) {
+  const { appText, lang } = useLang();
   const navigate = useNavigate();
-
-  const [state, setState] = useState<State>("loading");
-  const [pulse, setPulse] = useState<TaxiPulse | null>(null);
-  const [complaints, setComplaints] = useState<PriceComplaint[]>([]);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const load = useCallback((silent: boolean, signal?: AbortSignal) => {
-    if (!silent) setState("loading");
-    fetchTaxiPulse(signal)
-      .then((res) => {
-        setPulse(res);
-        setState("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        if (!silent) setState("error"); // при живых данных сбой сети не пугает
-      });
-    // Жалобы на цену тем же циклом: сбой здесь не должен гасить сам пульс.
-    fetchPriceComplaints(50, signal)
-      .then((r) => setComplaints(r.items ?? []))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    load(false, ac.signal);
-    timer.current = setInterval(() => load(true), REFRESH_MS);
-    return () => {
-      ac.abort();
-      if (timer.current) clearInterval(timer.current);
-    };
-  }, [load]);
-
-  const p = pulse;
+  const pulse = usePulseFeed(readTaxiPulse, generation);
+  const complaints = usePulseFeed(readPulseComplaints, generation);
+  const p = pulse.snapshot?.value;
+  const receivedAt = pulse.snapshot?.receivedAt;
+  const complaintItems = complaints.snapshot?.value;
+  const pulseError = pulse.error === "access"
+    ? appText("Доступ к сводке ограничен.", "Сводкаға инеү сикләнгән.")
+    : p
+      ? appText("Не удалось обновить сводку. Показаны последние данные.", "Сводканы яңыртып булманы. Һуңғы мәғлүмәт күрһәтелә.")
+      : appText("Не удалось загрузить сводку.", "Сводканы йөкләп булманы.");
+  const complaintsError = complaints.error === "access"
+    ? appText("Доступ к списку жалоб ограничен.", "Зарҙар исемлегенә инеү сикләнгән.")
+    : complaintItems
+      ? appText("Не удалось обновить жалобы. Показан последний список.", "Зарҙарҙы яңыртып булманы. Һуңғы исемлек күрһәтелә.")
+      : appText("Не удалось загрузить жалобы.", "Зарҙарҙы йөкләп булманы.");
+  const timeFormat = new Intl.DateTimeFormat(lang === "ba" ? "ba-RU" : "ru-RU", {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
 
   return (
     <>
@@ -194,21 +287,20 @@ export default function AdminTaxiPulseScreen() {
       <div className="alist">
         <AdminIntro>{appText("Живая сводка: обновляется каждые 30 секунд.", "Йәнле күҙәтеү: һәр 30 секунд һайын яңыра.")}</AdminIntro>
 
-        {state === "loading" && !p && (
+        {pulse.pending && !p && (
           <>
             <RideCardSkeleton />
             <RideCardSkeleton />
             <RideCardSkeleton />
           </>
         )}
-        {state === "error" && !p && (
-          <EmptyStateCard
-            icon={<IconCar size={34} />}
-            title={appText("Не удалось загрузить пульс", "Пульсты йөкләп булманы")}
-            text={appText("Проверь интернет и повтори", "Интернетты тикшереп ҡабатла")}
-            action={appText("Повторить", "Ҡабатлау")}
-            onAction={() => load(false)}
-          />
+        {pulse.error && (pulse.pending
+          ? <AdminIntro>{pulseError}</AdminIntro>
+          : <ListedError message={pulseError} onRetry={pulse.load} />)}
+        {receivedAt && (
+          <AdminIntro>
+            {appText("Обновлено", "Яңыртылды")} <time dateTime={receivedAt.toISOString()}>{timeFormat.format(receivedAt)}</time>
+          </AdminIntro>
         )}
 
         {p && (
@@ -258,15 +350,15 @@ export default function AdminTaxiPulseScreen() {
           </>
         )}
 
-        {/* Жалобы на цену: пульс — «как себя чувствует такси», и несогласие с ценой относится сюда же. */}
-        {complaints.length > 0 && (
-          <>
-            <strong className="acard__title">{appText("Не согласны с ценой", "Хаҡ менән килешмәйҙәр")}</strong>
-            {complaints.map((c) => (
-              <PriceComplaintCard key={c.id} c={c} />
-            ))}
-          </>
+        <strong className="acard__title">{appText("Не согласны с ценой", "Хаҡ менән килешмәйҙәр")}</strong>
+        {complaints.pending && !complaintItems && <ListedLoading />}
+        {complaints.error && (complaints.pending
+          ? <AdminIntro>{complaintsError}</AdminIntro>
+          : <ListedError message={complaintsError} onRetry={complaints.load} />)}
+        {complaintItems?.length === 0 && (
+          <AdminIntro>{appText("Жалоб нет", "Зарҙар юҡ")}</AdminIntro>
         )}
+        {complaintItems?.map((c) => <PriceComplaintCard key={c.id} c={c} />)}
       </div>
     </>
   );
