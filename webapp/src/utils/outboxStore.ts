@@ -6,10 +6,10 @@ const DATABASE = "yuldash-outbox-v1";
 const LEGACY_KEY = "yuldash.outbox";
 let connection: Promise<IDBDatabase> | null = null;
 
-function open(): Promise<IDBDatabase> {
+function open(fenceOnFailure = true): Promise<IDBDatabase> {
   if (!connection) {
     connection = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = storageOperation(() => indexedDB.open(DATABASE, 1));
+      const request = indexedDB.open(DATABASE, 1);
       let blocked = false;
       request.onupgradeneeded = () => {
         const actions = request.result.createObjectStore("actions", { keyPath: "sequence", autoIncrement: true });
@@ -18,8 +18,8 @@ function open(): Promise<IDBDatabase> {
         // Квитанция импорта остаётся после отправки: старый снимок не воскресит сообщение.
         request.result.createObjectStore("imported");
       };
-      request.onblocked = () => { blocked = true; reportStorageFailure(); reject(new Error("Queue database blocked")); };
-      request.onerror = () => { reportStorageFailure(); reject(request.error); };
+      request.onblocked = () => { blocked = true; reject(new Error("Queue database blocked")); };
+      request.onerror = () => { reject(request.error); };
       request.onsuccess = () => {
         if (blocked) { request.result.close(); return; }
         request.result.onversionchange = () => { request.result.close(); connection = null; };
@@ -27,7 +27,10 @@ function open(): Promise<IDBDatabase> {
       };
     }).catch((error) => { connection = null; throw error; });
   }
-  return connection;
+  return fenceOnFailure ? connection.catch(error => {
+    reportStorageFailure();
+    throw error;
+  }) : connection;
 }
 
 const identity = (a: OutboxAction) => JSON.stringify([a.session, a.id]);
@@ -131,6 +134,13 @@ export function removeAction(action: OutboxAction, active: () => boolean): Promi
 }
 const legacyPassengerSession = (namespace: string) => JSON.stringify(["legacy-trip-status", namespace]);
 
+export function withLegacyOutboxEdit(edit: () => void): Promise<void> | void {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request("yuldash-legacy-outbox-write", edit);
+  }
+  return edit();
+}
+
 function pruneLegacyOutbox(keep: (row: OutboxAction) => boolean) {
   const raw = localStorage.getItem(LEGACY_KEY);
   if (raw === null) return;
@@ -158,7 +168,9 @@ export async function preservePassengerTripStatusActions(generation: string, nam
       cursor.continue();
     };
   });
-  if (active()) pruneLegacyOutbox(row => row.kind !== "trip_status" || row.session !== generation);
+  await withLegacyOutboxEdit(() => {
+    if (active()) pruneLegacyOutbox(row => row.kind !== "trip_status" || row.session !== generation);
+  });
   return moved;
 }
 
@@ -168,7 +180,8 @@ export function listLegacyPassengerTripStatusActions(namespace: string, active: 
 
 export async function purgePassengerTripStatusActions(generations: string[], namespace: string): Promise<void> {
   const sessions = new Set([...generations, legacyPassengerSession(namespace)]);
-  const db = await open();
+  // An old account's deferred cleanup cannot put the current account into recovery.
+  const db = await open(false);
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction("actions", "readwrite");
     tx.oncomplete = () => resolve();
@@ -184,14 +197,14 @@ export async function purgePassengerTripStatusActions(generations: string[], nam
       };
     }
   });
-  pruneLegacyOutbox(row => row.kind !== "trip_status" || !sessions.has(row.session));
+  await withLegacyOutboxEdit(() => pruneLegacyOutbox(row => row.kind !== "trip_status" || !sessions.has(row.session)));
 }
 
 export async function clearActions(generation: string): Promise<void> {
   try {
-    pruneLegacyOutbox(row => row.kind === "trip_status" && (row.payload === "arrived" || row.payload === "done") &&
+    await withLegacyOutboxEdit(() => pruneLegacyOutbox(row => row.kind === "trip_status" && (row.payload === "arrived" || row.payload === "done") &&
       typeof row.session === "string" && (typeof row.id === "string" || typeof row.id === "number") &&
-      Number.isSafeInteger(row.bookingId) && Number.isFinite(row.createdAt));
+      Number.isSafeInteger(row.bookingId) && Number.isFinite(row.createdAt)));
   } catch { /* Session cleanup in IndexedDB still runs when localStorage is unavailable. */ }
   const db = await open();
   return new Promise<void>((resolve, reject) => {

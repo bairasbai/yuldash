@@ -68,11 +68,16 @@ export function isCurrentBookingOwner(owner: BookingCommandOwner): boolean {
 }
 
 type Edit<T, Row> = { result: T; updated?: Row[] | null };
-async function transaction<T, Row = BookingCommand>(
+function transaction<T, Row = BookingCommand>(
   owner: BookingCommandOwner, edit: (rows: Row[]) => Edit<T, Row>,
   requireCurrent = true, storageKey = owner.namespace,
 ): Promise<T> {
-  const active = () => !requireCurrent || isCurrentBookingOwner(owner);
+  return commandStoreTransaction(storageKey, () => !requireCurrent || isCurrentBookingOwner(owner), edit);
+}
+
+async function commandStoreTransaction<T, Row>(
+  storageKey: string, active: () => boolean, edit: (rows: Row[]) => Edit<T, Row>,
+): Promise<T> {
   if (!active()) throw new Error("Booking session changed");
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DATABASE, 1);
@@ -598,7 +603,8 @@ async function purgeLegacyPassengerStatuses(owner: BookingCommandOwner) {
   await legacyPassengerGenerationTransaction(owner, () => ({ result: undefined, updated: null }), false);
 }
 
-/** Call only after deleting the account and publishing the logged-out generation. */
+
+/** Repeat after publishing sign-out if a previous attempt ran while sign-out was failing. */
 export async function purgeBookingCommands(owner: BookingCommandOwner): Promise<void> {
   await Promise.all([
     transaction(owner, () => ({ result: undefined, updated: null }), false),
@@ -612,4 +618,63 @@ export async function purgeBookingCommands(owner: BookingCommandOwner): Promise<
     shortfallCoverTransaction(owner, () => ({ result: undefined, updated: null }), false),
     driverRefusalTransaction(owner, () => ({ result: undefined, updated: null }), false),
   ]);
+}
+
+const DELETE_CLEANUP_KEY = JSON.stringify(["deleted-account-cleanup", API_BASE]);
+const deletedAccounts = new Map<string, BookingCommandOwner>();
+const unpersistedCleanup = new Set<string>();
+const runningCleanup = new Map<string, Promise<void>>();
+let retryingCleanup: Promise<void> | undefined;
+
+// Keep only the command-store owner. Access credentials and command contents are never copied.
+export async function rememberDeletedAccountCleanup(owner: BookingCommandOwner): Promise<void> {
+  deletedAccounts.set(owner.generation, owner);
+  unpersistedCleanup.add(owner.generation);
+  try {
+    await commandStoreTransaction(DELETE_CLEANUP_KEY, () => true, (rows: BookingCommandOwner[]) => ({
+      result: undefined, updated: [...rows.filter(row => row.generation !== owner.generation), owner],
+    }));
+    unpersistedCleanup.delete(owner.generation);
+  } catch { /* Keep the task in memory while the command store is unavailable. */ }
+}
+
+export async function pendingDeletedAccountCleanup(): Promise<BookingCommandOwner[]> {
+  try {
+    const saved = await commandStoreTransaction(DELETE_CLEANUP_KEY, () => true,
+      (rows: BookingCommandOwner[]) => ({ result: rows }));
+    for (const owner of saved) {
+      if (typeof owner?.generation === "string" && typeof owner.namespace === "string" && Number.isSafeInteger(owner.userId)) {
+        deletedAccounts.set(owner.generation, owner);
+      }
+    }
+  } catch { /* A failing read does not discard a task already in memory. */ }
+  return [...deletedAccounts.values()];
+}
+
+export function finishDeletedAccountCleanup(owner: BookingCommandOwner): Promise<void> {
+  const current = runningCleanup.get(owner.generation);
+  if (current) return current;
+  const cleanup = (async () => {
+    if (unpersistedCleanup.has(owner.generation)) await rememberDeletedAccountCleanup(owner);
+    await purgeBookingCommands(owner);
+    await commandStoreTransaction(DELETE_CLEANUP_KEY, () => true, (rows: BookingCommandOwner[]) => {
+      const remaining = rows.filter(row => row.generation !== owner.generation);
+      return { result: undefined, updated: remaining.length ? remaining : null };
+    });
+    deletedAccounts.delete(owner.generation);
+    unpersistedCleanup.delete(owner.generation);
+  })().finally(() => { runningCleanup.delete(owner.generation); });
+  runningCleanup.set(owner.generation, cleanup);
+  return cleanup;
+}
+
+export function retryDeletedAccountCleanup(): Promise<void> {
+  if (retryingCleanup) return retryingCleanup;
+  retryingCleanup = pendingDeletedAccountCleanup().then(async owners => {
+    for (const owner of owners) {
+      if (isCurrentBookingOwner(owner)) continue;
+      await finishDeletedAccountCleanup(owner).catch(() => { /* A later retry still owns this task. */ });
+    }
+  }).finally(() => { retryingCleanup = undefined; });
+  return retryingCleanup;
 }

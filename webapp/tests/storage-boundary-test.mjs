@@ -14,7 +14,12 @@ function setup(){
  const h={all:false,idb:false,cache:false,held:null,holdAt:null,started:false,local:new Map(),session:new Map()};
  const store=values=>({getItem(k){if(h.all)throw Error('storage read denied');return values.get(k)??null;},setItem(k,v){if(h.all)throw Error('storage write denied');values.set(k,String(v));},removeItem(k){if(h.all)throw Error('storage remove denied');values.delete(k);},key(i){if(h.all)throw Error('storage key denied');return [...values.keys()][i]??null;},get length(){if(h.all)throw Error('storage length denied');return values.size;}});
  globalThis.localStorage=store(h.local);globalThis.sessionStorage=store(h.session);globalThis.window=new EventTarget();window.location={origin:'http://qa.test'};globalThis.document=new EventTarget();
- let queue=Promise.resolve();const locks={request(name,fn){const run=queue.catch(()=>{}).then(()=>fn());queue=run.catch(()=>{});return run;}};
+ const queues=new Map();
+ const locks={request(name,fn){
+   const run=(queues.get(name)??Promise.resolve()).catch(()=>{}).then(()=>fn());
+   queues.set(name,run.catch(()=>{}));
+   return run;
+ }};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{locks,onLine:true}});
  function heldRequest(req){return new Proxy(req,{set(target,key,value){if(key==='onsuccess'){target[key]=async e=>{h.started=true;await h.held.promise;value.call(req,e)};return true;}target[key]=value;return true;},get(target,key){return Reflect.get(target,key,target);}});}
  const factory=new IDBFactory();globalThis.indexedDB={open(...args){if(h.idb)throw Error('IDB open denied');const req=factory.open(...args);return h.holdAt==='open'&&args[0]==='yuldash-outbox-v1'?heldRequest(req):req;},deleteDatabase(...args){if(h.idb)throw Error('IDB delete denied');const req=factory.deleteDatabase(...args);return h.holdAt==='delete:'+args[0]?heldRequest(req):req;}};
@@ -24,7 +29,7 @@ function setup(){
 }
 async function load(){
  const extra=baseline?[{name:'real-before-stage',setup(b){b.onLoad({filter:/webapp[\\/]src[\\/](api[\\/]client|utils[\\/]tripPass)\.ts$/},a=>{const relative=a.path.slice(a.path.replaceAll('\\','/').indexOf('/webapp/')+1).replaceAll('\\','/');return {contents:fs.readFileSync(old+relative,'utf8'),loader:'ts'};});}}]:[];
- const result=await build({stdin:{contents:`export * from './src/utils/storageHealth';export * from './src/api/client';export * from './src/utils/tripPass';export * from './src/utils/offlineTripPass';export * from './src/utils/tripPassStore';export * from './src/utils/storageRecovery';export * from './src/utils/outbox';export * from './src/i18n/languagePreference';export {default as Boundary} from './src/components/StorageBoundary';`,resolveDir:root,loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',define:{'import.meta.env':'{"BASE_URL":"/","VITE_API_BASE":"http://qa.api"}'},footer:{js:'// isolated-document-'+serial++},plugins:extra});
+ const result=await build({stdin:{contents:`export * from './src/utils/storageHealth';export * from './src/api/client';export * from './src/utils/tripPass';export * from './src/utils/offlineTripPass';export * from './src/utils/tripPassStore';export * from './src/utils/storageRecovery';export * from './src/utils/bookingCommandStore';export * from './src/utils/outbox';export * from './src/i18n/languagePreference';export {default as Boundary} from './src/components/StorageBoundary';`,resolveDir:root,loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',define:{'import.meta.env':'{"BASE_URL":"/","VITE_API_BASE":"http://qa.api"}'},footer:{js:'// isolated-document-'+serial++},plugins:extra});
  return import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 }
 const pass={bookingId:42,rideId:4,fromCity:'QA from',toCity:'QA to',departAt:'2026-10-16T18:00:00Z',driverName:'QA Driver',driverCar:'QA Car',driverPlate:'QA001',driverPhone:'+79990000000',boardingCode:'4931',pickup:'QA pickup',price:300,seats:1};
@@ -88,6 +93,118 @@ await test('S25 language write failure leaves completed recovery open',async(h,m
  assert.equal(m.getLanguage(),'ba');
  assert.equal(m.getLanguageSaveStatus(),'failed');
  assert.equal(h.local.has('yuldash.token'),false);
+});
+await test('S26 recovery signs out the deleted owner and retries their queue after storage returns', async (_h,m)=>{
+ const profile={id:7,created_at:'2026-10-01T00:00:00Z'};
+ const deleted=m.bookingCommandOwner(profile,m.getSessionGeneration());
+ assert.equal((await m.reserveBookingCommand(deleted,42,'synthetic deletion slot',false)).status,'reserved');
+ await m.rememberDeletedAccountCleanup(deleted);
+ m.reportStorageFailure(false);
+ const open=globalThis.indexedDB.open.bind(globalThis.indexedDB);
+ globalThis.indexedDB.open=(name,...args)=>{
+   if(name==='yuldash-booking-commands-v1')throw Error('Booking store temporarily unavailable');
+   return open(name,...args);
+ };
+ await assert.rejects(m.recoverStorage(),/Booking store temporarily unavailable/);
+ assert.equal(m.storageFenced(),true);
+ assert.deepEqual(await m.pendingDeletedAccountCleanup(),[deleted]);
+ globalThis.indexedDB.open=open;
+ await m.recoverStorage();
+ assert.equal(m.getToken(),null);
+ assert.equal(m.storageFenced(),false);
+ await m.retryDeletedAccountCleanup();
+ assert.deepEqual(await m.pendingDeletedAccountCleanup(),[]);
+ await m.setSession(tokenA,'synthetic later sign-in');
+ const later=m.bookingCommandOwner(profile,m.getSessionGeneration());
+ assert.equal(await m.readBookingCommand(later,42),undefined);
+});
+
+await test('S27 failed cleanup from the deleted owner leaves a new session and its commands intact', async (_h,m)=>{
+ const deleted=m.bookingCommandOwner({id:7,created_at:'2026-10-01T00:00:00Z'},m.getSessionGeneration());
+ await m.reserveBookingCommand(deleted,42,'first account fixture',false);
+ await m.rememberDeletedAccountCleanup(deleted);
+ const tokenB="test."+Buffer.from(JSON.stringify({sub:"8"})).toString("base64url")+".test";
+ await m.setSession(tokenB,'synthetic refresh B');
+ const current=m.bookingCommandOwner({id:8,created_at:'2026-10-02T00:00:00Z'},m.getSessionGeneration());
+ await m.reserveBookingCommand(current,42,'new account fixture',false);
+ const open=globalThis.indexedDB.open.bind(globalThis.indexedDB);
+ globalThis.indexedDB.open=(name,...args)=>{
+   if(name==='yuldash-outbox-v1')throw Error('Queue temporarily unavailable');
+   return open(name,...args);
+ };
+ await assert.rejects(m.finishDeletedAccountCleanup(deleted),/Queue temporarily unavailable/);
+ assert.equal(m.storageFenced(),false);
+ assert.equal(m.getToken(),tokenB);
+ assert.deepEqual(await m.pendingDeletedAccountCleanup(),[deleted]);
+ m.reportStorageFailure(false);
+ await m.recoverStorage();
+ assert.equal(m.getToken(),tokenB);
+ assert.equal((await m.readBookingCommand(current,42))?.hash,'new account fixture');
+ await m.retryDeletedAccountCleanup();
+ assert.deepEqual(await m.pendingDeletedAccountCleanup(),[deleted]);
+ globalThis.indexedDB.open=open;
+ await m.retryDeletedAccountCleanup();
+ assert.deepEqual(await m.pendingDeletedAccountCleanup(),[]);
+});
+
+await test('S28 a new document remembers cleanup before allowing the deleted account to return', async (_h,m)=>{
+ const profile={id:7,created_at:'2026-10-01T00:00:00Z'};
+ const deleted=m.bookingCommandOwner(profile,m.getSessionGeneration());
+ await m.reserveBookingCommand(deleted,42,'synthetic pending cleanup',false);
+ await m.rememberDeletedAccountCleanup(deleted);
+ const reloaded=await load();
+ const boundary=new reloaded.Boundary({children:null});
+ boundary.setState=update=>{boundary.state={...boundary.state,...(typeof update==='function' ? update(boundary.state) : update)};};
+ boundary.componentDidMount();
+ try {
+   for(let i=0;i<20&&!reloaded.storageFenced();i++)await flush();
+   assert.equal(boundary.state.initialized,false);
+   assert.equal(reloaded.storageFenced(),true);
+   assert.equal(reloaded.getToken(),null);
+   await boundary.retry();
+   assert.equal(reloaded.storageFenced(),false);
+   assert.equal(reloaded.getToken(),null);
+   assert.deepEqual(await reloaded.pendingDeletedAccountCleanup(),[]);
+ } finally { boundary.componentWillUnmount(); }
+});
+await test('S29 a cleanup is saved when its store recovers even if another store still refuses the purge', async (_h,m)=>{
+ const deleted=m.bookingCommandOwner({id:7,created_at:'2026-10-01T00:00:00Z'},m.getSessionGeneration());
+ const open=globalThis.indexedDB.open.bind(globalThis.indexedDB);
+ let unavailable='yuldash-booking-commands-v1';
+ globalThis.indexedDB.open=(name,...args)=>{
+   if(name===unavailable)throw Error('Fixture blocked database');
+   return open(name,...args);
+ };
+ await m.rememberDeletedAccountCleanup(deleted);
+ await m.setSession(null,null);
+ unavailable='yuldash-outbox-v1';
+ await m.retryDeletedAccountCleanup();
+ const next=await load();
+ await next.initializeSessionStorage();
+ assert.deepEqual(await next.pendingDeletedAccountCleanup(),[deleted]);
+ assert.equal(next.getToken(),null);
+ unavailable='';
+ await next.retryDeletedAccountCleanup();
+ assert.deepEqual(await next.pendingDeletedAccountCleanup(),[]);
+});
+await test('S30 concurrent cleanup edits share the lock for legacy storage and preserve another owner', async (h,m)=>{
+ const a=m.bookingCommandOwner({id:7,created_at:'2026-10-01T00:00:00Z'},'session-A');
+ const b=m.bookingCommandOwner({id:8,created_at:'2026-10-02T00:00:00Z'},'session-B');
+ await m.rememberDeletedAccountCleanup(a);
+ await m.rememberDeletedAccountCleanup(b);
+ const rows=[{session:a.generation,kind:'trip_status'},{session:b.generation,kind:'trip_status'},{session:'session-C',kind:'trip_status'}];
+ h.local.set('yuldash.outbox',JSON.stringify(rows));
+ const lock=deferred();
+ const held=navigator.locks.request('yuldash-legacy-outbox-write',()=>lock.promise);
+ const otherTab=await load();
+ const cleanA=m.finishDeletedAccountCleanup(a);
+ const cleanB=otherTab.finishDeletedAccountCleanup(b);
+ try {
+   await flush();
+   assert.deepEqual(JSON.parse(h.local.get('yuldash.outbox')),rows);
+ } finally { lock.resolve(); }
+ await Promise.all([held,cleanA,cleanB]);
+ assert.deepEqual(JSON.parse(h.local.get('yuldash.outbox')),[rows[2]]);
 });
 }
 console.log(`Storage boundary: ${passed} passed, ${failed} failed`);if(failed)process.exitCode=1;
