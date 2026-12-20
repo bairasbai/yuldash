@@ -23,6 +23,7 @@ import {
 import type { DetourContext } from "../api/incidents";
 import type { DetourDutyQueue, DetourDutySession } from "../api/detourDuty";
 import { SubHeader } from "./ConsentsScreen";
+import { AdminSecurePhoto } from "./AdminCarPhotoScreen";
 import { RideCardSkeleton, ErrorState, EmptyStateCard } from "../components/States";
 import { NearbyChip } from "../components/adminUi";
 import { AdminDetourDuty } from "../components/AdminDetourDuty";
@@ -118,13 +119,15 @@ const PUNISHED = new Set(["warning", "strike", "suspend", "ban"]);
  * того, кто откроет карточку. Чужой адрес не показываем вовсе.
  */
 function evidenceSrc(url: string): string | null {
-  if (!url) return null;
-  if (url.startsWith("/")) return `${API_BASE}${url}`;
-  return isOwnApiUrl(url) ? url : null;
+  if (!url || url.startsWith("//")) return null;
+  const target = url.startsWith("/") ? `${API_BASE}${url}` : url;
+  return isOwnApiUrl(target) ? target : null;
 }
 
 /** Версия одной стороны: кто, кнопка звонка 48, текст (или «Пока без объяснения» жёлтым), фото. */
-function SideBlock({ who, phone, text, photos }: { who: string; phone: string; text: string; photos: string[] }) {
+function SideBlock({ who, phone, text, photos, generation }: {
+  who: string; phone: string; text: string; photos: string[]; generation: string;
+}) {
   const { appText } = useLang();
   const srcs = photos.map(evidenceSrc).filter((u): u is string => !!u);
   return (
@@ -149,9 +152,15 @@ function SideBlock({ who, phone, text, photos }: { who: string; phone: string; t
           <span className="inc-side__photos">{appText(`Фото: ${srcs.length}`, `Фотолар: ${srcs.length}`)}</span>
           <div className="doc-photos">
             {srcs.map((u, n) => (
-              <a key={u} className="doc-photos__item" href={u} target="_blank" rel="noreferrer">
-                <img className="doc-photo" src={u} alt={appText(`Фото ${n + 1}`, `Фото ${n + 1}`)} loading="lazy" />
-              </a>
+              <AdminSecurePhoto
+                key={u}
+                url={u}
+                alt={appText(`Фото ${n + 1}`, `Фото ${n + 1}`)}
+                generation={generation}
+                linkClassName="doc-photos__item"
+                imageClassName="doc-photo"
+                placeholderClassName="adoc-none"
+              />
             ))}
           </div>
         </>
@@ -461,12 +470,12 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                       who={appText("Зафиксировано Юлдашем", "Юлдаш теркәгән")}
                       phone=""
                       text={i.description || appText(...LATE_DISRUPTION_DESCRIPTION)}
-                      photos={i.evidence_urls}
+                      photos={i.evidence_urls} generation={owner.generation}
                     />
                   ) : (
-                    <SideBlock who={appText("Заявитель: ", "Ялыусы: ") + i.reporter_name} phone={i.reporter_phone} text={i.description} photos={i.evidence_urls} />
+                    <SideBlock who={appText("Заявитель: ", "Ялыусы: ") + i.reporter_name} phone={i.reporter_phone} text={i.description} photos={i.evidence_urls} generation={owner.generation} />
                   )}
-                  <SideBlock who={respondent} phone={i.respondent_phone} text={i.respondent_statement} photos={i.respondent_evidence_urls} />
+                  <SideBlock who={respondent} phone={i.respondent_phone} text={i.respondent_statement} photos={i.respondent_evidence_urls} generation={owner.generation} />
 
                   {i.appeal_text && (
                     /* Красная только ЖИВАЯ апелляция. Разобранная — обычный блок истории. */
