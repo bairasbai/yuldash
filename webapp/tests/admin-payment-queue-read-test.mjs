@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { all, bundleComponent, button, checker, langMock, mount, ofType, text } from "./shallow-harness.mjs";
+import { ROOT, all, bundleComponent, button, checker, langMock, mount, ofType, text } from "./shallow-harness.mjs";
 
 const checks = checker();
-const screenDir = process.argv[2] ?? "src/screens";
+const screenDir = process.argv[2] ?? resolve(ROOT, "src/screens");
 const debt = (id, driverId = id) => ({
   debt_id: id, driver_id: driverId, driver_name: "Синтетический водитель", driver_phone: "",
   amount_kop: 12000, amount: 120, weeks: ["2026-W51"], declared_at: null,
