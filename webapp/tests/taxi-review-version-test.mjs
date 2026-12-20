@@ -15,6 +15,7 @@ const result = await build({
           export const apiPost = (path, body) => [path, JSON.parse(JSON.stringify(body))];
           export const apiGet = () => {}, apiDelete = () => {}, apiCommand = () => {};
           export const getToken = () => {}, isOwnApiUrl = () => {};
+          export const API_BASE = '/fixture', getSessionGeneration = () => 'fixture';
         `,
       }));
     },

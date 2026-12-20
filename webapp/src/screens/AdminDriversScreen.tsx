@@ -146,15 +146,17 @@ export default function AdminDriversScreen() {
    * Ставит модератор, сверив с фото прав, которые уже перед глазами.
    */
   const [genderOk, setGenderOk] = useState<Record<number, boolean>>({});
+  const shownGenderOk = (driver: PendingDriver) =>
+    genderOk[driver.user_id] ?? driver.gender_verified ?? false;
 
   async function moderate(userId: number, approve: boolean) {
     if (busyId) return;
     setBusyId(userId);
     setRowError(null);
     try {
-      const claimed = drivers.find((d) => d.user_id === userId)?.gender_claimed ?? "";
+      const driver = drivers.find((d) => d.user_id === userId);
       // Ничего не заявил — нечего и подтверждать: поле не шлём вовсе.
-      await moderateDriver(userId, approve, claimed ? Boolean(genderOk[userId]) : undefined);
+      await moderateDriver(userId, approve, approve && driver?.gender_claimed ? shownGenderOk(driver) : undefined);
       if (mounted.current) setDrivers((prev) => prev.filter((d) => d.user_id !== userId));
     } catch (e) {
       setRowError({
@@ -215,7 +217,7 @@ export default function AdminDriversScreen() {
                       "Сверь с фото прав. Без подтверждения бейдж и женские заказы не работают.",
                       "Права фотоһы менән сағыштыр. Раҫлауһыҙ билдә лә, ҡатын-ҡыҙ заказы ла эшләмәй."
                     )}
-                    checked={genderOk[d.user_id] ?? d.gender_verified ?? false}
+                    checked={shownGenderOk(d)}
                     onChange={(next) => setGenderOk((prev) => ({ ...prev, [d.user_id]: next }))}
                   />
                 </div>
