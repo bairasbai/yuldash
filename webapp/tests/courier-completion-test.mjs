@@ -545,4 +545,19 @@ for (const [lang, tripLabel, deliveryLabel, unknown, delivered, returning, retur
   });
 }
 
+for (const [lang, unknown, returned] of [
+  ['ru', 'Статус неизвестен', 'Вернулась'],
+  ['ba', 'Статус билдәһеҙ', 'Кире ҡайтты'],
+]) {
+  const StatusPill = await bundleComponent('src/components/parcelUi.tsx', {
+    exportName: 'StatusPillParcel', mocks: { '/i18n/lang': langMock(lang) },
+  });
+  await test(lang + ' parcel keeps the known return label and hides raw unknown status', () => {
+    const view = mount(StatusPill, { status: 'returned' });
+    assert.equal(text(view.render()), returned);
+    view.props.status = 'future_delivery_status';
+    assert.equal(text(view.render()), unknown);
+  });
+}
+
 console.log(`Courier completion: ${total-failed}/${total} passed`);if(failed)process.exitCode=1;

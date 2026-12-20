@@ -82,22 +82,34 @@ function readLocal(generation: string): SearchEntry[] {
   }
 }
 
+type HistoryResult<T> =
+  | { status: "ok"; value: T }
+  | { status: "stale" }
+  | { status: "unavailable" };
+
 /** Fence durable reads and mutations against login/logout in this and other tabs. */
-async function withHistory<T>(generation: string, work: () => T): Promise<T | undefined> {
+async function withHistory<T>(generation: string, work: () => T): Promise<HistoryResult<T>> {
   const current = () => !!generation && !storageFenced() && generation === getSessionGeneration();
-  if (!current() || !storageFenceEnabled() || typeof navigator === "undefined" || !navigator.locks) return;
+  if (storageFenced()) return { status: "unavailable" };
+  if (!current()) return { status: "stale" };
+  if (!storageFenceEnabled() || typeof navigator === "undefined" || !navigator.locks) {
+    return { status: "unavailable" };
+  }
   try {
-    return await sessionMutation(async () => {
+    return await sessionMutation(async (): Promise<HistoryResult<T>> => {
       const saved = await readSessionRecord();
-      if (current() && saved.generation === generation) return work();
+      if (storageFenced()) return { status: "unavailable" };
+      if (!current() || saved.generation !== generation) return { status: "stale" };
+      return { status: "ok", value: work() };
     });
   } catch {
-    // An unavailable store just hides this optional history.
+    return { status: !storageFenced() && !current() ? "stale" : "unavailable" };
   }
 }
 
-export function readSearchHistory(generation: string): Promise<SearchEntry[] | undefined> {
-  return withHistory(generation, () => readLocal(generation));
+export async function readSearchHistory(generation: string): Promise<SearchEntry[] | undefined> {
+  const result = await withHistory(generation, () => readLocal(generation));
+  return result.status === "ok" ? result.value : undefined;
 }
 
 function editHistory(generation: string, edit: (entries: SearchEntry[]) => SearchEntry[]) {
@@ -114,10 +126,12 @@ function editHistory(generation: string, edit: (entries: SearchEntry[]) => Searc
   });
 }
 
-export const recordSearch = (generation: string, route: SearchRoute, refine = true) => {
+export async function recordSearch(generation: string, route: SearchRoute, refine = true) {
   const snapshot = routeOf(route);
-  return snapshot ? editHistory(generation, entries => updateSearchHistory(entries, snapshot, Date.now(), refine)) : Promise.resolve(undefined);
-};
+  if (!snapshot) return;
+  const result = await editHistory(generation, entries => updateSearchHistory(entries, snapshot, Date.now(), refine));
+  return result.status === "ok" ? result.value : undefined;
+}
 
 export async function repeatSearch(generation: string, key: string, canApply: () => boolean): Promise<SearchEntry | undefined> {
   let selected: SearchEntry | undefined;
@@ -126,7 +140,7 @@ export async function repeatSearch(generation: string, key: string, canApply: ()
     selected = entries.find(entry => searchRouteKey(entry) === key);
     return selected ? updateSearchHistory(entries, selected, Date.now(), false) : entries;
   });
-  return saved ? selected : undefined;
+  return saved.status === "ok" ? selected : undefined;
 }
 
 export const removeSearch = (generation: string, key: string) =>

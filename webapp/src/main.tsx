@@ -22,13 +22,13 @@ function AppBootstrap() {
 
   <StrictMode>
     <BrowserRouter>
-      <LangProvider>
-        <AuthProvider>
+      <AuthProvider>
+        <LangProvider>
           <OwnBookingsProvider>
             <App />
           </OwnBookingsProvider>
-        </AuthProvider>
-      </LangProvider>
+        </LangProvider>
+      </AuthProvider>
     </BrowserRouter>
   </StrictMode>
   );
