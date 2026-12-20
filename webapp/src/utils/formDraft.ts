@@ -7,13 +7,19 @@ import { storageOperation, storageFenced } from "./storageHealth";
 //  найти ОСАГО в галерее. Вернулся — форма пустая, и всё заново.
 //  Приложение это переживает (`rememberSaveable`), сайт до сих пор — нет.
 //
-//  Анкеты содержат личные поля и ссылки на документы. Черновик доступен
-//  только создавшей его сессии; при выходе удаляется общей очисткой.
+//  Черновики привязаны к сессии и удаляются при выходе. В анкете такси
+//  в хранилище остаются характеристики машины и отметки о незавершённой загрузке.
 // ================================================================
 import { useEffect, useRef, useState } from "react";
 import { getSessionGeneration } from "../api/client";
 
 const PREFIX = "yuldash.draft.";
+export const TAXI_APPLICATION_DRAFT = "taxi-application";
+const TAXI_DRAFT_FIELDS = new Set([
+  "carClass", "carYear", "seats", "carColor",
+  "carAc", "carSedan", "carLeather", "carLightSalon", "carFeaturesExplicit",
+]);
+const TAXI_PHOTO_KINDS = new Set(["permit", "osago", "selfie", "criminal"]);
 /** Старше недели — уже не черновик, а мусор: человек давно передумал. */
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
@@ -23,28 +29,69 @@ interface Stored<T> {
   session: string;
 }
 
+function draftFields<T>(key: string, data: T): T {
+  if (key !== TAXI_APPLICATION_DRAFT) return data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {} as T;
+  const entries = Object.entries(data);
+  const retained: [string, unknown][] = [];
+  for (const [name, value] of entries) {
+    if (TAXI_DRAFT_FIELDS.has(name)) retained.push([name, value]);
+    else if (name === "unresolvedUploads" && Array.isArray(value)) {
+      const kinds = value.filter((kind) => typeof kind === "string" && TAXI_PHOTO_KINDS.has(kind));
+      retained.push([name, kinds.length === value.length ? value : kinds]);
+    }
+  }
+  const unchanged = retained.length === entries.length && retained.every((entry, i) => entry[1] === entries[i][1]);
+  return unchanged ? data : Object.fromEntries(retained) as T;
+}
+
+function replaceDraft(storageKey: string, expected: string, value: string | null): boolean {
+  return storageOperation(() => {
+    if (localStorage.getItem(storageKey) !== expected) return false;
+    if (value === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, value);
+    return true;
+  });
+}
+
 export function readDraft<T>(key: string): T | null {
   if (storageFenced()) return null;
+  const storageKey = PREFIX + key;
   try {
-    const raw = storageOperation(() => localStorage.getItem(PREFIX + key));
+    const raw = storageOperation(() => localStorage.getItem(storageKey));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Stored<T>;
-    if (!parsed || typeof parsed.at !== "number") return null;
-    if (parsed.session !== getSessionGeneration()) return null;
-    if (Date.now() - parsed.at > MAX_AGE_MS) {
-      storageOperation(() => localStorage.removeItem(PREFIX + key));
+
+    let parsed: Stored<T> | null;
+    try {
+      parsed = JSON.parse(raw) as Stored<T> | null;
+    } catch {
+      if (key === TAXI_APPLICATION_DRAFT) replaceDraft(storageKey, raw, null);
       return null;
     }
-    return parsed.data;
+    if (!parsed || !Number.isFinite(parsed.at)) {
+      if (key === TAXI_APPLICATION_DRAFT) replaceDraft(storageKey, raw, null);
+      return null;
+    }
+
+    const owned = parsed.session === getSessionGeneration();
+    if (owned && Date.now() - parsed.at > MAX_AGE_MS) {
+      replaceDraft(storageKey, raw, null);
+      return null;
+    }
+    const data = draftFields(key, parsed.data);
+    if (data !== parsed.data) {
+      if (!replaceDraft(storageKey, raw, JSON.stringify({ at: parsed.at, session: parsed.session, data }))) return null;
+    }
+    return owned ? data : null;
   } catch {
-    return null; // повреждённый черновик не должен мешать заполнять форму
+    return null;
   }
 }
 
 export function writeDraft<T>(key: string, data: T): void {
   if (storageFenced()) return;
   try {
-    storageOperation(() => localStorage.setItem(PREFIX + key, JSON.stringify({ at: Date.now(), data, session: getSessionGeneration() })));
+    storageOperation(() => localStorage.setItem(PREFIX + key, JSON.stringify({ at: Date.now(), data: draftFields(key, data), session: getSessionGeneration() })));
   } catch {
     /* переполнено / приватный режим — просто не сохраняем */
   }
@@ -126,7 +173,7 @@ export function useFormDraft<T extends object>(
 export function useDraftSync<T extends object>(
   key: string,
   values: T,
-  apply: (saved: Partial<T>) => void
+  apply: (saved: Partial<T>) => T | void
 ): void {
   const generation = useRef(getSessionGeneration()).current;
   const restored = useRef(false);
@@ -134,13 +181,16 @@ export function useDraftSync<T extends object>(
   applyRef.current = apply;
   const serialized = JSON.stringify(values);
   const lastSeen = useRef<string | null>(null);
+  const restoredValues = useRef<string | null>(null);
 
   useEffect(() => {
     if (generation !== getSessionGeneration()) return;
     const saved = readDraft<Partial<T>>(key);
     // Поля первого кадра — исходные, не ввод человека: их не пишем поверх черновика.
     lastSeen.current = serialized;
-    if (saved) applyRef.current(saved);
+    const applied = saved ? applyRef.current(saved) : undefined;
+    // Экран может вернуть полный восстановленный снимок, чтобы восстановление не продлило срок хранения.
+    restoredValues.current = applied ? JSON.stringify(applied) : null;
     restored.current = true;
     // serialized первого кадра — намеренно: эффект восстановления выполняется один раз.
   }, [key, generation]);
@@ -149,6 +199,8 @@ export function useDraftSync<T extends object>(
     if (!restored.current || generation !== getSessionGeneration()) return;
     if (lastSeen.current === serialized) return;
     lastSeen.current = serialized;
-    writeDraft(key, values);
+    const fromRestore = restoredValues.current === serialized;
+    restoredValues.current = null;
+    if (!fromRestore) writeDraft(key, values);
   });
 }
