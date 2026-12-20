@@ -1,5 +1,5 @@
 import { OwnerBankTestPanel } from "../components/OwnerBankTestPanel";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
@@ -17,6 +17,26 @@ type LoadState =
   | { phase: "error"; message?: string }
   | { phase: "ready"; rows: OwnerSwitches };
 type Confirmation = { key: "login.sms" | typeof PAID_SWITCH; affected: number; revision?: number };
+type Readback = { key: OwnerSwitchKey; value: boolean; conflict: boolean };
+
+const OWNER_SWITCH_DEADLINE_MS = 20_000;
+
+async function withSwitchDeadline<T>(parent: AbortSignal, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (parent.aborted) throw new DOMException("Owner switch request cancelled", "AbortError");
+  const child = new AbortController();
+  const abort = () => child.abort();
+  parent.addEventListener("abort", abort, { once: true });
+  const deadline = setTimeout(abort, OWNER_SWITCH_DEADLINE_MS);
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    child.signal.addEventListener("abort", () => reject(child.signal.reason), { once: true });
+  });
+  try {
+    return await Promise.race([request(child.signal), interrupted]);
+  } finally {
+    clearTimeout(deadline);
+    parent.removeEventListener("abort", abort);
+  }
+}
 
 export default function AdminSwitchesScreen() {
   const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
@@ -31,27 +51,35 @@ function SwitchesForSession({ generation }: { generation: string }) {
   const [busy, setBusy] = useState<OwnerSwitchKey | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [saveError, setSaveError] = useState("");
+  const [readback, setReadback] = useState<Readback | null>(null);
   const activeWrite = useRef<AbortController | null>(null);
   const confirmationHost = useRef<HTMLDivElement>(null);
   const controls = useRef<Partial<Record<OwnerSwitchKey, HTMLButtonElement | null>>>({});
   const restoreFocus = useRef<OwnerSwitchKey | null>(null);
 
+  const isCurrent = useCallback((signal: AbortSignal) =>
+    !signal.aborted && generation === getSessionGeneration(), [generation]);
+
+  const readSwitches = useCallback(async (signal: AbortSignal) => {
+    if (!isCurrent(signal)) return;
+    setState({ phase: "loading" });
+    try {
+      const { switches } = await withSwitchDeadline(signal, (readSignal) => fetchOwnerSwitches(generation, readSignal));
+      if (isCurrent(signal)) setState({ phase: "ready", rows: switches ?? {} });
+    } catch (error) {
+      if (isCurrent(signal)) {
+        setState({ phase: "error", message: error instanceof ApiError ? error.message : undefined });
+      }
+    }
+  }, [generation, isCurrent]);
+
   useEffect(() => {
     const source = new AbortController();
-    setState({ phase: "loading" });
-    fetchOwnerSwitches(generation, source.signal)
-      .then(({ switches }) => {
-        if (!source.signal.aborted) setState({ phase: "ready", rows: switches ?? {} });
-      })
-      .catch((error: unknown) => {
-        if (!source.signal.aborted) {
-          setState({ phase: "error", message: error instanceof ApiError ? error.message : undefined });
-        }
-      });
+    void readSwitches(source.signal);
     return () => source.abort();
-  }, [generation, revision]);
+  }, [readSwitches, revision]);
 
-  useEffect(() => () => activeWrite.current?.abort(), []);
+  useLayoutEffect(() => () => activeWrite.current?.abort(), []);
 
   useEffect(() => {
     if (!confirmation) return;
@@ -88,35 +116,41 @@ function SwitchesForSession({ generation }: { generation: string }) {
   async function save(key: OwnerSwitchKey, value: boolean, confirmed = false,
                       revision = state.phase === "ready" ? state.rows[key]?.revision : undefined) {
     const row = state.phase === "ready" ? state.rows[key] : undefined;
-    if (activeWrite.current || !row || (key === RIDESHARE_CARD_SWITCH && value && row.card_test_mode !== true)) return;
+    if (activeWrite.current || generation !== getSessionGeneration() || !row ||
+        (key === RIDESHARE_CARD_SWITCH && value && row.card_test_mode !== true)) return;
     const source = new AbortController();
     activeWrite.current = source;
     setBusy(key);
     setConfirmation(null);
     setSaveError("");
+    setReadback(null);
     try {
-      const next = await saveOwnerSwitch(key, value, confirmed, generation, source.signal, revision);
-      if (!source.signal.aborted) {
-        if (key === PAID_SWITCH) {
-          setState({ phase: "loading" });
-          reload((prev) => prev + 1);
-        } else {
-          setState((prev) => prev.phase === "ready" ? { phase: "ready", rows: { ...prev.rows, [key]: next } } : prev);
-        }
+      const next = await withSwitchDeadline(source.signal, (signal) =>
+        saveOwnerSwitch(key, value, confirmed, generation, signal, revision));
+      if (activeWrite.current !== source) return;
+      if (!isCurrent(source.signal)) return;
+      if (key === PAID_SWITCH) {
+        await readSwitches(source.signal);
+      } else {
+        setState((prev) => prev.phase === "ready" ? { phase: "ready", rows: { ...prev.rows, [key]: next } } : prev);
       }
     } catch (error: unknown) {
-      if (source.signal.aborted) return;
+      if (activeWrite.current !== source || !isCurrent(source.signal)) return;
       if ((key === "login.sms" || key === PAID_SWITCH) && !value && !confirmed && error instanceof ApiError &&
           error.status === 409 && error.code === "switch_needs_confirm" && error.affected) {
         setConfirmation({ key, affected: error.affected, revision });
-      } else {
-        setSaveError(error instanceof ApiError ? error.message :
-          appText("Не удалось сохранить. Проверяем текущее состояние…", "Һаҡлап булманы. Әлеге торошто тикшерәбеҙ…"));
-        reload((prev) => prev + 1);
+        return;
       }
+      const conflict = error instanceof ApiError && error.status === 409 && error.code === "switch_revision_conflict";
+      const unknown = !(error instanceof ApiError) || error.status === 0 || error.status === 408 || error.status >= 500;
+      if (conflict || unknown) setReadback({ key, value, conflict });
+      else setSaveError(error.message || appText("Не удалось сохранить.", "Һаҡлап булманы."));
+      await readSwitches(source.signal);
     } finally {
-      activeWrite.current = null;
-      if (!source.signal.aborted) setBusy(null);
+      if (activeWrite.current === source) {
+        activeWrite.current = null;
+        if (isCurrent(source.signal)) setBusy(null);
+      }
     }
   }
 
@@ -152,14 +186,42 @@ function SwitchesForSession({ generation }: { generation: string }) {
   const formatDate = (value: string) => dateFormat.format(new Date(value));
   const options = state.phase === "ready" ? OWNER_SWITCHES.filter((key) => state.rows[key]) : [];
   const confirmPause = confirmation?.key === PAID_SWITCH;
+  const reloadedSwitch = readback && state.phase === "ready" ? state.rows[readback.key] : undefined;
+  const savedValueMatches = readback !== null && reloadedSwitch?.stored === readback.value;
+  let readbackMessage = "";
+  if (readback) {
+    if (state.phase === "loading") {
+      readbackMessage = appText("Проверяем текущее состояние…", "Әлеге торошто тикшерәбеҙ…");
+    } else if (state.phase === "error") {
+      readbackMessage = appText("Не удалось проверить сохранение.", "Һаҡлауҙы тикшереп булманы.");
+    } else if (!reloadedSwitch) {
+      readbackMessage = appText("Настройки больше нет в обновлённом списке. Сохранение не подтверждено.",
+        "Яңыртылған исемлектә көйләү юҡ. Һаҡлау раҫланманы.");
+    } else if (readback.conflict) {
+      readbackMessage = appText("Настройка уже изменилась. Показано текущее состояние.",
+        "Көйләү үҙгәргән. Әлеге торош күрһәтелә.");
+    } else {
+      readbackMessage = savedValueMatches
+        ? appText("Сохранённое значение совпадает с выбранным.", "Һаҡланған ҡиммәт һайланғанына тура килә.")
+        : appText("Сохранение не подтверждено. Показано текущее состояние.",
+          "Һаҡлау раҫланманы. Әлеге торош күрһәтелә.");
+    }
+  }
+  const uncertain = state.phase === "ready" && readback &&
+    (!reloadedSwitch || (!readback.conflict && !savedValueMatches));
+  const loadError = state.phase === "error"
+    ? [saveError, readbackMessage || state.message].filter(Boolean).join(" ") || undefined
+    : undefined;
 
   return (
     <>
       <SubHeader title={appText("Выключатели", "Күсергестәр")} onBack={() => navigate("/admin")} />
       <div className="alist">
-        {saveError && <p className="auth__error" role="alert">{saveError}</p>}
-        {state.phase === "loading" && <div><ListedLoading /></div>}
-        {state.phase === "error" && <ListedError message={state.message} onRetry={() => reload((prev) => prev + 1)} />}
+        {saveError && state.phase !== "error" && <p className="auth__error" role="alert">{saveError}</p>}
+        {readbackMessage && state.phase !== "error" && <p className={uncertain ? "auth__error" : "dl-hint"}
+          role={uncertain ? "alert" : "status"}>{readbackMessage}</p>}
+        {state.phase === "loading" && !readback && !saveError && <div><ListedLoading /></div>}
+        {state.phase === "error" && <ListedError message={loadError} onRetry={() => reload((prev) => prev + 1)} />}
         {state.phase === "ready" && options.length === 0 && (
           <>
             <ListedEmpty title={appText("Настроек пока нет", "Көйләүҙәр әлегә юҡ")}
