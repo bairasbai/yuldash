@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StrictBool
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
@@ -224,6 +225,32 @@ def drop_replaced_doc(old_url: str, new_url: str) -> None:
         get_storage().delete(f"docs/{name}")
     except Exception:  # noqa: BLE001 — уборка мусора не вправе ронять сохранение документов
         pass
+
+
+def _drop_unused_driver_photos(session: Session, submitted: DriverProfile, previous: tuple[str, str]) -> None:
+    kept = {name.casefold() for name in _profile_doc_names(submitted)}
+    obsolete = {_doc_name_from_url(url).casefold(): url for url in previous if url}
+    if not (obsolete.keys() - kept):
+        return
+    # После commit другой запрос мог снова привязать снимок. Берём тот же порядок
+    # блокировок, что и при подаче, и держим их до конца удаления.
+    try:
+        user_id = session.exec(select(User.id).where(User.id == submitted.user_id)
+                               .with_for_update(key_share=True)).first()
+        if user_id is None:
+            return
+        current = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
+                               .with_for_update().execution_options(populate_existing=True)).first()
+        if current is None:
+            return
+        active = {name.casefold() for name in _profile_doc_names(current)}
+        for name in obsolete.keys() - active:
+            drop_replaced_doc(obsolete[name], "")
+    except SQLAlchemyError:
+        # Документы уже сохранены. При недоступной проверке файл сохраняем.
+        pass
+    finally:
+        session.rollback()
 
 
 class OnlineIn(BaseModel):
@@ -594,11 +621,9 @@ def submit_driver_verify(body: DriverVerifyIn, user: User = Depends(current_user
             driver_review_version(user, submitted),
         )
     session.commit()
+    _drop_unused_driver_photos(session, submitted, (prev_license, prev_car))
     if submitted.docs_status in ("verified", "rejected"):
         tell_driver_docs_verdict(session, user_id, approved=submitted.docs_status == "verified")
-    # Прежние фото прав и авто больше не нужны — стираем, чтобы не копить чужие ПДн навсегда.
-    drop_replaced_doc(prev_license, submitted.license_url)
-    drop_replaced_doc(prev_car, submitted.car_photo_url)
     if notice is not None:
         text, version = notice
         notify_admin_telegram(

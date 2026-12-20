@@ -2,7 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import re
+from threading import Event
 import time
+from urllib.parse import urlparse
 
 import pytest
 from sqlalchemy import text
@@ -11,6 +13,7 @@ from sqlmodel import Session, select
 from app.config import settings
 from app.db import engine
 from app.models import DriverProfile, Notification, User, UserRole
+from app.routers import drivers
 from conftest import upload_doc
 
 
@@ -210,6 +213,45 @@ def test_rejection_cannot_confirm_gender(client, pending_review, caplog):
     result = client.post(f"/admin/drivers/{uid}/moderate", headers=admin["auth"], json=body)
     assert result.status_code == 200 and result.json()["gender_verified"] is False
     _check(uid, caplog, "rejected")
+
+
+def test_keeps_both_photos_when_their_order_changes(client, pending_review):
+    driver, admin, pair, *_ = pending_review
+    license_path = urlparse(pair["license_url"]).path
+    car_path = urlparse(pair["car_photo_url"]).path
+    original = {path: client.get(path, headers=admin["auth"]).content for path in (license_path, car_path)}
+    _submit(client, driver, {"license_url": pair["car_photo_url"], "car_photo_url": pair["license_url"]})
+    for path, content in original.items():
+        response = client.get(path, headers=admin["auth"])
+        assert response.status_code == 200
+        assert response.content == content
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Нужны блокировки строк PostgreSQL")
+def test_cleanup_checks_a_photo_kept_by_a_later_submission(client, pending_review, monkeypatch):
+    driver, admin, pair, *_ = pending_review
+    replace = upload_doc(client, driver["auth"])
+    after_commit, continue_cleanup = Event(), Event()
+    cleanup = drivers._drop_unused_driver_photos
+
+    def overlap(session, submitted, previous):
+        if submitted.license_url == replace:
+            after_commit.set()
+            assert continue_cleanup.wait(8)
+        return cleanup(session, submitted, previous)
+
+    monkeypatch.setattr(drivers, "_drop_unused_driver_photos", overlap)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(_submit, client, driver, {**pair, "license_url": replace})
+        try:
+            assert after_commit.wait(8)
+            _submit(client, driver, pair)
+        finally:
+            continue_cleanup.set()
+        first.result(timeout=8)
+    for url in pair.values():
+        assert client.get(urlparse(url).path, headers=admin["auth"]).status_code == 200
+    assert client.get(urlparse(replace).path, headers=admin["auth"]).status_code == 404
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Нужны блокировки строк PostgreSQL")
