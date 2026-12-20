@@ -10,11 +10,11 @@
 //  на две минуты». Срок — словами, последствие названо заранее,
 //  кадр, который не подошёл, объясняется тут же одной фразой.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
-import { fetchSecureDoc } from "../api/admin";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { loadSecureDocPreview } from "../api/admin";
 import {
   fetchCarPhoto,
   submitCarPhoto,
@@ -25,6 +25,7 @@ import {
   type CarPhotoState,
 } from "../api/carphoto";
 import { serverDate } from "../utils/serverTime";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCamera, IconCheck, IconCar, IconClock, IconWarn } from "../components/Icons";
 
@@ -63,63 +64,86 @@ function daysRu(n: number): string {
 }
 
 /** Миниатюра присланного кадра: приватная ссылка тянется с токеном → objectURL. */
-function ShotThumb({ url, alt }: { url: string; alt: string }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let objUrl: string | null = null;
-    const ac = new AbortController();
-    fetchSecureDoc(url, ac.signal)
-      .then((u) => {
-        objUrl = u;
-        setSrc(u);
-      })
-      .catch(() => undefined); // не открылось — покажем пустую рамку, это не ошибка экрана
-    return () => {
-      ac.abort();
-      if (objUrl) URL.revokeObjectURL(objUrl);
-    };
-  }, [url]);
-  if (!src) return <span className="cph-slot__img skeleton" aria-hidden />;
-  return <img className="cph-slot__img" src={src} alt={alt} />;
+function ShotThumb({ url, alt, generation }: { url: string; alt: string; generation: string }) {
+  const [preview, setPreview] = useState<{ url: string; src: string } | null>(null);
+  useEffect(() => loadSecureDocPreview(url, generation, (src) => setPreview({ url, src }), () => {}), [url, generation]);
+
+  if (preview?.url !== url || generation !== getSessionGeneration()) {
+    return <span className="cph-slot__img skeleton" aria-hidden />;
+  }
+  return <img className="cph-slot__img" src={preview.src} alt={alt} />;
+}
+
+function photoCheck(state: CarPhotoState, kind: CarPhotoKind) {
+  const check = kind === "complaint" ? state.demand : state.required ? state : null;
+  return state.enabled && check?.status !== "review" ? check : null;
 }
 
 export default function CarPhotoScreen() {
-  const { appText } = useLang();
-  const navigate = useNavigate();
   const [params] = useSearchParams();
   const mode: CarPhotoMode = params.get("mode") === "courier" ? "courier" : "taxi";
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <CarPhotoContent key={`${generation}:${mode}`} mode={mode} generation={generation} />;
+}
 
+function CarPhotoContent({ mode, generation }: { mode: CarPhotoMode; generation: string }) {
+  const { appText } = useLang();
+  const navigate = useNavigate();
   const [status, setStatus] = useState<Status>("loading");
   const [state, setState] = useState<CarPhotoState | null>(null);
   const [busySlot, setBusySlot] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState("");
-  const input = useRef<HTMLInputElement | null>(null);
-  const pickFor = useRef<string | null>(null);
-  // Какой контроль снимаем: плановый обход или требование по жалобе.
-  const pickKind = useRef<CarPhotoKind>("periodic");
+  const writing = busySlot !== null || sending;
+  const fileInputs = useRef(new Map<string, HTMLInputElement>());
+  const publishedRevision = useRef(0);
+  const readyState = useRef<CarPhotoState | null>(null);
+  const mounted = useRef(false);
+  const currentRead = useRef<AbortController | null>(null);
+  const currentWrite = useRef<AbortController | null>(null);
+  const readRevision = useRef(0);
+  const current = useCallback(() => mounted.current && generation === getSessionGeneration(), [generation]);
 
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      setStatus("loading");
-      fetchCarPhoto(mode, signal)
-        .then((s) => {
-          setState(s);
-          setStatus(s.enabled ? "ready" : "off");
-        })
-        .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
-          setStatus(e instanceof ApiError && (e.status === 403 || e.status === 404) ? "off" : "error");
-        });
-    },
-    [mode]
-  );
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      fileInputs.current.clear();
+      readyState.current = null;
+      currentRead.current?.abort();
+      currentWrite.current?.abort();
+    };
+  }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const publish = useCallback((next: CarPhotoState) => {
+    publishedRevision.current += 1;
+    readyState.current = next.enabled ? next : null;
+    setState(next);
+    setStatus(next.enabled ? "ready" : "off");
+  }, []);
+
+  const load = useCallback(async () => {
+    if (!current()) return;
+
+    currentRead.current?.abort();
+    const request = new AbortController();
+    currentRead.current = request;
+    readRevision.current += 1;
+    readyState.current = null;
+    setStatus("loading");
+    const active = () => current() && currentRead.current === request && !request.signal.aborted;
+
+    try {
+      const next = await fetchCarPhoto(mode, request.signal);
+      if (active()) publish(next);
+    } catch (e) {
+      if (active()) setStatus(e instanceof ApiError && (e.status === 403 || e.status === 404) ? "off" : "error");
+    } finally {
+      if (currentRead.current === request) currentRead.current = null;
+    }
+  }, [current, mode, publish]);
+
+  useEffect(() => { void load(); }, [load]);
 
   /** Причина отказа — словами. Текст живёт здесь, чтобы он менялся вместе с языком. */
   function reasonText(reason: string): string {
@@ -164,74 +188,118 @@ export default function CarPhotoScreen() {
     }
   }
 
-  async function pick(file: File | undefined) {
-    const slot = pickFor.current;
-    const kind = pickKind.current;
-    pickFor.current = null;
-    if (input.current) input.current.value = ""; // тот же файл можно выбрать снова
-    if (!file || !slot || busySlot) return;
+  function beginWrite(snapshot: CarPhotoState) {
+    if (!current() || readyState.current !== snapshot || currentWrite.current) return null;
+    const request = new AbortController();
+    currentWrite.current = request;
+    return request;
+  }
+
+  function activeWrite(request: AbortController) {
+    return current() && currentWrite.current === request && !request.signal.aborted;
+  }
+
+  async function pick(
+    input: HTMLInputElement,
+    snapshot: CarPhotoState,
+    slot: string,
+    kind: CarPhotoKind,
+    inputKey: string,
+  ) {
+    const file = input.files?.[0];
+    input.value = ""; // тот же файл можно выбрать снова
+    if (!file || fileInputs.current.get(inputKey) !== input) return;
+    if (!photoCheck(snapshot, kind)?.slots?.some((row) => row.code === slot)) return;
+    const request = beginWrite(snapshot);
+    if (!request) return;
+
     setBusySlot(slot);
     setErr("");
     try {
-      const shot = await uploadCarPhoto(mode, slot, file, kind);
+      const shot = await uploadCarPhoto(mode, slot, file, kind, request.signal);
+      if (!activeWrite(request)) return;
       if (!shot.ok) setErr(reasonText(shot.reason));
-      setState(await fetchCarPhoto(mode));
+      await load();
     } catch {
-      setErr(appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла."));
+      if (activeWrite(request)) setErr(appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла."));
     } finally {
-      setBusySlot(null);
+      if (activeWrite(request)) setBusySlot(null);
+      if (currentWrite.current === request) currentWrite.current = null;
     }
   }
 
   async function send(kind: CarPhotoKind) {
-    if (sending) return;
+    if (!state) return;
+    const check = photoCheck(state, kind);
+    if (!check?.slots?.length || (check.missing ?? []).length > 0) return;
+    const request = beginWrite(state);
+    if (!request) return;
+
+    const revision = readRevision.current;
     setSending(true);
     setErr("");
     try {
-      setState(await submitCarPhoto(mode, kind));
+      const next = await submitCarPhoto(mode, kind, request.signal);
+      if (!activeWrite(request)) return;
+      if (revision === readRevision.current) publish(next);
+      else await load();
     } catch {
-      setErr(appText("Не получилось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер."));
+      if (activeWrite(request)) setErr(appText("Не получилось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер."));
     } finally {
-      setSending(false);
+      if (activeWrite(request)) setSending(false);
+      if (currentWrite.current === request) currentWrite.current = null;
     }
   }
 
   /** Список кадров: используется и плановым обходом, и требованием по жалобе. */
-  function ShotList({ slots: list, kind }: { slots: CarPhotoSlot[]; kind: CarPhotoKind }) {
-    return (
-      <>
-        {list.map((s) => {
-          const done = !!s.url && s.verdict === "ok";
-          const bad = !!s.url && !!s.verdict && s.verdict !== "ok";
-          const name = appText(s.ru, s.ba);
-          const busy = busySlot === s.code;
-          return (
-            <button
-              key={kind + s.code}
-              type="button"
-              className={"cph-slot" + (done ? " is-done" : "") + (bad ? " is-bad" : "")}
-              disabled={busy}
-              aria-label={`${name}. ${done ? appText("снято", "төшөрөлгән") : appText("нужно снять", "төшөрөргә кәрәк")}`}
-              onClick={() => {
-                pickFor.current = s.code;
-                pickKind.current = kind;
-                input.current?.click();
-              }}
-            >
-              <span className="cph-slot__thumb">
-                {s.url ? <ShotThumb url={s.url} alt={name} /> : <span className="cph-slot__empty" aria-hidden><IconCamera size={24} /></span>}
-                {busy && <span className="cph-slot__busy" aria-hidden><span className="spinner" /></span>}
-              </span>
-              <span className="cph-slot__text">
-                <strong>{name}</strong>
-                <small className={bad ? "is-bad" : ""}>{bad ? reasonText(s.verdict) : appText(s.hint_ru, s.hint_ba)}</small>
-              </span>
-              {done && <span className="cph-slot__ok" aria-hidden><IconCheck size={24} /></span>}
-            </button>
-          );
-        })}
-      </>
-    );
+  function renderShots(list: CarPhotoSlot[], kind: CarPhotoKind) {
+    if (!state) return null;
+    const snapshot = state;
+    const check = photoCheck(snapshot, kind);
+    return list.map((s) => {
+      const done = !!s.url && s.verdict === "ok";
+      const bad = !!s.url && !!s.verdict && s.verdict !== "ok";
+      const name = appText(s.ru, s.ba);
+      const busy = busySlot === s.code;
+      const inputKey = JSON.stringify([publishedRevision.current, kind, s.code]);
+      return (
+        <Fragment key={JSON.stringify([kind, s.code])}>
+          <button
+            type="button"
+            className={"cph-slot" + (done ? " is-done" : "") + (bad ? " is-bad" : "")}
+            disabled={writing}
+            aria-label={name + ". " + (done ? appText("снято", "төшөрөлгән") : appText("нужно снять", "төшөрөргә кәрәк"))}
+            onClick={() => {
+              if (!current() || readyState.current !== snapshot || currentWrite.current) return;
+              fileInputs.current.get(inputKey)?.click();
+            }}
+          >
+            <span className="cph-slot__thumb">
+              {s.url ? <ShotThumb key={JSON.stringify([kind, check?.id, kind === "periodic" ? snapshot.seq : null, s.url])}
+                url={s.url} alt={name} generation={generation} /> : <span className="cph-slot__empty" aria-hidden><IconCamera size={24} /></span>}
+              {busy && <span className="cph-slot__busy" aria-hidden><span className="spinner" /></span>}
+            </span>
+            <span className="cph-slot__text">
+              <strong>{name}</strong>
+              <small className={bad ? "is-bad" : ""}>{bad ? reasonText(s.verdict) : appText(s.hint_ru, s.hint_ba)}</small>
+            </span>
+            {done && <span className="cph-slot__ok" aria-hidden><IconCheck size={24} /></span>}
+          </button>
+          <input
+            key={inputKey}
+            ref={(node) => {
+              if (node) fileInputs.current.set(inputKey, node);
+              else fileInputs.current.delete(inputKey);
+            }}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            onChange={(event) => void pick(event.currentTarget, snapshot, s.code, kind, inputKey)}
+          />
+        </Fragment>
+      );
+    });
   }
 
   const demand = state?.demand ?? null;
@@ -310,19 +378,6 @@ export default function CarPhotoScreen() {
           </div>
         )}
 
-        {/* Один общий выбор файла на весь экран: и плановый обход, и требование по жалобе
-            открывают камеру через него — какой именно кадр снимаем, помнит `pickFor`. */}
-        {status === "ready" && (
-          <input
-            ref={input}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            hidden
-            onChange={(e) => void pick(e.target.files?.[0])}
-          />
-        )}
-
         {/* Требование по жалобе — ВЫШЕ всего: у него сутки, а у планового обхода недели. */}
         {status === "ready" && demand && (
           <>
@@ -366,8 +421,8 @@ export default function CarPhotoScreen() {
                     <small>{appText("Запах по фото не проверить — и мы его не спрашиваем.", "Еҫте фото буйынса тикшереп булмай — беҙ уны һорамайбыҙ ҙа.")}</small>
                   </div>
                 )}
-                <ShotList slots={demand.slots} kind="complaint" />
-                <button type="button" className="btn-primary cph-send" disabled={demand.missing.length > 0 || sending} onClick={() => void send("complaint")}>
+                {renderShots(demand.slots, "complaint")}
+                <button type="button" className="btn-primary cph-send" disabled={demand.slots.length === 0 || demand.missing.length > 0 || writing} onClick={() => void send("complaint")}>
                   {sending ? appText("Отправляем…", "Ебәрәбеҙ…") : <><IconCheck size={20} /> {appText("Отправить фото салона", "Салон фотоһын ебәрергә")}</>}
                 </button>
               </>
@@ -426,11 +481,11 @@ export default function CarPhotoScreen() {
                 </div>
 
                 <small className="cph-label">{appText("КАДРЫ", "КАДРҘАР")}</small>
-                <ShotList slots={slots} kind="periodic" />
+                {renderShots(slots, "periodic")}
 
                 {err && <div className="cph-error">{err}</div>}
 
-                <button type="button" className="btn-primary cph-send" disabled={!ready || sending} onClick={() => void send("periodic")}>
+                <button type="button" className="btn-primary cph-send" disabled={!ready || writing} onClick={() => void send("periodic")}>
                   {sending ? appText("Отправляем…", "Ебәрәбеҙ…") : <><IconCheck size={20} /> {appText("Отправить на проверку", "Тикшереүгә ебәрергә")}</>}
                 </button>
 
