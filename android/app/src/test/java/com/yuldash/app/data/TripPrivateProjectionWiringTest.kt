@@ -3,6 +3,7 @@ package com.yuldash.app.data
 import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
@@ -13,7 +14,10 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -105,6 +109,122 @@ internal class TripPrivateProjectionWiringTest : SnapshotWiringFixture() {
         assertEquals("{\"old\":\"closed\"}", metaOnly.restarted().getString(SNAPSHOT_BARRIERS_KEY, null))
         assertTrue(metaOnly.restarted().getBoolean(OfflineStoreReset.PENDING, false)); assertEquals(true, fail.pending())
     }
+
+    @Test fun inaccessibleMetadataBlocksCleanupUntilExplicitRetry() {
+        val removed = mutableListOf<String>()
+        val meta = MemoryDiskPreferences()
+        var available = false
+        val app = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int): MemoryDiskPreferences {
+                assertEquals(SNAPSHOT_META_PREFS, name)
+                check(available) { "Synthetic metadata access failure" }
+                return meta
+            }
+        }
+        val cleaner = SnapshotLogoutCleanup(app, { name -> removed += name; true }, { true })
+
+        assertEquals(SnapshotPersistence.NOT_DURABLE, cleaner.run())
+        assertTrue(removed.isEmpty())
+        assertNull(cleaner.pending())
+
+        available = true
+        assertEquals(SnapshotPersistence.COMMITTED, cleaner.run())
+        assertEquals(listOf(SNAPSHOT_SECURE_PREFS, SNAPSHOT_META_PREFS), removed)
+    }
+
+    @Test fun uncertainSecureAbsenceKeepsMetadataAndMarker() {
+        val removed = mutableListOf<String>()
+        val meta = MemoryDiskPreferences()
+        val app = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int) = meta.also {
+                assertEquals(SNAPSHOT_META_PREFS, name)
+            }
+        }
+        val cleaner = SnapshotLogoutCleanup(app, { name -> removed += name; true }, {
+            assertEquals(SNAPSHOT_SECURE_PREFS, it)
+            throw java.io.IOException("Synthetic failure to verify absence")
+        })
+
+        assertEquals(SnapshotPersistence.DURABLY_BLOCKED, cleaner.run())
+        assertEquals(listOf(SNAPSHOT_SECURE_PREFS), removed)
+        assertTrue(meta.restarted().getBoolean(OfflineStoreReset.PENDING, false))
+    }
+
+    @Test fun survivingSecureBackupKeepsMetadataDespiteSuccessfulDeleteResult() {
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "snapshot-cleanup-")
+        val preferences = directory.resolve("shared_prefs")
+        val backup = preferences.resolve("$SNAPSHOT_SECURE_PREFS.xml.bak")
+        try {
+            Files.createDirectory(preferences)
+            Files.createFile(backup)
+            val removed = mutableListOf<String>()
+            val meta = MemoryDiskPreferences()
+            val app = object : ContextWrapper(context) {
+                override fun getApplicationInfo() = ApplicationInfo(super.getApplicationInfo()).apply {
+                    dataDir = directory.toString()
+                }
+
+                override fun getSharedPreferences(name: String, mode: Int) = meta.also {
+                    assertEquals(SNAPSHOT_META_PREFS, name)
+                }
+            }
+            val cleaner = SnapshotLogoutCleanup(app, delete = { name -> removed += name; true })
+
+            assertEquals(SnapshotPersistence.DURABLY_BLOCKED, cleaner.run())
+            assertEquals(listOf(SNAPSHOT_SECURE_PREFS), removed)
+            assertTrue(Files.isRegularFile(backup))
+            assertTrue(meta.restarted().getBoolean(OfflineStoreReset.PENDING, false))
+        } finally {
+            Files.deleteIfExists(backup)
+            Files.deleteIfExists(preferences)
+            Files.deleteIfExists(directory)
+        }
+    }
+
+    @Test fun coldLogoutPublishesFailedOpenAndCompletesOnExplicitRetry() = runBlocking {
+        val available = AtomicBoolean(false)
+        val deletionAvailable = AtomicBoolean(false)
+        val meta = AtomicReference(MemoryDiskPreferences())
+        val removed = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val app = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): MemoryDiskPreferences {
+                assertEquals(SNAPSHOT_META_PREFS, name)
+                check(available.get()) { "Synthetic metadata access failure" }
+                return meta.get()
+            }
+
+            override fun deleteSharedPreferences(name: String): Boolean {
+                assertTrue(name in setOf(SNAPSHOT_SECURE_PREFS, SNAPSHOT_META_PREFS))
+                if (!deletionAvailable.get()) return false
+                removed += name
+                if (name == SNAPSHOT_META_PREFS) meta.set(MemoryDiskPreferences())
+                return true
+            }
+        }
+        OfflineTripSnapshots.resetForTest()
+        OfflineTripSnapshots.init(app)
+        OfflineTripSnapshots.logoutCleanup()
+        withTimeout(5_000) {
+            while (OfflineTripSnapshots.persistence.value != SnapshotPersistence.NOT_DURABLE) delay(10)
+        }
+        assertFalse(OfflineTripSnapshots.ensureResetCommitted())
+        assertTrue(removed.isEmpty())
+        assertNull(OfflineTripSnapshots.currentOwner())
+
+        available.set(true)
+        assertFalse(OfflineTripSnapshots.ensureResetCommitted())
+        deletionAvailable.set(true)
+        OfflineTripSnapshots.logoutCleanup()
+        withTimeout(5_000) {
+            while (OfflineTripSnapshots.persistence.value != SnapshotPersistence.COMMITTED ||
+                !OfflineTripSnapshots.ensureResetCommitted()
+            ) delay(10)
+        }
+        assertEquals(listOf(SNAPSHOT_SECURE_PREFS, SNAPSHOT_META_PREFS), removed.toList())
+        assertTrue(requests.isEmpty())
+    }
+
     @Test fun actualColdApiLogoutUsesExactOrderedPairWithoutOpeningSnapshotAdapter() = runBlocking {
         val removed = java.util.concurrent.CopyOnWriteArrayList<String>()
         val opened = java.util.concurrent.CopyOnWriteArrayList<String>()

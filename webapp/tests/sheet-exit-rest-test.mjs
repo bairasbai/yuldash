@@ -279,7 +279,7 @@ const SHEETS = [
   },
   {
     name: "жалоба на цену (такси)",
-    open: () => open(Complaint.PriceComplaintSheet, { busy: false, comment: "", onComment() {}, onSend: async (r) => void h.calls.push(["complaint", r]) }),
+    open: () => open(Complaint.PriceComplaintSheet, { busy: false, comment: "", onComment() {}, onSend: async (r) => (h.calls.push(["complaint", r]), true) }),
     dismiss: (x) => x.button("Закрыть").props.onClick(),
     submit: (x) => x.button("Дорого для такого расстояния").props.onClick(),
     sent: () => called("complaint").length,
@@ -523,7 +523,7 @@ await test("оплата: PayMethodPicker — кнопка → шторка → 
 });
 
 await test("жалоба: сервер принял — «Спасибо» стоит под уходящей шторкой, шторка уезжает и пропадает", async () => {
-  reset(async () => ({}));
+  reset(async () => ({ ok: true }));
   const c = mount(Complaint.default, { price: 500 });
   flat(c.tree).find((n) => n.type === "button").props.onClick();
   c.render();
@@ -544,23 +544,34 @@ await test("жалоба: сервер принял — «Спасибо» ст�
   assert.match(text(c.tree), /Спасибо/);
 });
 
-await test("жалоба: сервер не принял — «Спасибо» нет, шторка всё равно уходит, кнопка жалобы возвращается", async () => {
-  reset(async () => {
-    throw new Error("нет связи");
+for (const [label, reply] of [
+  ["отказ сети", async () => { throw new Error("нет связи"); }],
+  ["ответ без подтверждения", async () => ({ ok: false })],
+]) {
+  await test(`жалоба: ${label} сохраняет черновик для повторной отправки`, async () => {
+    reset(reply);
+    const c = mount(Complaint.default, { price: 500 });
+    const sheet = () => flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
+    flat(c.tree).find((n) => n.type === "button").props.onClick();
+    c.render();
+    sheet().props.onComment("Тестовый комментарий");
+    c.render();
+    const x = open(sheet().type, sheet().props);
+    x.button("Другое").props.onClick();
+    await settle(c, x.s);
+    assert.ok(!x.leaving(), "при неподтверждённой жалобе форма остаётся");
+    assert.ok(!/Спасибо/.test(text(c.tree)));
+    assert.equal(sheet().props.comment, "Тестовый комментарий");
+    const after = open(sheet().type, sheet().props);
+    assert.ok(flat(after.s.tree).some((node) => node.props?.role === "alert"));
+    reset(async () => ({ ok: true }));
+    after.button("Другое").props.onClick();
+    await settle(c, after.s);
+    assert.equal(called("complaint")[0][1].comment, "Тестовый комментарий");
+    assert.ok(after.leaving());
+    assert.match(text(c.tree), /Спасибо/);
   });
-  const c = mount(Complaint.default, { price: 500 });
-  flat(c.tree).find((n) => n.type === "button").props.onClick();
-  c.render();
-  const sheetEl = flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
-  const x = open(sheetEl.type, sheetEl.props);
-  x.button("Другое").props.onClick();
-  await settle(c, x.s);
-  assert.ok(x.leaving());
-  assert.ok(!/Спасибо/.test(text(c.tree)), "не обманываем: жалоба не ушла");
-  sheetEl.props.onClose();
-  c.render();
-  assert.ok(flat(c.tree).some((n) => n.type === "button" && /Что-то не так/.test(text(n))), "можно пожаловаться ещё раз");
-});
+}
 
 await test("жалоба: во время отправки вторая жалоба не уходит", async () => {
   let release;
@@ -571,11 +582,12 @@ await test("жалоба: во время отправки вторая жало
   const sheetEl = flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
   const x = open(sheetEl.type, sheetEl.props);
   x.button("Другое").props.onClick();
+  x.button("Другое").props.onClick();
   c.render();
   const again = flat(c.tree).find((n) => /^PriceComplaintSheet\d*$/.test(n.type?.name ?? ""));
   again.props.onSend("other");
   assert.equal(called("complaint").length, 1);
-  release({});
+  release({ ok: true });
   await settle(c, x.s);
 });
 
@@ -657,6 +669,17 @@ await test("причина отмены заказа: «Не отменять» 
 });
 
 for (const lang of ["ru", "ba"]) {
+  await test(`такси ${lang}: у причин отмены известно выбранное состояние`, async () => {
+    reset();
+    h.lang = lang;
+    const x = open(Taxi.CancelSheet, { feeKop: 0, busy: false, reason: "plans", onPick() {}, onConfirm() {} });
+    const reasons = flat(x.s.tree).filter(n => n.type === "button" && n.props?.className?.startsWith("reason-chip"));
+    const selected = reasons.find(n => n.props.className.includes("is-active"));
+    assert.ok(selected);
+    assert.equal(selected.props["aria-pressed"], true);
+    assert.equal(reasons.filter(n => n.props["aria-pressed"] === false).length, reasons.length - 1);
+  });
+
   await test(`такси ${lang}: при неизвестном исходе отмены старая плата и причины скрыты`, async () => {
     reset();
     h.lang = lang;

@@ -33,7 +33,7 @@ private val YuldashLightColors: ColorScheme = lightColorScheme(
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF0B1F14),
     surfaceVariant = Color(0xFFEDEFEA),
-    onSurfaceVariant = Color(0xFF686F66),
+    onSurfaceVariant = Color(0xFF686E66),
 )
 
 // Тёмная палитра: глубокий зелёно-чёрный фон, мятные акценты, мягкие карточки.

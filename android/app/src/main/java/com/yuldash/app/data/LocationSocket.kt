@@ -1,7 +1,14 @@
 package com.yuldash.app.data
 
 import android.os.SystemClock
-import kotlinx.coroutines.runBlocking
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -36,6 +43,7 @@ class LocationSocket(
     private val mayPublish: () -> Boolean = { true },
     private val ownerSession: Long = ApiClient.queueSessionGeneration(),
     private val onQuality: (seq: Int, accepted: Boolean, connection: Long) -> Unit = { _, _, _ -> },
+    private val refreshDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     data class Peer(
         val role: String,
@@ -72,6 +80,11 @@ class LocationSocket(
         private val client: OkHttpClient by lazy {
             OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
         }
+        private val refreshScope = CoroutineScope(
+            SupervisorJob() + CoroutineExceptionHandler { _, error ->
+                Log.w("LocationSocket", "Reconnect callback failed: ${error.javaClass.simpleName}")
+            },
+        )
         private val scheduler: ScheduledExecutorService by lazy {
             Executors.newSingleThreadScheduledExecutor { r ->
                 Thread(r, "loc-ws-reconnect").apply { isDaemon = true }
@@ -244,16 +257,19 @@ class LocationSocket(
         val connection = generation
         scheduleTask(Runnable {
             if (closed || generation != connection) return@Runnable
-            // Сеть — вне замка: обновление ключа может идти секунды.
-            val failure = runCatching { runBlocking { refreshToken(rejected, ownerSession) } }
-                .getOrElse { Result.failure<Unit>(it) }.exceptionOrNull()
-            synchronized(this) {
-                if (closed || generation != connection) return@Runnable
-                val fresh = currentToken()
-                when {
-                    fresh != null && fresh != rejected -> { rejectedToken = null; openSocket() }
-                    fresh == null || (failure is ApiException && failure.status in setOf(401, 403)) -> terminate()
-                    else -> awaitFreshToken()
+            // Обновление ждёт сеть в корутине, оставляя общий таймер свободным.
+            refreshScope.launch(refreshDispatcher) {
+                if (closed || generation != connection) return@launch
+                val failure = runCatching { refreshToken(rejected, ownerSession).getOrThrow() }.exceptionOrNull()
+                if (failure is CancellationException) throw failure
+                synchronized(this@LocationSocket) {
+                    if (closed || generation != connection) return@launch
+                    val fresh = currentToken()
+                    when {
+                        fresh != null && fresh != rejected -> { rejectedToken = null; openSocket() }
+                        fresh == null || (failure is ApiException && failure.status in setOf(401, 403)) -> terminate()
+                        else -> awaitFreshToken()
+                    }
                 }
             }
         }, delay, TimeUnit.SECONDS)

@@ -25,13 +25,14 @@ const ROWS = [
   { booking_id: 5, passenger_id: 15, passenger_name: "Ждущий", passenger_rating: null, route: "Уфа → Сибай", status: "pending", my_stars: 0 },
 ];
 
-async function open(lang, rows = ROWS) {
+async function open(lang, rows = ROWS, overrides = {}) {
   const DriverPassengers = await bundleComponent("src/components/DriverPassengers.tsx", {
     mocks: {
       "/i18n/lang": langMock(lang),
       "/api/bookings": `export const answerMeetingPoint=async()=>({});export const fetchDriverBookings=async()=>globalThis.__dpRows;export const markNoShow=async()=>({});export const markArriving=async()=>({});export const rateBooking=async()=>({});`,
       "/utils/useDriverStages": `export const useDriverStages=()=>({ready:true,busy:false,pending:[]});`,
-      "/api/client": `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>"fixture"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
+      "/api/client": `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}} export const getSessionGeneration=()=>globalThis.__arrivalAction?.session ?? "fixture"; export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
+      ...overrides,
     },
   });
   globalThis.__dpRows = rows;
@@ -112,6 +113,116 @@ for (const lang of ["ru", "ba"]) {
     assert.equal(rowOf(tree, 5), undefined, "ждущая — в «Ждут твоего ответа» выше, не здесь");
     assert.ok(!text(tree).includes("Отменивший") && !text(tree).includes("Ждущий"));
   });
+
+  await t.test(`${lang}: после окончания срока имени попутчика видно имя бронировавшего`, async () => {
+    const bookedBy = "Имя бронировавшего";
+    const travelerName = "Имя попутчика";
+    const deadline = 1500;
+    let now = 1000;
+    let expire;
+    globalThis.__passengerNameClock = {
+      performance: { now: () => now },
+      document: { addEventListener() {}, removeEventListener() {} },
+      setTimeout: (callback) => { expire = callback; return 1; },
+      clearTimeout: () => {},
+    };
+    const { h, tree } = await open(lang, [{
+      ...ROWS[0], passenger_name: bookedBy, traveler_name: travelerName, travelerNameDeadline: deadline,
+    }]);
+    try {
+      const row = rowOf(tree, 1);
+      assert.ok(row);
+      const traveler = ofType(row, "BookingTraveler")[0];
+      assert.ok(traveler);
+      const Traveler = await bundleComponent("src/components/BookingTraveler.tsx", {
+        exportName: "BookingTraveler",
+        mocks: { "/i18n/lang": langMock(lang) },
+        define: Object.fromEntries(["performance", "document", "setTimeout", "clearTimeout"]
+          .map((key) => [key, `globalThis.__passengerNameClock.${key}`])),
+      });
+      const label = mount(Traveler, traveler.props);
+      try {
+        const fresh = text(label.render());
+        assert.ok(fresh.includes(travelerName) && fresh.includes(bookedBy));
+        assert.ok(!text(row).includes(bookedBy), "имя владельца не должно дублироваться до истечения срока");
+        assert.equal(typeof expire, "function");
+        now = deadline;
+        expire();
+        const expired = text(await label.settle());
+        assert.equal(expired.includes(travelerName), false);
+        assert.equal(expired, bookedBy, "после истечения срока остаётся доступное имя владельца брони");
+      } finally {
+        label.unmount();
+      }
+    } finally {
+      h.unmount();
+      delete globalThis.__passengerNameClock;
+    }
+  });
+}
+
+for (const [outcome, label] of [["accepted", "успех"], ["conflict", "конфликт"]]) {
+  for (const state of ["список открыт", "список закрыт", "аккаунт сменился"]) for (const withTicket of [false, true]) {
+    await t.test(`«Подъезжаю» — ${label}, ${state}, билет ${withTicket ? "есть" : "отсутствует"}`, async () => {
+      let finish;
+      const fixture = globalThis.__arrivalAction = {
+        request: new Promise((resolve) => { finish = resolve; }),
+        reads: 0,
+        writes: 0,
+        ticket: withTicket ? {} : null,
+        finished: [],
+        outcome,
+      };
+      const { h, tree } = await open("ru", [ROWS[0]], {
+        "/api/bookings": `
+          import { ApiError } from "/api/client";
+          export const answerMeetingPoint = async () => ({});
+          export const rateBooking = async () => ({});
+          export const markNoShow = async () => ({});
+          export const fetchDriverBookings = async () => {
+            globalThis.__arrivalAction.reads++;
+            return globalThis.__dpRows;
+          };
+          export const markArriving = async () => {
+            const fixture = globalThis.__arrivalAction;
+            fixture.writes++;
+            await fixture.request;
+            if (fixture.outcome === "conflict") throw new ApiError(409, "local conflict");
+            return {};
+          };`,
+        "/utils/driverActions": `
+          export const beginDriverClick = () => globalThis.__arrivalAction.ticket;
+          export const finishDriverClick = (ticket, ok) => {
+            if (ticket) globalThis.__arrivalAction.finished.push([ticket, ok]);
+          };`,
+      });
+      let mounted = true;
+      try {
+        const initialReads = fixture.reads;
+        assert.equal(initialReads, 1);
+        const noShow = ofType(rowOf(tree, 1), "DriverNoShow")[0];
+        assert.ok(noShow);
+        noShow.props.onArriving();
+        noShow.props.onArriving();
+        assert.equal(fixture.writes, 1);
+        if (state === "список закрыт") {
+          h.unmount();
+          mounted = false;
+        }
+        if (state === "аккаунт сменился") fixture.session = "other account";
+
+        finish();
+        await new Promise(setImmediate);
+
+        assert.equal(fixture.reads, initialReads + (state === "список открыт" ? 1 : 0));
+        const accepted = state === "список открыт" && outcome === "accepted";
+        assert.deepEqual(fixture.finished, withTicket ? [[fixture.ticket, accepted]] : []);
+      } finally {
+        if (mounted) h.unmount();
+        delete globalThis.__arrivalAction;
+      }
+    });
+  }
 }
 
 // После выхода из завершённой поездки пассажир возвращается к своему чеку из истории.

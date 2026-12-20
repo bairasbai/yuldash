@@ -13,6 +13,7 @@ import json
 
 import fakeredis
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from app import instant_service as isv
@@ -161,6 +162,29 @@ def test_price_complaint_works_without_an_order(client, user_factory):
     assert row.price == 450 and row.order_id is None
     assert row.reason == "expensive_for_distance"
     assert json.loads(row.breakdown_json)["pickup_fee"] == 190
+
+
+def test_price_complaint_reports_a_failed_write(client, user_factory, monkeypatch):
+    pax = user_factory("FailedComplainPax")
+    original_commit = Session.commit
+
+    def fail_complaint_commit(session):
+        if any(isinstance(row, PriceComplaint) for row in session.new):
+            raise SQLAlchemyError("synthetic write failure")
+        return original_commit(session)
+
+    monkeypatch.setattr(Session, "commit", fail_complaint_commit)
+    response = client.post("/instant/price-complaint", headers=pax["auth"], json={
+        "price": 450,
+        "reason": "other",
+    })
+
+    assert response.status_code == 503, response.text
+    detail = response.json()["detail"]
+    assert detail["ru"] and detail["ba"]
+    with Session(engine) as session:
+        row = session.exec(select(PriceComplaint).where(PriceComplaint.user_id == pax["id"])).first()
+    assert row is None
 
 
 def test_complaint_keeps_no_coordinates(client, user_factory):

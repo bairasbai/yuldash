@@ -1,9 +1,11 @@
 import { useLang } from "../i18n/lang";
 import { IconCheck } from "./Icons";
 
-/** Тот же индекс шага, что taxiProgressIndex в Android MobilityUi.kt. */
-export function taxiProgressIndex(status: string): number {
+/** Индексы этапов поездки соответствуют Android MobilityUi.kt. */
+export function taxiProgressIndex(status: string): number | null {
   switch (status) {
+    case "accepted":
+      return 0;
     case "arriving":
       return 1;
     case "onboard":
@@ -11,13 +13,16 @@ export function taxiProgressIndex(status: string): number {
     case "done":
       return 3;
     default:
-      return 0;
+      return null;
   }
 }
 
 /** Индекс шага доставки — courierProgressIndex в Android MobilityUi.kt. */
-export function courierProgressIndex(status: string): number {
+export function courierProgressIndex(status: string): number | null {
   switch (status) {
+    case "created":
+    case "accepted":
+      return 0;
     case "in_transit":
     case "returning":
       return 1;
@@ -25,7 +30,7 @@ export function courierProgressIndex(status: string): number {
     case "returned":
       return 2;
     default:
-      return 0;
+      return null;
   }
 }
 
@@ -34,10 +39,12 @@ export function courierProgressIndex(status: string): number {
  * точка текущего шага 18, пройденные 14 с галочкой; акцент — жёлтый такси или зелёный курьера.
  */
 export function ProgressRail({
+  label,
   labels,
   current,
   accent = "taxi",
 }: {
+  label: string;
   labels: string[];
   current: number;
   accent?: "taxi" | "courier";
@@ -46,6 +53,7 @@ export function ProgressRail({
     <div
       className={"progress-rail progress-rail--" + accent}
       role="progressbar"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={labels.length - 1}
       aria-valuenow={current}
@@ -74,22 +82,35 @@ export function ProgressRail({
 /** Рельса поездки такси: «Едет · На месте · В пути · Готово» (Android TaxiTripProgress). */
 export default function TaxiTripProgress({ status, accent = "taxi" }: { status: string; accent?: "taxi" | "courier" }) {
   const { appText } = useLang();
+  const current = taxiProgressIndex(status);
+  if (current === null) {
+    return <p className="progress-rail__label">{appText("Статус неизвестен", "Статус билдәһеҙ")}</p>;
+  }
   const labels = [
     appText("Едет", "Килә"),
     appText("На месте", "Урында"),
     appText("В пути", "Юлда"),
     appText("Готово", "Әҙер"),
   ];
-  return <ProgressRail labels={labels} current={taxiProgressIndex(status)} accent={accent} />;
+  return (
+    <ProgressRail label={appText("Этап поездки", "Сәфәр этабы")}
+      labels={labels} current={current} accent={accent} />
+  );
 }
 
 /** Рельса доставки: «Забрать · В пути · Вручить»; при возврате подписи меняются (Android CourierDeliveryProgress). */
 export function CourierDeliveryProgress({ status }: { status: string }) {
   const { appText } = useLang();
+  const current = courierProgressIndex(status);
+  if (current === null) return null;
   const labels = [
     appText("Забрать", "Алыу"),
     status === "returning" ? appText("Возврат", "Кире илтеү") : appText("В пути", "Юлда"),
-    status === "returned" ? appText("Возвращено", "Кире бирелде") : appText("Вручить", "Тапшырыу"),
+    status === "returned" ? appText("Возвращено", "Кире бирелде")
+      : status === "delivered" ? appText("Вручено", "Тапшырылды") : appText("Вручить", "Тапшырыу"),
   ];
-  return <ProgressRail labels={labels} current={courierProgressIndex(status)} accent="courier" />;
+  return (
+    <ProgressRail label={appText("Этап доставки", "Илтеү этабы")}
+      labels={labels} current={current} accent="courier" />
+  );
 }

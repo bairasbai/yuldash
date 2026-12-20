@@ -1,6 +1,9 @@
 package com.yuldash.app.data
 
 import android.app.Application
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -21,7 +24,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
+import kotlin.coroutines.CoroutineContext
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -141,7 +146,11 @@ class LocationSocketLifecycleTest {
     }
 
     /** Канал с подставным ключом и обновлением — как ApiClient, но без сети. */
-    private fun tokenSocket(key: AtomicReference<String?>, refresh: suspend (String) -> Result<Unit>): LocationSocket {
+    private fun tokenSocket(
+        key: AtomicReference<String?>,
+        dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        refresh: suspend (String) -> Result<Unit>,
+    ): LocationSocket {
         socket.close()
         return LocationSocket(
             bookingId = 42,
@@ -154,6 +163,7 @@ class LocationSocketLifecycleTest {
             },
             currentToken = { key.get() },
             refreshToken = { token, _ -> refresh(token) },
+            refreshDispatcher = dispatcher,
         ).also { socket = it }
     }
 
@@ -290,6 +300,85 @@ class LocationSocketLifecycleTest {
         factory.latest.serverClose(1008, "Invalid token")
         networkReturned()
         assertEquals(1, factory.connections.size)
+    }
+
+    @Test
+    fun oneSocketRefreshingDoesNotHoldAnotherReconnectTimer() {
+        val key = AtomicReference<String?>("old")
+        val refreshStarted = CountDownLatch(1)
+        val releaseRefresh = CompletableDeferred<Unit>()
+        tokenSocket(key) {
+            refreshStarted.countDown()
+            releaseRefresh.await()
+            key.set("fresh")
+            Result.success(Unit)
+        }
+
+        val secondFactory = ControlledFactory()
+        val second = LocationSocket(
+            bookingId = 43,
+            onPeer = {},
+            socketFactory = secondFactory,
+            scheduleTask = { task, _, _ -> scheduled.addLast(task) },
+        )
+        val timer = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "location-test-timer").apply { isDaemon = true }
+        }
+        try {
+            socket.connect()
+            factory.latest.open()
+            factory.latest.serverClose(1008, "Token revoked")
+            second.connect()
+            secondFactory.latest.open()
+            secondFactory.latest.listener.onFailure(secondFactory.latest, IOException("offline"), null)
+            val refreshTask = scheduled.removeFirst()
+            val reconnectTask = scheduled.removeFirst()
+
+            timer.submit(refreshTask)
+            assertTrue("The first socket reached its refresh", refreshStarted.await(5, TimeUnit.SECONDS))
+            timer.submit(reconnectTask).get(3, TimeUnit.SECONDS)
+            assertEquals("The other socket reconnects before the refresh finishes", 2, secondFactory.connections.size)
+
+            socket.close()
+            releaseRefresh.complete(Unit)
+            assertEquals("The admitted refresh can finish after close", "fresh", key.get())
+            assertEquals("A closed socket ignores a completed refresh", 1, factory.connections.size)
+            assertEquals(0, terminated)
+            assertTrue(scheduled.isEmpty())
+        } finally {
+            socket.close()
+            second.close()
+            releaseRefresh.complete(Unit)
+            timer.shutdown()
+            assertTrue("The test timer stopped", timer.awaitTermination(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun closingBeforeTheRefreshCoroutineRunsSkipsTheRefresh() {
+        val ready = ArrayDeque<Runnable>()
+        val dispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                ready.addLast(block)
+            }
+        }
+        var refreshes = 0
+        tokenSocket(AtomicReference<String?>("old"), dispatcher) {
+            refreshes++
+            Result.success(Unit)
+        }
+        socket.connect()
+        factory.latest.open()
+        factory.latest.serverClose(1008, "Token revoked")
+        scheduled.removeFirst().run()
+        assertEquals(1, ready.size)
+
+        socket.close()
+        ready.removeFirst().run()
+        assertEquals(0, refreshes)
+        assertEquals(1, factory.connections.size)
+        assertEquals(0, terminated)
+        assertTrue(scheduled.isEmpty())
     }
 
     @Test

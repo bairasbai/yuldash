@@ -2,11 +2,18 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-const h=globalThis.__offlineMeasure={online:false,back:false,banner:null,state:0,layout:null,observer:null};
+const h=globalThis.__offlineMeasure={online:false,back:false,banner:null,state:0,layout:null,observer:null,effect:null,listeners:new Map(),timers:new Map()};
+let nextTimer=0;
+globalThis.window={
+  addEventListener(type, handler){h.listeners.set(type,handler);},
+  removeEventListener(type, handler){if(h.listeners.get(type)===handler)h.listeners.delete(type);},
+  setTimeout(fn, delay){const id=++nextTimer;h.timers.set(id,{fn,delay});return id;},
+  clearTimeout(id){h.timers.delete(id);},
+};
 Object.defineProperty(globalThis,'navigator',{value:{get onLine(){return h.online;}},configurable:true});
 globalThis.ResizeObserver=class {constructor(cb){this.cb=cb;this.disconnected=false;h.observer=this;}observe(el){this.observed=el;}disconnect(){this.disconnected=true;}};
 const mocks={
-  'react':`export const useEffect=()=>{};export const useLayoutEffect=f=>{globalThis.__offlineMeasure.layout=f;};export const useRef=()=>({current:globalThis.__offlineMeasure.banner});export const useState=f=>{const h=globalThis.__offlineMeasure;return [h.state++===0?(typeof f==='function'?f():f):h.back,()=>{}];};`,
+  'react':`export const useEffect=f=>{globalThis.__offlineMeasure.effect=f;};export const useLayoutEffect=f=>{globalThis.__offlineMeasure.layout=f;};export const useRef=()=>({current:globalThis.__offlineMeasure.banner});export const useState=f=>{const h=globalThis.__offlineMeasure;const field=h.state++===0?'online':'back';return [field==='online'?(typeof f==='function'?f():f):h.back,value=>h[field]=value];};`,
   'react/jsx-runtime':`export const jsx=(type,props)=>({type,props}),jsxs=jsx;`,
   lang:`export const useLang=()=>({appText:(ru)=>ru});`,
 };
@@ -27,4 +34,37 @@ check('unmount disconnects observer and removes offset',()=>{const v=mount();con
 check('hidden online banner reserves no space',()=>{const v=mount({online:true,present:false});assert.equal(v.tree,null);assert.equal(v.values.size,0);assert.equal(h.observer,null);});
 check('connection confirmation reserves and releases its height',()=>{const v=mount({online:true,back:true,height:35});assert.equal(v.values.get('--offline-banner-height'),'35px');v.cleanup();assert.equal(v.values.size,0);});
 check('detached banner creates no observer',()=>{const v=mount({parent:false});assert.equal(v.values.size,0);assert.equal(h.observer,null);});
+check('new recovery lasts 2200ms after going offline again',()=>{
+  mount();
+  const dispose=h.effect();
+  try {
+    h.listeners.get('online')();
+    const first=[...h.timers.values()][0];
+    assert.equal(first.delay,2200);
+    h.listeners.get('offline')();
+    assert.equal(h.back,false);
+    assert.equal(h.timers.size,0);
+    h.listeners.get('online')();
+    const second=[...h.timers.values()][0];
+    assert.equal(second.delay,2200);
+    first.fn();
+    assert.equal(h.back,true);
+    second.fn();
+    assert.equal(h.back,false);
+  } finally {dispose();h.timers.clear();}
+});
+check('repeated online supersedes its timer and unmount removes the active timer and listeners',()=>{
+  mount();
+  const dispose=h.effect();
+  h.listeners.get('online')();
+  const first=[...h.timers.values()][0];
+  h.listeners.get('online')();
+  assert.equal(h.timers.size,1);
+  assert(![...h.timers.values()].includes(first));
+  first.fn();
+  assert.equal(h.back,true);
+  dispose();
+  assert.equal(h.timers.size,0);
+  assert.equal(h.listeners.size,0);
+});
 console.log(`${count} cases, ${failures} failures`);process.exitCode=failures?1:0;

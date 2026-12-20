@@ -158,7 +158,7 @@ function SwitchesForSession({ generation }: { generation: string }) {
       <SubHeader title={appText("Выключатели", "Күсергестәр")} onBack={() => navigate("/admin")} />
       <div className="alist">
         {saveError && <p className="auth__error" role="alert">{saveError}</p>}
-        {state.phase === "loading" && <div role="status"><ListedLoading /></div>}
+        {state.phase === "loading" && <div><ListedLoading /></div>}
         {state.phase === "error" && <ListedError message={state.message} onRetry={() => reload((prev) => prev + 1)} />}
         {state.phase === "ready" && options.length === 0 && (
           <>

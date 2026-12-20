@@ -10,9 +10,9 @@
     пальца по карте, поэтому один и тот же маршрут одного человека внутри окна
     `funnel_view_dedupe_min` считается за ОДИН просмотр. Иначе метрика мерила бы не интерес
     людей, а нервность пальца.
-  • **Заказ** — создание заказа человеком, который смотрел цену не дальше чем
-    `funnel_attribution_min` назад. Так конверсия не может превысить 100%, а заказ «вслепую»
-    (повтор из истории) не приписывается просмотру, которого не было.
+  • **Заказ** погашает один ещё не использованный просмотр того же человека и вида услуги
+    в пределах окна атрибуции. Заказ зачисляется в день просмотра. Если подходящего
+    просмотра нет, заказ в конверсию не входит.
 
 Где живёт. Только Redis, только счётчики: два числа на день плюс короткие метки. Ни строки
 в БД, ни таблицы, которая растёт вечно. Redis нет или упал — метрика молча нулевая, заказ и
@@ -23,17 +23,22 @@
 """
 import hashlib
 import logging
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Optional
+from uuid import uuid4
+
+from redis.exceptions import WatchError
 
 from .config import settings
-from .timeutil import local_date, utcnow
+from .timeutil import client_dt_to_utc, local_date, utcnow
 
 log = logging.getLogger("uvicorn.error")
 
 # Счётчики дня живут месяц: этого хватает, чтобы увидеть тренд и последствия правки цены,
 # и при этом Redis не превращается в архив.
 _DAY_TTL_SEC = 86400 * 31
+_REDIS_WRITE_ATTEMPTS = 4
+_ATTRIBUTION_RECEIPT_TTL = 120
 
 
 def _day(now=None) -> str:
@@ -62,46 +67,86 @@ def _route_token(frm: tuple, to: tuple) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:12]
 
 
-def note_price_view(r, user_id: int, frm: tuple, to: tuple, now=None, kind: str = TAXI) -> bool:
-    """Человек посмотрел цену. True — просмотр НОВЫЙ (учли), False — тот же маршрут в окне.
+def _pending_views_key(user_id: int, kind: str) -> str:
+    # Старая метка не содержит дня просмотра. Она истечёт по прежнему TTL.
+    return f"funnel:eye:v2:{kind}:{user_id}"
 
-    Никогда не бросает: статистика не имеет права уронить расчёт цены.
-    """
+
+def note_price_view(r, user_id: int, frm: tuple, to: tuple, now=None, kind: str = TAXI) -> bool:
+    """Учесть новый просмотр вместе с меткой, которую сможет погасить заказ."""
     if r is None:
         return False
-    now = now or utcnow()
+    now = client_dt_to_utc(now, naive_means="utc") or utcnow()
     try:
         seen = f"funnel:seen:{kind}:{user_id}:{_route_token(frm, to)}"
-        window = max(int(settings.funnel_view_dedupe_min), 1) * 60
-        if not r.set(seen, "1", nx=True, ex=window):
-            return False                       # тот же маршрут в окне — это одно намерение
+        dedupe_seconds = max(int(settings.funnel_view_dedupe_min), 1) * 60
+        attribution_seconds = max(int(settings.funnel_attribution_min), 1) * 60
+        timestamp = now.replace(tzinfo=timezone.utc).timestamp()
         day = _day(now)
-        r.incr(_views_key(day, kind))
-        r.expire(_views_key(day, kind), _DAY_TTL_SEC)
-        # Метка «этот человек только что видел цену» — по ней заказ попадёт в воронку.
-        # Живёт дольше окна склейки: посмотрел, дошёл до подъезда, заказал через полчаса.
-        r.set(f"funnel:eye:{kind}:{user_id}", "1",
-              ex=max(int(settings.funnel_attribution_min), 1) * 60)
-        return True
+        views = _views_key(day, kind)
+        pending = _pending_views_key(user_id, kind)
+        credit = f"{day}:{timestamp}:{uuid4().hex}"
+        for attempt in range(_REDIS_WRITE_ATTEMPTS):
+            try:
+                with r.pipeline() as pipe:
+                    pipe.watch(seen, pending)
+                    if attempt and pipe.zscore(pending, credit) is not None:
+                        return True
+                    if pipe.exists(seen):
+                        return False
+                    pending_ttl = max(attribution_seconds, pipe.ttl(pending))
+                    pipe.multi()
+                    pipe.set(seen, "1", ex=dedupe_seconds)
+                    pipe.incr(views)
+                    pipe.expire(views, _DAY_TTL_SEC)
+                    pipe.zremrangebyscore(pending, "-inf", timestamp)
+                    pipe.zadd(pending, {credit: timestamp + attribution_seconds})
+                    pipe.expire(pending, pending_ttl)
+                    pipe.execute()
+                    return True
+            except WatchError:
+                continue
     except Exception:  # noqa: BLE001 — метрика не важнее заказа
         log.warning("[FUNNEL] не удалось записать просмотр цены")
-        return False
+    return False
 
 
 def note_order(r, user_id: int, now=None, kind: str = TAXI) -> bool:
-    """Человек заказал. True — заказ засчитан в воронку (перед ним был просмотр цены)."""
+    """Засчитать за день просмотра с ближайшим сроком окончания."""
     if r is None:
         return False
+    now = client_dt_to_utc(now, naive_means="utc") or utcnow()
     try:
-        if not r.get(f"funnel:eye:{kind}:{user_id}"):
-            return False                       # заказал, не глядя на цену — не наша воронка
-        day = _day(now or utcnow())
-        r.incr(_orders_key(day, kind))
-        r.expire(_orders_key(day, kind), _DAY_TTL_SEC)
-        return True
+        timestamp = now.replace(tzinfo=timezone.utc).timestamp()
+        pending = _pending_views_key(user_id, kind)
+        # При потере ответа Redis повтор той же операции не погасит второй просмотр.
+        receipt = f"funnel:attributed:v2:{uuid4().hex}"
+        for attempt in range(_REDIS_WRITE_ATTEMPTS):
+            try:
+                with r.pipeline() as pipe:
+                    pipe.watch(pending)
+                    if attempt and pipe.exists(receipt):
+                        return True
+                    for credit in pipe.zrangebyscore(pending, f"({timestamp}", "+inf"):
+                        key = credit.decode("ascii") if isinstance(credit, bytes) else credit
+                        day, viewed_at, _ = key.split(":", 2)
+                        if float(viewed_at) <= timestamp:
+                            break
+                    else:
+                        return False
+                    orders = _orders_key(day, kind)
+                    pipe.multi()
+                    pipe.zrem(pending, credit)
+                    pipe.incr(orders)
+                    pipe.expire(orders, _DAY_TTL_SEC)
+                    pipe.set(receipt, "1", ex=_ATTRIBUTION_RECEIPT_TTL)
+                    pipe.execute()
+                    return True
+            except WatchError:
+                continue
     except Exception:  # noqa: BLE001
         log.warning("[FUNNEL] не удалось записать заказ в воронку")
-        return False
+    return False
 
 
 def _percent(orders: int, views: int) -> Optional[float]:
@@ -122,11 +167,13 @@ def stats(r, days: Optional[int] = None, now=None, kind: str = TAXI) -> dict:
         return _pack(empty, days)
     rows = []
     try:
-        for i in range(days):
-            day = (today - timedelta(days=i)).isoformat()
-            views = int(r.get(_views_key(day, kind)) or 0)
-            orders = int(r.get(_orders_key(day, kind)) or 0)
-            rows.append({"day": day, "views": views, "orders": orders})
+        keys = [key for row in empty for key in (_views_key(row["day"], kind), _orders_key(row["day"], kind))]
+        values = r.mget(keys)
+        for row, views_raw, orders_raw in zip(empty, values[::2], values[1::2], strict=True):
+            views = max(0, int(views_raw or 0))
+            # Исторические агрегаты не показывают, какому просмотру принадлежал лишний заказ.
+            orders = min(views, max(0, int(orders_raw or 0)))
+            rows.append({"day": row["day"], "views": views, "orders": orders})
     except Exception:  # noqa: BLE001 — панель админа не должна падать из-за Redis
         return _pack(empty, days)
     return _pack(rows, days)
