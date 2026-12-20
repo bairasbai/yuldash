@@ -183,6 +183,56 @@ class TaxiLineServiceTest {
     }
 
     @Test
+    fun `отзыв точного разрешения перед HTTP отправкой блокирует свежую точку`() = runBlocking {
+        val measured = android.os.SystemClock.elapsedRealtimeNanos()
+        val permissions = shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        val previousTrace = ApiClient.testTrace
+        permissions.grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        assertTrue(app.canSendTaxiPresence(measured))
+        ApiClient.testTrace = { event ->
+            if (event == "вошли в вызов POST /instant/presence") {
+                permissions.denyPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+        }
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        try {
+            val denied = ApiClient.instantPresence(52.5911, 58.3178) { app.canSendTaxiPresence(measured) }
+            assertTrue(denied.isFailure)
+            assertEquals(null, server.takeRequest(300, TimeUnit.MILLISECONDS))
+            assertEquals(false, app.canSendTaxiPresence(measured))
+
+            ApiClient.testTrace = previousTrace
+            permissions.grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            val nextMeasured = android.os.SystemClock.elapsedRealtimeNanos()
+            val allowed = ApiClient.instantPresence(52.5912, 58.3179) { app.canSendTaxiPresence(nextMeasured) }
+            assertEquals(true, allowed.getOrThrow())
+            val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            assertTrue(request.path?.endsWith("/instant/presence") == true)
+            assertEquals(52.5912, org.json.JSONObject(request.body.readUtf8()).getDouble("lat"), 0.0)
+        } finally {
+            ApiClient.testTrace = previousTrace
+        }
+    }
+
+    @Test
+    fun `отзыв разрешения после допуска запроса исключает координаты из тела`() = runBlocking {
+        val permissions = shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        val measured = android.os.SystemClock.elapsedRealtimeNanos()
+        var attempts = 0
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+
+        val response = ApiClient.instantPresence(52.5911, 58.3178) {
+            if (++attempts == 2) permissions.denyPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            app.canSendTaxiPresence(measured)
+        }
+
+        assertEquals("Проверка выполняется перед запросом и перед записью тела", 2, attempts)
+        assertTrue(response.isFailure)
+        val received = server.takeRequest(300, TimeUnit.MILLISECONDS)
+        assertTrue("HTTP не должен получить координаты", received == null || received.bodySize == 0L)
+    }
+
+    @Test
     fun `остановка смены глушит опросы`() {
         val svc = service()
         svc.onStartCommand(intent(), 0, 1)
