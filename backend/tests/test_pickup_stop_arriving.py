@@ -778,7 +778,8 @@ def test_direct_stop_location_frame_has_remaining_visibility_only_inside_window(
     location_window_clock(opens - timedelta(seconds=1))
     path = f"/ws/trip/{bid}/location"
     with client.websocket_connect(path) as ear, client.websocket_connect(path) as mouth:
-        ear.send_json({"type": "auth", "token": pax["token"]})
+        ear.send_json({"type": "auth", "token": pax["token"], "location_clock": True})
+        assert ear.receive_json() == {"type": "location_clock", "server_at_ms": int(location._wall() * 1000)}
         assert registered.wait(3), "пассажир не зарегистрировался в канале этой брони"
         mouth.send_json({"type": "auth", "token": drv["token"]})
 
@@ -790,6 +791,7 @@ def test_direct_stop_location_frame_has_remaining_visibility_only_inside_window(
         assert sent == []
 
         location_window_clock(closes - timedelta(seconds=2))
+        expected_deadline_ms = int((location._wall() + 2) * 1000)
         trip_wake.poke(bid)
         send(2)
         assert sent == [2]
@@ -802,6 +804,7 @@ def test_direct_stop_location_frame_has_remaining_visibility_only_inside_window(
         assert sent == [2]
         remaining = got.get("visible_for_ms")
         assert type(remaining) is int and remaining == 2_000, got
+        assert got["visible_until_ms"] == expected_deadline_ms
 
 
 def test_fallback_stop_location_frame_refreshes_visibility_for_the_same_point(
@@ -834,6 +837,7 @@ def test_fallback_stop_location_frame_refreshes_visibility_for_the_same_point(
         assert isinstance(first["ts"], int)
         remaining = first.get("visible_for_ms")
         assert type(remaining) is int and remaining == 2_000, first
+        assert first["visible_until_ms"] == int((location._wall() + 2) * 1000)
 
         sent.clear()
         arriving = _arriving(client, drv, b)
@@ -846,6 +850,7 @@ def test_fallback_stop_location_frame_refreshes_visibility_for_the_same_point(
         assert (refreshed["ts"], refreshed["lat"], refreshed["lng"]) == (first["ts"], *NEAR_URGAZA)
         remaining = refreshed.get("visible_for_ms")
         assert type(remaining) is int and remaining == int((extended_close - now).total_seconds() * 1000), refreshed
+        assert refreshed["visible_until_ms"] > first["visible_until_ms"]
 
 
 def test_passenger_b_step_respects_her_rules(client, user_factory, redis_on):

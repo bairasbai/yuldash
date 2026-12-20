@@ -103,11 +103,17 @@ class LocationSocket(
         ws = socketFactory.newWebSocket(
             Request.Builder().url(url).build(),
             object : WebSocketListener() {
+                private var authSentAtElapsedMs: Long? = null
+                private var serverClockOffsetMs: Long? = null
+
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     synchronized(this@LocationSocket) {
                         if (closed || generation != connection) return
                         if (!ApiClient.isCurrentSession(ownerSession) || !mayPublish()) { terminate(); return }
-                        webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
+                        authSentAtElapsedMs = SystemClock.elapsedRealtime()
+                        webSocket.send(
+                            JSONObject().put("type", "auth").put("token", token).put("location_clock", true).toString(),
+                        )
                         authed = true
                         authedAt = System.currentTimeMillis()
                         attempt = 0
@@ -119,16 +125,32 @@ class LocationSocket(
                         if (closed || generation != connection) return
                         runCatching {
                             val o = JSONObject(text)
-                            if (o.optString("type") == "loc") {
-                                val expiresAt = if (o.has("visible_for_ms")) {
+                            val type = o.optString("type")
+                            if (type == "location_clock") {
+                                val sentAt = authSentAtElapsedMs ?: return
+                                val serverAt = o.optLong("server_at_ms", -1)
+                                if (serverAt >= sentAt) {
+                                    // Сервер ответил после отправки запроса. Отсчёт от этой отправки
+                                    // даёт верхнюю оценку времени сервера и не продлевает окно из-за задержки.
+                                    serverClockOffsetMs = serverAt - sentAt
+                                    authSentAtElapsedMs = null
+                                }
+                            } else if (type == "loc") {
+                                val receivedAt = SystemClock.elapsedRealtime()
+                                val expiresAt = if (o.has("visible_for_ms") || o.has("visible_until_ms")) {
                                     val remaining = when (val value = o.opt("visible_for_ms")) {
                                         is Int -> value.toLong()
                                         is Long -> value
                                         else -> return
                                     }
-                                    val receivedAt = SystemClock.elapsedRealtime()
                                     if (remaining !in 0L..(Long.MAX_VALUE - receivedAt)) return
-                                    receivedAt + remaining
+                                    val byRemaining = receivedAt + remaining
+                                    if (o.has("visible_until_ms")) {
+                                        val serverUntil = o.optLong("visible_until_ms", -1)
+                                        val offset = serverClockOffsetMs
+                                        if (serverUntil < 0L || offset == null) receivedAt
+                                        else minOf(byRemaining, serverUntil - offset)
+                                    } else byRemaining
                                 } else null
                                 softAttempt = 0
                                 tokenAttempt = 0
@@ -142,7 +164,7 @@ class LocationSocket(
                                         expiresAtElapsedMs = expiresAt,
                                     )
                                 )
-                            } else if (o.optString("type") == "location_quality" && isCurrentQualityConnection(connection)) {
+                            } else if (type == "location_quality" && isCurrentQualityConnection(connection)) {
                                 val seq = o.opt("seq") as? Int ?: return
                                 val accepted = o.opt("accepted") as? Boolean ?: return
                                 if (seq > 0 && seq == lastQualitySeq) onQuality(seq, accepted, connection)

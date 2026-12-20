@@ -427,6 +427,7 @@ def _trip_location_frame(пора: _Пора, role: str, lat, lng, bearing, ts) 
         if remaining_ms <= 0:
             return None
         frame["visible_for_ms"] = remaining_ms
+        frame["visible_until_ms"] = int(пора._закрыть_в * 1000)
     return frame
 
 
@@ -437,10 +438,12 @@ async def trip_location(websocket: WebSocket, booking_id: int):
     сервер ретранслирует другому участнику с полем role (driver/passenger)."""
     await websocket.accept()
     token = None
+    wants_clock = False
     try:
         first = json.loads(await websocket.receive_text())
         if first.get("type") == "auth":
             token = first.get("token")
+            wants_clock = first.get("location_clock") is True
     except WebSocketDisconnect:
         return
     except Exception:
@@ -472,6 +475,11 @@ async def trip_location(websocket: WebSocket, booking_id: int):
         initial_undo_id = booking.boarding_undo_request_id if booking.status == BookingStatus.confirmed and booking.boarding_undo_answer is True else None
 
     role = "driver" if user_id == driver_id else "passenger"
+    if wants_clock:
+        try:
+            await websocket.send_json({"type": "location_clock", "server_at_ms": int(_wall() * 1000)})
+        except (WebSocketDisconnect, RuntimeError):
+            return
     # Два ключа-НАПРАВЛЕНИЯ, чтобы НЕ возвращать отправителю его же позицию (эхо → стрелка попутчика
     # мигала бы на своей точке). Каждый слушает свой inbox, шлёт в inbox ДРУГОГО.
     # -bid*2 = inbox водителя (туда шлёт пассажир), -bid*2-1 = inbox пассажира (туда шлёт водитель).
