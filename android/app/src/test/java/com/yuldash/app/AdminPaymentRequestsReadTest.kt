@@ -1,0 +1,327 @@
+package com.yuldash.app
+
+import android.app.Application
+import android.os.Looper
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.core.app.ApplicationProvider
+import com.yuldash.app.data.ApiClient
+import com.yuldash.app.ui.theme.YuldashTheme
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h950dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class AdminPaymentRequestsReadTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val pending = "/admin/payments/pending"
+    private val summary = "/admin/payments/summary"
+    private val debts = "/admin/debts"
+    private val debtError = "Не удалось загрузить долги за такси."
+    private val summaryErrorBa = "Раҫланған донаттарҙы йөкләп булманы."
+    private val noPayments = "Нет заявок на оплату"
+    private val confirm = "Подтвердить"
+    private val snapshotName = "Тестовый долг"
+    private val newName = "Тестовый новый долг"
+    private val paymentName = "Тестовый платёж"
+    private val showScreen = mutableStateOf(true)
+    private val reads = ConcurrentHashMap<String, AtomicInteger>()
+    private val writes = CopyOnWriteArrayList<String>()
+    private val unexpected = CopyOnWriteArrayList<String>()
+    private val logouts = LinkedBlockingQueue<Unit>()
+    private val gates = mutableListOf<CountDownLatch>()
+    private var server: MockWebServer? = null
+    private var entered = false
+
+    private fun json(body: String, status: Int = 200) =
+        MockResponse().setResponseCode(status).setHeader("Content-Type", "application/json").setBody(body)
+
+    private fun failed(status: Int) = json("""{"detail":"Синтетический отказ чтения"}""", status)
+
+    private fun debt(id: Int, name: String, amount: Int = 2300) = json(JSONArray().put(
+        JSONObject().put("debt_id", id).put("driver_id", 41).put("driver_name", name)
+            .put("amount_kop", amount).put("weeks", JSONArray().put("2031-W01")),
+    ).toString())
+
+    private fun payment(id: Int, name: String) =
+        JSONObject().put("payment_id", id).put("payer_name", name).put("purpose", "donate").put("amount", 35)
+
+    private fun payments(vararg rows: JSONObject) =
+        json(JSONObject().put("items", JSONArray(rows.toList())).toString())
+
+    private fun donations() = json("""{"donate":{"count":2,"sum_rub":120},"boost":{"count":0,"sum_rub":0}}""")
+
+    private fun count(path: String): Int = reads[path]?.get() ?: 0
+
+    private fun gate() = CountDownLatch(1).also(gates::add)
+
+    private fun held(gate: CountDownLatch, response: MockResponse) =
+        if (gate.await(12, TimeUnit.SECONDS)) response else failed(504)
+
+    private fun start(
+        language: AppLanguage = AppLanguage.Ru,
+        timeoutMs: Int = 15_000,
+        onWrite: (String) -> MockResponse = { failed(500) },
+        onRead: (String, Int) -> MockResponse,
+    ) {
+        ApiClient.resetForTest()
+        val local = MockWebServer()
+        server = local
+        local.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                if (request.method == "GET" && path in listOf(pending, summary, debts)) {
+                    val ordinal = reads.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
+                    return onRead(path, ordinal)
+                }
+                if (request.method == "POST" && path == "/auth/logout") {
+                    logouts.add(Unit)
+                    return json("{}")
+                }
+                if (request.method == "POST" && (path.startsWith("$pending/") ||
+                        path.startsWith("/admin/payments/") || path.startsWith("$debts/"))) {
+                    writes.add(path)
+                    return onWrite(path)
+                }
+                unexpected.add(request.method.orEmpty() + " " + path)
+                return failed(404)
+            }
+        }
+        local.start(InetAddress.getByName("127.0.0.1"), 0)
+        ApiClient.testBaseUrl = local.url("/").toString().trimEnd('/')
+        ApiClient.testTimeoutMs = timeoutMs
+        ApiClient.init(ApplicationProvider.getApplicationContext())
+        ApiClient.saveToken("synthetic-admin-payments-a")
+        ApiClient.saveRole("admin")
+        entered = true
+        compose.setContent {
+            if (showScreen.value) {
+                CompositionLocalProvider(LocalAppLanguage provides language) {
+                    YuldashTheme { AdminPaymentRequestsScreen(onBack = {}) }
+                }
+            }
+        }
+    }
+
+    @After
+    fun cleanup() {
+        gates.forEach(CountDownLatch::countDown)
+        try {
+            if (entered) {
+                compose.runOnIdle { showScreen.value = false }
+                ApiClient.logout()
+                assertNotNull("Выход пришёл только на собственную заглушку", logouts.poll(5, TimeUnit.SECONDS))
+            }
+            assertTrue("Неожиданные пути: $unexpected", unexpected.isEmpty())
+        } finally {
+            ApiClient.resetForTest()
+            ApiClient.testTimeoutMs = null
+            server?.shutdown()
+        }
+    }
+
+    private fun await(condition: () -> Boolean) = compose.waitUntil(20_000) {
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        condition()
+    }
+
+    private fun hasText(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    private fun waitText(text: String) = await { hasText(text) }
+
+    @Test
+    fun debtHttpFailurePreventsFalseEmptyAndRetryReadsOnlyDebts() {
+        start { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> if (ordinal == 1) failed(500) else debt(17, snapshotName)
+                else -> payments()
+            }
+        }
+        waitText(debtError)
+        waitText("Донаты подтверждённые")
+        await { count(pending) == 1 }
+        compose.onNodeWithText(noPayments).assertDoesNotExist()
+        compose.onNodeWithText("Повторить").performClick()
+        waitText(snapshotName)
+        assertEquals(2, count(debts))
+        assertEquals(1, count(summary))
+        assertEquals(1, count(pending))
+        assertEquals(emptyList<String>(), writes)
+    }
+
+    @Test
+    fun summaryHttp404KeepsSuccessfulDebtAndPaymentAndRetryReadsOnlySummary() {
+        start(AppLanguage.Ba) { path, ordinal ->
+            when (path) {
+                summary -> if (ordinal == 1) failed(404) else donations()
+                debts -> debt(17, snapshotName)
+                else -> payments(payment(19, paymentName))
+            }
+        }
+        waitText(summaryErrorBa)
+        waitText(snapshotName)
+        waitText(paymentName)
+        compose.onNodeWithText("Ҡабатлау").performClick()
+        waitText("Раҫланған донаттар")
+        assertEquals(2, count(summary))
+        assertEquals(1, count(debts))
+        assertEquals(1, count(pending))
+        assertEquals(emptyList<String>(), writes)
+    }
+
+    @Test
+    fun lateDebtFromPreviousSessionCannotReplaceCurrentDebt() {
+        val previous = gate()
+        start { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> if (ordinal == 1) held(previous, debt(17, snapshotName)) else debt(18, newName)
+                else -> payments()
+            }
+        }
+        await { count(debts) == 1 }
+        compose.runOnIdle {
+            ApiClient.logout()
+            ApiClient.saveToken("synthetic-admin-payments-b")
+            ApiClient.saveRole("admin")
+        }
+        assertNotNull(logouts.poll(5, TimeUnit.SECONDS))
+        waitText(newName)
+        previous.countDown()
+        compose.waitForIdle()
+        compose.onNodeWithText(snapshotName).assertDoesNotExist()
+        assertEquals(emptyList<String>(), writes)
+    }
+
+    @Test
+    fun debtTimeoutCanRetryWithoutWriting() {
+        start(timeoutMs = 2_000) { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> if (ordinal == 1) MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                    else debt(17, snapshotName)
+                else -> payments()
+            }
+        }
+        waitText(debtError)
+        compose.onNodeWithText(noPayments).assertDoesNotExist()
+        compose.onNodeWithText("Повторить").performClick()
+        waitText(snapshotName)
+        assertEquals(2, count(debts))
+        assertEquals(emptyList<String>(), writes)
+    }
+
+    @Test
+    fun newerReadWinsAfterDifferentActionsAndRetainedClickOnlyWritesOnce() {
+        val firstAction = gate()
+        val secondAction = gate()
+        val olderRead = gate()
+        val firstPath = "/admin/payments/19/confirm"
+        val secondPath = "/admin/payments/20/confirm"
+        start(onWrite = { path ->
+            when (path) {
+                firstPath -> held(firstAction, json("""{"status":"succeeded"}"""))
+                secondPath -> held(secondAction, json("""{"status":"succeeded"}"""))
+                else -> failed(500)
+            }
+        }) { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> when (ordinal) {
+                    1 -> debt(17, snapshotName)
+                    2 -> held(olderRead, debt(17, "Тестовый старый ответ"))
+                    else -> debt(18, newName)
+                }
+                else -> if (ordinal == 1) payments(payment(19, paymentName), payment(20, "Тестовый второй платёж"))
+                    else payments()
+            }
+        }
+        val controls = compose.onAllNodesWithText(confirm)
+        await { controls.fetchSemanticsNodes().size == 3 }
+        val confirmFirst = requireNotNull(controls[1].fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val confirmSecond = requireNotNull(controls[2].fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle {
+            confirmFirst()
+            confirmFirst()
+            confirmSecond()
+        }
+        await { writes.contains(firstPath) && writes.contains(secondPath) }
+        firstAction.countDown()
+        await { count(debts) == 2 }
+        secondAction.countDown()
+        waitText(newName)
+        olderRead.countDown()
+        compose.waitForIdle()
+        compose.onNodeWithText("Тестовый старый ответ").assertDoesNotExist()
+        assertEquals(listOf(firstPath, secondPath).sorted(), writes.sorted())
+    }
+
+    @Test
+    fun pendingDebtReadAndChangedDebtInvalidateAConfirmationAlreadyOpen() {
+        val action = gate()
+        val refreshed = gate()
+        val paymentPath = "/admin/payments/19/confirm"
+        start(onWrite = { path ->
+            if (path == paymentPath) held(action, json("""{"status":"succeeded"}""")) else failed(500)
+        }) { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> if (ordinal == 1) debt(17, snapshotName) else held(refreshed, debt(18, newName, 3100))
+                else -> if (ordinal == 1) payments(payment(19, paymentName)) else payments()
+            }
+        }
+        val controls = compose.onAllNodesWithText(confirm)
+        await { controls.fetchSemanticsNodes().size == 2 }
+        controls[1].performClick()
+        await { writes.size == 1 }
+        compose.onNodeWithText("Списать долг").performClick()
+        waitText("Списать долг?")
+        compose.onNode(hasSetTextAction()).performTextReplacement("Синтетическая причина")
+        val oldConfirmation = requireNotNull(
+            compose.onNodeWithText("Списать", substring = false).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
+        )
+
+        action.countDown()
+        await { count(debts) == 2 }
+        compose.onNodeWithText(snapshotName).assertDoesNotExist()
+        compose.runOnIdle { oldConfirmation() }
+        refreshed.countDown()
+        waitText(newName)
+        compose.onNodeWithText("Списать долг?").assertDoesNotExist()
+        compose.runOnIdle { oldConfirmation() }
+        assertEquals(listOf(paymentPath), writes)
+    }
+}
