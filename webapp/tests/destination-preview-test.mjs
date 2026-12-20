@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { LatestDestinationPreview } from "../src/utils/destinationPreview.js";
-import { bundleComponent, mount, ofType, text, all, langMock } from "./shallow-harness.mjs";
+import { bundleComponent, button, mount, ofType, text, all, langMock } from "./shallow-harness.mjs";
 import assert from "node:assert/strict";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -141,6 +141,99 @@ for (const [name, route] of [["Stops", "waypoints"], ["ChangeDestination", "dest
   } finally {
     view.unmount();
     delete globalThis.__routeTest;
+  }
+}
+
+for (const [lang, entry, busyLabel, emptyLabel, errorLabel, retryLabel] of [
+  ["ru", "ChangeDestination", "Ищем адрес…", "Ничего не нашли", "Не удалось найти адрес.", "Повторить"],
+  ["ba", "Stops", "Адрес эҙләйбеҙ…", "Бер нәмә лә табылманы", "Адресты табып булманы.", "Ҡабатлау"],
+]) {
+  const requests = [];
+  const picked = [];
+  globalThis.__addressSearchFixture = requests;
+  const oldWindow = globalThis.window;
+  const timers = new Map();
+  let nextTimer = 0;
+  globalThis.window = {
+    ...oldWindow,
+    setTimeout(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  function startRequest() {
+    const scheduled = timers.entries().next().value;
+    assert.ok(scheduled);
+    timers.delete(scheduled[0]);
+    scheduled[1]();
+    return requests.at(-1);
+  }
+  let view;
+  try {
+    const Parent = await bundleComponent("src/components/TaxiTripActions.tsx", {
+      exportName: entry,
+      real: ["/utils/destinationPreview.js"],
+      mocks: {
+        "/i18n/lang": langMock(lang),
+        "/api/discovery": "export const geocode = (query, signal) => new Promise((resolve, reject) => globalThis.__addressSearchFixture.push({query, signal, resolve, reject}));",
+      },
+    });
+    const parent = mount(Parent, { order: { id: 17, role: "passenger", stops: [] }, onDone() {} });
+    parent.render().props.onClick();
+    const nested = all(parent.render()).find(node => typeof node.type === "function" && typeof node.props?.onPick === "function");
+    assert.ok(nested, entry + " has an address search");
+    parent.unmount();
+    view = mount(nested.type, { ...nested.props, onPick: (point) => picked.push(point) });
+    const change = (value) => ofType(view.render(), "input")[0].props.onChange({ target: { value } });
+    change("Улица А");
+    assert.match(text(view.render()), new RegExp(busyLabel));
+    assert.equal(text(view.tree).includes(emptyLabel), false);
+    const first = startRequest();
+    first.resolve({ items: [{ lat: 54.7, lon: 55.9, title: "Подсказка А" }] });
+    await view.settle();
+    const oldButton = button(view.tree, "Подсказка А");
+    assert.ok(oldButton);
+    change("Улица Б");
+    oldButton.props.onClick();
+    assert.equal(picked.length, 0);
+    assert.equal(button(view.render(), "Подсказка А"), undefined);
+    const outdated = startRequest();
+    change("Улица В");
+    view.render();
+    assert.equal(outdated.signal.aborted, true);
+    const newest = startRequest();
+    newest.resolve({ items: [{ lat: 54.8, lon: 56.1, title: "Подсказка В" }] });
+    await view.settle();
+    outdated.reject(new Error("late synthetic response"));
+    await view.settle();
+    assert.ok(button(view.tree, "Подсказка В"));
+    assert.equal(text(view.tree).includes(errorLabel), false);
+
+    change("Улица Г");
+    view.render();
+    startRequest().resolve({ items: [] });
+    await view.settle();
+    assert.equal(text(view.tree).includes(emptyLabel), true);
+
+    change("Улица Д");
+    view.render();
+    startRequest().reject(new Error("offline fixture"));
+    await view.settle();
+    assert.equal(text(view.tree).includes(errorLabel), true);
+    assert.equal(text(view.tree).includes(emptyLabel), false);
+    button(view.tree, retryLabel).props.onClick();
+    view.render();
+    const retry = startRequest();
+    assert.equal(retry.query, "Улица Д");
+    retry.resolve({ items: [{ lat: 54.7, lon: 55.9, title: "Подсказка Д" }] });
+    await view.settle();
+    button(view.tree, "Подсказка Д").props.onClick();
+    assert.deepEqual(picked, [{ lat: 54.7, lng: 55.9, text: "Подсказка Д" }]);
+    check(true, lang+" "+entry+" distinguishes pending, empty and failure and rejects stale choices");
+  } catch(error) {
+    check(false, lang+" "+entry+" distinguishes pending, empty and failure and rejects stale choices", error.message);
+  } finally {
+    view?.unmount();
+    globalThis.window = oldWindow;
+    delete globalThis.__addressSearchFixture;
   }
 }
 
