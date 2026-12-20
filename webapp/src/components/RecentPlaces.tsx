@@ -13,8 +13,9 @@
 //  В вебе не было ни списка, ни удаления: адреса копились на сервере
 //  и удалить их из браузера было нельзя (сверка с Android, 2026-08-30).
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
+import { ApiError } from "../api/client";
 import {
   clearRecentPlaces,
   deleteRecentPlace,
@@ -28,6 +29,9 @@ export default function RecentPlaces() {
   const [rows, setRows] = useState<RecentPlace[]>([]);
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
+  const lifetime = useRef<AbortController | null>(null);
+  const deleting = useRef(false);
 
   const load = useCallback((signal?: AbortSignal) => {
     fetchRecentPlaces(signal)
@@ -39,9 +43,42 @@ export default function RecentPlaces() {
 
   useEffect(() => {
     const ac = new AbortController();
+    lifetime.current = ac;
     load(ac.signal);
     return () => ac.abort();
   }, [load]);
+
+  async function remove(id?: number) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || deleting.current) return;
+    deleting.current = true;
+    setBusy(true);
+    setDeleteFailed(false);
+    try {
+      if (id === undefined) {
+        await clearRecentPlaces();
+        if (!signal.aborted) {
+          setRows([]);
+          setAsk(false);
+        }
+      } else {
+        await deleteRecentPlace(id);
+        if (!signal.aborted) setRows((prev) => prev.filter((row) => row.id !== id));
+      }
+    } catch (error) {
+      if (id !== undefined && error instanceof ApiError && error.status === 404 && !signal.aborted) {
+        const current = await fetchRecentPlaces(signal).catch(() => undefined);
+        if (!signal.aborted && current && !current.some((row) => row.id === id)) {
+          setRows(current);
+          return;
+        }
+      }
+      if (!signal.aborted) setDeleteFailed(true);
+    } finally {
+      deleting.current = false;
+      if (!signal.aborted) setBusy(false);
+    }
+  }
 
   if (rows.length === 0) return null;
 
@@ -69,13 +106,7 @@ export default function RecentPlaces() {
               className="icon-btn"
               aria-label={appText("Убрать адрес", "Адресты алып ташлау")}
               disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                deleteRecentPlace(r.id)
-                  .then(() => setRows((prev) => prev.filter((x) => x.id !== r.id)))
-                  .catch(() => {})
-                  .finally(() => setBusy(false));
-              }}
+              onClick={() => void remove(r.id)}
             >
               <IconTrash size={18} />
             </button>
@@ -83,8 +114,22 @@ export default function RecentPlaces() {
         ))}
       </div>
 
+      {deleteFailed && (
+        <p className="auth__error" role="alert">
+          {appText("Не удалось удалить. Повтори.", "Юйып булманы. Ҡабатла.")}
+        </p>
+      )}
+
       {!ask ? (
-        <button type="button" className="link-btn link-btn--quiet" onClick={() => setAsk(true)}>
+        <button
+          type="button"
+          className="link-btn link-btn--quiet"
+          disabled={busy}
+          onClick={() => {
+            setDeleteFailed(false);
+            setAsk(true);
+          }}
+        >
           {appText("Очистить все недавние", "Барлыҡ һуңғыларҙы таҙартыу")}
         </button>
       ) : (
@@ -103,20 +148,19 @@ export default function RecentPlaces() {
               type="button"
               className="btn-danger"
               disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                clearRecentPlaces()
-                  .then(() => setRows([]))
-                  .catch(() => {})
-                  .finally(() => {
-                    setBusy(false);
-                    setAsk(false);
-                  });
-              }}
+              onClick={() => void remove()}
             >
               {appText("Очистить", "Таҙартыу")}
             </button>
-            <button type="button" className="btn-ghost" onClick={() => setAsk(false)} disabled={busy}>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                setDeleteFailed(false);
+                setAsk(false);
+              }}
+              disabled={busy}
+            >
               {appText("Оставить", "Ҡалдырыу")}
             </button>
           </div>

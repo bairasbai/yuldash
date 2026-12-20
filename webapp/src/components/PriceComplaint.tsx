@@ -50,27 +50,33 @@ export default function PriceComplaint({
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  /**
-   * Жалоба ушла (или не ушла) — шторка после этого уходит сама, поэтому ответ ждёт она, а не мы.
-   * «Спасибо» ставится сразу, как сервер ответил: оно уже стоит под уходящей шторкой.
-   */
-  function send(reason: string): Promise<void> {
-    if (busy) return Promise.resolve();
+  const [sendFailed, setSendFailed] = useState(false);
+  const sending = useRef(false);
+
+  async function send(reason: string): Promise<boolean> {
+    if (sending.current) return false;
+    sending.current = true;
     setBusy(true);
-    return sendPriceComplaint({
-      order_id: orderId ?? null,
-      kind,
-      price,
-      reason,
-      comment,
-      breakdown: breakdown ?? {},
-    })
-      .then(() => setSent(true))
-      .catch(() => {
-        // Жалоба не ушла — но говорить «спасибо» нельзя: человек решит, что его услышали.
-        setSent(false);
-      })
-      .finally(() => setBusy(false));
+    setSendFailed(false);
+    try {
+      const result = await sendPriceComplaint({
+        order_id: orderId ?? null,
+        kind,
+        price,
+        reason,
+        comment,
+        breakdown: breakdown ?? {},
+      }).catch(() => null);
+      if (result?.ok === true) {
+        setSent(true);
+        return true;
+      }
+      setSendFailed(true);
+      return false;
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
   }
 
   return (
@@ -91,6 +97,10 @@ export default function PriceComplaint({
       {open && (
         <PriceComplaintSheet
           busy={busy}
+          error={sendFailed ? appText(
+            "Не удалось подтвердить отправку жалобы. Попробуй ещё раз.",
+            "Ялыуҙың ебәрелеүен раҫлап булманы. Тағы бер тапҡыр һынап ҡара.",
+          ) : undefined}
           comment={comment}
           onComment={setComment}
           onSend={send}
@@ -108,30 +118,32 @@ export default function PriceComplaint({
  */
 export function PriceComplaintSheet({
   busy,
+  error,
   comment,
   onComment,
   onSend,
   onClose,
 }: {
   busy: boolean;
+  error?: string;
   comment: string;
   onComment: (value: string) => void;
-  /** Отправить жалобу; обещание выполняется, когда сервер ответил (так или иначе). */
-  onSend: (reason: string) => Promise<void>;
+  /** Возвращает true только после подтверждённого сохранения. */
+  onSend: (reason: string) => Promise<boolean>;
   /** Шторка уже уехала — убери её со страницы. */
   onClose: () => void;
 }) {
   const { appText } = useLang();
   const sheetRef = useRef<HTMLDivElement>(null);
-  const exit = useSheetExit(onClose, sheetRef);
+  const exit = useSheetExit(onClose, sheetRef, { canClose: () => !busy });
 
   function pick(reason: string) {
-    if (exit.leaving) return; // шторка уже уходит — жалобу из неё не отправляем
-    void onSend(reason).then(() => exit.close());
+    if (exit.leaving || busy) return;
+    void onSend(reason).then(saved => { if (saved) exit.close(); });
   }
 
   return exit.portal(
-    <div className={exit.backdropClass} onClick={exit.close}>
+    <div className={exit.backdropClass} onClick={() => { if (!busy) exit.close(); }}>
       <div
         ref={sheetRef}
         className="sheet"
@@ -159,11 +171,13 @@ export function PriceComplaintSheet({
           <input
             className="field__input"
             value={comment}
+            disabled={busy}
             onChange={(e) => onComment(e.target.value.slice(0, 300))}
             placeholder={appText("Можно словами (необязательно)", "Һүҙ менән дә була (мотлаҡ түгел)")}
             maxLength={300}
           />
         </label>
+        {error && <p role="alert" className="auth__error">{error}</p>}
         <button type="button" className="btn-ghost sheet__dismiss" onClick={exit.close} disabled={busy}>
           {appText("Закрыть", "Ябыу")}
         </button>

@@ -12,61 +12,92 @@
 //  человека ограничен — иначе «круг своих» перестанет что-либо
 //  значить. Оба правила держит сервер, мы их просто объясняем.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { createInvite, fetchMyInvites, redeemInvite, type Invite } from "../api/trust";
 import { IconCopy, IconGift, IconShare } from "./Icons";
 import { track } from "../analytics";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 export default function InviteCircle({ canInvite }: { canInvite: boolean }) {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <InviteCircleForSession key={generation} canInvite={canInvite} generation={generation} />;
+}
+
+function InviteCircleForSession({ canInvite, generation }: { canInvite: boolean; generation: string }) {
   const { appText } = useLang();
   const [items, setItems] = useState<Invite[]>([]);
+  const [readState, setReadState] = useState<"loading" | "ready" | "error">("loading");
+  const [reloadKey, setReloadKey] = useState(0);
   const [busy, setBusy] = useState(false);
+  const actionPending = useRef(false);
   const [note, setNote] = useState("");
   const [code, setCode] = useState("");
   const [redeemMsg, setRedeemMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [copied, setCopied] = useState("");
-
-  const load = useCallback((signal?: AbortSignal) => {
-    fetchMyInvites(signal)
-      .then(setItems)
-      .catch(() => {
-        /* нет ручки / нет сети — блок покажет только поле активации */
-      });
-  }, []);
+  const issuedWhileReading = useRef<Map<string, Invite> | null>(null);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && generation === getSessionGeneration();
+    const issued = new Map<string, Invite>();
+    issuedWhileReading.current = issued;
+    setReadState("loading");
+    fetchMyInvites(signal)
+      .then((invites) => {
+        if (!current()) return;
+        // Сохраняем коды, выпущенные после начала чтения списка.
+        const received = new Set(invites.map((invite) => invite.code));
+        const newCodes = [...issued.values()].reverse().filter((invite) => !received.has(invite.code));
+        setItems([...newCodes, ...invites]);
+        setReadState("ready");
+      })
+      .catch(() => {
+        if (current()) setReadState("error");
+      })
+      .finally(() => {
+        if (issuedWhileReading.current === issued) issuedWhileReading.current = null;
+      });
+    return () => {
+      controller.abort();
+      issuedWhileReading.current = null;
+    };
+  }, [generation, reloadKey]);
 
   async function make() {
-    if (busy) return;
+    if (actionPending.current || generation !== getSessionGeneration()) return;
+    actionPending.current = true;
     setBusy(true);
     setNote("");
     try {
       const inv = await createInvite();
-      setItems((prev) => [inv, ...prev]);
+      if (generation !== getSessionGeneration()) return;
+      issuedWhileReading.current?.set(inv.code, inv);
+      setItems((prev) => prev.some((item) => item.code === inv.code) ? prev : [inv, ...prev]);
     } catch (e) {
+      if (generation !== getSessionGeneration()) return;
       setNote(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось создать код.", "Код яһап булманы.")
       );
     } finally {
-      setBusy(false);
+      actionPending.current = false;
+      if (generation === getSessionGeneration()) setBusy(false);
     }
   }
 
   async function activate() {
     const c = code.trim().toUpperCase();
-    if (!c || busy) return;
+    if (!c || actionPending.current || generation !== getSessionGeneration()) return;
+    actionPending.current = true;
     setBusy(true);
     setRedeemMsg(null);
     try {
       await redeemInvite(c);
+      if (generation !== getSessionGeneration()) return;
       track("trust_redeem_invite");
       setCode("");
       setRedeemMsg({
@@ -77,6 +108,7 @@ export default function InviteCircle({ canInvite }: { canInvite: boolean }) {
         ),
       });
     } catch (e) {
+      if (generation !== getSessionGeneration()) return;
       setRedeemMsg({
         ok: false,
         text:
@@ -85,7 +117,8 @@ export default function InviteCircle({ canInvite }: { canInvite: boolean }) {
             : appText("Код не подошёл. Проверь и попробуй ещё раз.", "Код тап килмәне. Тикшереп ҡабатла."),
       });
     } finally {
-      setBusy(false);
+      actionPending.current = false;
+      if (generation === getSessionGeneration()) setBusy(false);
     }
   }
 
@@ -123,6 +156,26 @@ export default function InviteCircle({ canInvite }: { canInvite: boolean }) {
       </p>
 
       {/* Мои коды */}
+      {readState === "loading" && (
+        <p className="taxi-note" role="status">
+          {appText("Загружаем приглашения…", "Саҡырыуҙарҙы йөкләйбеҙ…") /* DRAFT */}
+        </p>
+      )}
+      {readState === "error" && (
+        <>
+          <p className="notice" role="alert">
+            {appText("Не получилось загрузить приглашения.", "Саҡырыуҙарҙы йөкләп булманы.") /* DRAFT */}
+          </p>
+          <button type="button" className="btn-soft" onClick={() => setReloadKey((key) => key + 1)}>
+            {appText("Повторить", "Ҡабатлау")}
+          </button>
+        </>
+      )}
+      {readState === "ready" && items.length === 0 && (
+        <p className="taxi-note" role="status">
+          {appText("Кодов приглашения пока нет.", "Әлегә саҡырыу кодтары юҡ.") /* DRAFT */}
+        </p>
+      )}
       {items.length > 0 && (
         <div className="list">
           {items.map((inv) => (

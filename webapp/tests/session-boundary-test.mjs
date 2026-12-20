@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { IDBFactory } from 'fake-indexeddb';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { all, bundleComponent, button, langMock, mount, text } from './shallow-harness.mjs';
 
 const bundle = await build({
   stdin: { contents: "export * from './src/api/client'; export { refreshSession } from './src/api/auth';",
@@ -232,6 +233,150 @@ await check('durable account changes invalidate an old request even if token is 
   pending.resolve(response(200, { private: 'old-session' }));
   assert.ok((await old).error, 'Token equality is not sufficient after logout and re-login');
   assert.equal(api.getToken(), 'A');
+});
+
+// Действующие компоненты читают данные только через управляемые заглушки.
+class ReadUiApiError extends Error {
+  constructor(status) {
+    super("fixture read failed");
+    this.status = status;
+  }
+}
+
+function readUiState() {
+  const current = {
+    generation: `ui-${serial}`,
+    ApiError: ReadUiApiError,
+    invite: [],
+    issue: [],
+  };
+  globalThis.__neonReadUi = current;
+  return current;
+}
+
+const readUiClient = `
+export const ApiError = globalThis.__neonReadUi.ApiError;
+export const getSessionGeneration = () => globalThis.__neonReadUi.generation;
+`;
+const readUiSubscription = "export const subscribeSessionChanges = () => () => {};";
+
+async function inviteView() {
+  const ui = readUiState();
+  const Invite = await bundleComponent("src/components/InviteCircle.tsx", {
+    mocks: {
+      "/i18n/lang": langMock(),
+      "/api/client": readUiClient,
+      "/utils/sessionCredentials": readUiSubscription,
+      "/api/trust": `
+        const request = (key, args) => new Promise((resolve, reject) => {
+          globalThis.__neonReadUi[key].push({ args, resolve, reject });
+        });
+        export const fetchMyInvites = (...args) => request("invite", args);
+        export const createInvite = (...args) => request("issue", args);
+        export const redeemInvite = () => { throw new Error("unexpected redeem"); };
+      `,
+    },
+  });
+  return { ui, view: mountReadUi(Invite, { canInvite: true }) };
+}
+
+function mountReadUi(Component, props) {
+  const root = mount(Component, props);
+  const node = root.render();
+  if (typeof node.type !== "function") return root;
+  root.unmount();
+  const child = mount(node.type, node.props);
+  child.render();
+  return child;
+}
+
+const invite = (code) => ({ code, uses_left: 1 });
+
+await check("invites distinguish read failure from an empty result and allow retry", async () => {
+  const { ui, view } = await inviteView();
+  try {
+    ui.invite[0].reject(new ReadUiApiError(503));
+    await view.settle();
+    assert.ok(all(view.tree).some((node) => node.props?.role === "alert" && text(node).includes("Не получилось загрузить приглашения")));
+    assert.doesNotMatch(text(view.tree), /Кодов приглашения пока нет/);
+    button(view.tree, "Повторить").props.onClick();
+    await view.settle();
+    assert.equal(ui.invite.length, 2);
+    ui.invite[1].resolve([]);
+    await view.settle();
+    assert.match(text(view.tree), /Кодов приглашения пока нет/);
+    assert.doesNotMatch(text(view.tree), /Не получилось загрузить приглашения/);
+  } finally { view.unmount(); }
+});
+
+await check("an invite issued during a list read survives its older reply", async () => {
+  const { ui, view } = await inviteView();
+  try {
+    button(view.tree, "Создать код приглашения").props.onClick();
+    ui.issue[0].resolve(invite("FIXTURE-A"));
+    await view.settle();
+    ui.invite[0].resolve([]);
+    await view.settle();
+    assert.match(text(view.tree), /FIXTURE-A/);
+  } finally { view.unmount(); }
+});
+
+await check("a fresh invite list removes an old code absent from the server", async () => {
+  const { ui, view } = await inviteView();
+  try {
+    button(view.tree, "Создать код приглашения").props.onClick();
+    ui.issue[0].resolve(invite("OLD-FIXTURE"));
+    ui.invite[0].reject(new ReadUiApiError(503));
+    await view.settle();
+    assert.match(text(view.tree), /OLD-FIXTURE/);
+
+    button(view.tree, "Повторить").props.onClick();
+    await view.settle();
+    ui.invite[1].resolve([]);
+    await view.settle();
+    assert.doesNotMatch(text(view.tree), /OLD-FIXTURE/);
+    assert.match(text(view.tree), /Кодов приглашения пока нет/);
+  } finally { view.unmount(); }
+});
+
+await check("a late issuance response preserves the newer server quota for the same code", async () => {
+  const { ui, view } = await inviteView();
+  try {
+    button(view.tree, "Создать код приглашения").props.onClick();
+    ui.invite[0].resolve([{ code: "EXISTING-FIXTURE", uses_left: 0 }]);
+    await view.settle();
+    assert.match(text(view.tree), /Код израсходован/);
+    ui.issue[0].resolve(invite("EXISTING-FIXTURE"));
+    await view.settle();
+    assert.match(text(view.tree), /Код израсходован/);
+    assert.equal(all(view.tree).filter((node) => node.props?.className === "list-row").length, 1);
+  } finally { view.unmount(); }
+});
+
+await check("late invite list and issuance cannot populate another login", async () => {
+  const { ui, view } = await inviteView();
+  try {
+    button(view.tree, "Создать код приглашения").props.onClick();
+    ui.generation = "different-owner";
+    ui.invite[0].resolve([invite("PREVIOUS-LIST")]);
+    ui.issue[0].resolve(invite("PREVIOUS-ISSUE"));
+    await view.settle();
+    assert.doesNotMatch(text(view.tree), /PREVIOUS-LIST|PREVIOUS-ISSUE/);
+  } finally { view.unmount(); }
+});
+
+await check("double clicks before rerender cannot issue duplicate codes", async () => {
+  const { ui, view } = await inviteView();
+  try {
+    const create = button(view.tree, "Создать код приглашения").props.onClick;
+    create();
+    create();
+    assert.equal(ui.issue.length, 1);
+    ui.issue[0].resolve(invite("ONE-FIXTURE"));
+    ui.invite[0].resolve([]);
+    await view.settle();
+    assert.match(text(view.tree), /ONE-FIXTURE/);
+  } finally { view.unmount(); }
 });
 
 console.log(`Session boundary cases: ${serial - failed} passed, ${failed} failed`);
