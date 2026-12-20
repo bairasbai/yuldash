@@ -644,6 +644,17 @@ await test("причина отмены заказа: «Не отменять» 
 });
 
 for (const lang of ["ru", "ba"]) {
+  await test(`такси ${lang}: у причин отмены известно выбранное состояние`, async () => {
+    reset();
+    h.lang = lang;
+    const x = open(Taxi.CancelSheet, { feeKop: 0, busy: false, reason: "plans", onPick() {}, onConfirm() {} });
+    const reasons = flat(x.s.tree).filter(n => n.type === "button" && n.props?.className?.startsWith("reason-chip"));
+    const selected = reasons.find(n => n.props.className.includes("is-active"));
+    assert.ok(selected);
+    assert.equal(selected.props["aria-pressed"], true);
+    assert.equal(reasons.filter(n => n.props["aria-pressed"] === false).length, reasons.length - 1);
+  });
+
   await test(`такси ${lang}: при неизвестном исходе отмены старая плата и причины скрыты`, async () => {
     reset();
     h.lang = lang;
