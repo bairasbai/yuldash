@@ -11,11 +11,11 @@
 //                   GET /admin/payments/summary
 //  Все ручки требуют role == "admin" (иначе 403). До мержа release на прод — 404/405 (мягко).
 // ================================================================
-import { API_BASE, apiGet, apiPost, apiDelete, getSessionGeneration, getToken, isOwnApiUrl } from "./client";
+import { API_BASE, apiCommand, apiGet, apiPost, apiDelete, getSessionGeneration, getToken, isOwnApiUrl } from "./client";
 import type { DetourContext } from "./incidents";
 import type { DetourDutyQueue, DetourFollowup, DetourFollowupAdmin } from "./detourDuty";
 import type { DetourOwnerCaseAnswer } from "./detourOwnerAnswers";
-import { acceptResponse, type ResponseItem } from "./requests";
+import { isResponseBookingId, type ResponseItem } from "./requests";
 import type { Parcel } from "./parcels";
 
 // ----------------------------- 2. Заявка за юзера -----------------------------
@@ -35,16 +35,31 @@ export function adminRequestForPhone(body: AdminRequestIn): Promise<{ id: number
 }
 
 // ----------------------------- 3. Принять отклик за юзера -----------------------------
+export type AdminResponseOwner = { generation: string; userId: number };
+
 /** GET /requests/{id}/responses — отклики на заявку (админ видит любые). */
-export function adminRequestResponses(requestId: number, signal?: AbortSignal): Promise<ResponseItem[]> {
-  return apiGet<ResponseItem[]>(`/requests/${requestId}/responses`, { signal });
+export async function adminRequestResponses(
+  requestId: number, owner: AdminResponseOwner, signal: AbortSignal, checkingStatus: boolean,
+): Promise<ResponseItem[]> {
+  const list = await apiCommand<ResponseItem[]>(`/requests/${requestId}/responses`, owner, {
+    method: "GET", signal, oneShot: checkingStatus,
+  });
+  if (!Array.isArray(list)) throw new TypeError("Invalid admin response list");
+  return list.filter((item) =>
+    Number.isSafeInteger(item?.id) && item.id > 0 &&
+    (item.request_id === requestId || (!checkingStatus && item.request_id === undefined)),
+  );
 }
 
 /** POST /responses/{id}/accept — принять отклик ЗА пользователя (создаёт поездку+бронь). */
-export function adminAcceptResponse(
-  responseId: number, offerVersion: string | null | undefined,
+export async function adminAcceptResponse(
+  responseId: number, offerVersion: string, owner: AdminResponseOwner, signal: AbortSignal,
 ): Promise<{ booking_id: number }> {
-  return acceptResponse(responseId, offerVersion);
+  const result = await apiCommand<{ booking_id?: unknown } | null>(`/responses/${responseId}/accept`, owner, {
+    method: "POST", body: JSON.stringify({ offer_version: offerVersion }), signal, oneShot: true,
+  });
+  if (!isResponseBookingId(result?.booking_id)) throw new TypeError("Invalid accepted booking response");
+  return { booking_id: result.booking_id };
 }
 
 // ----------------------------- 4. Модерация водителей -----------------------------

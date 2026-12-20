@@ -20,6 +20,7 @@ const privateEntries = {
   'yuldash.tracked.booking42': '1',
   'yuldash.scroll.rides': '450',
   'yuldash.tripPass.42': '{"boardingCode":"synthetic"}',
+  'yuldash.adminResponsePending.epoch-A.19.42': '58',
 };
 function seedPrivate(map) { for (const [key, value] of Object.entries(privateEntries)) map.set(key, value); }
 // Before implementation this is intentionally a no-op: RED proves missing cleanup,
@@ -78,6 +79,53 @@ await check('blocked session storage does not crash account synchronization', ({
     getItem() { throw new Error('Denied'); }, setItem() { throw new Error('Denied'); }, removeItem() { throw new Error('Denied'); },
   };
   assert.doesNotThrow(() => sync(module, 'epoch-B'));
+});
+
+await check('explicit personal data cleanup removes the pending response', ({ session, module }) => {
+  sync(module, 'epoch-A');
+  seedPrivate(session);
+  module.clearPersonalLocal();
+  for (const key of Object.keys(privateEntries)) assert.equal(session.has(key), false, `Old tab data survived: ${key}`);
+});
+
+await check('pending response memory survives a denied write only within the same sign-in', ({ session, module }) => {
+  const owner = { generation: 'epoch-A', userId: 19 };
+  sync(module, owner.generation);
+  const store = globalThis.sessionStorage;
+  const setItem = store.setItem;
+  store.setItem = (key, value) => {
+    if (key.startsWith('yuldash.adminResponsePending.')) throw Error('Denied');
+    return setItem(key, value);
+  };
+
+  module.writePendingAdminResponse(owner, 42, 58);
+  assert.equal(session.has('yuldash.adminResponsePending.epoch-A.19.42'), false);
+  sync(module, owner.generation);
+  assert.equal(module.readPendingAdminResponse(owner, 42), 58);
+  sync(module, 'epoch-B');
+  assert.equal(module.readPendingAdminResponse({ ...owner, generation: 'epoch-B' }, 42), null);
+  assert.equal(module.readPendingAdminResponse(owner, 42), null);
+});
+
+await check('failed removal does not revive the response marker and logout clears its memory', ({ session, module }) => {
+  const owner = { generation: 'epoch-A', userId: 19 };
+  const key = 'yuldash.adminResponsePending.epoch-A.19.42';
+  sync(module, owner.generation);
+  module.writePendingAdminResponse(owner, 42, 58);
+  const store = globalThis.sessionStorage;
+  const removeItem = store.removeItem;
+  store.removeItem = name => {
+    if (name === key) throw Error('Denied');
+    return removeItem(name);
+  };
+
+  module.writePendingAdminResponse(owner, 42, null);
+  assert.equal(session.get(key), '58');
+  assert.equal(module.readPendingAdminResponse(owner, 42), null);
+  store.removeItem = removeItem;
+  module.clearPersonalLocal();
+  assert.equal(session.has(key), false);
+  assert.equal(module.readPendingAdminResponse(owner, 42), null);
 });
 
 console.log(`Tab personal storage cases: ${cases - failed} passed, ${failed} failed`);

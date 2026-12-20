@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transform } from "esbuild";
+import { all as sheetNodes, bundleComponent, checker, langMock, mount } from "./shallow-harness.mjs";
 
 const source = readFileSync(new URL("../src/screens/InstantOrderScreen.tsx", import.meta.url), "utf8");
 const timing = readFileSync(new URL("../src/utils/taxiPickupTiming.ts", import.meta.url), "utf8");
@@ -213,3 +214,167 @@ try {
   if(previousNavigator)Object.defineProperty(globalThis,'navigator',previousNavigator);else delete globalThis.navigator;
   delete globalThis.__taxiOriginTest;
 }
+
+const Sheet = await bundleComponent("src/components/TaxiSheet.tsx", {
+  mocks: { "/i18n/lang": langMock() },
+});
+const sheetTests = checker();
+
+class SheetFixtureElement {
+  constructor(control = null) {
+    this.control = control;
+    this.isConnected = true;
+    this.ownerDocument = { activeElement: null };
+    this.focusCalls = 0;
+    this.classList = { contains: () => false };
+  }
+
+  closest() { return this.control; }
+  setPointerCapture() {}
+  contains(node) { return node?.parent === this; }
+  focus() { this.focusCalls++; }
+}
+
+function sheetFixture(props = {}) {
+  const changes = [];
+  const body = { type: "input", props: { "aria-label": "Body fixture" } };
+  const extra = { type: "button", props: { children: "Extra fixture" } };
+  const header = { type: "input", props: { "aria-label": "Header fixture" } };
+  const view = mount(Sheet, { body, extra, header, onStopChange: (stop) => changes.push(stop), ...props });
+  const grip = new SheetFixtureElement();
+  grip.classList = { contains: (name) => name === "taxi-sheet__grip" };
+  const toggle = new SheetFixtureElement();
+  toggle.control = toggle;
+  toggle.parent = grip;
+  const nested = new SheetFixtureElement();
+  nested.control = nested;
+  nested.parent = grip;
+  const draw = () => {
+    const tree = view.render();
+    const nodes = sheetNodes(tree);
+    const button = nodes.find((node) => node.type === "button" && /панель/.test(node.props["aria-label"] ?? ""));
+    if (button?.props.ref) button.props.ref.current = toggle;
+    return { tree, nodes, button, grip: nodes.find((node) => node.props.className === "taxi-sheet__grip") };
+  };
+  const pointer = (clientY, target = grip) => ({ clientY, target, currentTarget: grip, pointerId: 1, button: 0, isPrimary: true });
+  const click = (detail, target = toggle) => draw().grip.props.onClick({ detail, target, currentTarget: grip });
+  return { view, draw, changes, grip, toggle, nested, pointer, click };
+}
+
+const savedElement = Object.getOwnPropertyDescriptor(globalThis, "Element");
+Object.defineProperty(globalThis, "Element", { configurable: true, value: SheetFixtureElement });
+try {
+  await sheetTests.test("TaxiSheet: separate native toggle leaves header controls outside the button", () => {
+    const { view, draw } = sheetFixture();
+    try {
+      const { button, grip } = draw();
+      assert.equal(button?.props.type, "button");
+      assert.equal(grip.props.role, undefined);
+      assert.equal(sheetNodes(button).some((node) => node.type === "input"), false);
+      assert.equal(sheetNodes(grip).some((node) => node.props["aria-label"] === "Header fixture"), true);
+    } finally { view.unmount(); }
+  });
+
+  await sheetTests.test("TaxiSheet: swipe steps once and a subsequent keyboard activation still works", () => {
+    const { view, draw, changes, grip, pointer, click } = sheetFixture();
+    try {
+      const handlers = draw().grip.props;
+      handlers.onPointerDown(pointer(100));
+      handlers.onPointerMove(pointer(20));
+      handlers.onPointerUp(pointer(20));
+      click(1, grip);
+      assert.deepEqual(changes, ["full"]);
+      click(0);
+      assert.deepEqual(changes, ["full", "half"]);
+    } finally { view.unmount(); }
+  });
+
+  await sheetTests.test("TaxiSheet: a cancelled drag cannot move the sheet and the next tap works", () => {
+    const { view, draw, changes, pointer, click, toggle } = sheetFixture();
+    try {
+      const handlers = draw().grip.props;
+      handlers.onPointerDown(pointer(100));
+      handlers.onPointerMove(pointer(20));
+      handlers.onPointerCancel(pointer(20));
+      handlers.onPointerUp(pointer(20));
+      assert.deepEqual(changes, []);
+      handlers.onPointerDown(pointer(100, toggle));
+      handlers.onPointerUp(pointer(100, toggle));
+      click(1);
+      assert.deepEqual(changes, ["full"]);
+    } finally { view.unmount(); }
+  });
+
+  await sheetTests.test("TaxiSheet: arrows step the controlled sheet and header controls keep their own click", () => {
+    const { view, draw, changes, nested, click, toggle } = sheetFixture({ stop: "half" });
+    try {
+      click(0, nested);
+      let prevented = 0;
+      const { button, tree } = draw();
+      button.props.onKeyDown({ key: "ArrowDown", target: toggle, currentTarget: toggle, preventDefault: () => prevented++ });
+      button.props.onKeyDown({ key: "ArrowUp", target: toggle, currentTarget: toggle, preventDefault: () => prevented++ });
+      assert.deepEqual(changes, ["peek", "full"]);
+      assert.equal(prevented, 2);
+      assert.equal(tree.props["data-stop"], "half");
+    } finally { view.unmount(); }
+  });
+
+  await sheetTests.test("TaxiSheet: dismissing a focused body or extra restores focus to the toggle", () => {
+    const { view, draw, toggle } = sheetFixture({ stop: "full" });
+    try {
+      const refs = draw().nodes.filter((node) => node.props.className === "taxi-sheet__section").map((node) => node.props.ref);
+      assert.equal(refs.length, 2);
+      for (const ref of refs) {
+        const section = new SheetFixtureElement();
+        section.ownerDocument.activeElement = { parent: section };
+        ref(section);
+        ref(null);
+      }
+      assert.equal(toggle.focusCalls, 2);
+    } finally { view.unmount(); }
+  });
+
+  await sheetTests.test("TaxiSheet: removing an unfocused section leaves focus alone", () => {
+    const { view, draw, toggle } = sheetFixture({ stop: "full" });
+    try {
+      const ref = draw().nodes.find((node) => node.props.className === "taxi-sheet__section").props.ref;
+      const section = new SheetFixtureElement();
+      section.ownerDocument.activeElement = new SheetFixtureElement();
+      ref(section);
+      ref(null);
+      assert.equal(toggle.focusCalls, 0);
+    } finally { view.unmount(); }
+  });
+  await sheetTests.test("TaxiSheet: a two-position panel expands to half and collapses to peek", () => {
+    const { view, draw, changes, click, toggle } = sheetFixture({ stop: "peek", maxStop: "half" });
+    try {
+      assert.equal(draw().button.props["aria-label"], "Развернуть панель");
+      click(0);
+      assert.deepEqual(changes, ["half"]);
+
+      view.props = { ...view.props, stop: "half" };
+      const { button } = draw();
+      assert.equal(button.props["aria-label"], "Свернуть панель");
+      button.props.onKeyDown({ key: "ArrowUp", target: toggle, currentTarget: toggle, preventDefault() {} });
+      assert.deepEqual(changes, ["half"]);
+      click(0);
+      assert.deepEqual(changes, ["half", "peek"]);
+    } finally { view.unmount(); }
+  });
+
+  await sheetTests.test("TaxiSheet: initial and controlled positions respect the available range", () => {
+    for (const props of [{ initialStop: "full" }, { stop: "full" }]) {
+      const { view, draw, changes } = sheetFixture({ maxStop: "half", ...props });
+      try {
+        const { tree, nodes } = draw();
+        assert.equal(tree.props["data-stop"], "half");
+        assert.equal(nodes.some((node) => node.props.children === "Extra fixture"), false);
+        assert.deepEqual(changes, []);
+      } finally { view.unmount(); }
+    }
+  });
+} finally {
+  if (savedElement) Object.defineProperty(globalThis, "Element", savedElement);
+  else delete globalThis.Element;
+}
+sheetTests.done();

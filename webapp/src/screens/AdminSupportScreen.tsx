@@ -9,10 +9,11 @@
 //  и тишина в ответ читается как «им всё равно». Поэтому отвечать нужно
 //  отовсюду, а не только с телефона.
 // ================================================================
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
 import {
   fetchAdminTickets,
   fetchAdminTicket,
@@ -26,11 +27,19 @@ import { RideCardSkeleton } from "../components/States";
 import { AdminIntro, ListedEmpty, ListedError, NearbyChip } from "../components/adminUi";
 import { IconCheck, IconChat, IconSend } from "../components/Icons";
 import { formatWhen } from "../utils/format";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type State = "loading" | "error" | "ready";
 type Filter = "open" | "closed" | "all";
+type TicketOpening = { id: number; key: number };
 
 export default function AdminSupportScreen() {
+  const { user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminSupportForSession key={`${user?.id ?? ""}:${generation}`} generation={generation} />;
+}
+
+function AdminSupportForSession({ generation }: { generation: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
@@ -39,41 +48,89 @@ export default function AdminSupportScreen() {
   const [filter, setFilter] = useState<Filter>("open");
   const [reloadKey, setReloadKey] = useState(0);
   const [tickets, setTickets] = useState<AdminTicket[]>([]);
-  const [open, setOpen] = useState<TicketThread | null>(null);
+  const [open, setOpen] = useState<{ opening: TicketOpening; thread: TicketThread } | null>(null);
+  const selectedOpening = useRef<TicketOpening | null>(null);
+  const nextOpeningKey = useRef(0);
+  const mounted = useRef(true);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      selectedOpening.current = null;
+    };
+  }, []);
 
   useEffect(() => {
+    if (!isCurrentSession()) return;
     const controller = new AbortController();
     setState("loading");
     fetchAdminTickets(filter, controller.signal)
       .then((list) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !isCurrentSession()) return;
         setTickets(list);
         setState("ready");
       })
       .catch((e) => {
-        if (controller.signal.aborted || e?.name === "AbortError") return;
+        if (controller.signal.aborted || e?.name === "AbortError" || !isCurrentSession()) return;
         setState("error");
       });
     return () => controller.abort();
-  }, [filter, reloadKey]);
+  }, [filter, reloadKey, generation]);
+
+  function isCurrentSession() {
+    return mounted.current && generation === getSessionGeneration();
+  }
+
+  function isCurrentOpening(opening: TicketOpening) {
+    return isCurrentSession() && selectedOpening.current === opening;
+  }
+
+  function clearOpening() {
+    selectedOpening.current = null;
+    setOpen(null);
+  }
+
+  async function openTicket(id: number) {
+    if (!isCurrentSession()) return;
+    const opening = { id, key: ++nextOpeningKey.current };
+    selectedOpening.current = opening;
+    setOpen(null);
+    try {
+      const thread = await fetchAdminTicket(id);
+      if (isCurrentOpening(opening) && thread.id === id) setOpen({ opening, thread });
+    } catch {
+      /* не открылось — список остаётся на месте */
+    }
+  }
 
   // ---- Открытый тред ----
   if (open) {
+    const { opening, thread } = open;
     return (
       <TicketThreadView
-        thread={open}
+        key={opening.key}
+        thread={thread}
+        isCurrent={() => isCurrentOpening(opening)}
         onBack={() => {
-          setOpen(null);
+          if (!isCurrentOpening(opening)) return;
+          clearOpening();
           setReloadKey((key) => key + 1);
         }}
-        onChange={setOpen}
+        onChange={(updated) => {
+          if (isCurrentOpening(opening) && updated.id === opening.id) setOpen({ opening, thread: updated });
+        }}
       />
     );
   }
 
   return (
     <>
-      <SubHeader title={appText("Обращения", "Мөрәжәғәттәр")} onBack={() => navigate(-1)} />
+      <SubHeader title={appText("Обращения", "Мөрәжәғәттәр")} onBack={() => {
+        if (!isCurrentSession()) return;
+        clearOpening();
+        navigate(-1);
+      }} />
       <div className="alist">
         <AdminIntro>
           {appText(
@@ -90,7 +147,11 @@ export default function AdminSupportScreen() {
               ["closed", appText("Закрытые", "Ябыҡтар")],
             ] as [Filter, string][]
           ).map(([k, label]) => (
-            <NearbyChip key={k} icon={<IconChat size={15} />} label={label} active={filter === k} onClick={() => setFilter(k)} />
+            <NearbyChip key={k} icon={<IconChat size={15} />} label={label} active={filter === k} onClick={() => {
+              if (k === filter) return;
+              clearOpening();
+              setFilter(k);
+            }} />
           ))}
         </div>
 
@@ -125,13 +186,7 @@ export default function AdminSupportScreen() {
                 key={t.id}
                 type="button"
                 className={"acard acard--btn" + (waitsUs ? " acard--waits" : "")}
-                onClick={() =>
-                  fetchAdminTicket(t.id)
-                    .then(setOpen)
-                    .catch(() => {
-                      /* не открылось — список остаётся на месте */
-                    })
-                }
+                onClick={() => void openTicket(t.id)}
               >
                 <span className="acard__row">
                   <strong className="acard__title">{t.user_name || appText("Без имени", "Исемһеҙ")}</strong>
@@ -156,47 +211,61 @@ export default function AdminSupportScreen() {
 /** Тред: тема 19 Bold, сообщения карточками (наши — на подложке попутки), поле ответа, «Ответить» и «Закрыть». */
 function TicketThreadView({
   thread,
+  isCurrent,
   onBack,
   onChange,
 }: {
   thread: TicketThread;
+  isCurrent: () => boolean;
   onBack: () => void;
   onChange: (t: TicketThread) => void;
 }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const [text, setText] = useState("");
+  const draftRevision = useRef(0);
+  const changingThread = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function send() {
     const t = text.trim();
-    if (!t || busy) return;
+    if (!t || changingThread.current || !isCurrent()) return;
+    changingThread.current = true;
+    const revision = draftRevision.current;
     setBusy(true);
     setError(null);
     try {
-      onChange(await replyAdminTicket(thread.id, t));
-      setText("");
+      const updated = await replyAdminTicket(thread.id, t);
+      if (!isCurrent()) return;
+      if (updated.id !== thread.id) throw new TypeError("Invalid support ticket response");
+      onChange(updated);
+      if (draftRevision.current === revision) setText("");
     } catch (e) {
+      if (!isCurrent()) return;
       setError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не отправилось. Проверь сеть.", "Ебәрелмәне. Селтәрҙе тикшер.")
       );
     } finally {
-      setBusy(false);
+      changingThread.current = false;
+      if (isCurrent()) setBusy(false);
     }
   }
 
   async function close() {
-    if (busy) return;
+    if (changingThread.current || !isCurrent()) return;
+    changingThread.current = true;
     setBusy(true);
     try {
-      onChange(await closeAdminTicket(thread.id));
+      const updated = await closeAdminTicket(thread.id);
+      if (isCurrent()) onChange(updated);
     } catch {
       /* уже закрыт — не беда */
     } finally {
-      setBusy(false);
+      changingThread.current = false;
+      if (isCurrent()) setBusy(false);
     }
   }
 
@@ -221,7 +290,10 @@ function TicketThreadView({
         <textarea
           className="field__input field__area"
           value={text}
-          onChange={(e) => setText(e.target.value.slice(0, 4000))}
+          onChange={(e) => {
+            draftRevision.current += 1;
+            setText(e.target.value.slice(0, 4000));
+          }}
           placeholder={appText("Ответ человеку", "Кешегә яуап")}
           aria-label={appText("Ответ", "Яуап")}
           rows={3}

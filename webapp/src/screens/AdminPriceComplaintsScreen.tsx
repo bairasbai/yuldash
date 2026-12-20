@@ -4,46 +4,48 @@
 //  GET /admin/price-complaints?limit= — что людям непонятно или дорого в счёте.
 //  Координат и адресов здесь нет: только сумма, причина, слова человека и строки счёта.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchPriceComplaints, type PriceComplaint } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
 import { AdminIntro, ListedEmpty, ListedError, ListedLoading } from "../components/adminUi";
 import { PriceComplaintCard } from "./AdminTaxiPulseScreen";
 import { IconCheck } from "../components/Icons";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
-type State = "loading" | "error" | "ready";
+type ComplaintRead = {
+  generation: string;
+  reloadKey: number;
+  rows: PriceComplaint[] | null;
+};
 
 export default function AdminPriceComplaintsScreen() {
   const { appText } = useLang();
   const navigate = useNavigate();
 
-  const [state, setState] = useState<State>("loading");
-  const [rows, setRows] = useState<PriceComplaint[]>([]);
-
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    fetchPriceComplaints(100, signal)
-      .then((r) => {
-        setRows(r.items ?? []);
-        setState("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        if (e instanceof ApiError && e.status === 404) {
-          setRows([]);
-          setState("ready");
-        } else setState("error");
-      });
-  }, []);
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const [reply, setReply] = useState<ComplaintRead | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const current = reply?.generation === generation && reply.reloadKey === reloadKey ? reply : null;
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+    if (!generation || generation !== getSessionGeneration()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const finish = (rows: PriceComplaint[] | null) => {
+      if (!signal.aborted && generation === getSessionGeneration()) {
+        setReply({ generation, reloadKey, rows });
+      }
+    };
+    fetchPriceComplaints(100, signal)
+      .then((r) => finish(r.items ?? []))
+      .catch((e) => {
+        if (e?.name !== "AbortError") finish(e instanceof ApiError && e.status === 404 ? [] : null);
+      });
+    return () => controller.abort();
+  }, [generation, reloadKey]);
 
   return (
     <>
@@ -56,10 +58,14 @@ export default function AdminPriceComplaintsScreen() {
           )}
         </AdminIntro>
 
-        {state === "loading" && <ListedLoading />}
-        {state === "error" && <ListedError onRetry={() => load()} />}
+        {!current && <ListedLoading />}
+        {current?.rows === null && (
+          <ListedError onRetry={() => {
+            if (generation === getSessionGeneration()) setReloadKey((key) => key + 1);
+          }} />
+        )}
 
-        {state === "ready" && rows.length === 0 && (
+        {current?.rows?.length === 0 && (
           <ListedEmpty
             icon={<IconCheck size={34} />}
             title={appText("Жалоб нет", "Зарҙар юҡ")}
@@ -70,7 +76,7 @@ export default function AdminPriceComplaintsScreen() {
           />
         )}
 
-        {state === "ready" && rows.map((c) => <PriceComplaintCard key={c.id} c={c} detailed />)}
+        {current?.rows?.map((c) => <PriceComplaintCard key={c.id} c={c} detailed />)}
       </div>
     </>
   );
