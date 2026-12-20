@@ -6,13 +6,16 @@
 //  и говорить об этом надо прямо.
 //
 //  У попутки нет банковских кнопок. Карта и СБП остаются только у заказа
-//  такси: при ответе 503 они скрываются с понятным объяснением.
+//  такси. При неизвестном исходе сверяем квитанцию.
 //
 //  Оплачено — карточки нет вовсе.
 // ================================================================
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { fetchReceipt } from "../api/bookings";
+import { fetchTaxiReceipt } from "../api/instant";
+import { trustedCardCheckoutUrl } from "../api/rideshareCardCheckout";
 import {
   payBooking,
   payInstantOrder,
@@ -21,6 +24,15 @@ import {
 } from "../api/wallet";
 import { IconWallet, IconCheck } from "./Icons";
 import { rememberPayment } from "../utils/pendingPayment";
+
+const RECEIPT_CHECK_DELAY_MS = 2_000;
+type PaymentAttempt = {
+  owner: string;
+  phase: "ready" | "waiting" | "paid";
+  busy: PayMethodKey | "check" | null;
+  error: string | null;
+  linkUnavailable?: boolean;
+};
 
 export default function PayTripCard({
   kind,
@@ -38,57 +50,147 @@ export default function PayTripCard({
   canAct?: () => boolean;
 }) {
   const { appText } = useLang();
-  const [busy, setBusy] = useState<PayMethodKey | null>(null);
-  const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // У попутки банковских кнопок нет; 503 скрывает их в квитанции такси.
-  const [onlineOff, setOnlineOff] = useState(false);
+  const generation = getSessionGeneration();
+  const owner = `${generation}:${kind}:${id}`;
+  const currentOwner = useRef(owner);
+  currentOwner.current = owner;
+  const mounted = useRef(false);
+  const operation = useRef<{ owner: string; controller: AbortController } | null>(null);
+  const heldOwner = useRef<string | null>(null);
+  const initial: PaymentAttempt = { owner, phase: "ready", busy: null, error: null };
+  const [attempt, setAttempt] = useState(initial);
+  const view = attempt.owner === owner ? attempt : initial;
+  const { phase, busy, error, linkUnavailable } = view;
+  const current = () => mounted.current && currentOwner.current === owner &&
+    getSessionGeneration() === generation && canAct?.() !== false;
 
-  if (done) {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (operation.current?.owner === owner) operation.current.controller.abort();
+    };
+  }, [owner]);
+
+  function start(method: PaymentAttempt["busy"]) {
+    if (!current() || operation.current?.owner === owner) return null;
+    const controller = new AbortController();
+    operation.current = { owner, controller };
+    setAttempt({ ...view, busy: method, error: null });
+    return controller;
+  }
+
+  function finish(controller: AbortController) {
+    if (operation.current?.controller !== controller) return;
+    operation.current = null;
+    if (current()) setAttempt(previous => ({ ...previous, busy: null }));
+  }
+
+  function markPaid() {
+    heldOwner.current = owner;
+    setAttempt({ owner, phase: "paid", busy: null, error: null });
+    onPaid?.();
+  }
+
+  function waitForReceipt(error: string | null = null, linkUnavailable = false) {
+    heldOwner.current = owner;
+    setAttempt({ owner, phase: "waiting", busy: null, error, linkUnavailable });
+  }
+
+  async function checkReceipt() {
+    if (phase !== "waiting") return;
+    const controller = start("check");
+    if (!controller) return;
+    try {
+      if (kind === "order") {
+        const receipt = await fetchTaxiReceipt(id, controller.signal);
+        if (current() && receipt.order_id === id && receipt.role === "passenger" && receipt.paid === true) markPaid();
+      } else {
+        const receipt = await fetchReceipt(id, controller.signal);
+        if (current() && receipt.booking_id === id && receipt.role === "passenger" && receipt.paid === true) markPaid();
+      }
+    } catch (e) {
+      if (current() && !controller.signal.aborted) {
+        waitForReceipt(
+          appText("Квитанцию не удалось проверить. Попробуй ещё раз.", "Квитанцияны тикшереп булманы. Ҡабатлап ҡара."),
+          linkUnavailable
+        );
+      }
+    } finally {
+      finish(controller);
+    }
+  }
+  const checkLatest = useRef(checkReceipt);
+  checkLatest.current = checkReceipt;
+  useEffect(() => {
+    if (phase !== "waiting") return;
+    const timer = setTimeout(() => void checkLatest.current(), RECEIPT_CHECK_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [owner, phase]);
+
+  async function pay(method: PayMethodKey) {
+    if (heldOwner.current === owner || (kind === "booking" && method !== "cash")) return;
+    const controller = start(method);
+    if (!controller) return;
+    const returnPath = window.location.pathname;
+    try {
+      const r: PayTripResult =
+        kind === "booking" ? await payBooking(id, method) : await payInstantOrder(id, method);
+      if (!current()) return;
+      if (r.status === "paid" || r.status === "succeeded") {
+        markPaid();
+      } else if (method !== "cash" && r.status === "pending" && trustedCardCheckoutUrl(r.confirmation_url)) {
+        waitForReceipt();
+        if (window.location.pathname !== returnPath) return;
+        if (typeof r.payment_id === "number" && Number.isSafeInteger(r.payment_id) && r.payment_id > 0) {
+          rememberPayment(r.payment_id, "trip", returnPath);
+        }
+        window.location.href = r.confirmation_url;
+      } else {
+        waitForReceipt(null, method !== "cash" && r.status === "pending");
+      }
+    } catch (e) {
+      if (!current()) return;
+      const uncertain = !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500;
+      if (method !== "cash" && uncertain) {
+        waitForReceipt(appText(
+          "Оплата картой сейчас недоступна для повторной попытки.",
+          "Карта менән түләү хәҙер мөмкин түгел, тәүҙә торошон тикшерәбеҙ."
+        ));
+      } else {
+        setAttempt({ owner, phase: "ready", busy: null, error: e instanceof ApiError && e.message
+          ? e.message : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.") });
+      }
+    } finally {
+      finish(controller);
+    }
+  }
+
+  if (phase === "paid") {
     return (
       <div className="consents__status ok" style={{ marginTop: 14 }}>
         <IconCheck size={16} /> {appText("Оплата отмечена", "Түләү билдәләнде")}
       </div>
     );
   }
-
-  async function pay(method: PayMethodKey) {
-    if (busy || canAct?.() === false) return;
-    if (kind === "booking" && method !== "cash") return;
-    setBusy(method);
-    setError(null);
-    try {
-      const r: PayTripResult =
-        kind === "booking" ? await payBooking(id, method) : await payInstantOrder(id, method);
-      if (canAct?.() === false) return;
-      // Банк вернул ссылку — дальше платит человек в своём банке.
-      if (r.confirmation_url) {
-        if (r.payment_id) rememberPayment(r.payment_id, "trip", window.location.pathname);
-        window.location.href = r.confirmation_url;
-        return;
-      }
-      setDone(true);
-      onPaid?.();
-    } catch (e) {
-      if (canAct?.() === false) return;
-      if (e instanceof ApiError && e.status === 503) {
-        setOnlineOff(true);
-        setError(
-          appText(
-            "Оплата картой сейчас недоступна. Отдай наличными или переведи водителю.",
-            "Карта менән түләү хәҙер мөмкин түгел. Наличный бир йәки йөрөтөүсегә күсер."
-          )
-        );
-      } else {
-        setError(
-          e instanceof ApiError && e.message
-            ? e.message
-            : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
-        );
-      }
-    } finally {
-      if (canAct?.() !== false) setBusy(null);
-    }
+  if (phase === "waiting") {
+    return (
+      <section className="pay-trip">
+        <p role="status">{appText("Оплата пока не подтверждена", "Түләү әлегә раҫланмаған")}</p>
+        {linkUnavailable && (
+          <p className="pay-trip__note">
+            {appText("Ссылка на оплату недоступна.", "Түләү һылтанмаһын асып булмай.")}
+          </p>
+        )}
+        <p className="pay-trip__note">
+          {appText("Проверим статус по квитанции. Пока не плати повторно.", "Торошон квитанция буйынса тикшерәбеҙ. Әлегә ҡабат түләмә.")}
+        </p>
+        {error && <p className="auth__error" role="alert">{error}</p>}
+        <button type="button" className="btn-soft" disabled={busy !== null} onClick={() => void checkReceipt()}>
+          {busy === "check" ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить по квитанции", "Квитанция буйынса тикшерергә")}
+        </button>
+      </section>
+    );
   }
 
   return (
@@ -115,7 +217,7 @@ export default function PayTripCard({
         )}
       </p>
 
-      {kind === "order" && !onlineOff && (
+      {kind === "order" && (
         <div className="field-row" style={{ marginTop: 10 }}>
           <button
             type="button"

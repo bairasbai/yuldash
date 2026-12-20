@@ -30,11 +30,21 @@ export default function ConsentsScreen() {
   return <ConsentsForm key={generation} generation={generation} />;
 }
 
+const LOCAL_CONSENT_KINDS = ["offer", "privacy", "geo"] as const;
+
+function saveConsentMirror(kind: ConsentKind) {
+  try {
+    if (!flags.consents()[kind]) flags.setConsent(kind, true);
+  } catch {
+    // Запись на сервере уже подтверждена. Копия на устройстве нужна только для офлайна.
+  }
+}
+
 function ConsentsForm({ generation }: { generation: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
-  const [state, setState] = useState<Consents>(() => flags.consents());
+  const [localConsents] = useState<Consents>(() => flags.consents());
   /** Когда согласие зафиксировано на сервере. Пусто = сервер о нём ещё не знает. */
   const [granted, setGranted] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<ConsentKind | null>(null);
@@ -49,13 +59,11 @@ function ConsentsForm({ generation }: { generation: string }) {
         rows.forEach((c) => {
           map[String(c.kind)] = c.granted_at;
         });
-        setGranted(map);
-        // Сервер — источник правды: он помнит согласие и после переустановки браузера.
-        let next = flags.consents();
-        (Object.keys(map) as ConsentKind[]).forEach((k) => {
-          if (!next[k]) next = flags.setConsent(k, true);
-        });
-        setState(next);
+        // Согласия неизменны в пределах этой сессии. Начальный запрос мог начаться до записи.
+        setGranted((prev) => ({ ...map, ...prev }));
+        for (const kind of LOCAL_CONSENT_KINDS) {
+          if (map[kind]) saveConsentMirror(kind);
+        }
       })
       .catch(() => {
         /* нет сети / нет ручки — остаёмся на локальной отметке, экран работает */
@@ -77,10 +85,10 @@ function ConsentsForm({ generation }: { generation: string }) {
     setNote("");
     // Согласие считается записанным только после подтверждения сервера.
     try {
-      const c = await grantConsent(kind as "offer" | "privacy" | "geo" | "age18");
+      const c = await grantConsent(kind);
       if (generation !== getSessionGeneration()) return;
-      setState(flags.setConsent(kind, true));
       setGranted((prev) => ({ ...prev, [kind]: c.granted_at }));
+      saveConsentMirror(kind);
     } catch {
       if (generation !== getSessionGeneration()) return;
       setNote(
@@ -152,7 +160,7 @@ function ConsentsForm({ generation }: { generation: string }) {
             <input
               type="checkbox"
               className="checkbox"
-              checked={state[it.kind]}
+              checked={Boolean(granted[it.kind]) || localConsents[it.kind]}
               onChange={() => void toggle(it.kind)}
               disabled={busy === it.kind || !!granted[it.kind]}
               aria-label={it.title}
