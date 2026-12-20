@@ -1263,8 +1263,13 @@ function OfferOverlay({
   const income = hasServerNet ? kopExactLabel(order.driver_net_kop ?? 0) : `${order.price_estimate} ₽`;
   const feePct = order.driver_fee_percent ?? 0;
   const feePctLabel = String(Math.round(feePct * 100) / 100).replace(".", ",");
+  // Рейтинг принадлежит аккаунту заказчика, не человеку, за которого заказали.
+  const forOther = order.for_other === true;
   const rating = order.passenger_rating;
-  const trustHead = rating != null ? appText(`Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`, `Пассажир ★ ${rating.toFixed(1).replace(".", ",")}`) : appText("Пассажир · новичок", "Пассажир · яңы юлсы");
+  const stars = rating?.toFixed(1).replace(".", ",");
+  const trustHead = forOther
+    ? appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
+    : stars != null ? appText(`Пассажир ★ ${stars}`, `Пассажир ★ ${stars}`) : appText("Пассажир · новичок", "Пассажир · яңы юлсы");
   const trustDetail = order.passenger_trips > 0 ? appText(`${order.passenger_trips} завершённых поездок`, `${order.passenger_trips} тамамланған сәфәр`) : appText("Первая поездка в Юлдаш", "Юлдашта тәүге сәфәр");
   const notes: string[] = [];
   if (hasServerNet)
@@ -1366,12 +1371,12 @@ function OfferOverlay({
 
           {/* InstantOfferPassengerTrust */}
           <div className="toffer-trust">
-            <span className="toffer-trust__icon" aria-hidden><IconShield size={24} /></span>
+            <span className="toffer-trust__icon" aria-hidden>{forOther ? <IconProfile size={24} /> : <IconShield size={24} />}</span>
             <span className="toffer-trust__text">
               <strong>{trustHead}</strong>
-              <small>{trustDetail}</small>
+              {!forOther && <small>{trustDetail}</small>}
             </span>
-            <span className="toffer-trust__star" aria-label={appText("Рейтинг пассажира", "Пассажир рейтингы")}><IconStar size={24} /></span>
+            {!forOther && <span className="toffer-trust__star" aria-label={appText("Рейтинг пассажира", "Пассажир рейтингы")}><IconStar size={24} /></span>}
           </div>
 
           {/* InstantOfferHonestDetails */}
