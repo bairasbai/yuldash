@@ -21,7 +21,7 @@ export const isAccountSession=(owner)=>owner.userId===h.user?.id&&owner.generati
 export const apiCommand=(...args)=>h.command(...args);`;
 function reset() {
   globalThis.indexedDB = new IDBFactory();
-  Object.assign(h, { generation: "A", bookingId: 42, user: null, calls: [], routes: [], clips: [], shares: [], thanks: [], pays: [], remembered: [], bankLinks: [],
+  Object.assign(h, { generation: "A", bookingId: 42, user: null, receiptDateLabel: undefined, calls: [], routes: [], clips: [], shares: [], thanks: [], pays: [], remembered: [], bankLinks: [],
     receipt: async id => receipt(id), tip: async () => ({ already_thanked: false, money: { sbp: "+70000000001", name: "PRIVATE-42" } }),
     thank: async () => ({}), pay: async () => ({ ok: true }), bank: async () => bankReceipt(), share: undefined, clip: async () => {},
     taxiPay: async () => { throw Error("unexpected order payment"); },
@@ -50,7 +50,7 @@ const mocks = lang => ({
   "/api/instant": `export const fetchTaxiReceipt=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'taxi-receipt',id,signal});return h.taxiReceipt(id,signal);};
     export const fetchInstantOrder=()=>{},markCashReceived=()=>{},rateInstantOrder=()=>{},reportLostItem=()=>{};`,
   "/utils/pendingPayment": `export const rememberPayment=(...a)=>globalThis.__receiptOwner.remembered.push(a);`,
-  "/utils/format": `export const formatWhen=v=>v,priceLabel=v=>String(v)+' ₽',kopExactLabel=v=>String(v)+' коп.',payMethodLabel=v=>v;`,
+  "/utils/format": `export const formatWhen=v=>globalThis.__receiptOwner.receiptDateLabel ?? v,priceLabel=v=>String(v)+' ₽',kopExactLabel=v=>String(v)+' коп.',payMethodLabel=v=>v;`,
 });
 function open(Component, props) {
   const s = mount(Component, props), render = s.render;
@@ -59,6 +59,12 @@ function open(Component, props) {
 }
 const findLeaf = (s, name) => all(s.tree).find(n => n.type === name);
 const shareButton = s => all(s.tree).find(n => n.type === "button" && (text(n).includes("Поделиться квитанцией") || text(n).includes("Квитанция менән бүлешеү")));
+const copyReceiptButton = s => all(s.tree).find(n => n.type === "button" && ["Копировать квитанцию", "Квитанцияны күсереү"].includes(text(n)));
+const sendReceiptButton = s => all(s.tree).find(n => n.type === "button" && ["Отправить", "Ебәреү"].includes(text(n)));
+async function openSharePreview(s) {
+  shareButton(s).props.onClick();
+  await s.settle();
+}
 const thanksButton = s => all(s.tree).find(n => n.type === "button" && (text(n).includes("Сказать рәхмәт") || text(n).includes("Рәхмәт әйтеү")));
 
 function checkoutFixture(action) {
@@ -514,8 +520,13 @@ for (const lang of ["ru", "ba"]) {
     }
   });
   await t.test(`${lang}: share and clipboard keep full parent route without stops, rating or tip phone`, async () => {
-    reset(); const s = open(Screen); await s.settle(); shareButton(s).props.onClick(); await s.settle();
-    assert.equal(h.clips.length, 1); assert.ok(h.clips[0].includes("Сибай → Акъяр"));
+    reset(); const s = open(Screen); await s.settle(); await openSharePreview(s);
+    const preview = all(s.tree).find(n => n.type === "p" && n.props.style?.whiteSpace === "pre-wrap");
+    assert.ok(text(preview).includes("Сибай → Акъяр"));
+    assert.equal(h.clips.length, 0);
+    assert.equal(sendReceiptButton(s), undefined);
+    await copyReceiptButton(s).props.onClick(); await s.settle();
+    assert.deepEqual(h.clips, [text(preview)]);
     for (const privatePart of ["Ургаза", "Бурибай", "+70000000001", "PRIVATE-42", "Твоя оценка", "Һинең баһаң"]) assert.ok(!h.clips[0].includes(privatePart)); s.unmount();
   });
   for (const boundary of ["booking", "account", "same-user-login"]) for (const outcome of ["success", "error"]) {
@@ -528,15 +539,48 @@ for (const lang of ["ru", "ba"]) {
       await s.settle(); assert.ok(text(s.tree).includes("CURRENT")); assert.ok(!text(s.tree).includes("STALE-PRIVATE")); s.unmount();
     });
   }
+  await t.test(`${lang}: cancelling native share never writes the clipboard`, async () => {
+    reset(); h.share = async () => { throw new DOMException("Cancelled", "AbortError"); };
+    const s = open(Screen); await s.settle(); await openSharePreview(s);
+    assert.equal(h.shares.length, 0); assert.equal(h.clips.length, 0);
+    await sendReceiptButton(s).props.onClick(); await s.settle();
+    assert.equal(h.shares.length, 1); assert.equal(h.clips.length, 0);
+    assert.ok(!text(s.tree).includes(lang === "ru" ? "Скопировано" : "Күсерелде"));
+    s.unmount();
+  });
+  await t.test(`${lang}: send and copy use the last displayed receipt, even when the formatter changes`, async () => {
+    reset();
+    h.share = async () => { throw new Error("native menu unavailable"); };
+    h.receiptDateLabel = lang === "ru" ? "Сегодня" : "Бөгөн";
+    const s = open(Screen); await s.settle(); await openSharePreview(s);
+    const preview = all(s.tree).find(n => n.type === "p" && n.props.style?.whiteSpace === "pre-wrap");
+    const send = sendReceiptButton(s).props.onClick;
+    const copy = copyReceiptButton(s).props.onClick;
+    h.receiptDateLabel = "different date";
+    await send();
+    await copy();
+    assert.deepEqual(h.shares.map(data => data.text), [text(preview)]);
+    assert.deepEqual(h.clips, [text(preview)]);
+    s.unmount();
+  });
+  await t.test(`${lang}: native share failure shows a message without copying`, async () => {
+    reset(); h.share = async () => { throw new Error("native menu unavailable"); };
+    const s = open(Screen); await s.settle(); await openSharePreview(s);
+    await sendReceiptButton(s).props.onClick(); await s.settle();
+    assert.equal(h.shares.length, 1);
+    assert.equal(h.clips.length, 0);
+    assert.ok(text(s.tree).includes(lang === "ru" ? "Не удалось открыть меню отправки." : "Ебәреү менюһын асып булманы."));
+    s.unmount();
+  });
   await t.test(`${lang}: stale callbacks never start share/thanks/payment/reload under new session or booking`, async () => {
     for (const boundary of ["booking", "account", "same-user-login", "account-no-render"]) {
-      reset(); const s = open(Screen); await s.settle();
-      const share = shareButton(s).props.onClick, thanks = thanksButton(s).props.onClick;
+      reset(); h.share = async () => {}; const s = open(Screen); await s.settle(); await openSharePreview(s);
+      const share = sendReceiptButton(s).props.onClick, copy = copyReceiptButton(s).props.onClick, thanks = thanksButton(s).props.onClick;
       const payProps = findLeaf(s, "PayTripCard").props;
       if (boundary === "booking") h.bookingId = 43; else h.generation = boundary === "account" ? "B" : "A-new-login";
       if (boundary !== "account-no-render") { s.render(); await s.settle(); }
       const before = h.calls.length;
-      share(); thanks(); payProps.onPaid();
+      share(); copy(); thanks(); payProps.onPaid();
       const pay = open(Pay, payProps); pay.render(); button(pay.tree, lang === "ru" ? "Наличными" : "Наличный менән").props.onClick(); await pay.settle(); await s.settle();
       assert.equal(h.calls.length, before); assert.equal(h.thanks.length, 0); assert.equal(h.clips.length, 0); assert.equal(h.shares.length, 0); assert.equal(h.pays.length, 0);
       pay.unmount(); s.unmount();
@@ -556,7 +600,9 @@ for (const lang of ["ru", "ba"]) {
   });
   await t.test(`${lang}: share rejection after owner change must not fall back to clipboard or show copied`, async () => {
     reset(); const held = deferred(); h.share = () => held.promise; const s = open(Screen); await s.settle();
-    shareButton(s).props.onClick(); h.generation = "B"; s.render(); await s.settle();
+    await openSharePreview(s); sendReceiptButton(s).props.onClick();
+    assert.equal(h.shares.length, 1);
+    h.generation = "B"; s.render(); await s.settle();
     held.reject(Error("cancelled")); await s.settle(); assert.equal(h.clips.length, 0);
     assert.ok(!text(s.tree).includes(lang === "ru" ? "Скопировано" : "Күсерелде")); s.unmount();
   });
@@ -591,7 +637,8 @@ for (const lang of ["ru", "ba"]) {
   });
   await t.test(`${lang}: held thanks and clipboard completion cannot update a new owner; unmounted buttons cannot act`, async () => {
     reset(); const thanksHeld = deferred(), clipboardHeld = deferred(); h.thank = () => thanksHeld.promise; h.clip = () => clipboardHeld.promise;
-    const s = open(Screen); await s.settle(); const oldShare = shareButton(s).props.onClick, oldThanks = thanksButton(s).props.onClick, oldPay = findLeaf(s, "PayTripCard").props;
+    const s = open(Screen); await s.settle(); await openSharePreview(s);
+    const oldShare = copyReceiptButton(s).props.onClick, oldThanks = thanksButton(s).props.onClick, oldPay = findLeaf(s, "PayTripCard").props;
     oldThanks(); oldShare(); h.generation = "B"; s.render(); await s.settle();
     thanksHeld.resolve({}); clipboardHeld.resolve(); await s.settle();
     assert.ok(!text(s.tree).includes(lang === "ru" ? "Рәхмәт сказан" : "Рәхмәт әйтелде"));
