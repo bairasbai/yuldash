@@ -206,5 +206,98 @@ await test('S30 concurrent cleanup edits share the lock for legacy storage and p
  await Promise.all([held,cleanA,cleanB]);
  assert.deepEqual(JSON.parse(h.local.get('yuldash.outbox')),[rows[2]]);
 });
+
+function mountBlockedBoundary(h, m) {
+  m.reportStorageFailure();
+  h.all = true;
+  const boundary = new m.Boundary({ children: 'PRIVATE' });
+  boundary.setState = update => {
+    const patch = typeof update === 'function' ? update(boundary.state) : update;
+    boundary.state = { ...boundary.state, ...patch };
+  };
+  boundary.componentDidMount();
+  h.all = false;
+  return boundary;
+}
+
+async function waitForFixture(predicate) {
+  for (let attempt = 0; attempt < 30 && !predicate(); attempt++) await flush();
+  assert.ok(predicate(), 'fixture event did not arrive');
+}
+
+await test('S31 retries joining one recovery reopen once and save the last explicit language', async (h, m) => {
+  document.documentElement = { lang: 'ba' };
+  const boundary = mountBlockedBoundary(h, m);
+  h.holdAt = 'cache';
+  h.held = deferred();
+  const retries = [boundary.retry('ba')];
+  try {
+    await waitForFixture(() => h.started);
+    retries.push(boundary.retry('ru'), boundary.retry());
+    assert.equal(boundary.state.version, 0);
+    assert.equal(m.storageFenced(), true);
+    h.held.resolve();
+    await Promise.all(retries);
+    await waitForFixture(() => m.getLanguageSaveStatus() === 'idle');
+    assert.equal(boundary.state.version, 1);
+    assert.equal(boundary.state.blocked, false);
+    assert.equal(m.getLanguage(), 'ru');
+    assert.equal(document.documentElement.lang, 'ru');
+  } finally {
+    h.held.resolve();
+    await Promise.allSettled(retries);
+    boundary.componentWillUnmount();
+  }
+});
+
+await test('S32 failed recovery leaves the screen blocked and clears its language for the next retry', async (h, m) => {
+  document.documentElement = { lang: 'ba' };
+  const boundary = mountBlockedBoundary(h, m);
+  try {
+    h.cache = true;
+    await assert.rejects(boundary.retry('ru'), /Cache keys denied/);
+    assert.equal(boundary.state.version, 0);
+    assert.equal(m.storageFenced(), true);
+    h.cache = false;
+    await boundary.retry();
+    assert.equal(boundary.state.version, 1);
+    assert.equal(boundary.state.blocked, false);
+    assert.equal(m.getLanguage(), 'ba');
+    assert.equal(m.getLanguageSaveStatus(), 'idle');
+  } finally {
+    boundary.componentWillUnmount();
+  }
+});
+
+await test('S33 an unmounted retry cannot publish UI or language while a new boundary joins recovery', async (h, m) => {
+  document.documentElement = { lang: 'ba' };
+  const oldBoundary = mountBlockedBoundary(h, m);
+  let oldMounted = true;
+  let newBoundary;
+  h.holdAt = 'cache';
+  h.held = deferred();
+  const retries = [oldBoundary.retry('ru')];
+  try {
+    await waitForFixture(() => h.started);
+    oldBoundary.componentWillUnmount();
+    oldMounted = false;
+    newBoundary = mountBlockedBoundary(h, m);
+    retries.push(newBoundary.retry());
+    assert.equal(m.storageFenced(), true);
+    h.held.resolve();
+    await Promise.all(retries);
+    await waitForFixture(() => m.getLanguageSaveStatus() === 'idle');
+    assert.equal(oldBoundary.state.version, 0);
+    assert.equal(newBoundary.state.version, 1);
+    assert.equal(newBoundary.state.blocked, false);
+    assert.equal(m.getLanguage(), 'ba');
+    assert.equal(document.documentElement.lang, 'ba');
+  } finally {
+    h.held.resolve();
+    await Promise.allSettled(retries);
+    if (oldMounted) oldBoundary.componentWillUnmount();
+    newBoundary?.componentWillUnmount();
+  }
+});
 }
 console.log(`Storage boundary: ${passed} passed, ${failed} failed`);if(failed)process.exitCode=1;

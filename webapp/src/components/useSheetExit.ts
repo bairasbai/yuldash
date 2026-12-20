@@ -35,6 +35,22 @@ export function cssTimeMs(value: string): number {
 const FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
 
+/** Стрелки циклически перемещают фокус внутри одной группы переключателей. */
+export function moveRadioFocus(event: KeyboardEvent<HTMLDivElement>): number | undefined {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+  if (!forward && event.key !== "ArrowLeft" && event.key !== "ArrowUp") return;
+
+  const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="radio"]:not(:disabled)'));
+  const index = radios.findIndex((radio) => radio === event.target);
+  if (index < 0) return;
+
+  event.preventDefault();
+  const next = (index + (forward ? 1 : -1) + radios.length) % radios.length;
+  radios[next].focus();
+  return next;
+}
+
 /** Номер для id заголовка: у каждой открытой шторки свой (`aria-labelledby`). */
 let titleSeq = 0;
 
@@ -186,8 +202,9 @@ export function useSheetExit(
     }
     if (event.key !== "Tab") return;
     const sheet = sheetRef.current;
-    const controls = sheet?.querySelectorAll<HTMLElement>(FOCUSABLE);
-    if (!sheet || !controls?.length) return;
+    if (!sheet) return;
+    const controls = Array.from(sheet.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((control) => control.tabIndex !== -1);
+    if (!controls.length) return;
     const first = controls[0];
     const last = controls[controls.length - 1];
     const active = document.activeElement;

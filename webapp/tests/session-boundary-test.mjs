@@ -249,6 +249,8 @@ function readUiState() {
     ApiError: ReadUiApiError,
     invite: [],
     issue: [],
+    history: [],
+    conversations: [],
   };
   globalThis.__neonReadUi = current;
   return current;
@@ -377,6 +379,243 @@ await check("double clicks before rerender cannot issue duplicate codes", async 
     await view.settle();
     assert.match(text(view.tree), /ONE-FIXTURE/);
   } finally { view.unmount(); }
+});
+
+async function chatView() {
+  const ui = readUiState();
+  const Card = await bundleComponent("src/components/TripChatCard.tsx", {
+    real: ["/utils/tripChat.js"],
+    mocks: {
+      "/i18n/lang": langMock(),
+      "/api/client": readUiClient,
+      "/utils/sessionCredentials": readUiSubscription,
+      "/utils/useVisibleInterval": "export const useVisibleInterval = (_, refresh) => { globalThis.__neonReadUi.poll = refresh; };",
+      "/api/chat": `
+        const request = (key, args) => new Promise((resolve, reject) => {
+          globalThis.__neonReadUi[key].push({ args, resolve, reject });
+        });
+        export const IMG_PREFIX = "[img]";
+        export const fetchMessages = (...args) => request("history", args);
+        export const fetchConversations = (...args) => request("conversations", args);
+      `,
+    },
+  });
+  const opened = [];
+  const view = mountReadUi(Card, { bookingId: 17, myId: 1, onOpen: () => opened.push(17) });
+  return { ui, view, opened };
+}
+
+const msg = (id, body) => ({ id, sender_id: 2, text: body });
+await check("chat history failure hides the old preview and count but keeps the entry", async () => {
+  const { ui, view, opened } = await chatView();
+  try {
+    ui.history[0].resolve([msg(1, "предыдущее превью")]);
+    ui.conversations[0].resolve([{ booking_id: 17, unread: 9 }]);
+    await view.settle();
+    assert.match(text(view.tree), /предыдущее превью/);
+    ui.poll();
+    ui.history[1].reject(new ReadUiApiError(503));
+    ui.conversations[1].resolve([{ booking_id: 17, unread: 9 }]);
+    await view.settle();
+    assert.match(text(view.tree), /Не удалось загрузить чат/);
+    assert.doesNotMatch(text(view.tree), /предыдущее превью/);
+    assert.equal(all(view.tree).some((node) => node.props?.className === "tchat__badge"), false);
+    button(view.tree, "Написать").props.onClick();
+    assert.deepEqual(opened, [17]);
+  } finally { view.unmount(); }
+});
+
+await check("unread failures hide the stale total and a legacy 404 uses local messages", async () => {
+  const { ui, view } = await chatView();
+  const badge = () => all(view.tree).find((node) => node.props?.className === "tchat__badge");
+  try {
+    ui.history[0].resolve([msg(1, "прочитанное")]);
+    ui.conversations[0].resolve([{ booking_id: 17, unread: 9 }]);
+    await view.settle();
+    assert.equal(text(badge()), "9");
+
+    ui.poll();
+    ui.history[1].resolve([msg(1, "прочитанное"), msg(2, "свежее превью")]);
+    ui.conversations[1].reject(new ReadUiApiError(503));
+    await view.settle();
+    assert.match(text(view.tree), /свежее превью/);
+    assert.equal(badge(), undefined);
+
+    ui.poll();
+    ui.history[2].resolve([msg(1, "прочитанное"), msg(2, "свежее превью")]);
+    ui.conversations[2].resolve([{ booking_id: 19, unread: 2 }]);
+    await view.settle();
+    assert.equal(badge(), undefined);
+
+    ui.poll();
+    ui.history[3].resolve([msg(1, "прочитанное"), msg(2, "свежее превью")]);
+    ui.conversations[3].reject(new ReadUiApiError(404));
+    await view.settle();
+    assert.equal(text(badge()), "1");
+  } finally { view.unmount(); }
+});
+
+
+await check("ready chat does not reuse a stale unread total after a history failure", async () => {
+  const { ui, view } = await chatView();
+  const badge = () => all(view.tree).find((node) => node.props?.className === "tchat__badge");
+  try {
+    ui.history[0].resolve([msg(1, "initial preview")]);
+    ui.conversations[0].resolve([{ booking_id: 17, unread: 9 }]);
+    await view.settle();
+    assert.equal(text(badge()), "9");
+
+    ui.poll();
+    ui.history[1].reject(new ReadUiApiError(503));
+    ui.conversations[1].resolve([{ booking_id: 17, unread: 8 }]);
+    await view.settle();
+    assert.equal(badge(), undefined);
+
+    ui.poll();
+    ui.history[2].resolve([msg(2, "current preview")]);
+    await view.settle();
+    assert.match(text(view.tree), /current preview/);
+    assert.equal(badge(), undefined);
+    ui.conversations[2].resolve([{ booking_id: 17, unread: 2 }]);
+    await view.settle();
+    assert.equal(text(badge()), "2");
+  } finally { view.unmount(); }
+});
+
+function installUiTimers() {
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const timers = new Map();
+  let timerId = 0;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      setTimeout(callback) {
+        timers.set(++timerId, callback);
+        return timerId;
+      },
+      clearTimeout(id) { timers.delete(id); },
+    },
+  });
+  return {
+    timers,
+    runNext() {
+      const entry = timers.entries().next().value;
+      assert.ok(entry, "expected a scheduled callback");
+      const [id, callback] = entry;
+      timers.delete(id);
+      callback();
+    },
+    restore() {
+      if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
+      else delete globalThis.window;
+    },
+  };
+}
+
+await check("copy feedback belongs to the committed number and its latest timer", async () => {
+  const SbpPay = await bundleComponent("src/components/SbpPay.tsx", { mocks: { "/i18n/lang": langMock() } });
+  const phoneA = "000-100-001";
+  const phoneB = "000-100-002";
+  const clipboard = [];
+  const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { clipboard: { writeText(phone) {
+      const entry = { phone, ...deferred() };
+      clipboard.push(entry);
+      return entry.promise;
+    } } },
+  });
+  const clock = installUiTimers();
+  const view = mount(SbpPay, { phone: phoneA });
+  function copy() {
+    const control = button(view.render(), "Копировать") ?? button(view.tree, "Скопировано");
+    assert.ok(control);
+    return control.props.onClick();
+  }
+  try {
+    const late = copy();
+    view.props.phone = phoneB;
+    assert.ok(button(view.render(), "Копировать"));
+    view.props.phone = phoneA;
+    view.render();
+    clipboard[0].resolve();
+    await late;
+    assert.ok(button(view.render(), "Копировать"));
+    assert.equal(clock.timers.size, 0);
+
+    const first = copy();
+    clipboard[1].resolve();
+    await first;
+    assert.ok(button(view.render(), "Скопировано"));
+    const [staleTimer] = clock.timers.values();
+    const second = copy();
+    clipboard[2].resolve();
+    await second;
+    assert.equal(clock.timers.size, 1);
+    staleTimer();
+    assert.ok(button(view.render(), "Скопировано"));
+    clock.runNext();
+    assert.ok(button(view.render(), "Копировать"));
+
+    const beforeUnmount = copy();
+    clipboard[3].resolve();
+    await beforeUnmount;
+    assert.equal(clock.timers.size, 1);
+    view.unmount();
+    assert.equal(clock.timers.size, 0);
+    assert.deepEqual(clipboard.map(({ phone }) => phone), [phoneA, phoneA, phoneA, phoneA]);
+  } finally {
+    view.unmount();
+    clock.restore();
+    if (oldNavigator) Object.defineProperty(globalThis, "navigator", oldNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+await check("weather disappears on route change and late replies cannot clear the fresh forecast", async () => {
+  const requests = [];
+  globalThis.__neonWeatherRequests = requests;
+  const useRouteWeather = await bundleComponent("src/components/WeatherWarningCard.tsx", {
+    exportName: "useRouteWeather",
+    mocks: {
+      "/api/weather": "export const fetchRouteWeather = (query, signal) => new Promise((resolve, reject) => globalThis.__neonWeatherRequests.push({query, signal, resolve, reject}));",
+    },
+  });
+  const clock = installUiTimers();
+  const view = mount(({ query, enabled }) => ({ weather: useRouteWeather(query, enabled) }), {
+    query: { fromCity: "fixture A" }, enabled: true,
+  });
+  try {
+    view.render();
+    clock.runNext();
+    requests[0].resolve({ fixture: "A" });
+    await view.settle();
+    assert.deepEqual(view.tree.weather, { fixture: "A" });
+
+    view.props.query = { fromCity: "fixture B" };
+    assert.equal(view.render().weather, null);
+    assert.equal(requests[0].signal.aborted, true);
+    clock.runNext();
+    view.props.query = { fromCity: "fixture C" };
+    assert.equal(view.render().weather, null);
+    assert.equal(requests[1].signal.aborted, true);
+    clock.runNext();
+    requests[2].resolve({ fixture: "C" });
+    await view.settle();
+    requests[1].reject(new Error("late local fixture"));
+    await view.settle();
+    assert.deepEqual(view.tree.weather, { fixture: "C" });
+
+    view.props.enabled = false;
+    assert.equal(view.render().weather, null);
+    assert.equal(requests[2].signal.aborted, true);
+    assert.equal(clock.timers.size, 0);
+  } finally {
+    view.unmount();
+    clock.restore();
+    delete globalThis.__neonWeatherRequests;
+  }
 });
 
 console.log(`Session boundary cases: ${serial - failed} passed, ${failed} failed`);

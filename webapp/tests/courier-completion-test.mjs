@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
-import {all, bundleComponent, langMock, mount, ofType, text} from './shallow-harness.mjs';
+import {all, bundleComponent, button, langMock, mount, ofType, text} from './shallow-harness.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const h=globalThis.__completion={};
 const hooks=`const h=globalThis.__completion;
 export const useState=v=>{const i=h.cursor++;if(!(i in h.slots))h.slots[i]=typeof v==='function'?v():v;return[h.slots[i],n=>h.slots[i]=typeof n==='function'?n(h.slots[i]):n];};
 export const useCallback=fn=>fn;
 export const useEffect=fn=>{const i=h.cursor++;if(!(i in h.slots)){h.slots[i]=true;h.effects.push(fn);}};
+export const useLayoutEffect=useEffect;
 export const useRef=v=>{const i=h.cursor++;return h.slots[i]??={current:v};};`;
 function fixture(name){return `function ${name}(props){return {type:'fixture',props:{...props,fixture:'${name}'}}}`;}
 async function loadScreen(file,name){
@@ -327,5 +328,221 @@ await test("замена открытого снимка закрывает пр
   assert.equal(hasDialog(), false);
   view.unmount();
 });
+
+const ParcelProblemActions = await bundleComponent('src/components/ParcelProblemActions.tsx', {
+  mocks: {
+    '/auth/AuthProvider': 'export const useAuth = () => ({ user: { id: 9 } });',
+    '/i18n/lang': langMock('ru'),
+    '/api/parcels': [
+      'const call = (name, args) => { (globalThis.__sh.calls[name] ??= []).push(args); };',
+      'export const parcelAttemptFailed = (...args) => call("parcelAttemptFailed", args);',
+      'export const parcelReturnDone = (...args) => call("parcelReturnDone", args);',
+      'export const parcelReturnStart = (...args) => call("parcelReturnStart", args);',
+      'export const parcelDispute = (...args) => { call("parcelDispute", args); return { id: 19 }; };',
+      'export const releaseParcel = (...args) => { call("releaseParcel", args); return globalThis.__completion.releaseResult; };',
+    ].join('\n'),
+  },
+  real: ['/utils/parcelDispute.js'],
+});
+const attemptTitle = 'Никого нет дома';
+const parcelInTransit = { id: 31, status: 'in_transit', courier_id: 9, sender_id: 101 };
+
+await test('failed attempt is available only to the assigned courier after pickup', () => {
+  const view = mount(ParcelProblemActions, {
+    parcel: { ...parcelInTransit, status: 'accepted' }, role: 'courier', onChanged() {},
+  });
+  try {
+    let tree = view.render();
+    assert.equal(button(tree, attemptTitle), undefined);
+    assert.ok(button(tree, 'Не смогу везти'));
+
+    view.props.parcel = { ...parcelInTransit, courier_id: 10 };
+    assert.equal(button(view.render(), attemptTitle), undefined);
+    view.props.parcel = parcelInTransit;
+    view.props.role = 'sender';
+    assert.equal(button(view.render(), attemptTitle), undefined);
+  } finally { view.unmount(); }
+});
+
+await test('failed attempt with an empty or trimmed reason is sent once while in transit', async () => {
+  for (const [typed, expected] of [['', ''], ['  Никто не открыл  ', 'Никто не открыл']]) {
+    let refreshed = 0;
+    const view = mount(ParcelProblemActions, {
+      parcel: parcelInTransit, role: 'courier', onChanged: () => { refreshed++; },
+    });
+    try {
+      button(view.render(), attemptTitle).props.onClick();
+      all(view.render()).find(node => node.type === 'input').props.onChange({ target: { value: typed } });
+      const submit = button(view.render(), 'Отметить').props.onClick;
+      await Promise.all([submit(), submit()]);
+      assert.deepEqual(view.calls('parcelAttemptFailed'), [[31, expected]]);
+      assert.equal(refreshed, 1);
+      assert.ok(button(view.render(), attemptTitle));
+    } finally { view.unmount(); }
+  }
+});
+
+await test('an open attempt is dismissed on status change and does not restore its draft', async () => {
+  const view = mount(ParcelProblemActions, { parcel: parcelInTransit, role: 'courier', onChanged() {} });
+  try {
+    button(view.render(), attemptTitle).props.onClick();
+    all(view.render()).find(node => node.type === 'input').props.onChange({ target: { value: 'Старая причина' } });
+    assert.ok(button(view.render(), 'Отметить'));
+
+    view.props.parcel = { ...parcelInTransit, status: 'returning' };
+    assert.equal(button(view.render(), 'Отметить'), undefined);
+    assert.ok(button(await view.settle(), 'Вернул отправителю'));
+    assert.deepEqual(view.calls('parcelAttemptFailed'), []);
+
+    view.props.parcel = parcelInTransit;
+    const tree = view.render();
+    assert.equal(button(tree, 'Отметить'), undefined);
+    button(tree, attemptTitle).props.onClick();
+    assert.equal(all(view.render()).find(node => node.type === 'input').props.value, '');
+  } finally { view.unmount(); }
+});
+
+
+function reasonField(tree) {
+  return all(tree).find(node => node.type === 'input' || node.type === 'textarea');
+}
+
+await test('cancelled courier forms never share a reason with the next operation', () => {
+  const parcel = { ...parcelInTransit, status: 'accepted' };
+  const view = mount(ParcelProblemActions, { parcel, role: 'courier', onChanged() {} });
+  try {
+    button(view.render(), 'Не смогу везти').props.onClick();
+    reasonField(view.render()).props.onChange({ target: { value: 'Черновик снятия' } });
+    button(view.render(), 'Всё-таки повезу').props.onClick();
+    button(view.render(), 'Везу обратно').props.onClick();
+    assert.equal(reasonField(view.render()).props.value, '');
+
+    reasonField(view.render()).props.onChange({ target: { value: 'Черновик возврата' } });
+    button(view.render(), 'Отмена').props.onClick();
+    button(view.render(), 'Открыть спор').props.onClick();
+    assert.equal(reasonField(view.render()).props.value, '');
+    assert.deepEqual(view.calls('releaseParcel'), []);
+    assert.deepEqual(view.calls('parcelReturnStart'), []);
+  } finally { view.unmount(); }
+});
+
+await test('release, return and dispute are dismissed when their delivery status changes', async () => {
+  const cases = [
+    ['accepted', 'in_transit', 'Не смогу везти', 'Снять с себя', 'releaseParcel'],
+    ['accepted', 'in_transit', 'Везу обратно', 'Начать возврат', 'parcelReturnStart'],
+    ['in_transit', 'delivered', 'Открыть спор', 'Открыть спор', 'parcelDispute'],
+  ];
+  for (const [from, to, open, submit, method] of cases) {
+    const parcel = { ...parcelInTransit, status: from };
+    const view = mount(ParcelProblemActions, { parcel, role: 'courier', onChanged() {} });
+    try {
+      button(view.render(), open).props.onClick();
+      reasonField(view.render()).props.onChange({ target: { value: 'Старая причина' } });
+      assert.ok(button(view.render(), submit));
+
+      view.props.parcel = { ...parcel, status: to };
+      assert.equal(reasonField(view.render()), undefined, open);
+      await view.settle();
+      view.props.parcel = parcel;
+      const tree = view.render();
+      assert.equal(reasonField(tree), undefined);
+      button(tree, open).props.onClick();
+      assert.equal(reasonField(view.render()).props.value, '');
+      assert.deepEqual(view.calls(method), []);
+    } finally { view.unmount(); }
+  }
+});
+
+await test('changing the assigned courier dismisses an open form for the same parcel', async () => {
+  const view = mount(ParcelProblemActions, { parcel: parcelInTransit, role: 'courier', onChanged() {} });
+  try {
+    button(view.render(), 'Везу обратно').props.onClick();
+    reasonField(view.render()).props.onChange({ target: { value: 'Сообщение курьера' } });
+    view.props.parcel = { ...parcelInTransit, courier_id: 10 };
+    const tree = view.render();
+    assert.equal(reasonField(tree), undefined);
+    assert.equal(button(tree, 'Везу обратно'), undefined);
+    await view.settle();
+    assert.deepEqual(view.calls('parcelReturnStart'), []);
+  } finally { view.unmount(); }
+});
+
+await test('a late release result does not update a delivery after its status changes and returns', async () => {
+  const parcel = { ...parcelInTransit, status: 'accepted' };
+  let finish;
+  let refreshed = 0;
+  h.releaseResult = new Promise(resolve => { finish = resolve; });
+  const view = mount(ParcelProblemActions, { parcel, role: 'courier', onChanged() { refreshed++; } });
+  try {
+    button(view.render(), 'Не смогу везти').props.onClick();
+    reasonField(view.render()).props.onChange({ target: { value: 'Запрос из прежнего состояния' } });
+    const submitted = button(view.render(), 'Снять с себя').props.onClick();
+    assert.deepEqual(view.calls('releaseParcel'), [[31, 'Запрос из прежнего состояния']]);
+
+    view.props.parcel = { ...parcel, status: 'in_transit' };
+    view.render();
+    view.props.parcel = parcel;
+    view.render();
+    finish({ ...parcel, status: 'created' });
+    await submitted;
+    assert.equal(refreshed, 0);
+    assert.ok(!text(view.render()).includes('Сняли с заявки'));
+  } finally {
+    delete h.releaseResult;
+    view.unmount();
+  }
+});
+
+
+
+await test('the sender gets the resolved dispute link only for the current delivery', async () => {
+  const parcel = { ...parcelInTransit, sender_id: 9, courier_id: 10, status: 'delivered' };
+  const view = mount(ParcelProblemActions, { parcel, role: 'sender', onChanged() {} });
+  try {
+    assert.equal(button(view.render(), 'Везу обратно'), undefined);
+    button(view.render(), 'Открыть спор').props.onClick();
+    reasonField(view.render()).props.onChange({ target: { value: 'Данные тестового обращения' } });
+    await button(view.render(), 'Открыть спор').props.onClick();
+    assert.deepEqual(view.calls('parcelDispute'), [[31, { reason: 'Данные тестового обращения', type: 'parcel_damage' }]]);
+    assert.ok(all(view.render()).some(node => node.props?.to === '/incidents/19'));
+
+    view.props.parcel = { ...parcel, id: 32 };
+    view.render();
+    await view.settle();
+    assert.ok(!all(view.render()).some(node => node.props?.to === '/incidents/19'));
+    assert.ok(!text(view.render()).includes('Спор открыт'));
+  } finally { view.unmount(); }
+});
+
+
+for (const [lang, tripLabel, deliveryLabel, unknown, delivered, returning, returned] of [
+  ['ru', 'Этап поездки', 'Этап доставки', 'Статус неизвестен', 'Вручено', 'Возврат', 'Возвращено'],
+  ['ba', 'Сәфәр этабы', 'Илтеү этабы', 'Статус билдәһеҙ', 'Тапшырылды', 'Кире илтеү', 'Кире бирелде'],
+]) {
+  const mocks = { '/i18n/lang': langMock(lang) };
+  const TaxiTripProgress = await bundleComponent('src/components/TaxiTripProgress.tsx', { mocks });
+  const CourierProgress = await bundleComponent('src/components/TaxiTripProgress.tsx', { exportName: 'CourierDeliveryProgress', mocks });
+  function progress(view, status) {
+    view.props.status = status;
+    const outer = view.render();
+    const rail = typeof outer?.type === 'function' ? outer.type(outer.props) : outer;
+    return rail?.props?.role === 'progressbar' ? rail : undefined;
+  }
+  await test(lang + ' taxi progress names the current step and shows a neutral unknown status', () => {
+    const ride = mount(TaxiTripProgress, { status: 'onboard' });
+    assert.equal(progress(ride, 'onboard').props['aria-label'], tripLabel);
+    assert.equal(progress(ride, 'onboard').props['aria-valuenow'], 2);
+    assert.equal(progress(ride, 'unexpected'), undefined);
+    assert.ok(text(ride.tree).includes(unknown));
+  });
+  await test(lang + ' courier progress names delivery and return outcomes without guessing a step', () => {
+    const parcel = mount(CourierProgress, { status: 'delivered' });
+    assert.equal(progress(parcel, 'delivered').props['aria-label'], deliveryLabel);
+    assert.equal(progress(parcel, 'delivered').props['aria-valuetext'], delivered);
+    assert.equal(progress(parcel, 'returning').props['aria-valuetext'], returning);
+    assert.equal(progress(parcel, 'returned').props['aria-valuetext'], returned);
+    assert.equal(progress(parcel, 'unexpected'), undefined);
+  });
+}
 
 console.log(`Courier completion: ${total-failed}/${total} passed`);if(failed)process.exitCode=1;

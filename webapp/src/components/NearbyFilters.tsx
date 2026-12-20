@@ -31,7 +31,7 @@ import SearchHistory from "./SearchHistory";
 import { getSessionGeneration } from "../api/client";
 import { recordSearch, searchRouteKey, type SearchRoute } from "../utils/searchHistory";
 import { storageFenced } from "../utils/storageHealth";
-import { useSheetExit } from "./useSheetExit";
+import { moveRadioFocus, useSheetExit } from "./useSheetExit";
 import { ConditionIcon } from "./conditionIcons";
 import { IconCalendar, IconCheck, IconClose, IconFlag, IconPin, IconShield, IconTune, IconUsers } from "./Icons";
 
@@ -99,16 +99,18 @@ export function NearbyCheckRow({
   selected,
   icon,
   role = "checkbox",
+  tabIndex,
   onToggle,
 }: {
   label: string;
   selected: boolean;
   icon?: ReactNode;
   role?: "checkbox" | "radio";
+  tabIndex?: number;
   onToggle: () => void;
 }) {
   return (
-    <button type="button" role={role} aria-checked={selected} className={"nbs-row" + (selected ? " is-on" : "")} onClick={onToggle}>
+    <button type="button" role={role} aria-checked={selected} tabIndex={tabIndex} className={"nbs-row" + (selected ? " is-on" : "")} onClick={onToggle}>
       {icon && (
         <span className="nbs-row__icon" aria-hidden>
           {icon}
@@ -123,9 +125,11 @@ export function NearbyCheckRow({
 }
 
 /** Чип, открывающий шторку. Выбранное — цветом и словами на самом чипе («Когда · Завтра»). */
-function FeedChip({ icon, label, on, onClick }: { icon: ReactNode; label: string; on: boolean; onClick: () => void }) {
+function FeedChip({ icon, label, on, expanded, onClick }: {
+  icon: ReactNode; label: string; on: boolean; expanded: boolean; onClick: () => void;
+}) {
   return (
-    <button type="button" className={"fchip" + (on ? " is-on" : "")} aria-haspopup="dialog" onClick={onClick}>
+    <button type="button" className={"fchip" + (on ? " is-on" : "")} aria-haspopup="dialog" aria-expanded={expanded} onClick={onClick}>
       <span className="fchip__icon" aria-hidden>
         {icon}
       </span>
@@ -137,17 +141,23 @@ function FeedChip({ icon, label, on, onClick }: { icon: ReactNode; label: string
 export function NearbySeatsChip({ seats, onChange }: { seats: number; onChange: (next: number) => void }) {
   const { appText } = useLang();
   const [open, setOpen] = useState(false);
+  const [preview, setPreview] = useState<number | null>(null);
   const title = appText("Сколько вас едет", "Нисәү бараһығыҙ");
+  const selectedIndex = GROUP_SIZES.indexOf(preview ?? seats);
   return (
     <>
       <FeedChip icon={<IconUsers size={15} />} label={appText(`Мест: ${seats}`, `Урын: ${seats}`)}
-        on={seats > 1} onClick={() => setOpen(true)} />
+        on={seats > 1} expanded={open} onClick={() => { setPreview(null); setOpen(true); }} />
       {open && (
         <NearbySheet title={title} onClose={() => setOpen(false)}>
           {(close) => (
-            <div role="radiogroup" aria-label={title}>
-              {GROUP_SIZES.map((count) => (
-                <NearbyCheckRow key={count} label={String(count)} role="radio" selected={seats === count}
+            <div role="radiogroup" aria-label={title} onKeyDown={(event) => {
+              const next = moveRadioFocus(event);
+              if (next !== undefined) setPreview(GROUP_SIZES[next]);
+            }}>
+              {GROUP_SIZES.map((count, index) => (
+                <NearbyCheckRow key={count} label={String(count)} role="radio" selected={index === selectedIndex}
+                  tabIndex={index === Math.max(0, selectedIndex) ? 0 : -1}
                   onToggle={() => { onChange(count); close(); }} />
               ))}
             </div>
@@ -166,7 +176,7 @@ export function NearbyWhenChip({ day, onChange }: { day: string | null; onChange
   const [open, setOpen] = useState(false);
   return (
     <>
-      <FeedChip icon={<IconCalendar size={15} />} label={whenChipLabel(day, new Date(), appText)} on={day != null} onClick={() => setOpen(true)} />
+      <FeedChip icon={<IconCalendar size={15} />} label={whenChipLabel(day, new Date(), appText)} on={day != null} expanded={open} onClick={() => setOpen(true)} />
       {open && (
         <NearbySheet title={appText("Когда едем", "Ҡасан барабыҙ")} onClose={() => setOpen(false)}>
           {(close) => (
@@ -192,8 +202,12 @@ export function NearbyDayOptions({ day, onPick }: { day: string | null; onPick: 
   const { appText } = useLang();
   const now = useMemo(() => new Date(), []);
   const [picking, setPicking] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const dateRef = useRef<HTMLInputElement>(null);
   const other = isOtherDay(day, now);
+  const options = dayOptions(now);
+  const customIndex = options.length;
+  const selectedIndex = previewIndex ?? (other ? customIndex : options.findIndex((o) => day === o.value));
 
   useEffect(() => {
     if (!picking) return;
@@ -208,11 +222,20 @@ export function NearbyDayOptions({ day, onPick }: { day: string | null; onPick: 
   }, [picking]);
 
   return (
-    <div role="radiogroup" aria-label={appText("Когда едем", "Ҡасан барабыҙ")} className="nbs__body">
-      {dayOptions(now).map((o) => (
-        <NearbyCheckRow key={o.value ?? "all"} role="radio" label={appText(o.ru, o.ba)} selected={day === o.value} onToggle={() => onPick(o.value)} />
-      ))}
-      <NearbyCheckRow role="radio" label={otherDayLabel(day, now, appText)} selected={other} onToggle={() => setPicking(true)} />
+    <div className="nbs__body">
+      <div className="nbs__body" role="radiogroup" aria-label={appText("Когда едем", "Ҡасан барабыҙ")} onKeyDown={(event) => {
+        const next = moveRadioFocus(event);
+        if (next !== undefined) setPreviewIndex(next);
+      }}>
+        {options.map((o, index) => (
+          <NearbyCheckRow key={o.value ?? "all"} role="radio" label={appText(o.ru, o.ba)} selected={index === selectedIndex}
+            tabIndex={index === Math.max(0, selectedIndex) ? 0 : -1}
+            onToggle={() => { setPreviewIndex(null); onPick(o.value); }} />
+        ))}
+        <NearbyCheckRow role="radio" label={otherDayLabel(day, now, appText)} selected={selectedIndex === customIndex}
+          tabIndex={selectedIndex === customIndex ? 0 : -1}
+          onToggle={() => { setPreviewIndex(customIndex); setPicking(true); }} />
+      </div>
       {picking && (
         <label className="field nbs__date">
           <span className="field__label">{appText("Дата поездки", "Сәфәр көнө")}</span>
@@ -224,7 +247,10 @@ export function NearbyDayOptions({ day, onPick }: { day: string | null; onPick: 
             value={other && day ? day : ""}
             onChange={(e) => {
               // Прошедший день и пустое поле (человек стёр дату) ленту не меняют.
-              if (isPickableDay(e.target.value, now)) onPick(e.target.value);
+              if (isPickableDay(e.target.value, now)) {
+                setPreviewIndex(null);
+                onPick(e.target.value);
+              }
             }}
           />
         </label>
@@ -255,7 +281,7 @@ export function NearbyConditionsChip({
   const base = appText("Фильтры", "Фильтрҙар");
   return (
     <>
-      <FeedChip icon={<IconTune size={15} />} label={chosen.length ? `${base} · ${chosen.length}` : base} on={chosen.length > 0} onClick={() => setOpen(true)} />
+      <FeedChip icon={<IconTune size={15} />} label={chosen.length ? `${base} · ${chosen.length}` : base} on={chosen.length > 0} expanded={open} onClick={() => setOpen(true)} />
       {open && (
         <NearbySheet
           title={base}
@@ -367,12 +393,14 @@ export function NearbyCityChips({ filter, hasHistory = false, onRepeat }: {
         icon={<IconPin size={15} />}
         label={cityChipLabel(appText("Откуда", "Ҡайҙан"), chosenNames(filter.from, filter.fromOptions, filter.found, ru))}
         on={filter.from.length > 0}
+        expanded={isFrom}
         onClick={() => open("from")}
       />
       <FeedChip
         icon={<IconFlag size={15} />}
         label={cityChipLabel(appText("Куда", "Ҡайҙа"), chosenNames(filter.to, filter.toOptions, filter.found, ru))}
         on={filter.to.length > 0}
+        expanded={current?.side === "to"}
         onClick={() => open("to")}
       />
       {current && (

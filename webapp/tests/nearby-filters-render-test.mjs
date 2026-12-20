@@ -21,6 +21,8 @@ const result = await build({
       export { localDayIso } from "./src/nearbyFeed";
       export { NearbyCheckRow, NearbyConditionsList, NearbyDayOptions, NearbyWhenChip, NearbyConditionsChip, NearbyCityChips } from "./src/components/NearbyFilters";
       export { default as NearbyRideCard, NearbyUnverifiedCard } from "./src/components/NearbyRideCard";
+      export { moveRadioFocus } from "./src/components/useSheetExit";
+      export { AdminFilterChips, AdminStatusBadge, ListedLoading } from "./src/components/adminUi";
     `,
     resolveDir: root,
     loader: "ts",
@@ -122,7 +124,7 @@ await test("чип «Фильтры · N»: число выбранных усл
   const two = html("ru", m.h(m.NearbyConditionsChip, props(["pets", "quiet"])));
   assert.match(two, /Фильтры · 2<\/button>/);
   assert.ok(two.includes("fchip is-on"));
-  assert.ok(two.includes('aria-haspopup="dialog"'));
+  assert.ok(two.includes('aria-haspopup="dialog" aria-expanded="false"'));
   assert.match(html("ba", m.h(m.NearbyConditionsChip, props(["pets"]))), /Фильтрҙар · 1<\/button>/);
 });
 
@@ -135,7 +137,9 @@ await test("«Когда едем»: четыре переключателя, в
   assert.equal(count(all, /role="radiogroup"/g), 1);
   assert.deepEqual(labels(all), ["Все дни", "Сегодня", "Завтра", "Другая дата…"]);
   assert.equal(count(all, /aria-checked="true"/g), 1);
-  assert.match(all, /role="radio" aria-checked="true" class="nbs-row is-on"><span class="nbs-row__label">Все дни/);
+  assert.match(all, /role="radio" aria-checked="true" tabindex="0" class="nbs-row is-on"><span class="nbs-row__label">Все дни/);
+  assert.equal(count(all, /tabindex="0"/g), 1);
+  assert.equal(count(all, /tabindex="-1"/g), 3);
   assert.deepEqual(labels(html("ba", el(null))), ["Бөтә көндәр", "Бөгөн", "Иртәгә", "Башҡа көн…"]);
 });
 
@@ -143,12 +147,12 @@ await test("«Когда едем»: выбрано «Завтра» — отм�
   const el = (day) => m.h(m.NearbyDayOptions, { day, onPick: noop });
   const tomorrow = m.localDayIso(new Date(), 1);
   const t = html("ru", el(tomorrow));
-  assert.match(t, /aria-checked="true" class="nbs-row is-on"><span class="nbs-row__label">Завтра/);
+  assert.match(t, /aria-checked="true" tabindex="0" class="nbs-row is-on"><span class="nbs-row__label">Завтра/);
   assert.equal(count(t, /aria-checked="true"/g), 1);
 
   const custom = html("ru", el("2099-01-05"));
   assert.deepEqual(labels(custom), ["Все дни", "Сегодня", "Завтра", "Дата · 05.01"]);
-  assert.match(custom, /aria-checked="true" class="nbs-row is-on"><span class="nbs-row__label">Дата · 05\.01/);
+  assert.match(custom, /aria-checked="true" tabindex="0" class="nbs-row is-on"><span class="nbs-row__label">Дата · 05\.01/);
   assert.equal(labels(html("ba", el("2099-01-05")))[3], "Көн · 05.01");
 });
 
@@ -158,7 +162,7 @@ await test("чип «Когда»: «Когда», «Когда · 05.01», «К
   assert.ok(!html("ru", chip(null)).includes("is-on"));
   const custom = html("ru", chip("2099-01-05"));
   assert.match(custom, /Когда · 05\.01<\/button>/);
-  assert.ok(custom.includes("fchip is-on") && custom.includes('aria-haspopup="dialog"'));
+  assert.ok(custom.includes("fchip is-on") && custom.includes('aria-haspopup="dialog" aria-expanded="false"'));
   assert.match(html("ru", chip(m.localDayIso(new Date()))), /Когда · Сегодня<\/button>/);
   assert.match(html("ba", chip(m.localDayIso(new Date(), 1))), /Ҡасан · Иртәгә<\/button>/);
   assert.match(html("ba", chip(null)), />Ҡасан<\/button>/);
@@ -194,6 +198,7 @@ await test("чип «Откуда · Баймак +1» — на языке че�
   assert.match(ru, /Откуда · Баймак \+1<\/button>/);
   assert.match(ru, /Куда · Уфа<\/button>/);
   assert.equal(count(ru, /fchip is-on/g), 2);
+  assert.equal(count(ru, /aria-expanded="false"/g), 2);
   const ba = html("ba", m.h(m.NearbyCityChips, { filter: f }));
   assert.match(ba, /Ҡайҙан · Баймаҡ \+1<\/button>/);
   assert.match(ba, /Ҡайҙа · Өфө<\/button>/);
@@ -203,6 +208,56 @@ await test("выбран город, список сервера опустел 
   const f = { ...baseFilter, from: ["Мелеуз"], offered: true, active: true };
   const s = html("ru", m.h(m.NearbyCityChips, { filter: f }));
   assert.match(s, /Откуда · Мелеуз<\/button>/);
+});
+
+await test("радиогруппа: четыре стрелки ходят по кругу, Tab и старые сочетания пропускаются", () => {
+  const focus = [];
+  const radios = [0, 1, 2].map((index) => ({ focus: () => focus.push(index) }));
+  const currentTarget = { querySelectorAll: () => radios };
+  let prevented = 0;
+  const key = (value, index, modifiers = {}) => m.moveRadioFocus({
+    key: value, target: radios[index], currentTarget, preventDefault: () => prevented++, ...modifiers,
+  });
+  assert.equal(key("ArrowRight", 2), 0);
+  assert.equal(key("ArrowDown", 0), 1);
+  assert.equal(key("ArrowLeft", 0), 2);
+  assert.equal(key("ArrowUp", 2), 1);
+  assert.equal(key("Tab", 0), undefined);
+  assert.equal(key("ArrowLeft", 0, { altKey: true }), undefined);
+  assert.equal(key("ArrowRight", 9), undefined);
+  assert.equal(prevented, 4);
+  assert.deepEqual(focus, [0, 1, 2, 1]);
+});
+
+await test("админ-фильтры: одна Tab-цель и стрелка вызывает ожидаемый фильтр", () => {
+  const changes = [];
+  const props = {
+    options: [{ key: "all", label: "Все" }, { key: "pending", label: "На проверке" }],
+    value: "pending", label: "Заявки", onChange: (key) => changes.push(key),
+  };
+  const choice = html("ru", m.h(m.AdminFilterChips, props));
+  assert.match(choice, /aria-checked="false" tabindex="-1"/);
+  assert.match(choice, /aria-checked="true" tabindex="0"/);
+  const unknownChoice = html("ru", m.h(m.AdminFilterChips, { ...props, value: "unknown" }));
+  assert.match(unknownChoice, /aria-checked="false" tabindex="0"/);
+
+  const radios = [{ focus() {} }, { focus() {} }];
+  m.AdminFilterChips(props).props.onKeyDown({
+    key: "ArrowRight", target: radios[1], currentTarget: { querySelectorAll: () => radios }, preventDefault() {},
+  });
+  assert.deepEqual(changes, ["all"]);
+});
+
+await test("админ-статусы: ожидание озвучивается, неизвестный статус нейтрален в RU и BA", () => {
+  const badge = (status) => m.h(m.AdminStatusBadge, { status });
+  const loader = m.h(m.ListedLoading);
+  assert.match(html("ru", loader), /role="status">Загрузка…/);
+  assert.match(html("ba", loader), /role="status">Йөкләнә…/);
+  assert.match(html("ru", badge("pending")), /abadge--wait">На проверке/);
+  assert.match(html("ru", badge("approved")), /abadge--ok">Одобрен/);
+  assert.match(html("ba", badge("rejected")), /abadge--bad">Кире ҡағылған/);
+  assert.match(html("ru", badge("future")), /abadge--muted">Статус неизвестен/);
+  assert.match(html("ba", badge("future")), /abadge--muted">Статус билдәһеҙ/);
 });
 
 // ---------------------------------------------------------------- строка-галочка
