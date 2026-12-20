@@ -13,8 +13,16 @@ import org.json.JSONObject
 /** Один незавершённый запрос на аккаунт. Адреса, токены и тело заказа не пишутся. */
 internal object TaxiOrderAttempt {
     class Unresolved(cause: Exception) : Exception(cause)
-    private val lock = Mutex()
     private val storageLock = Any()
+    private var sessionMutex: Pair<Long, Mutex>? = null
+
+    // Новая сессия не ждёт сетевого ответа старой. Запоздалый вызов
+    // не может заменить блокировку уже работающей сессии.
+    private fun mutexFor(generation: Long): Mutex = synchronized(storageLock) {
+        check(generation == ApiClient.queueSessionGeneration())
+        sessionMutex?.takeIf { it.first == generation }?.second
+            ?: Mutex().also { sessionMutex = generation to it }
+    }
 
     // Выход меняет поколение до очистки. Запоздалая запись под тем же
     // монитором увидит старое поколение либо будет стёрта после записи.
@@ -27,7 +35,7 @@ internal object TaxiOrderAttempt {
 
     private fun delivery(marker: Marker, id: String, order: InstantOrderDto) = Delivery(order) {
         guarded {
-            lock.withLock {
+            mutexFor(marker.generation).withLock {
                 if (marker.read() == id) marker.write(null)
             }
         }
@@ -41,9 +49,9 @@ internal object TaxiOrderAttempt {
         fun current() {
             check(ApiClient.isCurrentSession(generation) && owner == ApiClient.myUserId() && base == ApiClient.apiBase())
         }
-        fun read(): String? {
+        fun read(): String? = synchronized(storageLock) {
             current()
-            return store.getString(key, null)
+            store.getString(key, null)
         }
         fun write(value: String?) = synchronized(storageLock) {
             current()
@@ -96,7 +104,7 @@ internal object TaxiOrderAttempt {
     }
 
     suspend fun restore(context: Context?, generation: Long): Result<Delivery?> = guarded {
-        lock.withLock {
+        mutexFor(generation).withLock {
             if (ApiClient.myUserId() != null) {
                 val marker = Marker(checkNotNull(context), generation)
                 marker.read()?.let { marker.resolve(it) }?.let { return@withLock it }
@@ -107,6 +115,7 @@ internal object TaxiOrderAttempt {
     }
 
     suspend fun send(context: Context?, generation: Long, body: JSONObject): Result<Delivery> = guarded {
+        val lock = mutexFor(generation)
         check(lock.tryLock())
         try {
             val marker = Marker(checkNotNull(context), generation)
