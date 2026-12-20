@@ -17,7 +17,7 @@ const mocks = {
   '../i18n/lang': `export const useLang=()=>({lang:'ru',appText:ru=>ru});`,
   '../auth/AuthProvider': `export const useAuth=()=>globalThis.__consentHarness.auth;`,
   '../api/client': `export const getSessionGeneration=()=>globalThis.__consentHarness.generation;export const getToken=()=>String(globalThis.__consentHarness.auth.user?.id??'');`,
-  '../flags': `export const flags={consents:()=>({...globalThis.__consentHarness.local}),setConsent:(kind,value)=>{const h=globalThis.__consentHarness;h.writes.push([h.auth.user?.id,kind,value]);h.local={...h.local,[kind]:value};return {...h.local};}};`,
+  '../flags': `export const flags={consents:()=>({...globalThis.__consentHarness.local}),setConsent:(kind,value)=>{const h=globalThis.__consentHarness;h.writes.push([h.auth.user?.id,kind,value]);if(h.failLocalWrite)throw new Error('Fixture storage write denied');h.local={...h.local,[kind]:value};return {...h.local};}};`,
   '../api/trust': `export const fetchMyConsents=signal=>{const h=globalThis.__consentHarness;const id=h.auth.user?.id;h.fetches.push(id);return h.fetch(id,signal);};
     export const grantConsent=kind=>{const h=globalThis.__consentHarness;h.grants.push([h.auth.user?.id,kind]);return h.grant(h.auth.user?.id,kind);};`,
   '../components/Icons': `export const IconChevron='icon';`,
@@ -35,6 +35,8 @@ const bundle = await build({
 const { Screen } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const empty = () => ({ offer: false, privacy: false, geo: false });
 const all = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(all)];
+const content = node => Array.isArray(node) ? node.map(content).join(' ')
+  : typeof node === 'string' ? node : node && typeof node === 'object' ? content(node.props?.children) : '';
 const offer = h => all(h.tree).find(node => node.type === 'input' && node.props['aria-label'] === 'Оферта (условия сервиса)');
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const granted = { kind: 'offer', granted_at: '2026-09-12T10:00:00Z' };
@@ -152,6 +154,36 @@ await check('recording a locally mirrored consent keeps its checkbox and mirror 
   assert.equal(offer(h).props.checked, true, 'Recording a grant must not toggle its local checkbox off');
   assert.equal(h.local.offer, true, 'The local mirror must agree with the successful server grant');
 });
+
+await check('confirmed consent survives storage failure after POST', async h => {
+  h.failLocalWrite = true;
+  h.fetch = async () => ['privacy', 'geo'].map(kind => ({ kind, granted_at: granted.granted_at }));
+  await settle(h);
+  offer(h).props.onChange();
+  await settle(h);
+  assert.deepEqual(h.grants, [[1, 'offer']]);
+  assert.equal(h.local.offer, false);
+  assert.equal(offer(h).props.disabled, true);
+  assert.equal(offer(h).props.checked, true);
+  assert.ok(content(h.tree).includes('Спасибо! Все согласия отмечены.'));
+});
+
+for (const oldOffer of [null, { ...granted, granted_at: '2026-09-11T10:00:00Z' }]) {
+  await check(`late initial list ${oldOffer ? 'with older offer' : 'without offer'} preserves the confirmed grant`, async h => {
+    const initialList = deferred();
+    h.fetch = () => initialList.promise;
+    await settle(h);
+    offer(h).props.onChange();
+    await settle(h);
+    assert.equal(offer(h).props.disabled, true);
+    initialList.resolve([...(oldOffer ? [oldOffer] : []), { kind: 'geo', granted_at: '2026-09-10T10:00:00Z' }]);
+    await settle(h);
+    assert.equal(offer(h).props.disabled, true);
+    assert.equal(offer(h).props.checked, true);
+    assert.ok(content(h.tree).includes(granted.granted_at));
+    if (oldOffer) assert.ok(!content(h.tree).includes(oldOffer.granted_at));
+  });
+}
 
 await check('failed final consent does not report all done and a new explicit attempt can succeed', async h => {
   h.fetch = async () => ['privacy', 'geo'].map(kind => ({ kind, granted_at: granted.granted_at }));
