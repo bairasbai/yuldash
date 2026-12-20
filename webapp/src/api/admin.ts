@@ -522,7 +522,7 @@ export interface TaxiPulse {
 
 /** GET /admin/taxi/pulse — живая сводка такси (на линии / активные заказы / по городам). */
 export function fetchTaxiPulse(signal?: AbortSignal): Promise<TaxiPulse> {
-  return apiGet<TaxiPulse>("/admin/taxi/pulse", { signal });
+  return apiGet<TaxiPulse>("/admin/taxi/pulse", { signal, cache: "no-store" });
 }
 
 // ----------------------------- 11. Лист ожидания -----------------------------
@@ -1042,7 +1042,7 @@ export function fetchPriceComplaints(
   limit = 50,
   signal?: AbortSignal
 ): Promise<{ items: PriceComplaint[] }> {
-  return apiGet<{ items: PriceComplaint[] }>(`/admin/price-complaints?limit=${limit}`, { signal });
+  return apiGet<{ items: PriceComplaint[] }>(`/admin/price-complaints?limit=${limit}`, { signal, cache: "no-store" });
 }
 
 // ================================================================
