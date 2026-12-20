@@ -77,6 +77,8 @@ function useBusy() {
  * Поле «куда» для смены адреса и остановок. Тот же геокодер, что в форме заказа,
  * с той же паузой: человек печатает быстрее, чем отвечает сервер.
  */
+type AddressQuery = { value: string; generation: string };
+
 function AddressSearch({
   placeholder,
   onPick,
@@ -85,60 +87,89 @@ function AddressSearch({
   onPick: (p: Point) => void;
 }) {
   const { appText } = useLang();
-  const [q, setQ] = useState("");
-  const [hits, setHits] = useState<Point[]>([]);
-  const tRef = useRef<number | null>(null);
+  const [query, setQuery] = useState<AddressQuery>(() => ({ value: "", generation: getSessionGeneration() }));
+  const [result, setResult] = useState<{ query: AddressQuery; hits: Point[] | null } | null>(null);
+  const latest = useRef(query);
+  const ownsQuery = query.generation === getSessionGeneration();
+  const queryText = ownsQuery ? query.value.trim() : "";
+  const current = result?.query === query && ownsQuery ? result : null;
+  const hits = current?.hits ?? [];
+
+  function change(value: string) {
+    if (query.generation !== getSessionGeneration()) return;
+    const next = { value, generation: query.generation };
+    latest.current = next;
+    setQuery(next);
+    setResult(null);
+  }
 
   useEffect(() => {
-    if (tRef.current) window.clearTimeout(tRef.current);
-    const text = q.trim();
-    if (text.length < 3) {
-      setHits([]);
-      return;
-    }
-    const ac = new AbortController();
-    tRef.current = window.setTimeout(() => {
-      geocode(text, ac.signal)
-        .then((r) => setHits(r.items.map((h) => ({ lat: h.lat, lng: h.lon, text: h.title }))))
-        .catch(() => setHits([]));
+    if (queryText.length < 3) return;
+    const controller = new AbortController();
+    const isCurrent = () =>
+      !controller.signal.aborted && latest.current === query && query.generation === getSessionGeneration();
+    const timer = window.setTimeout(() => {
+      if (!isCurrent()) return;
+      geocode(queryText, controller.signal)
+        .then((reply) => {
+          if (!isCurrent()) return;
+          setResult({ query, hits: reply.items.map((hit) => ({ lat: hit.lat, lng: hit.lon, text: hit.title })) });
+        })
+        .catch(() => {
+          if (isCurrent()) setResult({ query, hits: null });
+        });
     }, 350);
     return () => {
-      if (tRef.current) window.clearTimeout(tRef.current);
-      ac.abort();
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [q]);
+  }, [query, queryText]);
 
   return (
     <div className="trip-search">
       <input
         className="taxi-route__input"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
+        value={ownsQuery ? query.value : ""}
+        disabled={!ownsQuery}
+        onChange={(event) => change(event.target.value)}
         placeholder={placeholder}
         aria-label={placeholder}
         autoComplete="off"
       />
       {hits.length > 0 && (
         <div className="taxi-suggest taxi-suggest--inline">
-          {hits.map((h, i) => (
+          {hits.map((hit, index) => (
             <button
-              key={i}
+              key={index}
               type="button"
               className="taxi-suggest__row"
               onClick={() => {
-                onPick(h);
-                setQ("");
-                setHits([]);
+                if (latest.current !== query || query.generation !== getSessionGeneration()) return;
+                change("");
+                onPick(hit);
               }}
             >
               <IconPin size={18} />
-              <span>{h.text}</span>
+              <span>{hit.text}</span>
             </button>
           ))}
         </div>
       )}
-      {q.trim().length >= 3 && hits.length === 0 && (
+      {!current && queryText.length >= 3 && (
+        <p className="trip-hint" role="status">{appText("Ищем адрес…", "Адрес эҙләйбеҙ…")}</p>
+      )}
+      {current?.hits?.length === 0 && (
         <p className="trip-hint">{appText("Ничего не нашли", "Бер нәмә лә табылманы")}</p>
+      )}
+      {current?.hits === null && (
+        <div>
+          <p className="form-error" role="alert">{appText("Не удалось найти адрес.", "Адресты табып булманы.")}</p>
+          <button type="button" className="btn-ghost" onClick={() => {
+            if (latest.current === query) change(query.value);
+          }}>
+            {appText("Повторить", "Ҡабатлау")}
+          </button>
+        </div>
       )}
     </div>
   );

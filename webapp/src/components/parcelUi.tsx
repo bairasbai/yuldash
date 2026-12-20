@@ -47,10 +47,8 @@ export function StatusPillParcel({ status }: { status: string }) {
     returning: { ru: "Везут обратно", ba: "Кире алып киләләр", cls: "parcel-status--wait" },
     returned: { ru: "Вернулась", ba: "Кире ҡайтты", cls: "parcel-status--wait" },
   };
-  // Незнакомый статус НЕ выдаём за «ждёт курьера»: лучше показать сырое слово, чем
-  // уверенно соврать. Так следующий новый статус на сервере будет видно сразу.
-  const m = map[status];
-  if (!m) return <span className="parcel-status">{status}</span>;
+  const m = Object.prototype.hasOwnProperty.call(map, status) ? map[status] : undefined;
+  if (!m) return <span className="parcel-status">{appText("Статус неизвестен", "Статус билдәһеҙ")}</span>;
   // key — чтобы новая подпись въезжала с затуханием (AnimatedContent), а не подменялась кадром.
   return <span key={status} className={`parcel-status ${m.cls}`}>{appText(m.ru, m.ba)}</span>;
 }
