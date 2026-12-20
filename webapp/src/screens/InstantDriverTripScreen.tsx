@@ -1205,6 +1205,21 @@ function OfferOverlay({
   onSkip: (afterFailedAccept?: boolean) => void;
 }) {
   const { appText } = useLang();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const mapRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (mapRef.current) mapRef.current.inert = true;
+    // Нативная модальность отключает кнопки экрана ожидания и возвращает фокус при закрытии.
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  useLayoutEffect(() => {
+    titleRef.current?.focus({ preventScroll: true });
+  }, [order.id]);
+
   const expiryRef = useRef(new DriverOfferExpiry(order.id));
   if (expiryRef.current.orderId !== order.id) {
     expiryRef.current = new DriverOfferExpiry(order.id);
@@ -1294,9 +1309,31 @@ function OfferOverlay({
   const C = 2 * Math.PI * R;
 
   return (
-    <div className="toffer" role="dialog" aria-modal="true" aria-label={appText("Входящий заказ", "Яңы заказ")}>
+    <dialog
+      ref={dialogRef}
+      className="toffer"
+      aria-label={appText("Входящий заказ", "Яңы заказ")}
+      // Escape не подменяет «Пропустить» и не меняет решение по заказу.
+      onCancel={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const dialog = event.currentTarget;
+        const first = dialog.querySelector<HTMLElement>(".toffer__scroll");
+        const buttons = dialog.querySelectorAll<HTMLButtonElement>(".toffer__actions button:enabled");
+        const last = buttons[buttons.length - 1] ?? first;
+        const focus = document.activeElement;
+        const next = event.shiftKey && (focus === first || focus === titleRef.current)
+          ? last : !event.shiftKey && focus === last ? first : null;
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+      }}
+      style={{ width: "100%", height: "100%", maxWidth: "none", maxHeight: "none",
+        margin: 0, border: 0, padding: 0, color: "inherit" }}
+    >
       {/* Карта не интерактивна: случайный свайп в последние секунды не отнимет «Принять». */}
-      <div className="toffer__map" aria-hidden>
+      <div ref={mapRef} className="toffer__map" aria-hidden>
         <YandexMap from={fromPt} to={toPt} route={!!(fromPt && toPt)} height="100%" />
       </div>
       <div className="toffer__chip">
@@ -1308,7 +1345,7 @@ function OfferOverlay({
         <span className="toffer__handle" aria-hidden />
         <div className="toffer__head">
           <div className="toffer__title">
-            <h1>{appText("Входящий заказ", "Яңы заказ")}</h1>
+            <h1 ref={titleRef} tabIndex={-1}>{appText("Входящий заказ", "Яңы заказ")}</h1>
             <p className={canAccept ? "" : "is-red"}>
               {canAccept ? appText(`Решение за ${secondsLeft} сек`, `${secondsLeft} секундта хәл ит`) : appText("Время вышло", "Ваҡыт үтте")}
             </p>
@@ -1324,7 +1361,7 @@ function OfferOverlay({
           </div>
         </div>
 
-        <div className="toffer__scroll">
+        <div className="toffer__scroll" tabIndex={0}>
           {/* InstantOfferRouteCard */}
           <div className="toffer-card">
             <div className="toffer-card__row">
@@ -1397,7 +1434,7 @@ function OfferOverlay({
           </button>
         </div>
       </section>
-    </div>
+    </dialog>
   );
 }
 
