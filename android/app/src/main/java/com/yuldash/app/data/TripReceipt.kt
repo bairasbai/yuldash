@@ -18,6 +18,7 @@ data class TripReceiptDto(
     val cardPaymentObligation: Boolean = false,
     val completedContactDeadlineElapsedMs: Long? = null,
     val detourFareAgreement: DetourFareReceipt? = null,
+    val baggageFareAgreement: BaggageFareReceipt? = null,
 )
 
 internal fun parseCompletedContactDeadline(o: JSONObject, startedElapsedMs: Long?): Long? {
@@ -56,5 +57,8 @@ internal fun parseTripReceiptDto(o: JSONObject, startedElapsedMs: Long? = null):
     completedContactDeadlineElapsedMs = if (o.optString("role") == "driver") parseCompletedContactDeadline(o, startedElapsedMs) else null,
     detourFareAgreement = o.optJSONObject("detour_fare_agreement")?.let {
         runCatching { parseDetourFareReceipt(it) }.getOrNull()
+    },
+    baggageFareAgreement = o.optJSONObject("baggage_fare_agreement")?.let {
+        runCatching { parseBaggageFareReceipt(it) }.getOrNull()
     },
 )

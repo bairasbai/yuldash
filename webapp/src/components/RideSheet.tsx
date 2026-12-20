@@ -16,6 +16,7 @@ import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { useOwnBooking, useRefreshOwnBookings } from "../booking/OwnBookingsProvider";
 import type { BookingRow, CreateBookingInput, MeetingPointInput, PayMethod } from "../api/bookings";
+import { MAX_BAGGAGE_SURCHARGE_RUBLES, readBaggageSurchargeCapability } from "../api/baggageFareAgreement";
 import { BookingCommandProblem, bookingCommandOwner, createBooking, readBookingCommand,
   reconcileBookingCommand, restorePublicBookingInput, type BookingCommand } from "../api/bookingCommands";
 import { BOOKING_TRAVELER_DETOUR_UNAVAILABLE, bookingRefusalMessage } from "../utils/bookingCommandLabels";
@@ -36,6 +37,7 @@ import { DropoffStopChoice, PickupStopChoice, BookingSegmentNote } from "./Picku
 import { MeetingPointPicker } from "./MeetingPointPicker";
 import { BookingScamTip, BookingTerms } from "./BookingTerms";
 import { BookingCompositionChoice, BookingCompositionSummary } from "./BookingComposition";
+import { BaggageFareRows } from "./BaggageFareAgreement";
 import RideCloseBoardingAction from "./RideCloseBoardingAction";
 import RideSeatReviewAction from "./RideSeatReviewAction";
 import CodriverName from "./CodriverName";
@@ -130,6 +132,13 @@ export default function RideSheet({
   const modeRead = useRef(0);
   const [largeBaggage, setLargeBaggage] = useState(acceptedSelection?.largeBaggage ?? initialGuestOptions?.largeBaggage ?? false);
   const [baggageSeats, setBaggageSeats] = useState(acceptedSelection?.baggageSeats ?? initialGuestOptions?.baggageSeats ?? 0);
+  const [surchargeCapability, setSurchargeCapability] = useState<{
+    scope: string; state: "loading" | "available" | "unavailable" | "error";
+  }>();
+  const [retrySurchargeCapability, setRetrySurchargeCapability] = useState(0);
+  const [useSurcharge, setUseSurcharge] = useState(false);
+  const [surchargeInput, setSurchargeInput] = useState("");
+  const [surchargeConsent, setSurchargeConsent] = useState<string | null>(null);
   const [compositionDenied, setCompositionDenied] = useState(false);
   const [routeDetour, setRouteDetour] = useState(initialGuestOptions?.routeDetour ?? false);
   const [boardingAssistance, setBoardingAssistance] = useState(acceptedSelection?.boardingAssistance ?? initialGuestOptions?.boardingAssistance ?? false);
@@ -157,11 +166,46 @@ export default function RideSheet({
   const travelerConflict = forAnother && eff.women_only === true;
   const travelerDetourConflict = !parcelCategory && !ownBooking && (!recoveredBooking || canRebook) && forAnother && routeDetour;
   const choiceConflict = frontSeatConflict || minorConflict || travelerConflict;
-  const canRetry = !(command?.forAnother || command?.boardingAssistance || command?.withTravelerCount) || retryInput !== null;
+  const canRetry = !(command?.forAnother || command?.boardingAssistance || command?.withTravelerCount ||
+    command?.withBaggageSurcharge) || retryInput !== null;
   const available = eff.boarding_closed ? 0 : (seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left);
   const showBookingTerms = !parcelCategory && !ownBooking && !unresolved && !conflictBookingId &&
     (!recoveredBooking || canRebook) && available > 0;
   const perSeat = segmentPriceRub(eff, pickupStop, dropoffStop) ?? eff.price;
+  const canCheckSurcharge = compositionAvailable && !!owner && !boardingAssistance && Number.isSafeInteger(perSeat) && perSeat > 0;
+  const surchargeScope = JSON.stringify([ownerGeneration, owner?.userId, ride.id]);
+  const surchargeCapabilityState = surchargeCapability?.scope === surchargeScope ? surchargeCapability.state : undefined;
+  const surchargeAvailable = canCheckSurcharge && surchargeCapabilityState === "available";
+  const surchargeRubles = Number(surchargeInput);
+  const validSurcharge = /^\d{1,6}$/.test(surchargeInput) && surchargeRubles > 0 &&
+    surchargeRubles <= MAX_BAGGAGE_SURCHARGE_RUBLES;
+  const surchargeTerms = useSurcharge && validSurcharge ? JSON.stringify([
+    ownerGeneration, ride.id, eff.terms_version, expectedCodriverVersion, pickupStop, dropoffStop,
+    meetPickup, meetDropoff, perSeat, seats, surchargeRubles, routeDetour, payMethod,
+  ]) : null;
+  const surchargeAccepted = surchargeTerms !== null && surchargeConsent === surchargeTerms;
+  const surchargeBlocked = useSurcharge && (!surchargeAvailable || !largeBaggage || !validSurcharge ||
+    !surchargeAccepted || bookingMode !== "manual" || !Number.isSafeInteger(eff.terms_version) || (eff.terms_version ?? -1) < 0);
+  const surchargeReview = useSurcharge ? JSON.stringify([surchargeTerms, surchargeBlocked]) : null;
+  const currentSurchargeReview = useRef(surchargeReview);
+  currentSurchargeReview.current = surchargeReview;
+
+  useEffect(() => {
+    setSurchargeConsent(current => current === surchargeTerms ? current : null);
+  }, [surchargeTerms]);
+
+  useEffect(() => {
+    if (!owner || !largeBaggage || !canCheckSurcharge) return;
+    const controller = new AbortController();
+    setSurchargeCapability({ scope: surchargeScope, state: "loading" });
+    void readBaggageSurchargeCapability(owner, controller.signal).then(supported => {
+      if (!controller.signal.aborted) setSurchargeCapability({ scope: surchargeScope, state: supported ? "available" : "unavailable" });
+    }).catch(() => {
+      if (!controller.signal.aborted) setSurchargeCapability({ scope: surchargeScope, state: "error" });
+    });
+    return () => controller.abort();
+  }, [surchargeScope, largeBaggage, canCheckSurcharge, retrySurchargeCapability]);
+
   useEffect(() => {
     mounted.current = true;
     const key = `${ownerGeneration}:${ride.id}`;
@@ -175,6 +219,7 @@ export default function RideSheet({
       setForAnother(false); setTravelerName(""); setConflictBookingId(undefined);
       setLargeBaggage(false); setRouteDetour(false);
       setBaggageSeats(0); setCompositionDenied(false);
+      setUseSurcharge(false); setSurchargeInput(""); setSurchargeConsent(null);
       setSeats((sameOwner ? initialSeats : undefined) ?? loadFilters()?.seats ?? 1);
       setMeetPickup(null); setMeetDropoff(null); setFreshRide(null);
       setPayMethod("negotiate"); setPayAmount(""); setPayMethodsStatus("ready");
@@ -303,7 +348,9 @@ export default function RideSheet({
       case "gone": return appText("Результат бронирования больше недоступен.", "Бронлау һөҙөмтәһе бүтән асыҡ түгел.");
       case "closed": return appText("Запрос закрыт. Бронь по нему не создана.", "Һорау ябылды. Уның буйынса бронь яһалманы.");
       case "rejected": return bookingRefusalMessage(appText);
-      case "unsupported": return boardingAssistance || command?.boardingAssistance
+      case "unsupported": return useSurcharge || command?.withBaggageSurcharge
+        ? appText("Заявка с доплатой сейчас недоступна.", "Өҫтәмә хаҡлы заявка әлегә мөмкин түгел.")
+        : boardingAssistance || command?.boardingAssistance
         ? appText("Просьба о помощи при посадке сейчас недоступна.", "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.")
         : appText("Сервер пока не поддерживает бронь за другого. Попробуй позже.",
           "Сервер әлегә башҡа кеше өсөн бронлауҙы ҡабул итмәй. Һуңыраҡ ҡабатлап ҡара.");
@@ -354,7 +401,7 @@ export default function RideSheet({
     if (retry && !canRetry) return;
     if (!retry && !ownBooking && (!isRideCategoryOpen(ride.category, getFeatures()) ||
         payMethodsStatus !== "ready" || bookingModeStatus !== "ready" || freshTermsPending || crewTermsMissing)) return;
-    if (!retry && !ownBooking && blockedComposition) return;
+    if (!retry && !ownBooking && (blockedComposition || surchargeBlocked || currentSurchargeReview.current !== surchargeReview)) return;
     if (!retry && travelerDetourConflict) return;
     if (!retry && !ownBooking && boardingAssistance && eff.boarding_assistance_available !== true) {
       setError(commandMessage("unsupported"));
@@ -420,7 +467,7 @@ export default function RideSheet({
         ride_id: ride.id,
         seats,
         ...(!parcelCategory && payMethod !== "negotiate" ? { pay_method: payMethod } : {}),
-        ...(!parcelCategory && payAmount !== "" ? { pay_amount: Number(payAmount) } : {}),
+        ...(!parcelCategory && !useSurcharge && payAmount !== "" ? { pay_amount: Number(payAmount) } : {}),
         minor_passenger: minor || undefined,
         minor_guardian_name: minor ? guardName.trim() : undefined,
         minor_guardian_phone: minor ? guardPhone.trim() : undefined,
@@ -429,6 +476,10 @@ export default function RideSheet({
         ...(frontSeat ? { front_seat: true } : {}),
         ...(eff.direct_booking_policy_v52 && largeBaggage ? { large_baggage: true } : {}),
         ...(compositionAvailable && { traveler_count: seats - baggageSeats, baggage_seats: baggageSeats }),
+        ...(useSurcharge && {
+          baggage_surcharge_rubles: surchargeRubles, baggage_fare_accepted: true,
+          traveler_count: seats, baggage_seats: 0,
+        }),
         ...(eff.direct_booking_policy_v52 && routeDetour ? { route_detour: true } : {}),
         ...(boardingAssistance ? { boarding_assistance: true } : {}),
         pickup_stop: pickupStop!,
@@ -639,11 +690,11 @@ export default function RideSheet({
               {appText("Найти другую поездку", "Башҡа сәфәр табыу")}
             </button>
           )}
-          <p className="sheet__note" aria-live="polite">
+          {!useSurcharge && <p className="sheet__note" aria-live="polite">
             {available > 0
               ? appText("Итого: ", "Бөтәһе: ") + priceLabel(perSeat * seats, ru)
               : appText("На твоём участке мест нет. Посмотри другие поездки.", "Һинең участкаңда урын юҡ. Башҡа сәфәрҙәрҙе ҡара.")}
-          </p>
+          </p>}
         </>}
 
         {showBookingTerms && <>
@@ -655,7 +706,7 @@ export default function RideSheet({
               {payMethods.map((method) => <option key={method} value={method}>{payMethodLabel(method, ru)}</option>)}
             </select>
           </label>
-          {isAuthed && <label className="field">
+          {isAuthed && !useSurcharge && <label className="field">
             <span className="field__label">{appText("Сумма, ₽ (необязательно)", "Сумма, ₽ (мотлаҡ түгел)")}</span>
             <input className="field__input" inputMode="numeric" value={payAmount} maxLength={6}
               disabled={busy || payMethodsStatus !== "ready"}
@@ -691,14 +742,54 @@ export default function RideSheet({
               <input type="checkbox" className="checkbox" checked={largeBaggage} disabled={busy}
                 onChange={e => {
                   setLargeBaggage(e.target.checked);
-                  if (!e.target.checked) setBaggageSeats(0);
+                  if (!e.target.checked) { setBaggageSeats(0); setUseSurcharge(false); }
                   setError(null);
                 }} />
             </label>
-            {(compositionAvailable || blockedComposition) && <BookingCompositionChoice
+            {!useSurcharge && (compositionAvailable || blockedComposition) && <BookingCompositionChoice
               seats={seats} baggageSeats={baggageSeats} largeBaggage={largeBaggage}
               enabled={!busy} available={compositionAvailable}
               onChange={value => { setBaggageSeats(value); setError(null); }} />}
+            {largeBaggage && canCheckSurcharge && surchargeCapabilityState === "loading" &&
+              <p className="sheet__note" role="status">{appText("Проверяем доступность доплаты…", "Өҫтәмә хаҡ мөмкинме — тикшерәбеҙ…")}</p>}
+            {largeBaggage && canCheckSurcharge && surchargeCapabilityState === "error" && <>
+              <p className="sheet__note" role="status">{appText("Не удалось проверить доступность доплаты.", "Өҫтәмә хаҡ мөмкинме — тикшереп булманы.")}</p>
+              <button className="btn-ghost" type="button" disabled={busy}
+                onClick={() => setRetrySurchargeCapability(value => value + 1)}>{appText("Повторить", "Ҡабатларға")}</button>
+            </>}
+            {largeBaggage && (surchargeAvailable || useSurcharge) && <label className="list-row list-row--check">
+              <span className="list-row__title">{appText("Предложить доплату за багаж", "Багаж өсөн өҫтәмә хаҡ тәҡдим итеү")}</span>
+              <input type="checkbox" className="checkbox" checked={useSurcharge} disabled={busy}
+                onChange={event => {
+                  setUseSurcharge(event.currentTarget.checked);
+                  if (event.currentTarget.checked) setBaggageSeats(0);
+                  setError(null);
+                }} />
+            </label>}
+            {useSurcharge && <>
+              <BookingCompositionSummary seats={seats} travelerCount={seats} baggageSeats={0} />
+              <label className="field">
+                <span className="field__label">{appText("Доплата за багаж, ₽", "Багаж өсөн өҫтәмә хаҡ, ₽")}</span>
+                <input className="field__input" inputMode="numeric" maxLength={6} value={surchargeInput} disabled={busy}
+                  onChange={event => { setSurchargeInput(event.currentTarget.value); setError(null); }} />
+              </label>
+              {surchargeInput && !validSurcharge && <p className="sheet__note" role="status">{appText(
+                `Укажи целую сумму от 1 до ${MAX_BAGGAGE_SURCHARGE_RUBLES} ₽.`,
+                `1 алып ${MAX_BAGGAGE_SURCHARGE_RUBLES} һумға тиклем бөтөн сумма күрһәт.`)}</p>}
+              {!surchargeAvailable && <p className="sheet__note" role="status">{commandMessage("unsupported")}</p>}
+              {validSurcharge && surchargeAvailable && <>
+                <BaggageFareRows fare={{ section_rubles: perSeat * seats, baggage_rubles: surchargeRubles,
+                  detour_rubles: routeDetour ? null : 0, total_rubles: routeDetour ? null : perSeat * seats + surchargeRubles }} />
+                <label className="list-row list-row--check">
+                  <span className="list-row__title">{routeDetour ? appText(
+                    "Согласен с ценой участка и доплатой. Итог согласуем после расчёта заезда.",
+                    "Юл өлөшө хаҡы һәм өҫтәмә хаҡ менән ризамын. Инеү хаҡы иҫәпләнгәс, бөтә сумманы килешербеҙ.",
+                  ) : appText("Согласен с показанной суммой", "Күрһәткән сумма менән ризамын")}</span>
+                  <input type="checkbox" className="checkbox" checked={surchargeAccepted} disabled={busy}
+                    onChange={event => setSurchargeConsent(event.currentTarget.checked ? surchargeTerms : null)} />
+                </label>
+              </>}
+            </>}
             {blockedComposition && <p className="sheet__note" role="status">
               {compositionWarning}
             </p>}
@@ -718,7 +809,7 @@ export default function RideSheet({
           <>
             <label className="list-row list-row--check">
               <span className="list-row__title">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</span>
-              <input type="checkbox" className="checkbox" checked={boardingAssistance} disabled={busy}
+              <input type="checkbox" className="checkbox" checked={boardingAssistance} disabled={busy || useSurcharge}
                 onChange={e => { setBoardingAssistance(e.target.checked); setError(null); }} />
             </label>
             {boardingAssistance && <p className="sheet__note">
@@ -732,7 +823,7 @@ export default function RideSheet({
           eff.women_only && !forAnother ? null : <>
             <label className="list-row list-row--check">
               <span className="list-row__title">{appText("Еду не я", "Мин бармайым")}</span>
-              <input type="checkbox" className="checkbox" checked={forAnother} disabled={busy}
+              <input type="checkbox" className="checkbox" checked={forAnother} disabled={busy || useSurcharge}
                 onChange={e => {
                   setForAnother(e.target.checked);
                   if (e.target.checked) setBaggageSeats(0);
@@ -879,6 +970,12 @@ export default function RideSheet({
               <p>{appText("Количество мест", "Урындар һаны")}: {retryInput.seats}</p>
               {retryInput.seats !== undefined && <BookingCompositionSummary seats={retryInput.seats}
                 travelerCount={retryInput.traveler_count} baggageSeats={retryInput.baggage_seats} />}
+              {retryInput.baggage_surcharge_rubles !== undefined && retryInput.expected_price !== undefined &&
+                retryInput.seats !== undefined && <BaggageFareRows fare={{
+                  section_rubles: retryInput.expected_price * retryInput.seats, baggage_rubles: retryInput.baggage_surcharge_rubles,
+                  detour_rubles: retryInput.route_detour ? null : 0,
+                  total_rubles: retryInput.route_detour ? null : retryInput.expected_price * retryInput.seats + retryInput.baggage_surcharge_rubles,
+                }} />}
             </>}
             <button type="button" className="btn-ghost" disabled={busy} onClick={() => checkCommand(false)}>
               {appText("Проверить запрос", "Һорауҙы тикшереү")}
@@ -902,7 +999,7 @@ export default function RideSheet({
           className="btn-primary sheet__cta"
           onClick={() => book(unresolved && !ownBooking)}
           disabled={busy || (!unresolved && travelerDetourConflict) ||
-            (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && blockedComposition) ||
+            (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && (blockedComposition || surchargeBlocked)) ||
             (!isAuthed && (travelerConflict || seats > available)) || (isAuthed && !ownBooking && (restoringCommand ||
             ((!recoveredBooking || canRebook) && ((!retryInput && (!pickupReady || seats < 1 || seats > available)) ||
               (unresolved && parcelCategory && !features.parcels) ||

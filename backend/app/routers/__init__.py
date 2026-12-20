@@ -8,6 +8,7 @@ from . import admin_switches, ads, antifraud, auth, bookings, meeting, carphoto,
 from . import meeting_detour_cap, meeting_driver_refusal, meeting_joint_detour_cap, meeting_shortfall_cover, meeting_shortfall_junction
 from . import detour_departure_preparation
 from . import meeting_detour_fare
+from . import booking_baggage_fare
 from . import ride_reschedule, rideshare_bank, rideshare_bank_owner, rideshare_bank_recipient, rideshare_codrivers, rideshare_return_plan
 
 all_routers = [
@@ -17,6 +18,7 @@ all_routers = [
     rides.router,
     requests.router,
     bookings.router,
+    booking_baggage_fare.router,
     ride_reschedule.router,
     rideshare_codrivers.router,
     rideshare_return_plan.router,

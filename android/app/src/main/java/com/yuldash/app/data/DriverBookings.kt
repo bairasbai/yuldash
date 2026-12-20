@@ -48,6 +48,7 @@ data class DriverBookingDto(
     val largeBaggage: Boolean = false,
     val routeDetour: Boolean = false,
     val boardingAssistance: Boolean = false,
+    val baggageSurchargeRequested: Boolean = false,
     val composition: Pair<Int, Int>? = null,
 )
 
@@ -92,6 +93,7 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
         largeBaggage = o.optBoolean("large_baggage"),
         routeDetour = o.optBoolean("route_detour"),
         boardingAssistance = o.optBoolean("boarding_assistance"),
+        baggageSurchargeRequested = o.opt("baggage_surcharge_requested") == true,
         composition = bookingCompositionCounts(o, o.optInt("seats")),
         myStars = o.optInt("my_stars"),
         frontSeat = o.optBoolean("front_seat"),

@@ -1,5 +1,6 @@
 import { ApiError, apiCommand } from "./client";
 import type { BookingRow, CreateBookingInput } from "./bookings";
+import { MAX_BAGGAGE_SURCHARGE_RUBLES, readBaggageSurchargeCapability } from "./baggageFareAgreement";
 import { commandFingerprint } from "../utils/commandFingerprint";
 import { BOOKING_TRAVELER_COUNT_UNAVAILABLE, validBaggageSeats, validBookingComposition } from "../utils/bookingComposition";
 import { readBookingCommand, reserveBookingCommand, resolveBookingCommand, type BookingCommand, type BookingCommandOwner, type PublicBookingSelection } from "../utils/bookingCommandStore";
@@ -13,14 +14,30 @@ const publicBookingFields = new Set([
   "ride_id", "pickup_stop", "dropoff_stop", "seats", "expected_price", "expected_terms_version", "expected_booking_mode",
   "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour", "boarding_assistance",
   "traveler_count", "baggage_seats", "expected_codriver_version",
+  "baggage_surcharge_rubles", "baggage_fare_accepted",
 ]);
 
 function optionalUnsignedInteger(value: number | undefined): boolean {
   return value === undefined || (Number.isSafeInteger(value) && value >= 0);
 }
 
+function hasBaggageSurcharge(body: CreateBookingInput): boolean {
+  return body.baggage_surcharge_rubles !== undefined || body.baggage_fare_accepted !== undefined;
+}
+
+function validBaggageSurcharge(body: CreateBookingInput): boolean {
+  const amount = body.baggage_surcharge_rubles;
+  return amount !== undefined && Number.isSafeInteger(amount) && amount > 0 && amount <= MAX_BAGGAGE_SURCHARGE_RUBLES &&
+    body.baggage_fare_accepted === true && body.large_baggage === true && body.baggage_seats === 0 &&
+    body.traveler_count === body.seats && body.expected_booking_mode === "manual" &&
+    body.expected_price !== undefined && Number.isSafeInteger(body.expected_price) && body.expected_price > 0 &&
+    body.expected_terms_version !== undefined && optionalUnsignedInteger(body.expected_terms_version) &&
+    body.pay_amount === undefined && body.traveler_name === undefined && body.boarding_assistance === undefined;
+}
+
 function publicBookingSelection(body: CreateBookingInput): PublicBookingSelection | undefined {
   if (Object.entries(body).some(([field, value]) => value !== undefined && !publicBookingFields.has(field))) return;
+  if (hasBaggageSurcharge(body) && !validBaggageSurcharge(body)) return;
   const { pickup_stop: pickup, dropoff_stop: dropoff, seats, expected_price: price,
     pay_method: payMethod, pay_amount: payAmount, front_seat: frontSeat,
     large_baggage: largeBaggage, route_detour: routeDetour, boarding_assistance: boardingAssistance,
@@ -44,12 +61,14 @@ function publicBookingSelection(body: CreateBookingInput): PublicBookingSelectio
   return { version: 1, pickup, dropoff, seats, price, payMethod, payAmount, frontSeat,
     ...(largeBaggage !== undefined && { largeBaggage }), ...(routeDetour !== undefined && { routeDetour }),
     ...(boardingAssistance === true && { boardingAssistance }),
-    ...(travelerCount !== undefined && { travelerCount, baggageSeats }) };
+    ...(travelerCount !== undefined && { travelerCount, baggageSeats }),
+    ...(body.baggage_surcharge_rubles !== undefined && { baggageSurchargeRubles: body.baggage_surcharge_rubles }) };
 }
 
 const publicSelectionFields = new Set([
   "version", "pickup", "dropoff", "seats", "price", "payMethod", "payAmount", "frontSeat", "largeBaggage", "routeDetour", "boardingAssistance",
   "travelerCount", "baggageSeats",
+  "baggageSurchargeRubles",
 ]);
 
 export async function restorePublicBookingInput(command: BookingCommand): Promise<CreateBookingInput | undefined> {
@@ -58,6 +77,7 @@ export async function restorePublicBookingInput(command: BookingCommand): Promis
   if (selection?.version !== 1 || command.forAnother || command.state !== "unknown" ||
       selection.boardingAssistance !== command.boardingAssistance ||
       (selection.travelerCount !== undefined) !== (command.withTravelerCount === true) ||
+      (selection.baggageSurchargeRubles !== undefined) !== (command.withBaggageSurcharge === true) ||
       !Number.isSafeInteger(command.rideId) || command.rideId < 1 ||
       Object.keys(selection).some(field => !publicSelectionFields.has(field)) ||
       !Number.isSafeInteger(command.createdAt) || age < 0 || age >= BOOKING_RETRY_WINDOW) return;
@@ -72,6 +92,9 @@ export async function restorePublicBookingInput(command: BookingCommand): Promis
     ...(selection.boardingAssistance === true && { boarding_assistance: true }),
     ...(selection.travelerCount !== undefined && { traveler_count: selection.travelerCount }),
     ...(selection.baggageSeats !== undefined && { baggage_seats: selection.baggageSeats }),
+    ...(selection.baggageSurchargeRubles !== undefined && {
+      baggage_surcharge_rubles: selection.baggageSurchargeRubles, baggage_fare_accepted: true,
+    }),
   };
   if (!publicBookingSelection(body)) return;
   const { payloadHash } = await commandFingerprint(BOOKING_COMMAND_SCOPE, command.rideId, body);
@@ -105,16 +128,18 @@ function checkedBooking(value: BookingRow | null, rideId: number, userId: number
 async function sendBookingCommand(
   owner: BookingCommandOwner, command: BookingCommand, body: string, signal: AbortSignal,
 ): Promise<BookingRow> {
-  const path = command.withTravelerCount
+  const path = command.withBaggageSurcharge ? "/bookings/with-baggage-surcharge/commands/v1" : command.withTravelerCount
     ? command.boardingAssistance ? "/bookings/with-boarding-assistance-and-traveler-count/commands/v1"
       : "/bookings/with-traveler-count/commands/v1"
     : command.boardingAssistance ? "/bookings/with-boarding-assistance/commands/v1"
       : command.forAnother ? "/bookings/for-another/commands/v1" : "/bookings/commands/v1";
   const response = await apiCommand<BookingRow>(path, owner, {
-    method: "POST", key: command.key, body, signal,
+    method: "POST", key: command.key, body, signal, oneShot: command.withBaggageSurcharge,
   });
   const booking = checkedBooking(response, command.rideId, owner.userId);
-  if (!booking) throw new Error("Missing booking result");
+  if (!booking || (command.withBaggageSurcharge && booking.baggage_surcharge_requested !== true)) {
+    throw new Error("Missing booking result");
+  }
   if (!await resolveBookingCommand(owner, command, "applied")) throw new Error("Booking command superseded");
   return booking;
 }
@@ -129,12 +154,16 @@ export async function createBooking(
   const forAnother = body.traveler_name !== undefined;
   const boardingAssistance = body.boarding_assistance === true;
   const withTravelerCount = body.traveler_count !== undefined || body.baggage_seats !== undefined;
+  const withBaggageSurcharge = hasBaggageSurcharge(body);
+  if (withBaggageSurcharge && !validBaggageSurcharge(body)) throw new BookingCommandProblem("changed");
   if (withTravelerCount && (forAnother || body.seats === undefined ||
       !validBookingComposition(body.seats, body.traveler_count, body.baggage_seats) ||
       !validBaggageSeats(body.baggage_seats, body.seats, body.large_baggage === true))) {
     throw new BookingCommandProblem("changed");
   }
-  if ((forAnother || boardingAssistance || withTravelerCount) && !retry) {
+  if (withBaggageSurcharge && !retry) {
+    if (!await readBaggageSurchargeCapability(owner, signal)) throw new BookingCommandProblem("unsupported");
+  } else if ((forAnother || boardingAssistance || withTravelerCount) && !retry) {
     let capability: { traveler_name?: boolean; boarding_assistance?: boolean; traveler_count?: boolean } | undefined;
     try {
       capability = await apiCommand("/bookings/capabilities", owner, { method: "GET", signal });
@@ -174,7 +203,8 @@ export async function createBooking(
     wireBody = snapshot.wireBody;
     if (current) {
       if (Boolean(current.forAnother) !== forAnother || Boolean(current.boardingAssistance) !== boardingAssistance ||
-          Boolean(current.withTravelerCount) !== withTravelerCount || current.hash !== snapshot.payloadHash) {
+          Boolean(current.withTravelerCount) !== withTravelerCount || Boolean(current.withBaggageSurcharge) !== withBaggageSurcharge ||
+          current.hash !== snapshot.payloadHash) {
         throw new BookingCommandProblem("changed", current);
       }
       const age = Date.now() - current.createdAt;
@@ -188,7 +218,7 @@ export async function createBooking(
       const reservation = await reserveBookingCommand(owner, body.ride_id, snapshot.payloadHash,
         prior && prior.state !== "unknown" ? prior.key : undefined, body.expected_terms_version ?? null,
         forAnother, publicSelection, boardingAssistance, withTravelerCount, preparedInput.expected_booking_mode,
-        preparedInput.expected_codriver_version);
+        preparedInput.expected_codriver_version, withBaggageSurcharge);
       if (reservation.status === "full") throw new BookingCommandProblem("full");
       if (reservation.status === "existing") throw new BookingCommandProblem("unknown", reservation.command);
       command = reservation.command;
@@ -243,7 +273,9 @@ export async function reconcileBookingCommand(
   if (view.scope !== BOOKING_COMMAND_SCOPE) throw new Error("Unexpected booking command scope");
   if (view.state === "applied") {
     const booking = checkedBooking(view.current, command.rideId, owner.userId);
-    if (booking && view.ref_id !== booking.id) throw new Error("Booking receipt does not match result");
+    if (booking && (view.ref_id !== booking.id || (command.withBaggageSurcharge && booking.baggage_surcharge_requested !== true))) {
+      throw new Error("Booking receipt does not match result");
+    }
     if (!await resolveBookingCommand(owner, command, "applied")) throw new Error("Booking command superseded");
     return { state: "applied", booking };
   }

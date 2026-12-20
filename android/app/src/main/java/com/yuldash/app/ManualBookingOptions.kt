@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import com.yuldash.app.data.DriverBookingDto
+import com.yuldash.app.data.ApiClient
 
 @Composable
 internal fun ManualBookingOptions(
@@ -108,6 +109,20 @@ internal fun ConfirmDriverBookingButton(assisted: Boolean, enabled: Boolean, mod
     ) {
         Text(if (assisted) appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
             else appText("Подтвердить", "Раҫлау"), fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+internal fun PendingDriverBookingActions(
+    booking: DriverBookingDto, generation: Long, enabled: Boolean,
+    onConfirm: () -> Unit, onConfirmBaggage: (String) -> Unit, onDecline: () -> Unit,
+) {
+    if (booking.baggageSurchargeRequested) {
+        DriverPendingBaggageFareCard(booking.bookingId, generation, enabled,
+            isCurrent = { ApiClient.isCurrentSession(generation) }, onConfirm = onConfirmBaggage)
+        DeclineBookingButton(booking.passengerName, onDecline, Modifier.fillMaxWidth(), enabled = enabled)
+    } else {
+        ManualBookingDriverActions(booking.passengerName, booking.boardingAssistance, enabled, onConfirm, onDecline)
     }
 }
 

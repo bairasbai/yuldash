@@ -12,12 +12,14 @@ import { completedContactsVisible, useCompletedContactExpiry } from "../utils/co
 import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchReceipt, reportBookingLostItem, type TripReceipt } from "../api/bookings";
 import { isFareReceipt } from "../api/detourFareAgreement";
+import { isBaggageFareReceipt } from "../api/baggageFareAgreement";
 import { hasBankPayment, replacesDirectPayment } from "../api/rideshareCardPayment";
 import { thankBooking, fetchBookingTip, type TipInfo } from "../api/family";
 import SbpPay from "../components/SbpPay";
 import PayTripCard from "../components/PayTripCard";
 import ReceiptRateDriver from "../components/ReceiptRateDriver";
 import { DetourFareReceipt } from "../components/DetourFareAgreement";
+import { BaggageFareReceiptCard } from "../components/BaggageFareAgreement";
 import RideshareCardCheckout from "../components/RideshareCardCheckout";
 import RideshareCardPaymentSummary from "../components/RideshareCardPaymentSummary";
 import { LoadingList, ErrorState } from "../components/States";
@@ -127,6 +129,7 @@ export default function TripReceiptScreen() {
   const driverReceipt = state.kind === "ready" && state.r.role === "driver";
   const r = state.kind === "ready" ? state.r : null;
   const fareReceipt = r && isFareReceipt(r.detour_fare_agreement) ? r.detour_fare_agreement : null;
+  const baggageReceipt = r && isBaggageFareReceipt(r.baggage_fare_agreement) ? r.baggage_fare_agreement : null;
   const bankPayment = useRideshareCardPayment(passengerReceipt || driverReceipt ? r : null, generation, currentReceipt);
   const checkout = useRideshareCardCheckout(passengerReceipt && r ? r.booking_id : null,
     bookingCommandOwner(user, generation), () => r !== null && passengerReceipt && currentReceipt(r), bankPayment);
@@ -207,12 +210,20 @@ export default function TripReceiptScreen() {
 
   function receiptShareText(r: TripReceipt): string {
     const amount = priceLabel(r.amount, ru);
+    const baggage = isBaggageFareReceipt(r.baggage_fare_agreement) ? r.baggage_fare_agreement : null;
     const agreement = isFareReceipt(r.detour_fare_agreement) ? r.detour_fare_agreement : null;
     const agreementLabel = agreement?.current
       ? appText("Согласованная сумма", "Килешелгән сумма")
       : appText("Прежняя согласованная сумма", "Элекке килешелгән сумма");
     const directLabel = appText("Сумма в записи о поездке", "Сәфәр яҙмаһындағы сумма");
-    const amounts = agreement
+    const amounts = baggage ? [
+      `${directLabel} · ${amount}`,
+      `${appText("Стоимость участка", "Юл өлөшө хаҡы")} · ${rideshareFareLabel(baggage.section_rubles)}`,
+      `${appText("Доплата за багаж", "Йөк өсөн өҫтәмә хаҡ")} · ${rideshareFareLabel(baggage.baggage_rubles)}`,
+      `${appText("Доля заезда", "Өҫтәмә инеү өлөшө")} · ${rideshareFareLabel(baggage.detour_rubles)}`,
+      `${baggage.current ? appText("Согласованная сумма с багажом", "Йөк менән килешелгән сумма")
+        : appText("Прежняя согласованная сумма с багажом", "Йөк менән элекке килешелгән сумма")} · ${rideshareFareLabel(baggage.total_rubles)}`,
+    ].join("\n") : agreement
       ? `${directLabel} · ${amount}\n${agreementLabel} · ${rideshareFareLabel(agreement.total_rubles)}`
       : amount;
     return appText(
@@ -341,13 +352,13 @@ ${amounts}`
           </div>
 
           <div className="receipt__total">
-            <span>{fareReceipt
+            <span>{fareReceipt || baggageReceipt
               ? appText("Сумма в записи о поездке", "Сәфәр яҙмаһындағы сумма")
               : appText("Итого", "Барлығы")}</span>
             <b>{priceLabel(state.r.amount, ru)}</b>
           </div>
 
-          <DetourFareReceipt receipt={fareReceipt} />
+          {baggageReceipt ? <BaggageFareReceiptCard receipt={baggageReceipt} /> : <DetourFareReceipt receipt={fareReceipt} />}
 
           {r && passengerReceipt && r.can_rate && ownStars === null && (
             <ReceiptRateDriver bookingId={r.booking_id} canAct={() => currentReceipt(r)} onRated={setRatedStars} />

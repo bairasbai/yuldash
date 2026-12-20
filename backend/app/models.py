@@ -11,6 +11,7 @@ from . import rideshare_codriver_models  # noqa: F401 — registers private co-d
 from . import rideshare_detour_cap_models  # noqa: F401 — registers accepted detour caps
 from . import rideshare_detour_contribution_models  # noqa: F401 — registers the private contribution evidence
 from . import rideshare_detour_fare_models  # noqa: F401 — registers private fare agreements
+from . import baggage_fare_models  # noqa: F401 — registers private baggage fare agreements
 from . import rideshare_detour_cover_models  # noqa: F401 — registers private shortfall consents
 from . import rideshare_detour_preparation_models  # noqa: F401 — registers early departure preparations
 from . import rideshare_detour_duty_models  # noqa: F401 — registers detour review assignments
@@ -662,6 +663,8 @@ class Booking(SQLModel, table=True):
     replacement_snapshot_json: Optional[str] = Field(default=None, exclude=True)
     seats: int = 1
     traveler_count: Optional[int] = Field(default=None, exclude=True)
+    baggage_surcharge_rubles: int | None = Field(default=None, exclude=True)
+    baggage_detour_returned: bool = Field(default=False, exclude=True, sa_column=Column(Boolean, nullable=False, server_default="0"))
     detour_fare_revision: int = Field(default=0, exclude=True, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     price: int = 0
     status: BookingStatus = BookingStatus.pending

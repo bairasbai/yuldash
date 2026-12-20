@@ -153,6 +153,8 @@ def restore_original_stop(booking: Booking, kind: rideshare_detour.DetourKind) -
     for field, value in meeting_points.meeting_point_values(kind, None).items():
         setattr(booking, field, value)
     booking.meet_version += 1
+    if booking.baggage_surcharge_rubles is not None and not rideshare_detour.agreements(booking):
+        booking.baggage_detour_returned = True
     if kind == "pickup":
         booking.driver_phase = ""
         booking.arriving_at = None

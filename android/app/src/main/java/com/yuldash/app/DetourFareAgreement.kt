@@ -37,7 +37,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 
-private const val FARE_REFRESH_MS = 10_000L
+internal const val FARE_REFRESH_MS = 10_000L
 
 private data class FareContext(
     val role: String,
@@ -61,6 +61,7 @@ internal fun DetourFareAgreementCard(
     generation: Long,
     currentDetails: () -> BookingDetailsDto?,
 ) {
+    if (details.baggageSurchargeRequested) return
     val terms = details.fareContext()
     if (terms.status != "confirmed" && terms.status != "onboard") return
     key(details.bookingId, generation, terms) {

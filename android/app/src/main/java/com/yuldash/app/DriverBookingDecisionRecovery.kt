@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BOOKING_BAGGAGE_UNAVAILABLE
 import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.BookingDecisionApi
 import com.yuldash.app.data.BookingDecisionAction
@@ -68,6 +69,7 @@ internal data class DriverDecisionUi(
     val blocked: (Int) -> Boolean,
     val confirm: (Int) -> Unit,
     val confirmAssisted: (Int) -> Unit,
+    val confirmBaggage: (Int, String) -> Unit,
     val decline: (Int) -> Unit,
     val noShow: suspend (Int) -> Result<BookingDecisionOutcome>,
     val driverStatus: suspend (Int, BookingDecisionAction) -> Result<BookingDecisionOutcome>,
@@ -191,6 +193,7 @@ internal fun rememberDriverDecisionRecovery(
                 pending.forEach { decision ->
                     val label = when (decision.action) {
                         BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted -> appText("Подтверждение брони", "Бронды раҫлау")
+                        BookingDecisionAction.ConfirmBaggage -> appText("Подтверждение багажа и брони", "Багажды һәм бронды раҫлау")
                         BookingDecisionAction.NoShow -> appText("Отметка о неявке", "Килмәү билдәһе")
                         BookingDecisionAction.Boarded -> appText("Отметка о посадке", "Ултырыу билдәһе")
                         BookingDecisionAction.DriverDone -> appText("Отметка о завершении", "Тамамлау билдәһе")
@@ -239,6 +242,9 @@ internal fun rememberDriverDecisionRecovery(
         confirm = { id -> launch(id, BookingDecisionAction.Confirm) { BookingDecisionApi.decide(generation, id, BookingDecisionAction.Confirm) } },
         confirmAssisted = { id -> launch(id, BookingDecisionAction.ConfirmAssisted) {
             BookingDecisionApi.decide(generation, id, BookingDecisionAction.ConfirmAssisted)
+        } },
+        confirmBaggage = { id, version -> launch(id, BookingDecisionAction.ConfirmBaggage) {
+            BookingDecisionApi.decide(generation, id, BookingDecisionAction.ConfirmBaggage, baggageVersion = version)
         } },
         decline = { id -> launch(id, BookingDecisionAction.Decline) { BookingDecisionApi.decide(generation, id, BookingDecisionAction.Decline) } },
         noShow = { id -> performStage(id, BookingDecisionAction.NoShow) },
@@ -307,6 +313,10 @@ private fun driverDecisionMessage(result: BookingDecisionOutcome, useServerText:
 @Composable
 private fun driverDecisionError(error: Throwable, useServerText: Boolean): String {
     val failure = error as? BookingDecisionFailure
+    if (failure?.rejectionCode == BOOKING_BAGGAGE_UNAVAILABLE) {
+        return appText("Не удалось проверить доступность доплаты. Попробуй ещё раз.",
+            "Өҫтәмә хаҡ мөмкинме — тикшереп булманы. Тағы ҡабатла.")
+    }
     return when (failure?.problem) {
         CommandIntent.Problem.Changed -> appText("Статус брони изменился. Проверь список.", "Бронь торошо үҙгәрҙе. Исемлекте тикшер.")
         CommandIntent.Problem.Expired -> appText("Срок повтора истёк. Проверь или закрой запрос.", "Ҡабатлау ваҡыты үтте. Һорауҙы тикшер йәки яп.")

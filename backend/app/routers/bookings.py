@@ -12,7 +12,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from .. import idempotency
+from .. import baggage_fare, idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
 from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
@@ -372,6 +372,14 @@ class BookIn(BaseModel):
     alighting: Optional[meeting_points.MeetingIn] = None
     traveler_name: Optional[str] = Field(None, max_length=120)
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_surcharge_on_ordinary_booking(cls, values):
+        if (isinstance(values, dict) and ("baggage_surcharge_rubles" in values or "baggage_fare_accepted" in values)
+                and "baggage_surcharge_rubles" not in cls.model_fields):
+            raise ValueError("Для договорной доплаты нужна отдельная команда брони")
+        return values
+
     @model_validator(mode="after")
     def validate_party(self) -> "BookIn":
         if self.traveler_count is None and self.baggage_seats is None:
@@ -487,6 +495,7 @@ class BookingDetailsOut(BaseModel):
     status: str
     manual_request_expires_at: Optional[datetime] = None
     large_baggage: bool = False
+    baggage_surcharge_requested: bool = False
     route_detour: bool = False
     boarding_assistance: bool = False
     contact_unlocked: bool
@@ -570,7 +579,11 @@ class BookingDetailsOut(BaseModel):
     meeting_proposal: Optional[dict] = None
 
 
-def _booking_retry(existing, body, pickup_stop, dropoff_stop, meet=None, alight=None):
+def _booking_retry(existing, body, pickup_stop, dropoff_stop, meet=None, alight=None, *, surcharge_rubles=None):
+    if (existing.baggage_surcharge_rubles != surcharge_rubles
+            or (surcharge_rubles is not None and (body.expected_price is None
+                or body.expected_price * body.seats != existing.price or body.route_detour != existing.route_detour))):
+        raise baggage_fare.changed()
     if existing.traveler_name != body.traveler_name or (
         existing.traveler_name is not None and (
             existing.minor_passenger != body.minor_passenger or (
@@ -637,7 +650,8 @@ def _active_booking(session, ride_id, passenger_id):
     )).first()
 
 
-def _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, meet=None, alight=None):
+def _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, meet=None, alight=None, *,
+                              surcharge_rubles=None):
     existing = _active_booking(session, body.ride_id, user.id)
     if existing:
         if body.traveler_name is not None:
@@ -648,7 +662,7 @@ def _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, mee
             _guard_other_traveler(ride, body)
         effective_pickup = existing.pickup_stop if body.pickup_stop is None else pickup_stop
         dropoff_stop = _resolve_dropoff_stop(ride, body.dropoff_stop, effective_pickup, entry)
-        return _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight)
+        return _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight, surcharge_rubles=surcharge_rubles)
     return None
 
 
@@ -661,6 +675,8 @@ def booking_capabilities(response: Response):
         capabilities["traveler_count"] = True
     if ride_booking_policy.boarding_assistance_enabled():
         capabilities["boarding_assistance"] = True
+    if baggage_fare.enabled() and ride_booking_policy.traveler_count_enabled() and settings.rideshare_booking_policy_v52:
+        capabilities["baggage_surcharge"] = True
     return capabilities
 
 
@@ -736,7 +752,9 @@ def _guard_other_traveler(ride: Ride, body: BookIn) -> None:
         raise herr(*idempotency.TRAVELER_NO_MINORS, code="booking_traveler_no_minors")
 
 
-def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
+def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, surcharge_rubles: int | None = None):
+    if surcharge_rubles is not None and body.route_detour:
+        baggage_fare.require_detour_supported(session)
     ensure_active(session, user.id, refresh=not keyed)
     # Потолок на ТЕМП бронирования. Каждая бронь будит водителя пушем, и отмена будит второй
     # раз: цикл «забронировал → отменил» давал 80 уведомлений за минуту одному человеку —
@@ -861,7 +879,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
                                                  stop_name=dropoff_stop or "", user_id=user.id,
                                                  entry=entry, skip_moderation=True)
     if existing:
-        repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight)
+        repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight, surcharge_rubles=surcharge_rubles)
         return _booking_result(session, repeat, ride, user.id, keyed)
     if body.route_detour:
         # В старом запросе модерация могла освободить замок и изменить найденную бронь.
@@ -891,6 +909,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         ride, booking_time, passenger_needs_review=passenger_needs_review,
     )
     manual_until = ride_booking_policy.manual_request_deadline(ride, pickup_stop, booking_time, entry) if requires_manual else None
+    if surcharge_rubles is not None and manual_until is None:
+        raise baggage_fare.changed()
     personal_reservation = manual_until is None and body.traveler_name is None
     if personal_reservation:
         lock_personal_commitments(session, user.id)
@@ -969,6 +989,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         confirmed_at=booking_time if instant else None,
         manual_request_expires_at=manual_until,
         large_baggage=body.large_baggage, route_detour=body.route_detour, boarding_assistance=boarding_assistance,
+        baggage_surcharge_rubles=surcharge_rubles,
         pay_method=pay_method, pay_amount=pay_amount,
         minor_passenger=bool(body.minor_passenger),
         minor_guardian_name=guardian_name, minor_guardian_phone=guardian_phone,
@@ -1031,7 +1052,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
         # записать бронь между чтением existing и UPDATE. Проверяем после отката,
         # не создавая вторую бронь и уведомление. Условие UPDATE проверяется под
         # блокировкой записи самой БД, вместе с проверкой оставшихся мест.
-        retry = _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, meet, alight)
+        retry = _retry_after_booking_race(
+            session, ride, user, body, pickup_stop, entry, meet, alight, surcharge_rubles=surcharge_rubles,
+        )
         if retry is not None:
             return _booking_result(session, retry, ride, user.id, keyed)
         attempts_left -= 1
@@ -1102,6 +1125,11 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False):
     session.refresh(booking)
     session.refresh(ride)   # объект в памяти помнит прежнее число мест — перечитываем
     if keyed:
+        if surcharge_rubles is not None:
+            breakdown = baggage_fare.current_breakdown(session, booking, ride)
+            if breakdown is None:
+                raise baggage_fare.changed()
+            baggage_fare.record_acceptance(session, booking, ride, user.id, breakdown)
         flags = tuple(moderate_text((point.note or "").strip()[:120], check_contact=False)
                       for point in (body.meeting, body.alighting) if point is not None)
         def after_commit():
@@ -1266,6 +1294,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "status": booking.status.value if hasattr(booking.status, "value") else booking.status,
         "manual_request_expires_at": booking.manual_request_expires_at,
         "large_baggage": booking.large_baggage,
+        "baggage_surcharge_requested": booking.baggage_surcharge_rubles is not None,
         "route_detour": booking.route_detour,
         "boarding_assistance": ride_booking_policy.boarding_assistance_visible(booking),
         "contact_unlocked": unlocked,
@@ -1355,6 +1384,9 @@ def set_pay_agreement(booking_id: int, body: PayAgreementIn, user: User = Depend
     booking = lock_booking_payment(session, booking_id)
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
     amount = _clean_pay_amount(body.pay_amount) if body.pay_amount is not None else None
+    if booking.baggage_surcharge_rubles is not None and amount is not None and amount != booking.price:
+        raise herr(409, "В этой брони доплата за багаж согласуется отдельно.",
+                   "Был брондә багаж өсөн өҫтәмә хаҡ айырым килешелә.", code="booking_baggage_fare_separate")
     current_amount = booking.pay_amount if booking.pay_amount is not None else booking.price
     if ((amount is not None and amount != current_amount) or
             (body.pay_method is not None and body.pay_method != booking.pay_method)):
@@ -1437,6 +1469,7 @@ def trip_receipt(booking_id: int, response: Response, user: User = Depends(curre
     now = timeutil.utcnow()
     segment_visible = role != "driver" or booking_contacts_open(booking, ride, now)
     detour_fare = saved_detour_fare_receipt(session, booking, ride)
+    baggage_receipt = baggage_fare.saved_receipt(session, booking, ride)
     return {
         "booking_id": booking.id,
         "ride_id": ride.id,
@@ -1453,6 +1486,7 @@ def trip_receipt(booking_id: int, response: Response, user: User = Depends(curre
         "pay_method": booking.pay_method.value if hasattr(booking.pay_method, "value") else booking.pay_method,
         "paid": bool(booking.paid),
         **({"detour_fare_agreement": detour_fare} if detour_fare is not None else {}),
+        **({"baggage_fare_agreement": baggage_receipt} if baggage_receipt is not None else {}),
         "card_payment_obligation": booking_has_bank_obligation(session, booking.id),
         "driver_name": (driver.name if driver and driver.name else "Водитель"),
         "driver_verified": bool(driver.verified) if driver else False,
@@ -2198,7 +2232,8 @@ def confirm_booking(booking_id: int, user: User = Depends(current_user), session
     return idempotency.execute(session, user.id, command, lambda: _confirm_booking(booking_id, user, session, keyed=True))
 
 
-def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bool = False, boarding_assistance_seen: bool = False):
+def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bool = False,
+                     boarding_assistance_seen: bool = False, baggage_version: str | None = None):
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
         raise herr(403, "Подтвердить бронь может только водитель", "Броньды тик водитель генә раҫлай ала")
@@ -2207,7 +2242,16 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     if boarding_assistance_seen and not booking.boarding_assistance:
         raise herr(409, "В этой брони нет просьбы о помощи при посадке. Обнови экран.",
                    "Был брондә ултырыуҙа ярҙам һорауы юҡ. Экранды яңырт.", code="booking_boarding_assistance_changed")
+    if baggage_version is not None and booking.baggage_surcharge_rubles is None:
+        raise baggage_fare.changed()
     if booking.status == BookingStatus.confirmed:
+        if baggage_version is not None:
+            breakdown = baggage_fare.current_breakdown(session, booking, ride)
+            if breakdown is None or breakdown.version != baggage_version:
+                raise baggage_fare.changed()
+            agreement = baggage_fare.exact_agreement(session, booking, ride, baggage_version)
+            if agreement is None or agreement.driver_accepted_at is None or agreement.passenger_accepted_at is None:
+                raise baggage_fare.changed()
         return _booking_result(session, booking, ride, user.id, keyed)
     if booking.status == BookingStatus.cancelled and booking.cancel_reason in (
         "manual_booking_ride_departed", "manual_booking_window_closed",
@@ -2220,6 +2264,9 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
     if booking.boarding_assistance and not boarding_assistance_seen:
         raise herr(409, "Чтобы подтвердить просьбу о помощи, обнови приложение или открой бронь на сайте.",
                    "Ярҙәм һорауын раҫлау өсөн ҡушымтаны яңырт йәки бронде сайтта ас.", code="booking_boarding_assistance_ack_required")
+    if booking.baggage_surcharge_rubles is not None and baggage_version is None:
+        raise herr(409, "Подтверди вместимость и сумму доплаты за багаж.",
+                   "Багаждың һыйыуын һәм өҫтәмә хаҡты раҫла.", code="booking_baggage_surcharge_ack_required")
     guard_rideshare(ride.category)
     rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
     ride_reschedule.require_answer(booking)
@@ -2247,6 +2294,7 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         Booking.schedule_offer_state.is_distinct_from("pending"),
         select(Ride.id).where(Ride.id == ride.id, Ride.actual_departed_at.is_(None)).exists(),
     ]
+    baggage_breakdown = None
     if manual_until is not None:
         if now >= manual_until or ride.status != RideStatus.active:
             raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
@@ -2256,6 +2304,13 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
             now = utcnow()
             if now >= manual_until:
                 raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
+        if baggage_version is not None:
+            baggage_breakdown = baggage_fare.current_breakdown(session, booking, ride)
+            if baggage_breakdown is None or baggage_breakdown.version != baggage_version:
+                raise baggage_fare.changed()
+            agreement = baggage_fare.exact_agreement(session, booking, ride, baggage_version)
+            if agreement is None or agreement.passenger_accepted_at is None:
+                raise baggage_fare.changed()
         if booking.front_seat and (not ride.front_seat_available or _front_seat_is_taken(session, ride.id)):
             raise herr(409, *FRONT_SEAT_TAKEN, code="front_seat_taken")
         if not ride_seats.take(
@@ -2264,6 +2319,8 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         ):
             raise herr(*ride_booking_policy.SEATS_TAKEN, code="manual_booking_seats_taken")
         predicates.append(Booking.manual_request_expires_at > now)
+    elif baggage_version is not None:
+        raise baggage_fare.changed()
     # Условный UPDATE (приёмка #189): статус читался без замка, и отмена пассажира в ту же секунду
     # «воскресала» подтверждением — бронь confirmed, а её места уже вернулись в продажу.
     moved = session.execute(update(Booking).where(*predicates)
@@ -2282,6 +2339,8 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
             return _booking_result(session, booking, ride, user.id, keyed)
         raise herr(409, "Бронь уже изменилась — обнови экран", "Бронь үҙгәргән инде — экранды яңырт")
     if keyed:
+        if baggage_breakdown is not None:
+            baggage_fare.record_acceptance(session, booking, ride, user.id, baggage_breakdown)
         created_at = booking.created_at
 
         def after_commit():
@@ -3014,6 +3073,7 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
             "status": b.status,
             "manual_request_expires_at": b.manual_request_expires_at,
             "large_baggage": b.large_baggage,
+            "baggage_surcharge_requested": b.baggage_surcharge_rubles is not None,
             "route_detour": b.route_detour,
             "boarding_assistance": ride_booking_policy.boarding_assistance_visible(b),
             "completed_contact_remaining_ms": _completed_contact_remaining_ms(b, ride, now) if stop_visible else None,
