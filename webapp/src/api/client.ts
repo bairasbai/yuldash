@@ -321,9 +321,10 @@ function validationMessage(detail: unknown[], ba: boolean): string | null {
     const loc = (item as { loc?: unknown[] })?.loc;
     if (!Array.isArray(loc)) continue;
     // loc = ["body", "phone"] — берём последний осмысленный кусок.
-    const key = String(loc[loc.length - 1] ?? "");
-    const pair = FIELD_RU[key];
-    if (pair && !names.includes(pair[ba ? 1 : 0])) names.push(pair[ba ? 1 : 0]);
+    const key = loc[loc.length - 1];
+    if (typeof key !== "string" || !Object.prototype.hasOwnProperty.call(FIELD_RU, key)) continue;
+    const name = FIELD_RU[key][ba ? 1 : 0];
+    if (!names.includes(name)) names.push(name);
   }
   if (names.length === 0) return null;
   return ba
@@ -349,9 +350,9 @@ function errorMessage(status: number, detail: unknown): string {
     return validationMessage(detail, ba) ?? genericByStatus(status, ba);
   }
   if (detail && typeof detail === "object") {
-    const d = detail as { ru?: string; ba?: string };
-    const ru = (d.ru ?? "").trim();
-    const bashkir = (d.ba ?? "").trim();
+    const d = detail as { ru?: unknown; ba?: unknown };
+    const ru = typeof d.ru === "string" ? d.ru.trim() : "";
+    const bashkir = typeof d.ba === "string" ? d.ba.trim() : "";
     if (ba && bashkir) return bashkir;
     if (ru) return ru;
     if (bashkir) return bashkir;
