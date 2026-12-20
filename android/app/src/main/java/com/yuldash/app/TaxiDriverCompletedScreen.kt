@@ -520,10 +520,9 @@ private fun TaxiDriverPassengerIdentity(order: InstantOrderDto) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
             Text(name, style = CanonTitle, color = CanonText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                appText(
-                    taxiDriverPassengerTrustRu(order),
-                    taxiDriverPassengerTrustBa(order),
-                ),
+                // Рейтинг и поездки заказчика не относятся к имени гостя в карточке.
+                if (order.forOther) appText("Заказ для другого человека", "Икенсе кеше өсөн заказ")
+                else appText(taxiDriverPassengerTrustRu(order), taxiDriverPassengerTrustBa(order)),
                 style = CanonCaption,
                 color = CanonMuted,
             )
