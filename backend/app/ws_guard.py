@@ -45,8 +45,8 @@ async def watch_ws_access(
     """Запустить фонового сторожа соединения. Возвращает задачу — её нужно отменить в `finally`.
 
     `still_allowed(session)` — проверка, специфичная для канала: поездка ещё активна, заказ
-    не завершён, посылка в пути. Вернула False → закрываем. Не передали — проверяем только
-    живость ключа входа.
+    не завершён, посылка в пути. Закрываем при отказе или ошибке проверки.
+    Если проверки канала нет, проверяем живость ключа входа.
 
     `on_close` — снять соединение с раздачи (обычно `manager.disconnect`). Это обязательно,
     и вот почему: основной цикл канала висит на ожидании входящего кадра, и закрытие сокета
@@ -59,19 +59,21 @@ async def watch_ws_access(
     async def сторож() -> None:
         while True:
             await asyncio.sleep(пауза)
+            код = 1008
             причина = None
-            with Session(engine) as s:
-                try:
-                    authenticate_ws(token or "", s)
-                except Exception:  # noqa: BLE001 — ключ отозван, истёк или аккаунта больше нет
-                    причина = "Token revoked"
-                else:
-                    if still_allowed is not None:
-                        try:
-                            if not still_allowed(s):
-                                причина = "Access ended"
-                        except Exception as e:  # noqa: BLE001 — сбой БД не рвёт живой разговор
-                            log.warning("[WS-GUARD] проверка доступа не удалась: %s", e)
+            try:
+                with Session(engine) as s:
+                    try:
+                        authenticate_ws(token or "", s)
+                    except Exception:  # noqa: BLE001 — не удалось подтвердить действительность ключа
+                        причина = "Token revoked"
+                    else:
+                        if still_allowed is not None and not still_allowed(s):
+                            причина = "Access ended"
+            except Exception as e:  # noqa: BLE001 — без подтверждения доступа выдачу прекращаем
+                код = 1011
+                причина = "Access check failed"
+                log.warning("[WS-GUARD] проверка доступа не удалась: %s", type(e).__name__)
             if причина is None:
                 continue
             if on_close is not None:
@@ -80,7 +82,7 @@ async def watch_ws_access(
                 except Exception:  # noqa: BLE001
                     pass
             try:
-                await websocket.close(code=1008, reason=причина)
+                await websocket.close(code=код, reason=причина)
             except Exception:  # noqa: BLE001 — соединение и так могло умереть
                 pass
             return

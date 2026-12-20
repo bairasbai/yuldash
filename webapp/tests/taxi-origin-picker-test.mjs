@@ -32,7 +32,7 @@ const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_
 const createInstantOrder=async body=>{h.orders.push(body);return {id:81,status:'searching'}};
 const createScheduledOrder=async()=>({id:82});
 const fetchSavedPlaces=async()=>h.places,fetchRecentPlaces=async()=>[];
-const markSavedPlaceUsed=async id=>h.used.push(id),addRecentPlace=async p=>h.recent.push(p),geocode=async()=>({items:[]});
+const markSavedPlaceUsed=async id=>h.used.push(id),addRecentPlace=async p=>h.recent.push(p),geocode=(q,signal)=>h.geocode ? h.geocode(q,signal) : Promise.resolve({items:[]});
 `;
 const tags = [...new Set([...views.matchAll(/<([A-Z][A-Za-z0-9]*)\b/g)].map(m=>m[1]))]
   .filter(name=>!["PlacePicker","Point","EstimateResult","NearbyDriver","TaxiCategory","OrderStop","PaymentMethod"].includes(name));
@@ -52,6 +52,93 @@ const SLOTS=['children','header','body','extra','footer','overlay','map'];
 const all=node=>!node||typeof node!=='object'?[]:[node,...SLOTS.flatMap(k=>[node.props?.[k]].flat(Infinity)).flatMap(all)];
 const picker=(tree,origin)=>all(tree).find(n=>n.type===PlacePicker&&!!n.props.origin===origin);
 const submit=tree=>all(tree).find(n=>n.type==='button'&&n.props.className?.includes('submit-btn'));
+async function verifyPickerGuards(pickerProps) {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousPlaces = h.places;
+  const requests = [];
+  const timers = new Map();
+  let nextTimer = 0;
+  h.places = [];
+  h.geocode = (query, signal) => new Promise((resolve, reject) => {
+    requests.push({ query, signal, resolve, reject });
+  });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  } });
+  try {
+    const state = bucket();
+    let located = 0;
+    const props = { ...pickerProps, value: null, onUseMyLocation: () => { located++; } };
+    const view = () => render(PlacePicker, props, state);
+    const input = () => all(view()).find(n => n.type === "input");
+    const rows = () => all(view()).filter(n => n.props?.className === "taxi-suggest__row");
+    const labels = () => rows().flatMap(all).filter(n => n.type === "span").map(n => n.props.children.join(""));
+    let cleanup;
+    function search(query) {
+      input().props.onChange({ target: { value: query } });
+      cleanup?.();
+      view();
+      cleanup = state.effects.at(-1)();
+      const scheduled = [...timers.entries()].at(-1);
+      assert.ok(scheduled, "Запрос ждёт дебаунс");
+      timers.delete(scheduled[0]);
+      scheduled[1]();
+      assert.equal(requests.at(-1).query, query);
+      return requests.at(-1);
+    }
+
+    view();
+    const cancelSaved = state.effects[0]();
+    await new Promise(setImmediate);
+    input().props.onFocus();
+    const older = search("Первая");
+    const recent = search("Новая");
+    assert.equal(older.signal.aborted, true);
+    recent.resolve({ items: [{ title: "Новый адрес", lat: 54, lon: 55 }] });
+    await new Promise(setImmediate);
+    older.resolve({ items: [{ title: "Старый адрес", lat: 53, lon: 55 }] });
+    await new Promise(setImmediate);
+    assert.ok(labels().includes("Новый адрес"));
+    assert.ok(!labels().includes("Старый адрес"));
+
+    const previous = search("Ошибка");
+    const latest = search("Текущая");
+    latest.resolve({ items: [{ title: "Текущий адрес", lat: 54, lon: 55 }] });
+    await new Promise(setImmediate);
+    previous.reject(new Error("Cancelled search completed late"));
+    await new Promise(setImmediate);
+    assert.ok(labels().includes("Текущий адрес"));
+
+    const blur = view().props.onBlur;
+    const item = {};
+    blur({ currentTarget: { contains: (target) => target === item }, relatedTarget: item });
+    assert.ok(labels().includes("Текущий адрес"), "Клавиатура может перейти на подсказку");
+    blur({ currentTarget: { contains: () => false }, relatedTarget: {} });
+    assert.deepEqual(rows(), [], "Фокус вне поля закрывает список");
+
+    input().props.onFocus();
+    cleanup?.();
+    input().props.onChange({ target: { value: "" } });
+    view();
+    state.effects.at(-1)();
+    for (const [lang, label] of [["ru", "Определить моё место"], ["ba", "Урынымды билдәләү"]]) {
+      h.lang = lang;
+      const location = rows().find(row => all(row).some(n => n.type === "span" && n.props.children.join("") === label));
+      assert.ok(location, "Геолокация доступна при пустых списках");
+      location.props.onClick();
+    }
+    assert.equal(located, 2);
+    cancelSaved();
+  } finally {
+    h.lang = "ru";
+    h.places = previousPlaces;
+    delete h.geocode;
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete globalThis.window;
+  }
+}
+
 let from=null,to=null,ordered=null;
 const compose=bucket();
 const props=()=>({from,to,setFrom:p=>from=p,setTo:p=>to=p,onOrdered:o=>ordered=o,onScheduled(){}});
@@ -114,6 +201,8 @@ try {
   const expected={from_lat:54.73,from_lng:55.95,to_lat:54.75,to_lng:55.99,from_text:'Дом',to_text:'Работа'};
   for(const [key,value]of Object.entries(expected)){assert.equal(h.orders[0][key],value);assert.equal(h.estimates.at(-1)[key],value)}
   assert.equal(ordered.id,81);assert.ok(h.used.includes(1)&&h.used.includes(2));
+  await verifyPickerGuards(picker(render(ComposeView, props(), compose),true).props);
+
   // Проверка чувствительности: модель прежнего UI без редактируемого поля А.
   const baseline=views.replace(/<PlacePicker\s+origin[\s\S]*?\n        \/>/,'<div className="taxi-route__row">{from?.text}</div>');
   assert.notEqual(baseline,views);

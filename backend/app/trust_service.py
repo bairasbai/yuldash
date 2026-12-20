@@ -102,7 +102,7 @@ def trust_level(session: Session, user: Optional[User], *, refresh: bool = True)
     return max(base_level(user), granted)
 
 
-def can_invite(session: Session, user: User) -> bool:
+def can_invite(session: Session, user: User, *, refresh: bool = True) -> bool:
     """Может ли человек звать в круг «своих».
 
     Одно место на оба входа — выпуск кода и его активация новичком. Проверка была только
@@ -118,9 +118,9 @@ def can_invite(session: Session, user: User) -> bool:
     нарушитель продолжал бы звать людей в круг, пока идёт разбор.
     """
     from .safety_logic import account_paused   # локальный импорт: safety_logic тянет services
-    if account_paused(session, user.id):
+    if account_paused(session, user.id, refresh=refresh):
         return False
-    return trust_level(session, user) >= MIN_INVITER_LEVEL
+    return trust_level(session, user, refresh=refresh) >= MIN_INVITER_LEVEL
 
 
 # ---- Двуязычные описания уровней (клиент рисует бейдж/полосу прогресса доверия) ----
