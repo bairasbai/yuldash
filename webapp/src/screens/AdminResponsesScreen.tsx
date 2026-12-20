@@ -13,38 +13,10 @@ import { isResponseBookingId, type ResponseItem } from "../api/requests";
 import { SubHeader } from "./ConsentsScreen";
 import { AdminIntro, ListedEmpty, ListedLoading, SmallAvatar } from "../components/adminUi";
 import { priceLabel } from "../utils/format";
+import { readPendingAdminResponse, writePendingAdminResponse } from "../utils/privacy";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type State = "idle" | "loading" | "error" | "ready";
-
-const pendingByRequest = new Map<string, number | null>();
-
-function pendingKey(userId: number, requestId: number) {
-  return `yuldash.admin-pending-response:${userId}:${requestId}`;
-}
-
-function readPending(key: string): number | null {
-  if (pendingByRequest.has(key)) return pendingByRequest.get(key) ?? null;
-  try {
-    const id = Number(sessionStorage.getItem(key));
-    return Number.isSafeInteger(id) && id > 0 ? id : null;
-  } catch {
-    return null;
-  }
-}
-
-function writePending(key: string, responseId: number | null) {
-  // Вкладка держит замок до сверки, даже если хранилище недоступно.
-  pendingByRequest.set(key, responseId);
-  try {
-    if (responseId === null) {
-      sessionStorage.removeItem(key);
-      pendingByRequest.delete(key);
-    } else {
-      sessionStorage.setItem(key, String(responseId));
-    }
-  } catch { /* При переходе между экранами работает память этой вкладки. */ }
-}
 
 export default function AdminResponsesScreen() {
   const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
@@ -85,8 +57,7 @@ function AdminResponsesForSession({ generation }: { generation: string }) {
     const owner = getAccountSession();
     if (!owner || owner.generation !== generation || !Number.isSafeInteger(id) || id <= 0) return;
     const controller = begin();
-    const key = pendingKey(owner.userId, id);
-    const pendingResponseId = readPending(key);
+    const pendingResponseId = readPendingAdminResponse(owner, id);
     setState("loading");
     setError(actionError);
     setLoadedId(id);
@@ -100,7 +71,7 @@ function AdminResponsesForSession({ generation }: { generation: string }) {
         item.request_id === id && item.id === pendingResponseId && item.status === "accepted",
       );
       if (confirmed) {
-        writePending(key, null);
+        writePendingAdminResponse(owner, id, null);
         setPendingId(null);
         setAccepted({ bookingId: isResponseBookingId(confirmed.accepted_booking_id) ? confirmed.accepted_booking_id : null, fromPost: false });
       }
@@ -126,29 +97,28 @@ function AdminResponsesForSession({ generation }: { generation: string }) {
     if (!owner || owner.generation !== generation || !loadedBy || !current(owner, loadedBy) ||
         loadedId === null || (item.request_id !== undefined && item.request_id !== loadedId) ||
         item.status !== "offered" || alreadyAccepted) return;
-    const key = pendingKey(owner.userId, loadedId);
-    if (readPending(key) !== null) return;
+    if (readPendingAdminResponse(owner, loadedId) !== null) return;
     const offerVersion = item.offer_version;
     if (typeof offerVersion !== "string" || !/^[0-9a-f]{32}$/.test(offerVersion)) {
       setError(appText("Обнови отклики и проверь условия.", "Яуаптарҙы яңырт та шарттарҙы тикшер.")); // DRAFT
       return;
     }
     const controller = begin();
-    writePending(key, item.id);
+    writePendingAdminResponse(owner, loadedId, item.id);
     setPendingId(item.id);
     setAcceptingId(item.id);
     setError(null);
     try {
       const result = await adminAcceptResponse(item.id, offerVersion, owner, controller.signal);
       if (!current(owner, controller)) return;
-      writePending(key, null);
+      writePendingAdminResponse(owner, loadedId, null);
       setPendingId(null);
       setAccepted({ bookingId: result.booking_id, fromPost: true });
       setItems((list) => list.map((row) => row.id === item.id ? { ...row, status: "accepted" } : row));
     } catch (e) {
       if (!current(owner, controller)) return;
       if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
-        writePending(key, null);
+        writePendingAdminResponse(owner, loadedId, null);
         setPendingId(null);
         const reason = e.message || appText("Не получилось принять отклик.", "Яуапты ҡабул итеп булманы."); // DRAFT
         if (e.status === 409) {
