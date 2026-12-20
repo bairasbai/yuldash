@@ -618,5 +618,135 @@ await check("weather disappears on route change and late replies cannot clear th
   }
 });
 
+async function mountNotificationLanguage(api, initialLang) {
+  const fixture = { api, lang: initialLang, user: null, isAuthed: false };
+  globalThis.__notificationLanguage = fixture;
+  const Provider = await bundleComponent("src/i18n/lang.tsx", {
+    exportName: "LangProvider",
+    mocks: {
+      "/auth/AuthProvider": `export const useAuth = () => globalThis.__notificationLanguage;`,
+      "/api/client": `
+        const api = () => globalThis.__notificationLanguage.api;
+        export const getToken = () => api().getToken();
+        export const getSessionGeneration = () => api().getSessionGeneration();
+        export const getAccountSession = () => api().getAccountSession();
+        export const isAccountSession = (owner) => api().isAccountSession(owner);
+        export const apiCommand = (...args) => api().apiCommand(...args);
+      `,
+      "/api/auth": `export const updateMe = (body) => globalThis.__notificationLanguage.api.apiPost("/me/update", body);`,
+      "./languagePreference": `
+        export const getLanguage = () => globalThis.__notificationLanguage.lang;
+        export const getLanguageSaveStatus = () => "idle";
+        export const subscribeLanguage = () => () => {};
+        export const subscribeLanguageSaveStatus = subscribeLanguage;
+        export const saveLanguage = async () => true;
+      `,
+    },
+  });
+  const view = mount(Provider);
+  const signIn = async (userId) => {
+    const token = "e30." + Buffer.from(JSON.stringify({ sub: String(userId) })).toString("base64url") + ".fixture";
+    await api.setSession(token, "fixture-refresh-" + userId);
+    fixture.user = { id: userId };
+    fixture.isAuthed = true;
+    return token;
+  };
+  return { fixture, view, signIn };
+}
+
+for (const [lang, message, retry] of [
+  ["ru", "Не получилось обновить язык уведомлений.", "Повторить"],
+  ["ba", "Белдереүҙәрҙең телен яңыртып булманы.", "Ҡабатлау"],
+]) {
+  await check("notification language failure keeps " + lang + " and permits manual retry", async api => {
+    const { view, signIn } = await mountNotificationLanguage(api, lang);
+    const owner = await signIn(19);
+    const requests = [];
+    globalThis.fetch = async (url, opts) => {
+      assert.equal(url, api.API_BASE + "/me/update");
+      assert.equal(opts.method, "POST");
+      requests.push([new Headers(opts.headers).get("Authorization"), JSON.parse(opts.body)]);
+      return response(requests.length === 1 ? 503 : 200, { ok: true, language: lang });
+    };
+    try {
+      view.render();
+      await view.settle();
+      assert.equal(view.tree.props.value.lang, lang);
+      assert.equal(text(all(view.tree).find(node => node.props?.role === "alert")), message);
+      const retryAction = button(view.tree, retry).props.onClick;
+      retryAction();
+      retryAction();
+      await view.settle();
+      assert.equal(button(view.tree, retry), undefined);
+      assert.deepEqual(requests, Array.from({ length: 2 }, () => ["Bearer " + owner, { language: lang }]));
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+await check("notification language writes for one owner are ordered", async api => {
+  const { fixture, view, signIn } = await mountNotificationLanguage(api, "ru");
+  const held = deferred();
+  const requested = [];
+  globalThis.fetch = (_, opts) => {
+    requested.push(JSON.parse(opts.body).language);
+    return requested.length === 1 ? held.promise : response(200, { ok: true, language: "ba" });
+  };
+  try {
+    view.render();
+    await view.settle();
+    assert.deepEqual(requested, []);
+    await signIn(19);
+    view.render();
+    await view.settle();
+    assert.deepEqual(requested, ["ru"]);
+    fixture.lang = "ba";
+    view.render();
+    await view.settle();
+    assert.deepEqual(requested, ["ru"]);
+    held.resolve(response(200, { ok: true, language: "ru" }));
+    await view.settle();
+    assert.deepEqual(requested, ["ru", "ba"]);
+  } finally {
+    held.resolve(response(200));
+    view.unmount();
+  }
+});
+
+await check("notification language gives a new account its own queue and rejects a retained retry", async api => {
+  const { fixture, view, signIn } = await mountNotificationLanguage(api, "ru");
+  const oldOwner = await signIn(19);
+  const held = deferred();
+  const requested = [];
+  globalThis.fetch = (_, opts) => {
+    requested.push([new Headers(opts.headers).get("Authorization"), JSON.parse(opts.body).language]);
+    if (requested.length === 2) return held.promise;
+    return response(requested.length === 1 ? 503 : 200, { ok: true, language: "ba" });
+  };
+  try {
+    view.render();
+    await view.settle();
+    const oldRetry = button(view.tree, "Повторить").props.onClick;
+    oldRetry();
+    await view.settle();
+    assert.equal(requested.length, 2);
+    const nextOwner = await signIn(41);
+    fixture.lang = "ba";
+    oldRetry();
+    view.render();
+    await view.settle();
+    assert.deepEqual(requested, [["Bearer " + oldOwner, "ru"], ["Bearer " + oldOwner, "ru"], ["Bearer " + nextOwner, "ba"]]);
+    held.resolve(response(503));
+    await view.settle();
+    assert.equal(all(view.tree).find(node => node.props?.role === "alert"), undefined);
+    assert.equal(requested.length, 3);
+  } finally {
+    held.resolve(response(503));
+    view.unmount();
+    delete globalThis.__notificationLanguage;
+  }
+});
+
 console.log(`Session boundary cases: ${serial - failed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;
