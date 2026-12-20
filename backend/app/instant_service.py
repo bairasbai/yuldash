@@ -681,8 +681,8 @@ def pickup_note(fee_rub: int, road_km: float, pending: bool, max_rub: int,
     }
 
 
-def driver_position(driver_id: int) -> Optional[tuple[float, float]]:
-    """Живая позиция водителя (lat, lng) из presence. None = не знаем.
+def driver_position(driver_id: int, *, require_heartbeat: bool = False) -> Optional[tuple[float, float]]:
+    """Последняя позиция водителя (lat, lng) из presence. None = не знаем.
 
     ⚠️ Только для расчётов на сервере. Наружу координаты конкретного водителя не отдаём
     никогда — на карте машины анонимны (см. `nearby_drivers`), и это правило старше цены.
@@ -691,7 +691,17 @@ def driver_position(driver_id: int) -> Optional[tuple[float, float]]:
     if r is None:
         return None
     try:
-        pos = r.geopos(PRESENCE_KEY, f"driver:{int(driver_id)}")
+        member = f"driver:{int(driver_id)}"
+        if require_heartbeat:
+            # Запись GEO не истекает сама. Читаем точку и TTL-признак одним снимком.
+            with r.pipeline(transaction=True) as pipe:
+                pipe.exists(f"presence:hb:{driver_id}")
+                pipe.geopos(PRESENCE_KEY, member)
+                alive, pos = pipe.execute()
+            if not alive:
+                return None
+        else:
+            pos = r.geopos(PRESENCE_KEY, member)
     except Exception:  # noqa: BLE001 — сбой GEO не должен мешать водителю принять заказ
         return None
     if not pos or not pos[0]:
@@ -709,7 +719,7 @@ def driver_straight_km(driver_id: int, lat: float, lng: float) -> Optional[float
     к пассажиру мы узнаём только от того, кто согласился ехать. Нет Redis или водитель молчит
     → None, и строка остаётся нулевой: брать деньги «на всякий случай» нельзя.
     """
-    pos = driver_position(driver_id)
+    pos = driver_position(driver_id, require_heartbeat=True)
     if pos is None:
         return None
     return haversine_km(lat, lng, pos[0], pos[1])
