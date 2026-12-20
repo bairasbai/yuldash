@@ -790,7 +790,7 @@ export interface TaxiReceipt {
 
 /** 409 = поездка ещё не завершена, 403 = чужой заказ, 404 = нет заказа/эндпоинта. */
 export function fetchTaxiReceipt(orderId: number, signal?: AbortSignal): Promise<TaxiReceipt> {
-  return apiGet<TaxiReceipt>(`/instant/orders/${orderId}/receipt`, { signal });
+  return apiGet<TaxiReceipt>(`/instant/orders/${orderId}/receipt`, { signal, cache: "no-store" });
 }
 
 /** Водитель подтверждает, что получил наличные (пассажир мог уйти, не отметив оплату). */

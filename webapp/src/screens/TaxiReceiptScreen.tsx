@@ -8,10 +8,10 @@
 //
 //  Телефонов в чеке нет — только факт, маршрут, сумма и оплата.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchTaxiReceipt,
   markCashReceived,
@@ -45,7 +45,7 @@ type State =
   | { kind: "loading" }
   | { kind: "error" }
   | { kind: "soft"; reason: "notyet" | "pending" }
-  | { kind: "ready"; r: TaxiReceipt };
+  | { kind: "ready"; r: TaxiReceipt; scope: string };
 
 /** Строка счёта: слева за что (muted), справа сколько (Bold, цвет причины); ниже — подсказка. */
 function Line({ label, value, tone = "text", hint }: { label: string; value: string; tone?: "text" | "warn" | "green" | "red"; hint?: string }) {
@@ -95,8 +95,14 @@ export default function TaxiReceiptScreen() {
   const navigate = useNavigate();
   const { orderId } = useParams();
   const id = Number(orderId);
+  const generation = getSessionGeneration();
+  const receiptScope = `${generation}:${id}`;
+  const currentReceiptScope = useRef(receiptScope);
+  currentReceiptScope.current = receiptScope;
+  const receiptRequest = useRef<AbortController | null>(null);
 
-  const [state, setState] = useState<State>({ kind: "loading" });
+  const [loaded, setState] = useState<State>({ kind: "loading" });
+  const state: State = loaded.kind === "ready" && loaded.scope !== receiptScope ? { kind: "loading" } : loaded;
   const [thanked, setThanked] = useState(false);
   const [busy, setBusy] = useState<"cash" | "lost" | "thanks" | "dispute" | null>(null);
   const [lostOpened, setLostOpened] = useState(false);
@@ -114,19 +120,30 @@ export default function TaxiReceiptScreen() {
   const [rateErr, setRateErr] = useState("");
 
   const load = useCallback(
-    (signal?: AbortSignal) => {
+    () => {
+      if (currentReceiptScope.current !== receiptScope || getSessionGeneration() !== generation) return;
+      receiptRequest.current?.abort();
       if (!id) {
         setState({ kind: "error" });
         return;
       }
+      const controller = new AbortController();
+      receiptRequest.current = controller;
+      const current = () => !controller.signal.aborted &&
+        currentReceiptScope.current === receiptScope && getSessionGeneration() === generation;
       setState({ kind: "loading" });
-      fetchTaxiReceipt(id, signal)
+      fetchTaxiReceipt(id, controller.signal)
         .then((r) => {
-          setState({ kind: "ready", r });
+          if (!current()) return;
+          if (r.order_id !== id) {
+            setState({ kind: "error" });
+            return;
+          }
+          setState({ kind: "ready", r, scope: receiptScope });
           setStars(r.my_stars ?? 0);
         })
         .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
+          if (!current() || e?.name === "AbortError") return;
           if (e instanceof ApiError) {
             if (e.status === 409) return setState({ kind: "soft", reason: "pending" });
             if (e.status === 404) return setState({ kind: "soft", reason: "notyet" });
@@ -134,13 +151,12 @@ export default function TaxiReceiptScreen() {
           setState({ kind: "error" });
         });
     },
-    [id]
+    [generation, id, receiptScope]
   );
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+    load();
+    return () => receiptRequest.current?.abort();
   }, [load]);
 
   // Чаевые — отдельным запросом и только пассажиру (водителю сервер отвечает 403):
