@@ -11,47 +11,33 @@
 //  оплату, но это враньё в отчётах — здесь долг гасится честно и
 //  с причиной.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
-import { fetchAdminDebts, type AdminDebt } from "../api/admin";
+import { getSessionGeneration } from "../api/client";
+import { fetchAdminDebts } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
 import { AdminIntro, AdminStatCard, ListedEmpty, ListedError, ListedLoading } from "../components/adminUi";
 import { DebtCard } from "./AdminPaymentRequestsScreen";
 import { kopExactLabel } from "../utils/format";
 
-type State = "loading" | "error" | "ready";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import { isAdminDebtList, useAdminDebtActions, useAdminQueueLifetime, useAdminQueueRead } from "../utils/adminPaymentQueue";
 
 export default function AdminDebtsScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminDebtsSession key={generation} generation={generation} />;
+}
+
+function AdminDebtsSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
-
-  const [state, setState] = useState<State>("loading");
-  const [rows, setRows] = useState<AdminDebt[]>([]);
+  const isLive = useAdminQueueLifetime(generation);
+  const debtsRead = useAdminQueueRead(isLive, fetchAdminDebts, isAdminDebtList);
+  const debtActions = useAdminDebtActions(isLive);
+  const state = debtsRead.state.phase;
+  const rows = debtsRead.state.phase === "ready" ? debtsRead.state.data : [];
   const [note, setNote] = useState("");
-
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    fetchAdminDebts(signal)
-      .then((list) => {
-        setRows(list);
-        setState("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        if (e instanceof ApiError && e.status === 404) {
-          setRows([]);
-          setState("ready");
-        } else setState("error");
-      });
-  }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
 
   const total = rows.reduce((sum, r) => sum + r.amount_kop, 0);
 
@@ -67,7 +53,7 @@ export default function AdminDebtsScreen() {
         </AdminIntro>
 
         {state === "loading" && <ListedLoading />}
-        {state === "error" && <ListedError onRetry={() => load()} />}
+        {state === "error" && <ListedError onRetry={debtsRead.reload} />}
 
         {state === "ready" && rows.length === 0 && (
           <ListedEmpty
@@ -94,9 +80,10 @@ export default function AdminDebtsScreen() {
               key={d.debt_id}
               debt={d}
               busy={false}
+              actions={debtActions}
               onDone={(msg) => {
                 setNote(msg);
-                load();
+                debtsRead.reload();
               }}
             />
           ))}
