@@ -808,6 +808,30 @@ await test("отмена заявки: пока идёт отмена, зате�
   assert.equal(y.closes.length, 1);
 });
 
+await test("отмена заявки: Tab и Shift+Tab держат фокус в шторке, пока все кнопки отключены", async () => {
+  let release;
+  reset(() => new Promise((resolve) => { release = resolve; }));
+  const x = open(MyRequests.CancelRequestSheet, { request: reqRow, onCancelled: () => {} });
+  try {
+    x.node().querySelectorAll()[1].focus();
+    x.button("btn-danger").props.onClick();
+    // Эффект может запуститься до того, как браузер снимет фокус с disabled-кнопки.
+    x.s.render();
+    assert.equal(x.node().querySelectorAll().length, 0);
+    assert.equal(globalThis.document.activeElement, x.node(), "шторка снова получает фокус");
+    for (const shiftKey of [false, true]) {
+      let prevented = false;
+      x.sheet().props.onKeyDown({ key: "Tab", shiftKey, preventDefault: () => { prevented = true; } });
+      assert.equal(prevented, true, "без кнопок фокус не уходит на фон");
+      assert.equal(globalThis.document.activeElement, x.node());
+    }
+  } finally {
+    release({ ...reqRow, status: "cancelled" });
+    await settle(x.s);
+    x.s.unmount();
+  }
+});
+
 // ---------------------------------------------------------------- код вручения: верный код уводит шторку плавно
 
 await test("код вручения: код принят (onSubmit → true) — шторка уходит плавно и пропадает; не принят — остаётся", async () => {
@@ -882,12 +906,78 @@ const Hook = await load(`export { useSheetExit } from "./src/components/useSheet
   [/^react-dom$/, PORTAL],
 ]);
 const plainSheet = () => ({ getAnimations: () => [], parentElement: { getAnimations: () => [] }, inert: false, contains: () => false, focus() {} });
-function hostWithHook() {
+function hostWithHook(sheet = plainSheet()) {
   const closes = [];
-  const sheet = plainSheet();
   const host = mount(() => Hook.useSheetExit(() => closes.push(1), Hook.useRef(sheet)), {});
   return { host, closes, sheet, exit: () => host.tree };
 }
+
+for (const initiallyInert of [false, true]) {
+  await test(`хук: фон остаётся недоступным до закрытия последней шторки (inert=${initiallyInert})`, async () => {
+    reset();
+    const app = { inert: initiallyInert, contains: () => false };
+    const ownerDocument = Object.assign(new EventTarget(), {
+      getElementById: (id) => id === "root" ? app : null,
+      querySelector: () => null,
+    });
+    const outer = hostWithHook({ ...plainSheet(), ownerDocument });
+    try {
+      const inner = hostWithHook({ ...plainSheet(), ownerDocument });
+      try {
+        assert.equal(app.inert, true);
+        inner.exit().close();
+        inner.host.render();
+        assert.equal(inner.sheet.inert, true, "действия уходящей шторки уже отключены");
+        assert.equal(app.inert, true, "фон остаётся отключённым до размонтирования");
+      } finally {
+        inner.host.unmount();
+      }
+      assert.equal(app.inert, true, "под вложенной шторкой ещё открыт внешний диалог");
+    } finally {
+      outer.host.unmount();
+    }
+    assert.equal(app.inert, initiallyInert, "после последней шторки восстановлено прежнее значение");
+  });
+}
+
+await test("хук: Tab от body ведёт в верхнюю шторку, преждевременное снятие нижней не теряет исходную кнопку", async () => {
+  reset();
+  const app = { inert: false, contains: () => false };
+  const ownerDocument = new class extends EventTarget {
+    body = globalThis.document.body;
+    get activeElement() { return globalThis.document.activeElement; }
+    getElementById(id) { return id === "root" ? app : null; }
+    querySelector() { return null; }
+  }();
+  const makeNode = (name) => {
+    const node = new FakeEl(name);
+    return Object.assign(node, plainSheet(), { focus: node.focus, isConnected: true, ownerDocument });
+  };
+  const origin = makeNode("кнопка страницы");
+  origin.focus();
+  const lower = hostWithHook(makeNode("нижняя шторка"));
+  const nestedOpener = makeNode("кнопка нижней шторки");
+  nestedOpener.focus();
+  const upper = hostWithHook(makeNode("верхняя шторка"));
+  let lowerUnmounted = false;
+  try {
+    globalThis.document.activeElement = globalThis.document.body;
+    const tab = Object.assign(new Event("keydown", { cancelable: true }), { key: "Tab" });
+    ownerDocument.dispatchEvent(tab);
+    assert.equal(tab.defaultPrevented, true);
+    assert.equal(globalThis.document.activeElement, upper.sheet);
+    lower.host.unmount();
+    lowerUnmounted = true;
+    nestedOpener.isConnected = false;
+    assert.equal(app.inert, true);
+    assert.equal(globalThis.document.activeElement, upper.sheet, "нижняя шторка не забрала фокус");
+  } finally {
+    if (!lowerUnmounted) lower.host.unmount();
+    upper.host.unmount();
+  }
+  assert.equal(app.inert, false);
+  assert.equal(globalThis.document.activeElement, origin);
+});
 
 await test("хук: exit.portal выносит разметку в <body> и отдаёт её как есть", async () => {
   const x = hostWithHook();

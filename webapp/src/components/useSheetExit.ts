@@ -35,6 +35,15 @@ export function cssTimeMs(value: string): number {
 const FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
 
+// Порталы находятся рядом с #root. Пока открыт хотя бы один, приложение под ними недоступно.
+type SheetBackground = { wasInert: boolean; opener: HTMLElement | null; sheets: HTMLElement[] };
+const sheetBackgrounds = new WeakMap<HTMLElement, SheetBackground>();
+
+function focusControls(sheet: HTMLElement): HTMLElement[] {
+  return Array.from(sheet.querySelectorAll?.<HTMLElement>(FOCUSABLE) ?? [])
+    .filter(control => control.tabIndex !== -1);
+}
+
 /** Стрелки циклически перемещают фокус внутри одной группы переключателей. */
 export function moveRadioFocus(event: KeyboardEvent<HTMLDivElement>): number | undefined {
   if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -111,6 +120,7 @@ export function useSheetExit(
   onCloseRef.current = onClose;
   const optionsRef = useRef(options);
   optionsRef.current = options;
+  const backgroundRef = useRef<SheetBackground | null>(null);
   /** Откуда открыли: запоминаем ещё до того, как фокус сдвинет autoFocus поля внутри шторки. */
   const opener = useRef<HTMLElement | null | undefined>(undefined);
   if (opener.current === undefined) opener.current = focusedElement();
@@ -186,11 +196,78 @@ export function useSheetExit(
   // доходила до них только в конце страницы (приёмка PR181).
   useEffect(() => {
     const sheet = sheetRef.current;
+    if (!sheet) return;
+    const doc = sheet.ownerDocument;
+    const root = doc?.getElementById?.("root");
+    const background = root && !root.contains(sheet)
+      ? sheetBackgrounds.get(root) ?? { wasInert: root.inert, opener: opener.current ?? null, sheets: [] }
+      : null;
+    function restoreFocusOnTab(event: globalThis.KeyboardEvent) {
+      if (event.key !== "Tab" || background?.sheets.at(-1) !== sheet ||
+        doc.activeElement !== doc.body || doc.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      if (!sheet.inert) sheet.focus({ preventScroll: true });
+    }
+    if (root && background) {
+      background.sheets.push(sheet);
+      backgroundRef.current = background;
+      sheetBackgrounds.set(root, background);
+      root.inert = true;
+      doc.addEventListener("keydown", restoreFocusOnTab, true);
+    }
     const inside = focusedElement();
-    if (sheet && !(inside && sheet.contains(inside))) (optionsRef.current.initialFocus?.current ?? sheet).focus();
-    return () => opener.current?.focus();
+    if (!(inside && sheet.contains(inside)) && !doc?.querySelector("dialog[open]")) {
+      (optionsRef.current.initialFocus?.current ?? sheet).focus();
+    }
+    return () => {
+      const origin = opener.current;
+      if (!root || !background) {
+        opener.current?.focus();
+        return;
+      }
+      doc.removeEventListener("keydown", restoreFocusOnTab, true);
+      backgroundRef.current = null;
+      const wasTop = background.sheets.at(-1) === sheet;
+      background.sheets.splice(background.sheets.indexOf(sheet), 1);
+      const top = background.sheets.at(-1);
+      if (!top) {
+        sheetBackgrounds.delete(root);
+        root.inert = background.wasInert;
+      }
+      if (!wasTop || doc.querySelector("dialog[open]")) return;
+      if (!top) {
+        const trigger = background.opener?.isConnected ? background.opener : origin;
+        if (trigger?.isConnected) trigger.focus();
+      } else if (!top.inert) {
+        const target = origin?.isConnected && top.contains(origin) ? origin : top;
+        target.focus({ preventScroll: true });
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Выключенная во время запроса кнопка теряет фокус. Пока в шторке нет действий, фокус на ней самой.
+  useEffect(() => {
+    const sheet = sheetRef.current;
+    if (!sheet || started.current || typeof document === "undefined" ||
+      focusControls(sheet).length > 0) return;
+    const doc = sheet.ownerDocument ?? document;
+    const restore = () => {
+      const top = backgroundRef.current?.sheets.at(-1);
+      const active = doc.activeElement;
+      if (!started.current && (!top || top === sheet) && active !== sheet &&
+        (active === doc.body || sheet.contains(active)) &&
+        !doc.querySelector?.("dialog[open]") && focusControls(sheet).length === 0) {
+        sheet.focus({ preventScroll: true });
+      }
+    };
+    restore();
+    // Браузер может убрать фокус с disabled-кнопки после React-эффекта.
+    const view = doc.defaultView;
+    if (!view || doc.activeElement === sheet) return;
+    const frame = view.requestAnimationFrame(restore);
+    return () => view.cancelAnimationFrame(frame);
+  });
 
   /** Esc — уход вниз; Tab и Shift+Tab — по кругу внутри шторки, наружу не выпускают. */
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
@@ -203,8 +280,12 @@ export function useSheetExit(
     if (event.key !== "Tab") return;
     const sheet = sheetRef.current;
     if (!sheet) return;
-    const controls = Array.from(sheet.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((control) => control.tabIndex !== -1);
-    if (!controls.length) return;
+    const controls = focusControls(sheet);
+    if (!controls.length) {
+      event.preventDefault();
+      sheet.focus({ preventScroll: true });
+      return;
+    }
     const first = controls[0];
     const last = controls[controls.length - 1];
     const active = document.activeElement;

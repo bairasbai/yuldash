@@ -104,7 +104,7 @@ export default function MyRequestsScreen() {
   const [state, setState] = useState<ViewState>("loading");
   const [requests, setRequests] = useState<RideRequestRow[]>([]);
   const [cancelTarget, setCancelTarget] = useState<RideRequestRow | null>(null);
-  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const returnFocusRef = useRef<{ trigger: HTMLButtonElement; fallback: HTMLButtonElement | null } | null>(null);
 
   const load = useCallback((signal?: AbortSignal) => {
     setState("loading");
@@ -125,11 +125,14 @@ export default function MyRequestsScreen() {
     return () => controller.abort();
   }, [load]);
 
-  /** Шторка отмены уже уехала — убрать её со страницы и вернуть фокус на кнопку, откуда её открыли. */
-  function closeDialog() {
-    setCancelTarget(null);
-    window.setTimeout(() => returnFocusRef.current?.focus(), 0);
-  }
+  useEffect(() => {
+    if (cancelTarget || !returnFocusRef.current) return;
+    const { trigger, fallback } = returnFocusRef.current;
+    returnFocusRef.current = null;
+    // После отмены прежняя кнопка исчезает. Фокус остаётся на действиях этой заявки.
+    if (trigger.isConnected) trigger.focus();
+    else if (fallback?.isConnected) fallback.focus();
+  }, [cancelTarget]);
 
   return (
     <>
@@ -204,7 +207,10 @@ export default function MyRequestsScreen() {
                         type="button"
                         className="btn-ghost icon-label-btn danger-text"
                         onClick={(event) => {
-                          returnFocusRef.current = event.currentTarget;
+                          const trigger = event.currentTarget;
+                          const fallback = trigger.closest(".my-request-card__actions")
+                            ?.querySelector<HTMLButtonElement>(".my-request-card__responses") ?? null;
+                          returnFocusRef.current = { trigger, fallback };
                           setCancelTarget(request);
                         }}
                       >
@@ -227,7 +233,7 @@ export default function MyRequestsScreen() {
         <CancelRequestSheet
           request={cancelTarget}
           onCancelled={(updated) => setRequests((rows) => rows.map((row) => (row.id === updated.id ? updated : row)))}
-          onClose={closeDialog}
+          onClose={() => setCancelTarget(null)}
         />
       )}
     </>
