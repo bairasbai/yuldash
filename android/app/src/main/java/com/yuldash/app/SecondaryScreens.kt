@@ -1650,13 +1650,17 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                     ensureActive()
                     val result = adminPaymentResult(request)
                     ensureActive()
-                    if (!ApiClient.isCurrentSession(generation)) return@launch
-                    result.onSuccess {
-                        success(it)
-                        reload()
-                    }.onFailure {
-                        Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show()
+                    var reloadAfterSuccess = false
+                    ApiClient.runIfCurrentSession(generation) {
+                        if (!isActive) return@runIfCurrentSession
+                        result.onSuccess {
+                            success(it)
+                            reloadAfterSuccess = true
+                        }.onFailure {
+                            Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show()
+                        }
                     }
+                    if (reloadAfterSuccess) reload()
                 } finally {
                     busy.remove(row)
                 }
