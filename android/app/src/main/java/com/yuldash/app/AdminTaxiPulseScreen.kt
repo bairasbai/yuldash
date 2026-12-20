@@ -422,6 +422,20 @@ private fun formatPercent(p: Double): String = "${Math.round(p)}%"
 
 private val complaintNumber = Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
+private val complaintRadixNumber = Regex("0(?:[xX][0-9a-fA-F]+|[oO][0-7]+|[bB][01]+)")
+
+private fun parseComplaintAmount(text: String): Double? {
+    if (complaintNumber.matches(text)) return text.toDoubleOrNull()
+    if (!complaintRadixNumber.matches(text)) return null
+
+    val radix = when (text[1].lowercaseChar()) {
+        'x' -> 16
+        'o' -> 8
+        else -> 2
+    }
+    return text.substring(2).toBigInteger(radix).toDouble()
+}
+
 internal fun formatPriceComplaintBreakdown(raw: String): String {
     if (raw.isBlank()) return ""
 
@@ -435,12 +449,8 @@ internal fun formatPriceComplaintBreakdown(raw: String): String {
                 amounts[key] = when (reader.peek()) {
                     JsonToken.NUMBER, JsonToken.STRING -> {
                         val text = reader.nextString()
-                        val normalized = text.trim()
-                        val amount = normalized.toDoubleOrNull()
-                        text.takeIf {
-                            complaintNumber.matches(normalized) &&
-                                amount != null && amount.isFinite() && amount != 0.0
-                        }
+                        val amount = parseComplaintAmount(text.trim())
+                        text.takeIf { amount != null && amount.isFinite() && amount != 0.0 }
                     }
                     else -> {
                         reader.skipValue()

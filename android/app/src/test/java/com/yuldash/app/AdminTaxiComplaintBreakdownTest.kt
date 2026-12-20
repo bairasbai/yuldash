@@ -46,9 +46,24 @@ class AdminTaxiComplaintBreakdownTest {
             """{"price":12} trailing""",
             """{"price":12,}""",
             """{price:12}""",
+            """{"price":0x10}""",
         )
 
         inputs.forEach { raw -> assertEquals(raw, "", formatPriceComplaintBreakdown(raw)) }
+    }
+
+    @Test
+    fun keepsLegacyUnsignedRadixStringsAndSkipsInvalidOrOverflowingValues() {
+        val overflow = "f".repeat(270)
+        val raw = """
+            {
+                "hex": "0x10", "octal": "0O17", "binary": "0b1010",
+                "missingDigits": "0x", "invalidDigit": "0b2", "nonAsciiDigit": "0o７",
+                "negative": "-0x10", "positive": "+0b10", "zero": "0x00", "overflow": "0x$overflow"
+            }
+        """.trimIndent()
+
+        assertEquals("hex: 0x10 · octal: 0O17 · binary: 0b1010", formatPriceComplaintBreakdown(raw))
     }
 
     @Test
