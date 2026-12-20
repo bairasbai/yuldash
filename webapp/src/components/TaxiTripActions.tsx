@@ -90,12 +90,14 @@ function AddressSearch({
   const [query, setQuery] = useState<AddressQuery>(() => ({ value: "", generation: getSessionGeneration() }));
   const [result, setResult] = useState<{ query: AddressQuery; hits: Point[] | null } | null>(null);
   const latest = useRef(query);
-  const queryText = query.value.trim();
-  const current = result?.query === query && query.generation === getSessionGeneration() ? result : null;
+  const ownsQuery = query.generation === getSessionGeneration();
+  const queryText = ownsQuery ? query.value.trim() : "";
+  const current = result?.query === query && ownsQuery ? result : null;
   const hits = current?.hits ?? [];
 
   function change(value: string) {
-    const next = { value, generation: getSessionGeneration() };
+    if (query.generation !== getSessionGeneration()) return;
+    const next = { value, generation: query.generation };
     latest.current = next;
     setQuery(next);
     setResult(null);
@@ -127,7 +129,8 @@ function AddressSearch({
     <div className="trip-search">
       <input
         className="taxi-route__input"
-        value={query.value}
+        value={ownsQuery ? query.value : ""}
+        disabled={!ownsQuery}
         onChange={(event) => change(event.target.value)}
         placeholder={placeholder}
         aria-label={placeholder}
@@ -161,7 +164,9 @@ function AddressSearch({
       {current?.hits === null && (
         <div>
           <p className="form-error" role="alert">{appText("Не удалось найти адрес.", "Адресты табып булманы.")}</p>
-          <button type="button" className="btn-ghost" onClick={() => change(query.value)}>
+          <button type="button" className="btn-ghost" onClick={() => {
+            if (latest.current === query) change(query.value);
+          }}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>

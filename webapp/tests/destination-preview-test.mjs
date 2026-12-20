@@ -150,6 +150,7 @@ for (const [lang, entry, busyLabel, emptyLabel, errorLabel, retryLabel] of [
 ]) {
   const requests = [];
   const picked = [];
+  requests.generation = "first";
   globalThis.__addressSearchFixture = requests;
   const oldWindow = globalThis.window;
   const timers = new Map();
@@ -173,6 +174,7 @@ for (const [lang, entry, busyLabel, emptyLabel, errorLabel, retryLabel] of [
       real: ["/utils/destinationPreview.js"],
       mocks: {
         "/i18n/lang": langMock(lang),
+        "/api/client": "export class ApiError extends Error {} export const getSessionGeneration = () => globalThis.__addressSearchFixture.generation;",
         "/api/discovery": "export const geocode = (query, signal) => new Promise((resolve, reject) => globalThis.__addressSearchFixture.push({query, signal, resolve, reject}));",
       },
     });
@@ -227,6 +229,20 @@ for (const [lang, entry, busyLabel, emptyLabel, errorLabel, retryLabel] of [
     await view.settle();
     button(view.tree, "Подсказка Д").props.onClick();
     assert.deepEqual(picked, [{ lat: 54.7, lng: 55.9, text: "Подсказка Д" }]);
+
+    change("Улица Е");
+    view.render();
+    startRequest().reject(new Error("offline fixture for the former account"));
+    await view.settle();
+    const oldRetry = button(view.tree, retryLabel);
+    const oldInput = ofType(view.tree, "input")[0].props.onChange;
+    requests.generation = "next";
+    oldRetry.props.onClick();
+    oldInput({ target: { value: "Тот же старый запрос" } });
+    view.render();
+    assert.equal(timers.size, 0, "previous session cannot enqueue a geocode");
+    assert.equal(ofType(view.tree, "input")[0].props.value, "");
+    assert.equal(button(view.tree, retryLabel), undefined);
     check(true, lang+" "+entry+" distinguishes pending, empty and failure and rejects stale choices");
   } catch(error) {
     check(false, lang+" "+entry+" distinguishes pending, empty and failure and rejects stale choices", error.message);
