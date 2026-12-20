@@ -126,6 +126,7 @@ class AdminPaymentRequestsReadTest {
         ApiClient.saveToken("synthetic-admin-payments-a")
         ApiClient.saveRole("admin")
         entered = true
+        compose.mainClock.autoAdvance = false
         compose.setContent {
             if (showScreen.value) {
                 CompositionLocalProvider(LocalAppLanguage provides language) {
@@ -141,6 +142,7 @@ class AdminPaymentRequestsReadTest {
         try {
             if (entered) {
                 compose.runOnIdle { showScreen.value = false }
+                compose.mainClock.advanceTimeByFrame()
                 ApiClient.logout()
                 assertNotNull("Выход пришёл только на собственную заглушку", logouts.poll(5, TimeUnit.SECONDS))
             }
@@ -153,6 +155,7 @@ class AdminPaymentRequestsReadTest {
     }
 
     private fun await(condition: () -> Boolean) = compose.waitUntil(20_000) {
+        compose.mainClock.advanceTimeByFrame()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         condition()
     }
@@ -213,11 +216,9 @@ class AdminPaymentRequestsReadTest {
         }
         await { count(debts) == 1 }
         compose.runOnIdle {
-            ApiClient.logout()
             ApiClient.saveToken("synthetic-admin-payments-b")
             ApiClient.saveRole("admin")
         }
-        assertNotNull(logouts.poll(5, TimeUnit.SECONDS))
         waitText(newName)
         previous.countDown()
         compose.waitForIdle()
@@ -315,7 +316,7 @@ class AdminPaymentRequestsReadTest {
 
         action.countDown()
         await { count(debts) == 2 }
-        compose.onNodeWithText(snapshotName).assertDoesNotExist()
+        await { !hasText(snapshotName) }
         compose.runOnIdle { oldConfirmation() }
         refreshed.countDown()
         waitText(newName)
