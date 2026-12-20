@@ -29,6 +29,7 @@ const OUT = join(SUITE_DIR, ".bundles");
 const ALL_SUITES = [
   { test: "own-api-url-test", src: null, out: null, bundle: false },
   { test: "api-error-format-test", src: null, out: null, bundle: false },
+  { test: "alert-dialog-dismissal-test", src: null, out: null, bundle: false },
   { test: "guest-booking-draft-test", src: null, out: null, bundle: false },
   { test: "ride-rating-count-test", src: null, out: null, bundle: false },
   { test: "multiseat-booking-test", src: null, out: null, bundle: false },

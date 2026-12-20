@@ -4,7 +4,7 @@
 //  или зелёное — по смыслу действия, «отмена» всегда зелёная. Янтарное — «Позвать помощь»
 //  (Android RoadsideHelp.kt: CanonWarn — не тревога, но и не обычное действие).
 // ================================================================
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 
 export type AlertTone = "danger" | "green" | "warn";
 
@@ -32,6 +32,10 @@ export default function AlertDialog({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const dismissDisabled = confirm?.busy === true || dismiss?.disabled === true;
+  const requestClose = useCallback(() => {
+    if (!dismissDisabled) onClose();
+  }, [dismissDisabled, onClose]);
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -45,11 +49,11 @@ export default function AlertDialog({
   useEffect(() => {
     if (modal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [modal, onClose]);
+  }, [modal, requestClose]);
 
   const semantics = { role: "alertdialog", "aria-modal": true, "aria-label": title,
     "aria-describedby": text ? descriptionId : undefined } as const;
@@ -61,7 +65,7 @@ export default function AlertDialog({
         {(confirm || dismiss) && (
           <div className="adlg__actions">
             {dismiss && (
-              <button type="button" className={"adlg__btn adlg__btn--" + (dismiss.tone ?? "green")} onClick={dismiss.onClick} disabled={dismiss.disabled}>
+              <button type="button" className={"adlg__btn adlg__btn--" + (dismiss.tone ?? "green")} onClick={dismiss.onClick} disabled={dismissDisabled}>
                 {dismiss.label}
               </button>
             )}
@@ -82,8 +86,8 @@ export default function AlertDialog({
 
   return modal ? (
     <dialog ref={dialogRef} className="adlg-backdrop adlg-backdrop--native" {...semantics}
-      onCancel={event => { event.preventDefault(); onClose(); }} onClick={onClose}>
+      onCancel={event => { event.preventDefault(); requestClose(); }} onClick={requestClose}>
       {panel}
     </dialog>
-  ) : <div className="adlg-backdrop" onClick={onClose} role="presentation">{panel}</div>;
+  ) : <div className="adlg-backdrop" onClick={requestClose} role="presentation">{panel}</div>;
 }
