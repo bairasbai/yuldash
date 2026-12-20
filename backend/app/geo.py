@@ -22,7 +22,9 @@ import math
 import re
 import time
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
 from sqlalchemy import func, text as sa_text
@@ -562,19 +564,49 @@ _UNKNOWN_AREA = Area(None, None, None)
 CITY_AROUND_KM = 20.0
 
 
+@dataclass(frozen=True)
+class _CityDistrictsSnapshot:
+    source: Path
+    version: tuple[int, int, int]
+    read_order: int
+    districts: dict[str, str]
+
+
+_CITY_DISTRICTS_CACHE: Optional[_CityDistrictsSnapshot] = None
+_CITY_DISTRICTS_LOCK = Lock()
+_CITY_DISTRICTS_READ_ORDER = count()
+
+
 def _city_districts() -> dict:
-    """Карта «город → район» из data/city_districts.json (собрана по контурам OSM). Читаем один раз."""
+    """Кэшируем карту «город → район» до изменения файла справочника."""
     global _CITY_DISTRICTS_CACHE
-    if _CITY_DISTRICTS_CACHE is None:
+    source = _CITY_DISTRICTS_JSON
+    with _CITY_DISTRICTS_LOCK:
+        cached = _CITY_DISTRICTS_CACHE
         try:
-            raw = json.loads(_CITY_DISTRICTS_JSON.read_text(encoding="utf-8"))
-            _CITY_DISTRICTS_CACHE = {k: v for k, v in raw.items() if v} if isinstance(raw, dict) else {}
-        except Exception:  # noqa: BLE001 — нет файла → падаем на «г.о. Имя», как раньше
-            _CITY_DISTRICTS_CACHE = {}
-    return _CITY_DISTRICTS_CACHE
+            info = source.stat()
+        except OSError:
+            return cached.districts if cached is not None and cached.source == source else {}
+        version = (info.st_ino, info.st_mtime_ns, info.st_size)
+        if cached is not None and cached.source == source and cached.version == version:
+            return cached.districts
+        # Фиксируем порядок наблюдения версий и освобождаем замок перед чтением.
+        read_order = next(_CITY_DISTRICTS_READ_ORDER)
 
+    try:
+        raw = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = None
+    districts = None
+    if isinstance(raw, dict) and all(isinstance(value, str) for value in raw.values()):
+        districts = {name: district for name, district in raw.items() if district}
 
-_CITY_DISTRICTS_CACHE: Optional[dict] = None
+    with _CITY_DISTRICTS_LOCK:
+        cached = _CITY_DISTRICTS_CACHE
+        if districts is not None and (cached is None or cached.read_order < read_order):
+            _CITY_DISTRICTS_CACHE = _CityDistrictsSnapshot(source, version, read_order, districts)
+            return districts
+        return cached.districts if cached is not None and cached.source == source else {}
 
 
 def _area_of_row(s: Optional[SettlementRow], city: Optional[SettlementRow] = None) -> Area:
