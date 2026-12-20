@@ -151,7 +151,6 @@ export default function WorkZoneCard() {
         work_intercity: intercity,
         work_regions: intercity && regions,
       });
-      track("instant_zone_set");
       applyZone(z);
       setOpen(false);
       setSaved(true);
@@ -162,8 +161,14 @@ export default function WorkZoneCard() {
           ? e.message
           : appText("Не получилось сохранить. Проверь сеть и повтори.", "Һаҡлап булманы. Селтәрҙе тикшереп ҡабатла.")
       );
+      return;
     } finally {
       setBusy(false);
+    }
+    try {
+      track("instant_zone_set");
+    } catch {
+      // Подтверждённое сохранение не зависит от хранилища аналитики.
     }
   }
 

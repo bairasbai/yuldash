@@ -430,6 +430,7 @@ for (const language of ["ru", "ba"]) {
         }
         export function saveWorkZone(body) { return globalThis.__neonZoneFixture.save(body); }`,
       "/api/geo": 'export const fetchDistricts = (query, signal) => globalThis.__neonZoneFixture.search(query, signal);',
+      "/analytics": 'export const track = () => { if (globalThis.__neonZoneFixture.analyticsUnavailable) throw new Error("fixture storage denied"); };',
     },
   });
   const head = language === "ru" ? "Где работаю" : "Ҡайҙа эшләйем";
@@ -495,7 +496,8 @@ for (const language of ["ru", "ba"]) {
     } finally { view.unmount(); }
   });
 
-  for (const shouldFail of [false, true]) await check(`${language}: ${shouldFail ? "failed save preserves draft" : "saved form adopts the returned zone"}`, async () => {
+  for (const scenario of ["saved form adopts the returned zone", "failed save preserves draft", "analytics refusal cannot hide a saved zone"]) await check(language + ": " + scenario, async () => {
+    const shouldFail = scenario === "failed save preserves draft";
     window.setTimeout = () => 1;
     const previous = { ...zoneDraft, work_zone: "city", work_city: "Уфа" };
     const savedZone = { ...previous, work_city: "г. Сибай" };
@@ -504,10 +506,16 @@ for (const language of ["ru", "ba"]) {
     const response = new Promise((resolve, reject) => {
       finishSave = shouldFail ? () => reject(new Error("fixture offline")) : () => resolve(savedZone);
     });
-    Object.assign(zoneFixture, { loads: 0, read: async () => previous, search: async () => [], save: (body) => {
-      writes.push(body);
-      return response;
-    } });
+    Object.assign(zoneFixture, {
+      analyticsUnavailable: scenario === "analytics refusal cannot hide a saved zone",
+      loads: 0,
+      read: async () => previous,
+      search: async () => [],
+      save(body) {
+        writes.push(body);
+        return response;
+      },
+    });
     const view = mount(Card);
     try {
       await view.settle();
