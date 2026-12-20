@@ -1206,6 +1206,8 @@ internal fun AdminDriversScreen(onBack: () -> Unit) {
     var list by remember { mutableStateOf<List<com.yuldash.app.data.PendingDriverDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var deciding by remember { mutableStateOf(false) }
+    var reviewChanged by remember { mutableStateOf(false) }
     val token = remember { ApiClient.currentToken() ?: "" }
     val approvedMsg = appText("Водитель одобрен", "Йөрөтөүсе раҫланды")
     val rejectedMsg = appText("Отклонено", "Кире ҡағылды")
@@ -1224,6 +1226,31 @@ internal fun AdminDriversScreen(onBack: () -> Unit) {
             screenTrace { "экран Водители: стейт записан, loading=false (поток ${Thread.currentThread().name})" }
         }
     }
+    fun moderate(driver: com.yuldash.app.data.PendingDriverDto, approve: Boolean, genderVerified: Boolean?) {
+        val reviewVersion = driver.reviewVersion ?: return
+        if (deciding || loading || driver !in list) return
+        deciding = true
+        reviewChanged = false
+        scope.launch {
+            try {
+                ApiClient.moderateDriver(driver.userId, approve, reviewVersion, genderVerified)
+                    .onSuccess {
+                        Toast.makeText(ctx, if (approve) approvedMsg else rejectedMsg, Toast.LENGTH_SHORT).show()
+                        reload()
+                    }
+                    .onFailure {
+                        if ((it as? ApiException)?.status == 409) {
+                            reviewChanged = true
+                            reload()
+                        } else {
+                            Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show()
+                        }
+                    }
+            } finally {
+                deciding = false
+            }
+        }
+    }
     LaunchedEffect(Unit) { reload() }
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Модерация водителей", "Йөрөтөүселәрҙе модерациялау"), onBack) }) { padding ->
         AdminDriversContent(
@@ -1231,10 +1258,12 @@ internal fun AdminDriversScreen(onBack: () -> Unit) {
             error = error,
             drivers = list,
             token = token,
-            onRetry = { reload() },
-            onApprove = { d, genderOk -> val id = d.userId; scope.launch { ApiClient.moderateDriver(id, true, genderOk).onSuccess { Toast.makeText(ctx, approvedMsg, Toast.LENGTH_SHORT).show(); reload() }.onFailure { Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show() } } },
-            onReject = { d -> val id = d.userId; scope.launch { ApiClient.moderateDriver(id, false).onSuccess { Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show(); reload() }.onFailure { Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show() } } },
+            onRetry = { if (!loading && !deciding) reload() },
+            onApprove = { driver, genderOk -> moderate(driver, true, genderOk) },
+            onReject = { driver -> moderate(driver, false, null) },
             modifier = Modifier.padding(padding),
+            deciding = deciding,
+            reviewChanged = reviewChanged,
         )
     }
 }
@@ -1255,9 +1284,23 @@ internal fun AdminDriversContent(
     onApprove: (com.yuldash.app.data.PendingDriverDto, Boolean?) -> Unit,
     onReject: (com.yuldash.app.data.PendingDriverDto) -> Unit,
     modifier: Modifier = Modifier,
+    deciding: Boolean = false,
+    reviewChanged: Boolean = false,
 ) {
     LazyColumn(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 16.dp)) {
         item { Text(appText("Проверь права и фото авто. Одобри или отклони.", "Права һәм авто фотоһын тикшер. Раҫла йәки кире ҡаҡ."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp) }
+        if (reviewChanged) {
+            item {
+                Text(
+                    appText(
+                        "Заявка изменилась или её уже проверили. Сверь документы в обновлённой очереди.",
+                        "Заявка үҙгәргән йәки уны тикшергәндәр инде. Яңыртылған сиратта документтарҙы сағыштыр.",
+                    ),
+                    color = CanonWarn,
+                    style = CanonCaption,
+                )
+            }
+        }
         if (loading) {
             item { Text(appText("Загрузка…", "Йөкләнә…"), color = CanonMuted) }
         } else if (error != null) {
@@ -1280,7 +1323,8 @@ internal fun AdminDriversContent(
                         // Пока не подтверждён — бейдж «женщина за рулём» не показывается и женские
                         // заказы такси такому водителю не приходят. Самодекларации недостаточно:
                         // иначе фильтр, который женщина включает ради безопасности, ничего не значит.
-                        var confirmGender by remember(d.userId) { mutableStateOf(d.genderVerified) }
+                        val canDecide = d.reviewVersion != null && !deciding
+                        var confirmGender by remember(d.userId, d.reviewVersion) { mutableStateOf(d.genderVerified) }
                         if (d.genderClaimed.isNotBlank()) {
                             SettingSwitchRow(
                                 Icons.Default.Woman,
@@ -1289,11 +1333,25 @@ internal fun AdminDriversContent(
                                 appText("Сверь с фото прав. Без подтверждения бейдж и женские заказы не работают.",
                                     "Права фотоһы менән сағыштыр. Раҫлауһыҙ билдә лә, ҡатын-ҡыҙ заказы ла эшләмәй."),
                                 confirmGender,
+                                enabled = canDecide,
                             ) { confirmGender = it }
                         }
+                        if (d.reviewVersion == null) {
+                            Text(
+                                appText(
+                                    "Версия заявки недоступна. Обнови очередь перед решением.",
+                                    "Заявка версияһы күренмәй. Ҡарар ҡабул итер алдынан сиратты яңырт.",
+                                ),
+                                color = CanonWarn,
+                                style = CanonCaption,
+                            )
+                            TextButton(onClick = onRetry, enabled = !deciding) {
+                                Text(appText("Обновить очередь", "Сиратты яңыртыу"))
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { onApprove(d, if (d.genderClaimed.isNotBlank()) confirmGender else null) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)) { Text(appText("Одобрить", "Раҫлау"), fontWeight = FontWeight.Bold) }
-                            OutlinedButton(onClick = { onReject(d) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text(appText("Отклонить", "Кире ҡағыу"), color = CanonRed, fontWeight = FontWeight.Bold) }
+                            Button(onClick = { onApprove(d, if (d.genderClaimed.isNotBlank()) confirmGender else null) }, enabled = canDecide, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)) { Text(appText("Одобрить", "Раҫлау"), fontWeight = FontWeight.Bold) }
+                            OutlinedButton(onClick = { onReject(d) }, enabled = canDecide, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text(appText("Отклонить", "Кире ҡағыу"), color = if (canDecide) CanonRed else Color.Unspecified, fontWeight = FontWeight.Bold) }
                         }
                     }
                 }

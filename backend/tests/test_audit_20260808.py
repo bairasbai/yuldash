@@ -17,6 +17,7 @@ from offer_consent_support import accept_displayed_offer
 import pytest
 from sqlmodel import Session
 
+from test_driver_review_version import review_version
 from app.config import _phone_key, settings
 from app.db import engine
 from app.models import OtpCode, User, UserRole
@@ -478,7 +479,7 @@ def test_gender_never_leaks_to_other_people(client, user_factory):
     from test_women_driver import _submit_docs
     _submit_docs(client, drv)
     mod = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                      json={"approve": True, "gender_verified": True})
+                      json={"review_version": review_version(client, admin, drv["id"]), "approve": True, "gender_verified": True})
     assert mod.status_code == 200, mod.text
     rid = _women_ride(client, drv)
     stranger = user_factory("Посторонний", gender="male")

@@ -16,6 +16,7 @@ import logging
 
 from sqlmodel import Session
 
+from test_driver_review_version import prepare_review
 from app import models as M
 from app.config import settings
 from app.db import engine
@@ -145,8 +146,9 @@ def _след(caplog) -> list[str]:
 
 def test_кто_решил_кнопкой_это_владелец_бота_а_не_водитель(client, user_factory, monkeypatch, caplog):
     водитель = user_factory("Rv123Drv", role=UserRole.driver)
+    version = prepare_review(client, user_factory, водитель)
     with caplog.at_level(logging.INFO, logger="yuldash"):
-        r, _ = _тап(client, monkeypatch, f"drv:ok:{водитель['id']}")
+        r, _ = _тап(client, monkeypatch, f"drv:ok:{водитель['id']}:{version}")
     assert r.status_code == 200
     след = _след(caplog)
     assert след, "кнопка не оставила следа"

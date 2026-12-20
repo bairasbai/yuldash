@@ -25,6 +25,7 @@ from datetime import timedelta
 
 from sqlmodel import Session, select
 
+from test_driver_review_version import resubmit_car, review_version
 from app.config import settings
 from app.db import engine
 from app.models import DriverProfile, Ride, User, UserRole
@@ -47,7 +48,7 @@ def _подтверждённая_женщина(client, user_factory, метк�
     _submit_docs(client, водитель)
     client.post("/driver/gender", headers=водитель["auth"], json={"gender": "female"})
     ответ = client.post(f"/admin/drivers/{водитель['id']}/moderate", headers=админ["auth"],
-                        json={"approve": True, "gender_verified": True})
+                        json={"review_version": review_version(client, админ, водитель["id"]), "approve": True, "gender_verified": True})
     assert ответ.json()["gender_verified"] is True, "подготовка: подтверждение не включилось"
     return водитель, админ
 
@@ -77,8 +78,9 @@ def test_отклонили_документы_отметка_перестаёт
 
     # Модератор пересмотрел документы и отклонил: подтверждение пола сгорает вместе с ними —
     # подтверждали его по этим самым правам.
+    resubmit_car(client, водитель)
     client.post(f"/admin/drivers/{водитель['id']}/moderate", headers=админ["auth"],
-                json={"approve": False})
+                json={"review_version": review_version(client, админ, водитель["id"]), "approve": False})
     with Session(engine) as s:
         профиль = s.exec(select(DriverProfile).where(
             DriverProfile.user_id == водитель["id"])).first()
@@ -113,8 +115,9 @@ def test_ссылка_из_чата_обещает_то_же_что_лента(c
     """Ссылкой делятся в семейном чате — там обещание должно гаснуть так же."""
     водитель, админ = _подтверждённая_женщина(client, user_factory, "СсылкаЗаРулём")
     ride_id = _опубликовать_женскую(client, водитель)
+    resubmit_car(client, водитель)
     client.post(f"/admin/drivers/{водитель['id']}/moderate", headers=админ["auth"],
-                json={"approve": False})
+                json={"review_version": review_version(client, админ, водитель["id"]), "approve": False})
 
     витрина = client.get(f"/r/{ride_id}/preview")
 
@@ -217,8 +220,9 @@ def test_бронь_мужчины_пока_остаётся_закрытой(cl
     """
     водитель, админ = _подтверждённая_женщина(client, user_factory, "ЗакрытаяБронь")
     ride_id = _опубликовать_женскую(client, водитель)
+    resubmit_car(client, водитель)
     client.post(f"/admin/drivers/{водитель['id']}/moderate", headers=админ["auth"],
-                json={"approve": False})
+                json={"review_version": review_version(client, админ, водитель["id"]), "approve": False})
     пассажир = user_factory("Пассажир", gender="male")
 
     ответ = client.post("/bookings", headers=пассажир["auth"],

@@ -41,8 +41,9 @@ def test_admin_queue_decision_owner_result_complaint_dispute_and_journal(api, ki
     assert api.get(doc_path, headers=admin.auth).status_code == 200
     assert api.get(doc_path, headers=passenger.auth).status_code in (403, 404)
 
+    version = next(row["review_version"] for row in queue.json() if row["user_id"] == driver.id)
     # 3. Решение → результат владельцу и пассажирам.
-    dec = api.post(f"/admin/drivers/{driver.id}/moderate", headers=admin.auth, json={"approve": True})
+    dec = api.post(f"/admin/drivers/{driver.id}/moderate", headers=admin.auth, json={"approve": True, "review_version": version})
     assert dec.status_code == 200 and dec.json()["verified"] is True, dec.text
     assert driver.id not in [row["user_id"] for row in api.get("/admin/drivers/pending", headers=admin.auth).json()]
     assert api.get("/me", headers=driver.auth).json()["verified"] is True
@@ -51,7 +52,7 @@ def test_admin_queue_decision_owner_result_complaint_dispute_and_journal(api, ki
     assert told[0]["title_ba"] and told[0]["body_ba"]
     # Повторное нажатие админа — без второго сообщения.
     assert api.post(f"/admin/drivers/{driver.id}/moderate", headers=admin.auth,
-                    json={"approve": True}).status_code == 200
+                    json={"approve": True, "review_version": version}).status_code == 200
     assert len([n for n in kit.notifications(driver) if n["title_ru"] == "Документы проверены"]) == 1
     ride = kit.publish(driver)
     assert kit.find_ride(ride["id"], who=passenger)["driver_verified"] is True

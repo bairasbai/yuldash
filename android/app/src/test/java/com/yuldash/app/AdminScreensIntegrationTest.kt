@@ -2,6 +2,9 @@ package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -14,6 +17,8 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -139,7 +144,7 @@ class AdminScreensIntegrationTest {
     private companion object {
         /** Адреса, ради которых поднят этот сервер (по одному на проверяемый экран).
          *  Всё, что не отсюда, — чужое: получает 404 и очередь не трогает. */
-        val SERVED = listOf("/requests/", "/admin/drivers/pending", "/admin/reports", "/admin/support/tickets")
+        val SERVED = listOf("/requests/", "/admin/drivers/pending", "/admin/drivers/15/moderate", "/admin/reports", "/admin/support/tickets")
     }
 
     /** Сколько ответов этот тест поставил в очередь. Нужен диагностике: без него нельзя
@@ -160,6 +165,7 @@ class AdminScreensIntegrationTest {
      * диспетчер зовут из потоков соединений сервера, а читаем из потока теста.
      */
     private val dispatchLog = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val driverRequests = java.util.Collections.synchronizedList(mutableListOf<RecordedRequest>())
     private var startedAt = 0L
 
     private fun note(what: String) {
@@ -240,6 +246,7 @@ class AdminScreensIntegrationTest {
                     note("${request.method} $path → 404 (чужой запрос, очередь не тронута)")
                     return MockResponse().setResponseCode(404)
                 }
+                if (path.startsWith("/admin/drivers/")) driverRequests.add(request)
                 // Пусто ли в очереди — смотрим ДО обращения: `dispatch` очередь опустошает,
                 // и после него уже не отличить «отдали заготовленный» от «отдали 404 на пустой».
                 val fromQueue = queue.peek() !== failFast
@@ -478,7 +485,7 @@ class AdminScreensIntegrationTest {
     fun adminDriversScreen_loadsPendingDriversFromServerAndDisplaysThem() {
         enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"items":[{"user_id":15,"name":"Рустам","phone":"+79990001122","car":"Lada Vesta","license_url":"","car_photo_url":"","autocheck_result":"","autocheck_score":0.0,"autocheck_data":""}]}"""
+                """{"items":[{"user_id":15,"name":"Рустам","phone":"+79990001122","car":"Lada Vesta","license_url":"","car_photo_url":"","review_version":"${"a".repeat(32)}","autocheck_result":"","autocheck_score":0.0,"autocheck_data":""}]}"""
             )
         )
         composeRule.setContent {
@@ -489,7 +496,63 @@ class AdminScreensIntegrationTest {
         // Экран сам сходил на «сервер» → распарсил → показал имя водителя и кнопку одобрения.
         waitForText("Рустам")
         composeRule.onNodeWithText("Рустам").assertExists()
-        composeRule.onNodeWithText("Одобрить").assertExists()
+        composeRule.onNodeWithText("Одобрить").assertIsEnabled()
+    }
+
+    @Test
+    fun adminDriversScreen_conflictReloadsAndWaitsForNewDecision() {
+        val initialVersion = "a".repeat(32)
+        val newVersion = "b".repeat(32)
+        enqueue(MockResponse().setBody(
+            """{"items":[{"user_id":15,"name":"Первая карточка","gender_claimed":"female","review_version":"$initialVersion"}]}"""))
+        enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":"Заявка изменилась"}"""))
+        enqueue(MockResponse().setBody(
+            """{"items":[{"user_id":15,"name":"Обновлённая карточка","gender_claimed":"female","review_version":"$newVersion"}]}"""))
+        enqueue(MockResponse().setBody("{}"))
+        enqueue(MockResponse().setBody("""{"items":[]}"""))
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                AdminDriversScreen(onBack = {})
+            }
+        }
+        waitForText("Первая карточка")
+        composeRule.onNode(isToggleable()).performScrollTo().performClick()
+        composeRule.onNodeWithText("Одобрить").performScrollTo().performClick()
+        waitForText("Обновлённая карточка")
+        composeRule.onNodeWithText("Заявка изменилась или её уже проверили. Сверь документы в обновлённой очереди.").assertExists()
+        assertEquals(3, driverRequests.size)
+        composeRule.onNode(isToggleable()).assertIsOff()
+        composeRule.onNodeWithText("Отклонить").performScrollTo().performClick()
+        waitForText("Нет заявок на проверку")
+
+        val requests = synchronized(driverRequests) { driverRequests.toList() }
+        assertEquals(listOf(
+            "GET /admin/drivers/pending", "POST /admin/drivers/15/moderate",
+            "GET /admin/drivers/pending", "POST /admin/drivers/15/moderate", "GET /admin/drivers/pending",
+        ), requests.map { "${it.method} ${it.path}" })
+        val firstDecision = JSONObject(requests[1].body.readUtf8())
+        val secondDecision = JSONObject(requests[3].body.readUtf8())
+        assertEquals(initialVersion, firstDecision.getString("review_version"))
+        assertEquals(true, firstDecision.getBoolean("approve"))
+        assertEquals(true, firstDecision.getBoolean("gender_verified"))
+        assertEquals(newVersion, secondDecision.getString("review_version"))
+        assertEquals(false, secondDecision.getBoolean("approve"))
+    }
+
+    @Test
+    fun adminDriversScreen_withoutVersionDisablesBothDecisions() {
+        enqueue(MockResponse().setBody("""{"items":[{"user_id":15,"name":"Карточка без версии"}]}"""))
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                AdminDriversScreen(onBack = {})
+            }
+        }
+        waitForText("Карточка без версии")
+        composeRule.onNodeWithText("Версия заявки недоступна. Обнови очередь перед решением.").assertExists()
+        composeRule.onNodeWithText("Одобрить").assertIsNotEnabled()
+        composeRule.onNodeWithText("Отклонить").assertIsNotEnabled()
+        assertEquals(1, driverRequests.size)
     }
 
     @Test

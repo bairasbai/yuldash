@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from sqlmodel import Session, select
 
+from test_driver_review_version import review_version
 from app import doc_check, taxi
 from app.config import settings
 from app.db import engine
@@ -231,6 +232,8 @@ def test_changed_car_needs_another_photo(client, user_factory, monkeypatch, stat
     assert client.post("/driver/profile", headers=h, json=vehicle).status_code == 200
     pair = dict(license_url=upload_doc(client, h), car_photo_url=upload_doc(client, h))
     assert client.post("/driver/verify", headers=h, json=pair).status_code == 200
+    admin = user_factory("Review", role=UserRole.admin)
+    version = review_version(client, admin, d["id"])
     with Session(engine) as s:
         s.exec(select(DriverProfile).where(DriverProfile.user_id == d["id"])).one().docs_status = state
         s.commit()
@@ -240,12 +243,12 @@ def test_changed_car_needs_another_photo(client, user_factory, monkeypatch, stat
     assert not status["car_photo_url"] and not status["verified"]
     pair["car_photo_url"] += "?same=1"
     assert client.post("/driver/verify", headers=h, json=pair).status_code == 400
-    admin = user_factory("Review", role=UserRole.admin)
+
     url = f"/admin/drivers/{d['id']}/moderate"
-    assert client.post(url, headers=admin["auth"], json={"approve": True}).status_code == 409
+    assert client.post(url, headers=admin["auth"], json={"review_version": version, "approve": True}).status_code == 409
     pair["car_photo_url"] = upload_doc(client, h)
     assert client.post("/driver/verify", headers=h, json=pair).json()["docs_status"] == "pending"
-    assert client.post(url, headers=admin["auth"], json={"approve": True}).status_code == 200
+    assert client.post(url, headers=admin["auth"], json={"review_version": review_version(client, admin, d["id"]), "approve": True}).status_code == 200
 
 
 def test_deleted_documents_cannot_be_approved_after_car_change(client, user_factory, monkeypatch):
@@ -260,6 +263,7 @@ def test_deleted_documents_cannot_be_approved_after_car_change(client, user_fact
     assert client.post("/driver/profile", headers=h, json=car).status_code == 200
     pair = dict(license_url=upload_doc(client, h), car_photo_url=upload_doc(client, h))
     assert client.post("/driver/verify", headers=h, json=pair).status_code == 200
+    version = review_version(client, admin, uid)
     calls = []
 
     def after_commit(session, driver_id, *args):
@@ -271,8 +275,8 @@ def test_deleted_documents_cannot_be_approved_after_car_change(client, user_fact
     assert calls == [(False, uid)]
     assert client.post("/me/driver-docs/delete", headers=h).status_code == 200
     url = f"/admin/drivers/{uid}/moderate"
-    assert client.post(url, headers=admin["auth"], json={"approve": True}).status_code == 409
-    callback = {"id": "old-car", "from": {"id": 1234567}, "data": f"drv:ok:{uid}",
+    assert client.post(url, headers=admin["auth"], json={"review_version": version, "approve": True}).status_code == 409
+    callback = {"id": "old-car", "from": {"id": 1234567}, "data": f"drv:ok:{uid}:{version}",
                 "message": {"message_id": 21, "chat": {"id": 1234567}}}
     assert client.post("/telegram/webhook", headers={"x-telegram-bot-api-secret-token": "local-only"},
                        json={"callback_query": callback}).status_code == 200
@@ -298,10 +302,12 @@ def test_moderation_reads_car_after_profile_lock(client, user_factory, monkeypat
                             car_photo_url="/secure/docs/old.jpg"))
         s.commit()
 
+    version = review_version(client, admin, uid)
+
     def approve():
         if via == "admin":
-            return client.post(f"/admin/drivers/{uid}/moderate", headers=admin["auth"], json={"approve": True})
-        callback = {"id": "pending-car", "from": {"id": 1234567}, "data": f"drv:ok:{uid}",
+            return client.post(f"/admin/drivers/{uid}/moderate", headers=admin["auth"], json={"review_version": version, "approve": True})
+        callback = {"id": "pending-car", "from": {"id": 1234567}, "data": f"drv:ok:{uid}:{version}",
                     "message": {"message_id": 21, "chat": {"id": 1234567}}}
         return client.post("/telegram/webhook", headers={"x-telegram-bot-api-secret-token": "local-only"},
                            json={"callback_query": callback})
