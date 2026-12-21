@@ -10,6 +10,7 @@ export const useState=v=>{const i=h.cursor++;if(!(i in h.slots))h.slots[i]=typeo
 export const useCallback=fn=>fn;
 export const useEffect=fn=>{const i=h.cursor++;if(!(i in h.slots)){h.slots[i]=true;h.effects.push(fn);}};
 export const useLayoutEffect=useEffect;
+export const useSyncExternalStore=(_subscribe,snapshot)=>snapshot();
 export const useRef=v=>{const i=h.cursor++;return h.slots[i]??={current:v};};`;
 function fixture(name){return `function ${name}(props){return {type:'fixture',props:{...props,fixture:'${name}'}}}`;}
 async function loadScreen(file,name){
@@ -22,11 +23,15 @@ async function loadScreen(file,name){
  mocks.react=hooks;mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props,key)=>({type,props,key}),jsxs=jsx;`;
  mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:ru=>ru});`;
  mocks['react-router-dom']=`export const useNavigate=()=>()=>{};export const Link='a';`;
- mocks['../auth/AuthProvider']=`export const useAuth=()=>({user:{id:9}});`;
+ mocks['../auth/AuthProvider']=`export const useAuth=()=>({status:'authed',user:{id:9}});`;
+ mocks['../utils/sessionCredentials']=`export const subscribeSessionChanges=()=>()=>{};`;
  mocks['../api/parcels']+=`\nexport const fetchCarrying=(signal,recent)=>{globalThis.__completion.requests.push(recent);return Promise.resolve(globalThis.__completion.rows);};
  export const setParcelStatus=async(id,status,code)=>{const h=globalThis.__completion;h.calls.push({id,status,code});if(h.reject)throw Error('wrong code');const next={...h.rows[0],status};h.rows=[next];return next;};`;
  mocks['../api/parcels']=mocks['../api/parcels'].replace('export '+fixture('fetchCarrying'),'').replace('export '+fixture('setParcelStatus'),'').replace('export '+fixture('isCarrying'),`export const isCarrying=s=>['accepted','in_transit','returning'].includes(s);`);
- mocks['../api/client']=`export class ApiError extends Error {}; export const getSessionGeneration=()=> 'fixture';`;
+ mocks['../api/client']=`export class ApiError extends Error {};
+ export const getSessionGeneration=()=> 'fixture';
+ export const getAccountSession=()=>({userId:9,generation:getSessionGeneration()});
+ export const isAccountSession=owner=>owner?.userId===9&&owner.generation===getSessionGeneration();`;
  for(const name of ['parcelAttemptFailed','parcelDispute','parcelReturnDone','parcelReturnStart','releaseParcel'])if(!mocks['../api/parcels'].includes('function '+name))mocks['../api/parcels']+='\nexport '+fixture(name);
  for(const name of ['IconArrow','IconFlag','IconWarn'])if(!mocks['../components/Icons'].includes('function '+name))mocks['../components/Icons']+='\nexport '+fixture(name);
  const exposed=new RegExp(`\\bexport\\s+(?:async\\s+)?function\\s+${name}\\b`).test(source)?source:source+`\nexport {${name}};`;

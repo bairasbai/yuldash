@@ -24,7 +24,9 @@ export const useRef=value=>{const s=h(),i=s.cursor++;return s.slots[i]??={curren
 const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
 export const useCallback=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps))s.slots[i]={fn,deps};return s.slots[i].fn;};
 export const useMemo=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps))s.slots[i]={value:fn(),deps};return s.slots[i].value;};
-export const useEffect=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps)){s.effects.push(()=>{old?.cleanup?.();s.slots[i]={deps,cleanup:fn()};});}};`;
+export const useEffect=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!old||!same(old.deps,deps)){s.effects.push(()=>{old?.cleanup?.();s.slots[i]={deps,cleanup:fn()};});}};
+export const useLayoutEffect=useEffect;
+export const useSyncExternalStore=(_subscribe,snapshot)=>snapshot();`;
 mocks["react/jsx-runtime"] = "export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;";
 mocks["../i18n/lang"] = "export const useLang=()=>({lang:globalThis.__benefits.lang,appText:(ru,ba)=>globalThis.__benefits.lang==='ba'?ba:ru});";
 mocks["../auth/AuthProvider"] = "export const useAuth=()=>({isAuthed:!!globalThis.__benefits.token,status:globalThis.__benefits.status,user:{id:globalThis.__benefits.userId,city:'Уфа'}});";
@@ -51,6 +53,10 @@ async function compile(entry) {
   return import("data:text/javascript;base64," + Buffer.from(output.outputFiles[0].text).toString("base64"));
 }
 const coupons = await compile(entries.CouponsScreen), benefits = await compile(entries.BenefitHistoryScreen);
+function renderCoupons(render, props) {
+  const screen = render(props);
+  return typeof screen?.type === "function" ? screen.type(screen.props) : screen;
+}
 function nodes(node) { return !node || typeof node !== "object" ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]; }
 function text(node) { return typeof node === "string" ? node : !node || typeof node !== "object" ? "" : [node.props?.children].flat(Infinity).map(text).join(" "); }
 function button(h, label) { return nodes(h.tree).find((n) => n.type === "button" && text(n) === label); }
@@ -70,7 +76,7 @@ function fresh(lang, extras = {}) {
 let total = 0;
 for (const lang of ["ru", "ba"]) {
   {
-    const h = fresh(lang), render = () => coupons.default({ historyOnly: true });
+    const h = fresh(lang), render = () => renderCoupons(coupons.default, { historyOnly: true });
     await settle(h, render);
     assert.match(text(h.tree), /A1B2C3/);
     assert.equal(button(h, lang === "ru" ? "Скидки рядом" : "Яҡындағы ташламалар"), undefined);
@@ -79,7 +85,7 @@ for (const lang of ["ru", "ba"]) {
     total++;
   }
   {
-    const h = fresh(lang, { mine: [] }), render = () => coupons.default({ historyOnly: true });
+    const h = fresh(lang, { mine: [] }), render = () => renderCoupons(coupons.default, { historyOnly: true });
     await settle(h, render);
     assert.equal(component(h, "ComingSoon")?.props.kind, "business");
     assert.deepEqual(h.calls.map((c) => c.name), ["fetchMyCoupons"]);
@@ -115,7 +121,7 @@ for (const lang of ["ru", "ba"]) {
 }
 // Положительный контроль: обычная включённая витрина по-прежнему может выдать новый код.
 {
-  const h = fresh("ru", { allowNew: true }), render = () => coupons.default();
+  const h = fresh("ru", { allowNew: true }), render = () => renderCoupons(coupons.default);
   await settle(h, render);
   const activate = nodes(h.tree).find((n) => n.type === "button" && /Активировать/.test(text(n)));
   assert.ok(activate); activate.props.onClick(); await settle(h, render);
@@ -131,7 +137,7 @@ function guardedHistory(h) {
   for (const effect of h.effects) effect();
   const cleanups = h.slots.filter((slot) => slot?.cleanup).map((slot) => slot.cleanup);
   h.slots = []; h.cursor = 0; h.effects = []; h.dirty = true;
-  return { render: () => child.type(child.props), cleanups };
+  return { render: () => renderCoupons(child.type, child.props), cleanups };
 }
 for (const transition of ["logout", "owner", "unmount"]) {
   {

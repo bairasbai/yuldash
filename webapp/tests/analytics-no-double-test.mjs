@@ -24,9 +24,10 @@ function files(dir) {
 }
 const code = (p) =>
   readFileSync(p, "utf8")
+    // Маршрут вида courier/* в однострочном комментарии не открывает блочный комментарий.
+    .replace(/^[ \t]*\/\/[^\r\n]*/gm, "")
     .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
-    .split("\n")
-    .map((l) => (l.trim().startsWith("//") ? "" : l));
+    .split("\n");
 
 await t.test("нигде нет одного и того же track(...) два раза подряд", () => {
   const hits = [];
@@ -46,7 +47,7 @@ await t.test("нигде нет одного и того же track(...) два 
 for (const [rel, call] of [
   ["src/screens/CreateRideScreen.tsx", 'track("publish_ride"'],
   ["src/components/ShareTripCard.tsx", 'track("revoke_share")'],
-  ["src/screens/CourierScreen.tsx", 'track(online ? "courier_offline" : "courier_online")'],
+  ["src/screens/CourierScreen.tsx", 'track(targetOnline ? "courier_online" : "courier_offline")'],
 ]) {
   await t.test(`${rel}: ${call} — ровно один раз`, () => {
     const n = code(ROOT + rel).join("\n").split(call).length - 1;
