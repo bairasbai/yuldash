@@ -1,10 +1,9 @@
 // ================================================================
 //  Семейный контроль (зеркало backend/app/routers/family.py).
 //  Доверенные контакты: список / добавить / удалить.
-//  GET/POST /trusted-contacts есть на бэке; DELETE — best-effort
-//  (появится на проде позже) → экран деградирует мягко на 404/405.
+//  GET /trusted-contacts перечитывает текущий список, POST и DELETE меняют контакты.
 // ================================================================
-import { apiGet, apiPost, apiDelete, API_BASE } from "./client";
+import { apiCommand, apiGet, apiPost, apiDelete, API_BASE } from "./client";
 
 /** Строка доверенного контакта (TrustedContact). */
 export interface TrustedContact {
@@ -24,22 +23,37 @@ export interface ContactInput {
   notify_by_default?: boolean;
 }
 
-export function fetchTrustedContacts(signal?: AbortSignal): Promise<TrustedContact[]> {
-  return apiGet<TrustedContact[]>("/trusted-contacts", { signal });
+type ContactScope = {
+  owner: Parameters<typeof apiCommand>[1];
+  allowAttempt: () => Promise<boolean>;
+};
+type ContactCommand = ContactScope & { signal: AbortSignal };
+
+export function fetchTrustedContacts(signal?: AbortSignal, scope?: ContactScope): Promise<TrustedContact[]> {
+  return scope
+    ? apiCommand<TrustedContact[]>("/trusted-contacts", scope.owner, { method: "GET", signal, allowAttempt: scope.allowAttempt })
+    : apiGet<TrustedContact[]>("/trusted-contacts", { signal });
 }
 
-export function addTrustedContact(body: ContactInput): Promise<TrustedContact> {
-  return apiPost<TrustedContact>("/trusted-contacts", {
-    name: body.name,
-    relation: body.relation ?? "",
-    phone: body.phone ?? "",
-    notify_by_default: body.notify_by_default ?? true,
+export function addTrustedContact(body: ContactInput, scope: ContactCommand): Promise<TrustedContact> {
+  return apiCommand<TrustedContact>("/trusted-contacts", scope.owner, {
+    method: "POST",
+    oneShot: true,
+    signal: scope.signal,
+    allowAttempt: scope.allowAttempt,
+    body: JSON.stringify({
+      name: body.name,
+      relation: body.relation ?? "",
+      phone: body.phone ?? "",
+      notify_by_default: body.notify_by_default ?? true,
+    }),
   });
 }
 
-/** Удалить контакт. Ручки может ещё не быть на проде (404/405) — вызывающий деградирует мягко. */
-export function deleteTrustedContact(id: number): Promise<{ ok: boolean }> {
-  return apiDelete<{ ok: boolean }>(`/trusted-contacts/${id}`);
+export function deleteTrustedContact(id: number, scope: ContactCommand): Promise<{ ok: boolean }> {
+  return apiCommand<{ ok: boolean }>(`/trusted-contacts/${id}`, scope.owner, {
+    method: "DELETE", oneShot: true, signal: scope.signal, allowAttempt: scope.allowAttempt,
+  });
 }
 
 // ------------------------- «Поделиться поездкой с близким» -------------------------

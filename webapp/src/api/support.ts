@@ -3,7 +3,7 @@
 //  Тикеты + тред «пользователь ↔ поддержка». Ответ поддержки уходит
 //  в Центр уведомлений (ref_kind=support) — оттуда deep-link в тред.
 // ================================================================
-import { apiGet, apiPost } from "./client";
+import { apiCommand, apiGet, apiPost } from "./client";
 
 export type TicketStatus = "open" | "closed";
 export type TicketSender = "user" | "admin";
@@ -40,8 +40,8 @@ export interface TicketThread {
   messages: TicketMessage[];
 }
 
-export function fetchTickets(signal?: AbortSignal): Promise<TicketsOut> {
-  return apiGet<TicketsOut>("/support/tickets", { signal });
+export function fetchTickets(signal?: AbortSignal, generation?: string): Promise<TicketsOut> {
+  return apiGet<TicketsOut>("/support/tickets", { signal, _generation: generation });
 }
 
 /** Только счётчик непрочитанного — для бейджа в профиле. */
@@ -50,23 +50,42 @@ export async function fetchSupportUnread(signal?: AbortSignal): Promise<number> 
   return r.unread;
 }
 
-export function fetchTicket(id: number, signal?: AbortSignal): Promise<TicketThread> {
-  return apiGet<TicketThread>(`/support/tickets/${id}`, { signal });
+export function fetchTicket(
+  id: number,
+  signal: AbortSignal,
+  owner: { generation: string; userId: number },
+  allowAttempt: () => Promise<boolean>,
+): Promise<TicketThread> {
+  return apiCommand<TicketThread>(`/support/tickets/${id}`, owner, { method: "GET", signal, allowAttempt });
 }
 
 /** Новое обращение (тема опциональна). Возвращает уже созданный тред. */
-export function createTicket(subject: string, body: string): Promise<TicketThread> {
-  return apiPost<TicketThread>("/support/tickets", { subject, body });
+export function createTicket(
+  subject: string,
+  body: string,
+  options: { generation: string; beforePost: () => void },
+): Promise<TicketThread> {
+  return apiPost<TicketThread>("/support/tickets", { subject, body }, {
+    _generation: options.generation,
+    beforePost: options.beforePost,
+    oneShot: true,
+  });
 }
+
+type TicketCommandScope = { generation: string; signal: AbortSignal; beforePost: () => void };
 
 /** Дописать в тред. Закрытый тикет бэк переоткрывает сам. Возвращает тред. */
-export function sendTicketMessage(id: number, body: string): Promise<TicketThread> {
-  return apiPost<TicketThread>(`/support/tickets/${id}/messages`, { body });
+export function sendTicketMessage(id: number, body: string, scope: TicketCommandScope): Promise<TicketThread> {
+  return apiPost<TicketThread>(`/support/tickets/${id}/messages`, { body }, {
+    _generation: scope.generation, signal: scope.signal, beforePost: scope.beforePost, oneShot: true,
+  });
 }
 
-/** Закрыть обращение («вопрос решён»). Идемпотентно. */
-export function closeTicket(id: number): Promise<TicketThread> {
-  return apiPost<TicketThread>(`/support/tickets/${id}/close`);
+/** Закрыть обращение («вопрос решён»), пока оно не было переоткрыто другим действием. */
+export function closeTicket(id: number, scope: TicketCommandScope): Promise<TicketThread> {
+  return apiPost<TicketThread>(`/support/tickets/${id}/close`, undefined, {
+    _generation: scope.generation, signal: scope.signal, beforePost: scope.beforePost, oneShot: true,
+  });
 }
 
 // ----------------------------- Админ: обращения людей -----------------------------
